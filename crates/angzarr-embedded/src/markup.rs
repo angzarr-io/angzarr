@@ -496,14 +496,14 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// - [`Failed::Bug`]: a defect, never a business answer: the report of
 ///   the bug value (a policy's `Err` is the same), its code and args. It
 ///   goes out as INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the code
-///   as its `cause` and each arg as `cause.<arg>`, and the input is
-///   dead-lettered at once.
+///   as its `cause` and each arg as `cause.<arg>`, and the input is never
+///   tried again.
 /// - [`Failed::RetryableBug`]: a defect outside the handler that may
 ///   clear (a dependency that is down), under the [`RetryableStatus`] the
 ///   handler picks. It goes out under that status as
 ///   ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its cause as a fatal bug's
 ///   (angzarr-router's `Bug::retryable_bug`); the kernel retries it with
-///   capped backoff, then dead-letters it with its `retry_count`. Never a
+///   capped backoff first. Never a
 ///   policy's refusal path.
 ///
 /// A handler or step that only refuses keeps returning `X` as is: it
@@ -615,9 +615,8 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// a generated policy's adapter implements (answering refusals) and a hand-written policy
 /// implements as it is. Policies should not fail for business reasons:
 /// they react to events the application's own aggregates created, so an `Err`
-/// is a [`Bug`], dead-lettered as
-/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), or, marked
-/// retryable ([`Bug::retryable`]), retried with capped backoff first.
+/// is a [`Bug`], its event dead-lettered at once, or, marked retryable
+/// ([`Bug::retryable`]), after its few tries.
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
 /// Why a command a policy sent came back to its refusal callback: its target's
 /// typed refusal, or the target having moved past the sequence it expected
@@ -637,9 +636,7 @@ pub use super::outputs::{
 };
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`
-/// is a [`Bug`]: dead-lettered as
-/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), or retried
-/// first when it is retryable): what it
+/// is a [`Bug`]: tried again first when it is retryable): what it
 /// sends its target `T` ([`CommandTarget`]: an aggregate here, or a remote
 /// one's command set), each with the root of the stream it is for, in
 /// order: commands of types `T` decides ([`Decides`],
@@ -840,8 +837,8 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 /// handler for the event's type. It reaches the kernel as any projector
 /// does, on the projector port ([`Projected`]): registered with
 /// [`Registry::projector`](super::Registry::projector), run apart
-/// from the call that committed the events: a bug is dead-lettered at once,
-/// a retryable failure retried with capped backoff. Projectors run on the async
+/// from the call that committed the events: an event it has a bug on is
+/// dead-lettered at once, one it fails on retryably after its few tries. Projectors run on the async
 /// command path, the only one (async everywhere), so there is no guard
 /// against blocking on a synchronous one. Several
 /// projectors on one aggregate each receive every committed event of it they

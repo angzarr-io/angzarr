@@ -11,8 +11,7 @@
 //!
 //! - **A notice**: a stream is to be looked at ([`Touched`]), because it was
 //!   written, from the [`Follower`] the component is started with, or for a
-//!   reason of its own (a stream marked in an earlier run, one released, a
-//!   broker's message), through [`Notices`]. If the component wants the
+//!   reason of its own (a broker's message, a person's request), through [`Notices`]. If the component wants the
 //!   stream ([`Step::wants`]), it waits for nothing and is never refused: the
 //!   notices of one stream merge into one entry at the highest head, and the
 //!   component's own [`Step::hand`] reads the events from its position on.
@@ -53,8 +52,7 @@
 //!   [`Outcome`] counts, and its answer is discarded.
 //! - **A stop** ([`Running::stop`]) refuses new calls from the moment it is
 //!   asked, answers the calls already accepted, lets a book being handed
-//!   finish, starts no other, and names what is left ([`Stopped`]). It gives
-//!   the follower back, for what is committed after the component ended. A host
+//!   finish, starts no other, and names what is left ([`Stopped`]). A host
 //!   that waits no longer cuts the steps off ([`Running::cut`]).
 //! - **A panic** in a step ends that step alone, where panics unwind. A call
 //!   is answered `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, caused by
@@ -92,9 +90,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{
-    BoxFuture, CommitSignal, Follower, MaybeSend, MaybeSync, Spawn, Time, Touched, UnixTime,
-};
+use angzarr_ports::{BoxFuture, Follower, MaybeSend, MaybeSync, Spawn, Time, Touched, UnixTime};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::{mpsc, oneshot};
@@ -160,8 +156,6 @@ pub struct Hold {
     pub failures: u32,
     /// The last one's error.
     pub error: CodedError,
-    /// The aggregate whose failure it is; none, it is the component's own.
-    pub target: Option<String>,
 }
 
 /// Where a step left its stream.
@@ -176,15 +170,8 @@ pub enum Outcome {
         more: bool,
     },
     /// A failure that may pass: tried again once `after` has passed.
-    Held {
-        after: Duration,
-        error: CodedError,
-        /// The aggregate whose failure it is; none, it is the component's
-        /// own.
-        target: Option<String>,
-    },
-    /// Stopped until something else releases it, and forgotten here: the
-    /// release tells of the stream again.
+    Held { after: Duration, error: CodedError },
+    /// Forgotten here until something tells of the stream again.
     Parked,
 }
 
@@ -365,7 +352,6 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
             ended.unwrap_or_else(|_| Stopped {
                 unhandled: Vec::new(),
                 lost: self.lost(),
-                events: CommitSignal::new().follow(),
             })
         })
     }
@@ -418,10 +404,6 @@ pub struct Stopped {
     pub unhandled: Vec<Behind>,
     /// How many of its tasks the host's executor dropped before their end.
     pub lost: usize,
-    /// The follower it was started with. A stream committed since the
-    /// component ended is in it, wanted or not: components end one after
-    /// another, and one still finishing its calls commits.
-    pub events: Follower,
 }
 
 #[cfg(test)]

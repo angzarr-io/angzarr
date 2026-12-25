@@ -25,9 +25,9 @@ use crate::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, Sequence, Snapshot, Uuid,
 };
 use crate::{
-    pack, Aggregate, Answer, Any, EventStore, Failure, Handled, Kernel, KernelError,
-    MemoryDeadLetters, Payload, PayloadError, PositionKey, PositionStore, Recovery, Registry,
-    Sampled, State, StoreError, Stream, StreamRef, Timestamp, Upcaster,
+    pack, Aggregate, Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, Payload,
+    PayloadError, PositionKey, PositionStore, Recovery, Registry, Sampled, State, StoreError,
+    Stream, StreamRef, Timestamp, Upcaster,
 };
 
 /// A message in `tally.v1`.
@@ -285,11 +285,8 @@ async fn reported<D: Aggregate>(
     book: CommandBook,
     reports: &crate::toys::Reports,
 ) -> Result<Handled, Failure<std::convert::Infallible>> {
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     match kernel.handle::<D, _>(store, book, &sampled(10)).await? {
         Answer::Accepted(handled) => Ok(handled),
         Answer::Refused(rejected) => panic!("accepted, not refused {rejected:?}"),
@@ -437,7 +434,7 @@ async fn a_command_and_its_policy_step_each_commit_and_survive_reopening() {
         handler: "bookkeeping",
         stream: StreamRef::try_from(&account).unwrap(),
     };
-    assert_eq!(store.position(key).await.map(|at| at.next), Ok(2));
+    assert_eq!(store.position(key).await, Ok(2));
 }
 
 /// On a file: a policy step its target refuses, which its policy does not
@@ -495,15 +492,11 @@ async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
             handle::<toys::Account>(&store, &plain, book).await.unwrap();
         }
     }
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     for (round, expected) in [(0, Some(2)), (1, None)] {
         let store = open(&path).await.unwrap();
         let behind = crate::toys::every_behind();
-        let at = sampled(21 + round);
-        let caught = kernel.catch_up(&store, "bookkeeping", behind, &at).await;
+        let caught = kernel.catch_up(&store, "bookkeeping", behind).await;
         let positions: Vec<_> = (caught.unwrap().iter())
             .map(|c| c.position.unwrap_or_default().sequence)
             .collect();
@@ -669,16 +662,15 @@ async fn finding_what_is_behind_costs_per_stream_never_per_event() {
     let plain = Arc::new(toys::registry());
     let store = open_in_memory().await.unwrap();
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
-    let caught_up = async |seconds: i64| {
-        let when = sampled(seconds);
-        let caught = kernel.catch_up(&store, "bookkeeping", toys::every_behind(), &when);
+    let caught_up = async || {
+        let caught = kernel.catch_up(&store, "bookkeeping", toys::every_behind());
         caught.await.unwrap().len()
     };
     // Every stream caught up, then the cost of finding none behind.
-    let level = async |seconds: i64| {
-        let handed = caught_up(seconds).await;
+    let level = async || {
+        let handed = caught_up().await;
         let before = store.round_trips();
-        assert_eq!(caught_up(seconds + 1).await, 0, "level with every stream");
+        assert_eq!(caught_up().await, 0, "level with every stream");
         (handed, store.round_trips() - before)
     };
     let opened = async |from: u128, to: u128| {
@@ -688,14 +680,14 @@ async fn finding_what_is_behind_costs_per_stream_never_per_event() {
         }
     };
     opened(0, 20).await;
-    let (twenty, at_twenty) = level(20).await;
+    let (twenty, at_twenty) = level().await;
     opened(20, 40).await;
-    let (forty, at_forty) = level(30).await;
+    let (forty, at_forty) = level().await;
     for n in 0..40u128 {
         let book = toys::command(cover("account", n + 1), AccountCmd::Deposit(1).to_any()).id(2);
         handle::<toys::Account>(&store, &plain, book).await.unwrap();
     }
-    let (longer, at_longer) = level(40).await;
+    let (longer, at_longer) = level().await;
     assert_eq!((twenty, forty, longer), (20, 20, 40));
     assert!(at_forty > at_twenty, "per stream: {at_twenty}, {at_forty}");
     assert_eq!(at_longer, at_forty, "never per event");
@@ -736,11 +728,7 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_is_handed_its_tom
         handler: "quiet",
         stream,
     };
-    assert_eq!(
-        store.position(key).await.map(|at| at.next),
-        Ok(3),
-        "past the tombstone"
-    );
+    assert_eq!(store.position(key).await, Ok(3), "past the tombstone");
 }
 
 /// A store over connections the store crate's `connect` made to the file

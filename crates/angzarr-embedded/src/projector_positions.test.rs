@@ -19,11 +19,10 @@ use angzarr_proto::v1::{Cover, Snapshot};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, RetryableStatus};
 use crate::toys::prelude::*;
-use crate::toys::{at, cover, no_retries, nth, registry, Account};
+use crate::toys::{at, cover, letters, no_retries, nth, one_letter, registry, Account};
 use crate::v1::{CommandBook, EventPage};
 use crate::{
-    DeadLetterStore, Failure, Kernel, KernelError, MemoryDeadLetters, Position, PositionKey,
-    Registry, Slice, StoreError, StreamRef, Written,
+    Failure, Kernel, KernelError, PositionKey, Registry, Slice, StoreError, StreamRef, Written,
 };
 
 /// The projector's name: its position's handler.
@@ -140,15 +139,8 @@ fn handled(
     Result<crate::Answer, Failure<std::convert::Infallible>>,
     Vec<angzarr_bus::Failed>,
 ) {
-    let (log, reports) = (
-        Arc::new(MemoryDeadLetters::new()),
-        crate::toys::Reports::new(),
-    );
-    let kernel = Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries()),
-    );
+    let reports = crate::toys::Reports::new();
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let answered = crate::testing::Attended::new(kernel)
         .told(reports.told())
         .handle::<Account, _>(store, book, &at(seconds))
@@ -331,7 +323,7 @@ impl SnapshotStore for Faulted {
 }
 
 impl PositionStore for Faulted {
-    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         let due = {
             let mut at_seen = self.at_seen.lock().unwrap();
             if key.handler == SEEN && matches!(*at_seen, Some(AtSeen::FailsOn)) {
@@ -359,13 +351,6 @@ impl PositionStore for Faulted {
             }
             None => self.inner.position(key).await,
         }
-    }
-
-    async fn waiting(
-        &self,
-        handler: &str,
-    ) -> Result<Vec<(Cover, Position, Vec<crate::LetterId>)>, StoreError> {
-        self.inner.waiting(handler).await
     }
 }
 
@@ -445,12 +430,6 @@ fn a_gap_the_store_cannot_read_leaves_the_commit_owed_in_order() {
     assert_eq!(position(store.memory(), SEEN, &stream), 4);
 }
 
-/// Account 1's dead letters, as the store keeps them.
-fn letters(store: &MemoryStore) -> usize {
-    let stream = cover("account", 1);
-    store.dead_letters(sref(&stream)).ready().unwrap().len()
-}
-
 /// Why: another instance sharing the store can hand a commit's book and
 /// mark it before this one reads the mark; a mark at the book's end has
 /// been handed the book, so it is not handed again. (A mark exactly at the
@@ -467,10 +446,8 @@ fn a_book_another_instance_handed_is_not_handed_again() {
     assert_eq!(position(store.memory(), SEEN, &cover("account", 1)), 2);
 }
 
-/// Why: a retryable failure is not dead-lettered (as a step's is not),
-/// so nothing keeps the event: the mark must not move past it, and the
-/// book is handed again by the stream's next commit, before that commit's
-/// own.
+/// Why: the mark never moves past an event a projector failed on: it is
+/// handed again by the stream's next commit, before that commit's own.
 #[test]
 fn a_retryable_failure_leaves_the_book_owed() {
     let store = Faulted::default();
@@ -481,22 +458,21 @@ fn a_retryable_failure_leaves_the_book_owed() {
         failure.iter().any(|failed| failed.subscription == SEEN),
         "the projection's failure reported: {failure:?}"
     );
-    assert_eq!(letters(store.memory()), 0, "not dead-lettered");
+    assert_eq!(one_letter(store.memory()).failures, 1);
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
 
     sound(&store, &ours, nth(2), 2);
+    assert_eq!(letters(store.memory()), []);
     assert_eq!(seen.books(), [vec![0], vec![0], vec![1]], "handed again");
     assert_eq!(position(store.memory(), SEEN, &stream), 2);
 }
 
-/// Why: a projector's dead letter is kept in the write that moves its mark
-/// past the book, so a write the store refuses keeps neither: the book
-/// stays owed below the mark (at least once) and is handed again, in stream
-/// order, before the stream's next commit. Guards a mark past a book with no
-/// letter keeping it, and a letter of a book its projector then took.
+/// Why: a letter the store refuses is not kept, and nothing is lost by it:
+/// the event stays below the mark and is handed again, in stream order, with
+/// the stream's next commit. Guards a mark past an event with no letter.
 #[test]
-fn a_refused_mark_keeps_no_letter_and_hands_the_book_again() {
+fn a_refused_letter_leaves_the_event_to_be_handed_again() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).once();
     let ours = Arc::new(projecting(&seen));
@@ -515,12 +491,12 @@ fn a_refused_mark_keeps_no_letter_and_hands_the_book_again() {
     assert_eq!(
         refused,
         [(
-            angzarr_bus::Outcome::Held,
+            angzarr_bus::Outcome::Held { alert: true },
             "ANGZARR_REASON_STORE_UNAVAILABLE"
         )],
         "the store's refusal holds the book"
     );
-    assert_eq!(letters(store.memory()), 0, "no letter without its mark");
+    assert_eq!(letters(store.memory()), [], "no letter without its mark");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 0);
 
@@ -537,11 +513,8 @@ fn synced(
     book: CommandBook,
     seconds: i64,
 ) -> Result<crate::HandledSync, Failure<std::convert::Infallible>> {
-    let log = Arc::new(MemoryDeadLetters::new());
     let answer = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries()),
+        Settings::new(registry.clone()).on_retryable(no_retries()),
     ))
     .handle_sync(store, book, &[SEEN.to_string()], &at(seconds))
     .ready()?;
@@ -697,8 +670,8 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     assert_eq!(position(store.memory(), SEEN, &stream), 3);
 }
 
-/// Why: a named projector's failure that may pass is the caller's, never
-/// dead-lettered, so nothing keeps the events: its mark must not move past them. The
+/// Why: a named projector's failure is the caller's, and its event's letter is
+/// kept as any other's: its mark must not move past the events. The
 /// caller's resend (a DUPLICATE) hands them again and marks them; the
 /// stream's next commit then hands only its own.
 #[test]
@@ -707,11 +680,12 @@ fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
     let seen = Sequences::failing_on(0).retryable().once();
     let ours = Arc::new(projecting(&seen));
     synced(&store, &ours, nth(1), 1).err().expect("failed");
-    assert_eq!(letters(store.memory()), 0, "not dead-lettered");
+    assert_eq!(one_letter(store.memory()).failures, 1);
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
 
     synced(&store, &ours, nth(1), 2).expect("the resend");
+    assert_eq!(letters(store.memory()), []);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "marked");
     sound(&store, &ours, nth(2), 3);
     assert_eq!(seen.books(), [vec![0], vec![0], vec![1]]);

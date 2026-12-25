@@ -1,5 +1,5 @@
 //! What every caller of the kernel used to write around it, now the
-//! kernel's: a kernel with no log, a stream loaded as step 3 loads it, the
+//! kernel's: a stream loaded as step 3 loads it, the
 //! state a commit left (from the commit itself, with no read after it),
 //! the aggregate's own refusal typed, and a command shaped from the state
 //! and sent at the head it was shaped from, shaped again when it loses
@@ -20,12 +20,11 @@ type Recording = FaultyStore<MemoryStore>;
 use crate::toys::prelude::*;
 use crate::toys::{
     accepted, at, command, cover, ledger_root, no_retries, opened, refused, registry, Account,
-    AccountCmd, Bookkeeping, Edit, Ledger, Refused, LEDGER_LIMIT,
+    AccountCmd, Bookkeeping, Edit, Ledger, Refused,
 };
 use crate::v1::{CommandBook, Cover};
 use crate::{
-    Aggregate, Answer, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnRetryable,
-    Payload, Stream,
+    Aggregate, Answer, Failure, Handled, Kernel, KernelError, OnRetryable, Payload, Stream,
 };
 
 fn deposit(n: u128, cents: i64) -> CommandBook {
@@ -91,44 +90,6 @@ fn three_runs() -> OnRetryable {
             jitter: 0.0,
         },
     }
-}
-
-// ---------------------------------------------------------------- no log
-
-/// A kernel needs no dead-letter log: the store keeps each letter.
-#[test]
-fn a_kernel_with_no_log_still_keeps_the_dead_letters_its_steps_wrote() {
-    let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
-    let store = MemoryStore::new();
-    opened(&store, &registry, 1, 0);
-    let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
-        .ready();
-    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
-    let account = cover("account", 1);
-    let kept = crate::DeadLetterStore::dead_letters(&store, sref(&account));
-    assert_eq!(kept.ready().unwrap().len(), 1, "the refused step's letter");
-}
-
-#[test]
-fn a_kernel_given_a_log_writes_each_dead_letters_line_to_it() {
-    let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
-    let store = MemoryStore::new();
-    opened(&store, &registry, 1, 0);
-    let _ = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
-        .ready();
-    assert_eq!(log.lines().len(), 1);
-    assert!(log.lines()[0].starts_with(crate::DEAD_LETTER_PREFIX));
 }
 
 // ---------------------------------------------------------------- load
@@ -437,8 +398,7 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
         .unwrap();
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let failure = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
+    let failure = Kernel::new(Settings::new(registry.clone()))
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -452,7 +412,7 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
     };
     assert_eq!(coded.key, "REMOTE_REFUSED");
     assert_eq!(coded.code, Code::FailedPrecondition);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 // ---------------------------------------------------------------- shaped
@@ -583,7 +543,7 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
             cap: 3,
         })
     );
-    assert_eq!(failure.dead_letters(), &[]);
+    assert_eq!(crate::toys::letters(&store), []);
     assert_eq!(
         waits.waited(),
         [

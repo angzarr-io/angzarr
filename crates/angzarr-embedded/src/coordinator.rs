@@ -44,8 +44,8 @@
 //!    it is ABORTED `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE`.
 
 use angzarr_proto::v1::{
-    event_page, ComponentKind, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta,
-    EventPage, Sequence, Snapshot,
+    event_page, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta, EventPage, Sequence,
+    Snapshot,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
@@ -62,7 +62,6 @@ use prost_types::Timestamp;
 use super::aggregate::Aggregate;
 use super::catalog::Declares;
 use super::check::{Identified, Input, Malformed, Sampled};
-use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::error::{Failure, KernelError, UpcastError};
 use super::log;
 use super::payload::type_name;
@@ -503,16 +502,14 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
 /// another version than the registered one (C-0558:
 /// [`KernelError::RulesVersionMismatch`]), or a state of another type
 /// (C-0818: [`KernelError::StateTypeMismatch`]), is a handler bug: nothing
-/// kept, dead-lettered. The router catches a handler's panic, which may
+/// kept. The router catches a handler's panic, which may
 /// pass (UNAVAILABLE, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause
 /// ANGZARR_REASON_HANDLER_PANICKED). A bug ([`route::is_handler_fault`])
-/// fails it as [`KernelError::Router`], and `dead_letters` gets a line of
-/// its code and args.
+/// fails it as [`KernelError::Router`].
 pub(crate) async fn decide(
     command: &Contextual,
     sampled: &Sampled,
     registry: &Registry,
-    dead_letters: &dyn DeadLetterLog,
 ) -> Result<Decided, Failure<Rejected>> {
     let identified = &command.command;
     let aggregate = identified.aggregate();
@@ -529,11 +526,7 @@ pub(crate) async fn decide(
     let (answered, caught) = route::catching(|| request.dispatch(handler)).await;
     let answered = answered
         .map_err(route::from_handler)
-        .map_err(|error| failed(command, error, registry, dead_letters))?;
-    let dead_letter = |error: KernelError| {
-        dead_letter::write_command(dead_letters, registry.catalog(), identified, &error);
-        Err(Failure::Kernel(error))
-    };
+        .map_err(|error| failed(command, error))?;
     // The version first: the declarations an answer is checked against
     // are the registered build's (decision 14.146). Read after the answer:
     // a child described again is registered by its new descriptor before
@@ -543,17 +536,17 @@ pub(crate) async fn decide(
         .rules_version(aggregate)
         .unwrap_or_default();
     if answered.rules_version() != registered {
-        return dead_letter(KernelError::RulesVersionMismatch {
+        return Err(kernel(KernelError::RulesVersionMismatch {
             stream: Box::new(identified.cover().clone()),
             registered,
             reported: answered.rules_version().to_string(),
-        });
+        }));
     }
     let (accepted, rules_version) = match answered {
         Answer::Accepted(accepted, rules_version) => (accepted, rules_version),
         Answer::Refused(refusal, _) => {
             if let Err(undeclared) = declared(command, registry, &refusal) {
-                return Err(failed(command, undeclared, registry, dead_letters));
+                return Err(failed(command, undeclared));
             }
             return Err(Failure::Rejected(
                 Rejected::of(refusal).kept(caught.refusal),
@@ -561,7 +554,7 @@ pub(crate) async fn decide(
         }
     };
     if let Err(undeclared) = emitted(command, &request, registry, &accepted.events) {
-        return Err(failed(command, undeclared, registry, dead_letters));
+        return Err(failed(command, undeclared));
     }
     commuting(command, registry, &accepted.events).map_err(kernel)?;
     let mut accepted = accepted;
@@ -572,11 +565,11 @@ pub(crate) async fn decide(
         Some(registered) => {
             if let Some(state) = &accepted.state {
                 if type_name(&state.type_url) != registered.type_name {
-                    return dead_letter(KernelError::StateTypeMismatch {
+                    return Err(kernel(KernelError::StateTypeMismatch {
                         stream: Box::new(identified.cover().clone()),
                         registered: registered.type_name,
                         state_type: type_name(&state.type_url).to_string(),
-                    });
+                    }));
                 }
             }
         }
@@ -701,7 +694,7 @@ impl Request {
     ) -> Result<Answer, CodedError> {
         match self {
             Request::Handle(request) => {
-                let response = handler.handle(request, Deadline::NONE).await;
+                let response = route::guarded(|| handler.handle(request, Deadline::NONE)).await;
                 let response = response.map_err(|error| {
                     error.of_required(cpb::command_handler_service_calls::HANDLE)
                 })?;
@@ -716,7 +709,7 @@ impl Request {
                 })
             }
             Request::Record(request) => {
-                let response = handler.record(request, Deadline::NONE).await?;
+                let response = route::guarded(|| handler.record(request, Deadline::NONE)).await?;
                 Ok(Answer::Accepted(
                     response.accepted.unwrap_or_default(),
                     response.rules_version,
@@ -728,13 +721,8 @@ impl Request {
 
 /// The router's `error` for `command`, as the kernel fails it: a type the
 /// aggregate does not read named as sent (decision 14.39); else a router
-/// error, dead-lettered when it is a handler's bug.
-fn failed(
-    command: &Contextual,
-    error: CodedError,
-    registry: &Registry,
-    dead_letters: &dyn DeadLetterLog,
-) -> Failure<Rejected> {
+/// error.
+fn failed(command: &Contextual, error: CodedError) -> Failure<Rejected> {
     let identified = &command.command;
     let error = match AngzarrReason::from_str_name(&error.key) {
         Some(AngzarrReason::UnknownCommandType | AngzarrReason::NoFactHandler) => {
@@ -742,14 +730,7 @@ fn failed(
         }
         _ => error,
     };
-    match router_failure(identified, error) {
-        Failure::Kernel(KernelError::Router(coded)) if route::is_handler_fault(&coded) => {
-            let error = KernelError::Router(coded);
-            dead_letter::write_command(dead_letters, registry.catalog(), identified, &error);
-            Failure::Kernel(error)
-        }
-        failure => failure,
-    }
+    router_failure(identified, error)
 }
 
 /// The answer's events, kept from the stream's `head` on, each an aggregate
@@ -902,13 +883,11 @@ pub(crate) enum Forwarded {
 /// `command`, identified here, handed to the coordinator `elsewhere` that owns
 /// its stream (a command by `Handle`, a fact by `Record`, either
 /// provenance), and its answer in the kernel's terms: its events, under
-/// their delivery; its refusal, as a local handler's; or its failure, a
-/// handler's bug dead-lettered by its code and args as a local one is. An
+/// their delivery; its refusal, as a local handler's; or its failure. An
 /// answer naming no stream is for the command's.
 pub(crate) async fn forward(
     elsewhere: &dyn CommandHandlerCoordinatorService,
     command: &Identified,
-    dead_letters: &dyn DeadLetterLog,
 ) -> Result<Forwarded, Failure<Rejected>> {
     let answered = match command.to_remote_input() {
         Input::Command(book) => elsewhere.handle(&book, Deadline::NONE).await,
@@ -939,25 +918,7 @@ pub(crate) async fn forward(
                 _ => Forwarded::Applied(events),
             })
         }
-        Err(error) => {
-            let failure = router_failure(command, error);
-            if let Failure::Kernel(error @ KernelError::Router(coded)) = &failure {
-                let payload = dead_letter::rejected(command);
-                if let (true, Some(payload)) = (route::is_handler_fault(coded), payload) {
-                    dead_letter::write(
-                        dead_letters,
-                        payload,
-                        // Its kind is its coordinator's to say: unknown here.
-                        Component {
-                            name: command.aggregate(),
-                            kind: ComponentKind::Unspecified,
-                        },
-                        Cause::Kernel(error),
-                    );
-                }
-            }
-            Err(failure)
-        }
+        Err(error) => Err(router_failure(command, error)),
     }
 }
 

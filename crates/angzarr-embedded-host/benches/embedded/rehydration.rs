@@ -185,7 +185,6 @@ async fn catch_up_once(path: &Path) -> (Duration, u64, u64) {
         .expect("registers");
     let kernel = Attended::new(Kernel::new(Settings::new(Arc::new(registry))));
     let behind = Scope::Behind(CatchUpBehind { aggregate: None });
-    let sampled = aggregate::sampled();
     let start = Instant::now();
     let store = Arc::new(
         angzarr_store_sqlite::connect::to_write(path, &Default::default())
@@ -193,7 +192,7 @@ async fn catch_up_once(path: &Path) -> (Duration, u64, u64) {
             .map(SqliteStore::over)
             .expect("opens"),
     );
-    let caught = kernel.catch_up(&store, COUNTING, behind, &sampled).await;
+    let caught = kernel.catch_up(&store, COUNTING, behind).await;
     caught.expect("catches up");
     (
         start.elapsed(),

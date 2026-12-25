@@ -28,8 +28,7 @@
 //! Its failures (docs/design/ingesters.md §4):
 //!
 //! - **a Read or a Positions that fails** holds the feed, read again
-//!   after the retry delay, reported; never dead-lettered, since no record
-//!   failed. An advance refused with a sequencing fault
+//!   after the retry delay, reported. An advance refused with a sequencing fault
 //!   (`ANGZARR_REASON_POSITION_MOVED`, `_DISCONTINUOUS`, `_CONFLICT`)
 //!   asks the ingester where it is, and the
 //!   feed is read again from its answer;
@@ -361,11 +360,6 @@ impl<'h, S: Store> Ingest<'h, S> {
             let error = match recorded.await {
                 Ok(Handled::Applied(_)) => return Recorded::Applied,
                 Ok(Handled::Duplicate(..)) => return Recorded::Duplicate,
-                // The fact is recorded; what failed after it is its
-                // readers' own.
-                Err(Failure::Downstream(_) | Failure::Projection { .. }) => {
-                    return Recorded::Applied
-                }
                 Err(Failure::Kernel(error)) => error,
             };
             if !matches!(error.recovery(), Recovery::Retry) || attempt >= retries {

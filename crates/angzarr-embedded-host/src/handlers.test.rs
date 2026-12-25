@@ -1,32 +1,31 @@
 //! An App's event handlers run beside its calls, on tasks the host's spawner
 //! runs: a call's answer is its own commit, a failure is the handler's alone
-//! and waits for no further call, and a stop says what it left, which the next
-//! start goes on with.
+//! and kept as a letter until the event is handled, and what a stop left is
+//! handed with its stream's next event.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{Outcome, Report};
-use angzarr_embedded::angzarr_ports::{Cause, DeadLetterStore as _};
+use angzarr_embedded::angzarr_ports::{Cause, DeadLetterStore};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{CodedError, HandlerError, RetryableStatus};
 use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::testing::Logged;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, ProjectorDescriptor, RuntimeCondition,
 };
-use angzarr_embedded::{Any, Backoff, OnRetryable, Registry, Spawn, StoreError};
+use angzarr_embedded::{Any, Backoff, Letter, OnRetryable, Registry, Spawn, StoreError};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use tokio::sync::Notify;
 
 use crate::counted::{current, Living};
 use crate::seating::{
-    cover, held, pages, registry, sampled, seating, seating_descriptor, send, SAT_DOWN, SEATED,
+    cover, pages, registry, sampled, seating, seating_descriptor, send, SAT_DOWN, SEATED,
 };
 use crate::App;
 
@@ -128,14 +127,13 @@ struct Told(Arc<Mutex<Vec<(String, String, Outcome)>>>);
 
 impl Told {
     fn told(&self, report: &crate::report::Report<'_>) {
-        if let crate::report::Report::Served(Report::Failed(failed)) = report {
-            let said = (
-                failed.subscription.clone(),
-                failed.stream.aggregate.clone(),
-                failed.outcome,
-            );
-            self.0.lock().unwrap().push(said);
-        }
+        let crate::report::Report::Served(Report::Failed(failed)) = report;
+        let said = (
+            failed.subscription.clone(),
+            failed.stream.aggregate.clone(),
+            failed.outcome,
+        );
+        self.0.lock().unwrap().push(said);
     }
 
     fn all(&self) -> Vec<(String, String, Outcome)> {
@@ -185,6 +183,11 @@ async fn running(
         .expect("it starts")
 }
 
+/// Every letter `store` holds.
+async fn letters(store: &MemoryStore) -> Vec<Letter> {
+    store.letters(None, None, None, 10).await.expect("read")
+}
+
 /// The `n`th person seated at the table, by a call to `app`.
 async fn seat(app: &App<Arc<MemoryStore>>, n: u8) {
     let at = sampled(n);
@@ -216,8 +219,7 @@ async fn once_it_is_quiet_every_reaction_and_what_it_led_to_has_run() {
     let mut seen = view.seen();
     seen.sort();
     assert_eq!(seen, [SAT_DOWN, SEATED], "the view saw both");
-    let stopped = app.shutdown(Duration::ZERO).await;
-    assert_eq!(stopped.pending, []);
+    app.shutdown(Duration::ZERO).await;
 }
 
 /// Why: a read model that hangs cost every caller its answer while a call ran
@@ -240,11 +242,11 @@ async fn a_call_is_answered_while_a_handler_is_at_its_work() {
 }
 
 /// Why: a consumer reported a policy chain that stopped after one step with
-/// nothing logged. A failure that may pass is told to the host, held, on the
-/// stream it is about; no letter is written; and the step is run again, with
-/// no further call and no event, until it lands.
+/// nothing logged. An event that failed is told to the host on the stream it
+/// is about, and kept as a letter, there until the event is handled: with the
+/// stream's next event, both in order.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_held_stream_is_told_to_the_host_and_retried_with_no_further_call() {
+async fn a_failed_event_is_told_to_the_host_and_handled_with_the_streams_next() {
     let store = MemoryStore::new();
     let (failing, steps) = (Arc::new(Mutex::new(1)), Arc::new(Mutex::new(0)));
     let mut registry = registry();
@@ -264,45 +266,42 @@ async fn a_held_stream_is_told_to_the_host_and_retried_with_no_further_call() {
     app.quiet().await;
 
     let policy = seating_descriptor().name;
-    let held = (policy.clone(), "table".to_string(), Outcome::Held);
-    assert_eq!(told.all(), [held], "the host is told");
-    assert_eq!(*steps.lock().unwrap(), 2);
-    assert_eq!(pages(&store, &cover("player")).len(), 1, "it went on");
-    let lettered = store.dead_lettered("table").await;
-    assert_eq!(lettered, Ok(vec![]), "never lettered");
+    let failed = [Outcome::Tried, Outcome::DeadLettered]
+        .map(|outcome| (policy.clone(), "table".to_string(), outcome));
+    assert_eq!(told.all(), failed, "the host is told");
+    assert_eq!(letters(&store).await.len(), 1);
+    assert_eq!(pages(&store, &cover("player")).len(), 0);
+
+    seat(&app, 2).await;
+    app.quiet().await;
+    assert_eq!(*steps.lock().unwrap(), 3);
+    assert_eq!(pages(&store, &cover("player")).len(), 2, "both, once each");
+    assert_eq!(letters(&store).await, [], "handled: no letter of it");
+    assert_eq!(told.all(), failed, "no more to tell");
     app.shutdown(Duration::ZERO).await;
 }
 
-/// Why: a stream that waited on something away when the process ended may have
-/// no further event. The stop names it, the host told of it before, so
-/// no warning is given of it again; and the next start hands it on by itself.
+/// C-1477 (ruling 423): a start hands no event of itself. What had failed when
+/// the process stopped is handed with the stream's next event, before it.
 #[tokio::test(flavor = "multi_thread")]
-async fn what_waits_at_a_stop_is_named_and_handed_at_the_next_start() {
-    let (store, view, logged) = (MemoryStore::new(), View::default(), Logged::new());
+async fn what_failed_before_a_stop_is_handed_with_the_streams_next_event() {
+    let (store, view) = (MemoryStore::new(), View::default());
     let app = running(&store, viewed(&view), current()).await;
     view.failing.store(true, Ordering::SeqCst);
     seat(&app, 1).await;
-    assert!(held(&app, VIEW).await);
-    let stopped = logged.during(app.shutdown(Duration::ZERO)).await;
-    let [pending] = &stopped.pending[..] else {
-        panic!("one stream: {:?}", stopped.pending);
-    };
-    assert_eq!(
-        (pending.component.as_str(), &pending.stream),
-        (VIEW, &cover("table"))
-    );
-    assert!(
-        pending.saved && pending.known && pending.held.is_some(),
-        "{pending:?}"
-    );
-    let warned = logged.of(angzarr_embedded::log::BUS);
-    assert!(warned.is_empty(), "{warned:?}");
+    app.quiet().await;
+    app.shutdown(Duration::ZERO).await;
+    assert_eq!(letters(&store).await.len(), 1);
 
     view.failing.store(false, Ordering::SeqCst);
     view.seen.lock().unwrap().clear();
     let app = running(&store, viewed(&view), current()).await;
     app.quiet().await;
-    assert_eq!(view.seen(), [SEATED]);
+    assert!(view.seen().is_empty(), "a start hands nothing");
+    seat(&app, 2).await;
+    app.quiet().await;
+    assert_eq!(view.seen(), [SEATED, SEATED]);
+    assert_eq!(letters(&store).await, []);
     app.shutdown(Duration::ZERO).await;
 }
 
@@ -322,63 +321,46 @@ async fn an_app_shut_down_lets_its_store_go() {
     assert_eq!(held.strong_count(), 0, "the store is let go");
 }
 
-/// Why: work a stop cuts off was named nowhere, and a stream with no later
-/// event kept it for good. With no time given, the step that runs is cut off;
-/// its event and the one behind it are
-/// left, marked, logged in one line for the component, and told to the host.
+/// Why: a handler that never ends its step must not keep a host from stopping,
+/// nor be told of as having failed. With no time given, the step that runs is
+/// cut off, no other is begun and no letter is written; its event is handed
+/// again, first, with the stream's next.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_warns_of_what_it_left_undone() {
-    let (gate, logged) = (Arc::new(Notify::new()), Logged::new());
+async fn a_stop_cuts_off_the_step_that_runs_and_its_event_is_handed_again() {
+    let store = MemoryStore::new();
     let view = View {
-        busy: Some(Arc::clone(&gate)),
+        busy: Some(Arc::new(Notify::new())),
         ..View::default()
     };
-    let told = Arc::new(Mutex::new(Vec::new()));
-    let hears = Arc::clone(&told);
-    let app = App::builder(Arc::new(MemoryStore::new()), viewed(&view))
-        .spawn_on(current())
-        .on_serve_report(move |report| {
-            if let crate::report::Report::Unfinished(pending) = report {
-                hears.lock().unwrap().extend_from_slice(pending);
-            }
-        })
-        .start()
-        .await
-        .expect("it starts");
+    let app = running(&store, viewed(&view), current()).await;
     seat(&app, 1).await;
     begun(&view, 1).await;
     seat(&app, 2).await;
     // Told to stop with the first event at its work, which nothing ends.
-    let stopped = logged.during(app.shutdown(Duration::ZERO)).await;
-
+    let stop = app.shutdown(Duration::ZERO);
+    let stopped = tokio::time::timeout(Duration::from_secs(20), stop).await;
+    stopped.expect("it stops all the same");
     assert_eq!(view.seen().len(), 1, "no other step begins");
-    let [left] = &stopped.pending[..] else {
-        panic!("one stream: {:?}", stopped.pending);
-    };
-    assert_eq!((left.from, left.head), (Some(0), 2));
-    assert!(left.saved && !left.known && left.held.is_none(), "{left:?}");
-    assert_eq!(*told.lock().unwrap(), stopped.pending);
-    let warned = logged.of(angzarr_embedded::log::BUS);
-    let [line] = &warned[..] else {
-        panic!("one line: {warned:?}");
-    };
-    assert_eq!(line.level.to_string(), "WARN");
-    assert_eq!(line.field("component"), Some(VIEW));
-    let code = "angzarr-embedded-unfinished-at-shutdown";
-    assert_eq!(line.field("reason"), Some(code));
-    assert_eq!(
-        (line.field("count"), line.field("saved")),
-        (Some("1"), Some("1"))
-    );
+    assert_eq!(letters(&store).await, [], "cut off is not failed");
+
+    let view = View::default();
+    let app = running(&store, viewed(&view), current()).await;
+    seat(&app, 3).await;
+    app.quiet().await;
+    assert_eq!(view.seen(), [SEATED, SEATED, SEATED]);
+    app.shutdown(Duration::ZERO).await;
 }
 
 /// Why: a host that has shut down may move its store's file or end its
 /// runtime. No task it was asked to run for an open store may still be there:
-/// not a handler's, a held one's included, nor the store's own watch.
+/// not a handler's, one at its work included, nor the store's own watch.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shutdown_leaves_no_task_of_an_open_store_running() {
-    let (view, living) = (View::default(), Living::default());
-    view.failing.store(true, Ordering::SeqCst);
+    let living = Living::default();
+    let view = View {
+        busy: Some(Arc::new(Notify::new())),
+        ..View::default()
+    };
     let app = running(
         &MemoryStore::new(),
         registered(&view),
@@ -386,7 +368,7 @@ async fn a_shutdown_leaves_no_task_of_an_open_store_running() {
     )
     .await;
     seat(&app, 1).await;
-    assert!(held(&app, VIEW).await);
+    begun(&view, 1).await;
     assert!(living.0.load(Ordering::SeqCst) > 0);
     app.shutdown(Duration::ZERO).await;
     // A task ends just after what it answers.
@@ -431,6 +413,6 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     faulty.refuse_writes(None);
     app.quiet().await;
     assert!(app.runtime_readiness().conditions.is_empty());
-    assert_eq!(app.shutdown(Duration::ZERO).await.pending, []);
+    app.shutdown(Duration::ZERO).await;
     writer.shutdown(Duration::ZERO).await;
 }

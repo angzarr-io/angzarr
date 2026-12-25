@@ -86,10 +86,10 @@ fn a_call_has_its_answer_once_the_handlers_have_handled_it() {
     }
 }
 
-/// Why: a test counts attempts, so a held stream has one in each call, and
-/// what it owes is handed by the next start.
+/// Why: a test counts attempts, so a stream stopped at an event has one in
+/// each call, and goes on when it is told of again.
 #[test]
-fn a_held_stream_has_one_attempt_in_a_call_and_goes_on_at_the_next_start() {
+fn a_stopped_stream_has_one_attempt_in_a_call_and_goes_on_when_told_again() {
     let (store, view) = (MemoryStore::new(), View::default());
     view.0.lock().unwrap().away = true;
     let reports = Reports::new();
@@ -101,7 +101,9 @@ fn a_held_stream_has_one_attempt_in_a_call_and_goes_on_at_the_next_start() {
     assert_eq!(reports.failed().len(), 1);
 
     view.0.lock().unwrap().away = false;
-    kernel.take_up(&store).ready().expect("started");
+    let account = [cover("account", 1)];
+    let told = kernel.told_of(&store, &account);
+    told.ready().expect("tried again");
     assert_eq!(view.0.lock().unwrap().applied, [0]);
 }
 
@@ -117,10 +119,10 @@ fn a_catch_up_and_a_commit_at_once_hand_each_event_once() {
         handled.ready().expect("handled");
     }
     let kernel = attending(&view);
-    let (four, late) = (at(4), at(5));
+    let four = at(4);
     let both = async {
         let bare = kernel.kernel();
-        let caught = bare.catch_up(&store, VIEW, every_behind(), &late);
+        let caught = bare.catch_up(&store, VIEW, every_behind());
         let handled = bare.handle::<Account, _>(&store, nth(4), &four);
         let (caught, handled) = tokio::join!(caught, handled);
         (caught.is_ok(), handled.is_ok())

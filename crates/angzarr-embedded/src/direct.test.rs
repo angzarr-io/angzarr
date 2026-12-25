@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{BoxFuture, Position, PositionKey, Waiting};
+use angzarr_ports::BoxFuture;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 use crate::angzarr_router::cpb::handle_response::Answer as Decision;
@@ -59,6 +59,8 @@ fn value_of(any: &Any) -> u64 {
 pub(super) enum Does {
     Takes,
     Refuses,
+    /// Its business code panics.
+    Panics,
     /// It cannot be reached.
     Away,
     /// It never answers.
@@ -132,6 +134,7 @@ impl Desk {
                 events: vec![message(&aggregate, "Done", value)],
                 state: None,
             })),
+            Does::Panics => panic!("the target's code panics"),
             Does::Refuses => Ok(Decision::Refused(message(&aggregate, "No", value))),
             Does::Away => Err(CodedError::retryable_bug(
                 RetryableStatus::Unavailable,
@@ -433,8 +436,9 @@ impl angzarr_ports::Spawn for Process {
 /// process.
 pub(super) struct World {
     pub(super) desk: Arc<Desk>,
-    store: Arc<FaultyStore<MemoryStore>>,
+    pub(super) store: Arc<FaultyStore<MemoryStore>>,
     kernel: Kernel,
+    pub(super) reports: crate::toys::Reports,
     /// What each policy was asked for, by name.
     asked: HashMap<&'static str, Shared<Vec<u64>>>,
 }
@@ -446,8 +450,7 @@ pub(super) struct Live {
 }
 
 impl Live {
-    /// The process ends where it stands: nothing it was doing goes on, and
-    /// nothing is saved at its end.
+    /// The process ends where it stands: nothing it was doing goes on.
     pub(super) async fn crash(self) {
         let tasks = std::mem::take(&mut *self.process.0.lock().unwrap());
         // All at once, or a task still up goes on with another's stream.
@@ -471,7 +474,7 @@ impl World {
     }
 
     /// Each message sent again up to `retries` times within its event's step.
-    fn trying(retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
+    pub(super) fn trying(retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
         World::over(Registry::new(), retries, rules)
     }
 
@@ -504,13 +507,13 @@ impl World {
             ..OnRetryable::default()
         };
         let settings = Settings::new(registry)
-            .log_with(Arc::new(crate::MemoryDeadLetters::new()))
             .on_retryable(burst)
             .time_with(Arc::new(Clock));
         World {
             desk,
             store: Arc::new(FaultyStore::new(MemoryStore::new())),
             kernel: Kernel::new(settings),
+            reports: crate::toys::Reports::new(),
             asked,
         }
     }
@@ -530,10 +533,9 @@ impl World {
             spawn: &process,
             retry: RETRY,
             conditions: &RuntimeConditions::new(),
-            told: Arc::new(|_: &angzarr_bus::Report<'_>| {}),
+            told: self.reports.told(),
         };
         let handlers = EventHandlers::start(&self.kernel, store, &on);
-        handlers.take_up().await.expect("the marks are read");
         Live { handlers, process }
     }
 
@@ -553,6 +555,17 @@ impl World {
         let when = at(1000 + value as i64 + 100 * n as i64);
         let handled = self.kernel.handle_any(store, book, &when).await;
         crate::toys::accepted(handled.expect("handled"));
+    }
+
+    /// A client's `Do` of `value` to `stream`, however it ends.
+    pub(super) async fn sends(
+        &self,
+        stream: &Cover,
+        value: u64,
+    ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
+        let payload = message(&stream.aggregate, "Do", value);
+        let book = CommandBook::command(stream.clone(), payload);
+        self.kernel.handle_any(&*self.store, book, &at(1000)).await
     }
 
     /// [`World::records`] of the order `n`, by a caller who waits until
@@ -577,33 +590,42 @@ impl World {
         self.asked[name].lock().unwrap().clone()
     }
 
-    /// Where [`POLICY`] stands on the order `n`.
-    fn stands(&self, n: u128) -> Position {
-        let stream = cover("order", n);
-        let (handler, stream) = (POLICY, sref(&stream));
-        let at = self.store.inner().position(PositionKey { handler, stream });
-        at.ready().expect("read")
-    }
-
     /// The next sequence of the order `n` that [`POLICY`] has yet to handle.
     pub(super) fn stands_at(&self, n: u128) -> u64 {
-        self.stands(n).next
+        crate::toys::position(self.store.inner(), POLICY, &cover("order", n))
+    }
+
+    /// The one dead letter there is: the sequence of its event, what it last
+    /// failed for, and how often it has.
+    #[track_caller]
+    pub(super) fn letter(&self) -> (u64, String, u32) {
+        let letter = crate::toys::one_letter(self.store.inner());
+        let last = crate::toys::last_code(&letter).to_string();
+        (letter.event.plain_sequence(), last, letter.failures)
+    }
+
+    /// Every dead letter there is.
+    pub(super) fn letters(&self) -> Vec<crate::Letter> {
+        crate::toys::letters(self.store.inner())
+    }
+
+    /// How often a person was told that something is wrong.
+    pub(super) fn alerts(&self) -> usize {
+        use angzarr_bus::Outcome::{DeadLettered, Held, Tried};
+        let failed = self.reports.failed().into_iter();
+        let alerts = failed.filter(|failed| match failed.outcome {
+            Tried | Held { alert: false } => false,
+            Held { alert: true } | DeadLettered => true,
+        });
+        alerts.count()
     }
 
     /// [`POLICY`] brought up to date on the order `n`, by a caller who waits.
-    async fn caught_up(&self, n: u128) -> CatchUpOutcome {
+    pub(super) async fn caught_up(&self, n: u128) -> CatchUpOutcome {
         let scope = crate::toys::Scope::Stream(cover("order", n));
-        let when = at(99);
-        let caught = (self.kernel).catch_up(&*self.store, POLICY, scope, &when);
+        let caught = (self.kernel).catch_up(&*self.store, POLICY, scope);
         let caught = tokio::time::timeout(HOUR, caught).await;
         caught.expect("answered").expect("caught up")[0].outcome()
-    }
-}
-
-fn at_rest(next: u64) -> Position {
-    Position {
-        next,
-        waiting: None,
     }
 }
 
@@ -617,31 +639,23 @@ fn at_rest(next: u64) -> Position {
 async fn an_earlier_events_messages_are_answered_before_a_later_event_is_handed() {
     let world = World::of([noting()]);
     let stock = cover("stock", 7);
-    world.desk.answers(&stock, [Does::Away; 3]);
+    world.desk.answers(&stock, [Does::Away; 9]);
     let live = world.started().await;
     world.records("order", 1, 10).await;
     world.records("order", 1, 11).await;
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
     assert!(!world.asked(POLICY).contains(&11), "the later one waits");
-    let away = Waiting::Target {
-        code: AngzarrReason::UnhandledHandlerError
-            .as_str_name()
-            .to_string(),
-        target: "stock".to_string(),
-    };
-    let held = Position {
-        next: 0,
-        waiting: Some(away),
-    };
-    assert_eq!(world.stands(1), held, "and says whom it waits for");
+    assert_eq!(world.stands_at(1), 0);
 
+    world.desk.answers(&stock, []);
     world.records("order", 1, 12).await;
     live.quiet().await;
     let reached = world.desk.reached(&stock);
-    let values: Vec<u64> = reached.iter().map(|one| one.value).collect();
-    assert_eq!(values, [10, 10, 10, 10, 11, 12]);
+    let mut values: Vec<u64> = reached.iter().map(|one| one.value).collect();
+    values.dedup();
+    assert_eq!(values, [10, 11, 12]);
     assert_eq!(world.recorded("stock", 7), [10, 11, 12]);
-    assert_eq!(world.stands(1), at_rest(3));
+    assert_eq!(world.stands_at(1), 3);
 }
 
 // ------------------------------------------------------------- the refusal
@@ -660,15 +674,18 @@ async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
     let live = world.started().await;
     let order = cover("order", 1);
     (world.desk).answers(&cover("stock", 7), std::iter::repeat_n(Does::Refuses, 9));
-    (world.desk).answers(&order, [Does::Takes, Does::Away, Does::Away]);
+    let away = std::iter::repeat_n(Does::Away, 9);
+    (world.desk).answers(&order, std::iter::once(Does::Takes).chain(away));
     world.records("order", 1, 10).await;
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
-    assert_eq!(world.stands(1).next, 0, "not past the order's event");
+    assert_eq!(world.stands_at(1), 0, "not past the order's event");
 
+    world.desk.answers(&order, []);
+    world.records("order", 1, 11).await;
     live.quiet().await;
-    assert_eq!(world.recorded("order", 1), [10, 99], "declined, once");
+    assert_eq!(world.recorded("order", 1), [10, 11, 99], "declined, once");
     assert_eq!(world.recorded("stock", 7), []);
-    assert_eq!(world.stands(1), at_rest(2));
+    assert_eq!(world.stands_at(1), 3);
 }
 
 // --------------------------------------------------------------- the crash
@@ -688,7 +705,7 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
     let waited = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
     waited.expect_err("the second message is on its way");
     assert_eq!(world.recorded("stock", 7), [10]);
-    assert_eq!(world.stands(1), at_rest(0), "not handled");
+    assert_eq!(world.stands_at(1), 0, "not handled");
     live.crash().await;
 
     let live = world.started().await;
@@ -704,7 +721,7 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
     }
     let eighth = world.desk.reached(&cover("stock", 8));
     assert_eq!(eighth[0].id, eighth[1].id, "sent again under its id");
-    assert_eq!(world.stands(1), at_rest(2));
+    assert_eq!(world.stands_at(1), 2);
 }
 
 /// Why (C-1495): the narrowest stop: every message taken, and the position not
@@ -723,14 +740,14 @@ async fn after_a_crash_before_the_position_is_saved_nothing_is_recorded_twice() 
     live.crash().await;
     world.store.fail([]);
     assert_eq!(world.recorded("stock", 7), [10]);
-    assert_eq!(world.stands(1), at_rest(0), "and nothing says so");
+    assert_eq!(world.stands_at(1), 0, "and nothing says so");
 
     let live = world.started().await;
     world.records("order", 1, 11).await;
     live.quiet().await;
     assert_eq!(world.asked(POLICY), [10, 10, 11]);
     assert_eq!(world.recorded("stock", 7), [10, 11]);
-    assert_eq!(world.stands(1), at_rest(2));
+    assert_eq!(world.stands_at(1), 2);
 }
 
 // ------------------------------------------------------- one message fails
@@ -759,34 +776,7 @@ async fn of_three_messages_only_the_one_that_failed_is_sent_again() {
         assert_eq!(world.recorded("stock", n), [10], "stock {n}");
     }
     assert_eq!(world.asked(POLICY), [10], "asked nothing meanwhile");
-    assert_eq!(world.stands(1), at_rest(1));
-}
-
-/// Why (C-2289): an outage longer than the few tries has the whole event
-/// handed again. The others' messages were taken long since, and must not
-/// be recorded a second time; until the last is taken, the event is not
-/// handled.
-#[tokio::test(start_paused = true)]
-async fn a_message_that_keeps_failing_holds_its_event_and_no_other_message() {
-    let world = World::of([three()]);
-    let eighth = cover("stock", 8);
-    world.desk.answers(&eighth, [Does::Away; 3]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
-    assert_eq!(world.stands(1).next, 0);
-    assert_eq!(world.recorded("stock", 7), [10]);
-    assert_eq!(world.recorded("stock", 9), [10]);
-    assert_eq!(world.recorded("stock", 8), []);
-
-    live.quiet().await;
-    for n in [7, 8, 9] {
-        assert_eq!(world.recorded("stock", n), [10], "stock {n}");
-    }
-    let reached = world.desk.reached(&eighth);
-    assert_eq!(reached.len(), 4);
-    assert!(reached.iter().all(|one| one.id == reached[0].id));
-    assert_eq!(world.stands(1), at_rest(1));
+    assert_eq!(world.stands_at(1), 1);
 }
 
 // ------------------------------------------------- what a target can answer
@@ -809,15 +799,16 @@ async fn a_status_is_no_answer_to_a_command_and_its_event_is_not_handled() {
         let rule = rule.refused(|_| panic!("a failure is no refusal"));
         let world = World::of([rule]);
         let stock = cover("stock", 7);
-        world.desk.answers(&stock, [Does::Fails(status, key); 2]);
+        world.desk.answers(&stock, [Does::Fails(status, key); 9]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
         assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held, "{key}");
-        assert_eq!(world.stands(1).next, 0, "{key}");
+        assert_eq!(world.stands_at(1), 0, "{key}");
         assert_eq!(world.recorded("stock", 7), [], "{key}");
         world.desk.answers(&stock, []);
+        world.records("order", 1, 11).await;
         live.quiet().await;
-        assert_eq!(world.recorded("stock", 7), [10], "{key}");
+        assert_eq!(world.recorded("stock", 7), [10, 11], "{key}");
     }
 }
 
@@ -846,7 +837,7 @@ async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
         world.records("order", 1, 11).await;
         live.quiet().await;
         assert_eq!(world.asked(POLICY), [10, 11], "{key}");
-        assert_eq!(world.stands(1), at_rest(2), "{key}");
+        assert_eq!(world.stands_at(1), 2, "{key}");
         assert_eq!(world.desk.reached(&cover("stock", 7)).len(), 1, "{key}");
         let told = logged.of(target);
         assert_eq!(told.len(), 1, "{key} at {target}");
@@ -888,7 +879,7 @@ async fn a_target_that_moved_is_told_of_each_time_and_exhausts_no_stack() {
     let every: Vec<u64> = (1..=MOVES).rev().collect();
     assert_eq!(*told.lock().unwrap(), every);
     assert_eq!(world.recorded("stock", 7), [10]);
-    assert_eq!(world.stands(1), at_rest(1));
+    assert_eq!(world.stands_at(1), 1);
 }
 
 /// What a refusal callback was told of a target that moved: the sequence the
@@ -957,7 +948,10 @@ async fn a_command_sent_again_after_its_target_moved_is_recorded_once_over_two_r
     let moving = Moving::new();
     let hold = |sequence| expecting(sequence, does("stock", 7, 10));
     let rule = following(
-        move |_, _| vec![hold(0), notes("stock", 8, 10)],
+        move |value, _| match value {
+            10 => vec![hold(0), notes("stock", 8, 10)],
+            _ => Vec::new(),
+        },
         moving.moves(2),
         move |actual| vec![hold(actual)],
     );
@@ -967,10 +961,12 @@ async fn a_command_sent_again_after_its_target_moved_is_recorded_once_over_two_r
     let live = world.started().await;
     world.records("order", 1, 10).await;
     live.quiet().await;
-    assert_eq!(world.asked(POLICY), [10, 10], "two rounds");
+    world.records("order", 1, 11).await;
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10, 10, 11], "two rounds");
     assert_eq!(world.recorded("stock", 7), [1, 2, 10], "held once");
     assert_eq!(world.recorded("stock", 8), [10]);
-    assert_eq!(world.stands(1), at_rest(1));
+    assert_eq!(world.stands_at(1), 2);
 }
 
 /// Why (ruling 437, C-1495): an answer to a moved target may hold more than one
@@ -991,7 +987,7 @@ async fn each_command_of_an_answer_to_a_moved_target_keeps_an_id_of_its_own() {
     world.records("order", 1, 10).await;
     live.quiet().await;
     assert_eq!(world.recorded("stock", 7), [10, 20]);
-    assert_eq!(world.stands(1), at_rest(1));
+    assert_eq!(world.stands_at(1), 1);
 }
 
 // ---------------------------------------------------------------- the stop
@@ -1021,9 +1017,8 @@ async fn a_stop_ends_in_time_whatever_the_target_does() {
             tokio::task::yield_now().await;
             tokio::time::advance(HOUR).await;
         };
-        let (left, ()) = tokio::join!(stopping, passing);
-        assert_eq!(left.len(), 1, "{does:?}: it says what is left");
-        assert_eq!(world.stands(1).next, 0, "{does:?}");
+        tokio::join!(stopping, passing);
+        assert_eq!(world.stands_at(1), 0, "{does:?}");
         assert_eq!(world.recorded("stock", 7), [], "{does:?}");
     }
 }
@@ -1073,10 +1068,10 @@ where
         world.desk.answers(stream, [Does::Meets]);
     }
     let live = world.started_over(&store).await;
-    let (kernel, when) = (&world.kernel, at(99));
+    let kernel = &world.kernel;
     let begun = |name: &'static str, from: &Cover| {
         let scope = crate::toys::Scope::Stream(from.clone());
-        kernel.catch_up(&*store, name, scope, &when)
+        kernel.catch_up(&*store, name, scope)
     };
     let (order, stock) = tokio::join!(
         begun(POLICY, &streams[0]),

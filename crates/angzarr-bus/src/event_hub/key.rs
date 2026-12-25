@@ -7,7 +7,7 @@ use angzarr_proto::v1::Cover;
 /// A stream, named the one way: an aggregate, a root of 16 bytes, and an
 /// edition that is never the empty text, the main timeline having none.
 ///
-/// Whatever tells of a stream (a commit, a feed, a mark read back) is turned
+/// Whatever tells of a stream (a commit, a feed, a caller) is turned
 /// into one before the hub keeps anything by it, so a stream has one entry
 /// however it was spelled, and one that is no stream is refused where it came
 /// in.

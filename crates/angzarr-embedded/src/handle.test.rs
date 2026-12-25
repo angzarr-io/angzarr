@@ -21,14 +21,12 @@ use crate::angzarr_router::error::CodedError;
 use crate::toys::prelude::*;
 use crate::v1::event_meta::Causation;
 use crate::v1::{command_cause, CommandBook, EventMeta, EventRef, Produced, Sequence};
-use crate::{
-    ids, Failure, Kernel, KernelError, MemoryDeadLetters, Payload, Recovery, Step, StepError,
-};
+use crate::{ids, Failure, Kernel, KernelError, Payload, Recovery};
 
 use crate::toys::{
-    accepted, at, command, cover, cover_in, ledger, ledger_root, opened, payloads, registry,
-    stored, triggered, two_ledgers, two_ledgers_root, Account, AccountCmd, Bookkeeping, Edit,
-    Ledger, TwoLedgers, Unlucky, LEDGER_LIMIT,
+    accepted, assert_letter, at, command, cover, cover_in, ledger, ledger_root, one_letter, opened,
+    payloads, registry, stored, triggered, two_ledgers, two_ledgers_root, Account, AccountCmd,
+    Bookkeeping, Edit, Ledger, TwoLedgers, Unlucky, LEDGER_LIMIT,
 };
 
 /// Event `sequence` of `stream`, as a cause names it.
@@ -85,10 +83,7 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -133,26 +128,18 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
 
 /// A policy step its target refuses with a typed refusal reaches the
 /// policy's ONE HandleRefusal callback (decision 14.89); a policy that does not
-/// translate answers a bug, ANGZARR_REASON_NO_REFUSAL_HANDLER: the call
-/// fails with the path to the step, but rolls nothing back, the command's
-/// commit stands. What the callback was handed is dead-lettered whole, as
-/// rejected_refusal (decision 14.151; C-1108): the trigger's book, the
-/// refused command as it was sent and the refusal, so a redrive re-runs
-/// that callback, never the command; the policy's stream is parked at
-/// the trigger, and nothing runs it again: a retry of
-/// the command is a duplicate, and owes nothing.
+/// translate answers a bug, ANGZARR_REASON_NO_REFUSAL_HANDLER. The command's
+/// commit stands, and the trigger is the letter: its handler stays at it, and
+/// a retry of the command, a duplicate, has nothing run again.
 #[test]
-fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is_dead_lettered() {
+fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -188,26 +175,12 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
         [],
         "the step landed nothing"
     );
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "the refused step, dead-lettered");
-    assert!(lines[0].starts_with(crate::DEAD_LETTER_PREFIX));
-    let letter = crate::toys::one_letter(log.letters());
     let why = crate::toys::reason(
         "ANGZARR_REASON_NO_REFUSAL_HANDLER",
         &[("command_type", "/toy.ledger.cmd.v1.Record")],
     );
-    crate::toys::assert_letter(&letter, crate::v1::ComponentKind::Policy, &why, 0);
-    // The trigger's events: the whole step is what failed.
-    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(trigger)) = &letter.payload
-    else {
-        panic!("the trigger's events: {letter:?}");
-    };
-    assert_eq!(trigger.cover.as_ref(), Some(&cover("account", 1)));
-    assert!(
-        trigger.pages.iter().any(|page| page.plain_sequence() == 2),
-        "the triggering deposit: {trigger:?}"
-    );
-    assert_eq!(letter.source_component, "bookkeeping");
+    let letter = one_letter(&store);
+    assert_letter(&letter, ("bookkeeping", &cover("account", 1), 2), &why);
     assert_eq!(
         position(&store, "bookkeeping", &cover("account", 1)),
         before,
@@ -220,7 +193,7 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
         .unwrap();
     assert!(matches!(accepted(retried), crate::Handled::Duplicate(..)));
     assert_eq!(pages(&store, &ledger_cover()), [], "nothing run again");
-    assert_eq!(log.lines().len(), 1);
+    assert_eq!(one_letter(&store), letter);
 }
 
 /// Each ledger entry under [`DEEP`] cents → one more cent on a ledger of
@@ -278,23 +251,15 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
     registry.declared_policy(Bookkeeping).unwrap();
     registry.declared_policy(Deeper).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
-    let handled = kernel
+    kernel
         .handle::<Account, _>(&store, deposit(3, 1), &at(30))
         .ready()
         .unwrap();
-    assert_eq!(
-        accepted(handled).dead_letters(),
-        [],
-        "nothing for its depth"
-    );
     let deepest = crate::v1::Cover {
         aggregate: "ledger".to_string(),
         root: Some(ids::compute_root("ledger", &DEEP.to_string()).unwrap()),
@@ -313,7 +278,7 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
         u32::try_from(DEEP).unwrap(),
         "one deeper per step: bookkeeping at 1, then one per cent"
     );
-    assert!(log.lines().is_empty(), "no letter: {:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// The kernel measures what an operator alerts on (the metrics port):
@@ -362,8 +327,7 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
 /// (INVALID_ARGUMENT), and nothing is written, no letter either.
 #[test]
 fn an_input_that_names_an_edition_is_refused_and_records_nothing() {
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(Arc::new(registry())).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(Arc::new(registry())));
     let store = MemoryStore::new();
     let stream = cover_in("account", 1, "what-if");
     let open = command(stream.clone(), AccountCmd::Open.to_any());
@@ -389,7 +353,7 @@ fn an_input_that_names_an_edition_is_refused_and_records_nothing() {
         assert_eq!(failure.recovery(), Recovery::Invalid);
     }
     assert_eq!(streams(&store), [], "nothing written");
-    assert!(log.lines().is_empty(), "nothing dead-lettered");
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// A read of a stream that names an edition is refused as an input to it
@@ -452,10 +416,7 @@ fn a_hand_written_policy_translates_no_refusal() {
 #[test]
 fn a_book_for_another_aggregate_is_refused() {
     let registry = Arc::new(registry());
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     let failure = kernel
         .handle::<Ledger, _>(
@@ -485,10 +446,7 @@ fn each_step_loads_what_the_steps_before_it_committed() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -597,12 +555,9 @@ fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -662,12 +617,9 @@ fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -683,13 +635,14 @@ fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it
         failed[0]
             .cause
             .to_string()
-            .contains("angzarr-embedded-projector-panicked"),
+            .contains("ANGZARR_REASON_HANDLER_PANICKED"),
         "{failed:?}"
     );
     assert_eq!(deposits.seen(), [25], "the projector after it ran");
     let tries = panicked.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(tries, 4, "the first, and the default three more");
-    assert!(log.letters().is_empty(), "a crash that may pass");
+    assert_eq!(tries, 3, "the default");
+    let letter = one_letter(&store);
+    assert_eq!((&*letter.handler, letter.failures), ("boom", 3));
 }
 
 /// A projector that counts the tombstones it is handed.
@@ -744,10 +697,7 @@ fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
         .handler_projector(&["account"], seen.clone())
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 5);
 
@@ -814,10 +764,7 @@ fn projectors_run_after_commit_over_their_sources_streams() {
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -869,10 +816,7 @@ fn a_duplicate_runs_no_projector_and_commits_nothing() {
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &Arc::new(crate::toys::registry()), 1, 0);
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
@@ -895,10 +839,7 @@ fn handle_is_a_send_future_over_a_send_store() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let handled = send(kernel.handle::<Account, _>(&store, deposit(3, 25), &at(30)))
@@ -953,24 +894,19 @@ impl crate::toys::DeclaredPolicy for DepositsOnly {
     ];
 }
 
-/// A policy's error is a bug its step cannot run past: the step is
-/// dead-lettered with the error's code as its reason and its args, never
-/// its English, the call fails downstream with it as
-/// [`StepError::PolicyFailed`], a defect (not a business rejection), and
-/// the policy's position stays at the trigger, its letter parking the
-/// stream. The command's commit stands.
+/// C-1158: a policy's error is a bug its step cannot run past: the event is
+/// dead-lettered with the error's code as its reason and its args, never its
+/// English, a defect (not a business rejection), and the policy's position
+/// stays at it. The command's commit stands.
 #[test]
-fn a_policys_error_dead_letters_its_step_and_parks_its_stream() {
+fn a_policys_error_dead_letters_its_event() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -992,203 +928,23 @@ fn a_policys_error_dead_letters_its_step_and_parks_its_stream() {
         Some(angzarr_proto::google::rpc::Code::Internal),
         "a defect, alertable, not a business refusal"
     );
-    assert_eq!(failed.outcome, angzarr_bus::Outcome::DeadLettered, "parked");
+    assert_eq!(failed.outcome, angzarr_bus::Outcome::DeadLettered);
     assert_eq!(
         slice(&store, &cover("account", 1)).next_sequence,
         before + 1,
         "the command's deposit committed, and stays"
     );
     assert_eq!(pages(&store, &ledger_cover()), [], "the step sent nothing");
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "the failed step, dead-lettered: {lines:?}");
-    assert!(lines[0].starts_with(crate::DEAD_LETTER_PREFIX));
-    assert!(
-        lines[0].contains("unlucky: ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=toy-unlucky-deposit cause.cents=13"),
-        "the policy, its bug's key, its error's code as the cause, and its args: {}",
-        lines[0]
-    );
-    // A policy's error is a handler's bug, keyed as the router keys one;
-    // the trigger is the payload, processing_failed, never retried, not
-    // transient (decision 14.48).
-    let letter = crate::toys::one_letter(log.letters());
     let reason = crate::toys::reason(
         "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
         &[("cause", "toy-unlucky-deposit"), ("cause.cents", "13")],
     );
-    crate::toys::assert_letter(&letter, crate::v1::ComponentKind::Policy, &reason, 0);
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
-                if book.cover == Some(cover("account", 1))
-        ),
-        "{letter:?}"
-    );
-    assert!(
-        !lines[0].contains("cannot happen"),
-        "no English: {}",
-        lines[0]
-    );
+    let at_trigger = ("unlucky", &cover("account", 1), before);
+    assert_letter(&one_letter(&store), at_trigger, &reason);
     assert_eq!(
         position(&store, "unlucky", &cover("account", 1)),
         before,
         "at the trigger it failed on"
-    );
-    let account = cover("account", 1);
-    let mark = crate::DeadLetterStore::park_mark(&store, "unlucky", sref(&account));
-    assert_eq!(mark.ready().unwrap().len(), 1, "parked by its letter");
-}
-
-/// A policy's error is dead-lettered
-/// and reported as the policy's bug, INTERNAL, but the policy's
-/// position stays at the trigger and its letter parks the stream
-/// (decision 14.163): a resume hands the parked trigger nothing again, no
-/// second run and no second letter, until an operator clears the letter.
-#[test]
-fn a_policys_error_parks_its_stream() {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(Unlucky).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
-    let store = MemoryStore::new();
-    opened(&store, &plain, 1, 0);
-    crate::toys::caught_up(&store, &registry, &cover("account", 1));
-    let held = position(&store, "unlucky", &cover("account", 1));
-
-    kernel
-        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
-        .ready()
-        .expect("the policy's error is the bus's report, not the call's answer");
-    let failed = crate::toys::one_failure(&reports, "unlucky");
-    assert_eq!(
-        (failed.status, failed.outcome),
-        (
-            Some(angzarr_proto::google::rpc::Code::Internal),
-            angzarr_bus::Outcome::DeadLettered
-        ),
-        "the policy's bug, its stream parked: {failed:?}"
-    );
-    assert_eq!(log.lines().len(), 1, "dead-lettered: {:?}", log.lines());
-    assert_eq!(
-        position(&store, "unlucky", &cover("account", 1)),
-        held,
-        "the position stays"
-    );
-}
-
-/// Account `n`'s deposit of `cents` (command id 3, after its opening's).
-fn deposit_to(n: u128, cents: i64) -> CommandBook {
-    command(cover("account", n), AccountCmd::Deposit(cents).to_any()).id(3)
-}
-
-/// Accounts 1 to 3 opened and [`Unlucky`] caught up on each; accounts 1 and
-/// 2 then handed an unlucky deposit each (each the policy's failure where it
-/// runs), and account 3 a lucky one. Whether the policy ran on account
-/// 3's (its ledger record written, its position past it), and the letters.
-fn after_two_parked() -> (bool, Arc<MemoryDeadLetters>) {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(Unlucky).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
-    let store = MemoryStore::new();
-    for n in 1..=3 {
-        opened(&store, &plain, n, 0);
-        crate::toys::caught_up(&store, &registry, &cover("account", n));
-    }
-    let lucky_at = position(&store, "unlucky", &cover("account", 3));
-    let first = kernel
-        .handle::<Account, _>(&store, deposit_to(1, 13), &at(30))
-        .ready();
-    assert!(first.is_ok(), "the call's own decision: {first:?}");
-    assert_eq!(
-        crate::toys::one_failure(&reports, "unlucky").stream,
-        cover("account", 1),
-        "account 1: the policy's failure"
-    );
-    // Account 2's fails too.
-    let _second = kernel
-        .handle::<Account, _>(&store, deposit_to(2, 13), &at(30))
-        .ready();
-    let _lucky = kernel
-        .handle::<Account, _>(&store, deposit_to(3, 5), &at(31))
-        .ready();
-    let ran = position(&store, "unlucky", &cover("account", 3)) > lucky_at;
-    assert_eq!(
-        ran,
-        !pages(&store, &ledger_cover()).is_empty(),
-        "its record written exactly when it ran"
-    );
-    (ran, log)
-}
-
-/// Decision 14.163: a handler's failure holds only its stream,
-/// so a handler with parked streams still handles
-/// every other stream. Guards a park that stops the whole handler.
-#[test]
-fn a_handler_with_parked_streams_runs_its_other_streams() {
-    let (ran, log) = after_two_parked();
-    assert!(ran, "two parked streams: still running");
-    assert_eq!(log.letters().len(), 2, "one letter per parked stream");
-}
-
-/// A policy's refusal answer that fails is dead-lettered as the policy's bug, and its letter, keyed by the
-/// refused command's id, parks the trigger's stream all the same (decision
-/// 14.168: PARK is state, never read from how a letter is keyed), its
-/// position at the trigger.
-#[test]
-fn a_policys_refusal_answer_error_parks_its_stream() {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(UnansweringBookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
-    let store = MemoryStore::new();
-    opened(&store, &plain, 1, 0);
-    crate::toys::caught_up(&store, &registry, &cover("account", 1));
-    let held = position(&store, "unanswering-bookkeeping", &cover("account", 1));
-    let failure = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
-        .ready();
-    let failed = reported(failure, &reports, "unanswering-bookkeeping");
-    assert_eq!(
-        failed.status,
-        Some(angzarr_proto::google::rpc::Code::Internal),
-        "the policy's bug: {failed:?}"
-    );
-    assert_eq!(log.lines().len(), 1, "dead-lettered: {:?}", log.lines());
-    assert_eq!(
-        position(&store, "unanswering-bookkeeping", &cover("account", 1)),
-        held,
-        "at the trigger"
-    );
-    let account = cover("account", 1);
-    let mark = crate::DeadLetterStore::park_mark(&store, "unanswering-bookkeeping", sref(&account));
-    let mark = mark.ready().unwrap();
-    let kept = crate::DeadLetterStore::kept_letters(&store, None, 10)
-        .ready()
-        .unwrap();
-    assert_eq!(mark, [kept[0].id], "its letter parks the trigger's stream");
-    assert_eq!(
-        kept[0].letter.at,
-        crate::DeadLetterAt::Sequence(held),
-        "at the trigger"
     );
 }
 
@@ -1197,10 +953,7 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
     let mut registry = registry();
     registry.declared_policy(DepositsOnly).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     for book in [
         command(cover("account", 1), AccountCmd::Open.to_any()).id(1),
@@ -1233,10 +986,9 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
 }
 
 /// A policy's command for an aggregate the kernel cannot route is the policy's
-/// bug: never delivered, its triggering event dead-lettered
-/// (`rejected_events`, C-0736) under
+/// bug: never delivered, its triggering event dead-lettered (C-0736) under
 /// `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, naming the command, and
-/// the position at the trigger, its stream parked until the policy is fixed.
+/// the position at the trigger until the policy is fixed.
 /// Guards a malformed reaction passed as its destination's failure is.
 #[test]
 fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
@@ -1263,12 +1015,9 @@ fn unroutable_policy_command() -> MemoryStore {
         )
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = MemoryStore::new();
     let failure = kernel
         .handle::<Account, _>(
@@ -1278,42 +1027,30 @@ fn unroutable_policy_command() -> MemoryStore {
         )
         .ready();
     let failed = reported(failure, &reports, "bookkeeping");
-    let error = StepError::Kernel(KernelError::Malformed(crate::Malformed::UnknownAggregate {
-        aggregate: "ledger".to_string(),
-    }));
     assert_eq!(
-        failed.cause.to_string(),
-        coded_diagnostic::Report::of(&error).to_string()
+        coded_diagnostic::Diagnostic::code(&failed.cause),
+        "ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE"
     );
     assert_eq!(
         failed.status,
         Some(angzarr_proto::google::rpc::Code::Internal),
         "the kernel's book: a bug"
     );
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].starts_with(crate::DEAD_LETTER_PREFIX));
-    assert!(
-        lines[0]
-            .contains("bookkeeping: ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE aggregate=ledger command_type=toy.ledger.cmd.v1.Record sequence=0 stream=account/"),
-        "{}",
-        lines[0]
-    );
-    let letters = log.letters();
-    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(trigger)) =
-        &letters[0].payload
-    else {
-        panic!("the trigger, not the command: {:?}", letters[0].payload);
-    };
-    assert_eq!(trigger.cover.as_ref(), Some(&cover("account", 1)));
+    let letter = one_letter(&store);
     assert_eq!(
-        trigger
-            .pages
-            .iter()
-            .map(|p| p.plain_sequence())
-            .collect::<Vec<_>>(),
-        [0]
+        (&*letter.handler, letter.event.plain_sequence()),
+        ("bookkeeping", 0)
     );
+    let crate::Why::Reason(reason) = &letter.latest.why else {
+        panic!("a reason: {letter:?}");
+    };
+    assert_eq!(
+        reason.code,
+        "ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE"
+    );
+    let args: std::collections::BTreeMap<_, _> = reason.flat_args().into_iter().collect();
+    assert_eq!(args["aggregate"], "ledger");
+    assert_eq!(args["command_type"], "toy.ledger.cmd.v1.Record");
     assert_eq!(
         streams(&store),
         [cover("account", 1)],
@@ -1335,10 +1072,7 @@ fn a_commands_chain_reacts_to_everything_its_policies_still_owe_in_order() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     for n in [3, 4] {
@@ -1391,10 +1125,7 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
         .handler_projector(&["account"], two.clone())
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &Arc::new(crate::toys::registry()), 1, 7);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1428,10 +1159,7 @@ fn a_triggers_commands_are_indexed_in_target_order() {
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1461,10 +1189,7 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
     registry.declared_policy(TwoLedgers).unwrap();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     for (book, second) in [(open, 30), (deposit(2, 5), 31)] {
@@ -1515,10 +1240,7 @@ fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
     registry.declared_policy(TwoLedgers).unwrap();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
@@ -1560,19 +1282,15 @@ fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
 /// the store's failure is the bus's report, UNAVAILABLE, the work owed
 /// (decision 14.171). The
 /// stream's next commit catches the policy up from its position first,
-/// the owed step, then the new event's. Only the mark that it waits is
-/// written after the failure.
+/// the owed step, then the new event's. Nothing is written after the failure.
 #[test]
 fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told());
     let store = Recording::default();
@@ -1591,17 +1309,17 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     let failed = reported(failure, &reports, "bookkeeping");
     assert_eq!(
         coded_diagnostic::Diagnostic::code(&failed.cause),
-        "angzarr-ports-store-unavailable",
+        "ANGZARR_REASON_STORE_UNAVAILABLE",
         "{failed:?}"
     );
     assert_eq!(
         (failed.status, failed.outcome),
         (
             Some(angzarr_proto::google::rpc::Code::Unavailable),
-            angzarr_bus::Outcome::Held
+            angzarr_bus::Outcome::Held { alert: true }
         )
     );
-    assert!(log.lines().is_empty(), "the store's, never dead-lettered");
+    assert_eq!(crate::toys::letters(store.inner()), [], "the store's");
     assert_eq!(
         pages(store.inner(), &account).len(),
         3,
@@ -1621,9 +1339,8 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
         [
             (Some((account.clone(), 1)), true),
             (Some((ledger_cover(), 1)), false),
-            (None, true)
         ],
-        "the command's write, the ledger's failed one, and the mark that it waits"
+        "the command's write and the ledger's failed one"
     );
     assert_eq!(position(store.inner(), "bookkeeping", &account), 2);
     (kernel
@@ -1683,10 +1400,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     let mut registry = registry();
     registry.declared_policy(SweepNine).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     kernel
@@ -1713,14 +1427,14 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
             angzarr_ports::faulty::WriteRecord {
                 wrote: Some((account.clone(), 1)),
                 positions: vec![],
-                letters: vec![],
+                failure: None,
                 snapshot: Some(opened),
                 landed: true,
             },
             angzarr_ports::faulty::WriteRecord {
                 wrote: None,
                 positions: vec![("sweep-nine".to_string(), account.clone(), 1)],
-                letters: vec![],
+                failure: None,
                 snapshot: None,
                 landed: true,
             },
@@ -1820,10 +1534,7 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
         .declared_policy(AnsweringBookkeeping(std::sync::Arc::clone(&refusals)))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     kernel
@@ -1885,10 +1596,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
         .declared_policy(AnsweringBookkeeping(Answered::default()))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1929,7 +1637,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
     .map(|r| r.source_sequence)
     .collect();
     assert_eq!(recorded, [3]);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
     let answered = handled.books();
     let book = answered
         .iter()
@@ -1947,20 +1655,17 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
 
 /// A policy's refusal answer that fails is a bug: the step is reported as
 /// the policy's, a defect, INTERNAL, is dead-lettered by the error's
-/// code and args with no English, writes no refusal fact, and parks the
-/// trigger's stream, the policy's position at the trigger.
+/// code and args with no English, writes no refusal fact, and leaves the
+/// policy's position at the trigger.
 #[test]
-fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
+fn a_policys_refusal_answer_error_dead_letters_its_event() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(UnansweringBookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1989,15 +1694,6 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
         [],
         "the refused step landed nothing"
     );
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].contains(&format!(
-            "unanswering-bookkeeping: ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=toy-unanswerable-refusal cause.trigger={before}"
-        )),
-        "{}",
-        lines[0]
-    );
     let reason = crate::toys::reason(
         "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
         &[
@@ -2005,13 +1701,8 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
             ("cause.trigger", &before.to_string()),
         ],
     );
-    crate::toys::assert_letter(
-        &crate::toys::one_letter(log.letters()),
-        crate::v1::ComponentKind::Policy,
-        &reason,
-        0,
-    );
-    assert!(!lines[0].contains("cannot happen"), "{}", lines[0]);
+    let at_trigger = ("unanswering-bookkeeping", &cover("account", 1), before);
+    assert_letter(&one_letter(&store), at_trigger, &reason);
     assert_eq!(
         position(&store, "unanswering-bookkeeping", &cover("account", 1)),
         before,
@@ -2025,51 +1716,42 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
     assert_eq!(
         position(&store, "unanswering-bookkeeping", &cover("account", 1)),
         before,
-        "parked: the next event waits"
+        "the next event waits"
     );
-    assert_eq!(log.lines().len(), 1, "nothing more dead-lettered");
+    assert_eq!(one_letter(&store).failures, 2, "tried again with it");
 }
 
 /// A crash between a command's commit and its policy steps (here the
 /// store failing the policy's write) leaves them owed. A client's retry of
 /// the command is answered as a duplicate, which commits nothing, so it
-/// hands nothing: the owed step runs at the next start, which goes on with
-/// the streams marked waiting, or at the stream's next event.
+/// hands nothing: the owed step runs at the stream's next event.
 #[test]
-fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_the_next_start() {
+fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_its_next_event() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
     store.fail(failing(1, Fault::Unavailable));
-    kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
-        .ready()
-        .expect("the call's own decision");
-    let retried = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(31))
-        .ready()
-        .unwrap();
-    assert!(matches!(accepted(retried), crate::Handled::Duplicate(..)));
+    let handled = |id, cents, seconds| {
+        let when = at(seconds);
+        let handled = kernel.handle::<Account, _>(&store, deposit(id, cents), &when);
+        accepted(handled.ready().expect("the call's own decision"))
+    };
+    handled(3, 25, 30);
+    let retried = handled(3, 25, 31);
+    assert!(matches!(retried, crate::Handled::Duplicate(..)));
     assert_eq!(pages(store.inner(), &ledger_cover()), [], "still owed");
-    kernel.take_up(&store).ready().expect("restarted");
-    assert_eq!(
-        pages(store.inner(), &ledger_cover()).len(),
-        1,
-        "the owed step ran"
-    );
+    handled(4, 5, 32);
+    assert_eq!(pages(store.inner(), &ledger_cover()).len(), 2, "both ran");
     assert_eq!(
         position(store.inner(), "bookkeeping", &cover("account", 1)),
-        3
+        4
     );
 }
 
@@ -2102,10 +1784,7 @@ fn two_hops() -> crate::Registry {
 fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
     let plain = Arc::new(registry());
     let registry = Arc::new(two_hops());
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
@@ -2125,7 +1804,7 @@ fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
     let account = cover("account", 1);
     assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
     assert_eq!(position(store.inner(), "deeper", &ledger_cover()), 1);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// A policy step whose write fails is run again, retrying on (a served
@@ -2138,14 +1817,9 @@ fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
 fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
     let plain = Arc::new(registry());
     let registry = Arc::new(two_hops());
-    let (log, waits) = (
-        Arc::new(MemoryDeadLetters::new()),
-        Arc::new(Waits::default()),
-    );
+    let waits = Arc::new(Waits::default());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .time_with(waits.clone()),
+        Settings::new(registry.clone()).time_with(waits.clone()),
     ));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
@@ -2167,7 +1841,7 @@ fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
         1,
         "the chain finished"
     );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// The ledger's step write fails once, nothing landed.
@@ -2193,14 +1867,11 @@ fn a_catch_up_runs_a_new_policy_over_its_sources_history() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 7);
     opened(&store, &plain, 2, 9);
-    let caught = triggered(&kernel, &store, "bookkeeping", &at(40));
+    let caught = triggered(&kernel, &store, "bookkeeping");
     let answered: Vec<_> = (caught.iter())
         .map(|c| (c.from_position, c.position, c.outcome(), c.done, c.total))
         .collect();
@@ -2231,18 +1902,15 @@ fn a_caught_up_step_that_already_landed_is_a_duplicate() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
-    triggered(&kernel, &store, "bookkeeping", &at(30));
+    triggered(&kernel, &store, "bookkeeping");
     let account = cover("account", 1);
     crate::testing::mark(&store, "bookkeeping", sref(&account), 0)
         .ready()
         .unwrap();
-    let caught = triggered(&kernel, &store, "bookkeeping", &at(31));
+    let caught = triggered(&kernel, &store, "bookkeeping");
     assert_eq!(caught.len(), 1, "{caught:?}");
     assert_eq!(pages(&store, &ledger_cover()).len(), 2, "nothing twice");
     assert_eq!(position(&store, "bookkeeping", &account), 2);
@@ -2253,11 +1921,8 @@ fn a_caught_up_step_that_already_landed_is_a_duplicate() {
 #[test]
 fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
     let registry = Arc::new(registry());
-    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ));
     let store = Recording::default();
     store.fail(failing(0, Fault::Unavailable));
@@ -2307,12 +1972,9 @@ fn a_policy_step_failing_once_lands_on_its_retry(error: crate::StoreError) {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .time_with(waits.clone()),
+        Settings::new(registry.clone()).time_with(waits.clone()),
     ));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
@@ -2328,7 +1990,7 @@ fn a_policy_step_failing_once_lands_on_its_retry(error: crate::StoreError) {
         "the deposit's step landed on its retry"
     );
     assert_eq!(waits.0.lock().unwrap().len(), 1);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// A policy's step whose write lost a race (a store conflict, ABORTED) has
@@ -2390,12 +2052,9 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
 #[test]
 fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     let registry = Arc::new(registry());
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .time_with(waits.clone()),
+        Settings::new(registry.clone()).time_with(waits.clone()),
     ));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
@@ -2424,7 +2083,7 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
         "run again once, after the first backoff"
     );
     assert_eq!(pages(&store, &cover("account", 1)).len(), 3);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// A lost race whose rollback then failed (audit finding F10: the store
@@ -2435,12 +2094,9 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
 #[test]
 fn a_lost_race_whose_rollback_failed_is_still_run_again() {
     let registry = Arc::new(registry());
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .time_with(waits.clone()),
+        Settings::new(registry.clone()).time_with(waits.clone()),
     ));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
@@ -2468,7 +2124,7 @@ fn a_lost_race_whose_rollback_failed_is_still_run_again() {
         "run again once, after the first backoff"
     );
     assert_eq!(pages(&store, &cover("account", 1)).len(), 3);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// A command whose sender set its expected sequence, and whose write lost a
@@ -2479,12 +2135,9 @@ fn a_lost_race_whose_rollback_failed_is_still_run_again() {
 #[test]
 fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_checked() {
     let registry = Arc::new(registry());
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .time_with(waits.clone()),
+        Settings::new(registry.clone()).time_with(waits.clone()),
     ));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
@@ -2512,7 +2165,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
         [crate::OnRetryable::default().backoff.initial],
         "run again once, after the first backoff"
     );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// What an [`Unchecked`] policy's HandleRefusal answers.
@@ -2626,39 +2279,31 @@ fn unchecked_refusal(answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>) -> R
         .component_policy(Unchecked::answering(answer))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told())
-    .handle::<Account, _>(
-        &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
-        &at(30),
-    )
-    .ready()
-    .expect("the policy's bug is the bus's report, not the call's answer");
+    crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told())
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready()
+        .expect("the policy's bug is the bus's report, not the call's answer");
     assert_eq!(streams(&store), [cover("account", 1)], "nothing delivered");
     let failed = crate::toys::one_failure(&reports, "unchecked");
-    let letter = crate::toys::one_letter(log.letters());
-    let Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) = &letter.why else {
+    let letter = one_letter(&store);
+    let crate::Why::Reason(reason) = &letter.latest.why else {
         panic!("a reason: {letter:?}");
     };
     assert!(
         failed.cause.to_string().starts_with(&reason.code),
         "reported as kept: {failed:?}"
     );
-    let why = crate::v1::angzarr_dead_letter::Why::Reason(reason.clone());
-    crate::toys::assert_letter(&letter, crate::v1::ComponentKind::Policy, &why, 0);
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
-                if book.cover == Some(cover("account", 1))
-        ),
-        "the trigger: {letter:?}"
+    assert_letter(
+        &letter,
+        ("unchecked", &cover("account", 1), 0),
+        &letter.latest.why,
     );
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
@@ -2685,8 +2330,7 @@ struct Refusal {
 /// naming a page the handed book does not hold is never taken as the
 /// first page's; the whole answer is the policy's bug, INTERNAL
 /// ANGZARR_REASON_CAUSE_NOT_IN_BOOK naming the policy, the trigger's stream
-/// and the sequence named, nothing delivered, the trigger dead-lettered
-/// and its stream parked.
+/// and the sequence named, nothing delivered, the trigger dead-lettered.
 #[test]
 fn a_policys_output_caused_by_no_page_of_its_book_refuses_its_whole_answer() {
     let refused = unchecked_refusal(|_| {
@@ -2713,7 +2357,7 @@ fn a_policys_output_caused_by_no_page_of_its_book_refuses_its_whole_answer() {
 /// A refusal callback's output names the triggering event by its page of
 /// the handed book, as React's does (decision 14.141; reason-keys.md
 /// §10.30): one naming no page of it is the policy's bug, nothing of the
-/// answer delivered, the refused command dead-lettered.
+/// answer delivered, the trigger dead-lettered.
 #[test]
 fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug() {
     let mut registry = registry();
@@ -2743,40 +2387,31 @@ fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug()
         })
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
-    let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told())
-    .handle::<Account, _>(
-        &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
-        &at(30),
-    )
-    .ready();
+    let failure = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told())
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready();
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.status,
         Some(angzarr_proto::google::rpc::Code::Internal),
         "the policy's bug: {failed:?}"
     );
-    let letter = crate::toys::one_letter(log.letters());
-    let Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) = &letter.why else {
+    let letter = one_letter(&store);
+    let crate::Why::Reason(reason) = &letter.latest.why else {
         panic!("a reason: {letter:?}");
     };
     assert_eq!(
         reason.code,
         crate::v1::AngzarrReason::CauseNotInBook.as_str_name()
     );
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
-        ),
-        "its trigger's events: {letter:?}"
-    );
+    assert_eq!(letter.event.plain_sequence(), 0, "its trigger's");
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),
         1,
@@ -2902,16 +2537,13 @@ fn a_policy_commands_the_stream_that_triggered_it() {
         }))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let open = command(cover("account", 1), AccountCmd::Open.to_any());
-    crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .handle::<Account, _>(&store, open, &at(30))
-    .ready()
-    .expect("answered");
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .handle::<Account, _>(&store, open, &at(30))
+        .ready()
+        .expect("answered");
+    assert_eq!(crate::toys::letters(&store), []);
     let recorded = pages(&store, &cover("account", 1)).len();
     assert_eq!(recorded, 2, "the opening, then the deposit it was answered");
 }
@@ -2933,16 +2565,13 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
         }))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).correlated(5);
-    crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .handle::<Account, _>(&store, open, &at(30))
-    .ready()
-    .expect("delivered");
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .handle::<Account, _>(&store, open, &at(30))
+        .ready()
+        .expect("delivered");
+    assert_eq!(crate::toys::letters(&store), []);
     let trigger = event_ref(cover("account", 1), 0);
     for index in 0..2 {
         let ledger = crate::v1::Cover {
@@ -2964,9 +2593,9 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
 }
 
 /// The account's opening under a policy answering a fact to account 2 of
-/// a type account's router has no fact handler for, on a kernel doing
-/// `on_bug`: the failure reported, the store after, and the letters raised.
-fn a_fact_of_no_handlers_type() -> (angzarr_bus::Failed, MemoryStore, Arc<MemoryDeadLetters>) {
+/// a type account's router has no fact handler for: the failure reported, and
+/// the store after.
+fn a_fact_of_no_handlers_type() -> (angzarr_bus::Failed, MemoryStore) {
     let mut registry = registry();
     registry
         .component_policy(Unchecked::answering(|source| {
@@ -2983,13 +2612,10 @@ fn a_fact_of_no_handlers_type() -> (angzarr_bus::Failed, MemoryStore, Arc<Memory
         }))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
     let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -2998,36 +2624,26 @@ fn a_fact_of_no_handlers_type() -> (angzarr_bus::Failed, MemoryStore, Arc<Memory
         &at(30),
     )
     .ready();
-    (reported(failure, &reports, "unchecked"), store, log)
+    (reported(failure, &reports, "unchecked"), store)
 }
 
 /// A policy's fact its destination's router takes in no handler
 /// (ANGZARR_REASON_NO_FACT_HANDLER) is the policy's bad output, not a
-/// failure to retry (C-1068, C-0978): its trigger is dead-lettered as
-/// rejected_events with the destination's reason and parks the stream
-/// (decision 14.163: `ANGZARR_REASON_NO_FACT_HANDLER` is the sender's own
-/// failure); the fact itself is in no letter and nothing records it. Guards
-/// the sender's own mistake taken for its destination's, moving it past.
+/// failure to retry (C-1068, C-0978): its trigger is dead-lettered with the
+/// destination's reason, and nothing records the fact. Guards the event passed
+/// over.
 #[test]
 fn a_policys_fact_of_no_handlers_type_is_the_policys_bug_and_its_trigger_dead_lettered() {
-    let (failed, store, log) = a_fact_of_no_handlers_type();
+    let (failed, store) = a_fact_of_no_handlers_type();
     assert_eq!(
         failed.status,
         Some(angzarr_proto::google::rpc::Code::Internal),
         "the policy's bug: {failed:?}"
     );
-    let letter = crate::toys::one_letter(log.letters());
+    let letter = one_letter(&store);
     assert_eq!(
-        letter.source_component_kind(),
-        crate::v1::ComponentKind::Policy
-    );
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
-                if book.cover == Some(cover("account", 1))
-        ),
-        "the trigger, never the fact: {letter:?}"
+        (&*letter.handler, letter.event.plain_sequence()),
+        ("unchecked", 0)
     );
     assert!(
         format!("{letter:?}").contains("ANGZARR_REASON_NO_FACT_HANDLER"),
@@ -3039,19 +2655,13 @@ fn a_policys_fact_of_no_handlers_type_is_the_policys_bug_and_its_trigger_dead_le
         0,
         "at the trigger"
     );
-    assert!(
-        parked(&store, "unchecked", &cover("account", 1)),
-        "its letter parks the stream"
-    );
 }
 
-/// A bad fact that is the first of two
-/// outputs parks the stream at the trigger even once the second is
-/// delivered (decision 14.163): the position is decided after every
-/// output, and the sender's own failure holds it. Guards the bad fact
+/// A bad fact that is the first of two outputs leaves the event unhandled even
+/// once the second is delivered: the position is decided after every output. Guards the bad fact
 /// passed by the later output's write, which would carry the position.
 #[test]
-fn a_bad_fact_before_a_delivered_output_parks_its_stream() {
+fn a_bad_fact_before_a_delivered_output_leaves_its_event_unhandled() {
     let mut registry = registry();
     registry
         .component_policy(Unchecked::answering(|source| {
@@ -3072,13 +2682,10 @@ fn a_bad_fact_before_a_delivered_output_parks_its_stream() {
         }))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
     let failed = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -3089,12 +2696,9 @@ fn a_bad_fact_before_a_delivered_output_parks_its_stream() {
     .ready();
     let failed = reported(failed, &reports, "unchecked");
     assert_eq!(failed.sequence, Some(0), "the bad fact's trigger");
-    assert_eq!(log.letters().len(), 1, "the trigger dead-lettered");
+    assert_eq!(one_letter(&store).event.plain_sequence(), 0);
     assert_eq!(pages(&store, &cover("account", 3)).len(), 1, "delivered");
-    assert!(
-        parked(&store, "unchecked", &cover("account", 1)),
-        "parked at the trigger"
-    );
+    assert_eq!(position(&store, "unchecked", &cover("account", 1)), 0);
 }
 
 /// A ledger whose coordinator answers every fact INVALID_ARGUMENT under
@@ -3128,30 +2732,23 @@ impl crate::angzarr_router::cpb::CommandHandlerService for RejectsMalformed {
 /// A policy's fact its destination's runtime rejects INVALID_ARGUMENT as
 /// malformed (`ANGZARR_REASON_NOT_ITS_STREAM`) is the policy's bad
 /// output, not a failure to retry (C-1068): the step fails as the
-/// policy's bug, its trigger is dead-lettered as rejected_events with the
-/// destination's reason, the fact is sent once and in no letter, and the
-/// stream is parked at it (decision 14.163: INVALID_ARGUMENT is of the
-/// caller's class, the sender's own).
+/// policy's bug, its trigger is dead-lettered with the destination's reason,
+/// and the fact is sent once.
 #[test]
 fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
     let malformed = angzarr_proto::v1::AngzarrReason::NotItsStream.as_str_name();
     let (store, letter) = a_fact_rejected(malformed);
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
-                if book.cover == Some(cover("account", 1))
-        ),
-        "the trigger: {letter:?}"
+    assert_eq!(
+        (&*letter.handler, letter.event.plain_sequence()),
+        ("unchecked", 0)
     );
-    assert!(parked(&store, "unchecked", &cover("account", 1)));
+    assert_eq!(position(&store, "unchecked", &cover("account", 1)), 0);
 }
 
 /// A destination handler's own INVALID_ARGUMENT is remapped to its bug
-/// (decision 14.163: only the runtime answers INVALID_ARGUMENT), so it is
-/// the destination's failure, never the sender's: the sender is held at
-/// its trigger, the letter the command's (C-1526). Guards a
-/// sender's letter raised because its destination's handler blamed it.
+/// (C-1170: only the runtime answers INVALID_ARGUMENT), so the letter of the
+/// event says the destination failed (C-1526), never that the policy's output
+/// was wrong.
 #[test]
 fn a_destination_handlers_own_invalid_argument_is_not_the_senders() {
     let mut registry = crate::Registry::new();
@@ -3173,34 +2770,24 @@ fn a_destination_handlers_own_invalid_argument_is_not_the_senders() {
         }))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told())
-    .handle::<Account, _>(
-        &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
-        &at(30),
-    )
-    .ready();
+    let failure = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told())
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready();
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.status,
         Some(angzarr_proto::google::rpc::Code::Internal),
         "the destination's bug: {failed:?}"
     );
-    let letter = crate::toys::one_letter(log.letters());
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
-        ),
-        "the command's: {letter:?}"
-    );
-    let why = format!("{:?}", letter.why);
+    let letter = one_letter(&store);
+    let why = format!("{:?}", letter.latest.why);
     assert!(
         why.contains("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
         "{why}"
@@ -3248,7 +2835,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for PickyLedger {
 /// INVALID_ARGUMENT under `code`: the step's
 /// failure checked (a bug, one letter naming `code`), then the store and
 /// the letter.
-fn a_fact_rejected(code: &'static str) -> (MemoryStore, crate::v1::AngzarrDeadLetter) {
+fn a_fact_rejected(code: &'static str) -> (MemoryStore, crate::Letter) {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(
         &mut registry,
@@ -3274,13 +2861,10 @@ fn a_fact_rejected(code: &'static str) -> (MemoryStore, crate::v1::AngzarrDeadLe
         }))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
     let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -3292,10 +2876,10 @@ fn a_fact_rejected(code: &'static str) -> (MemoryStore, crate::v1::AngzarrDeadLe
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.status,
-        Some(angzarr_proto::google::rpc::Code::Internal),
-        "the policy's bug: {failed:?}"
+        Some(angzarr_proto::google::rpc::Code::InvalidArgument),
+        "as its destination answered: {failed:?}"
     );
-    let letter = crate::toys::one_letter(log.letters());
+    let letter = one_letter(&store);
     assert!(format!("{letter:?}").contains(code), "{letter:?}");
     (store, letter)
 }
@@ -3352,12 +2936,11 @@ fn refusing_ledger() -> crate::Registry {
 }
 
 /// A policy's fact its destination's business process answers with a
-/// business status, which a fact never is refused with (decision 14.72):
-/// its process's bug, never dead-lettered (decision 14.120; C-0977), so
-/// the policy's step fails and its event is held, to
-/// send it again. Not the refusal path: no HandleRefusal, no refusal fact.
+/// business status, which a fact never is refused with (decision 14.72; C-0977):
+/// its process's bug (C-1526), so the policy's event is unhandled, its letter
+/// kept. Not the refusal path: no HandleRefusal, no refusal fact.
 #[test]
-fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_lettered() {
+fn a_policys_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
     let mut registry = refusing_ledger();
     registry
         .component_policy(Unchecked::answering(|_| {
@@ -3371,13 +2954,10 @@ fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
         }))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
     let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -3389,19 +2969,15 @@ fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::Held,
+        angzarr_bus::Outcome::DeadLettered,
         "the fact is not answered"
     );
-    assert!(
-        log.letters().is_empty(),
-        "never dead-lettered: {:?}",
-        log.letters()
-    );
+    assert_eq!(one_letter(&store).event.plain_sequence(), 0);
     assert_eq!(streams(&store), [cover("account", 1)], "no refusal fact");
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
         0,
-        "not past the trigger, to send it again"
+        "not past the trigger"
     );
 }
 
@@ -3413,7 +2989,6 @@ fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
 #[test]
 fn a_clients_fact_answered_with_a_status_is_answered_and_never_dead_lettered() {
     let registry = Arc::new(refusing_ledger());
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let fact = crate::toys::fact(
         ledger_cover(),
@@ -3423,24 +2998,17 @@ fn a_clients_fact_answered_with_a_status_is_answered_and_never_dead_lettered() {
         }),
         "rec-1",
     );
-    let failure = Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
-    )
-    .record::<Ledger, _>(&store, fact, &at(30))
-    .ready()
-    .err()
-    .expect("its sender is answered");
+    let failure =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()))
+            .record::<Ledger, _>(&store, fact, &at(30))
+            .ready()
+            .err()
+            .expect("its sender is answered");
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("the process's answer: {failure:?}");
     };
     assert_eq!(coded, &toy_refused());
-    assert!(
-        log.letters().is_empty(),
-        "never dead-lettered: {:?}",
-        log.letters()
-    );
+    assert_eq!(crate::toys::letters(&store), []);
     assert!(streams(&store).is_empty(), "nothing written");
 }
 
@@ -3479,7 +3047,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
 /// outputs are held to the policy's sends as React's are: an output of a
 /// type the sends do not list is the policy's bug, INTERNAL
 /// ANGZARR_REASON_UNDECLARED_OUTPUT, nothing of the answer delivered, the
-/// refused command dead-lettered.
+/// trigger dead-lettered.
 #[test]
 fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
     let mut registry = registry();
@@ -3510,40 +3078,31 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
         })
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
-    let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told())
-    .handle::<Account, _>(
-        &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
-        &at(30),
-    )
-    .ready();
+    let failure = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told())
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready();
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.status,
         Some(angzarr_proto::google::rpc::Code::Internal),
         "the policy's bug: {failed:?}"
     );
-    let letter = crate::toys::one_letter(log.letters());
-    let Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) = &letter.why else {
+    let letter = one_letter(&store);
+    let crate::Why::Reason(reason) = &letter.latest.why else {
         panic!("a reason: {letter:?}");
     };
     assert_eq!(
         reason.code,
         crate::v1::AngzarrReason::UndeclaredOutput.as_str_name()
     );
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
-        ),
-        "its trigger's events: {letter:?}"
-    );
+    assert_eq!(letter.event.plain_sequence(), 0, "its trigger's");
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),
         1,
@@ -3553,11 +3112,9 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
 
 /// A refusal fact its source's business process answers with a business
 /// status (decision 14.72): a bug of that process, as a failing handler
-/// is; the refusal fact is the policy's fact, never dead-lettered
-/// (decision 14.120), so the policy's step fails and its event is held,
-/// to send it again.
+/// is; so the policy's event is unhandled, its letter kept.
 #[test]
-fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_lettered() {
+fn a_refusal_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
     let mut registry = crate::Registry::new();
     registry
         .command_handler(
@@ -3593,13 +3150,10 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
         })
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
     let reports = crate::toys::Reports::new();
     let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -3611,14 +3165,10 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::Held,
+        angzarr_bus::Outcome::DeadLettered,
         "the refusal fact is not answered"
     );
-    assert!(
-        log.letters().is_empty(),
-        "never dead-lettered: {:?}",
-        log.letters()
-    );
+    assert_eq!(one_letter(&store).event.plain_sequence(), 0);
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),
         1,
@@ -3627,7 +3177,7 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
         0,
-        "not past the trigger, to send it again"
+        "not past the trigger"
     );
 }
 
@@ -3659,18 +3209,6 @@ fn failing(n: usize, fault: angzarr_ports::faulty::Fault) -> Vec<angzarr_ports::
     faults
 }
 
-/// A typed refusal is the business's final answer and carries no status
-/// (decision 14.124): it has no class to run again, so the kernel never
-/// re-runs a refused command, whoever its caller.
-#[test]
-fn a_refusal_has_no_class_to_run_again() {
-    let refusal = crate::pack(&crate::toys::ToyRefusal {
-        code: "toy-moved".to_string(),
-    });
-    let refused: Failure<super::Rejected> = Failure::Rejected(super::Rejected::of(refusal));
-    assert_eq!(super::failure_class(&refused), None);
-}
-
 // ------------------------------------- a position never skips an owed event
 
 /// A position is the policy's record of what it has settled: it must
@@ -3683,12 +3221,9 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let account = cover("account", 1);
@@ -3700,7 +3235,7 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     assert_eq!(
         failed.outcome,
         angzarr_bus::Outcome::DeadLettered,
-        "the bug parks"
+        "the bug"
     );
     assert_eq!(position(&store, "unlucky", &account), held, "held");
 
@@ -3725,12 +3260,9 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told());
     let store = Recording::default();
@@ -3779,11 +3311,8 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
@@ -3927,8 +3456,8 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FaultsFirstLedger {
 /// The account's opening, under a policy answering two outputs (to the
 /// first and second of [`TwoLedgers`]' ledgers), the first's handler
 /// faulting ([`FaultsFirstLedger`]): the store
-/// after, and the letters raised.
-fn first_of_two_outputs_faults() -> (MemoryStore, Arc<MemoryDeadLetters>) {
+/// after.
+fn first_of_two_outputs_faults() -> MemoryStore {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(
         &mut registry,
@@ -3951,35 +3480,31 @@ fn first_of_two_outputs_faults() -> (MemoryStore, Arc<MemoryDeadLetters>) {
         }))
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told())
-    .handle::<Account, _>(
-        &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
-        &at(30),
-    )
-    .ready();
+    let failure = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told())
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready();
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         coded_diagnostic::Diagnostic::code(&failed.cause),
         "toy-ledger-fault",
         "the handler's bug: {failed:?}"
     );
-    (store, log)
+    store
 }
 
 /// Each output of a reaction is dispatched on its own (angzarr-project's
-/// policies.md §5): a handler's bug on one output is dead-lettered, and
-/// the outputs after it are still delivered, whatever the sender's failure
-/// setting. The position stays at the trigger: the first is not answered.
+/// policies.md §5): after a handler's bug on one output the others are still
+/// delivered (C-1521). The position stays at the trigger: the first is not answered.
 #[test]
 fn a_faulting_output_does_not_lose_the_outputs_after_it() {
-    let (store, log) = first_of_two_outputs_faults();
+    let store = first_of_two_outputs_faults();
     assert_eq!(
         pages(&store, &two_ledgers(1)).len(),
         1,
@@ -3990,12 +3515,7 @@ fn a_faulting_output_does_not_lose_the_outputs_after_it() {
         [],
         "the first landed nothing"
     );
-    assert_eq!(
-        log.letters().len(),
-        1,
-        "the first dead-lettered: {:?}",
-        log.lines()
-    );
+    assert_eq!(one_letter(&store).event.plain_sequence(), 0);
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
         0,
@@ -4012,11 +3532,8 @@ fn an_output_that_fails_holds_its_event_and_the_rest_are_delivered() {
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
@@ -4082,7 +3599,7 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     let failed = reported(failure, &reports, "two-ledgers");
     assert_eq!(
         coded_diagnostic::Diagnostic::code(&failed.cause),
-        "angzarr-ports-store-unavailable",
+        "ANGZARR_REASON_STORE_UNAVAILABLE",
         "the store's failure answered: {failed:?}"
     );
     let writes = store.writes();
@@ -4134,12 +3651,10 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     let failed = reported(failure, &reports, "unlucky");
     assert_eq!(
         coded_diagnostic::Diagnostic::code(&failed.cause),
-        "angzarr-ports-store-unavailable",
+        "ANGZARR_REASON_STORE_UNAVAILABLE",
         "the store's failure told: {failed:?}"
     );
-    let kept = crate::DeadLetterStore::dead_letters(store.inner(), sref(&account));
-    let kept = kept.ready().unwrap();
-    assert!(kept.is_empty(), "not kept: {kept:?}");
+    assert_eq!(crate::toys::letters(store.inner()), [], "not kept");
     assert_eq!(position(store.inner(), "unlucky", &account), held, "held");
 }
 
@@ -4153,77 +3668,4 @@ fn an_answer_shows_its_arm() {
         crate::Recorded::default(),
     ));
     assert_eq!(format!("{accepted:?}"), "Accepted(..)");
-}
-
-/// Which failure a walk over a step's outputs
-/// answers (owner's rulings, 2026-12-12, "store wins everywhere"): a store
-/// failure wins over a step's own whatever failed before it; otherwise the
-/// first met stands. Guards the store's failure lost behind an earlier
-/// step's, a later step's own failure displacing the store's, and a later
-/// failure of either kind displacing the first.
-#[test]
-fn a_store_failure_wins_the_walks_answer_else_the_first_stands() {
-    let store = |code: &'static str| {
-        let down = crate::StoreError::transient(angzarr_ports::Cause::new(code, []));
-        (Vec::new(), StepError::Kernel(KernelError::Store(down)))
-    };
-    let own = |code: &'static str| {
-        let report = coded_diagnostic::Report::new(code);
-        (Vec::new(), StepError::PolicyFailed(report))
-    };
-    let kept = |walk: Vec<(Vec<Step>, StepError)>| {
-        let mut kept = None;
-        for met in walk {
-            kept = Some(super::keep_failure(kept, met));
-        }
-        kept.map(|(_, error)| error)
-    };
-    assert_eq!(kept(vec![]), None);
-    assert_eq!(kept(vec![own("a")]), Some(own("a").1));
-    assert_eq!(kept(vec![own("a"), own("b")]), Some(own("a").1));
-    assert_eq!(kept(vec![own("a"), store("s")]), Some(store("s").1));
-    assert_eq!(kept(vec![store("s"), own("a")]), Some(store("s").1));
-    assert_eq!(kept(vec![store("s"), store("t")]), Some(store("s").1));
-}
-
-/// A call's failure is weighed as a step's (owner's ruling "store wins
-/// everywhere", 2026-12-12): a store failure, the kernel's own or one met
-/// down the chain, wins over any other; otherwise the first stands. Guards
-/// a call's store failure (a served step's unkept letters')
-/// lost behind a step's own failure, and a first store failure of either
-/// shape displaced by a later one.
-#[test]
-fn a_store_failure_wins_a_calls_answer_else_the_first_stands() {
-    type Answered = Failure<std::convert::Infallible>;
-    let down = |code: &'static str| {
-        let cause = angzarr_ports::Cause::new(code, []);
-        StepError::Kernel(KernelError::Store(crate::StoreError::transient(cause)))
-    };
-    let chain = |error: StepError| {
-        Answered::Downstream(Box::new(crate::Downstream {
-            path: Vec::new(),
-            error,
-            dead_letters: Vec::new(),
-        }))
-    };
-    let kernel = |code: &'static str| match down(code) {
-        StepError::Kernel(error) => Answered::Kernel(error),
-        _ => unreachable!("the kernel's"),
-    };
-    let own =
-        |code: &'static str| chain(StepError::PolicyFailed(coded_diagnostic::Report::new(code)));
-    let kept =
-        |first: Answered, met: Answered| format!("{:?}", super::keep_failure(Some(first), met));
-    let shown = |answered: Answered| format!("{answered:?}");
-    assert_eq!(kept(own("a"), own("b")), shown(own("a")));
-    assert_eq!(kept(own("a"), kernel("s")), shown(kernel("s")));
-    assert_eq!(kept(own("a"), chain(down("s"))), shown(chain(down("s"))));
-    assert_eq!(kept(chain(down("s")), kernel("t")), shown(chain(down("s"))));
-    assert_eq!(kept(kernel("s"), chain(down("t"))), shown(kernel("s")));
-}
-
-/// Whether `handler`'s park mark holds `stream` (decision 14.168).
-fn parked(store: &MemoryStore, handler: &str, stream: &crate::v1::Cover) -> bool {
-    let mark = crate::DeadLetterStore::park_mark(store, handler, sref(stream));
-    !mark.ready().unwrap().is_empty()
 }

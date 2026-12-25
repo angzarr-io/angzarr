@@ -46,7 +46,6 @@
 //! | `export_dead_letters` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `export_every_kind` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `import` | [`Import`] | a store |
-//! | `import_dead_letters` | [`Import`], [`DeadLetterStore`] | a store |
 //! | `import_watch` | [`Import`], [`Watch`] | a store |
 //! | `import_keeps_no_runtime_state` | [`Import`], a store keeping no [`RuntimeStore`](crate::RuntimeStore) | a store |
 //! | `export_import` | [`Import`], [`Export`], [`DeadLetterStore`] | a store |
@@ -98,6 +97,7 @@
 //! schema (`MemoryStore`) runs `migrations` and `backup` alone.
 
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::ops::Range;
 
 use angzarr_proto::ids::external_fact_id;
@@ -105,8 +105,8 @@ use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{command_cause, fact_cause};
 use angzarr_proto::v1::{
-    event_page, AngzarrDeadLetter, ClientCause, CommandCause, ComponentKind, Cover, EventBook,
-    EventMeta, EventPage, EventRef, FactCause, FactOrigin, Sequence, Snapshot,
+    event_page, ClientCause, CommandCause, ComponentKind, Cover, Diagnostic, EventMeta, EventPage,
+    EventRef, FactCause, FactOrigin, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
 use prost::Message;
@@ -118,10 +118,10 @@ use crate::notify::{CommitNotify, Follower, Touched};
 use crate::runtime_store::Suspension;
 use crate::store::Purge;
 use crate::store::{
-    Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
-    ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Park,
-    Position, PositionStore, Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime,
-    StateWrite, Store, Waiting, Watch, Write, Written, NO_ORIGIN,
+    Append, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
+    Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore, Processed,
+    ReactorState, ReadStore, ReadUnit, ReadUntilTime, StateWrite, Store, Watch, Why, Write,
+    Written,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -385,65 +385,98 @@ fn state_moved(
 
 /// Where `key`'s handler is on its stream.
 async fn next_of<S: PositionStore>(store: &S, key: PositionKey<'_>) -> Result<u64, StoreError> {
-    Ok(store.position(key).await?.next)
+    store.position(key).await
 }
 
-/// The position at `next` of a handler that waits on nothing there.
-fn stands(next: u64) -> Position {
-    Position {
-        next,
-        waiting: None,
-    }
-}
-
-/// `key`'s handler's mark on its stream, from `expected` to `next`, the
-/// handler waiting on nothing there.
+/// `key`'s handler's mark on its stream, from `expected` to `next`.
 pub fn mark(key: PositionKey<'_>, expected: u64, next: u64) -> Mark<'_> {
     Mark {
         stream: key.stream,
         expected,
         next,
-        waiting: None,
     }
 }
 
-/// The code a failed handler's mark holds in these checks.
-const CODE: &str = "shop-refused";
-
-/// Stopped by the failure of code [`CODE`].
-fn failed() -> Option<Waiting> {
-    Some(Waiting::Failed(CODE.to_string()))
-}
-
-/// Stopped by the failure of code [`CODE`] of the aggregate `kitchen`.
-fn awaits_target() -> Waiting {
-    Waiting::Target {
-        code: CODE.to_string(),
-        target: "kitchen".to_string(),
+/// Why a try failed, `n` of its why and its instant.
+pub fn cause(n: u8) -> LetterFailure {
+    let args = [("n".to_string(), n.to_string())];
+    LetterFailure {
+        at: at(u64::from(n)),
+        why: Why::Reason(Diagnostic::with_text_args("shop-refused", args)),
     }
 }
 
-/// The position at `next` of a handler waiting there as `waiting` says.
-fn waits(next: u64, waiting: Waiting) -> Position {
-    Position {
-        next,
-        waiting: Some(waiting),
+/// A failure of some handler on the event at `position` of `stream`, in
+/// these tests' own form.
+#[derive(Clone, Debug)]
+pub struct Fails {
+    pub stream: StreamRef<'static>,
+    pub position: u64,
+    pub event: EventPage,
+    pub tries: u32,
+    pub first: LetterFailure,
+    pub latest: LetterFailure,
+}
+
+/// A failure on the event at `position` of `stream`, tried `tries` times: for
+/// [`cause`] `n` at first, and for the one after it at last.
+pub fn fails(stream: StreamRef<'static>, position: u64, tries: u32, n: u8) -> Fails {
+    Fails {
+        stream,
+        position,
+        event: page(position, 1),
+        tries,
+        first: cause(n),
+        latest: cause(n + 1),
     }
 }
 
-/// `key`'s handler's write of one mark and nothing else, from `expected` to
-/// `next`, leaving it waiting as `waiting` says.
-async fn put_waiting<S: EventStore>(
+impl Fails {
+    /// It, as a write says it.
+    pub fn failed(&self) -> FailedEvent<'_> {
+        FailedEvent {
+            stream: self.stream,
+            position: self.position,
+            handler_kind: ComponentKind::Projector,
+            event: &self.event,
+            tries: NonZeroU32::new(self.tries).expect("tried"),
+            first: &self.first,
+            latest: &self.latest,
+        }
+    }
+
+    /// The letter it leaves of `handler`'s, where none was, under `id`.
+    pub fn letter(&self, handler: &str, id: u64) -> Letter {
+        Letter {
+            id: LetterId(id),
+            handler: handler.to_string(),
+            handler_kind: ComponentKind::Projector,
+            stream: self.stream.to_cover(),
+            event: self.event.clone(),
+            failures: self.tries,
+            first: self.first.clone(),
+            latest: self.latest.clone(),
+        }
+    }
+}
+
+/// `handler`'s write of `fails` and nothing else.
+pub async fn put_failure<S: EventStore>(
     store: &S,
-    key: PositionKey<'_>,
-    (expected, next): (u64, u64),
-    waiting: Option<Waiting>,
+    handler: &str,
+    fails: &Fails,
 ) -> Result<(), StoreError> {
-    let marks = [Mark {
-        waiting,
-        ..mark(key, expected, next)
-    }];
-    (store.write(Write::marks(key.handler, &marks)).await).map(drop)
+    let write = Write {
+        failure: Some(fails.failed()),
+        ..Write::by(handler)
+    };
+    store.write(write).await.map(drop)
+}
+
+/// Every letter the store keeps.
+pub async fn every_letter<S: DeadLetterStore>(store: &S) -> Vec<Letter> {
+    let listed = store.letters(None, None, None, usize::MAX).await;
+    listed.expect("the letters are listed")
 }
 
 /// The event at `sequence` of `stream`, as a reference.
@@ -550,7 +583,7 @@ pub async fn a_probe_lands_and_leaves_the_store_as_it_was<S: Store>(store: S) {
     }
     assert_eq!(store.read(s, 0, None).await.unwrap().pages, [page(0, 1)]);
     assert_eq!(store.covers("account").await, Ok(vec![s.to_cover()]));
-    assert_eq!(store.position(k).await, Ok(stands(1)));
+    assert_eq!(store.position(k).await, Ok(1));
     assert_eq!(store.read_snapshot(s).await, Ok(Some(first)));
     assert_eq!(store.identity().await.unwrap(), identity, "its identity");
     assert_eq!(
@@ -1225,6 +1258,14 @@ pub async fn a_reactor_alone_writes_its_state_time_after_time<S: Store>(store: S
         );
     }
     put(&store, k, 0).await.unwrap();
+    let kept = store.read_reactor_state(k).await.unwrap();
+    assert_eq!(
+        (kept.version, kept.state.is_some()),
+        (3, true),
+        "a mark from 0 to 0 forgets nothing"
+    );
+    put(&store, k, 1).await.unwrap();
+    put(&store, k, 0).await.unwrap();
     let read = store.read_reactor_state(k).await.unwrap();
     assert_eq!(read, ReactorState::default(), "forgotten, its count too");
     let anew = snapshot(0, "anew");
@@ -1436,15 +1477,17 @@ enum Part {
     Events(StreamRef<'static>, u64, Vec<EventPage>),
     Mark(Mark<'static>),
     State(StreamRef<'static>, u64),
-    Letter(Box<DeadLetter>),
+    Failure(Box<Fails>),
 }
 
 impl Part {
-    /// Whether one write can hold both: it has one append and one state.
+    /// Whether one write can hold both: it has one of each but the marks.
     fn fits(&self, other: &Part) -> bool {
         !matches!(
             (self, other),
-            (Part::Events(..), Part::Events(..)) | (Part::State(..), Part::State(..))
+            (Part::Events(..), Part::Events(..))
+                | (Part::State(..), Part::State(..))
+                | (Part::Failure(..), Part::Failure(..))
         )
     }
 }
@@ -1456,8 +1499,8 @@ const WRONG_OWNER: &str = "wallet";
 /// answered.
 async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, StoreError> {
     let state = snapshot(9, "late");
-    let (mut marks, mut letters) = (vec![], vec![]);
-    let (mut events, mut reactor_state) = (None, None);
+    let mut marks = vec![];
+    let (mut events, mut reactor_state, mut failure) = (None, None, None);
     for part in parts {
         match part {
             Part::Events(stream, expected, pages) => {
@@ -1468,7 +1511,7 @@ async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, Store
                     snapshot: None,
                 });
             }
-            Part::Mark(mark) => marks.push(mark.clone()),
+            Part::Mark(mark) => marks.push(*mark),
             Part::State(stream, expected) => {
                 reactor_state = Some(StateWrite {
                     stream: *stream,
@@ -1476,13 +1519,13 @@ async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, Store
                     state: &state,
                 });
             }
-            Part::Letter(letter) => letters.push(DeadLetter::clone(letter)),
+            Part::Failure(fails) => failure = Some(fails.failed()),
         }
     }
     let write = Write {
         events,
         marks: &marks,
-        dead_letters: &letters,
+        failure,
         reactor_state,
         ..Write::by(WRONG_OWNER)
     };
@@ -1620,145 +1663,6 @@ pub async fn a_writes_marks_are_its_owners_positions<S: Store>(store: S) {
         .await
         .unwrap();
     assert_eq!(next_of(&store, key("order-wallet", s)).await, Ok(2));
-}
-
-// --------------------------------------------- base: a handler that waits
-
-/// Why: a handler that stops on a stream must be found again by a start
-/// that reads the store and nothing else, whatever fed it and whatever the
-/// cause, so what stopped it is saved beside its position by the write that
-/// says so, the position unmoved. Each write's mark is the last word: work
-/// still owed replaces the failure, and a step that owes nothing ends the
-/// wait. Another handler on the stream, and the same one elsewhere, wait on
-/// nothing. An empty code reads as unfinished, in every store alike.
-///
-/// A failure of another aggregate's names it (ruling 89), or an operator
-/// looks for the fault in a handler with none: until the handler's next
-/// word there, and only where it was named.
-pub async fn a_mark_says_its_root_waits_beside_its_position<S: Store>(store: S) {
-    let s = main_stream("order", 1);
-    let k = key("order-ledger", s);
-    assert_eq!(store.position(k).await, Ok(Position::default()));
-    put(&store, k, 5).await.unwrap();
-    assert_eq!(store.position(k).await, Ok(stands(5)));
-    put_waiting(&store, k, (5, 5), failed()).await.unwrap();
-    let stopped = waits(5, Waiting::Failed(CODE.to_string()));
-    assert_eq!(store.position(k).await, Ok(stopped));
-    let elsewhere = key("order-ledger", main_stream("order", 2));
-    for other in [key("order-wallet", s), elsewhere] {
-        assert_eq!(store.position(other).await, Ok(Position::default()));
-    }
-    let nameless = Waiting::Target {
-        code: CODE.to_string(),
-        target: String::new(),
-    };
-    for (says, kept) in [
-        (awaits_target(), awaits_target()),
-        (nameless, Waiting::Failed(CODE.to_string())),
-        (awaits_target(), awaits_target()),
-    ] {
-        put_waiting(&store, k, (5, 5), Some(says)).await.unwrap();
-        assert_eq!(store.position(k).await, Ok(waits(5, kept)));
-    }
-    let owed = Some(Waiting::Unfinished);
-    put_waiting(&store, k, (5, 5), owed).await.unwrap();
-    assert_eq!(store.position(k).await, Ok(waits(5, Waiting::Unfinished)));
-    put_waiting(&store, k, (5, 6), None).await.unwrap();
-    assert_eq!(store.position(k).await, Ok(stands(6)), "nothing owed");
-    let empty = Some(Waiting::Failed(String::new()));
-    put_waiting(&store, k, (6, 6), empty).await.unwrap();
-    assert_eq!(store.position(k).await, Ok(waits(6, Waiting::Unfinished)));
-}
-
-/// Why: two copies of a handler read a stream at 5; one handles its events
-/// and moves on, and the other, slower, fails at 5. Its failure is of the
-/// past: marked, a stream that moved would be held as failed with nothing
-/// wrong on it. The mark is conditional on the position it failed at, as
-/// every mark is, and lands nothing where the stream moved.
-pub async fn a_slow_copy_cannot_mark_a_root_that_moved<S: Store>(store: S) {
-    let k = key("order-ledger", main_stream("order", 1));
-    put(&store, k, 5).await.unwrap();
-    put(&store, k, 7).await.unwrap();
-    assert_eq!(
-        put_waiting(&store, k, (5, 5), failed()).await,
-        Err(StoreError::position_moved(k.handler, k.stream, 5, 7))
-    );
-    assert_eq!(
-        store.position(k).await,
-        Ok(stands(7)),
-        "it waits on nothing"
-    );
-    assert_eq!(store.waiting(k.handler).await, Ok(vec![]));
-}
-
-/// Why: a stream owing many events is handled a book at a time, and a crash
-/// after the first book must leave the rest found by the next start. The
-/// step that moved and did not reach the end says work is still owed, and
-/// that lands with the move; only the step that reached the end clears it.
-/// A reset owes everything, and says so in the same way.
-pub async fn a_mark_outlives_a_first_book_that_did_not_reach_the_end<S: Store>(store: S) {
-    let k = key("order-ledger", main_stream("order", 1));
-    put(&store, k, 5).await.unwrap();
-    put_waiting(&store, k, (5, 5), failed()).await.unwrap();
-    let owed = || Some(Waiting::Unfinished);
-    put_waiting(&store, k, (5, 105), owed()).await.unwrap();
-    let after = waits(105, Waiting::Unfinished);
-    assert_eq!(store.position(k).await, Ok(after), "one book of two");
-    put_waiting(&store, k, (105, 0), owed()).await.unwrap();
-    let reset = waits(0, Waiting::Unfinished);
-    assert_eq!(store.position(k).await, Ok(reset), "a reset");
-    put_waiting(&store, k, (0, 130), None).await.unwrap();
-    assert_eq!(store.position(k).await, Ok(stands(130)), "the end");
-}
-
-/// Why: a start carries on with the streams its handler waits on, so it
-/// needs every one of them and no other: one stopped at its first event
-/// included (its position is 0, and nothing else in the store says it was
-/// ever met), another handler's left out, and one that waits on nothing
-/// left out, or a start's work is every stream ever handled. In stream
-/// order, main before its editions.
-pub async fn the_streams_a_handler_waits_on_are_listed_in_stream_order<S: Store>(store: S) {
-    let (first, second) = (main_stream("account", 1), main_stream("order", 1));
-    let handled = main_stream("order", 2);
-    let of = |s| key("order-ledger", s);
-    put(&store, of(handled), 4).await.unwrap();
-    put(&store, of(second), 3).await.unwrap();
-    let owed = Some(Waiting::Unfinished);
-    put_waiting(&store, of(second), (3, 3), failed())
-        .await
-        .unwrap();
-    put_waiting(&store, of(first), (0, 0), owed).await.unwrap();
-    let another = key("order-wallet", handled);
-    put_waiting(&store, another, (0, 2), failed())
-        .await
-        .unwrap();
-    let stopped = Waiting::Failed(CODE.to_string());
-    assert_eq!(
-        store.waiting("order-ledger").await,
-        Ok(vec![
-            (first.to_cover(), waits(0, Waiting::Unfinished), vec![]),
-            (second.to_cover(), waits(3, stopped), vec![]),
-        ])
-    );
-}
-
-/// Why: a reactor's state goes with a position put back to 0, since
-/// it is what the events it will handle again left behind. A reactor that
-/// fails at a stream's first event is at 0 and goes nowhere, so its mark
-/// forgets nothing: its state from a refusal's answer is the only copy. A
-/// reset from above 0 takes the state though the reactor still waits.
-pub async fn a_failure_at_the_first_event_keeps_the_reactors_state<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    let state = snapshot(0, "v1");
-    answer(&store, k, &ReactorState::default(), &state)
-        .await
-        .unwrap();
-    put_waiting(&store, k, (0, 0), failed()).await.unwrap();
-    assert_eq!(state_of(&store, k).await, Ok(Some(state)), "it failed at 0");
-    put_waiting(&store, k, (0, 2), None).await.unwrap();
-    let owed = Some(Waiting::Unfinished);
-    put_waiting(&store, k, (2, 0), owed).await.unwrap();
-    assert_eq!(state_of(&store, k).await, Ok(None), "a reset forgets");
 }
 
 // ------------------------------------------------- base: writes in flight
@@ -2375,16 +2279,9 @@ pub async fn a_position_needs_no_edition_the_store_holds<S: Store>(store: S) {
         store.write(step).await.map(|w| w.next_sequence),
         Ok(Some(1))
     );
-    assert_eq!(store.position(afar(1)).await, Ok(stands(2)), "with a step");
-    put_waiting(&store, afar(2), (0, 0), failed())
-        .await
-        .unwrap();
-    let stopped = waits(0, Waiting::Failed(CODE.to_string()));
-    assert_eq!(
-        store.waiting("table-player").await,
-        Ok(vec![(afar(2).stream.to_cover(), stopped, vec![])]),
-        "alone, and listed"
-    );
+    assert_eq!(store.position(afar(1)).await, Ok(2), "with a step");
+    put(&store, afar(2), 1).await.unwrap();
+    assert_eq!(store.position(afar(2)).await, Ok(1), "alone");
     assert_eq!(store.covers("table").await, Ok(vec![]), "no event");
 }
 
@@ -2847,67 +2744,20 @@ where
     assert_handed(&mut follower, &[], "a purge that deleted no event");
 }
 
-/// Why: a parked stream's events wait for its letter, and no event need
-/// come after them: once the letter goes, nothing but this hand-over starts
-/// them. However it goes: removed or drained. No event was written, and
-/// the hand-over says so: a subscriber of what commits is sent nothing.
-pub async fn a_stream_no_longer_parked_is_handed_over<S>(store: S)
+/// Why (ruling 423, C-1477): nothing tries a failed event by itself. Were its
+/// letter handed over as a commit of the stream, the handler would be handed
+/// the event again by its own failure, for ever.
+pub async fn a_failure_is_handed_to_nobody<S>(store: S)
 where
     S: Store + CommitNotify + DeadLetterStore,
 {
     let s = main_stream("order", 1);
-    let pages: Vec<_> = (0..4).map(|n| page(n, 1)).collect();
-    append(&store, s, 0, &pages).await.unwrap();
-    let letters = [0, 1].map(|n| dead_letter(s, DeadLetterAt::Sequence(n), "summary", 1));
-    park_by(&store, "summary", s, &letters).await;
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let mut follower = store.follow();
-    let by_key = [letters[0].key().unwrap()];
-    store.remove_dead_letters(&by_key).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4..4)], "removed");
-    store.drain_dead_letters(s).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4..4)], "drained");
-}
-
-/// Why: a follower told of a stream reads where its handler stands to know
-/// whether to take it up; a start finds it by that mark alone. Were the two
-/// apart, a stream let go would be left for the next start (marked and told
-/// to nobody), or lost by a crash before it is handled on (told and not
-/// marked). So a letter's leaving does both, by every way it leaves, to the
-/// stream it parked, which need not be the one it is about.
-pub async fn a_released_stream_is_left_unfinished_and_handed_over<S>(store: S)
-where
-    S: Store + CommitNotify + DeadLetterStore,
-{
-    let parked = key("summary", main_stream("order", 1));
-    append(&store, parked.stream, 0, &[page(0, 1), page(1, 1)])
+    put_failure(&store, "summary", &fails(s, 0, 3, 1))
         .await
         .unwrap();
-    put(&store, parked, 1).await.unwrap();
-    let about = main_stream("account", 1);
-    for (n, way) in (0..).zip(["removed", "drained"]) {
-        let letter = dead_letter(about, DeadLetterAt::Sequence(n), parked.handler, 1);
-        park_marked(&store, parked, 1, &[letter]).await;
-        let id = store
-            .park_mark(parked.handler, parked.stream)
-            .await
-            .unwrap()[0];
-        let mut follower = store.follow();
-        leaves(&store, &kept_of(&store, id).await, way).await;
-        assert_handed(&mut follower, &[(parked.stream, 2..2)], way);
-        let at = store.position(parked).await;
-        assert_eq!(at, Ok(waits(1, Waiting::Unfinished)), "{way}");
-    }
-}
-
-/// `kept` out of its park mark by `way`.
-async fn leaves<S: EventStore + DeadLetterStore>(store: &S, kept: &KeptLetter, way: &str) {
-    let about = kept.letter.key().unwrap();
-    match way {
-        "removed" => store.remove_dead_letters(&[about]).await.map(drop).unwrap(),
-        _ => (store.drain_dead_letters(about.stream).await)
-            .map(drop)
-            .unwrap(),
-    }
+    assert_handed(&mut follower, &[], "a failure");
 }
 
 /// Why: an import may land in a store that is already followed. Its streams
@@ -3139,949 +2989,305 @@ where
 
 // ------------------------------------------------------- dead letters (opt-in)
 
-/// Dead letter `body` from `component` about `stream` at `at`: a whole
-/// `AngzarrDeadLetter` (its payload the stream's one page, its why a
-/// reason, a retry count), so a store that keeps less than all of it is
-/// caught.
-pub fn dead_letter(
-    stream: StreamRef<'_>,
-    at: DeadLetterAt,
-    component: &str,
-    body: u8,
-) -> DeadLetter {
-    use angzarr_proto::v1::angzarr_dead_letter::{Payload, Why};
-    use angzarr_proto::v1::Diagnostic;
-    let reason = Diagnostic::with_text_args(
-        "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
-        [("body".to_string(), body.to_string())],
-    );
-    DeadLetter {
-        stream: stream.to_cover(),
-        at,
-        letter: AngzarrDeadLetter {
-            payload: Some(Payload::RejectedEvents(EventBook {
-                cover: Some(stream.to_cover()),
-                pages: vec![page(0, body)],
-                ..EventBook::default()
-            })),
-            why: Some(Why::Reason(reason)),
-            retry_count: u32::from(body),
-            source_component: component.to_string(),
-            source_component_kind: ComponentKind::Policy.into(),
-            occurred_at: Some(Timestamp {
-                seconds: i64::from(body),
-                nanos: 0,
-            }),
-        },
-    }
-}
-
-/// Write `letters` alone: a step that gave up and keeps its position. One
-/// write per run of letters of one component, its owner.
-pub async fn put_dead_letters<S: EventStore>(store: &S, letters: &[DeadLetter]) {
-    let component = |l: &DeadLetter| l.letter.source_component.clone();
-    for run in letters.chunk_by(|a, b| component(a) == component(b)) {
-        store
-            .write(Write {
-                dead_letters: run,
-                ..Write::by(&run[0].letter.source_component)
-            })
-            .await
-            .unwrap();
-    }
-}
-
-/// A write holds one component's rows only (position-tracker ruling 1): a
-/// dead letter of another component is refused, and nothing of the write
-/// lands.
-pub async fn a_write_holding_another_components_letter_is_refused<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let source = main_stream("order", 1);
-    let k = key("order-wallet", source);
-    let marks = [mark(k, 0, 1)];
-    let letters = [dead_letter(
-        source,
-        DeadLetterAt::Sequence(0),
-        "order-ledger",
-        1,
-    )];
-    assert_eq!(
-        store
-            .write(Write {
-                marks: &marks,
-                dead_letters: &letters,
-                ..Write::by(k.handler)
-            })
-            .await,
-        Err(StoreError::foreign_row(
-            "order-wallet",
-            "dead-letter",
-            "order-ledger"
-        ))
-    );
-    assert_eq!(store.dead_letters(source).await, Ok(vec![]), "no letter");
-    assert_eq!(next_of(&store, k).await, Ok(0), "nor its mark");
-}
-
-fn keys(letters: &[DeadLetter]) -> Vec<DeadLetterKey<'_>> {
-    letters.iter().map(|l| l.key().unwrap()).collect()
-}
-
-/// A letter of `component` about `stream` holding a command `sender` sent
-/// (`produced` provenance), which `component`, its destination, could not
-/// take: the sender's letter, whatever its `source_component`.
-pub fn sent_letter(
-    stream: StreamRef<'_>,
-    at: DeadLetterAt,
-    component: &str,
-    sender: &str,
-) -> DeadLetter {
-    use angzarr_proto::v1::angzarr_dead_letter::Payload;
-    use angzarr_proto::v1::{command_page, CommandBook, CommandPage, Produced};
-    let mut letter = dead_letter(stream, at, component, 1);
-    letter.letter.source_component_kind = ComponentKind::Aggregate.into();
-    letter.letter.payload = Some(Payload::RejectedCommand(CommandBook {
-        cover: Some(stream.to_cover()),
-        page: Some(CommandPage {
-            provenance: Some(command_page::Provenance::Produced(Produced {
-                component: sender.to_string(),
-                ..Produced::default()
-            })),
-            ..CommandPage::default()
-        }),
-    }));
-    letter
-}
-
-/// The ids of `kept`, in its order.
-fn ids_of(kept: &[KeptLetter]) -> Vec<LetterId> {
-    kept.iter().map(|kept| kept.id).collect()
-}
-
-/// Every letter `store` keeps, listed store-wide, each answered.
-async fn every_kept<S: DeadLetterStore>(store: &S) -> Vec<KeptLetter> {
-    store.kept_letters(None, usize::MAX).await.unwrap()
-}
-
-/// Why: an operator is shown the letters of
-/// the whole store (decision 14.162; ctxloom's ask), not
-/// one stream's: every letter kept, on every aggregate, edition and the
-/// no-origin place, is listed once, in id order, the ids growing in the
-/// order the letters were kept; and a page after an id takes the letters
-/// after it.
-pub async fn kept_letters_are_listed_store_wide_in_id_order<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let (a, b) = (main_stream("order", 1), main_stream("wallet", 2));
-    let e = edition_stream("order", 1, "what-if");
-    let letters = [
-        dead_letter(b, DeadLetterAt::Sequence(3), "summary", 1),
-        dead_letter(a, DeadLetterAt::Sequence(1), "summary", 2),
-        dead_letter(e, DeadLetterAt::Sequence(2), "summary", 3),
-        feed_letter("summary", 4),
-    ];
-    for letter in &letters {
-        put_dead_letters(&store, std::slice::from_ref(letter)).await;
-    }
-    let kept = every_kept(&store).await;
-    let listed: Vec<&DeadLetter> = kept.iter().map(|kept| &kept.letter).collect();
-    assert_eq!(
-        listed,
-        letters.iter().collect::<Vec<_>>(),
-        "in the order kept"
-    );
-    let ids = ids_of(&kept);
-    assert!(ids.windows(2).all(|w| w[0] < w[1]), "ids grow: {ids:?}");
-    let page = store.kept_letters(Some(ids[0]), 2).await.unwrap();
-    assert_eq!(ids_of(&page), ids[1..3], "a page after the first");
-    let rest = store.kept_letters(Some(ids[2]), 10).await.unwrap();
-    assert_eq!(ids_of(&rest), ids[3..], "the last page");
-    assert_eq!(
-        store.dead_letters(NO_ORIGIN).await,
-        Ok(vec![letters[3].clone()]),
-        "the no-origin letter is read at its place"
-    );
-}
-
-/// Why: a letter's id follows its failure's identity (keep-first, decision
-/// 14.162): the same failure raised again is the same letter under the same
-/// id, never a second one, and a letter kept anew after its removal is a new
-/// one, never given the removed one's id, so an operator's id never comes to
-/// name another letter.
-pub async fn a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    let first = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1);
-    let other = dead_letter(s, DeadLetterAt::Sequence(2), "summary", 2);
-    put_dead_letters(&store, &[first.clone(), other.clone()]).await;
-    let ids = ids_of(&every_kept(&store).await);
-    let raised = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 9);
-    put_dead_letters(&store, std::slice::from_ref(&raised)).await;
-    assert_eq!(ids_of(&every_kept(&store).await), ids, "the same letters");
-    store.remove_dead_letters(&keys(&[first])).await.unwrap();
-    put_dead_letters(&store, std::slice::from_ref(&raised)).await;
-    let kept = every_kept(&store).await;
-    assert_eq!(kept.len(), 2, "kept anew: {kept:?}");
-    let anew = (kept.iter()).find(|kept| kept.letter == raised).unwrap();
-    assert!(
-        anew.id > ids[1],
-        "a new id, above every id given: {:?} after {ids:?}",
-        anew.id
-    );
-}
-
-/// `store`'s letter of `id`, which must be kept.
-async fn kept_of<S: DeadLetterStore>(store: &S, id: LetterId) -> KeptLetter {
-    let kept = every_kept(store).await;
-    (kept.into_iter().find(|kept| kept.id == id)).unwrap()
-}
-
-/// A write of `owner`'s keeping `letters` and parking `stream` by each.
-async fn park_by<S: EventStore>(
-    store: &S,
-    owner: &str,
-    stream: StreamRef<'_>,
-    letters: &[DeadLetter],
-) {
-    let parks: Vec<Park<'_>> = (0..letters.len())
-        .map(|letter| Park { stream, letter })
-        .collect();
-    store
-        .write(Write {
-            dead_letters: letters,
-            parks: &parks,
-            ..Write::by(owner)
-        })
-        .await
-        .unwrap();
-}
-
-/// Why: PARK is state the coordinator writes at the failure, the letter and
-/// the park mark in one write (decision 14.168, event-receivers.md §5),
-/// never inferred from what a letter holds: a write's park adds its letter
-/// to its owner's mark on the stream, and a second letter parking the same
-/// stream is added beside it. A mark is its owner's alone: another
-/// component's on the same stream is empty, and a letter written with no
-/// park parks nothing. A letter raised again under a key already kept
-/// parks by the letter kept (keep-first).
-pub async fn a_park_lands_its_letter_in_its_owners_mark_with_its_write<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    let other = main_stream("order", 2);
-    let first = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1);
-    put_dead_letters(
-        &store,
-        &[dead_letter(other, DeadLetterAt::Sequence(1), "summary", 1)],
-    )
-    .await;
-    park_by(&store, "summary", s, std::slice::from_ref(&first)).await;
-    let ids = ids_of(&every_kept(&store).await);
-    let (unparked, parked) = (ids[0], ids[1]);
-    assert_eq!(store.park_mark("summary", s).await, Ok(vec![parked]));
-    assert_eq!(
-        store.park_mark("summary", other).await,
-        Ok(vec![]),
-        "no park"
-    );
-    assert_eq!(store.park_mark("auditor", s).await, Ok(vec![]), "owner's");
-    assert_eq!(kept_of(&store, parked).await.parks, Some(s.to_cover()));
-    assert_eq!(kept_of(&store, unparked).await.parks, None);
-    let second = dead_letter(s, DeadLetterAt::Sequence(2), "summary", 2);
-    park_by(&store, "summary", s, &[first.clone(), second]).await;
-    let kept = ids_of(&every_kept(&store).await);
-    assert_eq!(kept.len(), 3, "the first kept once: {kept:?}");
-    let both = vec![parked, kept[2]];
-    assert_eq!(store.park_mark("summary", s).await, Ok(both));
-}
-
-/// An ingester's letter about a record of its feed: at the no-origin place
-/// by the record's fact id (`n`), as an ingester's fact that names no
-/// stream is kept.
-fn feed_letter(owner: &str, n: u8) -> DeadLetter {
-    dead_letter(NO_ORIGIN, DeadLetterAt::Command(command(n)), owner, n)
-}
-
-/// A write of `owner`'s parking `key`'s stream by `letters` and saying so
-/// in its mark, as a park does: one write.
-async fn park_marked<S: EventStore>(
-    store: &S,
-    key: PositionKey<'_>,
-    at: u64,
-    letters: &[DeadLetter],
-) {
-    let parks: Vec<Park<'_>> = (0..letters.len())
-        .map(|letter| Park {
-            stream: key.stream,
-            letter,
-        })
-        .collect();
-    let marks = [Mark {
-        waiting: Some(Waiting::Failed("dead-lettered".to_string())),
-        ..mark(key, at, at)
-    }];
-    let write = Write {
-        dead_letters: letters,
-        parks: &parks,
-        ..Write::marks(key.handler, &marks)
-    };
-    store.write(write).await.unwrap();
-}
-
-/// Why: an operator told that a stream waits for a person needs the letters
-/// to act on, and a start that carries on with the rest must not touch it.
-/// Both come of one answer, so no two reads can disagree: each stream
-/// waited on with the letters parking it for that handler, by id, and none
-/// where no letter does.
-pub async fn a_stream_waited_on_names_the_letters_that_park_it<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let (parked, stuck) = (main_stream("order", 1), main_stream("order", 2));
-    let of = |s| key("summary", s);
-    let letter = |n, by| dead_letter(parked, DeadLetterAt::Sequence(n), by, 1);
-    put(&store, of(parked), 1).await.unwrap();
-    park_marked(
-        &store,
-        of(parked),
-        1,
-        &[letter(1, "summary"), letter(2, "summary")],
-    )
-    .await;
-    park_by(&store, "auditor", parked, &[letter(3, "auditor")]).await;
-    put_waiting(&store, of(stuck), (0, 0), failed())
-        .await
-        .unwrap();
-    let ids = ids_of(&every_kept(&store).await);
-    let dead_lettered = Waiting::Failed("dead-lettered".to_string());
-    let stopped = Waiting::Failed(CODE.to_string());
-    assert_eq!(
-        store.waiting("summary").await,
-        Ok(vec![
-            (
-                parked.to_cover(),
-                waits(1, dead_lettered),
-                ids[..2].to_vec()
-            ),
-            (stuck.to_cover(), waits(0, stopped), vec![]),
-        ])
-    );
-}
-
-/// `k`'s stream parked by two letters at position 1, each let go in turn by
-/// `leaves`: with one left it is parked as it was, with none unfinished.
-async fn released_by_its_last_letter<S>(
-    store: &S,
-    k: PositionKey<'_>,
-    leaves: impl AsyncFn(KeptLetter),
-) where
-    S: Store + DeadLetterStore,
-{
-    let letters = [1, 2].map(|n| dead_letter(k.stream, DeadLetterAt::Sequence(n), k.handler, 1));
-    put(store, k, 1).await.unwrap();
-    park_marked(store, k, 1, &letters).await;
-    let parked = Waiting::Failed("dead-lettered".to_string());
-    for (left, waiting) in [(1, parked), (0, Waiting::Unfinished)] {
-        let parking = store.park_mark(k.handler, k.stream).await.unwrap();
-        leaves(kept_of(store, parking[0]).await).await;
-        let at = store.position(k).await;
-        assert_eq!(at, Ok(waits(1, waiting)), "{left} left: {parking:?}");
-    }
-}
-
-/// Why: the letter that parked a stream is removed, and the
-/// process dies before the stream is handled on: with the letter gone and
-/// nothing beside the position, no start would find it again. So the store
-/// itself leaves the stream unfinished in the commit that takes the last
-/// letter, by every way a letter leaves: a removal and a drain. A letter
-/// that leaves others behind changes nothing. A stream parked with no position of its
-/// own to stand beside is left waiting at 0, and one that waited for a
-/// target too waits for none.
-pub async fn a_crash_after_the_last_letter_leaves_does_not_lose_the_root<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let owner = "summary";
-    let roots = [1, 2, 3].map(|n| main_stream("order", n));
-    released_by_its_last_letter(&store, key(owner, roots[0]), async |letter| {
-        let by_key = [letter.letter.key().unwrap()];
-        store.remove_dead_letters(&by_key).await.unwrap();
-    })
-    .await;
-    let target = Some(awaits_target());
-    let targeted = key(owner, roots[2]);
-    put_waiting(&store, targeted, (0, 0), target).await.unwrap();
-    for root in [roots[1], roots[2]] {
-        let letter = dead_letter(root, DeadLetterAt::Sequence(0), owner, 1);
-        park_by(&store, owner, root, &[letter]).await;
-        store.drain_dead_letters(root).await.unwrap();
-        let drained = store.position(key(owner, root)).await;
-        assert_eq!(drained, Ok(waits(0, Waiting::Unfinished)), "a drain");
-    }
-    let waiting = store.waiting(owner).await.unwrap();
-    let found: Vec<Cover> = waiting.into_iter().map(|(stream, ..)| stream).collect();
-    assert_eq!(found, covers(&roots), "a start finds every one");
-}
-
-/// `freed` and `held`, two handlers' streams or one handler's two, each
-/// parked by a letter of its own; `freed`'s letter removed: `freed` is left
-/// unfinished, and `held` parked as it was.
-async fn released_alone<S>(store: &S, freed: PositionKey<'_>, held: PositionKey<'_>)
-where
-    S: Store + DeadLetterStore,
-{
-    let letter =
-        |k: PositionKey<'_>| dead_letter(k.stream, DeadLetterAt::Sequence(1), k.handler, 1);
-    for k in [freed, held] {
-        put(store, k, 1).await.unwrap();
-        park_marked(store, k, 1, &[letter(k)]).await;
-    }
-    let removing = letter(freed);
-    let by_key = [removing.key().unwrap()];
-    store.remove_dead_letters(&by_key).await.unwrap();
-    let left = store.position(freed).await;
-    assert_eq!(left, Ok(waits(1, Waiting::Unfinished)), "its last letter");
-    let parked = Waiting::Failed("dead-lettered".to_string());
-    assert_eq!(
-        store.position(held).await,
-        Ok(waits(1, parked)),
-        "the other"
-    );
-}
-
-/// Why: two handlers can be parked on one stream, each by its own letter.
-/// The one whose letter goes has nothing left to wait for a person on. Were
-/// the other's letter counted as its own, it would stay marked as parked
-/// with no letter to act on, and never be handled on.
-pub async fn a_handler_is_released_whoever_else_is_parked_on_its_stream<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    released_alone(&store, key("summary", s), key("mailer", s)).await;
-}
-
-/// Why: a handler can be parked on a root in main and in an edition, or on
-/// two aggregates' streams of one root: two streams with a letter each.
-/// Were one's letter counted as the other's, the stream let go would never
-/// be handled on. Main and an edition each way about: main let go while the
-/// edition is parked, and the edition while main is.
-pub async fn a_stream_is_released_whatever_parks_its_root_elsewhere<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    for n in [1, 2] {
-        let main = main_stream("order", n);
-        let what_if = edition_stream("order", n, "what-if");
-        let (freed, held) = if n == 1 {
-            (main, what_if)
-        } else {
-            (what_if, main)
-        };
-        released_alone(&store, key("summary", freed), key("summary", held)).await;
-    }
-    let (freed, held) = (main_stream("order", 3), main_stream("payment", 3));
-    released_alone(&store, key("summary", freed), key("summary", held)).await;
-}
-
-/// Why: a handler parked on another store's stream is let go as any other,
-/// and what is left beside its position is all that a start finds it by. The
-/// stream's edition need not be one this store has, at the park or at the
-/// release, with a position there before or none.
-pub async fn a_released_park_needs_no_edition_the_store_holds<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let afar = |n| key("summary", edition_stream("order", n, "afar"));
-    released_by_its_last_letter(&store, afar(1), async |letter| {
-        let by_key = [letter.letter.key().unwrap()];
-        store.remove_dead_letters(&by_key).await.unwrap();
-    })
-    .await;
-    let letter = dead_letter(afar(2).stream, DeadLetterAt::Sequence(0), "summary", 1);
-    park_by(&store, "summary", afar(2).stream, &[letter]).await;
-    store.drain_dead_letters(afar(2).stream).await.unwrap();
-    let unfinished = |n| waits(n, Waiting::Unfinished);
-    assert_eq!(
-        store.waiting("summary").await,
-        Ok(vec![
-            (afar(1).stream.to_cover(), unfinished(1), vec![]),
-            (afar(2).stream.to_cover(), unfinished(0), vec![]),
-        ])
-    );
-}
-
-/// Why: positions outlive a purge, so a mark that quoted the event, or an
-/// error message that did, would keep what the purge was asked to remove.
-/// What a store says of a stream waited on is the failure's code alone, as
-/// written, whatever the letter written with it holds.
-pub async fn a_mark_holds_no_content_of_the_event<S>(store: S)
+/// Why (C-1477, C-0974): the event a handler failed on is its dead letter, and
+/// its position stays there, so that the event is the next it is handed,
+/// whatever hands it. At a stream's first event the position is 0, which must
+/// not read as a reset: a reactor's state from a refusal's answer is the only
+/// copy of it.
+pub async fn a_failed_event_is_kept_where_its_handler_stays<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
     let k = key("summary", main_stream("order", 1));
-    let mut letter = dead_letter(k.stream, DeadLetterAt::Sequence(0), k.handler, 1);
-    let reason = angzarr_proto::v1::Diagnostic::with_text_args(
-        "shop-card-refused",
-        [("card".to_string(), "4929 1111 2222 3333".to_string())],
-    );
-    letter.letter.why = Some(angzarr_proto::v1::angzarr_dead_letter::Why::Reason(reason));
-    park_marked(&store, k, 0, &[letter]).await;
-    let code_alone = waits(0, Waiting::Failed("dead-lettered".to_string()));
-    assert_eq!(store.position(k).await, Ok(code_alone.clone()));
-    let listed = store.waiting(k.handler).await.unwrap();
-    assert_eq!(listed[0].1, code_alone);
-}
-
-/// Why: an empty mark releases its stream (event-receivers.md §5), and a
-/// letter leaves the mark when it is deleted: a removal and a drain
-/// each take their letter out, in the same commit, and the mark empties
-/// when its last letter goes.
-pub async fn a_removal_takes_its_letter_out_of_its_mark<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    let letter = |n| dead_letter(s, DeadLetterAt::Sequence(n), "summary", 1);
-    let letters = [letter(1), letter(2)];
-    park_by(&store, "summary", s, &letters).await;
-    let ids = ids_of(&every_kept(&store).await);
-    let by_key = [letters[0].key().unwrap()];
-    store.remove_dead_letters(&by_key).await.unwrap();
-    assert_eq!(store.park_mark("summary", s).await, Ok(ids[1..].to_vec()));
-    store.drain_dead_letters(s).await.unwrap();
-    assert_eq!(store.park_mark("summary", s).await, Ok(vec![]), "drained");
-}
-
-/// Q5 (owner, 2026-10-31): a dead letter lands in the same atomic write
-/// as the position its step moved past, or not at all.
-pub async fn a_dead_letter_lands_with_its_write_or_not_at_all<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let source = main_stream("order", 1);
-    let own = main_stream("order-wallet", 1);
-    append(&store, source, 0, &[page(0, 1)]).await.unwrap();
-    append(&store, own, 0, &[page(0, 1)]).await.unwrap();
-    let k = key("order-wallet", source);
-    let positions = [mark(k, 0, 1)];
-    let letters = [dead_letter(
-        source,
-        DeadLetterAt::Sequence(0),
-        "order-wallet",
-        1,
-    )];
-    assert_eq!(
-        store
-            .write(Write {
-                marks: &positions,
-                dead_letters: &letters,
-                ..Write::append(k.handler, own, 0, &[page(0, 2)])
-            })
-            .await,
-        Err(conflict(own, 0, 1)),
-        "a conflict"
-    );
-    assert_eq!(
-        store.dead_letters(source).await,
-        Ok(vec![]),
-        "refused: no letter"
-    );
-    assert_eq!(next_of(&store, k).await, Ok(0));
-    store
-        .write(Write {
-            marks: &positions,
-            dead_letters: &letters,
-            ..Write::by(k.handler)
-        })
+    let state = snapshot(0, "v1");
+    answer(&store, k, &ReactorState::default(), &state)
         .await
         .unwrap();
-    assert_eq!(
-        store.dead_letters(source).await,
-        Ok(letters.to_vec()),
-        "kept whole, with the position moved past"
-    );
-    assert_eq!(next_of(&store, k).await, Ok(1));
-    assert_eq!(
-        store.covers("order-wallet").await,
-        Ok(vec![own.to_cover()]),
-        "a letter is no event"
-    );
+    let at_first = fails(k.stream, 0, 3, 1);
+    put_failure(&store, k.handler, &at_first).await.unwrap();
+    assert_eq!(store.position(k).await, Ok(0));
+    assert_eq!(state_of(&store, k).await, Ok(Some(state)), "it stays");
+    let letters = every_letter(&store).await;
+    let [letter] = &letters[..] else {
+        panic!("one letter: {letters:?}");
+    };
+    assert_eq!(*letter, at_first.letter(k.handler, letter.id.0));
+
+    let later = key("summary", main_stream("order", 2));
+    put(&store, later, 4).await.unwrap();
+    let at_four = fails(later.stream, 4, 1, 5);
+    put_failure(&store, k.handler, &at_four).await.unwrap();
+    assert_eq!(store.position(later).await, Ok(4));
+    assert_eq!(every_letter(&store).await.len(), 2);
 }
 
-/// A step that gives up and moves no position writes its letters alone.
-pub async fn a_dead_letter_alone_is_a_write<S>(store: S)
+/// Why (C-1155, C-1158): an operator reads from the one letter how often its
+/// event was tried, since when and why it fails now. The same event failing
+/// again is that letter, under the id the operator holds.
+pub async fn a_failure_again_counts_on_the_letter_and_says_why_it_failed_latest<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
     let s = main_stream("order", 1);
-    let letters = [dead_letter(
-        s,
-        DeadLetterAt::Command(command(4)),
-        "order",
-        1,
-    )];
-    put_dead_letters(&store, &letters).await;
-    assert_eq!(store.dead_letters(s).await, Ok(letters.to_vec()));
-    assert_eq!(store.head(s).await.unwrap().next_sequence, 0, "no event");
-}
-
-/// A store that keeps dead letters offers their reads
-/// ([`EventStore::letter_reads`]): a runtime holding the store as a plain
-/// [`Store`] reads there the letter at a handler's position, which parks
-/// that stream (decision 14.163). Offered, they are the store's own: a
-/// letter written with a step is read through them, by key and by
-/// aggregate.
-pub async fn a_store_keeping_dead_letters_offers_their_reads<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    let letters = [dead_letter(s, DeadLetterAt::Sequence(3), "summary", 1)];
-    put_dead_letters(&store, &letters).await;
-    let reads = (store.letter_reads()).expect("a store keeping dead letters offers their reads");
-    let key = DeadLetterKey {
-        stream: s,
-        at: DeadLetterAt::Sequence(3),
-        component: "summary",
+    let (first, again) = (fails(s, 0, 3, 1), fails(s, 0, 2, 5));
+    put_failure(&store, "summary", &first).await.unwrap();
+    let id = every_letter(&store).await[0].id;
+    put_failure(&store, "summary", &again).await.unwrap();
+    let counted = Letter {
+        failures: 5,
+        latest: again.latest.clone(),
+        ..first.letter("summary", id.0)
     };
-    assert_eq!(reads.letter_at(key).await, Ok(Some(letters[0].clone())));
-    let elsewhere = DeadLetterKey {
-        at: DeadLetterAt::Sequence(4),
-        ..key
-    };
-    assert_eq!(reads.letter_at(elsewhere).await, Ok(None));
-    assert_eq!(
-        reads.lettered_streams("order").await,
-        Ok(vec![s.to_cover()])
-    );
+    assert_eq!(every_letter(&store).await, [counted]);
 }
 
-/// Ordering is per stream only (the owner's rule): a stream's letters are
-/// read in key order (its events' by sequence, then its commands' by id;
-/// one place's by component), never another stream's, and an edition
-/// stream's are its own, never main's.
-pub async fn dead_letters_are_read_per_stream_in_key_order<S>(store: S)
+/// Why (C-1159, C-1477): a letter is there exactly as long as its event is
+/// unhandled. The step that handles it takes the letter in the write that
+/// says so, and so does a reset; a letter of another handler's, or of
+/// another stream's, is of an event still unhandled. A mark that moves
+/// nothing has handled nothing.
+pub async fn a_position_moved_takes_its_letter_and_no_other<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
-    let (a, b, e) = (
-        main_stream("order", 1),
-        main_stream("order", 2),
-        edition_stream("order", 1, "what-if"),
-    );
-    let a_letters = [
-        dead_letter(a, DeadLetterAt::Sequence(7), "zeta", 1),
-        dead_letter(a, DeadLetterAt::Command(command(1)), "alpha", 2),
-        dead_letter(a, DeadLetterAt::Sequence(2), "beta", 3),
-        dead_letter(a, DeadLetterAt::Sequence(7), "alpha", 4),
-    ];
-    put_dead_letters(&store, &a_letters).await;
-    put_dead_letters(
-        &store,
-        &[dead_letter(b, DeadLetterAt::Sequence(0), "alpha", 5)],
-    )
-    .await;
-    put_dead_letters(
-        &store,
-        &[dead_letter(e, DeadLetterAt::Sequence(1), "alpha", 6)],
-    )
-    .await;
-    let order = |n: &[usize]| n.iter().map(|i| a_letters[*i].clone()).collect::<Vec<_>>();
-    assert_eq!(
-        store.dead_letters(a).await,
-        Ok(order(&[2, 3, 0, 1])),
-        "sequences ascending, a place's by component, then the commands"
-    );
-    assert_eq!(
-        store.dead_letters(b).await,
-        Ok(vec![dead_letter(b, DeadLetterAt::Sequence(0), "alpha", 5)])
-    );
-    assert_eq!(
-        store.dead_letters(e).await,
-        Ok(vec![dead_letter(e, DeadLetterAt::Sequence(1), "alpha", 6)]),
-        "an edition stream's own"
-    );
-    assert_eq!(
-        store.dead_letters(main_stream("order", 3)).await,
-        Ok(vec![]),
-        "a stream with none"
-    );
-}
-
-/// A letter is read by its key: stream, place and component, each.
-pub async fn a_dead_letter_is_read_by_its_key<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let (a, b) = (main_stream("order", 1), main_stream("order", 2));
-    let letter = dead_letter(a, DeadLetterAt::Sequence(3), "wallet", 1);
-    put_dead_letters(&store, std::slice::from_ref(&letter)).await;
-    let key = letter.key().unwrap();
-    assert_eq!(store.dead_letter(key).await, Ok(Some(letter.clone())));
-    for other in [
-        DeadLetterKey { stream: b, ..key },
-        DeadLetterKey {
-            at: DeadLetterAt::Sequence(4),
-            ..key
-        },
-        DeadLetterKey {
-            at: DeadLetterAt::Command(command(3)),
-            ..key
-        },
-        DeadLetterKey {
-            component: "ledger",
-            ..key
-        },
-    ] {
-        assert_eq!(store.dead_letter(other).await, Ok(None), "{other:?}");
+    let (s, elsewhere) = (main_stream("order", 1), main_stream("order", 2));
+    for (from, to) in [(0, 1), (1, 0)] {
+        for (handler, stream) in [("summary", s), ("wallet", s), ("summary", elsewhere)] {
+            let position = store.position(key(handler, stream)).await.unwrap();
+            put_failure(&store, handler, &fails(stream, position, 1, 1))
+                .await
+                .unwrap();
+        }
+        let k = key("summary", s);
+        let still = [mark(k, from, from)];
+        store.write(Write::marks(k.handler, &still)).await.unwrap();
+        assert_eq!(every_letter(&store).await.len(), 3, "nothing moved");
+        put(&store, k, to).await.unwrap();
+        let left = every_letter(&store).await;
+        let of: Vec<_> = (left.iter())
+            .map(|letter| (letter.handler.as_str(), letter.stream.clone()))
+            .collect();
+        let others = [("wallet", s.to_cover()), ("summary", elsewhere.to_cover())];
+        assert_eq!(of, others, "from {from} to {to}");
     }
 }
 
-/// Keep-first (decision 14.162, A4): a letter raised again under a key
-/// already kept leaves the kept letter unchanged (its payload, why,
-/// retry_count and occurred_at) and adds no entry, so a re-raise with no
-/// replay behind it (a trigger held and run again) changes nothing. A
-/// removed letter frees its key: the next one under it is kept.
-pub async fn a_dead_letter_written_again_leaves_the_one_kept<S>(store: S)
+/// Why: of two copies of a handler one may handle the event the other is
+/// failing on. Kept, the slower one's failure would be the letter of an event
+/// that was handled, which nothing ever removes. It is refused, and nothing
+/// lands with it.
+pub async fn a_failure_where_its_handler_no_longer_stands_is_refused<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
-    let s = main_stream("order", 1);
-    let first = dead_letter(s, DeadLetterAt::Sequence(3), "wallet", 1);
-    let again = dead_letter(s, DeadLetterAt::Sequence(3), "wallet", 2);
-    put_dead_letters(&store, std::slice::from_ref(&first)).await;
-    put_dead_letters(&store, std::slice::from_ref(&again)).await;
-    assert_eq!(store.dead_letters(s).await, Ok(vec![first.clone()]));
-    let removed = store.remove_dead_letters(&[first.key().unwrap()]).await;
-    assert_eq!(removed, Ok(1));
-    put_dead_letters(&store, std::slice::from_ref(&again)).await;
-    assert_eq!(
-        store.dead_letters(s).await,
-        Ok(vec![again]),
-        "its key freed"
-    );
+    let k = key("summary", main_stream("order", 1));
+    let other = key("summary", main_stream("order", 2));
+    put(&store, k, 1).await.unwrap();
+    for (position, stands) in [(0, 1), (2, 1)] {
+        let slow = fails(k.stream, position, 3, 1);
+        let marks = [mark(other, 0, 1)];
+        let state = snapshot(0, "late");
+        let write = Write {
+            failure: Some(slow.failed()),
+            reactor_state: Some(StateWrite {
+                stream: k.stream,
+                expected: 0,
+                state: &state,
+            }),
+            ..Write::marks(k.handler, &marks)
+        };
+        assert_eq!(
+            store.write(write).await,
+            Err(StoreError::position_moved(
+                k.handler, k.stream, position, stands
+            ))
+        );
+        assert_eq!(every_letter(&store).await, []);
+        assert_eq!(store.position(other).await, Ok(0), "nor its mark");
+        assert_eq!(version_of(&store, k).await, 0, "nor its state");
+    }
 }
 
-/// Removing by key answers how many it removed; a key with none is no
-/// error.
-pub async fn dead_letters_are_removed_by_key<S>(store: S)
+/// Why: a write is all or nothing. A failure kept by a write that was refused
+/// would be counted again by the write made in its place.
+pub async fn a_write_refused_leaves_none_of_its_failure<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
-    let (a, b) = (main_stream("order", 1), main_stream("order", 2));
-    let letters = [
-        dead_letter(a, DeadLetterAt::Sequence(0), "wallet", 1),
-        dead_letter(a, DeadLetterAt::Sequence(1), "wallet", 2),
-        dead_letter(b, DeadLetterAt::Sequence(0), "wallet", 3),
-    ];
-    put_dead_letters(&store, &letters).await;
-    let all = keys(&letters);
-    assert_eq!(store.remove_dead_letters(&[all[0], all[2]]).await, Ok(2));
-    assert_eq!(store.dead_letters(a).await, Ok(vec![letters[1].clone()]));
-    assert_eq!(store.dead_letters(b).await, Ok(vec![]));
-    assert_eq!(
-        store.remove_dead_letters(&[all[0]]).await,
-        Ok(0),
-        "removed twice: no error"
+    let k = key("summary", main_stream("order", 1));
+    let failure = fails(k.stream, 0, 3, 1);
+    let events = [page(1, 1)];
+    let gap = Write {
+        failure: Some(failure.failed()),
+        ..Write::append(k.handler, main_stream("order", 2), 1, &events)
+    };
+    let refused = store.write(gap).await;
+    assert!(
+        matches!(refused, Err(StoreError::Conflict { .. })),
+        "{refused:?}"
     );
+    assert_eq!(every_letter(&store).await, []);
 }
 
-/// A drain takes a stream's letters, in key order, at once, and leaves
-/// every other stream's.
-pub async fn a_drain_takes_one_streams_dead_letters<S>(store: S)
+/// Why: a step may move past pages its handler is not handed and then fail.
+/// The two are one write, so the failure is judged where the write's own mark
+/// leaves the handler, and the mark does not take the letter that comes with
+/// it.
+pub async fn a_failure_is_judged_where_its_writes_own_mark_leaves_its_handler<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
-    let (a, b) = (main_stream("order", 1), main_stream("order", 2));
-    let a_letters = [
-        dead_letter(a, DeadLetterAt::Sequence(5), "wallet", 1),
-        dead_letter(a, DeadLetterAt::Sequence(1), "wallet", 2),
-    ];
-    let b_letter = dead_letter(b, DeadLetterAt::Sequence(0), "wallet", 3);
-    put_dead_letters(&store, &a_letters).await;
-    put_dead_letters(&store, std::slice::from_ref(&b_letter)).await;
-    assert_eq!(
-        store.drain_dead_letters(a).await,
-        Ok(vec![a_letters[1].clone(), a_letters[0].clone()])
-    );
-    assert_eq!(store.dead_letters(a).await, Ok(vec![]), "drained");
-    assert_eq!(store.drain_dead_letters(a).await, Ok(vec![]), "once");
-    assert_eq!(store.dead_letters(b).await, Ok(vec![b_letter]), "kept");
+    let k = key("summary", main_stream("order", 1));
+    let failure = fails(k.stream, 2, 1, 1);
+    let marks = [mark(k, 0, 2)];
+    let write = Write {
+        failure: Some(failure.failed()),
+        ..Write::marks(k.handler, &marks)
+    };
+    store.write(write).await.unwrap();
+    assert_eq!(store.position(k).await, Ok(2));
+    let letters = every_letter(&store).await;
+    assert_eq!(letters, [failure.letter(k.handler, letters[0].id.0)]);
 }
 
-/// The streams of an aggregate holding letters, in StreamRef's order, each
-/// once: how an operator finds them, with no order across their letters.
-pub async fn dead_lettered_lists_an_aggregates_streams_holding_letters<S>(store: S)
+/// Why: a person looks through the letters of the whole store, of one handler
+/// or of one stream, a page at a time, and names one by its id. An id given
+/// once is never another letter's, or a person's word on one would fall on
+/// another.
+pub async fn letters_are_listed_by_id_of_a_handler_and_of_a_stream<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
-    let (a, b, e) = (
-        main_stream("order", 1),
-        main_stream("order", 2),
-        edition_stream("order", 1, "what-if"),
+    let (s, edition) = (main_stream("order", 1), edition_stream("order", 1, "early"));
+    let of = [("wallet", s), ("summary", edition), ("summary", s)];
+    for (handler, stream) in of {
+        put_failure(&store, handler, &fails(stream, 0, 1, 1))
+            .await
+            .unwrap();
+    }
+    let ids: Vec<LetterId> = every_letter(&store).await.iter().map(|l| l.id).collect();
+    assert!(ids.len() == 3 && ids.is_sorted(), "in id order: {ids:?}");
+    for (handler, stream, after, limit, want) in [
+        (Some("summary"), None, None, 9, vec![ids[1], ids[2]]),
+        (None, Some(s), None, 9, vec![ids[0], ids[2]]),
+        (Some("summary"), Some(s), None, 9, vec![ids[2]]),
+        (None, Some(edition), None, 9, vec![ids[1]]),
+        (None, None, None, 2, vec![ids[0], ids[1]]),
+        (None, None, Some(ids[0]), 9, vec![ids[1], ids[2]]),
+        (Some("summary"), None, Some(ids[1]), 1, vec![ids[2]]),
+        (Some("ghost"), None, None, 9, vec![]),
+        (None, None, None, 0, vec![]),
+    ] {
+        let listed = store.letters(handler, stream, after, limit).await.unwrap();
+        let listed: Vec<LetterId> = listed.iter().map(|letter| letter.id).collect();
+        assert_eq!(listed, want, "{handler:?} {stream:?} {after:?} {limit}");
+    }
+    let k = key("summary", s);
+    put(&store, k, 1).await.unwrap();
+    put_failure(&store, k.handler, &fails(s, 1, 1, 1))
+        .await
+        .unwrap();
+    let last = every_letter(&store).await.last().unwrap().id;
+    assert!(
+        last > ids[2],
+        "a new one, after the last was gone: {last:?}"
     );
-    put_dead_letters(&store, &[dead_letter(b, DeadLetterAt::Sequence(0), "w", 1)]).await;
-    put_dead_letters(&store, &[dead_letter(e, DeadLetterAt::Sequence(0), "w", 2)]).await;
-    put_dead_letters(
-        &store,
-        &[
-            dead_letter(a, DeadLetterAt::Sequence(0), "w", 3),
-            dead_letter(a, DeadLetterAt::Sequence(1), "w", 4),
-        ],
-    )
-    .await;
-    put_dead_letters(
-        &store,
-        &[dead_letter(
-            main_stream("ledger", 1),
-            DeadLetterAt::Sequence(0),
-            "w",
-            5,
-        )],
-    )
-    .await;
-    assert_eq!(store.dead_lettered("order").await, Ok(covers(&[a, b, e])));
-    let drained = store.drain_dead_letters(b).await.unwrap();
-    assert_eq!(drained.len(), 1);
-    assert_eq!(
-        store.dead_lettered("order").await,
-        Ok(covers(&[a, e])),
-        "a drained stream holds none"
-    );
-    assert_eq!(store.dead_lettered("nothing").await, Ok(vec![]));
 }
 
-/// A letter about a malformed stream refuses its write, and the write
-/// lands nothing.
-pub async fn a_dead_letter_on_a_malformed_stream_refuses_its_write<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    let k = key("wallet", s);
-    let positions = [mark(k, 0, 1)];
-    let mut letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
-    letter.stream.edition = Some(String::new());
-    let refused = store
-        .write(Write {
-            marks: &positions,
-            dead_letters: std::slice::from_ref(&letter),
-            ..Write::by(k.handler)
-        })
-        .await;
-    assert_eq!(
-        refused,
-        Err(StoreError::malformed_stream(letter.stream.clone()))
-    );
-    assert_eq!(next_of(&store, k).await, Ok(0), "nothing landed");
-}
-
-/// Why: as [`a_write_wrong_in_two_ways_is_refused_alike_by_every_store`],
-/// for the letters a store keeping them judges: another component's before
-/// anything, one about no stream after everything, since a step another
-/// copy did whole is refused for its position, whatever its letter says.
-pub async fn a_write_wrong_in_its_letter_and_another_way_is_refused_alike_by_every_store<S>(
+/// Why: as every store judges a write wrong in two ways alike, a failure is
+/// judged last, and in the same place by each.
+pub async fn a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_every_store<S>(
     store: S,
 ) where
     S: Store + DeadLetterStore,
 {
     store_to_be_wrong_about(&store).await;
-    let about = |component| {
-        let stream = main_stream("order", 1);
-        dead_letter(stream, DeadLetterAt::Sequence(0), component, 1)
-    };
-    let mut malformed = about(WRONG_OWNER);
-    malformed.stream.edition = Some(String::new());
-    let mut wrong = vec![Wrong {
-        part: Part::Letter(Box::new(about("ledger"))),
-        refused: StoreError::foreign_row(WRONG_OWNER, "dead-letter", "ledger"),
-    }];
-    wrong.extend(wrongs());
-    wrong.push(Wrong {
-        refused: StoreError::malformed_stream(malformed.stream.clone()),
-        part: Part::Letter(Box::new(malformed)),
+    let main = main_stream("order", 1);
+    let mut wrongs = wrongs();
+    wrongs.push(Wrong {
+        part: Part::Failure(Box::new(fails(main, 5, 1, 1))),
+        refused: StoreError::position_moved(WRONG_OWNER, main, 5, 1),
     });
-    the_first_wrong_answers(&store, &wrong).await;
-    let kept = store.kept_letters(None, 9).await;
-    assert_eq!(kept, Ok(vec![]), "nor a letter");
+    the_first_wrong_answers(&store, &wrongs).await;
+    assert_eq!(every_letter(&store).await, []);
 }
 
 #[cfg(feature = "purge")]
-/// A purge of a stream removes the letters about it, and only when it
-/// lands: a refused purge keeps them.
-pub async fn a_purge_removes_the_dead_letters_about_its_stream<S>(store: S)
+/// Why (C-1811, C-1347): a purge deletes what a stream held, and a letter
+/// holds an event of it whole. A refused purge deletes nothing.
+pub async fn a_purge_takes_the_letters_on_its_stream<S>(store: S)
 where
     S: Store + Purge + DeadLetterStore,
 {
     let (s, kept) = (main_stream("order", 1), main_stream("order", 2));
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
-    let letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
-    let other = dead_letter(kept, DeadLetterAt::Sequence(0), "wallet", 2);
-    put_dead_letters(&store, &[letter.clone(), other.clone()]).await;
+    for (handler, stream) in [("wallet", s), ("summary", s), ("summary", kept)] {
+        put_failure(&store, handler, &fails(stream, 0, 1, 1))
+            .await
+            .unwrap();
+    }
     assert_eq!(store.purge(s, 0).await, Err(conflict(s, 0, 1)));
-    assert_eq!(
-        store.dead_letters(s).await,
-        Ok(vec![letter]),
-        "a refused purge removes none"
-    );
+    assert_eq!(every_letter(&store).await.len(), 3, "a refused purge");
     store.purge(s, 1).await.unwrap();
-    assert_eq!(store.dead_letters(s).await, Ok(vec![]), "purged");
-    assert_eq!(
-        store.dead_letters(kept).await,
-        Ok(vec![other]),
-        "another's kept"
-    );
+    let left = every_letter(&store).await;
+    let on: Vec<_> = left.iter().map(|letter| &letter.stream).collect();
+    assert_eq!(on, [&kept.to_cover()]);
 }
 
 #[cfg(feature = "purge")]
-/// Why: a purge takes the letters about its stream and keeps the positions
-/// on it, so a handler parked there is let go with nothing said beside its
-/// position unless the purge says it: the stream is left unfinished, at the
-/// position it stood at. A refused purge changes nothing.
-pub async fn a_purge_leaves_a_parked_stream_unfinished<S>(store: S)
+/// Why (C-1811, C-1347): a purge may come while a handler is trying the event
+/// it deletes. The failure written after it would bring the event's bytes
+/// back, in a letter no later purge has a reason to look for. The handler is
+/// told that the stream moved, and finds the tombstone. A tombstone it fails
+/// on is itself no deleted event, whatever a later purge deleted.
+pub async fn a_failure_on_an_event_purged_meanwhile_is_refused<S>(store: S)
 where
     S: Store + Purge + DeadLetterStore,
 {
     let k = key("summary", main_stream("order", 1));
-    append(&store, k.stream, 0, &[page(0, 1)]).await.unwrap();
-    put(&store, k, 1).await.unwrap();
-    let letter = dead_letter(k.stream, DeadLetterAt::Sequence(1), k.handler, 1);
-    park_marked(&store, k, 1, &[letter]).await;
-    let parked = waits(1, Waiting::Failed("dead-lettered".to_string()));
-    store.purge(k.stream, 0).await.unwrap_err();
-    assert_eq!(store.position(k).await, Ok(parked), "a refused purge");
-    store.purge(k.stream, 1).await.unwrap();
-    assert_eq!(store.position(k).await, Ok(waits(1, Waiting::Unfinished)));
+    append(&store, k.stream, 0, &[page(0, 1), page(1, 1)])
+        .await
+        .unwrap();
+    store.purge(k.stream, 2).await.unwrap();
+    assert_eq!(
+        put_failure(&store, k.handler, &fails(k.stream, 0, 3, 1)).await,
+        Err(StoreError::position_moved(k.handler, k.stream, 0, 2))
+    );
+    assert_eq!(every_letter(&store).await, []);
+
+    put(&store, k, 2).await.unwrap();
+    let on_tombstone = Fails {
+        event: tombstone::page(2),
+        ..fails(k.stream, 2, 1, 1)
+    };
+    append(&store, k.stream, 3, &[page(3, 1)]).await.unwrap();
+    store.purge(k.stream, 4).await.unwrap();
+    put_failure(&store, k.handler, &on_tombstone).await.unwrap();
+    assert_eq!(every_letter(&store).await[0].event, tombstone::page(2));
+    put(&store, k, 5).await.unwrap();
+    append(&store, k.stream, 5, &[page(5, 1)]).await.unwrap();
+    put_failure(&store, k.handler, &fails(k.stream, 5, 1, 1))
+        .await
+        .expect("an event after the latest tombstone");
 }
 
-/// Every change to the letters kept is a commit: a write of letters
-/// alone, a drain and a removal each
-/// change the change token, to a token not seen before.
-pub async fn dead_letters_written_drained_and_removed_change_the_change_token<S>(store: S)
+/// Every change to the letters kept is a commit: one kept, one that counts
+/// and one that goes each change the change token, to a token not seen
+/// before.
+pub async fn a_letter_kept_counted_and_gone_change_the_change_token<S>(store: S)
 where
     S: Store + DeadLetterStore + Watch,
 {
-    let s = main_stream("order", 1);
-    let letter = |n| dead_letter(s, DeadLetterAt::Sequence(n), "wallet", 1);
+    let k = key("wallet", main_stream("order", 1));
     let mut seen = vec![steady(&store, "nothing").await];
-    put_dead_letters(&store, &[letter(0)]).await;
-    seen.push(steady(&store, "a write of letters").await);
-    store.drain_dead_letters(s).await.unwrap();
-    seen.push(steady(&store, "a drain").await);
-    put_dead_letters(&store, &[letter(1)]).await;
-    seen.push(steady(&store, "another write").await);
-    store
-        .remove_dead_letters(&[letter(1).key().unwrap()])
-        .await
-        .unwrap();
-    seen.push(steady(&store, "a removal").await);
+    for what in ["a letter", "the letter again"] {
+        put_failure(&store, k.handler, &fails(k.stream, 0, 1, 1))
+            .await
+            .unwrap();
+        seen.push(steady(&store, what).await);
+    }
+    put(&store, k, 1).await.unwrap();
+    seen.push(steady(&store, "its event handled").await);
     for (i, token) in seen.iter().enumerate() {
         assert!(
             !seen[..i].contains(token),
@@ -4693,14 +3899,14 @@ async fn futures_join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output
 
 /// An exported row, its stored bytes decoded: what the export checks
 /// compare. A page's decoded sequence must be the one the store keeps it
-/// at, and a letter's component its letter's `source_component`.
+/// at, and a letter's event the one the letter holds.
 #[derive(Clone, PartialEq, Debug)]
 enum Exported {
     Page(Cover, Box<EventPage>),
     Snapshot(Cover, Snapshot),
-    Position(Cover, String, Position),
+    Position(Cover, String, u64),
     ReactorState(Cover, String, Snapshot),
-    DeadLetter(Box<DeadLetter>),
+    DeadLetter(Box<Letter>),
     Suspension(Suspension),
 }
 
@@ -4739,22 +3945,13 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
             ExportRow::Position {
                 stream,
                 handler,
-                position,
-            } => Exported::Position(stream, handler, position),
-            ExportRow::DeadLetter {
-                stream,
-                at,
-                component,
-                stored,
-                ..
-            } => {
-                let letter = AngzarrDeadLetter::decode(stored.as_slice())
-                    .unwrap_or_else(|e| panic!("an exported dead letter does not decode: {e}"));
-                assert_eq!(
-                    component, letter.source_component,
-                    "a dead letter is exported under its own component"
-                );
-                Exported::DeadLetter(Box::new(DeadLetter { stream, at, letter }))
+                next,
+            } => Exported::Position(stream, handler, next),
+            ExportRow::DeadLetter { letter, stored } => {
+                let event = EventPage::decode(stored.as_slice())
+                    .unwrap_or_else(|e| panic!("a dead letter's event does not decode: {e}"));
+                assert_eq!(event, letter.event, "a letter is exported with its event");
+                Exported::DeadLetter(letter)
             }
             ExportRow::Suspension(suspension) => Exported::Suspension(suspension),
         })
@@ -4778,7 +3975,7 @@ fn pages_of(stream: StreamRef<'_>, pages: &[EventPage]) -> Vec<Exported> {
 }
 
 /// P1: every kind of row a store keeps is exported, each once: a stream's
-/// pages, its snapshot, the position on it and the dead letter about it, in
+/// pages, its snapshot, the position on it and the dead letter on it, in
 /// the port's order.
 pub async fn export_yields_every_row_kind_once<S>(store: S)
 where
@@ -4787,21 +3984,22 @@ where
     let s = main_stream("account", 1);
     let pages = [page(0, 1), page(1, 2)];
     let positions = [mark(key("h", s), 0, 2)];
-    let letters = [dead_letter(s, DeadLetterAt::Sequence(1), "h", 4)];
+    let failure = fails(s, 2, 3, 4);
     store
         .write(Write {
             marks: &positions,
-            dead_letters: &letters,
+            failure: Some(failure.failed()),
             ..Write::append("h", s, 0, &pages)
         })
         .await
         .unwrap();
     put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
+    let id = every_letter(&store).await[0].id.0;
     let mut want = pages_of(s, &pages);
     want.extend([
         Exported::Snapshot(s.to_cover(), snapshot(1, "v1")),
-        Exported::Position(s.to_cover(), "h".to_string(), stands(2)),
-        Exported::DeadLetter(Box::new(letters[0].clone())),
+        Exported::Position(s.to_cover(), "h".to_string(), 2),
+        Exported::DeadLetter(Box::new(failure.letter("h", id))),
     ]);
     assert_eq!(
         export_of(&store, "a store of every kind").await,
@@ -4874,40 +4072,11 @@ where
     put(&store, key("forgotten", order), 0).await.unwrap();
     let mut want = pages_of(account, &[page(0, 1)]);
     want.extend([
-        Exported::Position(account.to_cover(), "ghost".to_string(), stands(1)),
-        Exported::Position(order.to_cover(), "alpha".to_string(), stands(2)),
-        Exported::Position(order.to_cover(), "ghost".to_string(), stands(5)),
+        Exported::Position(account.to_cover(), "ghost".to_string(), 1),
+        Exported::Position(order.to_cover(), "alpha".to_string(), 2),
+        Exported::Position(order.to_cover(), "ghost".to_string(), 5),
     ]);
     assert_eq!(export_of(&store, "positions").await, want);
-}
-
-/// Why: a store carried to another build must not lose which streams its
-/// handlers wait on, or a start there never carries on with them. Each
-/// position is exported with what it says of the wait, the target it waits
-/// for included, and one at 0 that waits: it is the only row that says its
-/// handler ever met the stream.
-pub async fn export_gives_what_a_handler_waits_on_with_its_position<S>(store: S)
-where
-    S: Store + Export,
-{
-    let (first, second) = (main_stream("order", 1), main_stream("order", 2));
-    put(&store, key("h", second), 3).await.unwrap();
-    let owed = Some(Waiting::Unfinished);
-    put_waiting(&store, key("h", second), (3, 3), owed)
-        .await
-        .unwrap();
-    let target = Some(awaits_target());
-    put_waiting(&store, key("h", first), (0, 0), target)
-        .await
-        .unwrap();
-    let position = |s: StreamRef<'_>, at| Exported::Position(s.to_cover(), "h".to_string(), at);
-    assert_eq!(
-        export_of(&store, "positions waited on").await,
-        vec![
-            position(first, waits(0, awaits_target())),
-            position(second, waits(3, Waiting::Unfinished)),
-        ]
-    );
 }
 
 /// Why: a store carried to another build by its export must not lose what
@@ -4942,8 +4111,9 @@ where
     append_with(&store, s, 0, &[page(0, 1)], &snapshot(0, "own"))
         .await
         .unwrap();
-    let letters = [dead_letter(s, DeadLetterAt::Sequence(0), "a", 4)];
-    put_dead_letters(&store, &letters).await;
+    let failure = fails(s, 0, 1, 4);
+    put_failure(&store, "c", &failure).await.unwrap();
+    let id = every_letter(&store).await[0].id.0;
     for reactor in ["b", "a"] {
         let state = snapshot(0, reactor);
         put_state(&store, key(reactor, s), 1, &state).await.unwrap();
@@ -4964,35 +4134,32 @@ where
     let mut want = pages_of(s, &[page(0, 1)]);
     want.extend([
         Exported::Snapshot(s.to_cover(), snapshot(0, "own")),
-        Exported::Position(s.to_cover(), "a".to_string(), stands(1)),
-        Exported::Position(s.to_cover(), "b".to_string(), stands(1)),
+        Exported::Position(s.to_cover(), "a".to_string(), 1),
+        Exported::Position(s.to_cover(), "b".to_string(), 1),
         state(s, "a", snapshot(0, "a")),
         state(s, "b", snapshot(0, "b")),
-        Exported::DeadLetter(Box::new(letters[0].clone())),
+        Exported::DeadLetter(Box::new(failure.letter("c", id))),
         state(bare, "a", alone),
     ]);
     assert_eq!(export_of(&store, "reactors' states").await, want);
 }
 
-/// P5: a dead letter about a stream holding no event, in an aggregate holding
-/// none, is exported; a stream's letters in key order.
-pub async fn export_includes_dead_letters_about_a_stream_with_no_events<S>(store: S)
+/// P5: a dead letter on a stream holding no event, in an aggregate holding
+/// none, is exported; a stream's letters by handler.
+pub async fn export_includes_dead_letters_on_a_stream_with_no_events<S>(store: S)
 where
     S: Store + Export + DeadLetterStore,
 {
-    let refused = main_stream("refused", 1);
-    let by_command = dead_letter(refused, DeadLetterAt::Command(command(7)), "c", 1);
-    let second = dead_letter(refused, DeadLetterAt::Sequence(2), "b", 2);
-    let first = dead_letter(refused, DeadLetterAt::Sequence(1), "z", 3);
-    put_dead_letters(&store, &[by_command.clone(), second.clone(), first.clone()]).await;
-    assert_eq!(
-        export_of(&store, "letters alone").await,
-        vec![
-            Exported::DeadLetter(Box::new(first)),
-            Exported::DeadLetter(Box::new(second)),
-            Exported::DeadLetter(Box::new(by_command)),
-        ]
-    );
+    let failure = fails(main_stream("elsewhere", 1), 0, 1, 1);
+    for handler in ["wallet", "summary"] {
+        put_failure(&store, handler, &failure).await.unwrap();
+    }
+    let mut want = every_letter(&store).await;
+    want.reverse();
+    let want: Vec<_> = (want.into_iter())
+        .map(|letter| Exported::DeadLetter(Box::new(letter)))
+        .collect();
+    assert_eq!(export_of(&store, "letters alone").await, want);
 }
 
 /// Poll `first` once, then run `between` to its end, then `first` to its
@@ -5124,24 +4291,13 @@ where
     refused_over(&store, "a position").await;
 }
 
-/// Why: an import never lands over what a store holds, and a handler that
-/// waits on a stream at its first event is something held.
-pub async fn an_import_into_a_store_holding_only_a_wait_at_0_is_refused<S>(store: S)
-where
-    S: Store + Import,
-{
-    let k = key("h", main_stream("account", 1));
-    put_waiting(&store, k, (0, 0), failed()).await.unwrap();
-    refused_over(&store, "a handler that waits").await;
-}
-
 /// I1e: a dead letter alone makes a store not empty.
 pub async fn an_import_into_a_store_holding_only_a_dead_letter_is_refused<S>(store: S)
 where
     S: Store + Import,
 {
     let s = main_stream("refused", 1);
-    put_dead_letters(&store, &[dead_letter(s, DeadLetterAt::Sequence(0), "c", 1)]).await;
+    put_failure(&store, "h", &fails(s, 0, 1, 1)).await.unwrap();
     refused_over(&store, "a dead letter").await;
 }
 
@@ -5171,7 +4327,7 @@ where
 }
 
 /// I1f: an import is one file into an empty store: a second snapshot of
-/// a stream, position of a handler on it, or letter of one key is a bad
+/// a stream, position or letter of a handler on it is a bad
 /// file, refused naming the row, and nothing lands.
 pub async fn an_import_refuses_a_second_row_of_one_key<S>(store: S)
 where
@@ -5186,16 +4342,13 @@ where
     let position = |next| ImportRow::Position {
         stream: s.to_cover(),
         handler: "h".to_string(),
-        position: stands(next),
+        next,
     };
-    let letter = |body| {
-        let letter = dead_letter(s, DeadLetterAt::Sequence(1), "c", body);
-        ImportRow::DeadLetter(Box::new(kept(letter, u64::from(body))))
-    };
+    let letter = |id| ImportRow::DeadLetter(Box::new(fails(s, 1, 1, 1).letter("h", id)));
     for (twice, kind, place) in [
         ([snapshot(0), snapshot(1)], "snapshot", ""),
         ([position(1), position(2)], "position", "h"),
-        ([letter(1), letter(2)], "dead-letter", "1:c"),
+        ([letter(1), letter(2)], "dead-letter", "h"),
     ] {
         let mut rows = pages.clone();
         rows.extend(twice);
@@ -5340,7 +4493,7 @@ where
     rows.push(ImportRow::Position {
         stream: s.to_cover(),
         handler: "h".to_string(),
-        position: stands(2),
+        next: 2,
     });
     imported(&store, &rows, "a position").await;
     assert_eq!(next_of(&store, key("h", s)).await.unwrap(), 2);
@@ -5350,37 +4503,6 @@ where
         .await
         .expect("the handler resumes from the imported position");
     assert_eq!(next_of(&store, key("h", s)).await.unwrap(), 3);
-}
-
-/// Why: a handler moved by a file must be found waiting where it waited: an
-/// imported position reads back and is listed with what it says of the
-/// wait, one at 0 included and counted, and a position at 0 that waits on
-/// nothing is none.
-pub async fn an_imported_position_waits_as_it_did<S>(store: S)
-where
-    S: Store + Import,
-{
-    let roots = [1, 2, 3, 4].map(|n| main_stream("order", n));
-    let positions = [
-        waits(2, Waiting::Failed(CODE.to_string())),
-        waits(1, awaits_target()),
-        waits(0, Waiting::Unfinished),
-        stands(0),
-    ];
-    let rows: Vec<ImportRow> = (roots.iter().zip(&positions))
-        .map(|(s, position)| ImportRow::Position {
-            stream: s.to_cover(),
-            handler: "h".to_string(),
-            position: position.clone(),
-        })
-        .collect();
-    let landed = imported(&store, &rows, "positions waited on").await;
-    assert_eq!(landed.positions, 3, "the last is no position");
-    for (s, position) in roots.iter().zip(&positions) {
-        assert_eq!(store.position(key("h", *s)).await, Ok(position.clone()));
-    }
-    let waiting = store.waiting("h").await.unwrap();
-    assert_eq!(waiting.len(), 3, "all found by a start: {waiting:?}");
 }
 
 /// I9: an imported snapshot reads back as the stream's.
@@ -5496,77 +4618,33 @@ where
     assert_eq!(export_of(&store, "the imported store").await, want);
 }
 
-/// I10: an imported dead letter reads back by its key and with its stream.
-pub async fn an_imported_dead_letter_reads_back_by_key<S>(store: S)
-where
-    S: Store + Import + DeadLetterStore,
-{
-    let s = main_stream("refused", 1);
-    let letter = dead_letter(s, DeadLetterAt::Command(command(7)), "c", 1);
-    imported(
-        &store,
-        &[ImportRow::DeadLetter(Box::new(kept(letter.clone(), 1)))],
-        "a letter alone",
-    )
-    .await;
-    assert_eq!(
-        store.dead_letter(letter.key().unwrap()).await.unwrap(),
-        Some(letter.clone())
-    );
-    assert_eq!(store.dead_letters(s).await.unwrap(), [letter]);
-}
-
-/// `letter` as an import lands it: under id `id`.
-pub fn kept(letter: DeadLetter, id: u64) -> KeptLetter {
-    KeptLetter {
-        id: LetterId(id),
-        letter,
-        parks: None,
-    }
-}
-
-/// Why: a store moved keeps its letters' ids, by which an operator holds
-/// them: an imported letter is read back and exported under its own id, and
-/// a letter kept after the import is given an id above every imported
-/// one, never one of theirs. Each letter keeps the stream it parks (the
-/// park mark).
+/// Why: a store moved keeps its letters and their ids, by which an operator
+/// holds them: an imported letter reads back and is exported as it was, and
+/// one kept after the import is given an id above every imported one. The
+/// imported one counts on where its event fails again.
 pub async fn an_import_keeps_each_letters_id_and_new_ids_are_above_them<S>(store: S)
 where
     S: Store + Import + Export + DeadLetterStore,
 {
-    let s = main_stream("order", 1);
-    let mut first = kept(dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1), 5);
-    first.parks = Some(s.to_cover());
-    let second = kept(feed_letter("summary", 2), 9);
-    let rows = [
-        ImportRow::DeadLetter(Box::new(first.clone())),
-        ImportRow::DeadLetter(Box::new(second.clone())),
-    ];
-    imported(&store, &rows, "two letters").await;
-    assert_eq!(every_kept(&store).await, [first.clone(), second.clone()]);
-    assert_eq!(store.park_mark("summary", s).await, Ok(vec![first.id]));
-    type Exported = (LetterId, Option<Cover>);
-    let exported: Vec<Exported> = (store.export().await.unwrap().into_iter())
-        .filter_map(|row| match row {
-            ExportRow::DeadLetter { id, parks, .. } => Some((id, parks)),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        exported.contains(&(first.id, first.parks.clone()))
-            && exported.contains(&(second.id, None)),
-        "exported under their ids: {exported:?}"
-    );
-    put_dead_letters(
-        &store,
-        &[dead_letter(s, DeadLetterAt::Sequence(2), "summary", 3)],
-    )
-    .await;
-    let ids = ids_of(&every_kept(&store).await);
-    assert!(
-        ids.len() == 3 && ids[2] > LetterId(9),
-        "a new letter above every imported id: {ids:?}"
-    );
+    let (s, other) = (main_stream("order", 1), main_stream("order", 2));
+    let first = fails(s, 0, 3, 1).letter("summary", 5);
+    let second = fails(other, 0, 1, 5).letter("summary", 9);
+    let rows = [&second, &first].map(|letter| ImportRow::DeadLetter(Box::new(letter.clone())));
+    let landed = imported(&store, &rows, "two letters").await;
+    assert_eq!(landed.dead_letters, 2);
+    let both = [first, second];
+    assert_eq!(every_letter(&store).await, both);
+    let exported = both.map(|letter| Exported::DeadLetter(Box::new(letter)));
+    assert_eq!(export_of(&store, "two letters").await, exported);
+    put_failure(&store, "summary", &fails(s, 0, 2, 7))
+        .await
+        .unwrap();
+    put_failure(&store, "wallet", &fails(s, 0, 1, 1))
+        .await
+        .unwrap();
+    let letters = every_letter(&store).await;
+    assert_eq!((letters[0].id, letters[0].failures), (LetterId(5), 5));
+    assert!(letters[2].id > LetterId(9), "above every imported id");
 }
 
 /// I11: watchers see an import: the change token moves.
@@ -5589,35 +4667,28 @@ where
 }
 
 /// Why: a store's own export must be one it takes back. What a handler
-/// keeps of another store's edition (a position, one left unfinished with
-/// nothing handled, as a release leaves it, and a reactor's state) crosses
-/// in a file that holds no event of that edition.
+/// keeps of another store's edition (a position and a reactor's state)
+/// crosses in a file that holds no event of that edition.
 pub async fn records_of_an_edition_not_held_cross_an_export_and_an_import<S>(store: S)
 where
     S: Store + Import + Export,
 {
-    let (at, released) = (
-        edition_stream("order", 1, "afar"),
-        edition_stream("order", 2, "afar"),
-    );
-    let position = |s: StreamRef<'_>, position| ImportRow::Position {
-        stream: s.to_cover(),
-        handler: "h".to_string(),
-        position,
-    };
+    let at = edition_stream("order", 1, "afar");
     let rows = [
-        position(at, stands(3)),
+        ImportRow::Position {
+            stream: at.to_cover(),
+            handler: "h".to_string(),
+            next: 3,
+        },
         reactor_state(at, "h", snapshot(2, "v1")),
-        position(released, waits(0, Waiting::Unfinished)),
     ];
     imported(&store, &rows, "records of no edition held").await;
     let h = "h".to_string();
     assert_eq!(
         export_of(&store, "the imported store").await,
         vec![
-            Exported::Position(at.to_cover(), h.clone(), stands(3)),
-            Exported::ReactorState(at.to_cover(), h.clone(), snapshot(2, "v1")),
-            Exported::Position(released.to_cover(), h, waits(0, Waiting::Unfinished)),
+            Exported::Position(at.to_cover(), h.clone(), 3),
+            Exported::ReactorState(at.to_cover(), h, snapshot(2, "v1")),
         ]
     );
 }
@@ -5632,7 +4703,7 @@ where
     let what_if = edition_stream("account", 1, "x");
     let mains = [page(0, 1), page(1, 2)];
     let own = [page(0, 3), page(1, 3)];
-    let letter = dead_letter(main, DeadLetterAt::Sequence(1), "p", 4);
+    let letter = fails(main, 2, 3, 4).letter("p", 7);
     let mut rows = page_rows(main, &mains);
     rows.push(ImportRow::Snapshot {
         stream: main.to_cover(),
@@ -5641,19 +4712,15 @@ where
     rows.push(ImportRow::Position {
         stream: main.to_cover(),
         handler: "p".to_string(),
-        position: waits(2, Waiting::Failed(CODE.to_string())),
+        next: 2,
     });
-    rows.push(ImportRow::DeadLetter(Box::new(kept(letter.clone(), 1))));
+    rows.push(ImportRow::DeadLetter(Box::new(letter.clone())));
     rows.extend(page_rows(what_if, &own));
     imported(&store, &rows, "every kind").await;
     let mut want = pages_of(main, &mains);
     want.extend([
         Exported::Snapshot(main.to_cover(), snapshot(1, "v1")),
-        Exported::Position(
-            main.to_cover(),
-            "p".to_string(),
-            waits(2, Waiting::Failed(CODE.to_string())),
-        ),
+        Exported::Position(main.to_cover(), "p".to_string(), 2),
         Exported::DeadLetter(Box::new(letter)),
     ]);
     want.extend(pages_of(what_if, &own));
@@ -5733,11 +4800,6 @@ macro_rules! store_contract {
             a_second_mark_on_a_stream_is_judged_over_the_first,
             a_write_wrong_in_two_ways_is_refused_alike_by_every_store,
             a_writes_marks_are_its_owners_positions,
-            a_mark_says_its_root_waits_beside_its_position,
-            a_slow_copy_cannot_mark_a_root_that_moved,
-            a_mark_outlives_a_first_book_that_did_not_reach_the_end,
-            the_streams_a_handler_waits_on_are_listed_in_stream_order,
-            a_failure_at_the_first_event_keeps_the_reactors_state,
             a_write_lands_its_events_and_positions_together,
             a_refused_write_lands_nothing,
             a_position_only_write_is_a_step_with_no_stream,
@@ -5831,8 +4893,7 @@ macro_rules! store_contract {
     };
     (follow_letters, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_stream_no_longer_parked_is_handed_over,
-            a_released_stream_is_left_unfinished_and_handed_over,
+            a_failure_is_handed_to_nobody,
         );
     };
     (follow_import, $(#[$t:meta])+, $f:expr) => {
@@ -5864,39 +4925,25 @@ macro_rules! store_contract {
     };
     (dead_letters, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_dead_letter_lands_with_its_write_or_not_at_all,
-            a_dead_letter_alone_is_a_write,
-            dead_letters_are_read_per_stream_in_key_order,
-            a_dead_letter_is_read_by_its_key,
-            a_dead_letter_written_again_leaves_the_one_kept,
-            dead_letters_are_removed_by_key,
-            a_drain_takes_one_streams_dead_letters,
-            dead_lettered_lists_an_aggregates_streams_holding_letters,
-            a_dead_letter_on_a_malformed_stream_refuses_its_write,
-            a_write_wrong_in_its_letter_and_another_way_is_refused_alike_by_every_store,
-            a_write_holding_another_components_letter_is_refused,
-            a_store_keeping_dead_letters_offers_their_reads,
-            kept_letters_are_listed_store_wide_in_id_order,
-            a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
-            a_park_lands_its_letter_in_its_owners_mark_with_its_write,
-            a_removal_takes_its_letter_out_of_its_mark,
-            a_stream_waited_on_names_the_letters_that_park_it,
-            a_crash_after_the_last_letter_leaves_does_not_lose_the_root,
-            a_handler_is_released_whoever_else_is_parked_on_its_stream,
-            a_stream_is_released_whatever_parks_its_root_elsewhere,
-            a_released_park_needs_no_edition_the_store_holds,
-            a_mark_holds_no_content_of_the_event,
+            a_failed_event_is_kept_where_its_handler_stays,
+            a_failure_again_counts_on_the_letter_and_says_why_it_failed_latest,
+            a_position_moved_takes_its_letter_and_no_other,
+            a_failure_where_its_handler_no_longer_stands_is_refused,
+            a_write_refused_leaves_none_of_its_failure,
+            a_failure_is_judged_where_its_writes_own_mark_leaves_its_handler,
+            letters_are_listed_by_id_of_a_handler_and_of_a_stream,
+            a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_every_store,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            dead_letters_written_drained_and_removed_change_the_change_token,
+            a_letter_kept_counted_and_gone_change_the_change_token,
         );
     };
     (dead_letters_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_purge_removes_the_dead_letters_about_its_stream,
-            a_purge_leaves_a_parked_stream_unfinished,
+            a_purge_takes_the_letters_on_its_stream,
+            a_failure_on_an_event_purged_meanwhile_is_refused,
         );
     };
     (export, $(#[$t:meta])+, $f:expr) => {
@@ -5905,7 +4952,6 @@ macro_rules! store_contract {
             export_of_an_edition_stream_holds_only_its_own_rows,
             export_includes_positions_of_a_handler_no_one_names,
             export_carries_a_reactors_state,
-            export_gives_what_a_handler_waits_on_with_its_position,
         );
     };
     (shared_handles_export, $(#[$t:meta])+, $f:expr) => {
@@ -5915,7 +4961,7 @@ macro_rules! store_contract {
     };
     (export_dead_letters, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            export_includes_dead_letters_about_a_stream_with_no_events,
+            export_includes_dead_letters_on_a_stream_with_no_events,
             export_gives_each_reactors_state_after_its_streams_positions,
         );
     };
@@ -5929,7 +4975,6 @@ macro_rules! store_contract {
             an_import_into_a_store_holding_a_row_is_refused_and_lands_nothing,
             an_import_into_a_store_holding_only_a_snapshot_is_refused,
             an_import_into_a_store_holding_only_a_position_is_refused,
-            an_import_into_a_store_holding_only_a_wait_at_0_is_refused,
             an_import_into_a_store_holding_only_a_dead_letter_is_refused,
             an_import_into_a_store_holding_only_a_reactors_state_is_refused,
             an_import_refuses_a_reactors_second_state,
@@ -5940,14 +4985,8 @@ macro_rules! store_contract {
             an_import_takes_a_purged_stream_as_purges_leave_it,
             an_import_refuses_a_hole_above_the_latest_tombstone,
             an_imported_position_reads_back_and_a_handler_resumes_from_it,
-            an_imported_position_waits_as_it_did,
             an_imported_snapshot_reads_back,
             an_imported_reactor_state_reads_back,
-        );
-    };
-    (import_dead_letters, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(@each [$(#[$t])+], $f;
-            an_imported_dead_letter_reads_back_by_key,
         );
     };
     (import_keeps_no_runtime_state, $(#[$t:meta])+, $f:expr) => {

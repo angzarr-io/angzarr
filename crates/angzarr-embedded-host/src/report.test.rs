@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
-use angzarr_embedded::testing::Logged;
+use angzarr_embedded::testing::{Logged, LoggedEvent};
 use angzarr_embedded::Registry;
 use angzarr_ports::memory::MemoryStore;
 
 use crate::counted::Logging;
 use crate::described::{Described as _, Named};
-use crate::seating::{held, registry, sampled, send, Broken, BROKEN};
+use crate::seating::{registry, sampled, send, Broken, BROKEN};
 use crate::App;
 
 /// The table and the player, and `projector` of the table.
@@ -37,10 +37,17 @@ async fn an_event_a_handler_failed_is_logged_with_no_report_callback() {
     let at = sampled(1);
     let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
     call.await.expect("the call's own decision stands");
-    assert!(held(&app, BROKEN).await);
+    app.quiet().await;
 
     let failed = logged.of(angzarr_embedded::log::BUS);
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert_eq!(failed[0].field("subscription"), Some(BROKEN));
+    let told = |outcome| {
+        let ours = |line: &&LoggedEvent| line.field("outcome") == Some(outcome);
+        let lines = failed.iter().filter(ours);
+        lines
+            .map(|line| line.field("subscription"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told("dead_lettered"), [Some(BROKEN)], "{failed:?}");
+    assert_eq!(told("tried"), [Some(BROKEN)], "{failed:?}");
     app.shutdown(Duration::ZERO).await;
 }

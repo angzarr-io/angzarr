@@ -20,8 +20,8 @@ use angzarr_embedded::v1::{
     ClientProvenance, CommandBook, CommandPage, Cover, EventPage, Uuid, command_page,
 };
 use angzarr_embedded::{
-    Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, MemoryDeadLetters, OnRetryable,
-    Payload, Registry, Rejected, Sampled, Stream, StreamRef, Time, Timestamp, Upcaster,
+    Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, Letter, OnRetryable, Payload,
+    Registry, Rejected, Sampled, Stream, StreamRef, Time, Timestamp, Upcaster,
 };
 
 use crate::adapters;
@@ -127,8 +127,7 @@ pub fn execute<D: Aggregate>(
         now: at(i64::from(n)),
         command_id: Uuid::from_bytes([0x07; 16]),
     };
-    let log = MemoryDeadLetters::new();
-    let executed = block_on_ready(stream.execute(book, registry, &sampled, &log));
+    let executed = block_on_ready(stream.execute(book, registry, &sampled));
     match executed? {
         Executed::Applied(events) => Ok(events.iter().map(|e| e.event().to_any()).collect()),
         Executed::Duplicate(_) => panic!("command {n} is new"),
@@ -182,34 +181,30 @@ pub fn sampled(n: u8) -> Sampled {
 
 /// Handle `book` (sampled at `n` seconds) through the kernel and `store`,
 /// its handlers running, every reaction run before this returns, retrying
-/// nothing; `log` gets the dead letters.
+/// nothing.
 pub fn handle<D: Aggregate>(
     store: &Mem,
     registry: &Arc<Registry>,
-    log: &Arc<MemoryDeadLetters>,
     n: u8,
     book: CommandBook,
 ) -> Result<Answer, Failure<Infallible>> {
-    reported::<D>(store, registry, log, n, book, &Reports::new())
+    reported::<D>(store, registry, n, book, &Reports::new())
 }
 
 /// [`handle`], the handlers' failures kept in `reports`.
 pub fn reported<D: Aggregate>(
     store: &Mem,
     registry: &Arc<Registry>,
-    log: &Arc<MemoryDeadLetters>,
     n: u8,
     book: CommandBook,
     reports: &Reports,
 ) -> Result<Answer, Failure<Infallible>> {
-    let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(angzarr_embedded::OnRetryable {
-                max_retries: 0,
-                ..angzarr_embedded::OnRetryable::default()
-            }),
-    ))
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone()).on_retryable(
+        angzarr_embedded::OnRetryable {
+            max_retries: 0,
+            ..angzarr_embedded::OnRetryable::default()
+        },
+    )))
     .told(reports.told());
     block_on_ready(kernel.handle::<D, _>(store, book, &sampled(n)))
 }
@@ -225,11 +220,16 @@ pub fn accept<D: Aggregate>(
 ) -> Result<(), Failure<Infallible>> {
     let mut book = send(D::NAME, n, payload, None);
     book.cover.as_mut().unwrap().root = Some(root);
-    let log = Arc::new(MemoryDeadLetters::new());
-    match handle::<D>(store, registry, &log, n, book)? {
+    match handle::<D>(store, registry, n, book)? {
         Answer::Accepted(_) => Ok(()),
         Answer::Refused(rejected) => panic!("command {n} is accepted, not {rejected:?}"),
     }
+}
+
+/// Every dead letter `store` holds.
+pub fn letters(store: &Mem) -> Vec<Letter> {
+    use angzarr_embedded::DeadLetterStore as _;
+    block_on_ready(store.letters(None, None, None, 10)).expect("read")
 }
 
 /// The stored pages of the stream at `cover`; `None` when it has none.

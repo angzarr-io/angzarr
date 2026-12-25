@@ -284,25 +284,8 @@ mod dedup {
     }
 
     impl crate::PositionStore for CommitLandsAfterFirstRead {
-        async fn position(
-            &self,
-            key: crate::PositionKey<'_>,
-        ) -> Result<crate::Position, crate::StoreError> {
+        async fn position(&self, key: crate::PositionKey<'_>) -> Result<u64, crate::StoreError> {
             self.store.position(key).await
-        }
-
-        async fn waiting(
-            &self,
-            handler: &str,
-        ) -> Result<
-            Vec<(
-                angzarr_proto::v1::Cover,
-                crate::Position,
-                Vec<crate::LetterId>,
-            )>,
-            crate::StoreError,
-        > {
-            self.store.waiting(handler).await
         }
     }
 
@@ -320,8 +303,7 @@ mod dedup {
             handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap(),
         );
 
-        let log = Arc::new(crate::MemoryDeadLetters::new());
-        let kernel = crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+        let kernel = crate::Kernel::new(Settings::new(registry.clone()));
         let racing = CommitLandsAfterFirstRead {
             store: store.clone(),
             before,
@@ -532,7 +514,6 @@ mod pipeline {
     #[test]
     fn the_coordinators_decision_commits_to_its_stream() {
         let registry = Arc::new(registry());
-        let log = crate::MemoryDeadLetters::new();
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         let mut coordinator = Coordinator::new(&store, &registry);
@@ -548,7 +529,7 @@ mod pipeline {
             .decode::<Account>(&registry)
             .unwrap();
         assert_eq!(prepared.command().command_id(), &crate::toys::command_id(3));
-        let pages = prepared.decide(&at(30), &registry, &log).unwrap();
+        let pages = prepared.decide(&at(30), &registry).unwrap();
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].plain_sequence(), 2, "at the head");
         let mut stream = prepared.into_stream();
@@ -571,7 +552,7 @@ mod pipeline {
             .unwrap()
             .decode::<Account>(&registry)
             .unwrap();
-        let pages = prepared.decide(&at(32), &registry, &log).unwrap();
+        let pages = prepared.decide(&at(32), &registry).unwrap();
         assert!(pages.is_empty(), "a sweep of nothing withdraws nothing");
 
         // A cover of another aggregate than the one decoded for.
@@ -970,10 +951,8 @@ mod snapshot {
         books: impl IntoIterator<Item = (u128, AccountCmd)>,
     ) -> Vec<Option<u64>> {
         let registry = Arc::new(registry());
-        let log = Arc::new(crate::MemoryDeadLetters::new());
         let kernel = crate::Kernel::new(
             Settings::new(registry.clone())
-                .log_with(log.clone())
                 .on_retryable(crate::toys::no_retries())
                 .snapshot_policy(policy.clone()),
         );
@@ -1150,14 +1129,8 @@ mod snapshot {
     fn a_stream_snapshots_under_the_current_rules_version() {
         let registry = registry();
         let mut stream = Stream::<Shelf>::new(root(3), None).unwrap();
-        let log = crate::MemoryDeadLetters::new();
         stream
-            .execute(
-                command(cover("shelf", 3), set("a", 1)),
-                &registry,
-                &at(1),
-                &log,
-            )
+            .execute(command(cover("shelf", 3), set("a", 1)), &registry, &at(1))
             .ready()
             .unwrap();
         let snapshot = stream.snapshot(&registry).unwrap();
@@ -1176,7 +1149,6 @@ mod snapshot {
 
     /// Ledger 1 after recording `cents`, executed in memory.
     fn recorded(cents: i64) -> Stream<crate::toys::Ledger> {
-        use crate::MemoryDeadLetters;
         let registry = registry();
         let mut stream = Stream::<crate::toys::Ledger>::new(root(1), None).unwrap();
         let book = command(
@@ -1187,10 +1159,7 @@ mod snapshot {
             }
             .to_any(),
         );
-        stream
-            .execute(book, &registry, &at(10), &MemoryDeadLetters::default())
-            .ready()
-            .unwrap();
+        stream.execute(book, &registry, &at(10)).ready().unwrap();
         stream
     }
 
@@ -1366,11 +1335,8 @@ mod upcasting {
         book: crate::v1::CommandBook,
         seconds: i64,
     ) -> Result<crate::Handled, Failure<std::convert::Infallible>> {
-        let log = Arc::new(crate::MemoryDeadLetters::new());
         let answer = crate::Kernel::new(
-            Settings::new(registry.clone())
-                .log_with(log.clone())
-                .on_retryable(crate::toys::no_retries()),
+            Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
         )
         .handle_any(store, book, &at(seconds))
         .ready()?;
@@ -1678,13 +1644,8 @@ mod upcasting {
         let registry = registry;
         let store = MemoryStore::new();
         old_history(&store);
-        let log = Arc::new(crate::MemoryDeadLetters::new());
-        let kernel = crate::Kernel::new(
-            Settings::new(registry.clone())
-                .log_with(log.clone())
-                .on_retryable(no_retries()),
-        );
-        crate::toys::triggered(&kernel, &store, "bookkeeping", &at(30));
+        let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
+        crate::toys::triggered(&kernel, &store, "bookkeeping");
         let ledger = crate::v1::Cover {
             aggregate: "ledger".to_string(),
             root: Some(ledger_root()),
@@ -1865,8 +1826,7 @@ mod rules_version {
     fn every_event_records_the_reported_version_in_full() {
         let registry = Arc::new(order("1.4.2+build.7"));
         let store = MemoryStore::new();
-        let log = Arc::new(crate::MemoryDeadLetters::new());
-        crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
+        crate::Kernel::new(Settings::new(registry.clone()))
             .handle_any(&store, add_item(), &at(10))
             .ready()
             .expect("applied");
@@ -1879,14 +1839,13 @@ mod rules_version {
 
     /// C-0558: an answer reporting another version than the registered one
     /// (an empty one included) is a handler bug, refused INTERNAL, and
-    /// nothing is persisted; it is dead-lettered, as every handler bug is.
+    /// nothing is persisted, nothing kept: its caller has the answer.
     #[test]
     fn an_answer_reporting_another_version_is_refused_and_persists_nothing() {
         for reported in ["1.5.0+build.9", "1.4.2+build.8", ""] {
             let registry = Arc::new(order(reported));
             let store = MemoryStore::new();
-            let log = Arc::new(crate::MemoryDeadLetters::new());
-            let failure = crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
+            let failure = crate::Kernel::new(Settings::new(registry.clone()))
                 .handle_any(&store, add_item(), &at(10))
                 .ready()
                 .err()
@@ -1914,7 +1873,7 @@ mod rules_version {
                 pages(&store, &cover("order", 1)).is_empty(),
                 "nothing persisted"
             );
-            assert_eq!(log.letters().len(), 1, "dead-lettered: {:?}", log.lines());
+            assert_eq!(crate::toys::letters(&store), []);
         }
     }
 
@@ -2062,31 +2021,14 @@ mod rules_version {
     }
 
     impl crate::PositionStore for CountsSnapshotReads {
-        async fn position(
-            &self,
-            key: crate::PositionKey<'_>,
-        ) -> Result<crate::Position, crate::StoreError> {
+        async fn position(&self, key: crate::PositionKey<'_>) -> Result<u64, crate::StoreError> {
             self.store.position(key).await
-        }
-
-        async fn waiting(
-            &self,
-            handler: &str,
-        ) -> Result<
-            Vec<(
-                angzarr_proto::v1::Cover,
-                crate::Position,
-                Vec<crate::LetterId>,
-            )>,
-            crate::StoreError,
-        > {
-            self.store.waiting(handler).await
         }
     }
 
     /// C-0818: an answer whose state is of another type than the registered
     /// one is a handler bug, refused INTERNAL, nothing persisted and no
-    /// snapshot stored; it is dead-lettered. The registered type, under any
+    /// snapshot stored, no letter kept. The registered type, under any
     /// type URL prefix, is kept.
     #[test]
     fn an_answer_stating_another_state_type_is_refused_and_persists_nothing() {
@@ -2095,8 +2037,7 @@ mod rules_version {
             Some("/orders.v1.LegacyOrderState"),
         ));
         let store = MemoryStore::new();
-        let log = Arc::new(crate::MemoryDeadLetters::new());
-        let failure = crate::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
+        let failure = crate::Kernel::new(Settings::new(registry.clone()))
             .handle_any(&store, add_item(), &at(10))
             .ready()
             .expect_err("refused");
@@ -2123,7 +2064,7 @@ mod rules_version {
                 .unwrap(),
             None
         );
-        assert_eq!(log.letters().len(), 1, "dead-lettered: {:?}", log.lines());
+        assert_eq!(crate::toys::letters(&store), []);
 
         let registry = Arc::new(stating(
             "1.4.2+build.7",

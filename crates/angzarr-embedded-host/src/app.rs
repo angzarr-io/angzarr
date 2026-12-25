@@ -54,11 +54,10 @@
 //! the SQLite store its config names, whose writes take turns on its one
 //! writer and whose reads do not wait on them.
 //!
-//! Dead letters are durable (owner ruling Q5, 2026-10-31): a store that
-//! keeps them (an angzarr-ports `DeadLetterStore`, as SQLite's is) holds
-//! every letter a step with no caller left wrote, in that step's write;
-//! every call answers the letters it wrote; and a log the application
-//! supplies ([`AppBuilder::dead_letter_log`]) also gets each as its line.
+//! An event a handler failed on is kept as a dead letter in the store (an
+//! angzarr-ports `DeadLetterStore`), told to the host's report callback and
+//! logged. A command or fact that fails is its caller's: it is answered, and
+//! nothing is kept.
 //! The host writes to no terminal: what it would say goes back to its
 //! caller, and its children's output goes
 //! where the application routes it ([`crate::ChildOutput`]).
@@ -68,8 +67,7 @@
 //! event handlers run on tasks handed to it, and its host's children are supervised on tasks handed to the spawner that
 //! host was started with ([`crate::Launcher::spawn_on`]); its calls are
 //! awaited on the caller's runtime, which is tokio's, with its timer.
-//! [`App::shutdown`] stops the handlers, marking what they
-//! still owe, stops the children, then closes the
+//! [`App::shutdown`] stops the handlers, stops the children, then closes the
 //! stores its [`Stores`] opened itself, each awaited, and never a store the
 //! host handed it: the host closes that after the shutdown. Dropping the
 //! App tells the handlers and the children to stop and drops its handles of
@@ -91,7 +89,7 @@ use angzarr_embedded::{
     known_edition, EventStore, Failure, Handled, Kernel, KernelError, Registry, Sampled, Settings,
     StateCache, StoreError, StreamRef,
 };
-use angzarr_embedded::{Answer, HandledSync, Pending};
+use angzarr_embedded::{Answer, HandledSync};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
@@ -118,8 +116,6 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     /// Whether business code may block its thread
     /// ([`AppBuilder::business_may_block`]).
     pub(crate) may_block: bool,
-    /// The host's report callback ([`AppBuilder::on_serve_report`]).
-    pub(crate) serve_report: crate::report::OnReport,
     /// What each of its stores is opened with.
     pub(crate) opening: Opening,
     pub(crate) stores: R,
@@ -131,8 +127,7 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
 
 impl<R: Stores> App<R> {
     /// An application from its parts: `registry` and `stores`, the kernel's
-    /// settings its defaults (its time [`TokioTime`]), no remote components, no
-    /// dead-letter log (the store keeps the letters), until the builder is
+    /// settings its defaults (its time [`TokioTime`]), no remote components, until the builder is
     /// told otherwise; and no spawner, which it must be given
     /// ([`AppBuilder::spawn_on`]).
     pub fn builder(stores: R, registry: Registry) -> AppBuilder<R> {
@@ -180,8 +175,7 @@ impl<R: Stores> App<R> {
     }
 
     /// The one place a store of the application is found: that of `key`,
-    /// its kernel made (its memory of its handlers' failures, decision
-    /// 14.165, gone with the application) and the store not opened yet.
+    /// its kernel made and the store not opened yet.
     fn slot(&self, key: &R::Key) -> Arc<Slot<R::Store>> {
         let mut opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some((_, slot)) = opened.iter().find(|(k, _)| k == key) {
@@ -204,10 +198,7 @@ impl<R: Stores> App<R> {
         let opened = slot.open.get_or_try_init(|| async {
             let store = self.stores.store(key).await?;
             let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
-            let open = self.opening.open(&name, kernel, store);
-            // What its handlers were left waiting on, they go on with.
-            open.handlers.take_up().await?;
-            Ok(Arc::new(open))
+            Ok(Arc::new(self.opening.open(&name, kernel, store)))
         });
         opened.await.map(Arc::clone)
     }
@@ -244,21 +235,18 @@ impl<R: Stores> App<R> {
     }
 
     /// CatchUp, in process (decision 14.167): event handler `component`
-    /// handed `scope`'s streams in the store of `key` from its positions,
-    /// at `sampled` ([`Kernel::catch_up`]). Only when asked.
+    /// handed `scope`'s streams in the store of `key` from its positions
+    /// ([`Kernel::catch_up`]). Only when asked.
     pub async fn catch_up(
         &self,
         key: &R::Key,
         component: &str,
         scope: Scope,
-        sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
         let open = self.open_in(key).await;
         let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
 
-        let caught = open
-            .kernel
-            .catch_up(&*open.store, component, scope, sampled);
+        let caught = open.kernel.catch_up(&*open.store, component, scope);
         off_worker(self.may_block, caught).await
     }
 
@@ -451,15 +439,15 @@ impl<R: Stores> App<R> {
 
     /// Stops the application in order: its event handlers first. Those are
     /// handed what is pending, and what it leads to, for no longer
-    /// than `within` (zero: nothing more is begun), and finish the steps they
-    /// are in; what they still owe is marked in the stores, so that the next
-    /// start goes on with it, and named ([`Shutdown::pending`]). Then the remote
+    /// than `within` (zero: nothing more is begun), and then cut off. What
+    /// they still owe on a stream they are handed with its next event, or by a
+    /// catch-up. Then the remote
     /// components' children ([`Host::shutdown`], each awaited), then the
     /// stores its [`Stores`] opened itself, closed and awaited
     /// ([`Stores::close_opened`]), so a caller that goes on (to close its own
     /// store, stop its broker) finds all done. A store the host handed it
     /// (an `Arc` of one store) is never closed here: the host closes it
-    /// after this returns. What the handlers still owed, how each child
+    /// after this returns. How each child
     /// ended, and whether the stores closed.
     pub async fn shutdown(self, within: Duration) -> Shutdown {
         self.opening
@@ -469,7 +457,6 @@ impl<R: Stores> App<R> {
             host,
             stores,
             opened,
-            serve_report,
             ..
         } = self;
         let opened = opened.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -479,35 +466,10 @@ impl<R: Stores> App<R> {
             .filter_map(Arc::into_inner);
         // At once: `within` is the whole App's.
         let stopping = opened.map(|open| -> BoxFuture<'_, _> { Box::pin(open.stopped(within)) });
-        let pending: Vec<Pending> = all(stopping.collect()).await.concat();
+        all(stopping.collect()).await;
         let children = host.shutdown().await;
         let stores = stores.close_opened().await;
-        reported(&pending, &serve_report);
-        Shutdown {
-            pending,
-            children,
-            stores,
-        }
-    }
-}
-
-/// What a stop left undone, told: one warning for each component of the
-/// streams the stop itself marked or could not mark, and all of it to the
-/// host's report callback. The host was told of the rest as each failed.
-fn reported(pending: &[Pending], host: &crate::report::OnReport) {
-    let mut components: Vec<&str> = Vec::new();
-    for one in pending.iter().filter(|one| !one.known) {
-        if !components.contains(&one.component.as_str()) {
-            components.push(&one.component);
-        }
-    }
-    for component in components {
-        let ours = |one: &&Pending| !one.known && one.component == component;
-        let streams: Vec<&Pending> = pending.iter().filter(ours).collect();
-        angzarr_embedded::log::unfinished_at_shutdown(component, &streams);
-    }
-    if !pending.is_empty() {
-        host(&crate::report::Report::Unfinished(pending));
+        Shutdown { children, stores }
     }
 }
 
@@ -538,14 +500,10 @@ pub(crate) fn unopened(failure: StoreError) -> Failure<Infallible> {
     Failure::Kernel(KernelError::Store(failure))
 }
 
-/// How an application stopped ([`App::shutdown`]): what its event handlers
-/// still owed, how each child ended, by `component`
+/// How an application stopped ([`App::shutdown`]): how each child ended, by `component`
 /// name in the config's order, and whether its stores closed.
 #[derive(Debug)]
 pub struct Shutdown {
-    /// Every stream an event handler still owed something, with why, and
-    /// whether the next start goes on with it by itself.
-    pub pending: Vec<Pending>,
     pub children: Vec<(String, ChildExit)>,
     pub stores: Result<(), StoreError>,
 }

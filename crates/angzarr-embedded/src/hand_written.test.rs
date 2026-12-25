@@ -50,8 +50,8 @@ use ::angzarr_embedded::v1::{
     EventPage, StateDescriptor, Uuid,
 };
 use ::angzarr_embedded::{
-    type_name, Aggregate, Answer, Any, Handled, Kernel, MemoryDeadLetters, OnRetryable, Payload,
-    PayloadError, Registry, Sampled, State, Timestamp, WireError,
+    type_name, Aggregate, Answer, Any, Handled, Kernel, OnRetryable, Payload, PayloadError,
+    Registry, Sampled, State, Timestamp, WireError,
 };
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
@@ -705,7 +705,6 @@ fn counter(root: Uuid) -> Cover {
 /// (the command's, then the notes') holding events.
 fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
     let store = Mem::default();
-    let log = Arc::new(MemoryDeadLetters::new());
     let sampled = Sampled {
         now: Timestamp {
             seconds: 1,
@@ -713,14 +712,12 @@ fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<
         },
         command_id: Uuid::from_bytes([0x71; 16]),
     };
-    let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(OnRetryable {
-                max_retries: 0,
-                ..OnRetryable::default()
-            }),
-    ));
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone()).on_retryable(
+        OnRetryable {
+            max_retries: 0,
+            ..OnRetryable::default()
+        },
+    )));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -1034,7 +1031,6 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
         .unwrap();
     let registry = Arc::new(registry);
     let store = Mem::default();
-    let log = Arc::new(MemoryDeadLetters::new());
     let sampled = Sampled {
         now: Timestamp {
             seconds: 1,
@@ -1042,9 +1038,7 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
         },
         command_id: Uuid::from_bytes([0x72; 16]),
     };
-    let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -1069,7 +1063,7 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
             ),
         ]
     );
-    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// An aggregate's event set, as a policy's source reads it, is the aggregate's:

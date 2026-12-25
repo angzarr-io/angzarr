@@ -40,12 +40,12 @@ pub struct Notice<T> {
 /// What a message is answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// The hub is responsible for the event: the handler's position is past
-    /// it, or its stream's waiting mark is saved. Never sooner. Or the
-    /// handler does not read the stream.
+    /// The event is the store's to bring now: the handler's position is past
+    /// it, or the letter of the event the handler stands at is kept. Never
+    /// sooner. Or the handler is paused on the stream, or does not read it.
     Done,
-    /// The hub could take no responsibility for it, the handler's store not
-    /// taking the mark: bring it again after this long.
+    /// Nothing in the store says that it is owed: bring it again after this
+    /// long. The hub goes on trying meanwhile.
     Again(Duration),
 }
 
@@ -119,19 +119,13 @@ impl<H: Handler> Taker<H> {
             let answers = answers.clone();
             Box::new(Due { ticket, answers })
         });
-        let answered = if self.handler.wants(stream.cover()) {
-            let answered = locked(&self.mail).came(&stream, head, page, due);
-            let stream = stream.cover().clone();
-            // Given back once the hub stops: the message is among those the
-            // stop marks.
-            let _ = self.notices.tell(Touched::at(stream, head));
-            answered
-        } else {
-            due
-        };
-        if let Some(due) = answered {
-            due.give(Answer::Done);
+        if !self.handler.wants(stream.cover()) {
+            due.into_iter().for_each(|due| due.give(Answer::Done));
+            return;
         }
+        locked(&self.mail).came(&stream, head, page, due);
+        // Given back once the hub stops: the message is left unanswered.
+        let _ = self.notices.tell(Touched::at(stream.cover().clone(), head));
     }
 }
 
@@ -144,8 +138,8 @@ enum Heard<N, T> {
     Came(N),
 }
 
-/// `feed`'s messages given to `taker` until `stop`, and answered until none
-/// is left that may be.
+/// `feed`'s messages given to `taker` until `stop`, and answered until the
+/// last turn has ended.
 pub(super) async fn attached<F: Feed, H: Handler>(
     feed: F,
     taker: Taker<H>,
@@ -156,7 +150,8 @@ where
 {
     let (answers, mut due) = mpsc::unbounded();
     taking(&feed, taker, answers, &mut due, stop).await?;
-    // It ends once the hub keeps no message any more, answered or not.
+    // It ends once the hub keeps no message any more, answered or not. What
+    // was not the feed brings to the next start.
     while let Ok((ticket, answer)) = due.recv().await {
         feed.answer(ticket, answer).await?;
     }
@@ -189,7 +184,22 @@ where
             }
         };
         taker.take(notice, &answers);
+        aside().await;
     }
+}
+
+/// Lets the executor run what waits on this thread, once. A feed that always
+/// has a message would keep it from that for ever, the handler among it.
+async fn aside() {
+    let mut waited = false;
+    poll_fn(|cx| {
+        if std::mem::replace(&mut waited, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 fn heard<N: Future, T>(

@@ -236,7 +236,7 @@ impl Identified {
     pub fn depth(&self) -> u32;                   // a reaction's causation depth
     pub fn arm(&self) -> Arm;                     // Command | Fact
     pub fn to_input(&self) -> Input;              // ids filled: the input as handled
-    pub fn to_command(&self) -> Option<CommandBook>;  // a command's, for its dead letter
+    pub fn to_command(&self) -> Option<CommandBook>;  // a command's, for the refusal of it
     // and the Checked accessors
 }
 ```
@@ -647,7 +647,7 @@ A generated command handler or continuation step fails with
   `CodedError::retryable_bug`, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR under the
   `markup::RetryableStatus` the handler picks, its cause as a fatal bug's;
   retried under the cap ([below](#retrying-capped-then-dead-lettered)),
-  then dead-lettered with its `retry_count`.
+  then dead-lettered.
 
 The retryable statuses are not interchangeable. UNAVAILABLE
 (`RetryableStatus::Unavailable`) means resend: the dependency is down for
@@ -688,17 +688,12 @@ recorded at it, and a generated handler's `Context` reads it there.
 `RecordRequest` through the handler's `Record`): a fact handler returns
 its events, and its failure is a status, never a refusal (decision 14.72;
 a refusal reaching a fact is INTERNAL
-`ANGZARR_REASON_UNDECLARED_REFUSAL`). A fact is never dead-lettered
-(decision 14.120): a client's sender is answered the failure (its
-handler's bug, a retryable failure at its retries, a race at its cap,
-ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and retries; a policy's
-fact that fails holds the policy's position at its trigger, so it is sent again. One exception: a policy's
-fact its destination refuses as the policy's bad output (INVALID_ARGUMENT
-as malformed, or `ANGZARR_REASON_NO_FACT_HANDLER`, no type it takes) is
-the policy's bug, its trigger dead-lettered as rejected_events with the
-destination's reason and its stream parked
-(decision 14.163), the fact itself
-in no letter (C-1068, C-1076).
+`ANGZARR_REASON_UNDECLARED_REFUSAL`). A client's fact that fails is
+answered (its handler's bug, a retryable failure at its retries, a race at
+its cap, ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`), and its sender sends
+it again. A handler's fact that fails leaves its event unhandled, as its
+commands do ([below](#a-handlers-failure-and-its-position)): the letter is
+the event's, never the fact's (C-1068, C-1076).
 
 **Business output is payloads only.** The kernel builds the pages: their
 sequences and their `EventMeta` (angzarr-router's `CommandContext::event_meta`,
@@ -770,7 +765,7 @@ pub trait Policy: Send + Sync + 'static {
 }
 registry.policy(descriptor, ListToDrawSystems)?;             // ONE list, in registration order;
                                                               // its name and sends are its generated descriptor's
-let kernel = Kernel::new(Settings::new(registry));            // Settings::log_with(log) and the rest
+let kernel = Kernel::new(Settings::new(registry));
 kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accepted(Handled) | Refused(Rejected)
 ```
 
@@ -810,28 +805,13 @@ kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accep
   that writes events sets off its stream's policies in turn: the chain
   settles stream by stream in the order written, and the call waits for it.
 - **A failing step keeps every write before it.** Nothing is rolled back.
-  The call fails with the path to the step (`Failure::Downstream`, a boxed
-  `Downstream { path, error, dead_letters }`, the path a list of
-  `Step { stream, cause }`). Every output of
+  The call is answered its own step alone. Every output of
   a policy's or a reactor's step is a step of its own, sent
-  whatever came of those before it; of their failures, a store failure is
-  answered whatever failed before it, else the first (owner's ruling
-  "store wins everywhere", 2026-12-12). So is a store failure keeping the
-  dead letters a step raised, over the step's own failure: a lost letter
-  is never hidden behind the failure it records. A policy's own
-  error is dead-lettered and parks its stream
-  ([below](#a-policys-bug-and-its-position)). An output its target does not
-  answer holds the trigger, a command and a fact alike, and is sent again
-  while the outputs answered already are not (rulings 366, 409); a fact
-  its destination refuses as the policy's bad output is the policy's bug,
-  its trigger dead-lettered and its stream parked. Any other bug (a malformed
-  reaction) writes nothing more: the
-  position stays where the last committed step put it, and the step runs
-  again. A store failure at a step's target that a retry may
-  mend is run again under `OnRetryable`; still failing at the cap, or
-  with retrying off, it holds the trigger as any output not answered does.
-  For one in the policy's own reads and writes (its position, its source, its
-  mark), the position stays and the step runs again.
+  whatever came of those before it. An event is handled once every output is
+  answered: accepted, a duplicate, or refused, the refusal handed back. Any
+  that failed leaves it unhandled
+  ([below](#a-handlers-failure-and-its-position)); handed again, the outputs
+  answered already are not decided twice (rulings 366, 409).
 - **A refusal is Translated into a fact** (decision 14.89). A command its
   target refuses with a typed refusal reaches its policy's ONE HandleRefusal
   callback (`Policy::on_refused`, handed core's `RefusedCommand`: the
@@ -866,32 +846,24 @@ kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accep
   reasons: they react to events the application's own aggregates created, so
   an `Err` is a bug. `on_event`'s error (a generated policy's handler's, or
   a marked event that does not decode) and `on_refused`'s (its HandleRefusal
-  callback's) fail the step as `StepError::PolicyFailed`, a defect
+  callback's) fail the step, a defect
   (`Recovery::Bug`), never a business `Rejected`: the step is dead-lettered
   as a handler's bug, the error's code and args its `cause`, never English.
-  A translated fact its source fails to record is never dead-lettered:
-  the step fails and the policy's position holds the trigger, so it is
-  translated and sent again (decision 14.120), but for one its source
-  refuses as the policy's bad output (an empty payload, no type it takes:
-  the policy's bug, its trigger dead-lettered, C-1076).
-- <a id="a-policys-bug-and-its-position"></a>**An event handler's failure
-  and its position** (decision 14.163). A step that fails as the handler's own (its error,
-  `StepError::PolicyFailed`; an answer the checks refuse; its refusal
-  callback's failure; an output its destination refuses as the sender's,
-  a caller-class status, `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`,
-  `ANGZARR_REASON_NO_FACT_HANDLER` or `ANGZARR_REASON_NOT_ITS_STREAM`) is
-  dead-lettered: the position stays at the trigger
-  and the letter there parks the stream: nothing hands the handler that
-  stream again while the letter stands, and its other streams run on.
-  A park is read from the park marks (`EventStore::letter_reads`), never
-  kept beside them, so a restart finds it as the running runtime had it. An
-  input the handler cannot parse is its own failure. An output its
-  destination fails as its own bug, at its retries or its race cap holds
-  the trigger, a command's letter the destination's operators'. An
-  inline handler's step that fails with no letter (a retryable failure
-  with retrying off, a store failure) holds its stream, marked as waiting,
-  until a later step on the stream lands; after a restart it is work
-  owed (decision 14.165).
+  A translated fact its source fails to record leaves the event unhandled,
+  as any output does.
+- <a id="a-handlers-failure-and-its-position"></a>**An event handler's failure
+  and its position** (decision 14.163). A failure that may pass, a crash
+  among them, is tried again under `OnRetryable`, three times in all until
+  set; any other once. An output its target fails, or cannot take, is sent
+  again so by itself, under the same id, and the handler is asked nothing
+  meanwhile. Then the step is given up: one write keeps the event's dead
+  letter, the position stays at the event, and the handler's other streams
+  go on. The stream's next event, or a catch-up, has the event handed again,
+  first; the letter counts each failure, and the write that moves the
+  position past the event removes it. A start hands nothing (ruling 423).
+  What the handler needs being away (the store, an upcaster) is no failure
+  of the event: no letter, and the hub holds the stream and tries again by
+  itself.
 - **Re-runs always deduplicate** (see [below](#re-runs)).
 - **Propagating one aggregate into another** (hatpick's list into its draw
   systems) is a policy whose target records the change in its own events.
@@ -909,7 +881,7 @@ book of one stream's events (`ProjectRequest`), it answers a
 `markup::Projected`, its one instance handed each page it marks) and a
 remote one (a child's `ProjectorService`) are the same port, with one rule
 for failures (decision 14.41: a bug dead-lettered at once; a retryable
-failure retried under `OnRetryable`, then dead-lettered; its own ABORTED
+failure tried again under `OnRetryable`, then dead-lettered; its own ABORTED
 is its bug). It
 runs three ways:
 
@@ -977,9 +949,9 @@ host gives the tasks a place to run (`Spawn`) and the time (`Time`).
 - **A position is one mark** per (handler, stream), under the handler's name:
   written once every message of its step is answered, or for a projector after
   it answers. Delivery is at least once.
-- **A failure holds its stream**, marked, and it alone. A transient failure is
-  tried again after its delay, for as long as it takes; any other is
-  dead-lettered and parks its stream until the letter goes. Each is reported as it
+- **A failure stops its stream**, and it alone, at the event, whose letter is
+  kept ([above](#a-handlers-failure-and-its-position)); what the handler needs
+  being away holds it until that is back. Each is reported as it
   happens (`Report::Failed`).
 - **An event the store misses holds its stream** as a failure does: a sequence
   is never skipped. A purged stream is handed its tombstone, an event at the
@@ -1030,24 +1002,21 @@ pub trait EventStore {
     fn covers(&self, aggregate: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
 }
 pub struct Write<'a> { owner: &'a str, events: Option<Append<'a>>, marks: &'a [Mark<'a>],
-    reactor_state: Option<StateWrite<'a>>, dead_letters: .. }
+    failure: Option<FailedEvent<'a>>, reactor_state: Option<StateWrite<'a>> }
 pub struct StateWrite<'a> { stream: StreamRef<'a>, expected: u64, state: &'a Snapshot }  // the version it read
 pub struct Append<'a> { stream: StreamRef<'a>, expected: u64, pages: &'a [EventPage],
     snapshot: Option<&'a Snapshot> }                                       // the stream's, when one is due
 pub trait SnapshotStore { /* read_snapshot, read_reactor_state: each written only by a write */ }
-pub struct Position { next: u64, waiting: Option<Waiting> }               // where the handler is, and what it waits on there
-pub enum Waiting { Unfinished, Failed(String) }                           // the failure's stable code alone
 pub trait PositionStore {
-    fn position(&self, key: PositionKey<'_>) -> impl Future<Output = Result<Position, StoreError>>;
-    fn waiting(&self, handler: &str) -> impl Future<Output = Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError>>;
+    fn position(&self, key: PositionKey<'_>) -> impl Future<Output = Result<u64, StoreError>>;   // the next event the handler is to handle
 }
 pub trait Store: EventStore + SnapshotStore + PositionStore {}
 ```
 
 **There is no unit of work.** A handling step makes ONE atomic `write`:
 optionally one stream's pages at the length the step loaded and its
-snapshot when one is due, with the step's positions, a reactor's state and
-dead letters, landing together or not at all. Nothing is held open between a step's
+snapshot when one is due, with the step's positions and a reactor's state, or the
+dead letter of the event it failed on, landing together or not at all. Nothing is held open between a step's
 reads and its write; a race is caught by the expected length
 (`StoreError::Conflict`: the step runs again under its cap, and its dedup
 lookup finds the winner's events if it was the same command). Stores take
@@ -1064,7 +1033,7 @@ another instance moved it), in the step's one write with its events
 on the version read (`StoreError::ReactorStateMoved`), and every append is conditional on the
 length its step loaded (`StoreError::Conflict`). The loser's step is
 covered when the winner moved the position to its next or past (nothing
-of it lands but its dead letters);
+of it lands);
 otherwise the refusal is the step's caller's, which runs the step again on
 what the store now holds (an aggregate's command
 under the race re-run cap) or answers it. Both processes may send
@@ -1172,87 +1141,33 @@ them). Otherwise it is discarded and
 the stream replayed from 0. The floor for the next `recorded_at` comes from
 the store (`Slice::last_recorded_at`), not the snapshot.
 
-## Dead letters: durable, logged and answered
+## Dead letters
 
-angzarr dead-letters what it cannot deliver and cannot refuse to a caller.
-angzarr-embedded is in process: there is no queue and no relay. Each letter,
-angzarr's `AngzarrDeadLetter`, goes three ways (owner ruling Q5,
-2026-10-31), stamped `occurred_at` with the call's instant (`Sampled::now`,
-the clock its events' `recorded_at` reads: a UTC instant, never a local
-time; decision 14.66):
+A dead letter holds an event that a handler could not handle, for exactly as
+long as it is unhandled (`angzarr_ports::Letter`). A command or a fact has
+none: its failure is its caller's answer, or, sent by a handler, a failure of
+the handler's event.
 
-- to the application's `DeadLetterLog`, at once, as one line;
-- into the store, durably, when the step that raised it has no caller
-  left (a policy's command, a policy's or a projector's step): in the
-  SAME atomic write as the position the step moves past, or in a write of
-  its own when the position stays. A store keeps them when it is an
-  angzarr-ports `DeadLetterStore` (SQLite's is, migration 0006), keyed by
-  the stream the letter is about, its place there (its events' first
-  sequence, its command's id, or else its step's trigger) and its
-  component, so a step given up on again replaces its letter; it reads
-  and drains them per stream or by key, with no order across streams;
-- back to the caller: every call answers the letters it kept
-  (`Handled::dead_letters`, `Failure::dead_letters`).
+- The step that gives an event up writes it, in the one write that leaves the
+  position where it was (`Write::failure`): the handler and its kind, the
+  stream, the event as it was written, how many tries failed over every step
+  that did, and when and why the first and the latest of them failed.
+- There is one for a handler and an event, under the same id while it stands.
+- The write that moves the handler past the event removes it, as does a purge
+  that removes the event.
+- Its why (`Why`) is a `reason`, the key the spec spells and its args as they
+  were answered (decisions 14.37 and 14.48), never English; or a `transport`'s
+  own, which the kernel never sets.
+- It is read by handler, by stream or whole (`DeadLetterStore::letters`).
 
-A command its caller waits for is the caller's: its own failure is
-answered and its line logged, never kept. A fact is never dead-lettered
-(decision 14.120): its sender, a client or a policy, is answered and sends
-it again. The line:
-
-```rust
-pub const DEAD_LETTER_PREFIX: &str = "DEAD_LETTER";
-pub trait DeadLetterLog: Send + Sync {
-    fn write(&self, line: &str);
-    fn letter(&self, letter: &AngzarrDeadLetter) { self.write(&dead_letter_line(letter)) }
-}
-pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String;   // prefix, component, why (a refusal by its type name), retry_count, its payload
-```
-
-A letter's payload is what could not be taken, exactly one of: a
-command, `rejected_command` (a client's or a policy's, as sent); the
-`rejected_events` that set off a failed policy step or projector; a
-policy's fact parked at its destination's retry cap, `rejected_fact`
-(decision 14.147); or a failing refusal callback's request,
-`rejected_refusal` (the trigger's book, the refused command and the
-refusal; decision 14.151). Its why (`AngzarrDeadLetter.why`, decision 14.101) is
-exactly one of:
-
-- `refusal`: a policy's command its destination refused with a typed
-  refusal that did not reach a HandleRefusal answer, the refusal object
-  whole, keyed by its type;
-- `reason`: every other failure, the key the spec spells and its args as
-  they were answered (decisions 14.37 and 14.48), never angzarr-embedded's
-  own code where the spec has one and never English: a step given
-  up at the race re-run cap, `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`
-  (`retry_count` its retries, the runs after the first); a fatal bug (a
-  handler's, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its code and
-  args the `cause`; a refusal the command does not
-  declare, `ANGZARR_REASON_UNDECLARED_REFUSAL`; whatever key a remote
-  handler answered; the router's own error on malformed input; a policy's own
-  error, keyed as a handler's bug; the kernel's refusal of a policy's
-  outputs, `ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
-  `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE` or
-  `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`; a projector's failure); the framework's own refusals of a
-  policy's command (`ANGZARR_REASON_EDITION_NOT_FORKED`,
-  `ANGZARR_REASON_PM_NO_INSTANCE`);
-  and a step whose retryable failure outlasted its retries, under its own
-  key as last answered (`retry_count` its retries);
-- `transport`: a transport's own why, which the kernel never sets.
-
-Every letter names the component that could not take its payload and
-its kind (`source_component`, `source_component_kind`): a policy, a
-projector, or an aggregate of the kind the registry holds it as, UNSPECIFIED
-for an aggregate handled by a coordinator elsewhere, whose descriptor is not
-here.
-
-**Every line starts with the prefix**: anything arriving there almost
-certainly indicates a problem, so an operator alerts on it. The line is
-built from angzarr's own `AngzarrDeadLetter`, so it says what an angzarr
-DLQ entry would.
+The host is told of each event given up (`Report::Failed`,
+`Outcome::DeadLettered`) and of each try that failed before it, and
+angzarr-embedded-host logs both, the first at error, for an operator to alert
+on.
 
 ## The log seam
 
-What the kernel accepts, or fails without a dead letter, is a `tracing`
+What the kernel accepts, or fails, is a `tracing`
 event (`angzarr_embedded::log`), for whatever subscriber the application
 installs; with none, nothing is written. A stale COMMUTATIVE command
 accepted at the head is logged under `angzarr_embedded::conflict`, naming
@@ -1316,12 +1231,10 @@ no edge of its own: it is in the store, on its events' causation.
 | Error | Meaning | `Recovery` |
 |---|---|---|
 | `Answer::Refused(Rejected)` | not an error: a command's declared typed refusal, the refused arm of the answer, never retried | `Business` |
-| `Failure::Downstream(Box<Downstream>)` | a step down the chain failed; what was committed before it stands | by `StepError`: a rejection `Business`, a malformed reaction `Bug`, else by `KernelError` |
-| `Failure::Projection` | the command committed, then an inline projector failed | `Retry` |
 | `KernelError::Malformed` | step 1 refused the book | `Invalid` |
 | `KernelError::UnknownType` | a command or fact type the aggregate does not decode, after upcasting | `Invalid` |
 | `KernelError::InvalidPayload` | a command or fact that decodes but is not a valid aggregate value (`WireError`: a required field absent, an undefined enum value) | `Invalid` |
-| `KernelError::Router` | a status: the router's error, a handler's failure, the coordinator's ABORTED (`EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE`), an undeclared refusal (`UNDECLARED_REFUSAL`, INTERNAL) | by its status's class: a fatal bug `Bug` (dead-lettered), ABORTED and a retryable bug `Retry`, the caller's statuses `Business` |
+| `KernelError::Router` | a status: the router's error, a handler's failure, the coordinator's ABORTED (`EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE`), an undeclared refusal (`UNDECLARED_REFUSAL`, INTERNAL) | by its status's class: a fatal bug `Bug`, ABORTED and a retryable bug `Retry`, the caller's statuses `Business` |
 | `KernelError::HandlerUnavailable` | a remote handler that could not be reached | `Retry` |
 | `KernelError::RetryCapExhausted` | an input that lost its race at every run the cap allows; ABORTED on the wire | `Retry` |
 | `KernelError::RulesVersionMismatch`, `StateTypeMismatch` | an answer of another rules version or another state type than the registered one | `Bug` |
@@ -1370,7 +1283,6 @@ type itself:
 | derived ids | `ids::{compute_root, reaction_id, external_fact_id, external_fact_correlation}` |
 | a snapshot | `v1::Snapshot { sequence, state: Any, rules_version }` |
 | the answer | `Answer::Accepted(Handled)` or `Answer::Refused(Rejected)`; `Handled::delivery() -> v1::DeliveryOutcome { APPLIED \| DUPLICATE }`; `Handled::books() -> Vec<EventBook>` |
-| a dead letter | `v1::AngzarrDeadLetter`, as a log line |
 | a payload's version | its type URL (`pkg.v1.Foo` then `pkg.v2.Foo`) |
 
 angzarr-embedded's own types are the ones angzarr has no message for, because they
@@ -1392,8 +1304,7 @@ async fn decide(..) -> Result<Decided, Failure<Rejected>>;             // the de
 pub enum Answer<A = Handled> { Accepted(A), Refused(Rejected) }
 pub const DEFAULT_WINDOW_CAP: u64 = 1000;
 impl Settings {                                      // what an application's kernels share
-    pub fn new(registry: impl Into<Arc<Registry>>) -> Settings;    // no log: the store keeps each dead letter
-    pub fn log_with(self, log: Arc<dyn DeadLetterLog>) -> Settings;  // each letter's line, too
+    pub fn new(registry: impl Into<Arc<Registry>>) -> Settings;
     pub fn window_cap(self, cap: u64) -> Settings;                 // the longest window decided on
 }
 impl Kernel {                                        // owned: cloned into a task
@@ -1526,8 +1437,8 @@ re-runs deduplicate in both, with no switch.
   `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` is 412; a refusal
   (`Answer::Refused`) 422;
   `Retry` store failures are retried once with the same book; `Bug` is a
-  500 and is already in the dead-letter log, which the server routes to
-  `tracing` at error level and alerts on by its prefix.
+  500 and is already logged at error level (`log::HANDLER`), which an
+  operator alerts on.
 - The `Registry` (its policies included) and the `Kernel` are built once
   at start-up.
 
@@ -1641,9 +1552,9 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   `UNDECLARED_REFUSAL`.
 - **handle.test.rs**: the chain as committed steps. A reaction's events
   carry its derived id and its produced provenance as causation; **a refused
-  reaction keeps the command's commit and is Translated, or dead-lettered**;
-  **a policy's error is dead-lettered as `PolicyFailed`, by its code and
-  args, and parks the stream at its trigger**; a chain deeper than its limit is
+  reaction keeps the command's commit and is Translated**;
+  **a policy's error leaves its trigger unhandled and dead-lettered, by its
+  code and args**; a chain deeper than its limit is
   refused; an input that names an edition is refused before business
   code and writes nothing; a policy's target is in its source's edition;
   each step loads what the steps before it committed; **every policy on a
@@ -1655,9 +1566,11 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
 - **handler_failures.test.rs**: a handler's failures through the kernel,
   on a CommandHandler it knows only by angzarr-router's trait and a
   hand-written table: **a typed refusal is the command's answer, with its
-  object; a failure under any status is no refusal: a bug, dead-lettered,
-  and as a policy's step its stream parked**; retries under the backoff and jitter,
+  object; a failure under any status is no refusal: a bug, and in a
+  handler's step its event is dead-lettered**; retries under the backoff and jitter,
   handed back to a waiting caller.
+- **tries.test.rs**, **direct.test.rs**: what becomes of an event a handler
+  fails on: its tries, its letter and the stream's next event.
 - **projectors.test.rs**: projectors' failures and sources.
 - **angzarr-build-surface-app**: generated components end to end:
   emits in order, continuations, typed refusals, snapshots, conflict modes,
@@ -1666,6 +1579,3 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
 - **sqlite.test.rs**: the kernel over angzarr-store-sqlite on a file: a
   command and its policy step each commit and survive reopening; **a command's round trips
   to SQLite are measured**, not budgeted.
-- **dead_letter.test.rs**: a dead-letter line starts with the warning
-  prefix and names its payload, its why and its metadata; a panicking
-  ingest aborts and is logged.

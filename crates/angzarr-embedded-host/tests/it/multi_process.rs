@@ -16,6 +16,7 @@
 //! test's, every run.
 
 use std::future::Future;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -35,8 +36,8 @@ use angzarr_embedded::v1::{
     PolicyDescriptor, ProjectorDescriptor, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    ids, Answer, Any, Handled, PositionKey, PositionStore, Registry, Sampled, StreamRef, Time,
-    Timestamp,
+    ids, Answer, Any, DeadLetterStore, Handled, PositionKey, PositionStore, Registry, Sampled,
+    StreamRef, Time, Timestamp,
 };
 use angzarr_embedded_host::App;
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -304,6 +305,9 @@ impl PolicyService for Seating {
 #[derive(Clone, Default)]
 struct Seen {
     gate: Gate,
+    /// Whether it ends its whole process at an event it is handed, by
+    /// [`ENDED`].
+    ends: bool,
     handed: Arc<Mutex<Vec<u64>>>,
 }
 
@@ -340,6 +344,10 @@ impl ProjectorService for Seen {
             let sequences = pages.iter().map(EventPage::plain_sequence);
             self.handed.lock().unwrap().extend(sequences);
             self.gate.pass().await;
+            if self.ends {
+                println!("ended at {:?}", self.handed());
+                std::process::exit(ENDED);
+            }
             Ok(cpb::ProjectResponse::default())
         })
     }
@@ -373,7 +381,7 @@ fn shared_file() -> TestDir {
 
 /// One process: its own connections to `dir`'s database, and its App on
 /// `registry`, its kernel's backoff waited at once.
-async fn process(dir: &TestDir, registry: Registry) -> App<Arc<SqliteStore>> {
+async fn process(dir: &Path, registry: Registry) -> App<Arc<SqliteStore>> {
     let path = dir.join("state.db");
     let connections = connect::to_write(&path, &Default::default())
         .await
@@ -443,11 +451,7 @@ async fn position(app: &App<Arc<SqliteStore>>, handler: &str) -> u64 {
         handler,
         stream: StreamRef::try_from(&table).unwrap(),
     };
-    app.store()
-        .position(key)
-        .await
-        .map(|at| at.next)
-        .expect("read")
+    app.store().position(key).await.expect("read")
 }
 
 /// The id `component` derives for its first output to the table's event
@@ -656,7 +660,63 @@ async fn a_projector_is_handed_the_other_processs_commits_from_its_mark() {
 async fn caught_up(app: &App<Arc<SqliteStore>>, handler: &str) {
     use angzarr_proto_transport_distributed::v1::{catch_up_request::Scope, CatchUpBehind};
     let behind = Scope::Behind(CatchUpBehind { aggregate: None });
-    let (_, at) = send("table", SEAT, 9);
-    let caught = app.catch_up(&(), handler, behind, &at).await;
+    let caught = app.catch_up(&(), handler, behind).await;
     caught.expect("caught up");
+}
+
+/// What a process whose projector ends it exits with.
+const ENDED: i32 = 86;
+/// Set, in the process [`the_process_a_projector_ends`] runs itself in, to the
+/// directory of the shared file.
+const ENDS_IN: &str = "ANGZARR_TEST_ENDS_IN";
+/// Set, there, to the number of the command it handles.
+const ENDS_AT: &str = "ANGZARR_TEST_ENDS_AT";
+
+/// The body of the process
+/// [`an_event_that_ends_the_process_is_handed_first_until_a_corrected_release`]
+/// starts, and only
+/// there: a projector that ends it runs beside command `n`.
+async fn the_process_a_projector_ends(dir: &Path, n: u8) {
+    let seen = Seen {
+        ends: true,
+        ..Seen::default()
+    };
+    let app = process(dir, seen.registered()).await;
+    seat(&app, n).await;
+    app.quiet().await;
+    panic!("the projector ended the process");
+}
+
+/// C-1715: nothing can count a failure that ends the process counting it, so
+/// no letter is written of it, and the event is neither passed over nor lost:
+/// each process is handed it first, and a corrected one handles it, and what
+/// came after it, once each, in order.
+#[tokio::test]
+async fn an_event_that_ends_the_process_is_handed_first_until_a_corrected_release() {
+    const NAME: &str =
+        "multi_process::an_event_that_ends_the_process_is_handed_first_until_a_corrected_release";
+    if let Some(dir) = std::env::var_os(ENDS_IN) {
+        let n = std::env::var(ENDS_AT).expect("its command").parse();
+        return the_process_a_projector_ends(Path::new(&dir), n.expect("a number")).await;
+    }
+    let dir = shared_file();
+    for n in [1, 2] {
+        let ran = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .args([NAME, "--exact", "--nocapture"])
+            .env(ENDS_IN, dir.join(""))
+            .env(ENDS_AT, n.to_string())
+            .output()
+            .expect("it runs");
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert_eq!(ran.status.code(), Some(ENDED), "{ran:?}");
+        assert!(out.contains("ended at [0]"), "process {n}: {out}");
+    }
+
+    let seen = Seen::default();
+    let corrected = process(&dir, seen.registered()).await;
+    let letters = corrected.store().letters(None, None, None, 10).await;
+    assert_eq!(letters, Ok(vec![]));
+    seat(&corrected, 3).await;
+    corrected.quiet().await;
+    assert_eq!(seen.handed(), [0, 1, 2]);
 }

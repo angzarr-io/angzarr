@@ -41,9 +41,8 @@ use coded_diagnostic::code;
 
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
-    ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, LetterId,
-    ListStreams, Position, PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, Watch,
-    Write, Written,
+    ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
+    Processed, ReadStore, ReadUnit, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::{Cause, StoreError, Uuid};
@@ -112,9 +111,9 @@ pub struct WriteRecord {
     pub wrote: Option<(Cover, usize)>,
     /// Every position it put: (handler, stream, next).
     pub positions: Vec<(String, Cover, u64)>,
-    /// Every dead letter it kept: (the stream it is about, its place, its
-    /// component).
-    pub letters: Vec<(Cover, DeadLetterAt, String)>,
+    /// The event it said its owner failed on, if any: (handler, stream,
+    /// sequence).
+    pub failure: Option<(String, Cover, u64)>,
     /// The snapshot it carried ([`crate::Append::snapshot`]), if any.
     pub snapshot: Option<Snapshot>,
     /// Whether it landed.
@@ -132,11 +131,10 @@ impl WriteRecord {
                 .iter()
                 .map(|mark| (write.owner.to_string(), mark.stream.to_cover(), mark.next))
                 .collect(),
-            letters: write
-                .dead_letters
-                .iter()
-                .map(|l| (l.stream.clone(), l.at, l.letter.source_component.clone()))
-                .collect(),
+            failure: write.failure.map(|failure| {
+                let stream = failure.stream.to_cover();
+                (write.owner.to_string(), stream, failure.position)
+            }),
             snapshot: write.events.and_then(|e| e.snapshot).cloned(),
             landed: false,
         }
@@ -525,12 +523,6 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         self.inner.covers(aggregate).await
     }
 
-    /// The letter reads underneath's, where the store underneath keeps
-    /// letters: read as it reads them, never faulted.
-    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
-        self.inner.letter_reads()
-    }
-
     /// The runtime state underneath's, where the store underneath keeps
     /// it: used as it is, never faulted.
     fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
@@ -578,16 +570,9 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
 }
 
 impl<S: PositionStore> PositionStore for FaultyStore<S> {
-    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.interleave(At::Position);
         self.inner.position(key).await
-    }
-
-    async fn waiting(
-        &self,
-        handler: &str,
-    ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
-        self.inner.waiting(handler).await
     }
 }
 
@@ -637,43 +622,14 @@ impl<S: Processed> Processed for FaultyStore<S> {
 }
 
 impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
-    async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        self.inner.dead_letters(stream).await
-    }
-
-    async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
-        self.inner.dead_letter(key).await
-    }
-
-    async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.inner.dead_lettered(aggregate).await
-    }
-
-    async fn drain_dead_letters(
+    async fn letters(
         &self,
-        stream: StreamRef<'_>,
-    ) -> Result<Vec<DeadLetter>, StoreError> {
-        self.inner.drain_dead_letters(stream).await
-    }
-
-    async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        self.inner.remove_dead_letters(keys).await
-    }
-
-    async fn kept_letters(
-        &self,
-        after: Option<crate::LetterId>,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
         limit: usize,
-    ) -> Result<Vec<crate::KeptLetter>, StoreError> {
-        self.inner.kept_letters(after, limit).await
-    }
-
-    async fn park_mark(
-        &self,
-        owner: &str,
-        stream: StreamRef<'_>,
-    ) -> Result<Vec<crate::LetterId>, StoreError> {
-        self.inner.park_mark(owner, stream).await
+    ) -> Result<Vec<Letter>, StoreError> {
+        self.inner.letters(handler, stream, after, limit).await
     }
 }
 

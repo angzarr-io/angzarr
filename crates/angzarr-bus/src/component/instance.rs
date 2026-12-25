@@ -123,7 +123,6 @@ impl<S: Step> Instance<S> {
                 Some(Outcome::Held {
                     after: RetryPolicy::default().after(failures, self.time.draw()),
                     error: CodedError::panicked(),
-                    target: None,
                 })
             }
             Err(Cut::Left) => None,

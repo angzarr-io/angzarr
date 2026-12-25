@@ -38,7 +38,7 @@ use crate::v1::{
 };
 use std::convert::Infallible;
 
-use crate::{Answer, Any, Failure, Handled, Kernel, MemoryDeadLetters, Recovery, Registry};
+use crate::{Answer, Any, Failure, Handled, Kernel, Recovery, Registry};
 
 /// `failure` is the coordinator's stale answer, `expected` against the
 /// head `head`: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, never
@@ -160,11 +160,10 @@ fn ring(n: u128, expected: Option<u64>) -> CommandBook {
 /// order given.
 fn race(
     registry: &Arc<Registry>,
-    log: &Arc<MemoryDeadLetters>,
     store: &MemoryStore,
     books: [CommandBook; 2],
 ) -> Vec<Result<Answer, Failure<Infallible>>> {
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     std::thread::scope(|scope| {
         let racers: Vec<_> = books
             .into_iter()
@@ -200,9 +199,8 @@ fn registry_of(racing: &'static Racing) -> Registry {
 fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
     let registry = Arc::new(registry_of(racing));
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
-    let results = race(&registry, &log, &store, [ring(1, None), ring(2, None)]);
+    let results = race(&registry, &store, [ring(1, None), ring(2, None)]);
 
     for (k, result) in results.iter().enumerate() {
         assert!(
@@ -222,7 +220,7 @@ fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
         [0, 0, 1],
         "both raced on the empty stream; the loser decided again on the winner's event"
     );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// Both commands expected the empty stream (sequence 0): both pass the
@@ -234,14 +232,8 @@ fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
 fn a_lost_race_with_an_expected_sequence_is_aborted_on_its_rerun() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
     let registry = Arc::new(registry_of(racing));
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
-    let results = race(
-        &registry,
-        &log,
-        &store,
-        [ring(1, Some(0)), ring(2, Some(0))],
-    );
+    let results = race(&registry, &store, [ring(1, Some(0)), ring(2, Some(0))]);
 
     let applied = results.iter().filter(|r| applied(r)).count();
     let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
@@ -253,7 +245,7 @@ fn a_lost_race_with_an_expected_sequence_is_aborted_on_its_rerun() {
         "the loser's re-run is answered before its handler"
     );
     assert_eq!(pages(&store, &cover("till", 1)).len(), 1);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// The check at load: a command expecting sequence 0 of a stream already
@@ -265,9 +257,8 @@ fn an_expected_sequence_already_passed_is_aborted_before_its_handler() {
     // Past the barrier: no race here, every dispatch passes.
     racing.dispatched.store(RACERS, Ordering::SeqCst);
     let registry = Arc::new(registry_of(racing));
-    let log = Arc::new(MemoryDeadLetters::new());
     let store = MemoryStore::new();
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -283,5 +274,5 @@ fn an_expected_sequence_already_passed_is_aborted_before_its_handler() {
         RACERS + 1,
         "answered before its handler"
     );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }

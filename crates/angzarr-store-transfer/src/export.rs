@@ -2,17 +2,18 @@
 
 use std::io::Write;
 
-use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot, Uuid};
+use angzarr_ports::angzarr_proto::v1::{Cover, Diagnostic, EventPage, Snapshot, Uuid};
 use angzarr_ports::{
-    AppliedMigration, DeadLetterAt, Export, ExportRow, Migration, Migrations, StreamRef,
+    AppliedMigration, Export, ExportRow, LetterFailure, Migration, Migrations, StreamRef, Why,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
 
 use crate::error::{ExportError, RowAt};
 use crate::record::{
-    At, Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, Header, PageRecord,
-    PositionRecord, ReactorStateRecord, Record, SnapshotRecord, StreamCount, SuspensionRecord,
+    Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, FailureRecord, Header,
+    PageRecord, PositionRecord, ReactorStateRecord, Record, SnapshotRecord, StreamCount,
+    SuspensionRecord, WhyRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -143,14 +144,6 @@ fn stream_text(cover: &Cover) -> String {
     }
 }
 
-/// Where a dead letter is, as a refusal names it.
-fn at_text(at: &DeadLetterAt) -> String {
-    match at {
-        DeadLetterAt::Sequence(n) => n.to_string(),
-        DeadLetterAt::Command(id) => id.to_string(),
-    }
-}
-
 /// Which row `row` is, for a refusal.
 fn row_at(row: &ExportRow) -> RowAt {
     let (kind, stream, place) = match row {
@@ -164,7 +157,9 @@ fn row_at(row: &ExportRow) -> RowAt {
         ExportRow::ReactorState {
             stream, reactor, ..
         } => ("reactor-state", stream, reactor.clone()),
-        ExportRow::DeadLetter { stream, at, .. } => ("dead-letter", stream, at_text(at)),
+        ExportRow::DeadLetter { letter, .. } => {
+            ("dead-letter", &letter.stream, letter.handler.clone())
+        }
         ExportRow::Suspension(suspension) => {
             return RowAt {
                 kind: "suspension",
@@ -193,7 +188,8 @@ struct Writer<'p> {
     cover: MessageDescriptor,
     page: MessageDescriptor,
     snapshot: MessageDescriptor,
-    letter: MessageDescriptor,
+    reason: MessageDescriptor,
+    timestamp: MessageDescriptor,
     uuid: MessageDescriptor,
     any: MessageDescriptor,
 }
@@ -209,7 +205,8 @@ impl<'p> Writer<'p> {
             cover: get(Cover::full_name())?,
             page: get(EventPage::full_name())?,
             snapshot: get(Snapshot::full_name())?,
-            letter: get(AngzarrDeadLetter::full_name())?,
+            reason: get(Diagnostic::full_name())?,
+            timestamp: get(TIMESTAMP.to_string())?,
             uuid: get(Uuid::full_name())?,
             any: get(ANY.to_string())?,
         })
@@ -230,15 +227,11 @@ impl<'p> Writer<'p> {
             ExportRow::Position {
                 stream,
                 handler,
-                position,
+                next,
             } => Record::Position(PositionRecord {
                 cover: self.cover(stream, &at)?,
                 handler: handler.clone(),
-                next: Count(position.next),
-                waiting: (position.waiting.as_ref()).map(|waiting| waiting.code().to_string()),
-                target: (position.waiting.as_ref())
-                    .and_then(|waiting| waiting.target())
-                    .map(str::to_string),
+                next: Count(*next),
             }),
             ExportRow::ReactorState {
                 stream,
@@ -249,27 +242,15 @@ impl<'p> Writer<'p> {
                 reactor: reactor.clone(),
                 state: self.stored::<Snapshot>(&self.snapshot, stored, &at)?,
             }),
-            ExportRow::DeadLetter {
-                stream,
-                at: place,
-                stored,
-                id,
-                parks,
-                ..
-            } => Record::DeadLetter(DeadLetterRecord {
-                cover: self.cover(stream, &at)?,
-                at: match place {
-                    DeadLetterAt::Sequence(n) => At::Sequence(Count(*n)),
-                    DeadLetterAt::Command(id) => {
-                        let id: Uuid = (*id).into();
-                        At::CommandId(self.json(&self.uuid, &id.encode_to_vec(), &at)?)
-                    }
-                },
-                letter: self.stored::<AngzarrDeadLetter>(&self.letter, stored, &at)?,
-                id: Count(id.0),
-                parks: (parks.as_ref())
-                    .map(|parks| self.cover(parks, &at))
-                    .transpose()?,
+            ExportRow::DeadLetter { letter, stored } => Record::DeadLetter(DeadLetterRecord {
+                cover: self.cover(&letter.stream, &at)?,
+                id: Count(letter.id.0),
+                handler: letter.handler.clone(),
+                handler_kind: letter.handler_kind.as_str_name().to_string(),
+                event: self.stored::<EventPage>(&self.page, stored, &at)?,
+                failures: letter.failures,
+                first: self.failure(&letter.first, &at)?,
+                latest: self.failure(&letter.latest, &at)?,
             }),
             ExportRow::Suspension(suspension) => Record::Suspension(SuspensionRecord {
                 aggregate: suspension.aggregate.clone(),
@@ -283,6 +264,25 @@ impl<'p> Writer<'p> {
                 edition: suspension.scope().edition,
                 component: suspension.component.clone(),
             }),
+        })
+    }
+
+    /// Why a letter's try failed, and when.
+    fn failure(
+        &self,
+        failure: &LetterFailure,
+        at: &dyn Fn() -> RowAt,
+    ) -> Result<FailureRecord, ExportError> {
+        Ok(FailureRecord {
+            at: self.json(&self.timestamp, &failure.at.encode_to_vec(), at)?,
+            why: match &failure.why {
+                Why::Reason(why) => {
+                    WhyRecord::Reason(self.json(&self.reason, &why.encode_to_vec(), at)?)
+                }
+                Why::Transport(why) => {
+                    WhyRecord::Transport(self.json(&self.any, &why.encode_to_vec(), at)?)
+                }
+            },
         })
     }
 
@@ -461,8 +461,8 @@ impl Counts {
             ExportRow::Page { stream, .. }
             | ExportRow::Snapshot { stream, .. }
             | ExportRow::Position { stream, .. }
-            | ExportRow::ReactorState { stream, .. }
-            | ExportRow::DeadLetter { stream, .. } => stream,
+            | ExportRow::ReactorState { stream, .. } => stream,
+            ExportRow::DeadLetter { letter, .. } => &letter.stream,
             ExportRow::Suspension(_) => return Ok(()),
         };
         if self.last.as_ref() != Some(stream) {

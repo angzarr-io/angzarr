@@ -11,9 +11,9 @@
 use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::{
-    CommitNotify, CommitWait, DynLetterReads, DynRuntimeStore, EventStore, Follower, Head,
-    ListStreams, Position, PositionKey, PositionStore, Processed, ReactorState, ReadStore, Slice,
-    SnapshotStore, Uuid, Write, WriteLockHook, Written,
+    CommitNotify, CommitWait, DynRuntimeStore, EventStore, Follower, Head, ListStreams,
+    PositionKey, PositionStore, Processed, ReactorState, ReadStore, Slice, SnapshotStore, Uuid,
+    Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -274,10 +274,6 @@ impl EventStore for Yielding {
         self.0.write_hooked(write, hook).await
     }
 
-    fn letter_reads(&self) -> Option<&dyn DynLetterReads> {
-        self.0.letter_reads()
-    }
-
     fn runtime_store(&self) -> Option<&dyn DynRuntimeStore> {
         self.0.runtime_store()
     }
@@ -295,16 +291,9 @@ impl SnapshotStore for Yielding {
 }
 
 impl PositionStore for Yielding {
-    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
         self.0.position(key).await
-    }
-
-    async fn waiting(
-        &self,
-        handler: &str,
-    ) -> Result<Vec<(Cover, Position, Vec<angzarr_embedded::LetterId>)>, StoreError> {
-        self.0.waiting(handler).await
     }
 }
 
@@ -395,10 +384,9 @@ async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
     w.caught.inline = true;
     w.begin();
     let registry = Arc::new(w.registry());
-    let sampled = w.next_sample();
     let store = w.store.clone();
     let kernel = w.kernel(&registry);
-    let caught = kernel.catch_up(&store, name, scope, &sampled);
+    let caught = kernel.catch_up(&store, name, scope);
     let caught = w.logged.during(caught).await;
     w.caught.caught = Some(caught);
 }
@@ -498,16 +486,10 @@ async fn none_behind_then(w: &mut Coordinator, name: String) {
 }
 
 fn sequence_lettered(w: &mut Coordinator, sequence: u64, order: String) {
-    use angzarr_embedded::v1::angzarr_dead_letter::Payload;
     let cover = stream(w, "order", &order);
-    let letters = w.log.letters();
-    let holds = letters.iter().any(|letter| match &letter.payload {
-        Some(Payload::RejectedEvents(book)) => {
-            book.cover.as_ref() == Some(&cover)
-                && book.pages.iter().any(|p| p.plain_sequence() == sequence)
-        }
-        _ => false,
-    });
+    let letters = w.letters();
+    let holds = (letters.iter())
+        .any(|letter| letter.stream == cover && letter.event.plain_sequence() == sequence);
     assert!(holds, "{sequence} dead-lettered: {letters:?}");
 }
 
@@ -557,7 +539,7 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
     w.begin();
     let book = w.command(&cover, "RecordHappened");
     let registry = Arc::new(w.registry());
-    let samples = [w.next_sample(), w.next_sample()];
+    let sampled = w.next_sample();
     let store = Yielding(w.store.clone());
     let kernel = w.kernel(&registry);
     let looking = async {
@@ -568,12 +550,12 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
             }
             Second::CatchUp => {
                 let scope = CatchUp::Stream(cover.clone());
-                let caught = kernel.kernel().catch_up(&store, &name, scope, &samples[1]);
+                let caught = kernel.kernel().catch_up(&store, &name, scope);
                 caught.await.expect("the catch-up is answered");
             }
         }
     };
-    let arriving = kernel.kernel().handle_any(&store, book, &samples[0]);
+    let arriving = kernel.kernel().handle_any(&store, book, &sampled);
     let both = async { tokio::join!(looking, arriving) };
     let ((), arrived) = kernel.during(&store, both).await;
     assert!(arrived.is_ok(), "{arrived:?}");

@@ -153,11 +153,9 @@ fn an_applier_folds_its_pages_sequence_and_recorded_instant() {
     assert_eq!(decided.state().0.lit, lit, "folded at decide time");
 
     let store = Mem::new();
-    let log = Arc::new(angzarr_embedded::MemoryDeadLetters::new());
     let book = send("lamp", 3, any(SwitchOn {}), None);
     let cover = book.cover.clone().unwrap();
-    let kernel =
-        angzarr_embedded::Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = angzarr_embedded::Kernel::new(Settings::new(registry.clone()));
     let angzarr_embedded::Answer::Accepted(handled) =
         block_on_ready(kernel.handle_any(&store, book, &sampled(3))).unwrap()
     else {
@@ -187,8 +185,8 @@ mod upcast {
         event_page,
     };
     use angzarr_embedded::{
-        Answer, EventStore as _, Kernel, MemoryDeadLetters, ReplayFixture, StreamRef, Upcaster,
-        Write, assert_replay_fixtures,
+        Answer, EventStore as _, Kernel, ReplayFixture, StreamRef, Upcaster, Write,
+        assert_replay_fixtures,
     };
 
     use super::*;
@@ -266,14 +264,9 @@ mod upcast {
     fn a_command_decides_and_leaves_the_state_on_the_upcast_history() {
         let registry = Arc::new(upcast_registry());
         let (store, cover) = stored(&old_log());
-        let log = Arc::new(MemoryDeadLetters::new());
         let book = send("lamp", 6, any(SwitchOn {}), None);
         let Answer::Accepted(handled) = block_on_ready(
-            Kernel::new(Settings::new(registry.clone()).log_with(log.clone())).handle_any(
-                &store,
-                book,
-                &sampled(6),
-            ),
+            Kernel::new(Settings::new(registry.clone())).handle_any(&store, book, &sampled(6)),
         )
         .unwrap() else {
             panic!("a lamp is switched on");
@@ -369,14 +362,9 @@ mod upcast {
     fn a_command_leaves_the_state_on_the_history_a_sidecar_upcast() {
         let registry = Arc::new(sidecar_registry());
         let (store, cover) = stored(&old_log());
-        let log = Arc::new(MemoryDeadLetters::new());
         let book = send("lamp", 6, any(SwitchOn {}), None);
         let Answer::Accepted(handled) = block_on_ready(
-            Kernel::new(Settings::new(registry.clone()).log_with(log.clone())).handle_any(
-                &store,
-                book,
-                &sampled(6),
-            ),
+            Kernel::new(Settings::new(registry.clone())).handle_any(&store, book, &sampled(6)),
         )
         .unwrap() else {
             panic!("a lamp is switched on");

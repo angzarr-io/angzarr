@@ -30,10 +30,7 @@ use crate::v1::{
     component_descriptor, reason_args, AggregateDescriptor, AngzarrReason, CommandDescriptor,
     ComponentDescriptor, EventDescriptor, PolicyDescriptor, ProjectorDescriptor, StateDescriptor,
 };
-use crate::{
-    pack, Answer, GeneratedDescriptors, Kernel, MemoryDeadLetters, Misconfigured, Registry,
-    Upcaster,
-};
+use crate::{pack, Answer, GeneratedDescriptors, Kernel, Misconfigured, Registry, Upcaster};
 
 /// The rules version angzarr-build writes into the descriptors here: never
 /// the toy fixture's (`Ledger`'s is "v1").
@@ -212,11 +209,8 @@ fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
     let table = generated(&[ledger_descriptor(&[], &["toy.v1.ToyRefusal"])]);
     let registry = Arc::new(registry_with_ledger(&table));
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries()),
+        Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     let failure = kernel
         .handle::<Ledger, _>(&store, record_command(5), &at(1))
@@ -237,11 +231,8 @@ fn a_hand_written_aggregates_undeclared_refusal_is_refused_at_run_time() {
     let table = generated(&[ledger_descriptor(&[&recorded()], &[])]);
     let registry = Arc::new(registry_with_ledger(&table));
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries()),
+        Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     let failure = kernel
         .handle::<Ledger, _>(&store, record_command(LEDGER_LIMIT + 1), &at(1))
@@ -377,12 +368,9 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
     )]);
     let registry = Arc::new(registry_with_policy(&table, "bookkeeping"));
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     kernel
         .handle::<Account, _>(&store, open(), &at(1))
         .ready()

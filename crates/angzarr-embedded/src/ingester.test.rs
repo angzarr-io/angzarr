@@ -20,7 +20,7 @@ use crate::toys::account;
 use crate::toys::prelude::*;
 use crate::toys::{cover, no_retries, payloads, registry, stored, AccountEvent};
 use crate::v1::{component_descriptor, ComponentDescriptor, Cover, IngesterDescriptor};
-use crate::{Ingest, Ingesting, Kernel, MemoryDeadLetters, Misconfigured, Registry};
+use crate::{Ingest, Ingesting, Kernel, Misconfigured, Registry};
 
 /// The ingester's name.
 const INGESTER: &str = "ingester-payments";
@@ -348,11 +348,10 @@ fn served(
 }
 
 /// What a serve came to: how it ended, its reports (each one's debug
-/// line), and the dead letters it raised.
+/// line).
 struct Served {
     ended: Result<(), Misconfigured>,
     reports: Vec<String>,
-    letters: Vec<crate::v1::AngzarrDeadLetter>,
 }
 
 /// [`served`], a retryable failure retried as `retry` says.
@@ -364,9 +363,8 @@ fn served_under(
 ) -> Served {
     let (handle, stop) = angzarr_bus::stop();
     db.lock().unwrap().stop = Some(handle);
-    let log = Arc::new(MemoryDeadLetters::new());
     let settings = Settings::new(registry.clone()).on_retryable(retry);
-    let kernel = Kernel::new(settings.log_with(log.clone()));
+    let kernel = Kernel::new(settings);
     let reports = Mutex::new(Vec::new());
     let report = |seen: &Ingesting<'_>| reports.lock().unwrap().push(format!("{seen:?}"));
     let ended = Ingest::new(store, &kernel)
@@ -375,7 +373,6 @@ fn served_under(
     Served {
         ended,
         reports: reports.into_inner().unwrap(),
-        letters: log.letters(),
     }
 }
 
@@ -489,11 +486,9 @@ fn rootless_pi_3() -> (Served, MemoryStore, Arc<Mutex<Db>>) {
 }
 
 /// That `served` reported the fact of record `external_id` failed, once,
-/// for `why`, and that nothing kept a letter of it: neither the log nor
-/// `store`.
+/// for `why`, and that `store` keeps no letter of it.
 #[track_caller]
 fn failed_alone(served: &Served, store: &MemoryStore, external_id: &str, why: &str) {
-    use crate::DeadLetterStore as _;
     let failed: Vec<&String> = (served.reports.iter())
         .filter(|report| report.starts_with("Failed"))
         .collect();
@@ -502,8 +497,7 @@ fn failed_alone(served: &Served, store: &MemoryStore, external_id: &str, why: &s
     };
     assert!(failed.contains(external_id), "{failed}");
     assert!(failed.contains(why), "{failed}");
-    assert_eq!(served.letters, []);
-    assert_eq!(store.kept_letters(None, usize::MAX).ready(), Ok(vec![]));
+    assert_eq!(crate::toys::letters(store), []);
 }
 
 /// WHY: a record passed without its fact recorded is lost, and nothing keeps
@@ -769,7 +763,7 @@ fn a_read_that_fails_holds_the_feed_and_reads_it_again() {
     let served = served_under(&store, &registry, &db, no_retries());
 
     assert_eq!(served.ended, Ok(()));
-    assert!(served.letters.is_empty());
+    assert_eq!(crate::toys::letters(&store), []);
     assert!(
         served
             .reports

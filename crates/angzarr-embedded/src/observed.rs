@@ -46,17 +46,16 @@
 //! is where the store underneath has it, a shared store (an `Arc`, as
 //! handlers hold it) included: angzarr-ports' `Arc<T>` forwards them.
 //!
-//! The letter reads and the runtime state a store hands out
-//! (`EventStore::letter_reads`, `runtime_store`) are the inner
+//! The runtime state a store hands out (`runtime_store`) is the inner
 //! store's, unobserved.
 
 use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    ChangeToken, CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, Position,
-    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, Slice, SnapshotStore, StoreError,
-    StreamRef, Unavailability, Uuid, Watch, Write, Written,
+    ChangeToken, CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey,
+    PositionStore, Processed, ReadStore, ReadUnit, Slice, SnapshotStore, StoreError, StreamRef,
+    Unavailability, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -198,12 +197,11 @@ fn contended(error: &StoreError) -> bool {
 }
 
 /// What `write` says of the medium once it lands: [`Landed::Work`] where it
-/// holds what no store can land without changing a row. The rest may
-/// change nothing: a letter removed that was not there, a letter kept
-/// already.
+/// holds what no store can land without changing a row.
 fn work(write: &Write<'_>) -> Landed {
     let changes = write.events.is_some_and(|events| !events.pages.is_empty())
         || write.marks.iter().any(|mark| mark.next != mark.expected)
+        || write.failure.is_some()
         || write.reactor_state.is_some();
     match changes {
         true => Landed::Work,
@@ -251,10 +249,6 @@ impl<S: EventStore> EventStore for Observed<S> {
         self.answered(self.store.covers(aggregate).await)
     }
 
-    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
-        self.store.letter_reads()
-    }
-
     fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
         self.store.runtime_store()
     }
@@ -285,15 +279,8 @@ impl<S: SnapshotStore> SnapshotStore for Observed<S> {
 }
 
 impl<S: PositionStore> PositionStore for Observed<S> {
-    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.answered(self.store.position(key).await)
-    }
-
-    async fn waiting(
-        &self,
-        handler: &str,
-    ) -> Result<Vec<(Cover, Position, Vec<crate::LetterId>)>, StoreError> {
-        self.answered(self.store.waiting(handler).await)
     }
 }
 

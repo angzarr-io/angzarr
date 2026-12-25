@@ -18,7 +18,7 @@ use angzarr_embedded::v1::{
     DeliveryOutcome, EventBook, EventDescriptor, EventPage, FactDescriptor, FactOrigin, FactPage,
     ProjectorDescriptor, ReferenceBook, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Failure, KernelError, Registry, StepError};
+use angzarr_embedded::{Any, Registry};
 use angzarr_embedded_host::{App, TokioSpawn};
 
 use super::{failed, ServedApp};
@@ -345,25 +345,6 @@ async fn a_decision_with_no_events_answers_the_addressed_stream_empty() {
         ..EventBook::default()
     };
     assert_eq!(answered.events, Some(empty));
-}
-
-/// Why: a failure downstream of the input (a policy step's) keeps its own
-/// code, under the status its recovery names.
-#[test]
-fn a_downstream_failure_is_its_own_code_under_its_recovery() {
-    let failure = Failure::Downstream(Box::new(angzarr_embedded::Downstream {
-        path: Vec::new(),
-        error: StepError::Kernel(KernelError::UnregisteredAggregate {
-            aggregate: "player".to_string(),
-        }),
-        dead_letters: Vec::new(),
-    }));
-    let answered = failed(&failure);
-    assert_eq!(answered.code, Code::Internal);
-    assert_eq!(
-        answered.key,
-        angzarr_embedded::coded_diagnostic::Diagnostic::code(&failure)
-    );
 }
 
 /// The projectors `projections` name, in order.

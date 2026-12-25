@@ -3,9 +3,7 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use angzarr_coordinator::angzarr_coordinator_base::{
-    by_recovery, Answer, Answered, CodedError, DiagnosticToWire,
-};
+use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered, CodedError};
 use angzarr_coordinator::{Commands, Exposure, Served, Synced};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, ReferenceBook};
@@ -50,7 +48,6 @@ fn failed(failure: &Failure<Infallible>) -> CodedError {
     match failure {
         Failure::Rejected(never) => match *never {},
         Failure::Kernel(error) => crate::coded(error),
-        other => CodedError::from_diagnostic(by_recovery(other.recovery()), &other.to_wire()),
     }
 }
 

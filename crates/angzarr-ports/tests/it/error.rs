@@ -152,8 +152,8 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Retry,
         ),
         (
-            StoreError::foreign_row("order-ledger", "dead-letter", "order-wallet"),
-            code!("store-foreign-row"),
+            StoreError::TooLarge { cause: io() },
+            code!("store-too-large"),
             Bug,
         ),
         (
@@ -302,11 +302,6 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             StoreError::WireUnknownVersion { wire: 9 },
             code!("store-wire-unknown-version"),
             Bug,
-        ),
-        (
-            StoreError::WireLegacyTransient { dead_letters: 1 },
-            code!("store-wire-legacy-transient"),
-            Invalid,
         ),
     ]
 }

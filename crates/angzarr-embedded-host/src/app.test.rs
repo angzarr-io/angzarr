@@ -718,7 +718,7 @@ mod concurrency {
 mod owed_at_a_crash {
     use crate::described::Described as _;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-    use angzarr_embedded::{EventStore, MemoryDeadLetters, StreamRef};
+    use angzarr_embedded::{EventStore, StreamRef};
 
     use super::fixtures::*;
     use super::*;
@@ -780,8 +780,7 @@ mod owed_at_a_crash {
             let mut registry = Registry::new();
             left(&mut registry);
             let registry = Arc::new(registry);
-            let log = Arc::new(MemoryDeadLetters::new());
-            Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
+            Kernel::new(Settings::new(registry.clone()))
                 .handle_any(
                     &store,
                     book("left", 1, 1, "/test.meet.v1.Meet"),
@@ -827,7 +826,7 @@ mod owed_at_a_crash {
         let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
             angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
         );
-        let caught = app.catch_up(&(), "left-right", behind, &sampled(2)).await;
+        let caught = app.catch_up(&(), "left-right", behind).await;
         let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome()).collect();
         assert_eq!(
             outcomes,
@@ -849,7 +848,7 @@ mod parts {
     use angzarr_embedded::angzarr_ports::memory::MemoryStore;
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-    use angzarr_embedded::{DeadLetterStore, MemoryDeadLetters, StreamRef};
+    use angzarr_embedded::{DeadLetterStore, StreamRef};
 
     use super::fixtures::*;
     use super::*;
@@ -1162,8 +1161,7 @@ mod parts {
         })
     }
 
-    /// The store keeps a policy's dead letter (it is a DeadLetterStore),
-    /// and the log the application supplied gets its line; the call is
+    /// The store keeps a policy's dead letter; the call is
     /// answered its own decision, a reaction's failure never the caller's
     /// (decision 14.171).
     #[tokio::test(flavor = "multi_thread")]
@@ -1171,10 +1169,8 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
-        let log = Arc::new(MemoryDeadLetters::new());
         let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
-            .dead_letter_log(log.clone())
             .start()
             .await
             .expect("the app starts");
@@ -1184,18 +1180,17 @@ mod parts {
         let left = cover("left", 1);
         let kept = app
             .store()
-            .dead_letters(StreamRef::try_from(&left).unwrap())
+            .letters(None, Some(StreamRef::try_from(&left).unwrap()), None, 10)
             .await
             .unwrap();
         assert_eq!(kept.len(), 1, "kept");
-        assert_eq!(log.lines().len(), 1, "and logged");
     }
 
-    /// Decision 14.164 (`health.md` §1): a handler parked on a stream
+    /// Decision 14.164 (`health.md` §1): a handler stopped at an event
     /// never drains the runtime, since one handler in trouble must not
-    /// stop every command. Guards a park that sets a runtime condition.
+    /// stop every command. Guards a letter that sets a runtime condition.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_parked_handler_never_drains_the_runtime() {
+    async fn a_stopped_handler_never_drains_the_runtime() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
@@ -1215,7 +1210,7 @@ mod parts {
         assert_eq!(
             app.runtime_readiness().conditions,
             Vec::<i32>::new(),
-            "no runtime condition for a parked handler"
+            "no runtime condition for a stopped handler"
         );
     }
 
@@ -1350,8 +1345,7 @@ mod parts {
             let mut registry = Registry::new();
             meeting(&mut registry, "left");
             let registry = Arc::new(registry);
-            let log = Arc::new(MemoryDeadLetters::new());
-            Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
+            Kernel::new(Settings::new(registry.clone()))
                 .handle_any(
                     &*store,
                     book("left", root, 1, "/test.meet.v1.Meet"),
@@ -1395,16 +1389,12 @@ mod parts {
             let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
                 angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
             );
-            let (key_of, at) = (key.to_string(), sampled(2));
-            let caught = app.catch_up(&key_of, "left-right", behind, &at).await;
+            let caught = app.catch_up(&key.to_string(), "left-right", behind).await;
             let caught = caught.expect("answered");
-            answered.extend(caught.iter().map(|c| (key, c.outcome(), c.dead_lettered)));
+            answered.extend(caught.iter().map(|c| (key, c.outcome())));
         }
         use angzarr_proto_transport_distributed::v1::CatchUpOutcome::{CaughtUp, Held};
-        // The bug parks the stream: its letter is written but the catch-up
-        // did not move past it, so it is not counted in `dead_lettered`
-        // (StreamCatchUp's).
-        assert_eq!(answered, [("ok", CaughtUp, 0), ("broken", Held, 0)]);
+        assert_eq!(answered, [("ok", CaughtUp), ("broken", Held)]);
         assert_eq!(right("ok").await, 1, "caught up");
     }
 }
@@ -1599,8 +1589,8 @@ mod wedge {
 
     use angzarr_embedded::angzarr_ports::memory::MemoryStore;
     use angzarr_embedded::angzarr_ports::{
-        BoxFuture, Head, ListStreams, LockHeld, Position, PositionKey, PositionStore, Processed,
-        Slice, SnapshotStore, Uuid, Write, WriteLockHook, Written,
+        BoxFuture, Head, ListStreams, LockHeld, PositionKey, PositionStore, Processed, Slice,
+        SnapshotStore, Uuid, Write, WriteLockHook, Written,
     };
     use angzarr_embedded::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
     use angzarr_embedded::Registry;
@@ -1692,15 +1682,8 @@ mod wedge {
     }
 
     impl PositionStore for Locked {
-        async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
+        async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
             self.store.position(key).await
-        }
-
-        async fn waiting(
-            &self,
-            handler: &str,
-        ) -> Result<Vec<(Cover, Position, Vec<angzarr_embedded::LetterId>)>, StoreError> {
-            self.store.waiting(handler).await
         }
     }
 

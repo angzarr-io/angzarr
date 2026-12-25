@@ -5,46 +5,41 @@
 //! The hub decides which events it gets, in what order, and what waits. What
 //! is here is one step of it:
 //!
-//! - **A failure that may pass** (the business code's own retryable one, an
-//!   upcaster or a store that is away) is tried again a few times at once
-//!   ([`Settings::on_retryable`](crate::Settings::on_retryable)), and then is
-//!   the hub's: the stream is held, marked, and tried again for as long as it
-//!   takes. No letter is written.
-//! - **A message's target that does not answer it** is the hub's too, whatever
-//!   its failure: nothing of the event counts as handled before every message
-//!   it led to is answered, and the mark names the target.
-//! - **Any other** is dead-lettered and parks the stream, an event that does
-//!   not decode among them: the letter, the park and the reason beside the
-//!   position are one write.
-//! - **A stream it is parked on** is not handed to it, read from the store at
-//!   each turn.
+//! - **An event that fails** is tried a few times ([`Attempts`]), its handler's
+//!   own call as a message's target, and is then the dead letter: kept with its
+//!   reasons, the position before it, in one write. The host is told once. The
+//!   handler is handed nothing of the stream until something has the stream
+//!   looked at again, and then the same event first; every other stream goes
+//!   on.
+//! - **What the handler needs being away** (the store, an upcaster) is no
+//!   failure of the event: the hub holds the stream and goes on by itself, for
+//!   as long as it takes. No letter is written, and the host is told each time.
 //! - **While the store takes no writes** (`UNWRITABLE`) no step begins
 //!   ([`EventHandler::paused_by`]).
 //!
 //! One event a call, whatever the handler declares.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
-use angzarr_bus::{Failed, Fault, Outcome, Report};
+use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{BoxFuture, Codec, Message, Opaque, Page, Park, PositionKey, StreamRef, Write};
-use angzarr_proto::v1::{angzarr_dead_letter::Payload, Cover, EventBook, EventPage};
-use angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+use angzarr_ports::{BoxFuture, Codec, FailedEvent, Message, Opaque, Page, Write};
+use angzarr_proto::v1::{ComponentKind, Cover, EventBook, EventPage};
+use angzarr_router::cpb::ProjectResponse;
 use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{code, Diagnostic};
 
+use super::attempts::{Attempts, Ended, Tried};
 use super::check::Sampled;
-use super::dead_letter::{self, CallLetters, Cause, Component};
-use super::error::{class, fault_of, fault_of_kernel, Class, Failure, KernelError};
-use super::handle::{Kernel, Weighed as _};
+use super::error::{fault_of_kernel, on_write, KernelError};
+use super::handle::Kernel;
 use super::hatch::Projector;
+use super::log;
 use super::projector::project_request;
 use super::registry::PolicyEntry;
-use super::route::Handed;
-use super::store::{Stands, Store, StoreError};
-use super::sync::guarded_dispatch;
+use super::route::{self, Handed};
+use super::store::{Store, StoreError};
 use crate::DiagnosticToWire;
 
 /// What a handler answered a book: a projector's answer, for the caller that
@@ -119,22 +114,6 @@ impl<S: Store + 'static> EventHandler<S> {
         }
     }
 
-    /// The host told that the handler failed on `stream`, at `sequence`, for
-    /// `why`, and `outcome`.
-    fn failed(&self, (stream, sequence): (&StreamKey, Option<u64>), why: Fault, outcome: Outcome) {
-        let Some(told) = &self.told else {
-            return;
-        };
-        told(&Report::Failed(&Failed {
-            subscription: self.name().to_string(),
-            stream: stream.cover().clone(),
-            sequence,
-            cause: why.cause,
-            status: why.status,
-            outcome,
-        }));
-    }
-
     /// Its registered name.
     pub fn name(&self) -> &str {
         self.receives.name()
@@ -170,207 +149,160 @@ impl<S: Store + 'static> EventHandler<S> {
         }
     }
 
-    /// `page` as its bytes, as the application's codec writes them.
-    fn encoded(&self, page: &angzarr_ports::Page) -> Result<EventPage, CodedError> {
+    /// `page` of `stream` as it is stored: as the application's codec writes it,
+    /// or, one held in memory that the codec does not write, as the store has
+    /// it.
+    async fn stored(&self, stream: &StreamKey, page: &Page) -> Result<EventPage, StoreError> {
         let codec: &dyn Codec = self.kernel.registry().decoder().unwrap_or(&Opaque);
-        let encoded = page.encoded(codec);
-        encoded.map_err(|error| coded_report(&coded_diagnostic::Report::of(&error)))
-    }
-
-    /// The position saved past `book`, with nothing else in the write.
-    async fn passed(&self, book: &Book, answer: Answered) -> Handled<Answered> {
-        let next = book.next();
-        self.landed(
-            self.positions.save(&[book.mark(next)]).await,
-            Handled::To { next, answer },
-        )
-    }
-
-    /// What a write that came to `wrote` makes of a step that it completes to
-    /// `how`.
-    fn landed(&self, wrote: Result<(), StoreError>, how: Handled<Answered>) -> Handled<Answered> {
-        match wrote {
-            Ok(()) => how,
-            Err(error) => match error.first() {
-                StoreError::PositionMoved { .. } => Handled::Moved,
-                _ => Handled::Failed(self.coded(&error)),
-            },
+        if let Ok(stored) = page.encoded(codec) {
+            return Ok(stored);
         }
-    }
-
-    // ------------------------------------------------------- a projector's
-
-    async fn projected(&self, projector: &Projector, book: &Book) -> Handled<Answered> {
-        let stream = book.stream.cover();
-        let mut pages = Vec::with_capacity(book.pages.len());
-        for page in &book.pages {
-            match self.encoded(page) {
-                Ok(page) => pages.push(page),
-                Err(error) => return Handled::Failed(error),
-            }
-        }
-        let catalog = self.kernel.registry().catalog();
-        let request = match project_request(catalog, stream, pages, book.next()).await {
-            Ok(request) => request,
-            Err(error) => return Handled::Failed(coded(&error)),
+        let at = page.plain_sequence();
+        let read = self.store.read(stream.at(), at, Some(at + 1)).await?;
+        let missing = StoreError::Discontinuous {
+            stream: Box::new(stream.cover().clone()),
+            expected: at,
+            found: read.next_sequence,
         };
-        let events = request.events.clone().unwrap_or_default();
-        // A framework page is handed to nobody, and its sequence counts.
-        if events.pages.is_empty() {
-            return self.passed(book, None).await;
-        }
-        let handed = (book.pages.first())
-            .map(|page| handed(&events, page))
-            .unwrap_or_default();
-        match self.shortly(projector, &request, (&handed, book)).await {
-            Ok(answer) => self.passed(book, Some(answer)).await,
-            Err((error, true)) => Handled::Failed(error),
-            Err((error, false)) => self.given_up(book, (events, error)).await,
+        read.pages.into_iter().next().ok_or(missing)
+    }
+
+    /// The step on `page` of `book`'s stream, the handler's next, and its one
+    /// write: its position past the event, or the event's letter.
+    async fn stepped(&self, book: &Book, page: &Page) -> Handled<Answered> {
+        let stored = match self.stored(&book.stream, page).await {
+            Ok(stored) => stored,
+            Err(error) => return Handled::Away(self.coded(&error)),
+        };
+        let attempts = Attempts {
+            kernel: &self.kernel,
+            handler: self.name(),
+            stream: book.stream.cover(),
+            sequence: page.plain_sequence(),
+            told: self.told.as_ref(),
+        };
+        let at = (&stored, typed(page));
+        let stepped = match &self.receives {
+            Receives::Projector(projector) => self.projected(projector, book, at, &attempts).await,
+            Receives::Reacts(policy) => self.reacted(policy, at, &attempts).await,
+        };
+        // The one thing left of the step that did all else.
+        let ended = match stepped {
+            Err(ended) => ended,
+            Ok(answer) => match attempts.trying(|| self.passed(book)).await {
+                Err(ended) => ended,
+                Ok(false) => return Handled::Moved,
+                Ok(true) => {
+                    let next = book.next();
+                    return Handled::To { next, answer };
+                }
+            },
+        };
+        match ended {
+            Ended::Away(error) => Handled::Away(coded(&error)),
+            Ended::Failed(tried) => self.given_up(book, &stored, (&attempts, *tried)).await,
         }
     }
 
-    /// `projector` handed `request`, and again after each backoff while it
-    /// fails retryably, as often as the settings say: its answer, or its last
-    /// failure and whether it may pass.
-    async fn shortly(
-        &self,
-        projector: &Projector,
-        request: &ProjectRequest,
-        (handed, book): (&Handed, &Book),
-    ) -> Result<ProjectResponse, (CodedError, bool)> {
-        let retry = self.kernel.retryable();
-        let mut retries = 0;
-        loop {
-            let service = projector.service();
-            let at = (handed.clone(), book.left(self.kernel.time().now()));
-            let answered = guarded_dispatch(self.name(), service, request, at);
-            let error = match answered.await {
-                Ok(answer) => return Ok(answer),
-                Err(error) => error,
-            };
-            let may_pass = class(error.code as i32) == Class::BugRetryable;
-            if !may_pass || retries >= retry.max_retries {
-                return Err((error, may_pass));
-            }
-            self.kernel.time().backoff(&retry.backoff, retries).await;
-            retries += 1;
+    /// The position saved past `book`, with nothing else in the write: false
+    /// where another instance moved it first.
+    async fn passed(&self, book: &Book) -> Result<bool, KernelError> {
+        let next = book.next();
+        match self.positions.save(&[book.mark(next)]).await {
+            Ok(()) => Ok(true),
+            Err(error) if self.moved(&error, next) => Ok(false),
+            Err(error) => Err(on_write(self.name(), book.stream.cover(), error)),
         }
     }
 
-    /// The projector's failure `error` on `events`, `book`'s, which will not
-    /// pass: its letter, which parks the stream at them, and the mark that it
-    /// waits there, in one write.
+    /// Whether `error` says that another instance moved the position a write
+    /// for the events below `next` expected, which is told.
+    fn moved(&self, error: &StoreError, next: u64) -> bool {
+        if !matches!(error.first(), StoreError::PositionMoved { .. }) {
+            return false;
+        }
+        let lost = match error.covers_mark(next) {
+            true => log::Lost::Covered,
+            false => log::Lost::Rerun,
+        };
+        log::contention(self.name(), error, lost);
+        true
+    }
+
+    /// The event `stored`, `book`'s, its tries `tried` over: its letter, the
+    /// position staying at it, and the host told once.
     async fn given_up(
         &self,
         book: &Book,
-        (events, error): (EventBook, CodedError),
+        stored: &EventPage,
+        (attempts, tried): (&Attempts<'_>, Tried),
     ) -> Handled<Answered> {
-        let name = self.name();
-        let key = error.key.clone();
-        let error = KernelError::Router(error);
-        let now = Sampled::at(self.kernel.time()).now;
-        let letters = CallLetters::new(self.kernel.settings().dead_letters(), Some(now));
-        dead_letter::write(
-            &letters,
-            Payload::RejectedEvents(events),
-            Component::projector(name),
-            Cause::Kernel(&error),
-        );
-        let first = sequence_of(book).unwrap_or(book.next().saturating_sub(1));
-        let letters = letters.place(Some((book.stream.cover(), first)));
-        let parks: Vec<Park<'_>> = (0..letters.len())
-            .map(|letter| Park {
-                stream: book.stream.at(),
-                letter,
-            })
-            .collect();
+        // The position as it was read: the event's own sequence.
+        let position = book.mark(attempts.sequence).expected;
+        let failure = FailedEvent {
+            stream: book.stream.at(),
+            position,
+            handler_kind: self.receives.kind(),
+            event: stored,
+            tries: tried.tries,
+            first: &tried.first,
+            latest: &tried.latest,
+        };
         let write = Write {
-            marks: &[book.parked(&key)],
-            dead_letters: &letters,
-            parks: &parks,
-            ..Write::by(name)
+            failure: Some(failure),
+            ..Write::by(self.name())
         };
-        let wrote = self.store.write(write).await.map(drop);
-        if wrote.is_ok() {
-            let why = fault_of_kernel(&error);
-            let at = (&book.stream, Some(first));
-            self.failed(at, why, Outcome::DeadLettered);
-        }
-        self.landed(wrote, Handled::Parked)
-    }
-
-    // -------------------------------------------------------- a policy's
-
-    async fn reacted(&self, policy: &PolicyEntry, book: &Book) -> Handled<Answered> {
-        let next = book.next();
-        // One event a call.
-        let Some(page) = book.pages.first() else {
-            return self.passed(book, None).await;
-        };
-        // A purge's notice is no event a policy is called for.
-        if page.is_tombstone() {
-            return self.passed(book, None).await;
-        }
-        let bytes = match self.encoded(page) {
-            Ok(bytes) => bytes,
-            Err(error) => return Handled::Failed(error),
-        };
-        let mark = book.mark(next);
-        let stands = Stands {
-            next: mark.expected,
-            unfinished: mark.waiting.is_some(),
-        };
-        let stream = book.stream.cover();
-        let (at, page) = ((stream, stands), (&bytes, typed(page)));
-        let sampled = Sampled::at(self.kernel.time());
-        let store = &*self.store;
-        let stepped = self
-            .kernel
-            .react_served(store, policy, at, page, sampled)
-            .await;
-        let Err(failure) = stepped else {
-            return Handled::To { next, answer: None };
-        };
-        let why = fault_of(&failure);
-        let error = coded_fault(&why);
-        let (how, outcome) = match self.left(&book.stream, next).await {
-            Ok(Some(Handled::Parked)) => (Handled::Parked, Outcome::DeadLettered),
-            Ok(Some(past)) => (past, Outcome::Passed),
-            // The hub tells of what it holds.
-            Ok(None) => {
-                return match target_of(&failure) {
-                    Some(target) => Handled::TargetFailed { target, error },
-                    None => Handled::Failed(error),
-                }
+        match self.store.write(write).await {
+            Ok(_) => {
+                attempts.tell(&tried.error, Outcome::DeadLettered);
+                Handled::Stopped(coded(&tried.error))
             }
-            Err(unread) => return Handled::Failed(self.coded(&unread)),
-        };
-        self.failed((&book.stream, sequence_of(book)), why, outcome);
-        how
-    }
-
-    /// How a step that failed left `stream`, if it saved anything: past the
-    /// event, moved by another instance; or parked by its letter.
-    async fn left(
-        &self,
-        stream: &StreamKey,
-        next: u64,
-    ) -> Result<Option<Handled<Answered>>, StoreError> {
-        let (handler, stream) = (self.name(), stream.at());
-        let at = self.store.position(PositionKey { handler, stream }).await?;
-        if at.next >= next {
-            return Ok(Some(Handled::To { next, answer: None }));
+            Err(error) if self.moved(&error, position + 1) => Handled::Moved,
+            Err(error) => Handled::Away(self.coded(&error)),
         }
-        Ok(self.parked(stream).await?.then_some(Handled::Parked))
     }
 
-    /// Whether `stream` is parked for it: its park mark names a letter
-    /// (decision 14.168). Never, on a store that keeps no letters.
-    async fn parked(&self, stream: StreamRef<'_>) -> Result<bool, StoreError> {
-        let Some(letters) = self.store.letter_reads() else {
-            return Ok(false);
+    /// `projector` handed `stored`, tried a few times: its answer; none, it was
+    /// not asked: a framework page is handed to nobody, and its sequence
+    /// counts.
+    async fn projected(
+        &self,
+        projector: &Projector,
+        book: &Book,
+        (stored, typed): (&EventPage, Option<&Message>),
+        attempts: &Attempts<'_>,
+    ) -> Result<Answered, Ended> {
+        let catalog = self.kernel.registry().catalog();
+        let project = || async move {
+            let pages = vec![stored.clone()];
+            let request = project_request(catalog, attempts.stream, pages, book.next()).await?;
+            let events = request
+                .events
+                .as_ref()
+                .filter(|book| !book.pages.is_empty());
+            let Some(events) = events else {
+                return Ok(None);
+            };
+            let left = book.left(self.kernel.time().now());
+            let handed = handed(events, (attempts.sequence, typed));
+            let work = || route::handing(handed, || projector.service().project(&request, left));
+            let answered = route::guarded(work).await;
+            (answered.map(Some)).map_err(|error| KernelError::Router(route::from_handler(error)))
         };
-        Ok(!letters.park_mark(self.name(), stream).await?.is_empty())
+        attempts.trying(project).await
+    }
+
+    /// `policy`'s step on `stored`.
+    async fn reacted(
+        &self,
+        policy: &PolicyEntry,
+        (stored, typed): (&EventPage, Option<&Message>),
+        attempts: &Attempts<'_>,
+    ) -> Result<Answered, Ended> {
+        let sampled = Sampled::at(self.kernel.time());
+        let at = (attempts.stream, stored, typed);
+        let step = (self.kernel).react_served(&*self.store, policy, at, (&sampled, attempts));
+        step.await.map(|()| None)
     }
 }
 
@@ -379,6 +311,13 @@ impl Receives {
         match self {
             Receives::Projector(projector) => projector.name(),
             Receives::Reacts(policy) => policy.name(),
+        }
+    }
+
+    fn kind(&self) -> ComponentKind {
+        match self {
+            Receives::Projector(_) => ComponentKind::Projector,
+            Receives::Reacts(policy) => policy.kind,
         }
     }
 }
@@ -394,48 +333,44 @@ impl<S: Store + 'static> Handler for EventHandler<S> {
         false
     }
 
-    fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
-        Box::pin(self.parked(stream.at()))
+    fn paused<'a>(&'a self, _: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(std::future::ready(Ok(false)))
     }
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {
         Box::pin(async move {
             if let Err(full) = self.writable().await {
-                return Handled::Failed(self.coded(&full));
+                return Handled::Away(self.coded(&full));
             }
-            match &self.receives {
-                Receives::Projector(projector) => self.projected(projector, &book).await,
-                Receives::Reacts(subscribed) => self.reacted(subscribed, &book).await,
+            // One event a call.
+            match book.pages.first() {
+                Some(page) => self.stepped(&book, page).await,
+                None => Handled::Moved,
             }
         })
     }
 
-    fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError) {
+    fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
+        let Some(told) = &self.told else {
+            return;
+        };
         let why = fault_of_kernel(&KernelError::Router(error.clone()));
-        self.failed((stream, next), why, Outcome::Held);
+        told(&Report::Failed(&Failed {
+            subscription: self.name().to_string(),
+            stream: stream.cover().clone(),
+            sequence: next,
+            cause: why.cause,
+            status: why.status,
+            // The few quick tries first.
+            outcome: Outcome::Held {
+                alert: failures > self.kernel.retryable().max_retries,
+            },
+        }));
     }
 
     fn coded(&self, error: &StoreError) -> CodedError {
         coded(&KernelError::Store(error.clone()))
     }
-}
-
-/// The aggregate whose failure `failure` is: the target of a message it did
-/// not answer. None for the handler's own failure, and for the store's,
-/// which is every aggregate's.
-fn target_of(failure: &Failure<Infallible>) -> Option<String> {
-    match failure {
-        Failure::Downstream(downstream) if !failure.stored() => {
-            let step = downstream.path.last()?;
-            Some(step.stream.aggregate.clone())
-        }
-        _ => None,
-    }
-}
-
-/// The sequence of `book`'s first event.
-fn sequence_of(book: &Book) -> Option<u64> {
-    book.pages.first().map(|page| page.plain_sequence())
 }
 
 /// Why a step that waited for its store to take writes again did not begin:
@@ -459,21 +394,15 @@ impl Diagnostic for StoppedUnwritable {
     }
 }
 
-/// `error` as a coordinator answers it, else under its own code.
+/// `error` as a coordinator answers it, else its reason under its status.
 fn coded(error: &KernelError) -> CodedError {
-    let own = || coded_fault(&fault_of_kernel(error));
-    error.as_coded().unwrap_or_else(own)
-}
-
-/// `fault`, its reason under its status.
-fn coded_fault(fault: &Fault) -> CodedError {
-    let status = fault.status.unwrap_or(Code::Internal);
-    CodedError::from_diagnostic(status, &fault.cause.to_wire())
-}
-
-/// `report`, no status of whose is known.
-fn coded_report(report: &coded_diagnostic::Report) -> CodedError {
-    CodedError::from_diagnostic(Code::Internal, &report.to_wire())
+    error.as_coded().unwrap_or_else(|| {
+        let fault = fault_of_kernel(error);
+        CodedError::from_diagnostic(
+            fault.status.unwrap_or(Code::Internal),
+            &fault.cause.to_wire(),
+        )
+    })
 }
 
 /// `page`'s event, if it is in memory: none where it is carried as its
@@ -482,18 +411,18 @@ fn typed(page: &Page) -> Option<&Message> {
     page.event().filter(|event| event.as_opaque().is_none())
 }
 
-/// What of `book` (`page`, upcast) a projector is handed in memory: the
-/// page's payload where it is still the type it was carried as.
-fn handed(book: &EventBook, page: &Page) -> Handed {
+/// What of `book` (the event `sequence`, upcast) a projector is handed in
+/// memory: `event`, its payload, where it is still the type it was carried as.
+fn handed(book: &EventBook, (sequence, event): (u64, Option<&Message>)) -> Handed {
     let mut handed = Handed::default();
-    let Some(event) = typed(page) else {
+    let Some(event) = event else {
         return handed;
     };
     for upcast in &book.pages {
         let at = upcast.sequence.unwrap_or_default();
         let same =
             angzarr_router::page_event(upcast).is_some_and(|any| any.type_url == event.type_url());
-        if same && at.sequence == page.plain_sequence() {
+        if same && at.sequence == sequence {
             handed.push(&at, event.clone());
         }
     }

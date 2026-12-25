@@ -8,7 +8,6 @@ use angzarr_proto::v1::{EventPage, Snapshot};
 
 use crate::aggregate::Aggregate;
 use crate::check::{Identified, Sampled};
-use crate::dead_letter::DeadLetterLog;
 use crate::error::{Failure, KernelError};
 use crate::registry::Registry;
 use crate::route::Rejected;
@@ -31,10 +30,8 @@ impl<'s, S: Store> Coordinator<'s, S> {
 
     /// Step 3: load, then look the command id up.
     pub fn deduplicate(&mut self, command: Identified) -> Result<Deduplicated, Failure<Rejected>> {
-        let log = crate::MemoryDeadLetters::new();
-        let letters = crate::dead_letter::CallLetters::new(&log, None);
         ready(deduplicate(
-            &mut StorePort::new(self.store, &letters, None),
+            &mut StorePort::new(self.store, None),
             self.registry,
             command,
         ))
@@ -43,10 +40,8 @@ impl<'s, S: Store> Coordinator<'s, S> {
     /// Step 4: judge the expected sequence by the command's conflict mode,
     /// under the default window cap.
     pub fn load(&mut self, command: Box<Novel>) -> Result<Contextual, Failure<Rejected>> {
-        let log = crate::MemoryDeadLetters::new();
-        let letters = crate::dead_letter::CallLetters::new(&log, None);
         ready(load(
-            &mut StorePort::new(self.store, &letters, None),
+            &mut StorePort::new(self.store, None),
             *command,
             self.registry,
             crate::DEFAULT_WINDOW_CAP,
@@ -117,10 +112,8 @@ impl<D: Aggregate> Prepared<D> {
         &self,
         sampled: &Sampled,
         registry: &Registry,
-        dead_letters: &dyn DeadLetterLog,
     ) -> Result<Vec<angzarr_proto::v1::EventPage>, Failure<Rejected>> {
-        crate::toys::ready(decide(&self.contextual, sampled, registry, dead_letters))
-            .map(|decided| decided.pages)
+        crate::toys::ready(decide(&self.contextual, sampled, registry)).map(|decided| decided.pages)
     }
 
     pub fn into_stream(self) -> Stream<D> {

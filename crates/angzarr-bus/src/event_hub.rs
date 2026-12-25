@@ -8,57 +8,43 @@
 //! - **the store's commits**, through their [`Follower`];
 //! - **a [`Feed`]** the host attached ([`Hub::attach`]): a broker, or another
 //!   process's events;
-//! - **the handler's own marks** ([`Hub::take_up`]), which the host asks for
-//!   at a start and after whatever releases a stream.
+//! - **the host itself** ([`Hub::tell`], [`Hub::call`]).
+//!
+//! Nothing is looked for at a start: a stream is taken up when it is told of,
+//! from the handler's position on it.
 //!
 //! A free instance takes the stream waiting longest, one that a caller waits
 //! for before all others, and gives it one turn:
 //! the handler's position is read, one book is read from it
 //! ([`Events`]), and the [`Handler`] is given it. The hub keeps no position
-//! and no event: the store is asked at each turn, so a position moved, reset
-//! or marked by anybody is found as it is.
+//! and no event: the store is asked at each turn, so a position moved or
+//! reset by anybody is found as it is.
 //!
 //! # What waits
 //!
-//! - **A failure holds its stream**, the others going on, and is tried again
-//!   on the host's curve with no further call. At the first failure the
-//!   stream's waiting mark is saved, the failure's code alone. A later one
-//!   writes nothing.
-//! - **A handler that is paused on a stream** (parked, suspended:
-//!   [`Handler::paused`]) is not handed it. The mark is saved, THEN the pause
-//!   is looked at again, and only then is the stream let go. What ends the
-//!   pause does the reverse: it ends it, then asks for the marks
-//!   ([`Hub::take_up`]). So whichever comes second sees the other.
-//! - **A mark goes only with a step that read to the end of its stream**, in
-//!   the write that moves the position. A step that moved without reaching the
-//!   end leaves it [`Waiting::Unfinished`]: a crash then would otherwise leave
-//!   nothing that says the rest is owed.
+//! - **What a handler needs is away** ([`Handled::Away`], and the hub's own
+//!   reads): its stream is held, the others going on, and is tried again on
+//!   the host's curve with no further call. Nothing is written.
+//! - **An event its handler gave up** ([`Handled::Stopped`]) has its letter in
+//!   the handler's own write. The stream is let go, the position at the event,
+//!   and the stream's next event has it handed again, before anything after it.
+//! - **A handler that is paused on a stream** ([`Handler::paused`]) is not
+//!   handed it. The stream is let go as well.
+//! - **An event that is missing** holds its stream like a store that cannot be
+//!   read: what follows it is never handed in its place.
 //!
 //! # When a message is answered
 //!
-//! [`Answer::Done`] is given once the position past the event is saved, or
-//! the stream's mark is; never sooner. So:
+//! [`Answer::Done`] is given once the position past the event is saved, or the
+//! letter of an event before it; never sooner. One that comes while an instance
+//! has its stream waits for the stream's next turn. Of a stream that is held
+//! nothing is saved, so its messages are answered [`Answer::Again`] at each
+//! attempt that fails. That rests on the store read being the authoritative one
+//! ([`Events`]).
 //!
-//! - a message of a held and marked stream is answered as it comes, however
-//!   long the hold;
-//! - one that comes while an instance has its stream waits for that turn's
-//!   end, for the turn may be about to remove the mark having read before the
-//!   event was there. If it did, the stream has another turn;
-//! - where the mark cannot be saved, the messages are answered
-//!   [`Answer::Again`], and saving is tried again at each attempt.
-//!
-//! That rests on two conditions:
-//!
-//! - **One process at a time handles a handler's stream.** A hub remembers that
-//!   a held stream's mark stands, and answers by it. Another process that
-//!   handles the stream meanwhile removes the mark, and a message answered
-//!   after that is under none. Two processes that share a handler's store are
-//!   safe against handling an event twice, not against this.
-//! - **The store read is the authoritative one** ([`Events`]).
-//!
-//! What a crash loses follows: an event whose handler had neither handled nor
-//! failed at it, and whose teller keeps nothing. A commit's teller keeps
-//! nothing, so that event waits for its stream's next one, or for a person.
+//! What a crash loses follows: an event neither handled nor given up, whose
+//! teller keeps nothing. A commit's teller keeps nothing, so that event waits
+//! for its stream's next one, or for a person.
 //!
 //! # A synchronous call
 //!
@@ -69,8 +55,7 @@
 //! waits for, and reads its stream from the handler's position: what waited
 //! there is handled with it. It begins and ends the stream's turn here as a book does, so
 //! the messages that come meanwhile wait for its end; and one that left the
-//! stream as it was, being cancelled before its write, leaves the mark
-//! standing and the hold running.
+//! stream as it was, being cancelled before its write, leaves the hold running.
 //!
 //! [`Step::call`]: crate::component::Step::call
 //!
@@ -78,13 +63,13 @@
 //!
 //! A store's events go to a broker through a handler like any other
 //! ([`Publisher`]), so a broker that is away is a failure like any other: the
-//! stream is held, marked, and gone on with in its place.
+//! stream is held, and gone on with in its place.
 //!
 //! # A stop
 //!
-//! In two steps, because the aggregates stop between them and may still
-//! commit: [`Hub::stop`] ends the handler, and [`Stopping::mark`] takes in
-//! what was committed since, marks every stream still owed, and says which.
+//! [`Hub::stop`] ends the handler: the steps that run finish, and no other
+//! begins. Nothing is written for what is left. Its messages go unanswered, so
+//! their feed brings them again.
 //!
 //! [`component`]: crate::component
 
@@ -95,7 +80,6 @@ mod positions;
 mod publisher;
 mod reader;
 mod roots;
-mod stopping;
 
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -103,26 +87,24 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_ports::{
     Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Page, Spawn, StoreError,
-    Time, Touched, UnixTime, Waiting,
+    Time, Touched, UnixTime,
 };
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 
 use futures_channel::oneshot;
 
-use crate::component::{self, Cancellation, Deadline, Hold, Limits, Running};
+use crate::component::{self, Cancellation, Deadline, Limits, Running};
 use crate::{RetryPolicy, StopHandle};
 
-/// What a stream waits for where the store misses an event it was told of:
-/// its mark's failure.
+/// What a stream is held for where the store misses an event it was told of.
 const MISSING: &str = coded_diagnostic::code!("predecessor-missing");
 
 pub use events::Events;
 pub use feed::{Answer, Feed, Notice};
 pub use key::StreamKey;
-pub use positions::{positions_of, Positions, WaitingStream};
+pub use positions::{positions_of, Positions};
 pub use publisher::Publisher;
-pub use stopping::{Saved, Stopping, Unhandled};
 
 use feed::{attached, Taker};
 use reader::{Mail, Reader, Through};
@@ -142,29 +124,28 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// `per_call`). If not, each book holds one.
     fn takes_books(&self) -> bool;
 
-    /// Whether something keeps it from `stream` now, which a release ends: a
-    /// letter that parks the stream, a suspension.
-    /// Read where each is kept, never remembered: the hub asks again after it
-    /// saved the stream's mark, and a release in between has to show.
+    /// Whether something keeps it from `stream` now: a suspension. Read where
+    /// that is kept, at every turn. What ends it tells of the stream.
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>>;
 
     /// The handler's whole step for `book`: its business code, with its short
-    /// burst of retries, its outputs, and its one write, which holds
-    /// [`Book::mark`]. It never awaits a call that can come back to this
+    /// tries, its outputs, and its one write, which holds
+    /// [`Book::mark`], or the letter of the event it gave up. It never awaits a call that can come back to this
     /// handler ([`Step`](crate::component::Step)).
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Self::Answer>>;
 
-    /// `stream` is held for `error`, whoever's it is: the handler's own
-    /// ([`Handled::Failed`]), or the hub's, whose read or write of a store
-    /// failed. `next` is where the handler stands on it, none where that is
-    /// what could not be read. Told once an attempt, for the handler's host;
+    /// `stream` is held for `error`: what the handler needs is away
+    /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
+    /// missing. `next` is where the handler stands on it, none where that is
+    /// what could not be read; `failures` how many attempts have failed in a
+    /// row, this one among them. Told once an attempt, for the handler's host;
     /// nothing is done here.
-    fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError) {
-        let _ = (stream, next, error);
+    fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
+        let _ = (stream, next, error, failures);
     }
 
     /// `error`, the hub's own on a store, as this runtime codes a store's
-    /// failures: what the stream is then held and marked with.
+    /// failures: what the stream is then held with.
     fn coded(&self, error: &StoreError) -> CodedError;
 }
 
@@ -180,16 +161,13 @@ pub enum Handled<A = ()> {
     /// Nothing landed: another copy of the handler moved the position. The
     /// stream is read again from where it is now.
     Moved,
-    /// A failure that may pass. Nothing landed. The hub marks the stream,
-    /// holds it and tries again.
-    Failed(CodedError),
-    /// [`Handled::Failed`], for a failure of the aggregate `target`, which
-    /// the step needs: the mark names it.
-    TargetFailed { target: String, error: CodedError },
-    /// A failure that was given up on: its letter, what the letter parks and
-    /// [`Book::parked`] have landed in one write. The stream waits for its
-    /// release.
-    Parked,
+    /// What the handler needs is away, for this. Nothing landed. The hub holds
+    /// the stream and tries again by itself.
+    Away(CodedError),
+    /// The event at the handler's position is given up for now, for this: its
+    /// letter has landed, and the position stays. It is handed again once the
+    /// stream is told of again.
+    Stopped(CodedError),
 }
 
 /// How the turns ended of a stream the host told of ([`Hub::tell`]).
@@ -198,16 +176,18 @@ pub enum Turned {
     /// The events below the head it was told of are handled: the handler's
     /// position was `next` when the turn ended.
     To { next: u64 },
-    /// An attempt failed for this. The stream is held, and tried again
-    /// whoever asks.
-    Held(CodedError),
-    /// A letter or a suspension keeps the handler from the stream
-    /// until its release.
+    /// What the handler needs is away, for this. The stream is held, and tried
+    /// again whoever asks.
+    Away(CodedError),
+    /// The handler gave the event at its position up, for this, and its letter
+    /// is kept.
+    Stopped(CodedError),
+    /// A suspension keeps the handler from the stream until its release.
     Paused,
     /// The handler does not read the stream.
     Unread,
     /// The hub stopped first.
-    Stopped,
+    HubStopped,
 }
 
 /// What a call came to ([`Hub::call`]).
@@ -228,17 +208,10 @@ pub struct Book {
     pub stream: StreamKey,
     /// Its events, at least one, in order, from the handler's position on.
     pub pages: Vec<Page>,
-    /// The failure this attempt follows, and how many failed in a row; none
-    /// on a first attempt, and on the first one after a start.
-    pub hold: Option<Hold>,
     /// The position as it was read, which the step's write expects.
-    expected: u64,
+    position: u64,
     /// The position once every page is handled.
     next: u64,
-    /// The stream's end, as far as was read or told.
-    end: u64,
-    /// The stream's waiting mark stands.
-    marked: bool,
     /// The instant the caller that waits for it stops waiting; none, nobody
     /// does.
     deadline: Option<UnixTime>,
@@ -260,31 +233,17 @@ impl Book {
     }
 
     /// What the step's write says of the handler's position once the events
-    /// below `next` are handled. The waiting mark goes only where that is the
-    /// end of the stream.
+    /// below `next` are handled.
     ///
     /// Taking it begins the write: a caller that leaves from here on
     /// ([`Hub::call`]) does not cut the step short. A handler whose business
     /// code saves the position itself takes it before that runs.
     pub fn mark(&self, next: u64) -> Mark<'_> {
-        let unfinished = self.marked && next < self.end;
-        self.at(next, unfinished.then_some(Waiting::Unfinished))
-    }
-
-    /// What the write that parks the stream says of it, `code` the failure's:
-    /// the position stays, and the mark says why. It begins the write, as
-    /// [`Book::mark`] does.
-    pub fn parked(&self, code: &str) -> Mark<'_> {
-        self.at(self.expected, Some(Waiting::Failed(code.to_string())))
-    }
-
-    fn at(&self, next: u64, waiting: Option<Waiting>) -> Mark<'_> {
         self.cancellation.close();
         Mark {
             stream: self.stream.at(),
-            expected: self.expected,
+            expected: self.position,
             next,
-            waiting,
         }
     }
 }
@@ -307,9 +266,8 @@ pub struct Parts<H, S> {
 }
 
 /// Start the handler registered as `name`: its tasks go to `spawn` now, and
-/// none after; its delays pass on `time`. It hands what the commits tell of
-/// from here on. The streams it waits on from an earlier run are taken up by
-/// [`Hub::take_up`], which the host calls next.
+/// none after; its delays pass on `time`. It hands what it is told of from here
+/// on, and looks for nothing.
 pub fn start<H, S>(name: &str, parts: Parts<H, S>, spawn: &dyn Spawn, time: Arc<dyn Time>) -> Hub<H>
 where
     H: Handler,
@@ -318,7 +276,7 @@ where
     let mail: Arc<Mail> = Arc::new(Mutex::new(Roots::new()));
     let reader = Reader {
         handler: Arc::clone(&parts.handler),
-        positions: Arc::clone(&parts.positions),
+        positions: parts.positions,
         events: parts.events,
         mail: Arc::clone(&mail),
         retry: RetryPolicy {
@@ -337,19 +295,16 @@ where
     Hub {
         running: component::start(name, step, parts.commits, limits, spawn, time),
         handler: parts.handler,
-        positions: parts.positions,
         mail,
         feeds: LetGo(stop),
         stopped,
     }
 }
 
-/// A started handler. Dropped, it stops with nothing marked, as a crash
-/// leaves it but for the steps running, which finish.
+/// A started handler. Dropped, it stops: the steps running finish.
 pub struct Hub<H: Handler> {
     running: Running<Through, Called<H::Answer>>,
     handler: Arc<H>,
-    positions: Arc<dyn Positions>,
     mail: Arc<Mail>,
     /// Ends the attachments' taking, at a stop and when the hub is dropped.
     feeds: LetGo,
@@ -367,42 +322,6 @@ impl Drop for LetGo {
 }
 
 impl<H: Handler> Hub<H> {
-    /// Go on with every stream the handler waits on: each has a turn from its
-    /// position, whether or not an event of it is ever told of again. One a
-    /// letter parks is left for its release, and one that is held keeps its
-    /// delay.
-    ///
-    /// Asked at a start, and by whatever released a stream, after the release
-    /// is saved: a commit names only a stream with an event in its own store,
-    /// and the end of a whole aggregate's suspension names none.
-    /// A position reset is the same: a reset leaves the mark
-    /// [`Waiting::Unfinished`], and this finds it.
-    ///
-    /// So a release or a reset of a stream that is held shows only once the
-    /// hold is over, which is at most [`Parts::retry`]'s longest delay.
-    ///
-    /// # Errors
-    ///
-    /// The marks cannot be read. Nothing was taken up; it is asked again.
-    pub fn take_up(&self) -> BoxFuture<'static, Result<(), StoreError>> {
-        let notices = self.running.notices();
-        let positions = Arc::clone(&self.positions);
-        Box::pin(async move {
-            for waiting in positions.waiting().await? {
-                if waiting.parked {
-                    continue;
-                }
-                // The head is not known, and need not be: a turn reads to the
-                // end. Given back once the hub stops: the mark stands as it is.
-                let _ = notices.tell(Touched::at(
-                    waiting.stream.cover().clone(),
-                    waiting.position.next,
-                ));
-            }
-            Ok(())
-        })
-    }
-
     /// Tell the handler of `stream`, whose head is `head`, whoever else did,
     /// and answer how its turns ended: once every event below `head` is
     /// handled, or at the first turn after this that fails or finds the
@@ -428,7 +347,7 @@ impl<H: Handler> Hub<H> {
         } else {
             let _ = caller.send(Turned::Unread);
         }
-        async move { turned.await.unwrap_or(Turned::Stopped) }
+        async move { turned.await.unwrap_or(Turned::HubStopped) }
     }
 
     /// Hand the handler the events of `stream` below `head`, from its position
@@ -438,9 +357,9 @@ impl<H: Handler> Hub<H> {
     /// It goes before the streams nobody waits for, so a host that never stops
     /// calling can keep those waiting.
     ///
-    /// A stream that is held is tried at once, and that attempt's failure is
-    /// the call's answer. One a letter or a suspension keeps the
-    /// handler from is answered [`Turned::Paused`] at once. A caller that
+    /// A stream that is held is tried at once, as is one whose event was given
+    /// up, and that attempt's failure is the call's answer. One a
+    /// suspension keeps the handler from is answered [`Turned::Paused`] at once. A caller that
     /// leaves, or whose `deadline` passes, cuts the step short unless its
     /// write has begun; the events stay owed.
     ///
@@ -485,8 +404,7 @@ impl<H: Handler> Hub<H> {
         self.running.lost()
     }
 
-    /// Take what `feed` brings, and answer it, until the hub has stopped and
-    /// marked. The host runs the future; it borrows nothing of the hub.
+    /// Take what `feed` brings, and answer it, until the hub has stopped. The host runs the future; it borrows nothing of the hub.
     /// Dropped, it is a connection lost: what it left unanswered the feed
     /// brings again.
     ///
@@ -513,26 +431,13 @@ impl<H: Handler> Hub<H> {
 
     /// Stop the handler: from this call on no message is taken; a step that
     /// runs finishes, and no other begins. The future ends with the tasks.
-    /// Nothing is marked yet.
-    pub fn stop(self) -> BoxFuture<'static, Stopping<H>> {
-        let Hub {
-            running,
-            handler,
-            positions,
-            mail,
-            feeds,
-            ..
-        } = self;
+    pub fn stop(self) -> impl Future<Output = ()> + MaybeSend + 'static {
+        let Hub { running, feeds, .. } = self;
         drop(feeds);
         let stopped = running.stop();
-        Box::pin(async move {
-            Stopping {
-                handler,
-                positions,
-                mail,
-                stopped: stopped.await,
-            }
-        })
+        async move {
+            stopped.await;
+        }
     }
 }
 

@@ -6,8 +6,7 @@
 //! 14.145). A failure of any other class never reaches HandleRefusal.
 
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::v1::angzarr_dead_letter::Payload;
-use angzarr_embedded::v1::{refused_command, AngzarrDeadLetter, Cover, RefusedCommand};
+use angzarr_embedded::v1::{refused_command, Cover, RefusedCommand};
 use angzarr_embedded::{Any, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -166,7 +165,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^neither HoldFunds command is sent again or dead-lettered$",
         |w, _| {
             assert_eq!(hold_commands(w).len(), 2, "each sent once");
-            assert_eq!(w.log.letters(), []);
+            assert_eq!(w.letters(), []);
             done()
         },
     ),
@@ -203,25 +202,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         assert_eq!(locked(&named_policy(w, c.text(0)).script).refusals, []);
         done()
     }),
-    then(
-        r"^the (\w+) is not sent again and is kept as a dead letter, its reason (\w+), and an alert is raised$",
-        |w, c| {
-            assert_eq!(holds(w), 1, "handed once");
-            let letters = hold_funds_letters(w);
-            let [letter] = &letters[..] else {
-                panic!("one letter: {letters:?}");
-            };
-            let Some(Payload::RejectedCommand(book)) = &letter.payload else {
-                panic!("the command: {letter:?}");
-            };
-            let sent = book.page.as_ref().and_then(|page| page.payload.as_ref());
-            assert_eq!(sent.map(bare).as_deref(), Some(c.text(0)));
-            let why = crate::tests::outcomes::reason_of(letter);
-            assert_eq!(why.map(|why| why.code.as_str()), Some(c.text(1)));
-            assert!(!w.alerts().is_empty(), "alerted");
-            done()
-        },
-    ),
 ];
 
 fn wallet(w: &mut Coordinator) {
@@ -289,25 +269,6 @@ fn releases_the_stake(w: &mut Coordinator, aggregate: String, fact: String, wall
         holding: Vec::new(),
     };
     locked(&named_policy(w, &name).script).translation = Some(Translation::Outputs(vec![release]));
-}
-
-/// How often HoldFunds was delivered.
-fn holds(w: &mut Coordinator) -> usize {
-    w.business("wallet").delivered().len()
-}
-
-/// The dead letters of HoldFunds itself: its rejected command.
-fn hold_funds_letters(w: &Coordinator) -> Vec<AngzarrDeadLetter> {
-    w.log
-        .letters()
-        .into_iter()
-        .filter(|l| match &l.payload {
-            Some(Payload::RejectedCommand(book)) => {
-                book.cover.as_ref().is_some_and(|c| c.aggregate == "wallet")
-            }
-            _ => false,
-        })
-        .collect()
 }
 
 /// Decoded varint fields 1 and 2 of an InsufficientFunds.

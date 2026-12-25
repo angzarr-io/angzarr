@@ -110,7 +110,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             // Sent again, it would be judged again and its handler told
             // again: told once is sent once.
-            assert_eq!(w.log.letters(), []);
+            assert_eq!(w.letters(), []);
             done()
         },
     ),

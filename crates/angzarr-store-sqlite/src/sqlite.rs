@@ -22,6 +22,7 @@
 //! stream, by sequence.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::ops::{DerefMut, Range};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -31,19 +32,16 @@ use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
 use angzarr_ports::import::ImportPlan;
-#[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
-    DeadLetterStore, EventStore, Export, ExportRow, Follower, Head, Import, ImportRow, Imported,
-    KeptLetter, LetterId, ListStreams, Mark, Position, PositionKey, PositionStore, Processed,
-    ReactorState, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, Slice, SnapshotStore,
-    StateWrite, StoreError, StreamRef, Suspension, Touched, Uuid, Waiting, Watch, WireStamp, Write,
-    Written,
+    Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
+    Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
+    ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit,
+    ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef,
+    Suspension, Touched, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost_types::Timestamp;
-use sea_query::{Condition, SelectStatement};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
@@ -939,6 +937,16 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 };
                 facts.state_version = Some(self.reactor_state_version(of).await?);
             }
+            Need::Standing(failed) => {
+                let of = PositionKey {
+                    handler: owner,
+                    stream: failed.stream,
+                };
+                facts.standing = Some(self.position(of).await?);
+            }
+            Need::Purged(failed) => {
+                facts.purged = Some(self.last_tombstone(failed.stream).await?.unwrap_or(0));
+            }
         }
         Ok(())
     }
@@ -991,10 +999,20 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(())
     }
 
-    /// The write's positions moved, and its reactor's state on a stream,
-    /// each admitted over the one it expects ([`Landing::moves`]): a
-    /// position forgotten takes the owner's state there with it, and the
-    /// state the write carries lands after.
+    /// The sequence of `stream`'s latest tombstone, if a purge left one.
+    async fn last_tombstone(&mut self, stream: StreamRef<'_>) -> Result<Option<u64>, StoreError> {
+        let candidates = self
+            .pages(stream, statements::tombstone_candidates(stream))
+            .await?;
+        let last = candidates.iter().find(|page| tombstone::is(page));
+        Ok(last.map(EventPage::plain_sequence))
+    }
+
+    /// The write's positions moved, its reactor's state on a stream and the
+    /// event its owner failed on, all admitted ([`Landing::moves`]): a
+    /// position moved has taken the owner's letter there with it (migration
+    /// 0023's triggers), one forgotten takes its state too, and the state and
+    /// the failure the write carries land after.
     async fn put_marks(
         &mut self,
         write: &Write<'_>,
@@ -1024,6 +1042,10 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.execute(statements::upsert_snapshot::<ReactorStates>(key, state)?)
                 .await?;
         }
+        if let Some(failed) = &write.failure {
+            self.execute(statements::put_letter(write.owner, failed, None)?)
+                .await?;
+        }
         Ok(())
     }
 
@@ -1037,18 +1059,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         });
     }
 
-    /// The store's followers learn that the events of the streams `held`
-    /// selects, `(domain, edition, root)` each, may be handled again, each
-    /// at the head it has; one with no event has nothing to handle.
-    async fn released(&mut self, held: SelectStatement) -> Result<(), StoreError> {
-        for row in self.rows(held).await? {
-            let (_, cover) = stored_stream(&row)?;
-            self.released_stream(StreamRef::try_from(&cover)?).await?;
-        }
-        Ok(())
-    }
-
-    /// [`released`](Self::released) for `stream` alone.
+    /// The store's followers learn that the events of `stream` may be handled
+    /// again, at the head it has; one with no event has nothing to handle.
     async fn released_stream(&mut self, stream: StreamRef<'_>) -> Result<(), StoreError> {
         let head = self.head(stream).await?;
         if head.next_sequence > 0 {
@@ -1056,14 +1068,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 .push(Touched::at(stream.to_cover(), head.next_sequence));
         }
         Ok(())
-    }
-
-    /// Remove the dead letters `letters` is true of, each out of its park
-    /// mark, the streams they parked [`released`](Self::released): how many.
-    async fn remove_letters(&mut self, letters: Condition) -> Result<u64, StoreError> {
-        self.released(statements::parked_by(letters.clone()))
-            .await?;
-        self.execute(statements::delete_letters(letters)).await
     }
 
     /// `owner`'s `mark`, landed only over the position it expects: the
@@ -1076,109 +1080,12 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             handler: owner,
             stream: mark.stream,
         };
-        Ok(self.position(key).await?.next)
+        self.position(key).await
     }
 
-    async fn position(&mut self, key: PositionKey<'_>) -> Result<Position, StoreError> {
+    async fn position(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         let rows = self.rows(statements::position(key)).await?;
-        (rows.first()).map_or_else(|| Ok(Position::default()), |row| stored_position(row, 0))
-    }
-
-    /// Keep `letter`, unless a letter is kept under its key (keep-first).
-    async fn put_dead_letter(&mut self, letter: &DeadLetter) -> Result<(), StoreError> {
-        self.execute(statements::put_dead_letter(letter)?)
-            .await
-            .map(drop)
-    }
-
-    /// `(at_kind, at, letter)` rows about `stream`, decoded.
-    async fn dead_letters(
-        &mut self,
-        stream: StreamRef<'_>,
-        statement: impl SqlxBinder,
-    ) -> Result<Vec<DeadLetter>, StoreError> {
-        let cover = stream.to_cover();
-        let mut letters = Vec::new();
-        for row in self.rows(statement).await? {
-            let kind: i64 = row.try_get(0).map_err(unavailable)?;
-            let at: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            let letter: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            letters.push(rows::dead_letter(&cover, kind, &at, &letter)?);
-        }
-        Ok(letters)
-    }
-
-    /// Whole letter rows, `(domain, edition, root, at_kind, at, component,
-    /// letter, id)` each, decoded.
-    async fn kept(&mut self, statement: impl SqlxBinder) -> Result<Vec<KeptLetter>, StoreError> {
-        let mut kept = Vec::new();
-        for row in self.rows(statement).await? {
-            let (_, cover) = stored_stream(&row)?;
-            let kind: i64 = row.try_get(3).map_err(unavailable)?;
-            let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-            let letter: Vec<u8> = row.try_get(6).map_err(unavailable)?;
-            let id: i64 = row.try_get(7).map_err(unavailable)?;
-            kept.push(KeptLetter {
-                id: LetterId(id.unsigned_abs()),
-                letter: rows::dead_letter(&cover, kind, &at, &letter)?,
-                parks: None,
-            });
-        }
-        let ids: Vec<LetterId> = kept.iter().map(|kept| kept.id).collect();
-        let mut parks = self.parks(statements::parks_of(&ids)).await?;
-        for kept in &mut kept {
-            kept.parks = parks.remove(&kept.id);
-        }
-        Ok(kept)
-    }
-
-    /// Park rows, `(domain, edition, root, letter)` each: the stream each
-    /// letter parks, by its id.
-    async fn parks(
-        &mut self,
-        statement: impl SqlxBinder,
-    ) -> Result<BTreeMap<LetterId, Cover>, StoreError> {
-        let mut parks = BTreeMap::new();
-        for row in self.rows(statement).await? {
-            let (_, cover) = stored_stream(&row)?;
-            let id: i64 = row.try_get(3).map_err(unavailable)?;
-            parks.insert(LetterId(id.unsigned_abs()), cover);
-        }
-        Ok(parks)
-    }
-
-    /// Put `write`'s parks, each by its letter as kept (keep-first).
-    async fn put_parks(&mut self, write: &Write<'_>) -> Result<(), StoreError> {
-        for park in write.parks {
-            let Some(id) = self.kept_id(write.dead_letters.get(park.letter)).await? else {
-                continue;
-            };
-            let put = statements::put_park(id, write.owner, park.stream);
-            self.execute(put).await?;
-        }
-        Ok(())
-    }
-
-    /// The id `letter` is kept under, if it is.
-    async fn kept_id(
-        &mut self,
-        letter: Option<&DeadLetter>,
-    ) -> Result<Option<LetterId>, StoreError> {
-        let Some(letter) = letter else {
-            return Ok(None);
-        };
-        let found = self.rows(statements::letter_id(letter.key()?)).await?;
-        let Some(row) = found.first() else {
-            return Ok(None);
-        };
-        let id: i64 = row.try_get(0).map_err(unavailable)?;
-        Ok(Some(LetterId(id.unsigned_abs())))
-    }
-
-    /// Every letter about `stream`, in key order.
-    async fn letters_of(&mut self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        self.dead_letters(stream, statements::dead_letters_of(stream))
-            .await
+        rows.first().map_or(Ok(0), |row| stored_position(row, 0))
     }
 }
 
@@ -1216,10 +1123,6 @@ impl SqliteStore {
                     ex.land(append).await?;
                 }
                 ex.put_marks(&write, &landing, &mut facts).await?;
-                for letter in write.dead_letters {
-                    ex.put_dead_letter(letter).await?;
-                }
-                ex.put_parks(&write).await?;
                 self.midway(Point::Write).await;
                 Ok(Written {
                     next_sequence: landing.next_sequence(),
@@ -1230,11 +1133,6 @@ impl SqliteStore {
 }
 
 impl EventStore for SqliteStore {
-    /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
-    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
-        Some(self)
-    }
-
     /// It keeps the runtime's operational state ([`RuntimeStore`]), and
     /// offers it.
     fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
@@ -1259,8 +1157,8 @@ impl EventStore for SqliteStore {
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted and its snapshot replaced, the
-    /// positions and the reactor's state upserted, its owner's letters it removes removed, and its dead letters
-    /// kept. Nothing is held open
+    /// positions and the reactor's state upserted, and the event its owner
+    /// failed on kept as its dead letter. Nothing is held open
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         self.write_with(write, None).await
@@ -1364,35 +1262,8 @@ impl SnapshotStore for SqliteStore {
 }
 
 impl PositionStore for SqliteStore {
-    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.conn.exec().await?.position(key).await
-    }
-
-    async fn waiting(
-        &self,
-        handler: &str,
-    ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
-        let (streams, parks) = self
-            .conn
-            .moment(async |moment| {
-                let streams = moment.rows(statements::waiting(handler)).await?;
-                let parks = moment.rows(statements::park_marks(handler)).await?;
-                Ok((streams, parks))
-            })
-            .await?;
-        let mut letters: BTreeMap<StoredKey, Vec<LetterId>> = BTreeMap::new();
-        for row in &parks {
-            let (key, _) = stored_stream(row)?;
-            let id: i64 = row.try_get(3).map_err(unavailable)?;
-            (letters.entry(key).or_default()).push(LetterId(id.unsigned_abs()));
-        }
-        (streams.iter())
-            .map(|row| {
-                let (key, stream) = stored_stream(row)?;
-                let parking = letters.remove(&key).unwrap_or_default();
-                Ok((stream, stored_position(row, 3)?, parking))
-            })
-            .collect()
     }
 }
 
@@ -1425,11 +1296,7 @@ impl angzarr_ports::Purge for SqliteStore {
                 // events below it are deleted: a stream is dense from 0 or from its
                 // latest tombstone, so it holds events after `from` exactly when
                 // its head is past `from`.
-                let candidates = ex
-                    .pages(stream, statements::tombstone_candidates(stream))
-                    .await?;
-                let from = (candidates.iter().find(|page| tombstone::is(page)))
-                    .map_or(0, |last| last.plain_sequence() + 1);
+                let from = (ex.last_tombstone(stream).await?).map_or(0, |last| last + 1);
                 let deleted = if actual <= from {
                     0
                 } else {
@@ -1449,7 +1316,8 @@ impl angzarr_ports::Purge for SqliteStore {
                     .await?;
                 // The positions on it stay: they are its drivers' record of what
                 // their handlers processed, which a purge never touches (14.68).
-                ex.remove_letters(statements::letters_about(stream)).await?;
+                // The letters on it go: each holds one of its events whole.
+                ex.execute(statements::delete_letters_on(stream)).await?;
                 if deleted > 0 {
                     ex.touch(stream, actual..actual + 1);
                 }
@@ -1470,77 +1338,21 @@ impl angzarr_ports::Purge for SqliteStore {
     }
 }
 
-/// Reads are one statement each; a drain is one `BEGIN IMMEDIATE`
-/// transaction, as a write's, so what it answers is what it removed.
 impl DeadLetterStore for SqliteStore {
-    async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        self.conn.exec().await?.letters_of(stream).await
-    }
-
-    async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let found = ex
-            .dead_letters(key.stream, statements::dead_letter(key))
-            .await?;
-        Ok(found.into_iter().next())
-    }
-
-    async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.conn
-            .exec()
-            .await?
-            .covers_by(statements::dead_lettered(aggregate), aggregate)
-            .await
-    }
-
-    async fn drain_dead_letters(
+    /// One statement.
+    async fn letters(
         &self,
-        stream: StreamRef<'_>,
-    ) -> Result<Vec<DeadLetter>, StoreError> {
-        self.conn
-            .written(async |ex| {
-                let drained = ex.letters_of(stream).await?;
-                ex.remove_letters(statements::letters_about(stream)).await?;
-                Ok(drained)
-            })
-            .await
-    }
-
-    async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        self.conn
-            .written(async |ex| {
-                let mut removed = 0;
-                for key in keys {
-                    removed += ex.remove_letters(statements::letter_of(*key)).await?;
-                }
-                Ok(removed)
-            })
-            .await
-    }
-
-    async fn kept_letters(
-        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
         after: Option<LetterId>,
         limit: usize,
-    ) -> Result<Vec<KeptLetter>, StoreError> {
-        self.conn
-            .moment(async |moment| moment.kept(statements::kept_letters(after, limit)).await)
-            .await
-    }
-
-    async fn park_mark(
-        &self,
-        owner: &str,
-        stream: StreamRef<'_>,
-    ) -> Result<Vec<LetterId>, StoreError> {
-        let found = self
-            .conn
-            .moment(async |moment| moment.rows(statements::park_mark(owner, stream)).await)
-            .await?;
-        (found.iter())
+    ) -> Result<Vec<Letter>, StoreError> {
+        let letters = statements::letters(handler, stream, after, limit);
+        let rows = self.conn.exec().await?.rows(letters).await?;
+        (rows.iter())
             .map(|row| {
-                let id: i64 = row.try_get(0).map_err(unavailable)?;
-                Ok(LetterId(id.unsigned_abs()))
+                let (_, stream) = stored_stream(row)?;
+                Ok(stored_letter(stream, row)?.0)
             })
             .collect()
     }
@@ -1684,8 +1496,7 @@ impl ReadUnit for SqliteRead<'_> {
 impl CommitNotify for SqliteStore {
     /// Every commit through any store over these connections (the host
     /// shares them, or clones of them, between the stores it wants woken
-    /// together): a write, a snapshot, a purge, a dead letter drained or
-    /// removed. A commit over other connections,
+    /// together): a write, a snapshot, a purge. A commit over other connections,
     /// this process's or another's, does not reach it: the change token
     /// ([`Watch`]) sees those.
     fn next_commit(&self) -> CommitWait {
@@ -1808,16 +1619,31 @@ fn stored_stream(row: &SqliteRow) -> Result<(StoredKey, Cover), StoreError> {
     Ok(((aggregate, edition, root), cover))
 }
 
-/// The position in `row`'s columns `(next, waiting, target)` from `first` on.
-fn stored_position(row: &SqliteRow, first: usize) -> Result<Position, StoreError> {
-    let next: i64 = row.try_get(first).map_err(unavailable)?;
-    let waiting: Option<String> = row.try_get(first + 1).map_err(unavailable)?;
-    let target: Option<String> = row.try_get(first + 2).map_err(unavailable)?;
-    let waiting = waiting.as_deref();
-    Ok(Position {
-        next: next.unsigned_abs(),
-        waiting: waiting.map(|code| Waiting::of(code, target.as_deref())),
-    })
+/// The position in `row`'s column `at`.
+fn stored_position(row: &SqliteRow, at: usize) -> Result<u64, StoreError> {
+    let next: i64 = row.try_get(at).map_err(unavailable)?;
+    Ok(next.unsigned_abs())
+}
+
+/// The dead letter on `stream` in a row of its columns
+/// (`statements::letters`), and its event's own bytes.
+fn stored_letter(stream: Cover, row: &SqliteRow) -> Result<(Letter, Vec<u8>), StoreError> {
+    let failure = |from: usize| {
+        let at = row.try_get(from).map_err(unavailable)?;
+        let kind = row.try_get(from + 1).map_err(unavailable)?;
+        let why = row.try_get(from + 2).map_err(unavailable)?;
+        Ok((at, kind, why))
+    };
+    let letter = rows::LetterRow {
+        id: row.try_get(3).map_err(unavailable)?,
+        handler: row.try_get(4).map_err(unavailable)?,
+        handler_kind: row.try_get(5).map_err(unavailable)?,
+        event: row.try_get(6).map_err(unavailable)?,
+        failures: row.try_get(7).map_err(unavailable)?,
+        first: failure(8)?,
+        latest: failure(11)?,
+    };
+    letter.letter(stream)
 }
 
 /// The snapshot in a `(snapshot, wire, ..)` row on `stream`, decoded as the
@@ -1905,17 +1731,22 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.execute(statements::upsert_snapshot::<ReactorStates>(key, state)?)
                 .await?;
         }
-        for (stream, handler, position) in &plan.positions {
-            let row = statements::import_position(StreamRef::try_from(stream)?, handler, position)?;
+        for (stream, handler, next) in &plan.positions {
+            let row = statements::import_position(StreamRef::try_from(stream)?, handler, *next)?;
             self.execute(row).await?;
         }
-        for kept in &plan.dead_letters {
-            self.execute(statements::import_dead_letter(kept)?).await?;
-            if let Some(stream) = &kept.parks {
-                let owner = &kept.letter.letter.source_component;
-                let put = statements::put_park(kept.id, owner, StreamRef::try_from(stream)?);
-                self.execute(put).await?;
-            }
+        for letter in &plan.dead_letters {
+            let failed = FailedEvent {
+                stream: StreamRef::try_from(&letter.stream)?,
+                position: letter.event.plain_sequence(),
+                handler_kind: letter.handler_kind,
+                event: &letter.event,
+                tries: NonZeroU32::new(letter.failures).unwrap_or(NonZeroU32::MIN),
+                first: &letter.first,
+                latest: &letter.latest,
+            };
+            let put = statements::put_letter(&letter.handler, &failed, Some(letter.id))?;
+            self.execute(put).await?;
         }
         for suspension in &plan.suspensions {
             self.execute(statements::put_suspension(suspension)?)
@@ -1978,7 +1809,7 @@ impl Export for SqliteStore {
                     Ok(ExportRow::Position {
                         stream,
                         handler: row.try_get(3).map_err(unavailable)?,
-                        position: stored_position(row, 4)?,
+                        next: stored_position(row, 4)?,
                     })
                 })?;
                 let states = moment
@@ -1991,21 +1822,11 @@ impl Export for SqliteStore {
                         stream,
                     })
                 })?;
-                let mut parks = moment.parks(statements::export_parks()).await?;
                 let letters = moment.rows(statements::export_dead_letters()).await?;
                 gathered.add(letters, |stream, row| {
-                    let kind: i64 = row.try_get(3).map_err(unavailable)?;
-                    let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-                    let id: i64 = row.try_get(7).map_err(unavailable)?;
-                    let id = LetterId(id.unsigned_abs());
-                    Ok(ExportRow::DeadLetter {
-                        at: rows::letter_place(&stream, kind, &at)?,
-                        stream,
-                        component: row.try_get(5).map_err(unavailable)?,
-                        stored: row.try_get(6).map_err(unavailable)?,
-                        id,
-                        parks: parks.remove(&id),
-                    })
+                    let (letter, stored) = stored_letter(stream, row)?;
+                    let letter = Box::new(letter);
+                    Ok(ExportRow::DeadLetter { letter, stored })
                 })?;
                 let held = moment.rows(statements::export_suspensions()).await?;
                 let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();

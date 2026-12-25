@@ -80,7 +80,7 @@ pub(crate) struct ProjectorEntry {
 /// registry's own ([`Ingest`](super::Ingest)).
 #[derive(Clone)]
 pub(crate) struct IngesterEntry {
-    /// Its name: its facts' description and its letters' component.
+    /// Its name: its facts' description.
     pub(crate) name: String,
     /// The full names of the facts it may record (its descriptor's
     /// `sends`).
@@ -102,7 +102,7 @@ pub(crate) struct PolicyEntry {
     sends: Vec<String>,
     service: Arc<dyn PolicyService>,
     /// `COMPONENT_KIND_POLICY` or `COMPONENT_KIND_REACTOR`: what its dead
-    /// letters and its readiness name it.
+    /// letters name it.
     pub(crate) kind: ComponentKind,
 }
 
@@ -122,7 +122,7 @@ impl PolicyEntry {
         &self,
         req: &cpb::ReactRequest,
     ) -> Result<cpb::ReactResponse, CodedError> {
-        self.service.react(req, Deadline::NONE).await
+        route::guarded(|| self.service.react(req, Deadline::NONE)).await
     }
 
     /// Its answer to `req`, a refusal of a command it sent. One that does
@@ -133,7 +133,7 @@ impl PolicyEntry {
         &self,
         req: &RefusedCommand,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        let answered = self.service.handle_refusal(req, Deadline::NONE).await;
+        let answered = route::guarded(|| self.service.handle_refusal(req, Deadline::NONE)).await;
         answered.map_err(|error| {
             let callback = cpb::policy_service_calls::HANDLE_REFUSAL;
             super::policy::or_no_callback(error, callback, req)
@@ -145,14 +145,6 @@ impl PolicyEntry {
         super::policy::Declared {
             name: &self.name,
             sends: &self.sends,
-        }
-    }
-
-    /// It, as a dead letter's source.
-    pub(crate) fn component(&self) -> super::dead_letter::Component<'_> {
-        super::dead_letter::Component {
-            name: self.name(),
-            kind: self.kind,
         }
     }
 }
@@ -546,7 +538,7 @@ impl Registry {
     }
 
     /// Whether a reader is registered as `name`: a policy, a reactor or a
-    /// projector, whose positions are keyed by its name, or an ingester, whose letters are.
+    /// projector, whose positions are keyed by its name, or an ingester.
     pub(crate) fn reads_as(&self, name: &str) -> bool {
         self.catalog.reader_kind(name).is_some()
             || self.ingesters.iter().any(|entry| entry.name == name)
@@ -640,9 +632,8 @@ impl Registry {
     /// from the call that committed it. A failure does not stop the other projectors, and is reported, never
     /// the caller's (the events stay committed), each by its class
     /// (decision 14.37, 14.41): a retryable one is run again under the
-    /// kernel's [`OnRetryable`](super::OnRetryable), then its stream is held,
-    /// and any other (a bug, its own ABORTED among them) is
-    /// dead-lettered at once.
+    /// kernel's [`OnRetryable`](super::OnRetryable) first, any other (a bug, its
+    /// own ABORTED among them) is not; then its event is dead-lettered.
     /// Refused for a descriptor that is not a
     /// projector's ([`Misconfigured::DescriptorNoKind`]), no source
     /// ([`Misconfigured::NoInputAggregate`]), a name registered already and
@@ -705,11 +696,8 @@ impl Registry {
         &self.projectors
     }
 
-    /// The aggregates whose streams may be held by event handler `name`'s
-    /// letters (decision 14.163): those it reads, for a projector or a policy
-    /// the registry holds; every aggregate of the catalog for one it does not
-    /// (a child's ingester, a handler no longer registered), as a host's
-    /// readiness reads them, its letters being only ever on streams it reads.
+    /// The aggregates whose streams event handler `name` reads; every aggregate
+    /// of the catalog for one the registry does not hold.
     pub(crate) fn sources_of(&self, name: &str) -> Vec<String> {
         if let Some(policy) = self.policy_named(name) {
             return policy.sources().to_vec();

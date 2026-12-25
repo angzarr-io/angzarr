@@ -3,8 +3,6 @@
 //! down at the player's when they are seated at the table's, and what reads
 //! them.
 
-use std::sync::Arc;
-
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::{CommandHandlerService, ProjectorService};
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -20,7 +18,6 @@ use angzarr_embedded::{Any, EventStore, Registry, Sampled, StreamRef, Timestamp}
 use angzarr_ports::memory::MemoryStore;
 
 use crate::described::Named;
-use crate::App;
 
 pub(crate) const SEATED: &str = "test.table.v1.Seated";
 pub(crate) const SAT_DOWN: &str = "test.player.v1.SatDown";
@@ -189,18 +186,6 @@ fn futures_ready<F: std::future::Future>(future: F) -> F::Output {
         std::task::Poll::Ready(output) => output,
         std::task::Poll::Pending => panic!("the in-memory store answers at once"),
     }
-}
-
-/// Whether `handler`, once it has tried what it is behind on, is stopped
-/// at a stream of it.
-pub(crate) async fn held(app: &App<Arc<MemoryStore>>, handler: &str) -> bool {
-    use angzarr_proto_transport_distributed::v1::{
-        catch_up_request::Scope, CatchUpBehind, CatchUpOutcome,
-    };
-    let behind = Scope::Behind(CatchUpBehind { aggregate: None });
-    let caught = app.catch_up(&(), handler, behind, &sampled(90)).await;
-    let caught = caught.expect("the handler runs");
-    (caught.iter()).any(|one| one.outcome() == CatchUpOutcome::Held)
 }
 
 /// A projector over the table and the player whose every book is its bug.

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use angzarr_bus::event_hub::{Answer, Feed as _};
 use angzarr_bus::Scope;
 use angzarr_bus_nats::{NatsError, Settings};
-use angzarr_ports::{Cause, Position, StoreError, Waiting};
+use angzarr_ports::{Cause, StoreError, Why};
 use async_nats::jetstream::consumer::{pull, AckPolicy};
 use async_nats::jetstream::AckKind;
 use futures_util::StreamExt as _;
@@ -15,13 +15,6 @@ use futures_util::StreamExt as _;
 use crate::world::{ended, ledger, soon, stream_of, World, CONSUMER, HELD, LEDGER};
 
 const SECOND: Duration = Duration::from_secs(1);
-
-fn at(next: u64) -> Position {
-    Position {
-        next,
-        waiting: None,
-    }
-}
 
 /// The default settings, but a message left unanswered comes again soon.
 fn impatient() -> Settings {
@@ -51,14 +44,14 @@ impl Acks {
     }
 }
 
-/// Why: rulings 53 and 66. "Done" tells the server to forget the message, so it
-/// may be said only once the store says the same: the position is past the
-/// event, or the root's mark stands. Root 1 is still being handled and root 2
-/// has failed: 2 is answered, under its mark, and 1 is not, until its position
-/// is saved. (Each answer is held to the store as it is given, in every test
-/// here: `Watched`.) What reaches the server is JetStream's own ack.
+/// Why: "done" tells the server to forget the message, so it may be said only
+/// once the store says the same: the position is past the event, or the letter
+/// of an event before it is kept. Root 1 is still being handled and root 2's
+/// event was given up: 2 is answered, under its letter, and 1 is not, until its
+/// position is saved. (Each answer is held to the store as it is given, in
+/// every test here: `Watched`.) What reaches the server is JetStream's own ack.
 #[tokio::test]
-async fn a_message_is_answered_done_only_after_its_position_or_its_mark_is_saved() {
+async fn a_message_is_answered_done_only_after_its_position_or_a_letter_is_saved() {
     let world = World::new(Settings::default()).await;
     let mut acks = Acks::of(&world).await;
     let (_process, _attached) = world.attached(HELD).await;
@@ -68,20 +61,19 @@ async fn a_message_is_answered_done_only_after_its_position_or_its_mark_is_saved
     world.fails_on(2);
     world.write(2, 1).await;
     assert_eq!(acks.next().await, (2, "+ACK".to_string()));
-    let waiting = Some(Waiting::Failed("target-away".to_string()));
-    assert_eq!(world.position(2).await, Position { next: 0, waiting });
-    assert_eq!(world.position(1).await, at(0));
+    assert!(world.letter(2).await.is_some());
+    assert_eq!((world.position(1).await, world.position(2).await), (0, 0));
 
     drop(gate);
     assert_eq!(acks.next().await, (1, "+ACK".to_string()));
-    assert_eq!(world.position(1).await, at(1));
+    assert_eq!(world.position(1).await, 1);
 }
 
 /// Why: 9.3's crash. The answer is no part of the handler's write, so a
-/// process can die between them, whether the write was a position or a mark, or
-/// before any write. The server sends all three again. The first is known by
-/// its position and not handed again; the second goes on from its mark; the
-/// third is handled at last. None is lost, and each is then answered.
+/// process can die between them, whether the write was a position or a letter,
+/// or before any write. The server sends all three again. The first is known by
+/// its position and not handed again; the second has the event given up handed
+/// again; the third is handled at last. None is lost, and each is then answered.
 #[tokio::test]
 async fn a_process_that_dies_before_its_answer_loses_nothing_and_repeats_nothing() {
     let world = World::new(impatient()).await;
@@ -104,28 +96,28 @@ async fn a_process_that_dies_before_its_answer_loses_nothing_and_repeats_nothing
         .await;
     assert_eq!(seen.books_of(1), [0], "handled once");
     for root in 1..=3 {
-        assert_eq!(world.position(root).await, at(1));
+        assert_eq!(world.position(root).await, 1);
     }
 }
 
 /// Why: B2. The server stops sending once a window's worth of messages is
-/// unanswered, for every stream. A root held for an hour with more events than
-/// the window has must not stop another's: its messages are answered, under
-/// its mark.
+/// unanswered, for every stream. A root whose event fails for an hour, with
+/// more events than the window has, must not stop another's: its messages are
+/// answered, under the letter.
 #[tokio::test]
-async fn a_held_root_does_not_fill_the_window() {
+async fn a_root_with_an_event_given_up_does_not_fill_the_window() {
     let settings = Settings {
         window: 4,
         ..Settings::default()
     };
     let world = World::new(settings).await;
     let (_process, _attached) = world.attached(HELD).await;
-    world.fails_on(1);
+    (0..20).for_each(|_| world.fails_on(1));
     world.write(1, 20).await;
     world.write(2, 1).await;
     let seen = world.until(|seen| !seen.done(2).is_empty()).await;
     assert_eq!(seen.books_of(2), [0]);
-    assert_eq!(world.position(1).await.next, 0, "held throughout");
+    assert_eq!(world.position(1).await, 0, "it failed throughout");
 }
 
 /// Why: B3. A handler that takes longer than the ack wait has its messages sent
@@ -224,10 +216,10 @@ async fn a_consumer_that_is_there_is_brought_to_the_settings() {
 /// Why: ruling 44. What a message carries is a convenience: one whose body does
 /// not decode still names its stream and sequence, and the store has the event.
 /// Root 1's is good there, and is handled. Root 2's is not: that is a failure
-/// like any other, which holds the root under its mark, and nothing else.
+/// like any other, which leaves its letter and stops the root, and nothing else.
 /// Root 3's message does not even say its sequence, and its stream is read.
 #[tokio::test]
-async fn an_undecodable_message_pauses_its_root_like_any_failure() {
+async fn an_undecodable_event_stops_its_root_like_any_failure() {
     let world = World::new(Settings::default()).await;
     let (_process, _attached) = world.attached(HELD).await;
     world.commit(1, 1).await;
@@ -258,10 +250,16 @@ async fn an_undecodable_message_pauses_its_root_like_any_failure() {
         .await;
     assert_eq!(seen.carried, [false, false, false, true]);
     for root in [1, 3, 4] {
-        assert_eq!(world.position(root).await, at(1), "root {root}");
+        assert_eq!(world.position(root).await, 1, "root {root}");
     }
-    let undecodable = Some(Waiting::Failed("undecodable".to_string()));
-    assert_eq!(world.position(2).await.waiting, undecodable);
+    let letter = world.letter(2).await.expect("a letter");
+    let Why::Reason(why) = letter.latest.why else {
+        panic!("a reason");
+    };
+    assert_eq!(
+        (world.position(2).await, why.code.as_str()),
+        (0, "undecodable")
+    );
 }
 
 /// Why: another writer's message on the feed's own subjects names no stream of
@@ -334,7 +332,7 @@ async fn what_ages_out_unread_waits_for_its_streams_next_event() {
     world.write(3, 1).await;
     let seen = world.until(|seen| seen.done(3) == [1]).await;
     assert_eq!(seen.came_of(2), 0);
-    assert_eq!(world.position(2).await, at(0));
+    assert_eq!(world.position(2).await, 0);
     assert!(attached.try_recv().is_err(), "it goes on");
 
     world.write(2, 1).await;
@@ -425,7 +423,7 @@ async fn an_idle_consumer_goes_and_an_attached_one_stays() {
     world.until(|seen| seen.done(1) == [1]).await;
 }
 
-/// Why: 8d.4. With the handler's own store full neither position nor mark can
+/// Why: 8d.4. With the handler's own store full neither position nor letter can
 /// be saved, so the message stays the server's: it is told to bring it again,
 /// after the hold's own delay and no sooner. Once there is room it is handled,
 /// and the message answered done when it comes.
@@ -446,14 +444,14 @@ async fn a_message_nothing_could_be_saved_for_comes_again_after_its_delay() {
     let seen = world.until(|seen| seen.done(1) == [1]).await;
     assert!(began.elapsed() >= SECOND);
     assert_eq!(seen.answers[0], (1, 1, Answer::Again(SECOND)));
-    assert_eq!(world.position(1).await, at(1));
+    assert_eq!(world.position(1).await, 1);
 }
 
-/// Why: ruling 75, over a server. A stop marks the root that only waited, and
-/// the process ends before the server hears of it. The start then has the root
-/// twice, from its mark and from the message sent again, and handles it once.
+/// Why: a stop writes nothing for the root that only waited, and the process
+/// ends with its message unanswered. The server brings it to the next start,
+/// which handles it.
 #[tokio::test]
-async fn a_root_marked_at_a_stop_and_sent_again_by_the_broker_is_handled_once() {
+async fn a_root_that_waited_at_a_stop_is_brought_to_the_next_start() {
     let world = World::new(impatient()).await;
     let (process, attached) = world.attached(HELD).await;
     // Every instance is busy, so that root 9 waits for its turn.
@@ -464,19 +462,16 @@ async fn a_root_marked_at_a_stop_and_sent_again_by_the_broker_is_handled_once() 
     world.until(|seen| seen.books.len() == 4).await;
     world.write(9, 1).await;
     world.until(|seen| seen.came_of(9) > 0).await;
-    world.withholds(true);
     let stopping = process.hub.stop();
     drop(gates);
-    let left = soon(async { stopping.await.mark().await }).await;
-    assert_eq!(left.len(), 1, "{left:?}");
+    soon(stopping).await;
     ended(attached).await.expect("the feed is let go");
-    assert_eq!(world.position(9).await.waiting, Some(Waiting::Unfinished));
-    world.withholds(false);
+    assert_eq!(world.position(9).await, 0);
 
     let (_process, _attached) = world.attached(HELD).await;
     let seen = world.until(|seen| seen.done(9) == [1]).await;
     assert_eq!(seen.books_of(9), [0]);
-    assert_eq!(world.position(9).await, at(1));
+    assert_eq!(world.position(9).await, 1);
 }
 
 /// Why: a name the server cannot take is refused where the consumer is opened,

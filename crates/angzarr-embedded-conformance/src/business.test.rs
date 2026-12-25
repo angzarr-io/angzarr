@@ -163,6 +163,8 @@ pub(crate) struct Answer {
     /// Never answered: business code is still deciding when its caller
     /// gives the call up.
     pub(crate) stall: bool,
+    /// Never answered: business code crashes, its process living on.
+    pub(crate) crashes: bool,
 }
 
 /// The router's refusal of a command of a type no handler takes:
@@ -665,6 +667,7 @@ impl Process {
             seen.len()
         };
         let answer = business.answer(n);
+        assert!(!answer.crashes, "business code crashes here");
         if answer.stall {
             std::future::pending::<()>().await;
         }

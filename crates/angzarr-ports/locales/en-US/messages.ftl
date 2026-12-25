@@ -14,7 +14,7 @@ store-conflict =
     }, not the { $expected } expected: someone else appended first
 store-position-moved = { $handler }'s position on stream { $stream } is { $actual }, not the { $expected } its write expected: another instance moved it
 store-reactor-state-moved = { $reactor }'s state on stream { $stream } is at version { $actual }, not the { $expected } its write expected: another instance changed it
-store-foreign-row = a write of { $owner }'s holds a { $row } row of { $of }'s: a write holds one component's rows only
+store-too-large = nothing was written: the write is larger than the store takes: { $cause }
 store-discontinuous = an append to stream { $stream } gives sequence { $found } where { $expected } was due
 store-malformed-stream = { $stream } is no stream: it needs a 16-byte root and, if it names an edition, a non-empty one
 store-unavailable = the store is unavailable ({ $class }): { $cause }
@@ -33,7 +33,6 @@ store-migration-irreversible = migration { $version } has no down, so the store 
 store-wire-newer-than-build = the store was written in wire version { $stamped }; this build reads up to { $build }, so it neither reads nor writes it: run a build at least as new
 store-wire-unrecognised = row { $sequence } of stream { $stream } in the { $table } table fits no wire version this build knows, so the store is refused as it is
 store-wire-unknown-version = a stored row is marked wire version { $wire }, which this build has no decoder for
-store-wire-legacy-transient = the store was written in an older wire version and holds { $dead_letters } dead letters, which cannot be carried across: clear them with the build that wrote them, then open it again
 store-backup-exists = no backup was written: something is already at { $target }
 store-import-target-not-empty = nothing was imported: an import lands only into an empty store, and this one holds rows
 store-import-duplicate-row = nothing was imported: it holds a second { $kind } of stream { $stream } { $place }, so the file is not one store's

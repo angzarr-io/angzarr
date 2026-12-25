@@ -16,40 +16,28 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 8, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 9, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
-//! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N", "waiting": "...", "target": "..."}}`, `waiting` absent while it waits on nothing, `target` where no aggregate's failure is named | position above 0 or waiting |
+//! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
 //! | `reactorState` | `{"reactorState": {"cover": Cover, "reactor": "...", "state": Snapshot}}` | reactor's state on a stream |
-//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "parks": Cover}}`, `parks` absent while it parks none | dead letter |
+//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "id": "N", "handler": "...", "handlerKind": ComponentKind, "event": EventPage, "failures": n, "first": Failure, "latest": Failure}}`, a `Failure` being `{"at": Timestamp, "why": {"reason": Diagnostic} or {"transport": Any}}` | dead letter |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "..."}}`, `root` absent for the whole aggregate, `edition` for main | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "reactorStates": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
 //! - **The rows are in the store's [`Export`](angzarr_ports::Export) order**: one stream at a
 //!   time, in `StreamRef`'s order (main before its editions), each its
 //!   pages by sequence, its snapshot, its positions by handler, its
-//!   reactors' states by reactor, its dead letters in key order; then the suspensions, in their order. The order
+//!   reactors' states by reactor, its dead letters by handler; then the suspensions, in their order. The order
 //!   across streams orders nothing.
 //! - **A dead letter keeps its id** (decision 14.162): its `id` is the
 //!   one its store gave it; a store landing the file keeps it and gives a letter kept
 //!   later an id above it, and a file whose letters repeat an id is
-//!   refused. A letter about no stream (an ingester's fact
-//!   with no root) is at angzarr-ports' `NO_ORIGIN`,
-//!   the cover with no aggregate and the nil root, and the `end` counts it
-//!   under that cover.
+//!   refused.
 //! - **A reactor's state crosses with its position** (spec 14.181): what
 //!   the reactor keeps on a stream it reacts to, which no other row gives
 //!   again. It is no snapshot of the stream, and its record says whose it
 //!   is.
-//! - **What a handler waits on crosses with its position**: `waiting` is the
-//!   stable code of the failure that stopped it on the stream, or `""` for
-//!   work it has not finished, and holds nothing of an event or a message;
-//!   `target` is the aggregate whose failure it is, where it is not the
-//!   handler's own, and beside no failure it is refused.
-//!   A handler stopped at a stream's first event is a position at `"0"`.
-//! - **A park mark crosses with its letters** (decision 14.168): a letter
-//!   in its receiver's park mark says the stream it parks (`parks`), and
-//!   a store landing the file puts it back in that mark.
 //! - **A payload that does not decode is written raw** (the owner's
 //!   ruling): an `Any` of a type the pool names whose bytes do not decode
 //!   as it, wherever it sits, is `{"@type": type_url, "@undecodable":
@@ -129,7 +117,7 @@ pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes and reads: a header's
 /// `schema_version`.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

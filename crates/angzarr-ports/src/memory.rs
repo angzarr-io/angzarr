@@ -11,8 +11,8 @@
 //!
 //! - **A write** is checked whole, then lands under the lock at once: its
 //!   stream's pages against the expected length and its snapshot, its
-//!   positions, its reactor's state and its dead
-//!   letters, all or none.
+//!   positions, its reactor's state and the event it failed on, all or
+//!   none.
 //! - **Push** ([`CommitNotify`]): every commit of anything, through any
 //!   clone, notifies the clones' one [`CommitSignal`] once it has landed.
 //! - **Read units** read one moment: the store's data is copy-on-write
@@ -38,21 +38,12 @@ use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
 use crate::store::{
-    ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
-    ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Position,
-    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Waiting, Watch,
-    Write, Written,
+    ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
+    Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore, ReadUnit,
+    ReadUntilTime, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
-#[cfg(feature = "purge")]
 use crate::tombstone;
-
-/// A dead letter's place: its stream, where on it, its component.
-type LetterPlace = (Key, DeadLetterAt, String);
-
-fn letter_place(letter: DeadLetterKey<'_>) -> LetterPlace {
-    (key(letter.stream), letter.at, letter.component.to_string())
-}
 
 /// A position's place: the stream, then the handler.
 type PositionPlace = (Key, String);
@@ -153,7 +144,6 @@ impl Log {
         self.range(from, self.len).next().is_some()
     }
 
-    #[cfg(feature = "purge")]
     /// The position of the last tombstone, if any.
     fn last_tombstone(&self) -> Option<usize> {
         self.chunks.iter().rev().find_map(|(start, pages)| {
@@ -195,13 +185,14 @@ struct Data {
     /// Each stream's log. Only a stream holding a row has one here.
     streams: Arc<BTreeMap<Key, Arc<Log>>>,
     snapshots: Arc<BTreeMap<Key, Snapshot>>,
-    positions: Arc<BTreeMap<PositionPlace, Position>>,
+    /// Each above 0: one never written reads as 0.
+    positions: Arc<BTreeMap<PositionPlace, u64>>,
     /// Each reactor's state on each stream it reacts to, keyed as its
     /// position there is, with its version ([`crate::ReactorState`]).
     reactor_states: Arc<BTreeMap<PositionPlace, (u64, Snapshot)>>,
-    /// Dead letters by their key, ordered as [`DeadLetterKey`] orders
-    /// them: by stream, then place, then component; each with its id.
-    dead_letters: Arc<BTreeMap<LetterPlace, KeptLetter>>,
+    /// Each handler's dead letter on each stream, keyed as its position there
+    /// is.
+    dead_letters: Arc<BTreeMap<PositionPlace, Letter>>,
     /// The last letter id given: the next letter kept takes the one after,
     /// so no id is ever given twice, a removed letter's included.
     last_letter: u64,
@@ -214,31 +205,65 @@ impl Data {
         self.streams.get(k).map_or(&EMPTY, |log| log.as_ref())
     }
 
-    /// `owner`'s positions as `marks` say, one forgotten taking its state on
-    /// the stream with it; then `reactor_state`, kept where it is keyed,
-    /// one version past the one there (1 where none is).
-    fn land_marks(
-        &mut self,
-        owner: &str,
-        marks: &[Mark<'_>],
-        reactor_state: Option<(PositionPlace, Snapshot)>,
-    ) {
-        for mark in marks {
-            let at = (key(mark.stream), owner.to_string());
+    /// `write`'s marks, its owner's state and its failure, where its owner
+    /// keeps them: a position moved takes the letter with it, one forgotten
+    /// the state too; the state then lands one version past the one there (1
+    /// where none is).
+    fn land_step(&mut self, write: &Write<'_>) {
+        let place = |stream| (key(stream), write.owner.to_string());
+        for mark in write.marks {
+            let at = place(mark.stream);
+            if mark.moves() && self.dead_letters.contains_key(&at) {
+                Arc::make_mut(&mut self.dead_letters).remove(&at);
+            }
             if mark.forgets() && self.reactor_states.contains_key(&at) {
                 Arc::make_mut(&mut self.reactor_states).remove(&at);
             }
-            let position = Position {
-                next: mark.next,
-                waiting: (mark.waiting.as_ref())
-                    .map(|waiting| Waiting::of(waiting.code(), waiting.target())),
+            let positions = Arc::make_mut(&mut self.positions);
+            match mark.next {
+                0 => positions.remove(&at),
+                next => positions.insert(at, next),
             };
-            Arc::make_mut(&mut self.positions).insert(at, position);
         }
-        if let Some((at, kept)) = reactor_state {
+        if let Some(kept) = write.reactor_state {
+            let at = place(kept.stream);
             let version = self.state_version(&at) + 1;
-            Arc::make_mut(&mut self.reactor_states).insert(at, (version, kept));
+            Arc::make_mut(&mut self.reactor_states).insert(at, (version, kept.state.clone()));
         }
+        if let Some(failure) = write.failure {
+            self.land_failure(place(failure.stream), failure);
+        }
+    }
+
+    /// `failure`, counted on the letter at `at`, or its first.
+    fn land_failure(&mut self, at: PositionPlace, failure: FailedEvent<'_>) {
+        let letters = Arc::make_mut(&mut self.dead_letters);
+        let tries = failure.tries.get();
+        if let Some(letter) = letters.get_mut(&at) {
+            letter.failures = letter.failures.saturating_add(tries);
+            letter.latest = failure.latest.clone();
+            return;
+        }
+        self.last_letter += 1;
+        let letter = Letter {
+            id: LetterId(self.last_letter),
+            handler: at.1.clone(),
+            handler_kind: failure.handler_kind,
+            stream: failure.stream.to_cover(),
+            event: failure.event.clone(),
+            failures: tries,
+            first: failure.first.clone(),
+            latest: failure.latest.clone(),
+        };
+        letters.insert(at, letter);
+    }
+
+    /// Where `write`'s owner is on `stream` once `marks`, its own, are made.
+    fn standing(&self, write: &Write<'_>, marks: usize, stream: StreamRef<'_>) -> u64 {
+        let before = write.marks[..marks].iter();
+        let moved = before.rev().find(|moved| moved.stream == stream);
+        let kept = || self.positions.get(&(key(stream), write.owner.to_string()));
+        moved.map_or_else(|| kept().copied().unwrap_or_default(), |moved| moved.next)
     }
 
     /// The fact of `write` the admission rule needs next, added to `facts`.
@@ -249,16 +274,18 @@ impl Data {
                 facts.length = Some(self.log(&key(stream)).len() as u64);
             }
             Need::Position(mark) => {
-                let before = write.marks[..facts.positions.len()].iter();
-                let moved = before.rev().find(|moved| moved.stream == mark.stream);
-                let kept = || self.positions.get(&(key(mark.stream), owner()));
-                facts.positions.push(match moved {
-                    Some(moved) => moved.next,
-                    None => kept().map_or(0, |position| position.next),
-                });
+                let at = self.standing(write, facts.positions.len(), mark.stream);
+                facts.positions.push(at);
             }
             Need::StateVersion(kept) => {
                 facts.state_version = Some(self.state_version(&(key(kept.stream), owner())));
+            }
+            Need::Standing(failure) => {
+                facts.standing = Some(self.standing(write, write.marks.len(), failure.stream));
+            }
+            Need::Purged(failure) => {
+                let latest = self.log(&key(failure.stream)).last_tombstone();
+                facts.purged = Some(latest.unwrap_or_default() as u64);
             }
         }
     }
@@ -282,52 +309,6 @@ impl Data {
         (self.reactor_states.get(at)).map_or(0, |(version, _)| *version)
     }
 
-    /// The dead letters about stream `k`, in key order.
-    fn letters_of<'d>(&'d self, k: &'d Key) -> impl Iterator<Item = &'d KeptLetter> + 'd {
-        self.dead_letters
-            .iter()
-            .filter(move |((stream, ..), _)| stream == k)
-            .map(|(_, kept)| kept)
-    }
-
-    /// The letters in `owner`'s park mark on `stream`, by id.
-    fn parking(&self, owner: &str, stream: &Cover) -> Vec<LetterId> {
-        let mut letters: Vec<LetterId> = (self.dead_letters.values())
-            .filter(|kept| kept.letter.letter.source_component == owner)
-            .filter(|kept| kept.parks.as_ref() == Some(stream))
-            .map(|kept| kept.id)
-            .collect();
-        letters.sort();
-        letters
-    }
-
-    /// Keep `letter` under `place` unless a letter is kept there already
-    /// (keep-first, decision 14.162): a new one takes the next id.
-    fn keep_letter(&mut self, place: LetterPlace, letter: DeadLetter) {
-        if self.dead_letters.contains_key(&place) {
-            return;
-        }
-        self.last_letter += 1;
-        let kept = KeptLetter {
-            id: LetterId(self.last_letter),
-            letter,
-            parks: None,
-        };
-        Arc::make_mut(&mut self.dead_letters).insert(place, kept);
-    }
-
-    /// `parks`, each by its letter as kept at its place in
-    /// `places`, into its stream's mark.
-    fn park(&mut self, places: &[LetterPlace], parks: &[crate::Park<'_>]) {
-        for park in parks {
-            let kept = (places.get(park.letter))
-                .and_then(|place| Arc::make_mut(&mut self.dead_letters).get_mut(place));
-            if let Some(kept) = kept {
-                kept.parks = Some(park.stream.to_cover());
-            }
-        }
-    }
-
     /// `stream`'s head as read: 0 for one with no event.
     fn head_of(&self, stream: &Cover) -> u64 {
         StreamRef::try_from(stream)
@@ -345,17 +326,16 @@ impl Data {
             .map(|(k, _)| k)
             .collect();
         streams.extend(self.snapshots.keys());
-        // A stream holding only positions at 0 is listed, and gives no row.
         streams.extend(self.positions.keys().map(|(k, _)| k));
         streams.extend(self.reactor_states.keys().map(|(k, _)| k));
-        streams.extend(self.dead_letters.keys().map(|(k, ..)| k));
+        streams.extend(self.dead_letters.keys().map(|(k, _)| k));
         (streams.into_iter())
             .flat_map(|k| self.export_stream(k))
             .collect()
     }
 
     /// Stream `k`'s rows: its pages, its snapshot, the positions on
-    /// it by handler, the reactors' states on it by reactor, the letters about it in key order.
+    /// it by handler, the reactors' states on it by reactor, the letters on it by handler.
     fn export_stream(&self, k: &Key) -> Vec<ExportRow> {
         let stream = cover(k);
         let mut rows: Vec<ExportRow> = self
@@ -371,16 +351,13 @@ impl Data {
             stream: stream.clone(),
             stored: snapshot.encode_to_vec(),
         }));
-        rows.extend(
-            self.positions
-                .iter()
-                .filter(|((on, _), position)| on == k && position.says_anything())
-                .map(|((_, handler), position)| ExportRow::Position {
-                    stream: stream.clone(),
-                    handler: handler.clone(),
-                    position: position.clone(),
-                }),
-        );
+        rows.extend(self.positions.iter().filter(|((on, _), _)| on == k).map(
+            |((_, handler), next)| ExportRow::Position {
+                stream: stream.clone(),
+                handler: handler.clone(),
+                next: *next,
+            },
+        ));
         rows.extend(
             (self.reactor_states.iter())
                 .filter(|((on, _), _)| on == k)
@@ -390,21 +367,20 @@ impl Data {
                     stored: state.encode_to_vec(),
                 }),
         );
-        rows.extend(self.letters_of(k).map(|kept| ExportRow::DeadLetter {
-            stream: stream.clone(),
-            at: kept.letter.at,
-            component: kept.letter.letter.source_component.clone(),
-            stored: kept.letter.letter.encode_to_vec(),
-            id: kept.id,
-            parks: kept.parks.clone(),
-        }));
+        rows.extend(
+            (self.dead_letters.iter())
+                .filter(|((on, _), _)| on == k)
+                .map(|(_, letter)| ExportRow::DeadLetter {
+                    letter: Box::new(letter.clone()),
+                    stored: letter.event.encode_to_vec(),
+                }),
+        );
         rows
     }
 
     /// Remove every row of stream `k` a purge removes: its events (and
-    /// so its command ids), its snapshot, and the reactors' states
-    /// on it, never the positions on it (decision 14.68). The dead letters
-    /// about it are the caller's ([`State::remove_letters`]).
+    /// so its command ids), its snapshot, and the reactors' states and the
+    /// dead letters on it, never the positions on it (decision 14.68).
     ///
     /// Each collection is changed only if it holds a row of `k`, so a purge
     /// copies no collection it leaves as it was.
@@ -415,6 +391,9 @@ impl Data {
         }
         if self.reactor_states.keys().any(|(on, _)| on == k) {
             Arc::make_mut(&mut self.reactor_states).retain(|(on, _), _| on != k);
+        }
+        if self.dead_letters.keys().any(|(on, _)| on == k) {
+            Arc::make_mut(&mut self.dead_letters).retain(|(on, _), _| on != k);
         }
         let Some(log) = self.streams.get(k) else {
             return 0;
@@ -496,49 +475,6 @@ impl State {
         self.touched.push((stream, first));
     }
 
-    /// Remove the dead letters `gone` says, each out of its park mark
-    /// ([`State::release`]). What was removed.
-    fn remove_letters(
-        &mut self,
-        gone: impl Fn(&LetterPlace, &KeptLetter) -> bool,
-    ) -> Vec<DeadLetter> {
-        let letters = self.data.dead_letters.iter();
-        let places: Vec<LetterPlace> = letters
-            .filter(|(place, kept)| gone(place, kept))
-            .map(|(place, _)| place.clone())
-            .collect();
-        if places.is_empty() {
-            return Vec::new();
-        }
-        let data = Arc::make_mut(&mut self.data);
-        let letters = Arc::make_mut(&mut data.dead_letters);
-        let removed: Vec<KeptLetter> = places.iter().filter_map(|p| letters.remove(p)).collect();
-        for kept in &removed {
-            self.release(kept);
-        }
-        removed.into_iter().map(|kept| kept.letter).collect()
-    }
-
-    /// After `let_go` left its park mark: the stream it parked is the
-    /// followers' to hear of, and its receiver's position there is left
-    /// unfinished if it was the mark's last letter ([`PositionStore`]).
-    fn release(&mut self, let_go: &KeptLetter) {
-        let Some(stream) = &let_go.parks else {
-            return;
-        };
-        self.touched.push((stream.clone(), None));
-        let owner = &let_go.letter.letter.source_component;
-        if !self.data.parking(owner, stream).is_empty() {
-            return;
-        }
-        if let Ok(parked) = StreamRef::try_from(stream) {
-            let at = (key(parked), owner.clone());
-            let data = Arc::make_mut(&mut self.data);
-            let position = Arc::make_mut(&mut data.positions).entry(at).or_default();
-            position.waiting = Some(Waiting::Unfinished);
-        }
-    }
-
     /// Land `pages` on `k`'s log, and index their commands.
     fn land(&mut self, k: Key, pages: &[EventPage]) {
         let first = pages.first().map(EventPage::plain_sequence);
@@ -586,7 +522,7 @@ impl State {
         let data = &self.data;
         data.streams.values().any(|log| !log.is_empty())
             || !data.snapshots.is_empty()
-            || data.positions.values().any(Position::says_anything)
+            || !data.positions.is_empty()
             || !data.reactor_states.is_empty()
             || !data.dead_letters.is_empty()
     }
@@ -595,7 +531,6 @@ impl State {
     #[cfg(feature = "purge")]
     fn purge(&mut self, k: &Key) -> u64 {
         self.commands.remove(k);
-        self.remove_letters(|(stream, ..), _| stream == k);
         let removed = Arc::make_mut(&mut self.data).purge(k);
         // A purge that removed no event lands nothing a follower reads.
         if removed > 0 {
@@ -677,33 +612,17 @@ impl EventStore for MemoryStore {
         MEMORY_STORE
     }
 
-    /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
-    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
-        Some(self)
-    }
-
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         let mut state = self.lock();
         // Judge it all first: a refusal lands nothing.
         let next_sequence = state.data.admitted(&write)?.next_sequence();
-        let reactor_state = (write.reactor_state).map(|kept| {
-            (
-                (key(kept.stream), write.owner.to_string()),
-                kept.state.clone(),
-            )
-        });
-        let letters = write
-            .dead_letters
-            .iter()
-            .map(|letter| Ok((letter_place(letter.key()?), letter.clone())))
-            .collect::<Result<Vec<_>, StoreError>>()?;
         let landing = write.events.filter(|events| !events.pages.is_empty());
         let snapshot = (write.events).and_then(|e| Some((key(e.stream), e.snapshot?.clone())));
         if landing.is_none()
             && snapshot.is_none()
-            && reactor_state.is_none()
+            && write.reactor_state.is_none()
             && write.marks.is_empty()
-            && letters.is_empty()
+            && write.failure.is_none()
         {
             return Ok(Written { next_sequence });
         }
@@ -714,14 +633,7 @@ impl EventStore for MemoryStore {
         if let Some((k, snapshot)) = snapshot {
             Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
-        data.land_marks(write.owner, write.marks, reactor_state);
-        // Keep-first (decision 14.162): a letter under a key already kept
-        // leaves the kept one unchanged.
-        let places: Vec<LetterPlace> = letters.iter().map(|(place, _)| place.clone()).collect();
-        for (place, letter) in letters {
-            data.keep_letter(place, letter);
-        }
-        data.park(&places, write.parks);
+        data.land_step(&write);
         self.committed(state);
         Ok(Written { next_sequence })
     }
@@ -774,30 +686,14 @@ impl SnapshotStore for MemoryStore {
 }
 
 impl PositionStore for MemoryStore {
-    async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
-        Ok(self
-            .lock()
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        let state = self.lock();
+        Ok(state
             .data
             .positions
             .get(&place(key))
-            .cloned()
+            .copied()
             .unwrap_or_default())
-    }
-
-    async fn waiting(
-        &self,
-        handler: &str,
-    ) -> Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError> {
-        let state = self.lock();
-        let data = &state.data;
-        Ok((data.positions.iter())
-            .filter(|((_, of), position)| of == handler && position.waiting.is_some())
-            .map(|((k, _), position)| {
-                let stream = cover(k);
-                let letters = data.parking(handler, &stream);
-                (stream, position.clone(), letters)
-            })
-            .collect())
     }
 }
 
@@ -1003,86 +899,30 @@ impl Processed for MemoryStore {
             .data
             .positions
             .iter()
-            .filter(|((_, of), position)| of == handler && position.next > 0)
-            .map(|((k, _), position)| (cover(k), position.next))
+            .filter(|((_, of), _)| of == handler)
+            .map(|((k, _), next)| (cover(k), *next))
             .collect())
     }
 }
 
 impl DeadLetterStore for MemoryStore {
-    async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        let k = key(stream);
-        let state = self.lock();
-        Ok(state
-            .data
-            .letters_of(&k)
-            .map(|kept| kept.letter.clone())
-            .collect())
-    }
-
-    async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
-        Ok(self
-            .lock()
-            .data
-            .dead_letters
-            .get(&letter_place(key))
-            .map(|kept| kept.letter.clone()))
-    }
-
-    async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        let state = self.lock();
-        let data = &state.data;
-        let streams: BTreeSet<&Key> = data
-            .dead_letters
-            .keys()
-            .map(|(k, ..)| k)
-            .filter(|k| k.0 == aggregate)
-            .collect();
-        Ok(streams.into_iter().map(cover).collect())
-    }
-
-    async fn drain_dead_letters(
+    async fn letters(
         &self,
-        stream: StreamRef<'_>,
-    ) -> Result<Vec<DeadLetter>, StoreError> {
-        let k = key(stream);
-        let mut state = self.lock();
-        let drained = state.remove_letters(|(s, ..), _| *s == k);
-        if !drained.is_empty() {
-            self.committed(state);
-        }
-        Ok(drained)
-    }
-
-    async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        let places: BTreeSet<LetterPlace> = keys.iter().map(|k| letter_place(*k)).collect();
-        let mut state = self.lock();
-        let removed = state.remove_letters(|place, _| places.contains(place));
-        if !removed.is_empty() {
-            self.committed(state);
-        }
-        Ok(removed.len() as u64)
-    }
-
-    async fn kept_letters(
-        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
         after: Option<LetterId>,
         limit: usize,
-    ) -> Result<Vec<KeptLetter>, StoreError> {
+    ) -> Result<Vec<Letter>, StoreError> {
+        let on = stream.map(key);
         let state = self.lock();
-        let mut kept: Vec<&KeptLetter> = (state.data.dead_letters.values())
-            .filter(|kept| after.is_none_or(|after| kept.id > after))
+        let mut kept: Vec<&Letter> = (state.data.dead_letters.iter())
+            .filter(|((k, _), _)| on.as_ref().is_none_or(|on| on == k))
+            .map(|(_, letter)| letter)
+            .filter(|letter| handler.is_none_or(|handler| letter.handler == handler))
+            .filter(|letter| after.is_none_or(|after| letter.id > after))
             .collect();
-        kept.sort_by_key(|kept| kept.id);
+        kept.sort_by_key(|letter| letter.id);
         Ok(kept.into_iter().take(limit).cloned().collect())
-    }
-
-    async fn park_mark(
-        &self,
-        owner: &str,
-        stream: StreamRef<'_>,
-    ) -> Result<Vec<LetterId>, StoreError> {
-        Ok(self.lock().data.parking(owner, &stream.to_cover()))
     }
 }
 
@@ -1114,9 +954,9 @@ impl Import for MemoryStore {
             snapshots.insert(key(StreamRef::try_from(stream)?), snapshot.clone());
         }
         let positions = Arc::make_mut(&mut data.positions);
-        for (stream, handler, position) in &plan.positions {
+        for (stream, handler, next) in &plan.positions {
             let at = (key(StreamRef::try_from(stream)?), handler.clone());
-            positions.insert(at, position.clone());
+            positions.insert(at, *next);
         }
         let states = Arc::make_mut(&mut data.reactor_states);
         for (stream, reactor, state) in &plan.reactor_states {
@@ -1124,10 +964,11 @@ impl Import for MemoryStore {
             states.insert(at, (1, state.clone()));
         }
         let letters = Arc::make_mut(&mut data.dead_letters);
-        for kept in &plan.dead_letters {
-            letters.insert(letter_place(kept.letter.key()?), kept.clone());
+        for letter in &plan.dead_letters {
+            let stream = StreamRef::try_from(&letter.stream)?;
+            letters.insert((key(stream), letter.handler.clone()), letter.clone());
         }
-        let imported = (plan.dead_letters.iter()).map(|kept| kept.id.0).max();
+        let imported = (plan.dead_letters.iter()).map(|letter| letter.id.0).max();
         data.last_letter = imported.unwrap_or_default();
         self.committed(state);
         Ok(plan.imported)

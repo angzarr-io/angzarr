@@ -2,7 +2,6 @@
 //! an aggregate handling a command on a stream, the ids it carried, the events
 //! it recorded, and a trigger dead-lettered for a policy's bug.
 
-use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{Cover, EventPage};
 
 use crate::tests::bind::{done, then, Binding, Captures as _};
@@ -121,7 +120,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let position = w.position(&name, &w.cover("order", c.text(0)));
             assert_eq!(position > at, c.text(1) == "passes", "at {position}");
             if !c.text(3).is_empty() {
-                assert_eq!(w.log.letters(), []);
+                assert_eq!(w.letters(), []);
             }
             done()
         },
@@ -192,20 +191,17 @@ fn names(value: &str, wanted: &str) -> bool {
     value == wanted || value.rsplit(['.', '/']).next() == Some(wanted)
 }
 
-/// The trigger `name` holds, its stream parked: its position
+/// The trigger `name` stands at: its position
 /// is at the event that caused its output, which is dead-lettered.
 fn held_at_trigger(w: &Coordinator, name: &str) {
     let trigger = w.order();
     assert_eq!(w.position(name, &trigger), 0, "held at the trigger");
-    let letters = w.log.letters();
+    let letters = w.letters();
     let [letter] = &letters[..] else {
         panic!("one letter: {letters:?}");
     };
-    assert_eq!(letter.source_component, name);
-    assert!(
-        matches!(letter.payload, Some(Payload::RejectedEvents(_))),
-        "{letter:?}"
-    );
+    assert_eq!((letter.handler.as_str(), &letter.stream), (name, &trigger));
+    assert_eq!(letter.event.plain_sequence(), 0);
 }
 
 /// `aggregate`'s coordinator, elsewhere, was handed the command and
@@ -270,12 +266,12 @@ fn nothing_delivered(w: &mut Coordinator) {
 /// The one letter of an answer refused before any of it was sent: the
 /// trigger's, tried once, with INTERNAL `reason` and `args`.
 fn answer_refused(w: &mut Coordinator, reason: &str, args: &[(&str, &str)]) {
-    let letters = w.log.letters();
+    let letters = w.letters();
     let [letter] = &letters[..] else {
         panic!("one letter: {letters:?}");
     };
-    assert!(matches!(letter.payload, Some(Payload::RejectedEvents(_))));
-    assert_eq!(letter.retry_count, 0, "{letter:?}");
+    assert_eq!(letter.stream, w.order());
+    assert_eq!(letter.failures, 1, "never retried: {letter:?}");
     let why = reason_of(letter).expect("a reason");
     assert_eq!(why.code, reason, "{letter:?}");
     let held: std::collections::BTreeMap<String, String> = why.flat_args().into_iter().collect();

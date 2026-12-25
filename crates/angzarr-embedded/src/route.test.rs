@@ -163,12 +163,7 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
         };
         let routed = crate::KernelError::Router(bug.clone());
         let routed = (routed.to_string(), routed.code().len(), routed.args().len());
-        let handler_bug = CodedError::bug(
-            &format!("CHILD_BUG_{n}"),
-            [(format!("hand_{n}"), n.to_string())],
-        );
-        let reported = super::report(&handler_bug).to_string();
-        drop((shown, routed, reported));
+        drop((shown, routed));
     };
     // Whatever is built once, on first use, is built before counting.
     answered(0);
@@ -253,31 +248,4 @@ fn a_spec_key_is_coded_under_its_declared_status() {
         AngzarrReason::ExpectedSequenceMismatch.key(),
         "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH"
     );
-}
-
-/// Why: a policy's failure is kept as a report; the errors the router's
-/// error lists stay its errors there, never dropped on the way.
-#[test]
-fn a_routers_error_as_a_report_keeps_the_errors_it_lists() {
-    use angzarr_router::error::CodedError;
-    use coded_diagnostic::{Arg, Diagnostic};
-    let first = CodedError {
-        key: "first".to_string(),
-        args: [("at".to_string(), "3".to_string())].into(),
-        errors: Vec::new(),
-        code: angzarr_router::error::Code::Internal,
-    };
-    let listing = CodedError {
-        key: "top".to_string(),
-        args: Default::default(),
-        errors: vec![first],
-        code: angzarr_router::error::Code::Internal,
-    };
-    let report = super::report(&listing);
-    let args = report.args();
-    let [("errors", Arg::List(errors))] = args.as_slice() else {
-        panic!("one list arg: {args:?}");
-    };
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].code(), "first");
 }

@@ -718,15 +718,10 @@ fn past(w: &mut Coordinator, name: String, at: u64) {
 fn lettered(w: &mut Coordinator, reason: Option<(String, String)>) {
     let name = the_one(w).name.clone();
     let (cover, at) = trigger(w);
-    let letters = w.log.letters();
+    let letters = w.letters();
     let of_trigger = letters.iter().find(|letter| {
-        let Some(angzarr_embedded::v1::angzarr_dead_letter::Payload::RejectedEvents(book)) =
-            &letter.payload
-        else {
-            return false;
-        };
-        let first = book.pages.first().map(|page| page.plain_sequence());
-        letter.source_component == name && book.cover.as_ref() == Some(&cover) && first == Some(at)
+        let at_it = letter.event.plain_sequence() == at;
+        letter.handler == name && letter.stream == cover && at_it
     });
     let letter = of_trigger.unwrap_or_else(|| panic!("the trigger's letter: {letters:?}"));
     assert!(!w.alerts().is_empty(), "an alert");

@@ -11,12 +11,12 @@
 //!
 //! The feed under test is watched on its way to the hub ([`Watched`]): what it
 //! brought, and what it was answered. Every answer done is held, as it is
-//! given, to the promise: the position is past the event, or the mark stands,
-//! in the store.
+//! given, to the promise: the position is past the event, or a letter of the
+//! handler's is on its stream, in the store.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -30,11 +30,11 @@ use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    BoxFuture, CommitSignal, EventStore, Follower, Position, PositionKey, PositionStore, Spawn,
-    StoreError, UnixTime, Write,
+    BoxFuture, CommitSignal, DeadLetterStore as _, EventStore, FailedEvent, Follower, Letter,
+    LetterFailure, PositionKey, PositionStore, Spawn, StoreError, UnixTime, Why, Write,
 };
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
+use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence, Uuid};
 use angzarr_proto::{Any, CodedError};
 use async_nats::jetstream;
 use tokio::net::{TcpListener, TcpStream};
@@ -176,7 +176,7 @@ pub struct World {
 /// What the handler does with its next book of a root, in place of handling it.
 enum Does {
     Waits(oneshot::Receiver<()>),
-    Fails,
+    GivesUp,
 }
 
 /// The one address a server is reached at, whichever process serves it: a
@@ -337,12 +337,17 @@ impl World {
     }
 
     /// Where the handler named `handler` stands on the stream of `root`.
-    pub async fn position_of(&self, handler: &str, root: u8) -> Position {
+    pub async fn position_of(&self, handler: &str, root: u8) -> u64 {
         position(&self.store, handler, &ledger(root)).await
     }
 
-    pub async fn position(&self, root: u8) -> Position {
+    pub async fn position(&self, root: u8) -> u64 {
         self.position_of(HANDLER, root).await
+    }
+
+    /// The handler's letter on the stream of `root`.
+    pub async fn letter(&self, root: u8) -> Option<Letter> {
+        letter(&self.store, &ledger(root)).await
     }
 
     /// The handler's next book of `root` waits; sent to, or dropped, it is
@@ -353,9 +358,9 @@ impl World {
         open
     }
 
-    /// The handler's next book of `root` fails.
+    /// The handler gives up the first event of its next book of `root`.
     pub fn fails_on(&self, root: u8) {
-        self.next_on(root, Does::Fails);
+        self.next_on(root, Does::GivesUp);
     }
 
     fn next_on(&self, root: u8, does: Does) {
@@ -379,8 +384,8 @@ impl World {
         }
     }
 
-    /// The handler started, held streams tried again after `retry`, and what
-    /// was marked taken up. Nothing is attached yet.
+    /// The handler started, held streams tried again after `retry`.
+    /// Nothing is attached yet.
     pub async fn start(&self, retry: Duration) -> Process<Noted> {
         let handler = Noted {
             store: Arc::clone(&self.store),
@@ -415,7 +420,6 @@ impl World {
         };
         let tasks = Arc::new(Tasks::default());
         let hub = start(name, parts, &*tasks, Arc::new(Clock));
-        hub.take_up().await.expect("read");
         Process { hub, tasks }
     }
 
@@ -448,13 +452,21 @@ impl World {
     }
 }
 
-async fn position(store: &Disk, handler: &str, stream: &Cover) -> Position {
+async fn position(store: &Disk, handler: &str, stream: &Cover) -> u64 {
     let stream = StreamKey::try_from(stream).expect("a stream");
     let key = PositionKey {
         handler,
         stream: stream.at(),
     };
     store.inner().position(key).await.expect("read")
+}
+
+async fn letter(store: &Disk, stream: &Cover) -> Option<Letter> {
+    let stream = StreamKey::try_from(stream).expect("a stream");
+    let letters = store
+        .inner()
+        .letters(Some(HANDLER), Some(stream.at()), None, 1);
+    letters.await.expect("read").pop()
 }
 
 /// How an attachment ended, once it has.
@@ -538,6 +550,42 @@ impl Noted {
         let mut script = self.script.lock().unwrap_or_else(PoisonError::into_inner);
         script.get_mut(&root).and_then(VecDeque::pop_front)
     }
+
+    /// The first event of `book` given up under `code`.
+    async fn given_up(&self, book: &Book, code: &str) -> Handled {
+        let position = book.pages[0].plain_sequence();
+        let failed = LetterFailure {
+            at: Default::default(),
+            why: Why::Reason(Diagnostic {
+                code: code.to_string(),
+                ..Diagnostic::default()
+            }),
+        };
+        let failure = FailedEvent {
+            stream: book.stream.at(),
+            position,
+            handler_kind: ComponentKind::Projector,
+            event: &page(NOTED, position),
+            tries: NonZeroU32::MIN,
+            first: &failed,
+            latest: &failed,
+        };
+        let marks = [book.mark(position)];
+        let write = Write {
+            failure: Some(failure),
+            ..Write::marks(HANDLER, &marks)
+        };
+        self.landed(write, Handled::Stopped(self::failure(code)))
+            .await
+    }
+
+    async fn landed(&self, write: Write<'_>, how: Handled) -> Handled {
+        match self.store.write(write).await {
+            Ok(_) => how,
+            Err(StoreError::PositionMoved { .. }) => Handled::Moved,
+            Err(error) => Handled::Away(self.coded(&error)),
+        }
+    }
 }
 
 impl Handler for Noted {
@@ -561,7 +609,7 @@ impl Handler for Noted {
             let sequences = book.pages.iter().map(Page::plain_sequence).collect();
             (self.seen).send_modify(|seen| seen.books.push((root, sequences)));
             match self.next(root) {
-                Some(Does::Fails) => return Handled::Failed(failure("target-away")),
+                Some(Does::GivesUp) => return self.given_up(&book, "target-away").await,
                 Some(Does::Waits(gate)) => drop(gate.await),
                 None => {}
             }
@@ -570,17 +618,14 @@ impl Handler for Noted {
                 event == Some(&page.plain_sequence())
             };
             if !book.pages.iter().all(known) {
-                return Handled::Failed(failure("undecodable"));
+                return self.given_up(&book, "undecodable").await;
             }
             let marks = [book.mark(book.next())];
-            match self.store.write(Write::marks(HANDLER, &marks)).await {
-                Ok(_) => Handled::To {
-                    next: book.next(),
-                    answer: (),
-                },
-                Err(StoreError::PositionMoved { .. }) => Handled::Moved,
-                Err(error) => Handled::Failed(self.coded(&error)),
-            }
+            let handled = Handled::To {
+                next: book.next(),
+                answer: (),
+            };
+            self.landed(Write::marks(HANDLER, &marks), handled).await
         })
     }
 
@@ -648,8 +693,8 @@ impl<F: Feed> Feed for Watched<F> {
         if answer == Answer::Done {
             let position = position(&self.store, HANDLER, &held.stream).await;
             assert!(
-                position.next >= held.head || position.waiting.is_some(),
-                "answered done to {}, with nothing saved: {position:?}",
+                position >= held.head || letter(&self.store, &held.stream).await.is_some(),
+                "answered done to {}, with nothing saved: {position}",
                 held.head
             );
         }

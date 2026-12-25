@@ -2,24 +2,17 @@
 //! slows the feed. Every answer done is checked against the store as it is
 //! given (the fixture's broker), in every test here.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::faulty::Fault;
-use angzarr_ports::{Position, StoreError, Waiting};
+use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 
-use super::fixture::{ledger, now, Broker, Does, World, UNREAD};
-use super::Answer;
+use super::fixture::{key, ledger, Broker, Disk, Does, World, UNREAD};
+use super::{Answer, Feed, Notice};
 
 const SECOND: Duration = Duration::from_secs(1);
-
-fn at(next: u64) -> Position {
-    Position {
-        next,
-        waiting: None,
-    }
-}
 
 /// Events `0..count` of the ledger of `root`, stored, and a message for each.
 fn published(world: &World, broker: &Arc<Broker>, root: u8, count: u64) {
@@ -46,7 +39,7 @@ fn a_message_is_answered_done_once_its_position_is_saved() {
     drop(gate);
     world.run();
     assert_eq!(broker.answers(), [(0, Answer::Done)]);
-    assert_eq!(world.disk.position(1), at(1));
+    assert_eq!(world.disk.position(1), 1);
 }
 
 /// Why: a broker redelivers, and one message in a burst stands for all those
@@ -85,6 +78,57 @@ fn a_busy_handler_never_stops_the_feed() {
     assert_eq!(broker.unanswered(), []);
 }
 
+/// A feed that has a message whenever it is asked, until the ledger's event is
+/// handled or `ENOUGH` are taken.
+struct Unceasing {
+    disk: Arc<Disk>,
+    taken: Arc<AtomicU32>,
+}
+
+const ENOUGH: u32 = 1000;
+
+impl Feed for Unceasing {
+    type Ticket = ();
+    type Error = StoreError;
+
+    async fn next(&self) -> Result<Notice<()>, StoreError> {
+        if self.disk.position(1) == 1 || self.taken.load(Ordering::Relaxed) == ENOUGH {
+            std::future::pending::<()>().await;
+        }
+        self.taken.fetch_add(1, Ordering::Relaxed);
+        Ok(Notice {
+            stream: key(1),
+            head: 1,
+            page: None,
+            ticket: Some(()),
+        })
+    }
+
+    async fn answer(&self, (): (), _: Answer) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// Why: an executor runs what an attachment woke once the attachment waits. A
+/// broker with a message always ready would never let it, and the handler
+/// would be given nothing for as long as the messages came.
+#[test]
+fn a_feed_that_always_has_a_message_does_not_keep_the_handler_from_its_work() {
+    let mut world = World::new();
+    let hub = world.start_fed(1);
+    world.disk.commit(1, 1);
+    let taken = Arc::new(AtomicU32::new(0));
+    let feed = Unceasing {
+        disk: Arc::clone(&world.disk),
+        taken: Arc::clone(&taken),
+    };
+    let _attached = world.pool.spawn_watched(hub.attach(feed));
+    world.run();
+    assert_eq!(world.disk.position(1), 1);
+    let taken = taken.load(Ordering::Relaxed);
+    assert!(taken < ENOUGH, "{taken}");
+}
+
 /// Why: the design's sketch kept one ticket a stream. A burst on one stream
 /// would then have one message answered, and the rest only when the broker
 /// sent them again: for half a minute they hold the whole window, and nothing
@@ -101,64 +145,96 @@ fn a_burst_on_one_stream_leaves_no_message_unanswered() {
     assert_eq!(broker.answers().len(), 100, "none was sent twice");
 }
 
-/// Why: B2. A held stream's messages would fill the broker's window, and stop
-/// every other stream. Its mark is saved, so the hub is responsible for them:
-/// the failing one is answered, and each that comes during the hold is, as it
-/// comes, with no wait for the hold's end. After the hold they are all
-/// handled, though the broker has none of them.
+/// Why: nothing says of a stream that is held that its events are owed, so
+/// none of its messages may be answered done: a crash would lose the event.
+/// Each is asked for again after the delay the stream is held for, and answered
+/// once its event is handled.
 #[test]
-fn a_held_streams_messages_are_answered_as_they_come() {
+fn a_held_streams_messages_are_asked_for_again() {
     let mut world = World::new();
     let broker = Broker::new(&world.disk);
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
-    world.ledger.next_on(1, Does::Fails("target-away"));
+    world.ledger.next_on(1, Does::Away("target-away"));
+    published(&world, &broker, 1, 2);
+    world.run();
+    let again = Answer::Again(SECOND);
+    assert_eq!(broker.answers(), [(0, again), (1, again)]);
+
+    broker.send_again();
+    world.run();
+    assert_eq!(broker.answers().len(), 2, "held: its next attempt says");
+    world.pass(SECOND);
+    assert_eq!(broker.unanswered(), []);
+    assert_eq!(world.disk.position(1), 2);
+}
+
+/// Why (C-1158): the letter of an event given up says that its stream is owed.
+/// The messages of that stream are answered under it, or they would fill the
+/// broker's window for as long as the event fails. The next one that comes has
+/// the failed event handed again.
+#[test]
+fn an_event_given_up_answers_its_streams_messages() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    for _ in 0..2 {
+        world.ledger.next_on(1, Does::GivesUp("bad-event"));
+    }
+    // The one instance is busy until all three are taken.
+    let gate = world.ledger.waits_on(2);
+    published(&world, &broker, 2, 1);
+    world.run();
     published(&world, &broker, 1, 3);
     world.run();
+    drop(gate);
+    world.run();
     assert_eq!(broker.unanswered(), []);
+    assert_eq!(world.ledger.books_of(1).len(), 1);
+
     world.disk.commit(1, 1);
     broker.publish(1, 3);
     world.run();
-    assert_eq!(broker.unanswered(), [], "during the hold");
-    assert_eq!(world.ledger.books_of(1).len(), 1, "which goes on");
-    world.pass(SECOND);
-    assert_eq!(world.disk.position(1), at(4));
+    assert_eq!(broker.unanswered(), []);
+    assert_eq!(world.ledger.books_of(1), [vec![0, 1, 2], vec![0, 1, 2, 3]]);
+    assert_eq!(world.disk.letter(1).map(|letter| letter.failures), Some(2));
 }
 
-/// Why: 8d.2's second sequence. The mark stands, and a step reads to the end
-/// of the stream. Before it writes, event 2 comes. Answered done, because the
-/// mark stands, it would be lost: the step's write removes the mark, and a
-/// crash then leaves nothing that says 2 is owed. So it waits for the step's
-/// end, and is answered once it is handled itself.
+/// Why: a message that comes while a step gives its stream's event up is not
+/// answered under that letter. It has the event handed again; handled, its
+/// letter is gone, and a crash then leaves nothing that says the message's own
+/// event is owed. So it is answered once that is handled too.
 #[test]
-fn an_event_that_arrives_while_its_root_runs_is_not_answered_done() {
-    let mut world = World::new();
+fn a_message_that_comes_during_a_turn_waits_for_the_next() {
+    let mut world = World::one_a_call();
     let broker = Broker::new(&world.disk);
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
-    world.ledger.next_on(1, Does::Fails("target-away"));
-    let gate = world.ledger.waits_on(1);
-    published(&world, &broker, 1, 2);
+    let (open, gate) = futures_channel::oneshot::channel();
+    world
+        .ledger
+        .next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    published(&world, &broker, 1, 1);
     world.run();
-    world.pass(SECOND);
-    assert_eq!(world.ledger.books_of(1).len(), 2, "the step runs");
-
     world.disk.commit(1, 1);
-    let late = broker.publish(1, 2);
+    let late = broker.publish(1, 1);
     world.run();
+
+    // The letter, the first message's answer, and the write that handles the
+    // failed event: nothing after it.
+    world.fuse.cut(3);
+    open.send(()).expect("it waits");
+    world.run();
+    assert_eq!(world.disk.position(1), 1);
+    assert_eq!(world.disk.letter(1), None);
     assert_eq!(broker.unanswered(), [late]);
 
-    // The step's write, and nothing after it.
-    world.fuse.cut(1);
-    drop(gate);
-    world.run();
-    assert_eq!(world.disk.position(1), at(2), "the mark is gone");
     world.crash();
     let hub = world.start_fed(1);
-    now(hub.take_up()).expect("read");
     let _attached = world.attach(&hub, &broker);
     world.run();
-    assert_eq!(world.disk.position(1), at(3));
+    assert_eq!(world.disk.position(1), 2);
     assert_eq!(broker.unanswered(), []);
 }
 
@@ -206,9 +282,8 @@ fn a_message_sent_again_and_again_keeps_one_ticket() {
     assert_eq!(broker.answers().len(), 2, "one for each message");
 }
 
-/// Why: a position that cannot be read says nothing of what is saved. Answered
-/// done while its stream's mark cannot be saved either, the message is gone
-/// with nothing saved.
+/// Why: a position that cannot be read says nothing of what is saved.
+/// Answered done, the message is gone with nothing saved.
 #[test]
 fn a_message_is_not_answered_done_when_the_position_cannot_be_read() {
     let mut world = World::new();
@@ -216,7 +291,6 @@ fn a_message_is_not_answered_done_when_the_position_cannot_be_read() {
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
     world.disk.hide_positions(1);
-    world.disk.faulty.fail([Fault::Unavailable]);
     published(&world, &broker, 1, 1);
     world.run();
     assert_eq!(broker.unanswered(), [0]);
@@ -224,30 +298,7 @@ fn a_message_is_not_answered_done_when_the_position_cannot_be_read() {
     broker.send_again();
     world.pass(SECOND);
     assert_eq!(broker.unanswered(), []);
-    assert_eq!(world.disk.position(1), at(1));
-}
-
-/// Why: the same on a held stream. The turn touched nothing, so the mark
-/// stands as it did, and goes on answering for the stream's messages. Were it
-/// forgotten, they would fill the broker's window to the end of the hold.
-#[test]
-fn a_turn_that_touched_nothing_leaves_the_mark_as_it_was() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    let hub = world.start_fed(1);
-    let _attached = world.attach(&hub, &broker);
-    world.ledger.next_on(1, Does::Fails("target-away"));
-    published(&world, &broker, 1, 1);
-    world.run();
-    world.disk.hide_positions(1);
-    world.pass(SECOND);
-    assert_eq!(world.ledger.books_of(1).len(), 1);
-    world.disk.commit(1, 1);
-    broker.publish(1, 1);
-    world.run();
-    assert_eq!(broker.unanswered(), []);
-    world.pass(2 * SECOND);
-    assert_eq!(world.disk.position(1), at(2));
+    assert_eq!(world.disk.position(1), 1);
 }
 
 /// Why: a message brought its event and a later one told of the next. The
@@ -272,27 +323,7 @@ fn a_carried_event_does_not_end_a_stream_told_of_further() {
     assert_eq!(broker.unanswered(), []);
 }
 
-/// Why: a long marked stream is handled book by book, and its mark stands to
-/// the last of them. Its messages are answered at the first book's end; kept
-/// until the position passed each, they would hold the window for as long as
-/// the whole gap takes.
-#[test]
-fn a_marked_streams_messages_do_not_wait_for_its_whole_gap() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    world.disk.commit(1, 200);
-    world.disk.put(1, 0, Some(Waiting::Unfinished));
-    world.ledger.next_on(1, Does::StopsAt(5));
-    let _gate = world.ledger.waits_on(1);
-    let hub = world.start_fed(1);
-    let _attached = world.attach(&hub, &broker);
-    broker.publish(1, 199);
-    world.run();
-    assert_eq!(world.ledger.books_of(1).len(), 2, "the second runs");
-    assert_eq!(broker.unanswered(), []);
-}
-
-/// Why: where the handler's store takes no write, neither position nor mark
+/// Why: where the handler's store takes no write, neither position nor letter
 /// can be saved, and no message may be answered done: it is asked for again,
 /// after the hold's own delay. Once there is room the stream is handled, and
 /// the message answered when it comes again.
@@ -310,56 +341,27 @@ fn a_handler_whose_store_is_full_answers_nothing_done() {
 
     broker.send_again();
     world.run();
-    assert_eq!(broker.answers().len(), 1, "it is not marked: no answer");
+    assert_eq!(broker.answers().len(), 1, "held: no answer yet");
     world.disk.faulty.refuse_writes(None);
     world.pass(SECOND);
-    assert_eq!(world.disk.position(1), at(1));
+    assert_eq!(world.disk.position(1), 1);
     assert_eq!(broker.unanswered(), []);
 }
 
-/// Why: a mark that stands answers for the messages, whether it was there
-/// before this failure or not, and also where the store then refuses to say
-/// why. Asked for again, they would come back for the whole of an outage.
+/// Why: B3. A suspended stream's messages are answered, so that none is sent
+/// again however long it waits for its person.
 #[test]
-fn a_failure_under_a_standing_mark_asks_for_no_message_again() {
-    let already = [Waiting::Failed("target-away".into()), Waiting::Unfinished];
-    for waiting in already {
-        let mut world = World::new();
-        let broker = Broker::new(&world.disk);
-        world.disk.commit(1, 1);
-        world.disk.put(1, 0, Some(waiting));
-        world.ledger.next_on(1, Does::Fails("target-slow"));
-        world.disk.faulty.fail([Fault::Unavailable]);
-        let hub = world.start_fed(1);
-        let _attached = world.attach(&hub, &broker);
-        broker.publish(1, 0);
-        world.run();
-        assert_eq!(world.ledger.books_of(1).len(), 1, "it failed");
-        assert_eq!(broker.answers(), [(0, Answer::Done)]);
-    }
-}
-
-/// Why: B3. A parked or suspended stream's messages are answered, so
-/// that none is sent again however long it waits for its person.
-#[test]
-fn a_parked_and_a_suspended_streams_messages_are_not_sent_again() {
+fn a_suspended_streams_messages_are_not_sent_again() {
     let mut world = World::new();
     let broker = Broker::new(&world.disk);
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
-    world.ledger.next_on(1, Does::Parks("undecodable"));
     world.ledger.pause(2, true);
-    for root in 1..=2 {
-        published(&world, &broker, root, 2);
-    }
-    world.run();
-    for root in 1..=2 {
-        world.disk.commit(root, 1);
-        broker.publish(root, 2);
-    }
+    broker.pause(2);
+    published(&world, &broker, 2, 2);
     world.run();
     assert_eq!(broker.unanswered(), []);
-    assert_eq!(world.disk.position(2).waiting, Some(Waiting::Unfinished));
+    assert_eq!(world.disk.faulty.attempts(), 0);
 }
 
 /// Why: a feed may carry more than one handler reads. What it does not read is
@@ -400,8 +402,7 @@ fn messages_out_of_order_are_handed_in_order() {
 
 /// Why: the store a handler reads may be behind the feed that told of the
 /// event (another process's, or a copy). Finding nothing there is not "read to
-/// the end": the message stays the hub's to handle, under a mark, and is tried
-/// again.
+/// the end": the message stays unanswered, and the event is tried for again.
 #[test]
 fn an_event_told_of_and_not_yet_readable_is_waited_for() {
     let mut world = World::new();
@@ -410,41 +411,16 @@ fn an_event_told_of_and_not_yet_readable_is_waited_for() {
     let _attached = world.attach(&hub, &broker);
     broker.publish(1, 0);
     world.run();
-    assert!(world.disk.position(1).waiting.is_some());
+    assert_eq!(broker.answers(), [(0, Answer::Again(SECOND))]);
+    broker.send_again();
     world.disk.commit(1, 1);
     world.pass(SECOND);
-    assert_eq!(world.disk.position(1), at(1));
+    assert_eq!(world.disk.position(1), 1);
     assert_eq!(world.ledger.books_of(1), [[0]]);
 }
 
-/// Why: the same with the stream marked. Events 3 and 4 were answered done
-/// under the mark, and the store has them not yet when the hold ends. A step
-/// that reads to where the store ends has not read to the stream's end: were
-/// the mark to go with it, a crash would lose both.
-#[test]
-fn a_mark_stays_while_the_store_is_behind_what_was_told() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    let hub = world.start_fed(1);
-    let _attached = world.attach(&hub, &broker);
-    world.ledger.next_on(1, Does::Fails("target-away"));
-    world.disk.commit(1, 3);
-    for sequence in 0..5 {
-        broker.publish(1, sequence);
-    }
-    world.run();
-    assert_eq!(broker.unanswered(), []);
-    world.fuse.cut(1);
-    world.pass(SECOND);
-    let position = world.disk.position(1);
-    assert_eq!(position.next, 3);
-    assert_eq!(position.waiting, Some(Waiting::Unfinished));
-}
-
 /// Why: a message that carried its event saves the read of it, which over a
-/// network is a call for each event. Only where nothing else is owed: a
-/// stream that is marked is read, for the event's own message says nothing of
-/// where the stream ends. Where history can be purged the store is always
+/// network is a call for each event. Only where it is the next one. Where history can be purged the store is always
 /// read: the copy may be of an event a purge has deleted.
 #[test]
 fn an_event_a_message_carried_saves_the_read_of_it() {
@@ -465,22 +441,6 @@ fn an_event_a_message_carried_saves_the_read_of_it() {
     world.run();
     assert_eq!(world.ledger.books_of(1).concat(), [0, 1, 2]);
     assert_eq!(world.disk.reads().len(), reads + 1);
-}
-
-/// Why: the same on a marked stream. Taking the carried event for the whole of
-/// what is owed would remove the mark with events 0 and 2 to 4 behind it.
-#[test]
-fn a_marked_streams_events_are_read_whatever_a_message_carried() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    let hub = world.start_fed(1);
-    world.disk.commit(1, 5);
-    world.disk.put(1, 1, Some(Waiting::Unfinished));
-    let _attached = world.attach(&hub, &broker);
-    broker.publish_whole(1, 1);
-    world.run();
-    assert_eq!(world.ledger.books_of(1), [[1, 2, 3, 4]]);
-    assert_eq!(world.disk.position(1), at(5));
 }
 
 /// Why: a connection that breaks ends its attachment and nothing else. The
@@ -522,15 +482,16 @@ fn a_step_dropped_by_the_executor_loses_no_message() {
     world.run();
     world.pool.abort(0);
     world.run();
-    assert_eq!(world.disk.position(1), at(1));
+    assert_eq!(world.disk.position(1), 1);
     assert_eq!(broker.unanswered(), []);
 }
 
-/// Why: ruling 75 over a broker. A stop answers a waiting stream's message
-/// done only when the mark is saved, and takes no message after it was asked.
-/// The attachment then ends, so the host knows the feed is let go.
+/// Why: a stop takes no message after it was asked, and leaves those of a
+/// stream that only waited unanswered: nothing says that their events are owed
+/// but the broker, which brings them to the next start. The attachment then
+/// ends, so the host knows the feed is let go.
 #[test]
-fn a_stop_answers_what_it_marked_and_the_attachment_ends() {
+fn a_stop_leaves_what_waited_to_its_feed_and_the_attachment_ends() {
     let mut world = World::new();
     let broker = Broker::new(&world.disk);
     let gate = world.ledger.waits_on(1);
@@ -540,114 +501,22 @@ fn a_stop_answers_what_it_marked_and_the_attachment_ends() {
     world.run();
     published(&world, &broker, 2, 1);
     world.run();
-    let stopping = world.pool.spawn_watched(hub.stop());
+    let _stopping = world.pool.spawn_watched(hub.stop());
     world.run();
     let after = broker.publish(3, 0);
+    world.disk.commit(3, 1);
+    assert_eq!(attached.take(), None, "a step still runs");
     drop(gate);
     world.run();
-    let stopping = stopping.take().expect("stopped");
-    assert_eq!(broker.unanswered(), [1, after], "not marked yet");
-    assert!(attached.take().is_none());
-
-    world.finish(stopping.mark());
-    world.run();
-    assert_eq!(broker.unanswered(), [after], "never taken");
-    assert_eq!(world.disk.position(2).waiting, Some(Waiting::Unfinished));
+    assert_eq!(broker.unanswered(), [1, after]);
     assert_eq!(attached.take(), Some(Ok(())));
-}
 
-/// Why: a stop also finds messages that need no mark of its: their stream was
-/// handled by another process, or was marked before. Each is answered, or the
-/// broker sends it again to the next start for nothing.
-#[test]
-fn a_stop_answers_what_needs_no_mark() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    let gate = world.ledger.waits_on(1);
+    world.crash();
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
-    for root in 1..=3 {
-        published(&world, &broker, root, 1);
-        world.run();
-    }
-    world.disk.put(2, 1, None);
-    world.disk.put(3, 0, Some(Waiting::Unfinished));
-    let stopping = world.pool.spawn_watched(hub.stop());
-    drop(gate);
-    world.run();
-    let stopping = stopping.take().expect("stopped");
-    assert_eq!(broker.unanswered(), [1, 2]);
-    world.finish(stopping.mark());
     world.run();
     assert_eq!(broker.unanswered(), []);
-}
-
-/// Why: a stop hears of one stream from several sides, and an old message says
-/// less than a later commit. What is owed is up to the highest: by the lower,
-/// a stream handled that far would count as done, and its last events be lost.
-#[test]
-fn a_stop_goes_by_the_highest_head_told_of() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    let gate = world.ledger.waits_on(1);
-    let hub = world.start(1);
-    let _attached = world.attach(&hub, &broker);
-    world.disk.commit(1, 1);
-    world.run();
-    world.disk.commit(2, 3);
-    broker.publish(2, 0);
-    world.run();
-    world.disk.put(2, 1, None);
-    let stopping = world.pool.spawn_watched(hub.stop());
-    drop(gate);
-    world.run();
-    let left = world.finish(stopping.take().expect("stopped").mark());
-    assert_eq!(left.len(), 1);
-    assert_eq!((left[0].from, left[0].head), (Some(1), 3));
-    assert_eq!(world.disk.position(2).waiting, Some(Waiting::Unfinished));
-}
-
-/// Why: a mark the stop could not save answers nothing: the broker still has
-/// the message, and that is what is left of it.
-#[test]
-fn a_stop_that_cannot_save_leaves_its_messages_unanswered() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    let gate = world.ledger.waits_on(1);
-    let hub = world.start_fed(1);
-    let attached = world.attach(&hub, &broker);
-    published(&world, &broker, 1, 1);
-    published(&world, &broker, 2, 1);
-    world.run();
-    let stopping = world.pool.spawn_watched(hub.stop());
-    world.run();
-    drop(gate);
-    world.run();
-    let twice = [Fault::Unavailable, Fault::Unavailable];
-    world.disk.faulty.fail(twice);
-    let stopping = stopping.take().expect("stopped");
-    world.finish(stopping.mark());
-    world.run();
-    assert_eq!(broker.unanswered(), [1]);
-    assert_eq!(attached.take(), Some(Ok(())));
-}
-
-/// Why: marked at the stop, its message unanswered, then a crash: the broker
-/// sends it again and the start finds the mark. Both name one stream, and it
-/// is handled once.
-#[test]
-fn a_stream_marked_at_a_stop_and_sent_again_is_handled_once() {
-    let mut world = World::new();
-    let broker = Broker::new(&world.disk);
-    world.disk.commit(1, 1);
-    world.disk.put(1, 0, Some(Waiting::Unfinished));
-    broker.publish(1, 0);
-    let hub = world.start_fed(1);
-    now(hub.take_up()).expect("read");
-    let _attached = world.attach(&hub, &broker);
-    world.run();
-    assert_eq!(world.ledger.books_of(1), [[0]]);
-    assert_eq!(broker.unanswered(), []);
+    assert_eq!((world.disk.position(2), world.disk.position(3)), (1, 1));
 }
 
 /// Why: a dropped hub holds no message and keeps no connection: the

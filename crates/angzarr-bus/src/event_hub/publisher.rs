@@ -15,21 +15,15 @@ use crate::Publish;
 /// each stream, the last event the broker has.
 ///
 /// - **In order.** An event is sent once the broker has the one before it.
-/// - **It never gives up** and never parks a stream. While the broker is away
-///   the stream is held and tried again on the hub's curve, and it goes on at
-///   its position, with no further call.
-/// - **What it could not send is marked** as every held stream is, once the
-///   first attempt at it has failed: from then on a stop or a crash loses
-///   nothing, and [`Hub::take_up`] goes on with it. A crash before that leaves
-///   no mark, and the event waits for its stream's next one, or for a person.
-///   So a [`Publish`] whose broker is known to be away fails at once: one that
-///   waits keeps its instance, and every stream behind it goes untried and
-///   unmarked for as long. A stop marks those too.
+/// - **It never gives up** and leaves no letter. While the broker is away the
+///   stream is held and tried again on the hub's curve, and it goes on at its
+///   position, with no further call. A stop or a crash meanwhile leaves the
+///   event to its stream's next one, or to a person. So a [`Publish`] whose
+///   broker is known to be away fails at once: one that waits keeps its
+///   instance, and every stream behind it goes untried for as long.
 /// - **An event can be sent twice**: a crash, or a store that takes no write,
 ///   between the broker's answer and the position. Its receivers drop it by
 ///   their positions.
-///
-/// [`Hub::take_up`]: super::Hub::take_up
 pub struct Publisher<B> {
     to: B,
     positions: Arc<dyn Positions>,
@@ -39,8 +33,7 @@ pub struct Publisher<B> {
 impl<B> Publisher<B> {
     /// Publishing through `to`. `positions` are its own, the same its hub is
     /// given ([`Parts::positions`](super::Parts::positions)). `coded` is how
-    /// this runtime codes a failure, the broker's and the store's: its key is
-    /// what the mark of a held stream says.
+    /// this runtime codes a failure, the broker's and the store's.
     pub fn new(
         to: B,
         positions: Arc<dyn Positions>,
@@ -84,7 +77,7 @@ where
                 let published = self.to.publish(stream, std::slice::from_ref(page)).await;
                 match published {
                     Ok(()) => {}
-                    Err(error) if sent == 0 => return Handled::Failed((self.coded)(&error)),
+                    Err(error) if sent == 0 => return Handled::Away((self.coded)(&error)),
                     // The next turn begins with this one, and says why.
                     Err(_) => {
                         next = page.plain_sequence();
@@ -96,7 +89,7 @@ where
                 Ok(()) => Handled::To { next, answer: () },
                 Err(error) => match error.first() {
                     StoreError::PositionMoved { .. } => Handled::Moved,
-                    _ => Handled::Failed(self.coded(&error)),
+                    _ => Handled::Away(self.coded(&error)),
                 },
             }
         })

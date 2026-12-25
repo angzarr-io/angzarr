@@ -25,7 +25,7 @@ use crate::v1::{
     component_descriptor, reason_args, AggregateDescriptor, AngzarrReason, CommandDescriptor,
     ComponentDescriptor, Cover, FactDescriptor, RootField, RootKind, StateDescriptor, Uuid,
 };
-use crate::{Any, Failure, Kernel, MemoryDeadLetters, Registry};
+use crate::{Any, Failure, Kernel, Registry};
 
 const RESERVE_STOCK: &str = "toy.inventory.v1.ReserveStock";
 const STOCK_COUNTED: &str = "toy.inventory.v1.StockCounted";
@@ -225,8 +225,7 @@ fn a_command_with_an_empty_key_is_not_another_keys_stream() {
 fn a_fact_sent_to_a_stream_its_uuid_field_does_not_name_is_not_its_stream() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let bin = Uuid::from_bytes([0x70; 16]);
     let to = stream(Uuid::from_bytes([0x71; 16]));
     let book = fact(to.clone(), stock_counted(&bin), "count-1");

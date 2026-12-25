@@ -21,8 +21,8 @@ use angzarr_bus::event_hub::{
 use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    contract, tombstone, Backoff, BoxFuture, CommitSignal, EventRead, EventStore, Opaque,
-    PositionKey, PositionStore, Purge, Slice, StoreError, StreamRef, Waiting, Write,
+    contract, tombstone, Backoff, BoxFuture, CommitSignal, EventRead, EventStore, Opaque, Purge,
+    Slice, StoreError, StreamRef, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, Cover, EventPage, Uuid};
@@ -92,7 +92,7 @@ type Given = (Cover, Vec<EventPage>);
 enum Does {
     /// It says that it has begun, waits for the test, then handles the book.
     Waits(oneshot::Sender<()>, oneshot::Receiver<()>),
-    Fails,
+    Away,
 }
 
 impl Handler for Runner {
@@ -119,9 +119,9 @@ impl Handler for Runner {
             let pages: Vec<EventPage> = pages.map(|page| page.expect("encoded")).collect();
             let given = || self.given.send((stream.clone(), pages.clone()));
             match does {
-                Some(Does::Fails) => {
+                Some(Does::Away) => {
                     let _ = given();
-                    return Handled::Failed(CodedError::new(Code::Unavailable, "away", []));
+                    return Handled::Away(CodedError::new(Code::Unavailable, "away", []));
                 }
                 Some(Does::Waits(begun, gate)) => {
                     let _ = begun.send(());
@@ -140,7 +140,7 @@ impl Handler for Runner {
                     }
                 }
                 Err(StoreError::PositionMoved { .. }) => Handled::Moved,
-                Err(error) => Handled::Failed(self.coded(&error)),
+                Err(error) => Handled::Away(self.coded(&error)),
             }
         })
     }
@@ -258,7 +258,7 @@ impl Process {
 
     /// The process ends as it should, and nothing more was handed.
     async fn stop(mut self) {
-        let _ = soon(self.hub.stop()).await.mark().await;
+        soon(self.hub.stop()).await;
         let more = self.given.try_recv().ok();
         assert!(more.is_none(), "handed besides: {more:?}");
     }
@@ -372,31 +372,27 @@ async fn purge(store: &MemoryStore, stream: &Cover) {
     Purge::purge(store, stream, head).await.expect("purged");
 }
 
-/// Why (ruling 66): a root the handler could not get past is marked in the
-/// handler's own store, whatever feeds it, and a start carries on from the
-/// mark. It does with the events in another process, and none of them new.
+/// Why (C-1477, ruling 423): a start hands nothing, whatever feeds the
+/// handler: what it was held at when its process died is handed with the
+/// stream's next event, first and in order.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_held_root_carries_on_after_a_restart_with_no_new_event() {
+async fn a_held_root_carries_on_after_a_restart_with_its_next_event() {
     let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
     let daemon = Daemon::serve(&events, Follow::DEFAULT).await;
     let died = Process::started(daemon.remote().await, &own);
-    died.does(1, Does::Fails);
+    died.does(1, Does::Away);
     let (tries_again, _never) = died.waits_on(1);
-    let _attachment = died.attach().await;
+    let attachment = died.attach().await;
     commit(&events, &stream(1), 2).await;
     soon(tries_again).await.expect("it tries again");
-    // Its process dies in that attempt.
-    let held = stream(1);
-    let at = PositionKey {
-        handler: RUNNER,
-        stream: StreamRef::try_from(&held).expect("a stream"),
-    };
-    let left = own.position(at).await.expect("read");
-    assert_eq!(left.waiting, Some(Waiting::Failed("away".to_string())));
-
-    let mut runner = Process::started(daemon.remote().await, &own);
-    runner.hub.take_up().await.expect("the marks are read");
-    assert_eq!(runner.given(2).await, just([("1", vec![0, 1])]));
+    // Its process dies in that attempt, and its connection with it.
+    attachment.abort();
+    let _ended = soon(attachment).await;
+    let (mut runner, _) = Process::attached(&daemon, &own).await;
+    commit(&events, &stream(2), 1).await;
+    assert_eq!(runner.given(1).await, just([("2", vec![0])]), "that alone");
+    commit(&events, &stream(1), 1).await;
+    assert_eq!(runner.given(3).await, just([("1", vec![0, 1, 2])]));
     runner.stop().await;
 }
 
@@ -561,7 +557,7 @@ async fn an_event_the_daemon_cannot_translate_holds_its_stream_alone() {
     assert!(!attachment.is_finished(), "still attached");
     let held = StreamKey::try_from(&stream(1)).expect("a stream");
     let turned = soon(runner.hub.tell(&held, 1)).await;
-    assert!(matches!(turned, Turned::Held(_)), "{turned:?}");
+    assert!(matches!(turned, Turned::Away(_)), "{turned:?}");
     runner.stop().await;
 }
 

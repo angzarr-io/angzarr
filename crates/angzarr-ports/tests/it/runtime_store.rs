@@ -280,19 +280,8 @@ impl angzarr_ports::SnapshotStore for Kept {
 }
 
 impl angzarr_ports::PositionStore for Kept {
-    async fn position(
-        &self,
-        key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<angzarr_ports::Position, StoreError> {
+    async fn position(&self, key: angzarr_ports::PositionKey<'_>) -> Result<u64, StoreError> {
         self.events.position(key).await
-    }
-
-    async fn waiting(
-        &self,
-        handler: &str,
-    ) -> Result<Vec<(Cover, angzarr_ports::Position, Vec<angzarr_ports::LetterId>)>, StoreError>
-    {
-        self.events.waiting(handler).await
     }
 }
 

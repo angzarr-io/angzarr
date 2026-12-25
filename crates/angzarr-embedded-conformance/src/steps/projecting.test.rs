@@ -9,6 +9,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, Cover, ProjectorDescriptor};
 
+use crate::tests::policy::internal;
 use crate::tests::world::Coordinator;
 
 /// A projector in the kernel's registry: it handles every book, keeping the
@@ -19,8 +20,10 @@ pub(crate) struct Projecting {
     source: String,
     /// The events it projected, by stream and bare type name, in order.
     pub(crate) projected: Arc<Mutex<Vec<(Cover, String)>>>,
-    /// How many books it was handed.
-    pub(crate) attempts: Arc<Mutex<usize>>,
+    /// The events it was handed, by stream and bare type name, in order.
+    pub(crate) handed: Arc<Mutex<Vec<(Cover, String)>>>,
+    /// The event it fails on, by stream and bare type name, with its bug.
+    pub(crate) fails_on: Arc<Mutex<Option<(Cover, String)>>>,
     /// Its failure on every book, when a Given makes it fail so.
     pub(crate) every: Arc<Mutex<Option<CodedError>>>,
 }
@@ -31,7 +34,8 @@ impl Projecting {
             name: name.to_string(),
             source: source.to_string(),
             projected: Arc::default(),
-            attempts: Arc::default(),
+            handed: Arc::default(),
+            fails_on: Arc::default(),
             every: Arc::default(),
         }
     }
@@ -41,6 +45,12 @@ impl Projecting {
         use angzarr_embedded::angzarr_router::error::PayloadKind;
         if let Some(every) = self.every.lock().unwrap().clone() {
             return Some(every);
+        }
+        let stream = book.cover.clone().unwrap_or_default();
+        if let Some((at, event)) = &*self.fails_on.lock().unwrap() {
+            if *at == stream && event_names(book).contains(event) {
+                return Some(internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"));
+            }
         }
         // A payload whose bytes are not its type's, as its router answers
         // one: a scenario's events otherwise carry none.
@@ -91,15 +101,14 @@ impl ProjectorService for Projecting {
     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
         Box::pin(async move {
             let book = request.events.clone().unwrap_or_default();
-            *self.attempts.lock().unwrap() += 1;
+            let stream = book.cover.clone().unwrap_or_default();
+            let events = event_names(&book).into_iter();
+            let events: Vec<_> = events.map(|event| (stream.clone(), event)).collect();
+            self.handed.lock().unwrap().extend(events.clone());
             if let Some(failure) = self.failure(&book) {
                 return Err(failure);
             }
-            let stream = book.cover.clone().unwrap_or_default();
-            let mut projected = self.projected.lock().unwrap();
-            for event in event_names(&book) {
-                projected.push((stream.clone(), event));
-            }
+            self.projected.lock().unwrap().extend(events);
             Ok(ProjectResponse::default())
         })
     }

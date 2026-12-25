@@ -20,7 +20,7 @@ use crate::toys::{
     Shelf,
 };
 use crate::v1::{CommandBook, Cover};
-use crate::{Aggregate, Answer, Failure, Kernel, MemoryDeadLetters, Payload, Registry};
+use crate::{Aggregate, Answer, Failure, Kernel, Payload, Registry};
 
 /// A projector keeping the aggregate of each book it is handed, or, when
 /// `failing`, failing every book with its bug.
@@ -90,16 +90,11 @@ fn reported<D: Aggregate>(
     Result<Answer, Failure<std::convert::Infallible>>,
     Vec<angzarr_bus::Failed>,
 ) {
-    let (log, reports) = (
-        Arc::new(MemoryDeadLetters::new()),
-        crate::toys::Reports::new(),
-    );
-    let answered = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told())
-    .handle::<D, _>(store, book, &at(seconds))
-    .ready();
+    let reports = crate::toys::Reports::new();
+    let answered = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told())
+        .handle::<D, _>(store, book, &at(seconds))
+        .ready();
     (answered, reports.failed())
 }
 

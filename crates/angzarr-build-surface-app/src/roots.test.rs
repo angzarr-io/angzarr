@@ -9,7 +9,7 @@
 use angzarr_embedded::GeneratedDescriptors as _;
 use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::v1::{AngzarrReason, Cover, RootField, RootKind, Uuid};
-use angzarr_embedded::{Answer, Failure, KernelError, MemoryDeadLetters};
+use angzarr_embedded::{Answer, Failure, KernelError};
 use std::sync::Arc;
 
 use crate::adapters;
@@ -90,9 +90,8 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
     };
     let mut book = send("wallet", 2, any(hold), None);
     book.cover.as_mut().unwrap().root = Some(root());
-    let log = Arc::new(MemoryDeadLetters::new());
-    let failure = handle::<adapters::Wallet>(&store, &registry, &log, 2, book)
-        .expect_err("another wallet's hold");
+    let failure =
+        handle::<adapters::Wallet>(&store, &registry, 2, book).expect_err("another wallet's hold");
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("a coded kernel failure, not {failure:?}");
     };
@@ -118,8 +117,7 @@ fn a_hold_sent_to_its_own_wallet_is_handled() {
     };
     let mut book = send("wallet", 2, any(hold), None);
     book.cover.as_mut().unwrap().root = Some(root());
-    let log = Arc::new(MemoryDeadLetters::new());
-    let answer = handle::<adapters::Wallet>(&store, &registry, &log, 2, book);
+    let answer = handle::<adapters::Wallet>(&store, &registry, 2, book);
     assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
     let last = pages(&store, &wallet(root())).unwrap().pop().unwrap();
     let recorded = angzarr_embedded::angzarr_router::page_event(&last).cloned();

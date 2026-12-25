@@ -7,8 +7,8 @@
 //! **Positions are angzarr's, never the broker's.** Where a handler is in a
 //! stream is its own position, kept with it. A durable consumer remembers only
 //! which messages the server has yet to bring: a message is answered once the
-//! handler's position or its mark is saved, and one that comes again is
-//! dropped by the position.
+//! handler's position past its event is saved, or the letter of an event before
+//! it, and one that comes again is dropped by the position.
 //!
 //! **What JetStream adds, kept here and out of the port:**
 //! - one subject per stream, `<prefix>.<aggregate>.<edition>.<root>`
@@ -38,7 +38,7 @@
 //!
 //! The stream keeps a message for [`Settings::max_age`], an hour by default,
 //! whether or not every consumer has had it. One that goes first is never told
-//! of, and nothing says so: no error, no mark, no log. Its event is in the
+//! of, and nothing says so: no error, no letter, no log. Its event is in the
 //! store, and its handler is given it with the next event of its stream; a
 //! stream that never has another stays behind. So the retention is
 //! - **how long a handler may be away.** One that returns later is brought what

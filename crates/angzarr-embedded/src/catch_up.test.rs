@@ -10,10 +10,10 @@ use coded_diagnostic::Diagnostic as _;
 use std::sync::Arc;
 
 use crate::toys::prelude::*;
-use crate::toys::{at, cover, opened, registry, Bookkeeping};
+use crate::toys::{cover, opened, registry, Bookkeeping};
 use crate::toys::{every_behind, seq, CatchUpOutcome, Scope};
 use crate::toys::{position, Declares as _, Unlucky};
-use crate::{CatchUpError, Kernel, MemoryDeadLetters, Registry};
+use crate::{CatchUpError, Kernel, Registry};
 
 /// `bookkeeping` registered over accounts 1 and 2 (an opening and a
 /// deposit each) that it has never been handed, and account 3 it is level
@@ -47,7 +47,7 @@ fn everything_behind_is_caught_up_and_the_level_ones_are_left_out() {
     .ready()
     .unwrap();
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
-    let caught = (kernel.catch_up(&store, "bookkeeping", every_behind(), &at(30))).ready();
+    let caught = (kernel.catch_up(&store, "bookkeeping", every_behind())).ready();
     let answered: Vec<_> = (caught.unwrap().into_iter())
         .map(|c| (c.cover.clone(), c.from_position, c.position, c.outcome()))
         .collect();
@@ -70,19 +70,19 @@ fn a_named_stream_is_caught_up_alone_then_level() {
     let (registry, store) = behind_on_two();
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     let one = Scope::Stream(cover("account", 1));
-    let caught = (kernel.catch_up(&store, "bookkeeping", one.clone(), &at(30))).ready();
+    let caught = (kernel.catch_up(&store, "bookkeeping", one.clone())).ready();
     let answered: Vec<_> = (caught.unwrap().into_iter())
         .map(|c| (c.from_position, c.position, c.outcome(), c.done, c.total))
         .collect();
     assert_eq!(answered, [(None, seq(2), CatchUpOutcome::CaughtUp, 1, 1)]);
     assert_eq!(position(&store, "bookkeeping", &cover("account", 2)), 0);
-    let again = (kernel.catch_up(&store, "bookkeeping", one, &at(31))).ready();
+    let again = (kernel.catch_up(&store, "bookkeeping", one)).ready();
     let outcomes: Vec<_> = again.unwrap().iter().map(|c| c.outcome()).collect();
     assert_eq!(outcomes, [CatchUpOutcome::Level]);
 }
 
-/// A failure partway holds its stream alone: it answers held, at the
-/// failure, one letter written, and the next stream is caught up. Guards a
+/// A failure partway keeps its stream alone: it answers held, at the
+/// failure, its letter kept, and the next stream is caught up. Guards a
 /// catch-up that ends at the first stream that fails.
 #[test]
 fn a_stream_held_partway_leaves_the_next_to_be_caught_up() {
@@ -93,12 +93,9 @@ fn a_stream_held_partway_leaves_the_next_to_be_caught_up() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 13);
     opened(&store, &plain, 2, 5);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     let behind = every_behind();
-    let caught = (kernel.catch_up(&store, "unlucky", behind, &at(30))).ready();
+    let caught = (kernel.catch_up(&store, "unlucky", behind)).ready();
     let answered: Vec<_> = (caught.unwrap().into_iter())
         .map(|c| (c.cover.clone(), c.position, c.outcome(), c.done, c.total))
         .collect();
@@ -121,7 +118,7 @@ fn a_stream_held_partway_leaves_the_next_to_be_caught_up() {
             )
         ]
     );
-    assert_eq!(log.letters().len(), 1);
+    crate::toys::one_letter(&store);
 }
 
 /// What it cannot answer is refused under its key, nothing handed: a
@@ -138,8 +135,7 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
         }),
         ..cover("account", 1)
     };
-    let asked =
-        |component, scope| (kernel.catch_up(&store, component, scope, &at(30)).ready()).err();
+    let asked = |component, scope| (kernel.catch_up(&store, component, scope).ready()).err();
     let ledgers = Scope::Behind(CatchUpBehind {
         aggregate: Some("ledger".to_string()),
     });
@@ -208,7 +204,7 @@ fn a_purged_streams_tombstone_is_passed_alone() {
     store.purge(crate::toys::sref(&account), 2).ready().unwrap();
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     let scope = Scope::Stream(account.clone());
-    let caught = (kernel.catch_up(&store, "bookkeeping", scope, &at(31))).ready();
+    let caught = (kernel.catch_up(&store, "bookkeeping", scope)).ready();
     let caught = caught.unwrap();
     assert_eq!(
         (caught[0].outcome(), caught[0].position),

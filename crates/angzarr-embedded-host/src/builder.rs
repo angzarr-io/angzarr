@@ -7,8 +7,8 @@ use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
-    Backoff, DeadLetterLog, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings,
-    SnapshotPolicy, Spawn, StateCache, Time, WriteWatches,
+    Backoff, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings, SnapshotPolicy, Spawn,
+    StateCache, Time, WriteWatches,
 };
 use angzarr_proto::v1::RuntimeCondition;
 use coded_diagnostic::Report;
@@ -52,13 +52,6 @@ impl<R: Stores> AppBuilder<R> {
     /// The remote components' host: none until given ([`Host::none`]).
     pub fn host(mut self, host: Host) -> AppBuilder<R> {
         self.host = host;
-        self
-    }
-
-    /// Where each dead letter's line goes, beside the store, which keeps
-    /// the letters when it can: nowhere until given.
-    pub fn dead_letter_log(mut self, log: Arc<dyn DeadLetterLog>) -> AppBuilder<R> {
-        self.settings = self.settings.log_with(log);
         self
     }
 
@@ -228,7 +221,6 @@ impl<R: Stores> AppBuilder<R> {
         let app = App {
             host: self.host,
             may_block: self.may_block,
-            serve_report: Arc::clone(&self.serve_report),
             opening: Opening {
                 settings: Arc::new(self.settings),
                 watches: WriteWatches::new(self.conditions.clone()),

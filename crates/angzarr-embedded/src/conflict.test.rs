@@ -38,7 +38,7 @@ use crate::v1::{
     ComponentDescriptor, ConflictMode, Cover, EventDescriptor, EventPage, Sequence,
     StateDescriptor,
 };
-use crate::{Answer, Any, Failure, Kernel, KernelError, MemoryDeadLetters, Registry};
+use crate::{Answer, Any, Failure, Kernel, KernelError, Registry};
 
 const ORDER_CREATED: &str = "toy.order.v1.OrderCreated";
 const ITEM_ADDED: &str = "toy.order.v1.ItemAdded";
@@ -327,10 +327,7 @@ fn handled(
     book: CommandBook,
     cap: Option<u64>,
 ) -> Result<Answer, Failure<std::convert::Infallible>> {
-    let log = Arc::new(MemoryDeadLetters::new());
-    let mut settings = Settings::new(registry.clone())
-        .log_with(log.clone())
-        .time_with(Arc::new(AtOnce));
+    let mut settings = Settings::new(registry.clone()).time_with(Arc::new(AtOnce));
     if let Some(cap) = cap {
         settings = settings.window_cap(cap);
     }

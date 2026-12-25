@@ -20,8 +20,8 @@ const PAGE: u64 = 64;
 /// committed to, or the process that committed them. The hub rests on it. Every
 /// event the hub was told of, by a commit or by a [`Feed`](super::Feed), shows
 /// in a read that begins afterwards. On a copy that lags, the end of what can
-/// be read is not the stream's: a message answered under a mark, whose event is
-/// not there yet when the mark goes, would be lost.
+/// be read is not the stream's: an event told of is held for as missing until
+/// the copy has it.
 pub struct Events<S> {
     store: Arc<S>,
     decoder: DecodeOnce<Arc<dyn Codec>>,

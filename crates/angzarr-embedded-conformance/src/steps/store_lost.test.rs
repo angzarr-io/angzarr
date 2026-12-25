@@ -15,7 +15,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{Cover, RuntimeCondition};
-use angzarr_embedded::{DeadLetterLog, DeadLetterStore, StoreError, StreamRef};
+use angzarr_embedded::StoreError;
 use angzarr_embedded_host::{App, TokioSpawn};
 
 use crate::tests::bind::{done, then, when, Binding, Captures as _};
@@ -32,13 +32,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
 ];
-
-/// The event the scenario's projector is handed.
-#[derive(Default)]
-pub(crate) struct Lost {
-    /// The stream of the event it was handed when the store was lost.
-    stream: Option<Cover>,
-}
 
 /// A projector keeping the stream and sequence of every event it is
 /// handed.
@@ -114,12 +107,10 @@ where
         + Sync
         + 'static,
 {
-    let log: Arc<dyn DeadLetterLog> = w.log.clone();
     let mut registry = w.registry();
     projected(&mut registry, &projector.name, projector.clone(), source);
     let builder = App::builder(Arc::new(store), registry)
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
-        .dead_letter_log(log)
         .on_retryable(w.retry);
     builder.start().await.expect("the app starts")
 }
@@ -157,7 +148,7 @@ async fn lost_while_handed(w: &mut Coordinator, name: String) {
         cause: Cause::new("x-database-moved", []),
     };
     faulty.fail([Fault::Error(lost)]);
-    let stopped = runtime.block_on(async {
+    runtime.block_on(async {
         w.record(&stream, "OrderCreated", None).await;
         until("the event handed", || !projector.all().is_empty()).await;
         let conditions = app.runtime_conditions();
@@ -165,20 +156,14 @@ async fn lost_while_handed(w: &mut Coordinator, name: String) {
             conditions.holds(RuntimeCondition::StoreLost)
         })
         .await;
-        app.shutdown(std::time::Duration::ZERO).await
+        app.shutdown(std::time::Duration::ZERO).await;
     });
     assert_eq!(projector.all(), [(stream.clone(), 0)], "handed it, once");
-    let left: Vec<_> = stopped.pending.iter().map(|one| &one.stream).collect();
-    assert_eq!(left, [&stream], "its position did not move");
-    w.lost.stream = Some(stream);
+    assert_eq!(w.position(&name, &stream), 0, "it did not move");
 }
 
 fn no_letter(w: &mut Coordinator) {
-    let stream = w.lost.stream.clone().expect("an event handed");
-    assert_eq!(w.log.letters(), [], "no letter raised");
-    let sref = StreamRef::try_from(&stream).expect("a stream");
-    let kept = runtime().block_on(w.store.dead_letters(sref));
-    assert_eq!(kept.expect("the letters"), [], "no letter kept");
+    assert_eq!(w.letters(), [], "no letter kept");
 }
 
 /// `projector`, named `name`, of `source`, registered into `registry`.

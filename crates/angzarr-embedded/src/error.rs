@@ -22,12 +22,11 @@ use std::fmt;
 
 use angzarr_coordinator_base::{by_recovery, flat_args, DiagnosticToWire as _, Refusal as _};
 use angzarr_ports::StoreError;
-use angzarr_proto::v1::{Cover, EventBook, EventRef, Uuid};
+use angzarr_proto::v1::{Cover, Uuid};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
-use super::check::Malformed;
+use super::check::{Input, Malformed};
 use super::route::SpecKey;
-use super::store::DeadLetter;
 
 /// Why a command, or a step its chain set off, failed.
 #[derive(Clone, PartialEq, Debug)]
@@ -37,68 +36,11 @@ pub enum Failure<R> {
     /// answer. Nothing was staged, appended or applied. Internal to the
     /// chain: the public verbs answer it as [`Answer::Refused`](super::Answer::Refused).
     Rejected(R),
-    /// A step further down the chain failed ([`Downstream`]). Boxed, so a
-    /// host's `Result<_, Failure<_>>` stays under clippy's
-    /// `result_large_err` bound (128 bytes).
-    Downstream(Box<Downstream>),
     /// The book was malformed, or the kernel or the store failed at the
     /// originating stream, its write included (a conflict). Nothing was
     /// committed, but for a SIMPLE call's named projector that failed
     /// ([`KernelError::SyncProjectionFailed`]): its decision committed.
     Kernel(KernelError),
-    /// The chain COMMITTED, then generated projectors (run after the
-    /// commit and awaited) failed: each `(projector, error)` in
-    /// `failures`, in registration order; a failing projector does not
-    /// stop the others. `committed` is what the chain appended, every
-    /// stream's book: those events stay committed. Its recovery is
-    /// [`Recovery::Retry`]: a retry is answered DUPLICATE. `dead_letters`
-    /// are the letters the chain's steps and its projectors wrote.
-    Projection {
-        committed: Vec<EventBook>,
-        failures: Vec<(String, Report)>,
-        dead_letters: Vec<DeadLetter>,
-    },
-}
-
-/// A step further down the chain that failed: a policy's command rejected
-/// by its target, a malformed policy book, a gap, a chain too deep, a store
-/// that failed a step's write. `path` runs from the first policy step to
-/// the one that failed. Every step before it stays committed, the
-/// originating command's included; the failed step wrote nothing but,
-/// where it was refused, its position past it. `dead_letters` are the
-/// letters the chain's steps wrote ([`Failure::dead_letters`]).
-#[derive(Clone, PartialEq, Debug)]
-pub struct Downstream {
-    pub path: Vec<Step>,
-    pub error: StepError,
-    pub dead_letters: Vec<DeadLetter>,
-}
-
-/// One step of a command chain: a policy's command delivered to `stream`,
-/// caused by `cause`. Policies are pure, so the step's command is the
-/// policy's output for that cause, recomputable from the log.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Step {
-    pub stream: Cover,
-    pub cause: EventRef,
-}
-
-/// Why a step down the chain failed.
-#[derive(Clone, PartialEq, Debug)]
-pub enum StepError {
-    /// The target's decide rejected the command: its rejection, as a
-    /// report.
-    Rejected(Report),
-    /// A kernel fault at that step. A malformed policy book is a bug here,
-    /// not the caller's: it is also written to the dead-letter log.
-    Kernel(KernelError),
-    /// The policy itself failed: its `on_event` or its `on_refused` (its
-    /// HandleRefusal callback) answered an error, or a marked event did not decode. A defect, never a business refusal: policies react to
-    /// events the application's own aggregates recorded, so an error is a
-    /// bug. Its report (code and args) is the `cause` of the dead letter's
-    /// reason, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, and the
-    /// policy's stream is parked.
-    PolicyFailed(Report),
 }
 
 /// A fault outside any aggregate's rules. Each `stream` is boxed, so a
@@ -114,12 +56,9 @@ pub enum KernelError {
     /// docs/design/pipeline.md §4): each run decided again on the new
     /// head, and a command with an expected sequence refused on its
     /// re-run instead. `attempts` is how many times business code ran,
-    /// `cap` the limit reached. Nothing is persisted; a policy's step is
-    /// dead-lettered under this error, and a command its caller waits for
-    /// is the caller's (owner ruling, 2026-10-31). angzarr's ABORTED
+    /// `cap` the limit reached. Nothing is persisted. angzarr's ABORTED
     /// `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`: a transient race its caller
-    /// re-reads and resends (C-1011). A fact at the cap is answered so,
-    /// never dead-lettered (decision 14.120).
+    /// re-reads and resends (C-1011).
     RetryCapExhausted {
         stream: Box<Cover>,
         attempts: u32,
@@ -128,7 +67,7 @@ pub enum KernelError {
     /// The handler of `stream`'s aggregate answered reporting rules version
     /// `reported`, not `registered`, the version its aggregate is registered
     /// at (`HandleResponse.rules_version`, C-0558): a handler bug, refused
-    /// with nothing persisted, and dead-lettered as every handler bug is.
+    /// with nothing persisted.
     /// angzarr's INTERNAL, `ANGZARR_REASON_RULES_VERSION_MISMATCH`
     /// (decision 14.56), its `component` the stream's aggregate, with
     /// `registered` and `reported`.
@@ -140,7 +79,7 @@ pub enum KernelError {
     /// The handler of `stream`'s aggregate answered a state of type
     /// `state_type`, not `registered`, the state type its aggregate is
     /// registered with (C-0818; decision 14.102): a handler bug, refused
-    /// with nothing persisted, and dead-lettered. angzarr's INTERNAL,
+    /// with nothing persisted. angzarr's INTERNAL,
     /// `ANGZARR_REASON_STATE_TYPE_MISMATCH`, its `component` the stream's
     /// aggregate.
     StateTypeMismatch {
@@ -240,8 +179,7 @@ pub enum KernelError {
     /// `stream` the command committed, or was still running when the
     /// call's deadline passed: `cause` its failure's key, or
     /// [`DeadlinePassed`](super::DeadlinePassed). The decision stays
-    /// committed; the call is answered with no projection at all, and is
-    /// never dead-lettered: its caller resends it with the same command id,
+    /// committed; the call is answered with no projection at all: its caller resends it with the same command id,
     /// a DUPLICATE that waits on the projectors again (decision 14.105).
     /// angzarr's UNAVAILABLE, `ANGZARR_REASON_SYNC_HANDLER_FAILED`.
     SyncProjectionFailed {
@@ -348,16 +286,15 @@ impl Diagnostic for UpcasterUndescribed {
 }
 
 /// What to do about a failure: angzarr's one recovery (angzarr-ports'),
-/// which a store's error shares. The kernel retries a step's
-/// [`Recovery::Retry`] itself, with backoff, up to a cap, then dead-letters
-/// it ([`OnRetryable`](super::OnRetryable)); the others it never retries.
+/// which a store's error shares. The kernel tries a
+/// [`Recovery::Retry`] again itself, with backoff, up to a cap
+/// ([`OnRetryable`](super::OnRetryable)); the others it never retries.
 /// Here, `Retry` is a store conflict, a stale or unresolved command (re-read
 /// and re-issue against the new head), the store unavailable, a handler that
-/// could not be reached or answered under a retryable status, a gap (catch
-/// the target up first); `Business` a rejection, at the origin or
-/// downstream; `Invalid` a malformed book or a payload type the aggregate does
+/// could not be reached, crashed or answered under a retryable status, a gap
+/// (catch the target up first); `Business` a rejection; `Invalid` a malformed book or a payload type the aggregate does
 /// not decode (angzarr's INVALID_ARGUMENT); `Bug` a malformed policy book, a
-/// handler's bug or panic (a status of the bug class: INTERNAL, UNKNOWN,
+/// handler's bug (a status of the bug class: INTERNAL, UNKNOWN,
 /// DATA_LOSS), the router's own error on malformed input, a discontinuous
 /// append, a key of the wrong aggregate, a chain too deep, unknown rules, a log
 /// that does not replay, an event the store cannot read back.
@@ -368,36 +305,10 @@ pub use angzarr_ports::Recovery;
 pub use angzarr_coordinator_base::{class, Class};
 
 impl<R> Failure<R> {
-    /// The dead letters the call wrote before it failed, whole and keyed
-    /// as the store keeps them (owner ruling Q5): what its steps with no
-    /// caller left gave up on. None for [`Failure::Rejected`] and
-    /// [`Failure::Kernel`]: the command itself failed, and a command its
-    /// caller waits for is answered, never dead-lettered here.
-    pub fn dead_letters(&self) -> &[DeadLetter] {
-        match self {
-            Failure::Downstream(downstream) => &downstream.dead_letters,
-            Failure::Projection { dead_letters, .. } => dead_letters,
-            Failure::Rejected(_) | Failure::Kernel(_) => &[],
-        }
-    }
-
     pub fn recovery(&self) -> Recovery {
         match self {
             Failure::Rejected(_) => Recovery::Business,
-            Failure::Downstream(downstream) => downstream.error.recovery(),
             Failure::Kernel(error) => error.recovery(),
-            Failure::Projection { .. } => Recovery::Retry,
-        }
-    }
-}
-
-impl StepError {
-    pub fn recovery(&self) -> Recovery {
-        match self {
-            StepError::Rejected(_) => Recovery::Business,
-            StepError::PolicyFailed(_) => Recovery::Bug,
-            StepError::Kernel(KernelError::Malformed(_)) => Recovery::Bug,
-            StepError::Kernel(error) => error.recovery(),
         }
     }
 }
@@ -429,9 +340,8 @@ impl KernelError {
     /// args and its status; `None` for an error that is not one of the
     /// coordinator's answers. A variant whose code is a spec key (decision
     /// 14.60) goes out as itself, under the status its key's option declares
-    /// (decision 14.65): a command given up at the race re-run cap, a fact
-    /// dead-lettered, a response of another rules version or state type
-    /// and a chain too deep INTERNAL; a handler that could not be reached
+    /// (decision 14.65): a command given up at the race re-run cap ABORTED, a
+    /// response of another rules version or state type INTERNAL; a handler that could not be reached
     /// UNAVAILABLE (decision 14.49). A store's error is answered as every
     /// coordinator answers it ([`angzarr_coordinator_base::store`], the one
     /// table), and an upcaster sidecar that could not be reached is
@@ -550,50 +460,14 @@ impl<R: Diagnostic> Diagnostic for Failure<R> {
     fn code(&self) -> &str {
         match self {
             Failure::Rejected(rejection) => rejection.code(),
-            Failure::Downstream(_) => code!("downstream"),
             Failure::Kernel(error) => error.code(),
-            Failure::Projection { .. } => code!("projection-failed"),
         }
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             Failure::Rejected(rejection) => rejection.args(),
-            Failure::Downstream(downstream) => vec![
-                ("depth", downstream.path.len().into()),
-                ("error", Arg::nested(&downstream.error)),
-            ],
             Failure::Kernel(error) => error.args(),
-            Failure::Projection { failures, .. } => {
-                let mut args = vec![("failures", failures.len().into())];
-                if let Some((projector, error)) = failures.first() {
-                    args.push(("projector", projector.as_str().into()));
-                    args.push(("error", Arg::nested(error)));
-                }
-                args
-            }
-        }
-    }
-}
-
-impl fmt::Display for StepError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl Diagnostic for StepError {
-    fn code(&self) -> &str {
-        match self {
-            StepError::Rejected(rejection) | StepError::PolicyFailed(rejection) => rejection.code(),
-            StepError::Kernel(error) => error.code(),
-        }
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        match self {
-            StepError::Rejected(rejection) | StepError::PolicyFailed(rejection) => rejection.args(),
-            StepError::Kernel(error) => error.args(),
         }
     }
 }
@@ -928,40 +802,57 @@ pub(crate) fn status_of_kernel(error: &KernelError) -> angzarr_proto::google::rp
     }
 }
 
-/// [`status_of_kernel`] of a policy step's failure: a rejection
-/// FAILED_PRECONDITION, the policy's own failure INTERNAL, and so is a
-/// malformed book the kernel refused of it: the policy's bug
-/// ([`StepError::recovery`]), never its caller's invalid input.
-pub(crate) fn status_of_step(error: &StepError) -> angzarr_proto::google::rpc::Code {
-    match error {
-        StepError::Kernel(KernelError::Malformed(_)) => angzarr_proto::google::rpc::Code::Internal,
-        StepError::Kernel(error) => status_of_kernel(error),
-        StepError::Rejected(_) => angzarr_proto::google::rpc::Code::FailedPrecondition,
-        StepError::PolicyFailed(_) => angzarr_proto::google::rpc::Code::Internal,
-    }
-}
-
-/// `failure`, a served step's that no caller is left to be answered, as a
-/// fault: a step down the chain's own error (its reason and status,
-/// not the chain's wrapper), else the kernel's.
-pub(crate) fn fault_of<R>(failure: &Failure<R>) -> angzarr_bus::Fault
-where
-    Failure<R>: Diagnostic,
-{
-    match failure {
-        Failure::Downstream(downstream) => angzarr_bus::Fault::of(
-            Report::of(&downstream.error),
-            status_of_step(&downstream.error),
-        ),
-        Failure::Kernel(error) => {
-            angzarr_bus::Fault::of(Report::of(error), status_of_kernel(error))
-        }
-        failure => angzarr_bus::Fault::of(Report::of(failure), by_recovery(failure.recovery())),
-    }
-}
-
 /// A kernel's failure in a served step, as a fault: its reason and
 /// its status ([`status_of_kernel`]).
 pub(crate) fn fault_of_kernel(error: &KernelError) -> angzarr_bus::Fault {
     angzarr_bus::Fault::of(Report::of(error), status_of_kernel(error))
+}
+
+/// `error`, `component`'s write to `stream` refused with it: a write larger
+/// than the store takes is the component's bug, INTERNAL
+/// `ANGZARR_REASON_WRITE_TOO_LARGE`, never the store's (decision 14.189).
+pub(crate) fn on_write(component: &str, stream: &Cover, error: StoreError) -> KernelError {
+    use angzarr_proto::v1::{reason_args as args, AngzarrReason};
+    if !matches!(error.first(), StoreError::TooLarge { .. }) {
+        return KernelError::Store(error);
+    }
+    let named = [
+        (args::COMPONENT.to_string(), component.to_string()),
+        (args::STREAM.to_string(), cover_text(stream)),
+    ];
+    KernelError::Router(super::route::spec_coded(
+        AngzarrReason::WriteTooLarge,
+        named.into_iter().chain(flat_args(error.first())),
+    ))
+}
+
+/// `output`, one of an event handler's answer, refused as `malformed`: the
+/// handler's bug, INTERNAL, by the coordinator's key where the spec has one,
+/// naming the output's destination and its payload's type: one with no root
+/// (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`) or to an aggregate the kernel
+/// cannot route (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`); any other
+/// under angzarr-embedded's code.
+pub(crate) fn malformed_output(output: &Input, malformed: Malformed) -> KernelError {
+    use angzarr_proto::v1::{reason_args as args, AngzarrReason};
+    use angzarr_router::error::{Code, CodedError};
+    let reason = match &malformed {
+        Malformed::NoRoot | Malformed::BadRoot { .. } => AngzarrReason::PolicyCommandNoRoot,
+        Malformed::UnknownAggregate { .. } => AngzarrReason::PolicyCommandUnknownAggregate,
+        other => {
+            let coded = CodedError::from_diagnostic(Code::Internal, &other.to_wire());
+            return KernelError::Router(coded);
+        }
+    };
+    let aggregate = output.cover().map_or("", |cover| &cover.aggregate);
+    let payload = output.payload().map_or("", |any| &any.type_url);
+    KernelError::Router(super::route::spec_coded(
+        reason,
+        [
+            (args::AGGREGATE.to_string(), aggregate.to_string()),
+            (
+                args::COMMAND_TYPE.to_string(),
+                super::payload::type_name(payload).to_string(),
+            ),
+        ],
+    ))
 }

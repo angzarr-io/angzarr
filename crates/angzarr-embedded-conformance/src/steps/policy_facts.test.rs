@@ -5,7 +5,6 @@
 
 use angzarr_embedded::angzarr_router::error::{Code, CodedError, PayloadKind};
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{EventPage, EventRef};
 use angzarr_embedded::Input;
 use cucumber::codegen::Regex;
@@ -106,15 +105,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r#"^that message is not sent again, nothing is recorded in "inventory" "([\w-]+)", and the refusal callback of "(\w+)" is not called$"#,
         |w, c| {
-            Box::pin(async move {
-                // Told of the event again: whatever would be sent again is.
-                let order = w.order();
-                w.hears_of(&[order]).await;
-                assert_eq!(sent_to(w, c.text(0)).len(), 1, "sent once");
-                assert_eq!(taken(w, c.text(0)), 0);
-                let script = w.policy(c.text(1), "order", "inventory");
-                assert_eq!(locked(&script).refusals, []);
-            })
+            assert_eq!(sent_to(w, c.text(0)).len(), 1, "sent once");
+            assert_eq!(taken(w, c.text(0)), 0);
+            let script = w.policy(c.text(1), "order", "inventory");
+            assert_eq!(locked(&script).refusals, []);
+            done()
         },
     ),
     then(
@@ -187,10 +182,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
 ];
 
-/// An alert: a dead letter's line, or an upcaster sidecar's description
+/// An alert: an event given up, or an upcaster sidecar's description
 /// refused, which the kernel's log seam records at error level
 /// (`log::UPCASTER`, decision 14.155) for the host's subscriber to alert
-/// on, as it alerts on a dead letter's.
+/// on.
 fn alerted(w: &mut Coordinator) {
     let refused = w.logged.of(angzarr_embedded::log::UPCASTER);
     assert!(!w.alerts().is_empty() || !refused.is_empty(), "an alert");
@@ -310,15 +305,11 @@ fn taken(w: &Coordinator, name: &str) -> usize {
 
 /// The one letter kept: `event`, rejected with `reason`.
 fn the_events_letter(w: &Coordinator, event: &str, reason: &str) {
-    let letters = w.log.letters();
+    let letters = w.letters();
     let [letter] = &letters[..] else {
         panic!("one letter: {letters:?}");
     };
-    let Some(Payload::RejectedEvents(book)) = &letter.payload else {
-        panic!("the event: {letter:?}");
-    };
-    let events: Vec<String> = book.pages.iter().filter_map(page_event).map(bare).collect();
-    assert_eq!(events, [event]);
+    assert_eq!(page_event(&letter.event).map(bare).as_deref(), Some(event));
     let why = reason_of(letter).expect("a reason");
     assert!(
         why.code == reason || why.flat_args().into_iter().any(|(_, arg)| arg == reason),

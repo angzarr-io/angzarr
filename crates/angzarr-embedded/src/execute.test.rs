@@ -8,7 +8,6 @@ use crate::check::{check, Sampled};
 use crate::coordinator::{
     admit, decide, mismatch, unknown_aggregate, upcast, Admitted, Contextual,
 };
-use crate::dead_letter::DeadLetterLog;
 use crate::error::{Failure, KernelError};
 use crate::payload::pack;
 use crate::registry::Registry;
@@ -38,7 +37,6 @@ impl<D: Aggregate> Stream<D> {
         book: impl Into<crate::check::Input>,
         registry: &Registry,
         sampled: &Sampled,
-        dead_letters: &dyn DeadLetterLog,
     ) -> Result<Executed<'_, D::Event>, Failure<Rejected>> {
         let kernel = Failure::Kernel;
         let checked = check(book, registry.catalog())
@@ -98,9 +96,7 @@ impl<D: Aggregate> Stream<D> {
             conflict: crate::v1::ConflictMode::Unspecified,
             window: Vec::new(),
         };
-        let pages = decide(&contextual, sampled, registry, dead_letters)
-            .await?
-            .pages;
+        let pages = decide(&contextual, sampled, registry).await?.pages;
         let from = self.events.len();
         self.fold(&pages, registry).map_err(kernel)?;
         Ok(Executed::Applied(&self.events[from..]))

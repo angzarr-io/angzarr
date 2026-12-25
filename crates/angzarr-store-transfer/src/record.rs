@@ -16,11 +16,11 @@ pub enum Record {
     Page(PageRecord),
     /// A stream's snapshot.
     Snapshot(SnapshotRecord),
-    /// A handler's position on a stream, above 0 or waiting.
+    /// A handler's position on a stream, above 0.
     Position(PositionRecord),
     /// A reactor's state on a stream.
     ReactorState(ReactorStateRecord),
-    /// A dead letter about a stream.
+    /// A dead letter on a stream.
     DeadLetter(DeadLetterRecord),
     /// A suspension in place: the runtime's operational state.
     Suspension(SuspensionRecord),
@@ -62,20 +62,13 @@ pub struct SnapshotRecord {
     pub snapshot: Value,
 }
 
-/// A handler's next sequence on a stream, and what it waits on there: a
-/// failure's stable code, or `""` for work it has not finished; absent
-/// while it waits on nothing. `target` is the aggregate whose failure it is,
-/// absent where that is not named.
+/// A handler's next sequence on a stream.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PositionRecord {
     pub cover: Value,
     pub handler: String,
     pub next: Count,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
 }
 
 /// A reactor's state on a stream it reacts to (`Cover`, `Snapshot`).
@@ -87,19 +80,36 @@ pub struct ReactorStateRecord {
     pub state: Value,
 }
 
-/// A dead letter (`AngzarrDeadLetter`), its stream and where on it, its
-/// store-assigned id, and the
-/// stream it parks for its receiver (a `Cover`), absent while it parks
-/// none.
+/// A dead letter: its stream, its store-assigned id, the handler that failed
+/// and its kind (a `ComponentKind` by name), the event it failed on
+/// (`EventPage`), how many tries failed, and why the first and the latest did.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeadLetterRecord {
     pub cover: Value,
-    pub at: At,
-    pub letter: Value,
     pub id: Count,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parks: Option<Value>,
+    pub handler: String,
+    pub handler_kind: String,
+    pub event: Value,
+    pub failures: u32,
+    pub first: FailureRecord,
+    pub latest: FailureRecord,
+}
+
+/// When a try failed (`Timestamp`) and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailureRecord {
+    pub at: Value,
+    pub why: WhyRecord,
+}
+
+/// Why a try failed: `{"reason": Diagnostic}` or `{"transport": Any}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhyRecord {
+    Reason(Value),
+    Transport(Value),
 }
 
 /// A suspension: its aggregate, its stream's root (a `UUID` in proto3 JSON)
@@ -114,15 +124,6 @@ pub struct SuspensionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edition: Option<String>,
     pub component: String,
-}
-
-/// Where on its stream a dead letter is: `{"sequence": "N"}` or
-/// `{"commandId": UUID}` (a `UUID` in proto3 JSON).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum At {
-    Sequence(Count),
-    CommandId(Value),
 }
 
 /// The last line: how many records lie between the header and it, and

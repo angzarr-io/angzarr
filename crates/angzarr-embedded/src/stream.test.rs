@@ -6,7 +6,7 @@ use crate::v1::event_meta::Causation;
 use crate::v1::{EventMeta, EventPage, Snapshot};
 use crate::{
     assert_replay_fixtures, check_replay_fixtures, pack, Failure, KernelError, Malformed, Recovery,
-    ReplayError, ReplayFixture, StepError, StoreError, Stream,
+    ReplayError, ReplayFixture, StoreError, Stream,
 };
 use angzarr_ports::Cause;
 use angzarr_proto::v1::AngzarrReason;
@@ -307,24 +307,23 @@ fn a_book_decodes_as_its_aggregates_events() {
 #[test]
 fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
     let registry = registry();
-    let log = crate::MemoryDeadLetters::new();
     let mut a = Stream::<Account>::new(root(1), None).unwrap();
     let mut b = Stream::<Account>::new(root(2), None).unwrap();
     let open = |n| command(cover("account", n), AccountCmd::Open.to_any());
-    a.execute(open(1), &registry, &at(1), &log).ready().unwrap();
+    a.execute(open(1), &registry, &at(1)).ready().unwrap();
     // Another stream's book, as one at another head, is refused
     // ExpectedSequenceMismatch at this stream's head.
     assert_eq!(
-        mismatch(a.execute(open(2), &registry, &at(2), &log).ready().err()),
+        mismatch(a.execute(open(2), &registry, &at(2)).ready().err()),
         Some((1, 1))
     );
     assert_eq!(
-        mismatch(b.execute(open(1), &registry, &at(2), &log).ready().err()),
+        mismatch(b.execute(open(1), &registry, &at(2)).ready().err()),
         Some((0, 0))
     );
     assert_eq!(
         mismatch(
-            a.execute(open(1).expecting(0), &registry, &at(2), &log)
+            a.execute(open(1).expecting(0), &registry, &at(2))
                 .ready()
                 .err()
         ),
@@ -335,8 +334,7 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
         a.execute(
             command(cover("ledger", 1), AccountCmd::Open.to_any()),
             &registry,
-            &at(2),
-            &log
+            &at(2)
         )
         .ready()
         .err(),
@@ -362,15 +360,9 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
         })
     );
     let deposit = || command(cover("account", 1), AccountCmd::Deposit(4).to_any()).id(9);
-    let applied = a
-        .execute(deposit(), &registry, &at(3), &log)
-        .ready()
-        .unwrap();
+    let applied = a.execute(deposit(), &registry, &at(3)).ready().unwrap();
     assert!(matches!(applied, crate::Executed::Applied(e) if e.len() == 1));
-    let duplicate = a
-        .execute(deposit(), &registry, &at(4), &log)
-        .ready()
-        .unwrap();
+    let duplicate = a.execute(deposit(), &registry, &at(4)).ready().unwrap();
     assert!(matches!(duplicate, crate::Executed::Duplicate(e)
         if e.len() == 1 && e[0].sequence() == 1));
     assert_eq!(a.state().cents, 4, "applied once");
@@ -666,35 +658,12 @@ fn the_routers_codes_say_how_to_recover() {
 }
 
 /// A failure says how to recover as its error does: a refusal is the
-/// caller's business, a chain's by its step's error.
+/// caller's business.
 #[test]
 fn a_failure_says_how_to_recover_as_its_error() {
     assert_eq!(
         Failure::Rejected(Malformed::NoCover).recovery(),
         Recovery::Business
-    );
-    let downstream = |error| {
-        Failure::<Malformed>::Downstream(Box::new(crate::Downstream {
-            path: Vec::new(),
-            error,
-            dead_letters: Vec::new(),
-        }))
-    };
-    assert_eq!(
-        downstream(StepError::Rejected(Report::new("x-no"))).recovery(),
-        Recovery::Business
-    );
-    assert_eq!(
-        downstream(StepError::Kernel(KernelError::Malformed(
-            Malformed::NoCover
-        )))
-        .recovery(),
-        Recovery::Bug,
-        "a malformed policy book is the kernel's, not the caller's"
-    );
-    assert_eq!(
-        downstream(StepError::Kernel(unavailable())).recovery(),
-        Recovery::Retry
     );
 }
 
@@ -776,28 +745,6 @@ fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
     let rejected = Failure::Rejected(crate::toys::Refused::Overdrawn { short: 3 });
     assert_eq!(rejected.code(), "toy-account-overdrawn");
     assert_eq!(rejected.to_string(), "toy-account-overdrawn short=3");
-    let step = StepError::Rejected(Report::of(&crate::toys::Refused::NotOpen));
-    assert_eq!(step.to_string(), "toy-account-not-open");
-    let step = StepError::Kernel(stale.clone());
-    assert_eq!(step.to_string(), text);
-    let downstream = Failure::<crate::toys::Refused>::Downstream(Box::new(crate::Downstream {
-        path: vec![],
-        error: step,
-        dead_letters: Vec::new(),
-    }));
-    assert_eq!(
-        downstream.to_string(),
-        format!(
-            concat!(
-                code!("downstream"),
-                " depth=0 error=",
-                code!("before-snapshot"),
-                " \
-             error.stream={at} error.first=4"
-            ),
-            at = at
-        )
-    );
     let upcast = crate::UpcastError::Payload(crate::PayloadError::UnknownType {
         type_url: "/a.B".to_string(),
     });
@@ -994,7 +941,6 @@ fn a_facts_events_read_back_with_its_origin() {
 #[test]
 fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
     let registry = registry();
-    let log = crate::MemoryDeadLetters::new();
     let snapshot = Snapshot {
         sequence: Some(crate::v1::Sequence::at(1)),
         state: Some(pack(&account::AccountState {
@@ -1014,7 +960,7 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
     .ready()
     .unwrap();
     let withdraw = command(cover("account", 1), AccountCmd::Withdraw(149).to_any()).id(9);
-    let executed = stream.execute(withdraw, &registry, &at(9), &log).ready();
+    let executed = stream.execute(withdraw, &registry, &at(9)).ready();
     assert!(executed.is_ok(), "{:?}", executed.err());
     assert_eq!(stream.state().cents, 0, "150, less 149 and the fee");
 }

@@ -49,8 +49,8 @@ use crate::v1::{
     Cover, EventPage, Sequence, StateDescriptor,
 };
 use crate::{
-    class, Answer, Any, Class, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
-    OnRetryable, Recovery, Registry, Time,
+    class, Answer, Any, Class, Failure, Handled, Kernel, KernelError, OnRetryable, Recovery,
+    Registry, Time,
 };
 
 const ITEM_ADDED: &str = "/toy.order.v1.ItemAdded";
@@ -297,15 +297,9 @@ fn backoffs(n: u32) -> Vec<Duration> {
 }
 
 /// A kernel retrying as `retry` says, waiting on `waits`.
-fn kernel(
-    registry: &Arc<Registry>,
-    log: &Arc<MemoryDeadLetters>,
-    waits: &Arc<Waits>,
-    retry: OnRetryable,
-) -> Kernel {
+fn kernel(registry: &Arc<Registry>, waits: &Arc<Waits>, retry: OnRetryable) -> Kernel {
     Kernel::new(
         Settings::new(registry.clone())
-            .log_with(log.clone())
             .on_retryable(retry)
             .time_with(waits.clone()),
     )
@@ -363,9 +357,8 @@ fn a_command_not_at_the_head_is_aborted_before_business_code() {
     for expected in [1, 2, 4, 7] {
         let orders = Orders::racing(None, 0);
         let registry = Arc::new(registry_of(orders));
-        let log = Arc::new(MemoryDeadLetters::new());
         let store = store_at_three();
-        let failure = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()))
+        let failure = Kernel::new(Settings::new(registry.clone()))
             .handle_any(&store, add_item(1).expecting(expected), &at(1))
             .ready()
             .expect_err("aborted");
@@ -375,11 +368,7 @@ fn a_command_not_at_the_head_is_aborted_before_business_code() {
             "expecting {expected}: business code ran"
         );
         assert_eq!(pages(&store, &order()).len(), 3, "expecting {expected}");
-        assert!(
-            log.lines().is_empty(),
-            "expecting {expected}: {:?}",
-            log.lines()
-        );
+        assert_eq!(crate::toys::letters(&store), []);
     }
 }
 
@@ -392,9 +381,8 @@ fn a_command_with_an_expected_sequence_that_loses_the_race_is_aborted_on_its_rer
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let registry = Arc::new(registry_of(orders));
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
-    let failure = kernel(&registry, &log, &waits, OnRetryable::default())
+    let failure = kernel(&registry, &waits, OnRetryable::default())
         .handle_any(&store, add_item(1).expecting(3), &at(1))
         .ready()
         .expect_err("aborted");
@@ -402,7 +390,7 @@ fn a_command_with_an_expected_sequence_that_loses_the_race_is_aborted_on_its_rer
     assert_eq!(orders.seen(), [3], "business code ran once");
     assert_eq!(stored(&store), notes(1), "the command persisted nothing");
     assert_eq!(waits.waited(), backoffs(1), "the re-run backed off");
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// C-0719: a command with no expected sequence that loses the race at its
@@ -412,9 +400,8 @@ fn a_stamped_command_that_loses_the_race_runs_again_on_the_new_head() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), 1);
     let registry = Arc::new(registry_of(orders));
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
-    let handled = kernel(&registry, &log, &waits, OnRetryable::default())
+    let handled = kernel(&registry, &waits, OnRetryable::default())
         .handle_any(&store, add_item(1), &at(1))
         .ready();
     assert!(
@@ -431,7 +418,7 @@ fn a_stamped_command_that_loses_the_race_runs_again_on_the_new_head() {
     expected.push(ITEM_ADDED.to_string());
     assert_eq!(stored(&store), expected);
     assert_eq!(waits.waited(), backoffs(1));
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// The race re-run cap is its own (decision 14.46): with retrying off
@@ -442,13 +429,12 @@ fn a_stamped_command_runs_again_with_retrying_off() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), 1);
     let registry = Arc::new(registry_of(orders));
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_retries: 0,
         ..OnRetryable::default()
     };
-    let handled = kernel(&registry, &log, &waits, retry)
+    let handled = kernel(&registry, &waits, retry)
         .handle_any(&store, add_item(1), &at(1))
         .ready();
     assert!(
@@ -471,20 +457,19 @@ fn a_stamped_command_losing_every_race_stops_at_the_race_rerun_cap() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let registry = Arc::new(registry_of(orders));
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_retries: 4,
         max_race_runs: runs(3),
         ..OnRetryable::default()
     };
-    let failure = kernel(&registry, &log, &waits, retry)
+    let failure = kernel(&registry, &waits, retry)
         .handle_any(&store, add_item(1), &at(1))
         .ready()
         .expect_err("given up at the cap");
     assert_eq!(orders.seen(), [3, 4, 5], "each run against a newer head");
     assert_cap_exhausted(&failure, 3, 3);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
     assert_eq!(stored(&store), notes(3), "nothing persisted");
     assert_eq!(waits.waited(), backoffs(2), "backed off between runs");
 }
@@ -496,9 +481,8 @@ fn the_race_rerun_cap_is_ten_runs_by_default() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let registry = Arc::new(registry_of(orders));
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
-    let failure = kernel(&registry, &log, &waits, OnRetryable::default())
+    let failure = kernel(&registry, &waits, OnRetryable::default())
         .handle_any(&store, add_item(1), &at(1))
         .ready()
         .expect_err("given up at the cap");
@@ -516,13 +500,12 @@ fn a_fact_losing_every_race_until_the_cap_is_answered_and_never_dead_lettered() 
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let registry = Arc::new(registry_of(orders));
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_race_runs: runs(3),
         ..OnRetryable::default()
     };
-    let failure = kernel(&registry, &log, &waits, retry)
+    let failure = kernel(&registry, &waits, retry)
         .record_any(
             &store,
             fact(order(), any(SHIPMENT_DISPATCHED), "shipment-1"),
@@ -533,11 +516,7 @@ fn a_fact_losing_every_race_until_the_cap_is_answered_and_never_dead_lettered() 
         .expect("its sender is answered");
     assert_eq!(orders.seen(), [3, 4, 5], "each run against a newer head");
     assert_cap_exhausted(&failure, 3, 3);
-    assert!(
-        log.lines().is_empty(),
-        "never dead-lettered: {:?}",
-        log.lines()
-    );
+    assert_eq!(crate::toys::letters(&store), []);
     assert_eq!(stored(&store), notes(3), "nothing persisted");
 }
 
@@ -572,11 +551,11 @@ impl CommandHandlerService for Bell {
 }
 
 /// Decision 14.46: a policy's step (a reaction, stamped with the head) that
-/// loses the race at every write stops at the race re-run cap. The command
-/// is not answered, so the policy stays at its trigger, to send it again, and
-/// nothing is dead-lettered.
+/// loses the race at every write stops at the race re-run cap, which is one
+/// failed sending of three (C-1166). The command is not answered, so the event
+/// is not handled, and its letter counts the sendings.
 #[test]
-fn a_policy_step_losing_every_race_stops_at_the_cap_and_holds_its_event() {
+fn a_policy_step_losing_every_race_stops_at_the_cap_and_fails_its_event() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let mut registry = registry_of(orders);
@@ -594,14 +573,13 @@ fn a_policy_step_losing_every_race_stops_at_the_cap_and_holds_its_event() {
         )
         .unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_race_runs: runs(3),
         ..OnRetryable::default()
     };
     let reports = crate::toys::Reports::new();
-    let handled = crate::testing::Attended::new(kernel(&registry, &log, &waits, retry))
+    let handled = crate::testing::Attended::new(kernel(&registry, &waits, retry))
         .told(reports.told())
         .handle_any(
             &store,
@@ -627,9 +605,9 @@ fn a_policy_step_losing_every_race_stops_at_the_cap_and_holds_its_event() {
             && failed.cause.to_string().contains("cap=3"),
         "{failed:?}"
     );
-    assert_eq!(orders.seen().len(), 3);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
-    assert_eq!(stored(&store), notes(3), "the step persisted nothing");
+    assert_eq!(orders.seen().len(), 9, "three sendings of three runs");
+    assert_eq!(crate::toys::one_letter(&store).failures, 3);
+    assert_eq!(stored(&store), notes(9), "the step persisted nothing");
     assert_eq!(
         position(&store, "bell-order", &cover("bell", 1)),
         0,
@@ -647,11 +625,10 @@ fn a_race_lost_and_run_again_is_logged_at_warn() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), 1);
     let registry = Arc::new(registry_of(orders));
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let logged = crate::testing::Logged::new();
     let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {
-        kernel(&registry, &log, &waits, OnRetryable::default())
+        kernel(&registry, &waits, OnRetryable::default())
             .handle_any(&store, add_item(1), &at(1))
             .ready()
     });
@@ -674,7 +651,6 @@ fn a_race_given_up_at_the_cap_is_logged_at_error() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let registry = Arc::new(registry_of(orders));
-    let log = Arc::new(MemoryDeadLetters::new());
     let waits = Arc::new(Waits::default());
     let retry = OnRetryable {
         max_race_runs: runs(3),
@@ -682,7 +658,7 @@ fn a_race_given_up_at_the_cap_is_logged_at_error() {
     };
     let logged = crate::testing::Logged::new();
     let failed = tracing::dispatcher::with_default(&logged.dispatch(), || {
-        kernel(&registry, &log, &waits, retry)
+        kernel(&registry, &waits, retry)
             .handle_any(&store, add_item(1), &at(1))
             .ready()
     });

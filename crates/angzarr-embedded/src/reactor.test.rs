@@ -16,7 +16,6 @@ use crate::toys::prelude::*;
 use crate::toys::Edit as _;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
 use crate::v1::{refused_command, ComponentKind, Cover, EventBook, EventRef, Sequence};
-use crate::DeadLetterStore as _;
 use crate::{Kernel, Misconfigured, Payload as _, Registry};
 
 /// The reactor every test registers.
@@ -311,29 +310,22 @@ fn reaction(sequence: u64) -> Option<crate::v1::Uuid> {
     crate::ids::reaction_id(&trigger, BOOKER, 0).ok()
 }
 
-/// Every letter the store keeps, of any stream: its reason's key and the
-/// kind of the component that raised it.
+/// Every letter the store keeps: its last reason's key and the kind of the
+/// component that failed.
 fn letters(store: &MemoryStore) -> Vec<(String, ComponentKind)> {
-    let mut found = Vec::new();
-    for aggregate in ["account", "ledger"] {
-        for stream in store.dead_lettered(aggregate).ready().unwrap() {
-            for kept in store.dead_letters(sref(&stream)).ready().unwrap() {
-                let code = match &kept.letter.why {
-                    Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) => {
-                        reason.code.clone()
-                    }
-                    other => format!("{other:?}"),
-                };
-                found.push((code, kept.letter.source_component_kind()));
-            }
-        }
-    }
-    found
+    let kept = crate::toys::letters(store).into_iter();
+    kept.map(|letter| {
+        (
+            crate::toys::last_code(&letter).to_string(),
+            letter.handler_kind,
+        )
+    })
+    .collect()
 }
 
 /// `kernel`'s registry's receivers handed account 1's events once `live` has
-/// committed them, starting again over `store` for as long as a failed step
-/// leaves `done` untrue, which it is by the third start.
+/// committed them, and told of them again for as long as a failed step leaves
+/// `done` untrue, which it is by the third time.
 async fn served<S>(store: &S, kernel: &Kernel, live: impl FnOnce(), mut done: impl FnMut() -> bool)
 where
     S: crate::Store + angzarr_ports::CommitNotify + Clone + 'static,
@@ -345,7 +337,7 @@ where
         if done() {
             return;
         }
-        attended.take_up(store).await.unwrap();
+        attended.told_of(store, &[account()]).await.unwrap();
     }
     assert!(done(), "still owed");
 }
@@ -577,11 +569,10 @@ async fn an_undeclared_output_a_skip_carries_is_refused() {
 }
 
 /// Decision 14.173: a verdict that fails (the outside system unreachable)
-/// is the step's failure: the effect not run and the position held at the
-/// trigger, with no letter, for the outside
-/// system may come back.
+/// is the event's failure: the effect not run, and the position still at the
+/// trigger, whose letter says so.
 #[tokio::test]
-async fn a_failed_verdict_holds_the_position_at_its_trigger() {
+async fn a_failed_verdict_leaves_its_trigger_unhandled() {
     let store = MemoryStore::new();
     let booker = Booker::new(|_| {
         let unreachable = RetryableStatus::Unavailable;
@@ -599,7 +590,8 @@ async fn a_failed_verdict_holds_the_position_at_its_trigger() {
     assert_eq!(booker.booked(), [0u64; 0], "no effect run");
     assert_eq!(ledger_records(&store), [], "nothing sent");
     assert_eq!(position(&store, BOOKER, &account()), 0, "the position held");
-    assert_eq!(letters(&store), [], "it may pass");
+    let failed = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR".to_string();
+    assert_eq!(letters(&store), [(failed, ComponentKind::Reactor)]);
 }
 
 /// Decision 14.173: a verdict left unset, or a DELIVER carrying outputs, is
@@ -633,7 +625,7 @@ async fn an_invalid_verdict_is_the_reactors_bug() {
             )],
             "{named}"
         );
-        assert_eq!(position(&store, BOOKER, &account()), 0, "{named}: parked");
+        assert_eq!(position(&store, BOOKER, &account()), 0, "{named}: stays");
     }
 }
 

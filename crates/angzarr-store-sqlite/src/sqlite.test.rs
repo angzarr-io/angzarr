@@ -16,7 +16,6 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
 use angzarr_ports::contract::{
     append, at, command, correlated, edition_stream, main_stream, page, put_snapshot, snapshot,
 };
-#[cfg(feature = "purge")]
 use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
@@ -292,15 +291,6 @@ mod import_on_a_file {
     angzarr_ports::store_contract!(import, #[tokio::test], open(&database()).await.unwrap());
 }
 
-mod import_dead_letters {
-    use super::*;
-    angzarr_ports::store_contract!(
-        import_dead_letters,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
 mod import_watch {
     use super::*;
     angzarr_ports::store_contract!(
@@ -419,7 +409,7 @@ async fn a_commit_wakes_only_the_followers_of_its_connections() {
 
 #[cfg(feature = "purge")]
 /// Why: every kind of commit is pushed, not only a step's write: a
-/// snapshot, a purge, a dead letter drained or removed, each wakes a wait armed before it.
+/// snapshot, a purge, each wakes a wait armed before it.
 #[tokio::test]
 async fn every_kind_of_commit_is_pushed() {
     let store = open_in_memory().await.unwrap();
@@ -431,12 +421,6 @@ async fn every_kind_of_commit_is_pushed() {
     let mut wait = store.next_commit();
     store.purge(s, 1).await.unwrap();
     assert!(resolved(&mut wait), "a purge");
-    let mut wait = store.next_commit();
-    store.drain_dead_letters(s).await.unwrap();
-    assert!(resolved(&mut wait), "a drain");
-    let mut wait = store.next_commit();
-    store.remove_dead_letters(&[]).await.unwrap();
-    assert!(resolved(&mut wait), "a removal");
     let mut wait = store.next_commit();
     assert!(store.purge(s, 7).await.is_err(), "a stale purge is refused");
     assert!(!resolved(&mut wait), "and pushes nothing");
@@ -1109,16 +1093,15 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
     }
 }
 
-/// Why: a start reads the streams its handlers wait on, and must cost what
-/// is waiting: read off the positions, it would cost every stream ever
-/// handled. It reads the index that holds the waiting ones alone, already
-/// in the order it answers in.
+/// Why: a person lists one handler's letters: it reads those by an index,
+/// already in the order it answers in.
 #[tokio::test]
-async fn a_start_reads_the_streams_that_wait_and_no_other() {
+async fn a_handlers_letters_are_found_by_an_index_and_not_by_reading_them_all() {
     let database = database();
     drop(open(&database).await.unwrap());
-    let plan = plan_of(&database, &crate::statements::waiting("order-ledger")).await;
-    let index = "SEARCH positions USING INDEX positions_waiting (handler=?)";
+    let listed = crate::statements::letters(Some("order-ledger"), None, None, 9);
+    let plan = plan_of(&database, &listed).await;
+    let index = "SEARCH dead_letters USING INDEX dead_letters_by_handler (handler=?)";
     assert_eq!(plan, [index], "no sort beside it");
 }
 
@@ -1263,7 +1246,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -1633,7 +1616,8 @@ fn every_migration_runs_inside_the_open_transaction() {
 //   no outbox sequence), carrying what is pending; 0003 stays as released.
 //   0022 drops the table (ruling 424).
 // - A new 0006 adds the `dead_letters` table (owner ruling 2026-10-31, Q5:
-//   dead letters are durable); 0001 to 0005 stay as released.
+//   dead letters are durable); 0001 to 0005 stay as released. 0023 makes it
+//   again: a letter is the event its handler stands at (ruling 423).
 
 /// The tables of the database at `path`, and the columns of its `events`,
 /// each sorted.
@@ -1787,11 +1771,7 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
         handler: "any",
         stream: s,
     };
-    assert_eq!(
-        store.position(key).await.map(|at| at.next),
-        Ok(0),
-        "no handler positioned"
-    );
+    assert_eq!(store.position(key).await, Ok(0), "no handler positioned");
     let next = correlated(2, 3, 0xC1);
     assert_eq!(
         append(&store, s, 2, std::slice::from_ref(&next)).await,
@@ -2214,7 +2194,6 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         stream: source,
         expected: 0,
         next: 1,
-        waiting: None,
     }];
     let written = store
         .write(angzarr_ports::Write {
@@ -2238,11 +2217,7 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         handler: "stepper",
         stream: source,
     };
-    assert_eq!(
-        store.position(key).await.map(|at| at.next),
-        Ok(0),
-        "no position"
-    );
+    assert_eq!(store.position(key).await, Ok(0), "no position");
     assert_eq!(store.read_snapshot(s).await, Ok(None));
     drop(store);
 }
@@ -2727,11 +2702,7 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
         assert_eq!(store.head(stream(n)).await.map(|h| h.next_sequence), Ok(1));
     }
     assert_eq!(store.read(stream(1), 0, None).await, Ok(kept), "events");
-    assert_eq!(
-        store.position(key).await.map(|at| at.next),
-        Ok(0),
-        "positions"
-    );
+    assert_eq!(store.position(key).await, Ok(0), "positions");
     assert_eq!(store.purge_snapshots().await, Ok(0), "nothing left");
 }
 
@@ -2873,7 +2844,6 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
         stream,
         expected,
         next: expected + 1,
-        waiting: None,
     };
     let cost = async |write: Write<'_>| {
         let before = store.round_trips();
@@ -2931,142 +2901,94 @@ async fn a_read_to_the_end_of_an_empty_stream_has_head_zero() {
 }
 
 // ------------------------------------------------- dead letters, durable
-//
-// Owner ruling 2026-10-31 (Q5): dead letters are durable. 0006 adds the
-// `dead_letters` table, keyed by the stream a letter is about, its place
-// there (a sequence or a command id) and its component; 0001 to 0005 stay
-// as released.
 
-/// A database at 0005, holding events, opens migrated (backed up first),
-/// and keeps a dead letter written to it across a reopen.
+/// Why (Q5, C-1155): an operator finds an unhandled event, and how often it
+/// was tried, after the process that failed on it is gone.
 #[tokio::test]
-async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Mark, Write};
+async fn a_dead_letter_is_kept_and_counted_on_across_a_reopen() {
+    use angzarr_ports::contract::{every_letter, fails, put_failure};
     let path = database();
-    let mut conn = SqliteConnectOptions::new()
-        .filename(&*path)
-        .create_if_missing(true)
-        .connect()
-        .await
-        .unwrap();
-    into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
-        .await
-        .unwrap();
-    Migrator {
-        migrations: Cow::Owned(MIGRATOR.iter().take(5).cloned().collect()),
-        ..Migrator::DEFAULT
-    }
-    .run(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
-    let s = stream(1);
-    {
+    let failure = fails(stream(1), 0, 3, 1);
+    for tries in [3, 6] {
         let store = open(&path).await.unwrap();
-        append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+        put_failure(&store, "wallet", &failure).await.unwrap();
+        store.close().await.unwrap();
+        let store = open(&path).await.unwrap();
+        let mut letter = failure.letter("wallet", 1);
+        letter.failures = tries;
+        assert_eq!(every_letter(&store).await, [letter]);
+        store.close().await.unwrap();
     }
-    let store = open(&path).await.unwrap();
-    assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
-    let letter = dead_letter(s, DeadLetterAt::Command(command(9)), "wallet", 3);
+}
+
+/// Why (C-1159, C-1477): a letter with no count, or a count with no letter,
+/// is an event reported wrongly for good. A write that dies between its
+/// statements and its commit leaves neither its letter nor its tries, and
+/// leaves the letter of a position it was moving.
+#[tokio::test]
+async fn a_failure_dropped_inside_its_write_leaves_neither_letter_nor_count() {
+    use crate::sqlite::stall::{Point, Then};
+    use angzarr_ports::contract::{every_letter, fails, put, put_failure};
+    let (store, stall) = open_in_memory().await.unwrap().stalled();
+    let s = stream(1);
+    let failure = fails(s, 0, 3, 1);
+    let mut kept = vec![];
+    for _ in 0..2 {
+        let held = stall.arm(Point::Write, Then::Continue);
+        let mut write = Box::pin(put_failure(&store, "wallet", &failure));
+        tokio::select! {
+            _ = &mut write => panic!("not held"),
+            () = held.reached.notified() => {}
+        }
+        drop(write);
+        assert_eq!(every_letter(&store).await, kept);
+        put_failure(&store, "wallet", &failure).await.unwrap();
+        kept = every_letter(&store).await;
+    }
+    assert_eq!(kept[0].failures, 6, "the two that landed");
+    let held = stall.arm(Point::Write, Then::Continue);
     let key = PositionKey {
         handler: "wallet",
         stream: s,
     };
-    let marks = [Mark {
-        stream: s,
-        expected: 0,
-        next: 1,
-        waiting: None,
-    }];
-    store
-        .write(Write {
-            marks: &marks,
-            dead_letters: std::slice::from_ref(&letter),
-            ..Write::by("wallet")
-        })
-        .await
-        .unwrap();
-    drop(store);
-    let store = open(&path).await.unwrap();
-    assert_eq!(
-        store.dead_letters(s).await,
-        Ok(vec![letter]),
-        "kept on the file"
-    );
-    assert_eq!(store.position(key).await.map(|at| at.next), Ok(1));
+    let mut handled = Box::pin(put(&store, key, 1));
+    tokio::select! {
+        _ = &mut handled => panic!("not held"),
+        () = held.reached.notified() => {}
+    }
+    drop(handled);
+    assert_eq!(every_letter(&store).await, kept, "still not handled");
 }
 
 /// A stored letter that does not decode is the port's
 /// `DeadLetterUnreadable`, naming its stream: never an empty answer.
 #[tokio::test]
 async fn an_undecodable_dead_letter_is_unreadable() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Write};
-    let path = database();
-    let s = stream(1);
-    {
-        let store = open(&path).await.unwrap();
-        let letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
-        store
-            .write(Write {
-                dead_letters: &[letter],
-                ..Write::by("wallet")
-            })
+    use angzarr_ports::contract::{fails, put_failure};
+    for column in ["event", "first_at", "latest_why"] {
+        let path = database();
+        let s = stream(1);
+        {
+            let store = open(&path).await.unwrap();
+            let failure = fails(s, 0, 1, 1);
+            put_failure(&store, "wallet", &failure).await.unwrap();
+        }
+        let mut conn = raw(&path).await;
+        let damage = format!("UPDATE dead_letters SET {column} = x'ff'");
+        sqlx::query(sqlx::AssertSqlSafe(damage))
+            .execute(&mut conn)
             .await
             .unwrap();
-    }
-    let mut conn = raw(&path).await;
-    sqlx::query("UPDATE dead_letters SET letter = x'ff'")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    let refused = store.dead_letters(s).await.unwrap_err();
-    assert!(
-        matches!(refused, StoreError::DeadLetterUnreadable { .. }),
-        "{refused:?}"
-    );
-    assert_eq!(refused.stream(), Some(&s.to_cover()));
-}
-
-/// A stored place that is neither a sequence's eight bytes nor a command
-/// id's sixteen is the port's `DeadLetterUnreadable`, its cause this
-/// adapter's `angzarr-store-sqlite-bad-dead-letter-place`.
-#[tokio::test]
-async fn a_bad_dead_letter_place_is_unreadable() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Write};
-    let path = database();
-    let s = stream(1);
-    {
+        conn.close().await.unwrap();
         let store = open(&path).await.unwrap();
-        let letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
-        store
-            .write(Write {
-                dead_letters: &[letter],
-                ..Write::by("wallet")
-            })
-            .await
-            .unwrap();
+        let listed = store.letters(None, None, None, 9).await;
+        let refused = listed.unwrap_err();
+        assert!(
+            matches!(refused, StoreError::DeadLetterUnreadable { .. }),
+            "{column}: {refused:?}"
+        );
+        assert_eq!(refused.stream(), Some(&s.to_cover()));
     }
-    let mut conn = raw(&path).await;
-    sqlx::query("UPDATE dead_letters SET at = x'0102'")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    let StoreError::DeadLetterUnreadable { reason, .. } = store.dead_letters(s).await.unwrap_err()
-    else {
-        panic!("not unreadable");
-    };
-    assert_eq!(reason.code, code!("bad-dead-letter-place"));
-    assert_eq!(
-        reason.args,
-        [("kind", Arg::Uint(0)), ("length", Arg::Uint(2))]
-    );
 }
 
 // --------------------------------- migrations and backups, through the ports

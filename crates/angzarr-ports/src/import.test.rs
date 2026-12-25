@@ -47,7 +47,7 @@ fn a_streams_pages_land_in_sequence_order_whatever_the_rows_order() {
     given.push(ImportRow::Position {
         stream: main_cover(),
         handler: "h".to_string(),
-        position: stands(3),
+        next: 3,
     });
     let planned = plan(&given).unwrap();
     let sequences: Vec<u64> = planned.streams[0]
@@ -130,15 +130,15 @@ fn a_position_needs_no_edition_and_zero_is_none() {
     let lone = [ImportRow::Position {
         stream: edition_cover("x"),
         handler: "h".to_string(),
-        position: stands(1),
+        next: 1,
     }];
     let planned = plan(&lone).unwrap();
-    let kept = (edition_cover("x"), "h".to_string(), stands(1));
+    let kept = (edition_cover("x"), "h".to_string(), 1);
     assert_eq!((planned.positions, planned.streams), (vec![kept], vec![]));
     let zero = [ImportRow::Position {
         stream: main_cover(),
         handler: "h".to_string(),
-        position: stands(0),
+        next: 0,
     }];
     assert!(plan(&zero).unwrap().is_empty());
 }
@@ -166,34 +166,28 @@ fn snapshot_at(sequence: u64) -> ImportRow {
     }
 }
 
-fn stands(next: u64) -> Position {
-    Position {
-        next,
-        waiting: None,
-    }
-}
-
 fn position(next: u64) -> ImportRow {
     ImportRow::Position {
         stream: main_cover(),
         handler: "h".to_string(),
-        position: stands(next),
+        next,
     }
 }
 
-fn letter(body: u8) -> ImportRow {
-    ImportRow::DeadLetter(Box::new(crate::KeptLetter {
-        id: crate::LetterId(u64::from(body)),
-        letter: crate::DeadLetter {
-            stream: main_cover(),
-            at: crate::store::DeadLetterAt::Sequence(0),
-            letter: angzarr_proto::v1::AngzarrDeadLetter {
-                source_component: "c".to_string(),
-                retry_count: u32::from(body),
-                ..Default::default()
-            },
-        },
-        parks: None,
+fn letter(id: u64) -> ImportRow {
+    let why = crate::LetterFailure {
+        at: Default::default(),
+        why: crate::Why::Transport(Default::default()),
+    };
+    ImportRow::DeadLetter(Box::new(crate::Letter {
+        id: crate::LetterId(id),
+        handler: "h".to_string(),
+        handler_kind: angzarr_proto::v1::ComponentKind::Reactor,
+        stream: main_cover(),
+        event: event(0),
+        failures: 1,
+        first: why.clone(),
+        latest: why,
     }))
 }
 
@@ -207,7 +201,7 @@ fn a_second_snapshot_position_or_letter_of_one_key_is_refused() {
     for (twice, kind, place) in [
         ([snapshot_at(0), snapshot_at(1)], "snapshot", ""),
         ([position(1), position(2)], "position", "h"),
-        ([letter(1), letter(2)], "dead-letter", "0:c"),
+        ([letter(1), letter(2)], "dead-letter", "h"),
     ] {
         let mut given = pages.clone();
         given.extend(twice);
