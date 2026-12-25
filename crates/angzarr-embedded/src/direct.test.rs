@@ -577,7 +577,15 @@ impl World {
         value: u64,
     ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
         let payload = message(&stream.aggregate, "Do", value);
-        let book = CommandBook::command(stream.clone(), payload);
+        self.sent(CommandBook::command(stream.clone(), payload))
+            .await
+    }
+
+    /// `book` handled, however it ends.
+    pub(super) async fn sent(
+        &self,
+        book: CommandBook,
+    ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
         self.kernel.handle_any(&*self.store, book, &at(1000)).await
     }
 

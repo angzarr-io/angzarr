@@ -6,7 +6,7 @@
 //! would try again by itself has tried many times over.
 
 use super::direct_tests::{
-    does, notes, noting, three, Does, Fails, Live, Rule, World, HOUR, POLICY,
+    does, message, notes, noting, three, Does, Fails, Live, Rule, World, HOUR, POLICY,
 };
 use crate::angzarr_router::error::Code;
 use crate::toys::cover;
@@ -403,6 +403,37 @@ fn alerted(world: &World) -> Vec<bool> {
         _ => None,
     });
     holds.collect()
+}
+
+/// Why (C-1485, C-1166): a component elsewhere that sent a command here tries
+/// it again itself and keeps the letter, which is the one alert. Tried and told
+/// of here too, its event's calls and alerts would be multiplied.
+#[tokio::test(start_paused = true)]
+async fn a_crash_on_a_components_command_is_its_senders_to_try_and_to_tell() {
+    use crate::v1::{command_page::Provenance, CommandBook, EventRef, Produced, Sequence};
+    use crate::CommandBookExt as _;
+    let world = World::usual([noting()]);
+    let order = cover("order", 1);
+    world.desk.answers(&order, [Does::Panics; 3]);
+    let mut book = CommandBook::command(order.clone(), message("order", "Do", 10));
+    let page = book.page.as_mut().expect("its page");
+    page.command_id = Some(crate::toys::command_id(1));
+    page.provenance = Some(Provenance::Produced(Produced {
+        causation: Some(EventRef {
+            stream: Some(cover("stock", 1)),
+            sequence: Some(Sequence::at(0)),
+        }),
+        component: "elsewhere".to_string(),
+        depth: 1,
+    }));
+    let logged = crate::testing::Logged::new();
+    let failed = logged
+        .during(world.sent(book))
+        .await
+        .expect_err("it crashes");
+    assert_eq!(failed.recovery(), crate::Recovery::Retry);
+    assert_eq!(world.desk.reached(&order).len(), 1);
+    assert_eq!(logged.of(crate::log::HANDLER), []);
 }
 
 /// Why (C-1714): a client whose command meets a crash is told that sending it

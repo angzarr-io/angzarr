@@ -505,7 +505,8 @@ a reaction's alike, each with its provenance. An aggregate is one or the other, 
 (`Misconfigured::DuplicateComponent`). An input for a remote aggregate, the
 application's or a policy's step, is checked and identified here, its
 command id fixed before it leaves so a retry is deduplicated there, then
-handed to that coordinator; nothing of its stream is loaded or written here.
+handed to that coordinator; what a component sent, its sender alone tries again
+and alerts on, and the coordinator handles it once; nothing of its stream is loaded or written here.
 **Remote stays remote** (owner rulings, 2026-10-30): a correlation its
 sender left unset is forwarded unset, so the remote coordinator applies its
 own defaults; and a policy or
