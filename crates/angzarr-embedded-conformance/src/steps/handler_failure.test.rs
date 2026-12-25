@@ -1,5 +1,5 @@
 //! handler_failure.feature (decision 14.163): an event handler's own
-//! failure, which parks its stream. The policies and
+//! failure, which stops it at the event on its stream. The policies and
 //! projectors here run beside their trigger's command, so an event a
 //! Given records is handed to them as it is recorded; a When that hands
 //! them the events of a stream is a resume, which hands them what is owed.
@@ -10,7 +10,7 @@ use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::Cover;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::policy::locked;
+use crate::tests::policy::{internal, locked};
 use crate::tests::projecting::{event_names, inline_named, run_inline};
 use crate::tests::world::Coordinator;
 
@@ -29,11 +29,20 @@ fn handed_to_policy(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
         .collect()
 }
 
-/// The events, by stream and bare type name, `name` was handed: a
+/// The events, by stream and bare type name, `name` handled: a
 /// policy's every trigger, a registered projector's every projection.
-fn handed(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
+fn handled(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
     match inline_named(w, name) {
         Some(projector) => projector.projected.lock().unwrap().clone(),
+        None => handed_to_policy(w, name),
+    }
+}
+
+/// The events, by stream and bare type name, `name` was handed, those it
+/// failed on among them.
+fn handed_to(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
+    match inline_named(w, name) {
+        Some(projector) => projector.handed.lock().unwrap().clone(),
         None => handed_to_policy(w, name),
     }
 }
@@ -93,6 +102,97 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { sent_awaiting(w, c.arg(0), c.arg(1)).await }),
     ),
     given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose business code fails INTERNAL on the (\w+) event of order "([\w-]+)"$"#,
+        |w, c| {
+            let at = (w.cover("order", c.text(3)), c.arg(2));
+            let projector = run_inline(w, c.text(0), c.text(1));
+            *projector.fails_on.lock().unwrap() = Some(at);
+            done()
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" records (\w+), order "([\w-]+)" records (\w+), and order "([\w-]+)" then records (\w+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                for n in [0, 2, 4] {
+                    records(w, c.text(n), c.text(n + 1)).await;
+                }
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed the (\w+) event of order "([\w-]+)" again for (\w+), and never (\w+)$"#,
+        |w, c| {
+            let order = w.cover("order", c.text(2));
+            let handed = handed_to(w, c.text(0)).into_iter();
+            let of_it = handed.filter(|(stream, _)| *stream == order);
+            let of_it: Vec<String> = of_it.map(|(_, event)| event).collect();
+            assert_eq!(of_it, [c.text(1), c.text(1)], "for each that was recorded");
+            done()
+        },
+    ),
+    then(
+        r#"^exactly one dead letter holds that event, as rejected_events, its source_component "(\w+)", counted twice, an alert raised each time$"#,
+        |w, c| {
+            let letters = w.letters();
+            let [letter] = &letters[..] else {
+                panic!("one letter: {letters:?}");
+            };
+            let failing = inline_named(w, c.text(0)).expect("the projector");
+            let failing = failing.fails_on.lock().unwrap().clone();
+            assert_eq!(failing, Some((letter.stream.clone(), event_of(letter))));
+            assert_eq!((letter.handler.as_str(), letter.failures), (c.text(0), 2));
+            assert_eq!(w.alerts().len(), 2, "{:?}", w.alerts());
+            done()
+        },
+    ),
+    given(
+        r#"^its business code fails (?:(INTERNAL) with its own code (\w+)|(UNKNOWN), giving no cause,) on the (\w+) event of order "([\w-]+)"$"#,
+        |w, c| {
+            let mut error = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+            if c.text(2) == "UNKNOWN" {
+                error.code = Code::Unknown;
+            } else {
+                error.args = [("cause".to_string(), c.arg(1))].into();
+            }
+            let policy = w.policies.last().expect("the policy");
+            locked(&policy.script).fails = Some(error);
+            w.trigger = Some((c.arg(4), c.arg(3)));
+            done()
+        },
+    ),
+    when(r#"^"\w+" is handed that event$"#, |w, _| {
+        Box::pin(async move {
+            let (order, event) = w.trigger.clone().expect("its event");
+            records(w, &order, &event).await;
+        })
+    }),
+    then(
+        r"^exactly one dead letter holds the (\w+) event, its reason (\w+)(.*), its retry_count 0, and an alert is raised once$",
+        |w, c| {
+            let letters = w.letters();
+            let [letter] = &letters[..] else {
+                panic!("one letter: {letters:?}");
+            };
+            assert_eq!((event_of(letter).as_str(), letter.failures), (c.text(0), 1));
+            let reason = crate::tests::outcomes::reason_of(letter).expect("a reason");
+            assert_eq!(reason.code, c.text(1));
+            if let Some(cause) = c.text(2).strip_prefix(" with arg cause ") {
+                let named = ("cause".to_string(), cause.to_string());
+                assert!(reason.flat_args().contains(&named), "{reason:?}");
+            }
+            assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s business code is asked for the event once$"#,
+        |w, c| {
+            assert_eq!(handed_to(w, c.text(0)).len(), 1);
+            done()
+        },
+    ),
+    given(
         r#"^a projector "(\w+)" of aggregate "([\w-]+)", whose business code answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+)$"#,
         |w, c| {
             projector_answers_status(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
@@ -104,6 +204,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { delivered_to_projector(w, c.arg(0), c.arg(1)).await }),
     ),
 ];
+
+/// The bare type name of the event `letter` holds.
+fn event_of(letter: &angzarr_embedded::Letter) -> String {
+    let event = angzarr_embedded::angzarr_router::page_event(&letter.event);
+    crate::tests::policy::bare(event.expect("an event"))
+}
 
 async fn recorded_after(
     w: &mut Coordinator,
@@ -133,7 +239,7 @@ async fn handed_the_events(w: &mut Coordinator, _name: String, _first: String, _
 
 fn projects(w: &mut Coordinator, name: String, event: String, order: String) {
     let cover = w.cover("order", &order);
-    let handed = handed(w, &name);
+    let handed = handled(w, &name);
     assert!(
         handed.contains(&(cover, event.clone())),
         "{event} projected: {handed:?}"
@@ -152,13 +258,7 @@ pub(crate) fn the_handler(w: &Coordinator) -> String {
 
 fn attempted_once(w: &mut Coordinator) {
     let name = the_handler(w);
-    let attempts = match inline_named(w, &name) {
-        Some(projector) => *projector.attempts.lock().unwrap(),
-        None => {
-            let def = (w.policies.iter()).find(|def| def.name == name);
-            locked(&def.expect("the policy").script).sources.len()
-        }
-    };
+    let attempts = handed_to(w, &name).len();
     assert_eq!(attempts, 1, "{name} attempted once");
 }
 

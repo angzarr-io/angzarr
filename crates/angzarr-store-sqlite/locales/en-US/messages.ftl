@@ -16,7 +16,6 @@ connection-lost = a connection the store held was lost, and the store opens no o
 another-store = the file at the store's path is another store's: its own was moved or replaced
 bad-root = a stored root of { $length } bytes, not a UUID's 16
 bad-identity = the store's stored identity of { $length } bytes, not a UUID's 16
-bad-dead-letter-place = a dead letter's stored place of kind { $kind } and { $length } bytes is neither a sequence nor a command id
 bad-installed-on = the migration ledger's installed_on of migration { $version } is not a time: { $installed_on }
 damaged =
     the database file is damaged: { $first }{ $more ->

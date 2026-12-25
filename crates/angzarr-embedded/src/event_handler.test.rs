@@ -1,6 +1,6 @@
 //! The registry's event handlers on tasks of their own, over a store in
-//! memory: what a step of each makes of its failures, and what the store says
-//! of a handler that is not moving. What the hub does with any handler
+//! memory: what a step of each makes of its failures, and what the store keeps
+//! of them. What the hub does with any handler
 //! (order, holds, marks, stops) is angzarr-bus's tests'.
 //!
 //! The clock is tokio's, stopped: it moves only when every task waits.
@@ -13,15 +13,17 @@ use std::time::Duration;
 use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
 use angzarr_bus::Outcome;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{Backoff, BoxFuture, CommitNotify, Opaque, Position, PositionKey, Waiting};
+use angzarr_ports::{Backoff, BoxFuture, CommitNotify, Opaque};
 
 use super::EventHandler;
 use crate::angzarr_router::cpb;
-use crate::angzarr_router::error::{AngzarrReason, Code, CodedError, PayloadKind, RetryableStatus};
+use crate::angzarr_router::error::{Code, CodedError, PayloadKind, RetryableStatus};
 use crate::angzarr_router::policy::{caused_by, command};
 use crate::angzarr_router::Deadline;
 use crate::toys::prelude::*;
-use crate::toys::{at, cover, ledger, ledger_root, no_retries, nth, registry, Account, Named};
+use crate::toys::{
+    at, cover, ledger, ledger_root, letters, no_retries, nth, registry, Account, Named,
+};
 use crate::v1::{Cover, EventBook, EventPage, RuntimeCondition};
 use crate::{Kernel, OnRetryable, Registry, Settings};
 
@@ -202,7 +204,6 @@ pub(crate) struct World {
 impl World {
     pub(crate) fn new(registry: Registry, set: impl FnOnce(Settings) -> Settings) -> World {
         let settings = Settings::new(registry)
-            .log_with(Arc::new(crate::MemoryDeadLetters::new()))
             .on_retryable(no_retries())
             .time_with(Arc::new(Clock));
         World {
@@ -268,27 +269,13 @@ impl World {
         crate::toys::accepted(handled.await.expect("handled"));
     }
 
-    /// Where `handler`'s row says it stands on the account.
-    pub(crate) fn row(&self, handler: &str) -> Position {
-        let stream = account();
-        let stream = sref(&stream);
-        let key = PositionKey { handler, stream };
-        self.store.position(key).ready().expect("read")
+    /// `handler`'s position on the account.
+    pub(crate) fn position(&self, handler: &str) -> u64 {
+        position(&*self.store, handler, &account())
     }
 
-    pub(crate) fn letters(&self) -> Vec<angzarr_ports::KeptLetter> {
-        use angzarr_ports::DeadLetterStore as _;
-        self.store.kept_letters(None, 100).ready().expect("read")
-    }
-
-    /// `letter` deleted: what it parked is released.
-    async fn delete(&self, letter: &angzarr_ports::KeptLetter) {
-        use angzarr_ports::DeadLetterStore as _;
-        let key = letter.letter.key().expect("a place");
-        self.store
-            .remove_dead_letters(&[key])
-            .await
-            .expect("deleted");
+    pub(crate) fn letters(&self) -> Vec<crate::Letter> {
+        letters(&*self.store)
     }
 }
 
@@ -300,139 +287,62 @@ pub(crate) fn key() -> StreamKey {
     StreamKey::try_from(&account()).expect("a stream")
 }
 
-pub(crate) fn at_rest(next: u64) -> Position {
-    Position {
-        next,
-        waiting: None,
-    }
-}
+// ------------------------------------------------------------- a failure
 
-/// Held or parked by a failure of the handler's own code.
-pub(crate) fn failed(next: u64) -> Position {
-    let code = AngzarrReason::UnhandledHandlerError.as_str_name();
-    Position {
-        next,
-        waiting: Some(Waiting::Failed(code.to_string())),
-    }
-}
-
-// -------------------------------------------------- a failure that may pass
-
-/// Why: a database that is away for an hour is no bad event. A handler that
-/// gave up after a few tries would leave a person a letter for each event of
-/// the hour. It waits instead, with no letter, whoever asks or not, and the
-/// store says what for.
+/// Why (C-1158, C-1165, C-1170; the owner's ruling 44): whatever a handler
+/// fails on, it stays at the event, its letter kept, and the stream's next
+/// event has it tried again: an event passed over for a letter is lost to the
+/// handler for good. One this build cannot read may be one a newer build can.
+/// ABORTED is the framework's alone to say: from business code it is a bug,
+/// never a race to run again.
 #[tokio::test(start_paused = true)]
-async fn a_projectors_failure_that_may_pass_is_waited_out_with_no_letter() {
-    let view = Scripted::failing(std::iter::repeat_n(away(), 9));
-    let world = World::projecting(&view);
-    let hub = world.hub(PROJECTOR);
-    world.commit(1).await;
-    let held = hub.tell(&key(), 1).await;
-    assert!(matches!(held, Turned::Held(error) if error.args["cause"] == "toy-away"));
-    assert_eq!(world.row(PROJECTOR), failed(0));
-
-    hub.quiet().await;
-    assert_eq!(world.row(PROJECTOR), at_rest(1));
-    assert_eq!(view.handed(), [0; 10]);
-    assert!(world.letters().is_empty(), "nothing for a person to do");
-}
-
-/// Why: the same, for a handler that decides: its trigger is not given up
-/// either, and once it can decide its output is sent once.
-#[tokio::test(start_paused = true)]
-async fn a_policys_failure_that_may_pass_is_waited_out_with_no_letter() {
-    let policy = Scripted::failing(std::iter::repeat_n(away(), 9));
-    let world = World::reacting(&policy);
-    let hub = world.hub(POLICY);
-    world.commit(1).await;
-    let held = hub.tell(&key(), 1).await;
-    assert!(matches!(held, Turned::Held(error) if error.args["cause"] == "toy-away"));
-    assert_eq!(world.row(POLICY), failed(0));
-
-    hub.quiet().await;
-    assert_eq!(world.row(POLICY), at_rest(1));
-    assert_eq!(policy.handed(), [0; 10]);
-    assert!(world.letters().is_empty(), "nothing for a person to do");
-    let ledger = Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(ledger_root()),
-        edition: None,
-    };
-    assert_eq!(pages(&*world.store, &ledger).len(), 1);
-}
-
-/// Why: a blip of a moment is over before the stream need be held at all, so
-/// the settings' short burst comes first: no mark is written for it.
-#[tokio::test(start_paused = true)]
-async fn a_blip_shorter_than_the_burst_of_retries_holds_nothing() {
-    let view = Scripted::failing([away(), away()]);
-    let burst = OnRetryable {
-        max_retries: 2,
-        ..OnRetryable::default()
-    };
-    let world = World::projecting_so(&view, |settings| settings.on_retryable(burst));
-    let hub = world.hub(PROJECTOR);
-    world.commit(1).await;
-    assert_eq!(hub.tell(&key(), 1).await, Turned::To { next: 1 });
-    assert_eq!(view.handed(), [0, 0, 0]);
-}
-
-// ----------------------------------------------- a failure that will not
-
-/// Why: a bug fails the same each time, so a person is told, by a letter, and
-/// the stream waits for them. The letter, the park and the reason beside the
-/// position are one write: a crash between them would leave a stream stopped
-/// with nobody told, or a letter whose stream goes on past it. Released, the
-/// stream goes on with the event it stopped at, and what came since.
-#[tokio::test(start_paused = true)]
-async fn a_bug_parks_the_stream_with_its_letter_until_it_is_released() {
-    // ABORTED is the framework's alone to say: from business code it is a
-    // bug, never a race to run again.
+async fn a_failed_event_keeps_its_stream_and_its_letter_until_it_is_handled() {
     let aborted = || CodedError {
         code: Code::Aborted,
         ..bug()
     };
-    for (name, world) in [
-        (PROJECTOR, World::projecting(&Scripted::failing([bug()]))),
-        (
-            PROJECTOR,
-            World::projecting(&Scripted::failing([aborted()])),
-        ),
-        (POLICY, World::reacting(&Scripted::failing([bug()]))),
-        (POLICY, World::reacting(&Scripted::failing([aborted()]))),
-    ] {
-        let hub = world.hub(name);
-        world.commit(1).await;
-        assert_eq!(hub.tell(&key(), 1).await, Turned::Paused, "{name}");
-        assert_eq!(world.row(name), failed(0));
-        world.commit(2).await;
-        assert_eq!(hub.tell(&key(), 2).await, Turned::Paused);
-        let letters = world.letters();
-        assert_eq!(letters.len(), 1, "one letter, at the event");
-        assert_eq!(letters[0].parks.as_ref(), Some(&account()));
+    let unread = || CodedError::undecodable(PayloadKind::Event, "t", "m", "bad varint");
+    for failure in [away(), bug(), aborted(), unread()] {
+        let scripted = || Scripted::failing([failure.clone()]);
+        for (name, world) in [
+            (PROJECTOR, World::projecting(&scripted())),
+            (POLICY, World::reacting(&scripted())),
+        ] {
+            let hub = world.hub(name);
+            world.commit(1).await;
+            let turned = hub.tell(&key(), 1).await;
+            assert!(matches!(turned, Turned::Stopped(_)), "{name}: {turned:?}");
+            assert_eq!(world.position(name), 0, "{name}");
+            let letters = world.letters();
+            assert_eq!(letters.len(), 1, "{name}: one, at the event");
+            assert_eq!(
+                (&*letters[0].handler, &letters[0].stream),
+                (name, &account())
+            );
 
-        world.delete(&letters[0]).await;
-        hub.take_up().await.expect("the marks are read");
-        hub.quiet().await;
-        assert_eq!(world.row(name), at_rest(2), "{name}");
+            world.commit(2).await;
+            assert_eq!(hub.tell(&key(), 2).await, Turned::To { next: 2 });
+            assert_eq!(world.letters(), [], "{name}: handled");
+        }
     }
 }
 
-/// Why (the owner's ruling 44): an event this build cannot read may be one a
-/// newer build can. Passing it would lose it for this handler with nothing
-/// but a letter to say so, so it stops the stream as any bug does.
+/// Why (C-2251): a blip of a moment is over before there is anything to tell a
+/// person, so the few quick tries come first, and one that passes leaves no
+/// letter.
 #[tokio::test(start_paused = true)]
-async fn an_undecodable_event_pauses_its_stream() {
-    let unread = || CodedError::undecodable(PayloadKind::Event, "t", "m", "bad varint");
-    let projecting = World::projecting(&Scripted::failing([unread()]));
-    let reacting = World::reacting(&Scripted::failing([unread()]));
-    for (name, world) in [(PROJECTOR, projecting), (POLICY, reacting)] {
-        let hub = world.hub(name);
-        world.commit(1).await;
-        assert_eq!(hub.tell(&key(), 1).await, Turned::Paused, "{name}");
-        assert_eq!(world.letters().len(), 1);
-    }
+async fn a_blip_shorter_than_the_quick_tries_leaves_nothing() {
+    let view = Scripted::failing([away(), away()]);
+    let usual = OnRetryable::default();
+    let world = World::projecting_so(&view, |settings| settings.on_retryable(usual));
+    let told = Heard::default();
+    let hub = world.telling_hub(PROJECTOR, &told);
+    world.commit(1).await;
+    assert_eq!(hub.tell(&key(), 1).await, Turned::To { next: 1 });
+    assert_eq!(view.handed(), [0, 0, 0]);
+    assert_eq!(world.letters(), []);
+    let tried = (account(), Outcome::Tried);
+    assert_eq!(*told.lock().unwrap(), [tried.clone(), tried], "no alert");
 }
 
 /// Why: a disk that takes no writes would fail every step at its end, after
@@ -497,10 +407,11 @@ async fn a_caller_is_given_the_projectors_answer() {
 
 // -------------------------------------------- what the host is told
 
-/// Why: the host is told of what holds a stream by the hub, whoever failed: a
-/// handler that told of its own failure as well would have each counted twice.
+/// Why (C-1485): the host is told of each failed try, which is logged, and once
+/// that the event was given up, which is the alert: told of twice, each failure
+/// would be counted twice.
 #[tokio::test(start_paused = true)]
-async fn each_failed_attempt_is_told_of_once() {
+async fn each_failed_try_and_each_letter_is_told_of_once() {
     for (name, world) in [
         (PROJECTOR, World::projecting(&Scripted::failing([away()]))),
         (POLICY, World::reacting(&Scripted::failing([away()]))),
@@ -508,11 +419,14 @@ async fn each_failed_attempt_is_told_of_once() {
         let told = Heard::default();
         let hub = world.telling_hub(name, &told);
         world.commit(1).await;
-        assert!(matches!(hub.tell(&key(), 1).await, Turned::Held(_)));
+        assert!(matches!(hub.tell(&key(), 1).await, Turned::Stopped(_)));
         hub.quiet().await;
         assert_eq!(
             *told.lock().unwrap(),
-            [(account(), Outcome::Held)],
+            [
+                (account(), Outcome::Tried),
+                (account(), Outcome::DeadLettered)
+            ],
             "{name}"
         );
     }

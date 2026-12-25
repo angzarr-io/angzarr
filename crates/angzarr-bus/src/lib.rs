@@ -7,8 +7,8 @@
 //! - [`event_hub`] decides what one event handler gets, in what order, and
 //!   what waits: told by the store's commits and by any
 //!   [`Feed`](event_hub::Feed), it reads each stream from the handler's
-//!   position, holds and marks one that fails, and answers a feed's message
-//!   once nothing of it can be lost.
+//!   position, holds one that has to wait, and answers a feed's message once
+//!   nothing of it can be lost.
 //! - [`Publish`] puts committed events on a broker, for the feeds of other
 //!   processes; [`event_hub::Publisher`] does so from the store, as a handler
 //!   of the hub.

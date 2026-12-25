@@ -37,7 +37,6 @@
 
 use std::sync::Arc;
 
-use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
 use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
@@ -53,7 +52,6 @@ use angzarr_router::EventMetaExt as _;
 use super::aggregate::Aggregate;
 use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Input, Malformed};
-use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::hatch::policy_of;
 use super::markup::{DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
@@ -516,23 +514,17 @@ fn no_handler_of(type_url: &str) -> CodedError {
 ///
 /// **Policies should not fail for business reasons**: they react to events the
 /// application's own aggregates created, so an `Err` from [`Policy::on_event`]
-/// is a bug. It fails the step as
-/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), a defect,
-/// dead-lettered by its code and args, its stream parked; one
+/// is a bug, tried once, and its event the dead letter; one
 /// the policy marks retryable (a dependency down for now:
 /// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted to
-/// again with capped backoff ([`OnRetryable`](super::OnRetryable)), and at the
-/// cap dead-lettered the same way. A fact is recorded by its target and never
-/// refused: one that fails holds the policy's position,
-/// so it is sent again (decision 14.120), and so does a command its
-/// target cannot answer; one its destination refuses as
-/// malformed is the policy's bad output, its trigger dead-lettered and its
-/// stream parked. Each command is decided by its
+/// again first, with capped backoff ([`OnRetryable`](super::OnRetryable)). A
+/// fact is recorded by its target and never refused. A message its target
+/// fails on, a fact or a command, is sent again the same way, and then it too
+/// leaves the event unhandled. Each command is decided by its
 /// target and may be refused with a typed refusal: the policy's ONE
 /// HandleRefusal callback ([`Policy::on_refused`]) answers it as React answers
 /// an event, with outputs (decision 14.140), a compensation to its source among
-/// them; a policy that does not answer one answers a bug, and the event is
-/// dead-lettered (rejected_events).
+/// them; a policy that does not answer one answers a bug.
 ///
 /// **Each output commits on its own, and all hold their event.**
 /// A policy's outputs for one event have no order among them: each is a step
@@ -565,12 +557,10 @@ pub trait Policy: Send + Sync + 'static {
     /// [`Outputs::into_outputs`](super::outputs::Outputs::into_outputs)
     /// answer them); `None` for an event it does not handle; or why it cannot answer the event, a bug (an event that
     /// cannot happen, or one of a type it handles that does not decode):
-    /// its step fails as
-    /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), is
-    /// dead-lettered as a handler's bug (its reason
+    /// its event is dead-lettered for a handler's bug (its reason
     /// `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the error's code and args
-    /// its `cause`), and its position moves past the event; a retryable
-    /// one is reacted to again first, to the kernel's cap.
+    /// its `cause`); a retryable one is reacted to again first, to the
+    /// kernel's cap.
     fn on_event(
         &self,
         event: &Received<'_>,
@@ -589,11 +579,9 @@ pub trait Policy: Send + Sync + 'static {
     /// policy translates nothing, a bug ([`no_refusal_handler`],
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
     /// handle is its bug, as `on_event`'s error is. Either way, and for an
-    /// answer that fails the kernel's checks, the trigger's book is
-    /// dead-lettered as rejected_events.
+    /// answer that fails the kernel's checks, the trigger is dead-lettered.
     /// A bug it marks retryable is run again with capped backoff first
-    /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is, and at the
-    /// cap dead-lettered under its status with its retries.
+    /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is.
     fn on_refused(&self, refused: &Refused, _by: &RefusedBy) -> Result<Vec<cpb::Output>, Bug> {
         Err(no_refusal_handler(refused))
     }
@@ -608,7 +596,9 @@ pub trait Policy: Send + Sync + 'static {
 pub struct Order {
     pub(crate) input: Input,
     pub(crate) trigger: EventRef,
-    pub(crate) component: String,
+    /// The first command of the chain that this one goes on with, where it is
+    /// what its sender answered to a target that had moved ([`moved_answered`]).
+    pub(crate) chain: Option<Uuid>,
 }
 
 impl Order {
@@ -635,37 +625,6 @@ impl Order {
     /// (a policy or kernel one).
     pub(crate) fn check(&self, catalog: &Catalog) -> Result<Checked, Malformed> {
         check(self.input.clone(), catalog)
-    }
-
-    /// [`Order::check`], a malformed reaction being the answer of its
-    /// sender, of kind `kind`, refused: only a bug makes one, and the event
-    /// it answered, `trigger`, is dead-lettered with it (`rejected_events`),
-    /// from its sender, never the reaction, which was never delivered. One
-    /// for an aggregate the kernel cannot route is one
-    /// (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, C-0736).
-    pub(crate) fn check_logged(
-        &self,
-        catalog: &Catalog,
-        (dead_letters, trigger, kind): (&dyn DeadLetterLog, &EventBook, ComponentKind),
-    ) -> Result<Checked, Malformed> {
-        self.check(catalog).inspect_err(|malformed| {
-            let command_type = self
-                .input
-                .payload()
-                .map_or("", |any| type_name(&any.type_url));
-            dead_letter::write(
-                dead_letters,
-                Letter::RejectedEvents(trigger.clone()),
-                Component {
-                    name: &self.component,
-                    kind,
-                },
-                Cause::MalformedReaction {
-                    malformed,
-                    named: (self.cover().aggregate.as_str(), command_type),
-                },
-            )
-        })
     }
 }
 
@@ -786,7 +745,7 @@ fn stamped(
             Order {
                 input,
                 trigger: trigger.clone(),
-                component: policy.to_string(),
+                chain: None,
             }
         })
         .collect()
@@ -807,6 +766,34 @@ pub(crate) fn refusal_answered(
 ) -> Vec<Order> {
     let id = |index| super::ids::refusal_output_id(refused, component, index).ok();
     stamped(component, (trigger, trigger_meta), outputs, id)
+}
+
+/// [`refusal_answered`], for a command whose target had moved past the
+/// sequence it expected: `moved` is its id, `chain` its [`Order::chain`]. How
+/// often a target moves differs each time the event is handed, so the ids do
+/// not depend on it (C-1495): they come from the first command of the chain.
+/// The first output is the command sent again, and keeps one id through the
+/// chain. Each other one begins a chain of its own.
+pub(crate) fn moved_answered(
+    component: &str,
+    (moved, chain): (&Uuid, Option<&Uuid>),
+    (trigger, trigger_meta): (&EventRef, &EventMeta),
+    outputs: Vec<(Cover, OutputBody)>,
+) -> Vec<Order> {
+    let first = chain.unwrap_or(moved);
+    let id = |index| match (index, chain) {
+        (0, Some(_)) => Some(moved.clone()),
+        _ => super::ids::refusal_output_id(first, component, index).ok(),
+    };
+    let orders = stamped(component, (trigger, trigger_meta), outputs, id);
+    let chained = (0..).zip(orders).map(|(index, order)| Order {
+        chain: match index {
+            0 => Some(first.clone()),
+            _ => id(index),
+        },
+        ..order
+    });
+    chained.collect()
 }
 
 /// The aggregate and full name of each event of each of `P`'s sources.

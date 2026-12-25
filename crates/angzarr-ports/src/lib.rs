@@ -123,7 +123,7 @@ pub mod faulty;
 #[cfg(feature = "memory")]
 pub mod memory;
 
-pub use dyn_store::{BoxFuture, DynLetterReads, DynReadUntilTime, DynRuntimeStore};
+pub use dyn_store::{BoxFuture, DynReadUntilTime, DynRuntimeStore};
 pub use error::{store_error_samples, Arg, Cause, Recovery, StoreError, Unavailability};
 pub use message::{Codec, CodecError, Message, Typed};
 pub use migrate::{
@@ -135,11 +135,10 @@ pub use runtime_store::{RuntimeStore, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{
-    Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventRead,
-    EventStore, Export, ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams,
-    Mark, Park, Position, PositionStore, Processed, ReactorState, ReadStore, ReadUnit,
-    ReadUntilTime, SnapshotStore, StateWrite, Store, Waiting, Watch, Write, Written, NO_ORIGIN,
-    UNNAMED_STORE,
+    Append, ChangeToken, DeadLetterStore, EventRead, EventStore, Export, ExportRow, FailedEvent,
+    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore,
+    Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, StateWrite, Store,
+    Watch, Why, Write, Written, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};

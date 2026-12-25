@@ -1773,20 +1773,14 @@ pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
 // ---------------------------------------------------------------- running
 
 /// Handle `book` through the kernel over `store`, its reactions run
-/// beside it ([`crate::testing::Attended`]), logging dead letters to nowhere the test
-/// reads.
+/// beside it ([`crate::testing::Attended`]).
 pub fn handle<D: Aggregate>(
     store: &impl Fed,
     registry: &Arc<Registry>,
     book: CommandBook,
     sampled: &Sampled,
 ) -> Result<crate::Answer, crate::Failure<Infallible>> {
-    let log = Arc::new(crate::MemoryDeadLetters::new());
-    let kernel = crate::Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries()),
-    );
+    let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let kernel = crate::testing::Attended::new(kernel);
     kernel.handle::<D, _>(store, book, sampled).ready()
 }
@@ -1799,12 +1793,7 @@ pub fn record<D: Aggregate>(
     book: ReferenceBook,
     sampled: &Sampled,
 ) -> Result<crate::Handled, crate::Failure<Infallible>> {
-    let log = Arc::new(crate::MemoryDeadLetters::new());
-    let kernel = crate::Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries()),
-    );
+    let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let kernel = crate::testing::Attended::new(kernel);
     kernel.record::<D, _>(store, book, sampled).ready()
 }
@@ -1896,7 +1885,12 @@ pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u6
         .position(PositionKey { handler, stream })
         .ready()
         .unwrap()
-        .next
+}
+
+/// Every dead letter `store` keeps.
+pub fn letters(store: &impl crate::DeadLetterStore) -> Vec<crate::Letter> {
+    let every = store.letters(None, None, None, usize::MAX);
+    every.ready().unwrap()
 }
 
 /// `handler` caught up on every stream it is behind on, as an operator
@@ -1906,11 +1900,10 @@ pub fn triggered<S: crate::testing::Managed>(
     kernel: &crate::Kernel,
     store: &S,
     handler: &str,
-    sampled: &Sampled,
 ) -> Vec<StreamCatchUp> {
     let scope = every_behind();
     let kernel = crate::testing::Attended::new(kernel.clone());
-    let caught = kernel.catch_up(store, handler, scope, sampled).ready();
+    let caught = kernel.catch_up(store, handler, scope).ready();
     caught.expect("the catch-up is answered")
 }
 
@@ -2012,8 +2005,8 @@ pub fn wire(code: &str, args: &[(&str, &str)]) -> crate::v1::Diagnostic {
 }
 
 /// A letter's why: the reason `code` with `args` (decision 14.101).
-pub fn reason(code: &str, args: &[(&str, &str)]) -> crate::v1::angzarr_dead_letter::Why {
-    crate::v1::angzarr_dead_letter::Why::Reason(wire(code, args))
+pub fn reason(code: &str, args: &[(&str, &str)]) -> crate::Why {
+    crate::Why::Reason(wire(code, args))
 }
 
 /// Account deposits → the ledger, but a deposit of 13 cents cannot happen:
@@ -2091,18 +2084,27 @@ impl Reports {
         self.told.clone()
     }
 
-    /// Every failure reported, in order.
+    /// What became of every event that failed, in order.
     pub fn failed(&self) -> Vec<angzarr_bus::Failed> {
-        self.locked().clone()
+        self.that(|failed| failed.outcome != angzarr_bus::Outcome::Tried)
     }
 
-    /// The failures of subscription `name`, in order.
+    /// What became of those that failed at handler `name`, in order.
     pub fn of(&self, name: &str) -> Vec<angzarr_bus::Failed> {
-        let failed = self.locked();
-        (failed.iter())
-            .filter(|failed| failed.subscription == name)
-            .cloned()
-            .collect()
+        let mut failed = self.failed();
+        failed.retain(|failed| failed.subscription == name);
+        failed
+    }
+
+    /// Every try that failed, in order.
+    pub fn tried(&self) -> Vec<angzarr_bus::Failed> {
+        self.that(|failed| failed.outcome == angzarr_bus::Outcome::Tried)
+    }
+
+    fn that(&self, wanted: impl Fn(&angzarr_bus::Failed) -> bool) -> Vec<angzarr_bus::Failed> {
+        let mut failed = self.locked().clone();
+        failed.retain(wanted);
+        failed
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, Vec<angzarr_bus::Failed>> {
@@ -2127,35 +2129,35 @@ pub fn one_failure(reports: &Reports, name: &str) -> angzarr_bus::Failed {
     failed.into_iter().next().unwrap()
 }
 
-/// The one letter of `letters`.
-pub fn one_letter(letters: Vec<crate::v1::AngzarrDeadLetter>) -> crate::v1::AngzarrDeadLetter {
+/// The one dead letter `store` keeps.
+#[track_caller]
+pub fn one_letter(store: &impl crate::DeadLetterStore) -> crate::Letter {
+    let letters = letters(store);
     assert_eq!(letters.len(), 1, "one dead letter: {letters:?}");
     letters.into_iter().next().unwrap()
 }
 
-/// `letter` names the kind of the component that dead-lettered it,
-/// `kind`; its why is `why` (decision 14.101) and its `retry_count`
-/// `retries`, and its line leads with the why's key.
+/// The key of the reason `letter`'s event last failed for.
+#[track_caller]
+pub fn last_code(letter: &crate::Letter) -> &str {
+    match &letter.latest.why {
+        crate::Why::Reason(reason) => &reason.code,
+        other => panic!("a reason: {other:?}"),
+    }
+}
+
+/// `letter` is `handler`'s of the event `sequence` of `stream`, for `why`, the
+/// last time it failed.
+#[track_caller]
 pub fn assert_letter(
-    letter: &crate::v1::AngzarrDeadLetter,
-    kind: crate::v1::ComponentKind,
-    why: &crate::v1::angzarr_dead_letter::Why,
-    retries: u32,
+    letter: &crate::Letter,
+    (handler, stream, sequence): (&str, &Cover, u64),
+    why: &crate::Why,
 ) {
-    use crate::v1::angzarr_dead_letter::Why;
-    assert_eq!(letter.source_component_kind(), kind, "{letter:?}");
-    assert_eq!(letter.why.as_ref(), Some(why), "{letter:?}");
-    assert_eq!(letter.retry_count, retries, "{letter:?}");
-    let key = match why {
-        Why::Reason(reason) => reason.code.clone(),
-        Why::Refusal(refusal) => crate::type_name(&refusal.type_url).to_string(),
-        Why::Transport(transport) => crate::type_name(&transport.type_url).to_string(),
-    };
-    let line = crate::dead_letter_line(letter);
-    assert!(
-        line.contains(&format!(": {key} ")) || line.ends_with(&format!(": {key}")),
-        "the line leads with the key: {line}"
-    );
+    assert_eq!(letter.handler, handler, "{letter:?}");
+    assert_eq!(&letter.stream, stream, "{letter:?}");
+    assert_eq!(letter.event.plain_sequence(), sequence, "{letter:?}");
+    assert_eq!(&letter.latest.why, why, "{letter:?}");
 }
 
 /// What every kernel test over a store uses: the store, the helpers that

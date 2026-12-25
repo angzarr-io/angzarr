@@ -26,7 +26,7 @@ use crate::v1::{
     component_descriptor, reason_args, AggregateDescriptor, AngzarrReason, CommandDescriptor,
     ComponentDescriptor, Cover, FactDescriptor, StateDescriptor,
 };
-use crate::{Any, Failure, Kernel, KernelError, MemoryDeadLetters, Registry};
+use crate::{Any, Failure, Kernel, KernelError, Registry};
 
 const ADD_ITEM: &str = "toy.order.v1.AddItem";
 const NOTE_SEEN: &str = "toy.order.v1.NoteSeen";
@@ -176,15 +176,14 @@ fn assert_undeclared_event(coded: &CodedError, component: &str, input: &str, eve
 }
 
 /// C-1089: a command answered with an event its emits does not list is the
-/// component's bug: nothing of its answer is stored, and the command,
-/// which no caller awaits here, is dead-lettered with the key.
+/// component's bug: nothing of its answer is stored, and its caller is
+/// answered the key.
 #[test]
 fn a_command_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
     let order = Order::answering(Scripted::Events(vec![ITEM_ADDED, ORDER_CLOSED]), REGISTERED);
     let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = command(stream(), any(ADD_ITEM)).id(1);
     let failure = kernel
         .handle_any(&store, book, &at(10))
@@ -192,11 +191,10 @@ fn a_command_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
         .expect_err("a failure");
     assert_undeclared_event(coded(&failure), "order", ADD_ITEM, ORDER_CLOSED);
     assert!(pages(&store, &stream()).is_empty(), "nothing is persisted");
-    let letters = log.letters();
-    assert_eq!(letters.len(), 1, "dead-lettered: {letters:?}");
-    assert!(
-        crate::dead_letter_line(&letters[0]).contains(AngzarrReason::UndeclaredEvent.as_str_name()),
-        "{letters:?}"
+    assert_eq!(
+        crate::toys::letters(&store),
+        [],
+        "its caller has the answer"
     );
 }
 
@@ -206,8 +204,7 @@ fn a_fact_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
     let order = Order::answering(Scripted::Events(vec![ORDER_CLOSED]), REGISTERED);
     let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = fact(stream(), any(PAYMENT_NOTED), "payment-1");
     let Err(failure) = kernel.record_any(&store, book, &at(10)).ready() else {
         panic!("a failure, not a recorded fact");
@@ -223,8 +220,7 @@ fn a_fact_answered_with_the_events_its_emits_lists_is_recorded() {
     let order = Order::answering(Scripted::Events(vec![PAYMENT_RECORDED]), REGISTERED);
     let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = fact(stream(), any(PAYMENT_NOTED), "payment-1");
     kernel
         .record_any(&store, book, &at(10))
@@ -240,8 +236,7 @@ fn an_empty_emits_accepts_an_answer_of_no_events() {
     let order = Order::answering(Scripted::Events(Vec::new()), REGISTERED);
     let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = command(stream(), any(NOTE_SEEN)).id(1);
     kernel
         .handle_any(&store, book, &at(10))
@@ -257,8 +252,7 @@ fn an_empty_emits_refuses_any_event_as_undeclared() {
     let order = Order::answering(Scripted::Events(vec![ITEM_ADDED]), REGISTERED);
     let registry = Arc::new(registry_of(order, aggregate_descriptor()));
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = command(stream(), any(NOTE_SEEN)).id(1);
     let failure = kernel
         .handle_any(&store, book, &at(10))
@@ -280,8 +274,7 @@ fn an_answer_from_another_build_is_a_version_mismatch_not_an_undeclared_answer()
         let order = Order::answering(answer, "1.5.0+build.9");
         let registry = Arc::new(registry_of(order, aggregate_descriptor()));
         let store = MemoryStore::new();
-        let log = Arc::new(MemoryDeadLetters::new());
-        let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+        let kernel = Kernel::new(Settings::new(registry.clone()));
         let book = command(stream(), any(CANCEL_ORDER)).id(1);
         let failure = kernel
             .handle_any(&store, book, &at(10))

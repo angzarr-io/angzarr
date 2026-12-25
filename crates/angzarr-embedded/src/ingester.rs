@@ -28,8 +28,7 @@
 //! Its failures (docs/design/ingesters.md §4):
 //!
 //! - **a Read or a Positions that fails** holds the feed, read again
-//!   after the retry delay, reported; never dead-lettered, since no record
-//!   failed. An advance refused with a sequencing fault
+//!   after the retry delay, reported. An advance refused with a sequencing fault
 //!   (`ANGZARR_REASON_POSITION_MOVED`, `_DISCONTINUOUS`, `_CONFLICT`)
 //!   asks the ingester where it is, and the
 //!   feed is read again from its answer;
@@ -59,7 +58,7 @@ use coded_diagnostic::Report;
 use super::answer::Handled;
 use super::book::ReferenceBookExt;
 use super::check::Sampled;
-use super::error::{Failure, KernelError, Recovery};
+use super::error::{Failure, KernelError};
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
 use super::registry::IngesterEntry;
@@ -131,7 +130,7 @@ enum Recorded {
     Duplicate,
     /// Not recorded, its tries spent where it may be tried again.
     Failed(KernelError),
-    /// Stopped while waiting to retry it.
+    /// Stopped before it was known.
     Stopped,
 }
 
@@ -340,8 +339,9 @@ impl<'h, S: Store> Ingest<'h, S> {
     /// `fact` recorded as an external fact: to the aggregate its type's
     /// declaration names, its provenance the record's id and the
     /// ingester's name, its fact id derived from the record's id: what
-    /// became of it. A retryable failure is retried
-    /// under the kernel's retry policy.
+    /// became of it. The kernel tries it again where that may help. A stop
+    /// cuts it off where it is: recorded all the same, the next serve's
+    /// is its duplicate.
     async fn record<R: Fn(&Ingesting<'_>)>(
         &self,
         on: &Serving<'_, R>,
@@ -353,28 +353,13 @@ impl<'h, S: Store> Ingest<'h, S> {
         if let Err(verdict) = rules::output(&on.entry.name, &on.entry.sends, fact_type) {
             return Recorded::Failed(KernelError::Router(super::route::verdict(verdict)));
         }
-        let retries = self.kernel.retryable().max_retries;
-        let mut attempt = 0_u32;
-        loop {
-            let sampled = Sampled::at(self.kernel.time());
-            let recorded = self.kernel.record_any(self.store, book.clone(), &sampled);
-            let error = match recorded.await {
-                Ok(Handled::Applied(_)) => return Recorded::Applied,
-                Ok(Handled::Duplicate(..)) => return Recorded::Duplicate,
-                // The fact is recorded; what failed after it is its
-                // readers' own.
-                Err(Failure::Downstream(_) | Failure::Projection { .. }) => {
-                    return Recorded::Applied
-                }
-                Err(Failure::Kernel(error)) => error,
-            };
-            if !matches!(error.recovery(), Recovery::Retry) || attempt >= retries {
-                return Recorded::Failed(error);
-            }
-            if self.wait(on.stop, attempt).await.is_none() {
-                return Recorded::Stopped;
-            }
-            attempt += 1;
+        let sampled = Sampled::at(self.kernel.time());
+        let recorded = self.kernel.record_any(self.store, book, &sampled);
+        match until(on.stop, recorded).await {
+            None => Recorded::Stopped,
+            Some(Ok(Handled::Applied(_))) => Recorded::Applied,
+            Some(Ok(Handled::Duplicate(..))) => Recorded::Duplicate,
+            Some(Err(Failure::Kernel(error))) => Recorded::Failed(error),
         }
     }
 

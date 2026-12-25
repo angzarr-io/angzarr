@@ -90,12 +90,6 @@ impl Answered {
             Ok(Answer::Refused(rejected)) => Answered::Refused(rejected.refusal_object().clone()),
             Err(Failure::Rejected(never)) => match *never {},
             Err(Failure::Kernel(error)) => kernel(error),
-            Err(failure @ Failure::Downstream { .. })
-            | Err(failure @ Failure::Projection { .. }) => Answered::Failed {
-                status: by_recovery(failure.recovery()),
-                reason: failure.code().to_string(),
-                args: flat(failure),
-            },
         }
     }
 

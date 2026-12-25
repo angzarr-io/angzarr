@@ -9,7 +9,7 @@
 //! Its third-party dependencies beside the wire's (prost) are two:
 //!
 //! - `tracing`: the log seam ([`log`]), so what the kernel accepts or fails
-//!   without a dead letter reaches the application's own subscriber; the
+//!   with nobody to answer reaches the application's own subscriber; the
 //!   router logs through it already, and it builds for
 //!   `wasm32-unknown-unknown`.
 //! - `opentelemetry`, with the `opentelemetry` feature (off by default; its
@@ -104,12 +104,12 @@
 
 mod aggregate;
 mod answer;
+mod attempts;
 mod book;
 mod catalog;
 mod check;
 mod codec;
 mod coordinator;
-mod dead_letter;
 mod digest;
 mod error;
 mod event_handler;
@@ -245,14 +245,13 @@ pub use codec::MessageCodec;
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.
 pub use coded_diagnostic;
-pub use dead_letter::{dead_letter_line, DeadLetterLog, MemoryDeadLetters, DEAD_LETTER_PREFIX};
 pub use digest::Folded;
 pub use error::{
-    class, Class, Downstream, Failure, KernelError, PayloadError, Recovery, ReplayError, Step,
-    StepError, UpcastError, UpcasterUndescribed,
+    class, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, UpcastError,
+    UpcasterUndescribed,
 };
 pub use event_handler::{Answered, EventHandler, Telling};
-pub use event_handlers::{EventHandlers, OnTasks, Pending};
+pub use event_handlers::{EventHandlers, OnTasks};
 pub use failures::RuntimeMemory;
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::catch_up::CatchUpError;
@@ -271,17 +270,16 @@ pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use settings::Settings;
 pub use snapshot_policy::SnapshotPolicy;
 pub use state_cache::StateCache;
-pub use store::Purge;
 pub use store::{
-    Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Position, PositionKey,
-    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store,
-    StoreError, StreamRef, Waiting, Watch, Write, Written,
+    Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
+    Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
+    Purge, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef,
+    Watch, Why, Write, Written,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
 pub use stream::{Envelope, Stream};
-pub use sync::{DeadlinePassed, HandledSync, ProjectorPanicked, DEFAULT_SYNC_DEADLINE};
+pub use sync::{DeadlinePassed, HandledSync, DEFAULT_SYNC_DEADLINE};
 pub use upcast::{UpcastFn, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
 pub use wedge::{
@@ -344,7 +342,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }]));
     samples.extend(boxed(misconfigured_samples()));
     samples.extend(boxed(upcast_samples()));
-    samples.extend(boxed(failure_samples()));
     samples.extend(boxed(handle::catch_up::catch_up_samples()));
     samples.push(Box::new(markup::UnderivedRoot {
         input_type: "toy.wallet.v1.Hold".to_string(),
@@ -378,18 +375,8 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(DeadlinePassed {
         deadline: std::time::Duration::from_millis(250),
     }));
-    samples.push(Box::new(ProjectorPanicked {
-        name: "balances".to_string(),
-        message: "the view is corrupt".to_string(),
-    }));
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
-    samples.push(Box::new(event_handlers::UnfinishedAtShutdown {
-        component: "order-summary".to_string(),
-        streams: "order/1".to_string(),
-        count: 2,
-        saved: 1,
-    }));
     samples
 }
 
@@ -707,24 +694,6 @@ fn upcast_samples() -> Vec<UpcastError> {
         UpcastError::AnswerType {
             from_type: "toy.account.v0.Credited".to_string(),
             answered: "toy.account.v9.Bonus".to_string(),
-        },
-    ]
-}
-
-/// Each [`Failure`] variant with a code of its own.
-fn failure_samples() -> Vec<Failure<WireError>> {
-    vec![
-        Failure::Downstream(Box::new(Downstream {
-            path: Vec::new(),
-            error: StepError::Kernel(KernelError::UnregisteredAggregate {
-                aggregate: sample_aggregate(),
-            }),
-            dead_letters: Vec::new(),
-        })),
-        Failure::Projection {
-            committed: Vec::new(),
-            failures: vec![("balances".to_string(), sample_report())],
-            dead_letters: Vec::new(),
         },
     ]
 }

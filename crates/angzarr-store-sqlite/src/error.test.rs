@@ -183,7 +183,6 @@ fn every_cause_has_this_crates_code_once() {
             code!("another-store"),
             code!("bad-root"),
             code!("bad-identity"),
-            code!("bad-dead-letter-place"),
             code!("bad-installed-on"),
         ]
     );
@@ -339,6 +338,7 @@ fn class_of(error: &StoreError) -> &'static str {
         } => "unwritable",
         StoreError::Lost { .. } => "lost",
         StoreError::Damaged { .. } => "damaged",
+        StoreError::TooLarge { .. } => "too large",
         other => panic!("not a failure to answer: {other:?}"),
     }
 }
@@ -346,7 +346,8 @@ fn class_of(error: &StoreError) -> &'static str {
 /// Decision 14.164's table for the reference adapter (`health.md` §5): a
 /// store's failure is classed by SQLite's whole extended result code, so a
 /// runtime drains for a full disk, restarts for a moved file or a failed
-/// fsync, alerts for damage, and does nothing for contention. A class read
+/// fsync, alerts for damage, tries a write too large no more, and does nothing
+/// for contention. A class read
 /// from the primary byte alone would restart for nothing (a failed fsync is
 /// an IOERR) and drain for a truncated file.
 #[test]
@@ -371,11 +372,13 @@ fn a_failure_is_classed_by_sqlites_extended_result_code() {
         (11, "damaged"),     // SQLITE_CORRUPT
         (267, "damaged"),    // SQLITE_CORRUPT_VTAB
         (26, "damaged"),     // SQLITE_NOTADB
+        (18, "too large"),   // SQLITE_TOOBIG
     ];
     for (code, expected) in table {
         let error = unavailable(Coded(*code));
         let (StoreError::Unavailable { cause, .. }
         | StoreError::Lost { cause }
+        | StoreError::TooLarge { cause }
         | StoreError::Damaged { cause }) = &error
         else {
             panic!("{code}: {error:?}");

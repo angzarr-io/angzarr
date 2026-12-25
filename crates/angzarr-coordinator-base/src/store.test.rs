@@ -130,10 +130,10 @@ fn stream_rows() -> Vec<Row> {
     let stream = format!("account/{ROOT}");
     vec![
         row(
-            StoreError::foreign_row("a", "dead-letter", "b"),
-            "angzarr-ports-store-foreign-row",
+            StoreError::TooLarge { cause: io() },
+            "angzarr-ports-store-too-large",
             Code::Internal,
-            [("owner", "a"), ("row", "dead-letter"), ("of", "b")],
+            [("cause", "angzarr-store-sqlite-io"), ("cause.errno", "5")],
         ),
         row(
             StoreError::discontinuous(cover(), 2, 3),
@@ -321,12 +321,6 @@ fn migration_rows() -> Vec<Row> {
             "angzarr-ports-store-wire-unknown-version",
             Code::DataLoss,
             [("wire", "9")],
-        ),
-        row(
-            StoreError::WireLegacyTransient { dead_letters: 1 },
-            "angzarr-ports-store-wire-legacy-transient",
-            Code::FailedPrecondition,
-            [("dead_letters", "1")],
         ),
     ]
 }

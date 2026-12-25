@@ -296,27 +296,9 @@ impl SnapshotStore for Refusing {
 }
 
 impl angzarr_ports::PositionStore for Refusing {
-    async fn position(
-        &self,
-        key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<angzarr_ports::Position, StoreError> {
+    async fn position(&self, key: angzarr_ports::PositionKey<'_>) -> Result<u64, StoreError> {
         self.refused()?;
         self.store.position(key).await
-    }
-
-    async fn waiting(
-        &self,
-        handler: &str,
-    ) -> Result<
-        Vec<(
-            crate::v1::Cover,
-            angzarr_ports::Position,
-            Vec<angzarr_ports::LetterId>,
-        )>,
-        StoreError,
-    > {
-        self.refused()?;
-        self.store.waiting(handler).await
     }
 }
 
@@ -462,22 +444,26 @@ async fn a_reactors_state_the_medium_refuses_sets_unreadable_until_one_is_answer
     assert!(conditions.readiness().conditions.is_empty());
 }
 
-/// WHY: a start reads the streams each handler waits on. A medium that
-/// refuses that read, unobserved, leaves a runtime that can take none of
-/// them up reporting ready; one answered clears it, as every read does.
+/// WHY: a handler reads its position before it is handed anything. A medium
+/// that refuses that read, unobserved, leaves a runtime whose handlers stand
+/// still reporting ready; one answered clears it, as every read does.
 #[tokio::test]
-async fn the_waiting_streams_the_medium_refuses_set_unreadable_until_answered() {
+async fn a_position_the_medium_refuses_sets_unreadable_until_one_is_answered() {
     use angzarr_ports::PositionStore;
     let (store, conditions) = observed_shared();
+    let key = angzarr_ports::PositionKey {
+        handler: "mailer",
+        stream: StreamRef::main("order", Uuid::from_bytes([1; 16])),
+    };
     let refusal = StoreError::unwritable(cause());
     store.inner().refuse(Some(refusal.clone()));
-    assert_eq!(store.waiting("mailer").await, Err(refusal));
+    assert_eq!(store.position(key).await, Err(refusal));
     assert_eq!(
         conditions.readiness().conditions,
         vec![RuntimeCondition::StoreUnreadable as i32]
     );
     store.inner().refuse(None);
-    assert_eq!(store.waiting("mailer").await, Ok(vec![]));
+    assert_eq!(store.position(key).await, Ok(0));
     assert!(conditions.readiness().conditions.is_empty());
 }
 

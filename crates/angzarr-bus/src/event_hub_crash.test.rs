@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use super::fixture::{ledger, now, Broker, Does, World};
+use super::fixture::{Broker, Does, World};
 
 /// The streams the stories are about.
 const ROOTS: std::ops::RangeInclusive<u8> = 1..=4;
@@ -40,25 +40,27 @@ fn assert_in_order(world: &World, from: impl Fn(u8) -> u64) {
     }
 }
 
-/// Every stream was read to its end, and none waits.
+/// Every stream was read to its end, and no letter is left.
 fn assert_all_handled(world: &World, point: u32) {
     for root in ROOTS {
         let head = world.disk.head(root);
-        let position = world.disk.position(root);
-        assert_eq!(position.next, head, "{root}, dead before {point}");
-        assert_eq!(position.waiting, None, "{root}, dead before {point}");
+        assert_eq!(
+            world.disk.position(root),
+            head,
+            "{root}, dead before {point}"
+        );
+        assert_eq!(world.disk.letter(root), None, "{root}, dead before {point}");
     }
 }
 
-/// Why: 8d.4: a message is answered done only after its position or its mark
-/// is saved, with a crash at every point between. One stream fails twice and
+/// Why: a message is answered done only after its position or a letter is
+/// saved, with a crash at every point between. One stream is away twice and
 /// gets events during its hold and under its running step; one is long; one is
-/// suspended, and released; one is parked, and its letter deleted. Whenever the
-/// process dies, the broker's unanswered messages and the store's marks
-/// together say everything that is owed: started again, with no new event,
-/// every stream is handled to its end.
+/// given up twice. Whenever the process dies, the broker's unanswered messages
+/// and the store's letters together say every stream that is owed; and each of
+/// those is handled to its end with its next event.
 #[test]
-fn a_message_is_answered_done_only_after_its_position_or_its_mark_is_saved() {
+fn a_message_is_answered_done_only_after_its_position_or_a_letter_is_saved() {
     let story = |world: &mut World| {
         let broker = Broker::new(&world.disk);
         let hub = world.start_fed(2);
@@ -70,15 +72,17 @@ fn a_message_is_answered_done_only_after_its_position_or_its_mark_is_saved() {
                 broker.publish(root, sequence);
             }
         };
-        world.ledger.next_on(1, Does::Fails("target-away"));
-        world.ledger.next_on(1, Does::Fails("target-away"));
+        world.ledger.next_on(1, Does::Away("target-away"));
+        world.ledger.next_on(1, Does::Away("target-away"));
         let gate = world.ledger.waits_on(1);
-        world.ledger.pause(3, true);
-        world.ledger.next_on(4, Does::Parks("undecodable"));
+        for _ in 0..2 {
+            world.ledger.next_on(4, Does::GivesUp("bad-event"));
+        }
         for (root, count) in [(1, 2), (2, 150), (3, 2), (4, 1)] {
             publish(world, root, count);
         }
         world.run();
+        broker.send_again();
         for root in [1, 3, 4] {
             publish(world, root, 1);
         }
@@ -89,17 +93,21 @@ fn a_message_is_answered_done_only_after_its_position_or_its_mark_is_saved() {
         world.run();
         drop(gate);
         world.run();
-        world.ledger.pause(3, false);
-        world.disk.delete_letters(4);
-        now(hub.take_up()).expect("read");
-        world.run();
         broker
     };
     at_every_point(story, |world, broker, point| {
-        let positions: Vec<u64> = ROOTS.map(|root| world.disk.position(root).next).collect();
+        let positions: Vec<u64> = ROOTS.map(|root| world.disk.position(root)).collect();
         let hub = world.start_fed(2);
-        now(hub.take_up()).expect("read");
         let _attached = world.attach(&hub, &broker);
+        world.run();
+        for root in ROOTS {
+            let owed = world.disk.position(root) < world.disk.head(root);
+            let said = world.disk.letter(root).is_some();
+            assert_eq!(owed, said, "{root}, dead before {point}");
+            let next = world.disk.head(root);
+            world.disk.commit(root, 1);
+            broker.publish(root, next);
+        }
         world.run();
         world.pass(LONG);
         assert_all_handled(world, point);
@@ -108,86 +116,45 @@ fn a_message_is_answered_done_only_after_its_position_or_its_mark_is_saved() {
     });
 }
 
-/// Why: the same in process, where a commit's teller keeps nothing. What the
-/// marks say at the crash is handled by the next start with no new event; what
-/// they do not say is the accepted cost (ruling 39), and is handled with its
-/// stream's next event. Nothing is in neither.
+/// Why (C-1477): the same in process, where a commit's teller keeps nothing.
+/// Whenever the process dies, the start hands nothing, and each stream's next
+/// event has all that was owed handed, in order: an event waits, and none is
+/// passed over.
 #[test]
-fn in_process_a_crash_loses_nothing_that_was_marked() {
+fn in_process_a_crash_leaves_what_is_owed_to_the_streams_next_event() {
     let story = |world: &mut World| {
         let hub = world.start(1);
-        world.ledger.next_on(1, Does::Fails("target-away"));
+        world.ledger.next_on(1, Does::Away("target-away"));
         world.ledger.next_on(2, Does::StopsAt(3));
-        world.ledger.pause(3, true);
-        world.ledger.next_on(4, Does::Fails("target-away"));
+        world.ledger.next_on(4, Does::GivesUp("bad-event"));
         for (root, count) in [(1, 150), (2, 5), (3, 2), (4, 1)] {
             world.disk.commit(root, count);
         }
         world.run();
         for root in ROOTS {
             world.disk.commit(root, 1);
+            world.run();
         }
         world.pass(Duration::from_secs(1));
-        world.ledger.pause(3, false);
-        now(hub.take_up()).expect("read");
+        for root in ROOTS {
+            world.disk.commit(root, 70);
+        }
         world.run();
-        let stopping = world.pool.spawn_watched(hub.stop());
+        let _stopping = world.pool.spawn_watched(hub.stop());
         world.run();
         for root in ROOTS {
             world.disk.commit(root, 1);
         }
-        if let Some(stopping) = stopping.take() {
-            world.pool.spawn_watched(stopping.mark());
-            world.run();
-        }
     };
     at_every_point(story, |world, (), point| {
-        let marked: Vec<u8> = ROOTS
-            .filter(|root| world.disk.position(*root).waiting.is_some())
-            .collect();
-        let hub = world.start(1);
-        now(hub.take_up()).expect("read");
+        let positions: Vec<u64> = ROOTS.map(|root| world.disk.position(root)).collect();
+        let _hub = world.start(1);
         world.run();
         world.pass(LONG);
-        for root in marked {
-            let position = world.disk.position(root);
-            assert_eq!(position.next, world.disk.head(root), "dead before {point}");
-            assert_eq!(position.waiting, None, "dead before {point}");
-        }
+        assert!(world.ledger.books().is_empty(), "dead before {point}");
         ROOTS.for_each(|root| world.disk.commit(root, 1));
         world.run();
         assert_all_handled(world, point);
+        assert_in_order(world, |root| positions[usize::from(root) - 1]);
     });
-}
-
-/// Why: ruling 75 at its end. With the marks made, a stop leaves nothing to
-/// the accepted cost: every stream with work owed, waiting its turn or
-/// committed while the handler stopped, is handled by the next start alone.
-#[test]
-fn after_a_whole_stop_the_next_start_handles_everything() {
-    let mut world = World::new();
-    let hub = world.start(1);
-    world.ledger.next_on(1, Does::Fails("target-away"));
-    let gate = world.ledger.waits_on(2);
-    world.disk.commit(1, 2);
-    world.disk.commit(2, 2);
-    world.run();
-    world.disk.commit(3, 200);
-    world.run();
-    let stopping = world.pool.spawn_watched(hub.stop());
-    world.run();
-    world.disk.commit(2, 1);
-    world.disk.commit(4, 1);
-    drop(gate);
-    world.run();
-    let stopping = stopping.take().expect("stopped");
-    let left = world.finish(stopping.mark());
-    assert_eq!(left.len(), 4);
-    assert!(left.iter().any(|one| one.stream.cover() == &ledger(4)));
-
-    world.crash();
-    let hub = world.start(1);
-    now(hub.take_up()).expect("read");
-    world.run();
-    assert_all_handled(&world, 0);
 }

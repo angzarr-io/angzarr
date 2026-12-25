@@ -16,8 +16,8 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::Settings;
 use angzarr_embedded::{
-    Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
-    Misconfigured, Recovery, Registry, Sampled, StreamRef, Timestamp, DEAD_LETTER_PREFIX,
+    Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, Misconfigured, Recovery,
+    Registry, Sampled, StreamRef, Timestamp,
 };
 use angzarr_ports::memory::MemoryStore;
 use std::sync::Arc;
@@ -169,8 +169,7 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     host.register(&mut registry).unwrap();
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let rules_version = host
         .handler("player")
         .unwrap()
@@ -226,10 +225,8 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
         .unwrap();
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = angzarr_embedded::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel =
+        angzarr_embedded::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -250,8 +247,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
 }
 
 /// A child's refusal is the aggregate's answer, through the kernel: refused
-/// with its typed refusal whole (decision 14.124), nothing written and
-/// nothing dead-lettered.
+/// with its typed refusal whole (decision 14.124), and nothing written.
 #[test]
 fn a_remote_refusal_is_the_refused_answer() {
     let host = host();
@@ -259,8 +255,7 @@ fn a_remote_refusal_is_the_refused_answer() {
     host.register(&mut registry).unwrap();
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let answer = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Refuse")),
@@ -279,63 +274,35 @@ fn a_remote_refusal_is_the_refused_answer() {
         pages(&store, &cover("player")).is_empty(),
         "nothing written"
     );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
     host.shutdown_blocking();
 }
 
 /// A child's INTERNAL under a code of its own, one the router does not
 /// know, is a bug through the kernel, never a rejection: the router's
-/// error, `Recovery::Bug`, dead-lettered by its code and args.
+/// error, `Recovery::Bug`, with the child's own code and args.
 #[test]
-fn a_remote_internal_failure_under_its_own_code_is_a_dead_lettered_bug() {
+fn a_remote_internal_failure_under_its_own_code_is_a_bug() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let failed = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Break")),
         &sampled(1),
     ))
     .expect_err("failed");
-    assert!(
-        matches!(&failed, Failure::Kernel(KernelError::Router(e)) if e.key == "PLAYER_BROKE"),
-        "{failed:?}"
-    );
-    assert_eq!(failed.recovery(), Recovery::Bug);
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with(DEAD_LETTER_PREFIX), "{}", lines[0]);
-    assert!(
-        lines[0].contains("player: PLAYER_BROKE seat=3"),
-        "the child's own key and args, as answered (decision 14.48): {}",
-        lines[0]
-    );
-    let letters = log.letters();
-    let Some(angzarr_embedded::v1::angzarr_dead_letter::Why::Reason(reason)) =
-        letters[0].why.clone()
-    else {
-        panic!("a reason: {letters:?}");
+    let Failure::Kernel(KernelError::Router(error)) = &failed else {
+        panic!("{failed:?}");
     };
-    assert_eq!(reason.code, "PLAYER_BROKE");
-    assert_eq!(letters[0].source_component, "player");
-    assert_eq!(
-        letters[0].source_component_kind(),
-        angzarr_embedded::v1::ComponentKind::Aggregate,
-        "the child's kind, as its descriptor says"
-    );
-    assert_eq!(letters[0].retry_count, 0, "a fatal bug: never retried");
+    assert_eq!(error.key, "PLAYER_BROKE");
+    assert!(error.to_string().contains("seat=3"), "its args: {error}");
+    assert_eq!(failed.recovery(), Recovery::Bug);
     assert!(
         pages(&store, &cover("player")).is_empty(),
         "nothing written"
-    );
-    assert!(
-        lines[0].contains(&Uuid::from_bytes([1; 16]).to_string()),
-        "the command: {}",
-        lines[0]
     );
     host.shutdown_blocking();
 }
@@ -408,8 +375,7 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     );
 
     let store = MemoryStore::new();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = Kernel::new(Settings::new(registry.clone()).log_with(log.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.SitDown")),

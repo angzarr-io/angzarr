@@ -43,7 +43,7 @@ pub struct ShapeCounts {
     pub unrecognised: u64,
 }
 
-/// What [`probe::detect_wire`](crate::probe::detect_wire) found: the rows of each shape, the dead letters a legacy store holds,
+/// What [`probe::detect_wire`](crate::probe::detect_wire) found: the rows of each shape, the dead letters it holds,
 /// and what the open would refuse, if anything. Nothing was written.
 #[derive(Clone, PartialEq, Debug)]
 pub struct WireDetected {
@@ -227,11 +227,6 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
     detected.refusal = (detected.refusal).or(own.refusal).or(states.refusal);
     legacy.extend(own.legacy.into_iter().map(Legacy::Snapshot));
     detected.dead_letters = rows_of(conn, schema::DeadLetters::Table).await?;
-    if detected.refusal.is_none() && !legacy.is_empty() && detected.dead_letters > 0 {
-        detected.refusal = Some(StoreError::WireLegacyTransient {
-            dead_letters: detected.dead_letters,
-        });
-    }
     Ok(Surveyed { detected, legacy })
 }
 

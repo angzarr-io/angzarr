@@ -1,11 +1,9 @@
 //! A policy's failure on an event it reacts to, dead-lettered: what the
 //! dead letter carries (the trigger, its one why, its retries, the
-//! component), never rendered text. A dead letter is kept by the store and
-//! told to the dead-letter log; "published to angzarr.dlq.{aggregate}" is its
-//! stream's aggregate.
+//! component), never rendered text. A dead letter is kept by the store;
+//! "published to angzarr.dlq.{aggregate}" is its stream's aggregate.
 
-use angzarr_embedded::v1::angzarr_dead_letter::Payload;
-use angzarr_embedded::v1::AngzarrDeadLetter;
+use angzarr_embedded::Letter;
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -13,9 +11,9 @@ use crate::tests::outcomes::{named, reason_of};
 use crate::tests::policy::{internal, locked};
 use crate::tests::world::Coordinator;
 
-/// The one dead letter the log was told of.
-fn the_letter(w: &Coordinator) -> AngzarrDeadLetter {
-    let letters = w.log.letters();
+/// The one dead letter kept.
+fn the_letter(w: &Coordinator) -> Letter {
+    let letters = w.letters();
     assert_eq!(letters.len(), 1, "{letters:?}; answered {:?}", w.answers());
     letters[0].clone()
 }
@@ -103,18 +101,12 @@ async fn delivered_to_policy(w: &mut Coordinator, order: String) {
 }
 
 fn published(w: &mut Coordinator, aggregate: String) {
-    let letter = the_letter(w);
-    let cover = match &letter.payload {
-        Some(Payload::RejectedEvents(book)) => book.cover.clone(),
-        Some(Payload::RejectedCommand(book)) => book.cover.clone(),
-        _ => None,
-    };
-    assert_eq!(cover.map(|c| c.aggregate), Some(aggregate));
+    assert_eq!(the_letter(w).stream.aggregate, aggregate);
     assert!(!w.alerts().is_empty(), "alerted");
 }
 
 fn none_published(w: &mut Coordinator) {
-    assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
+    assert_eq!(w.letters(), []);
 }
 
 /// The args a step lists after a code: `arg name "value"` (quoted, checked

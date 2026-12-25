@@ -10,14 +10,11 @@ use std::pin::Pin;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
-use angzarr_ports::angzarr_proto::v1::{EventBook, EventPage};
+use angzarr_ports::angzarr_proto::v1::EventPage;
 use angzarr_ports::contract::{
-    append, dead_letter, fact_page, main_stream, put_dead_letters, put_snapshot, snapshot,
+    append, fact_page, fails, main_stream, put_failure, put_snapshot, snapshot,
 };
-use angzarr_ports::{
-    DeadLetter, DeadLetterAt, EventStore, Purge, ReadStore, ReadUnit, StreamRef, Write,
-};
+use angzarr_ports::{EventStore, Purge, ReadStore, ReadUnit, StreamRef, Write};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use super::SqliteStore;
@@ -53,17 +50,6 @@ fn past_a_page(marker: &str) -> String {
     format!("{marker}{}", "x".repeat(10_000))
 }
 
-/// A dead letter about `stream`'s event 0, its payload holding `marker`.
-fn letter(stream: StreamRef<'_>, marker: &str) -> DeadLetter {
-    let mut letter = dead_letter(stream, DeadLetterAt::Sequence(0), "mailer", 1);
-    letter.letter.payload = Some(Payload::RejectedEvents(EventBook {
-        cover: Some(stream.to_cover()),
-        pages: vec![fact_page(0, marker)],
-        ..EventBook::default()
-    }));
-    letter
-}
-
 /// Stream 1 with everything a purge removes, each holding its marker (an
 /// event within a page and one past it), and stream 2, which stays.
 async fn filled(store: &SqliteStore) {
@@ -85,7 +71,9 @@ async fn filled(store: &SqliteStore) {
         ..Write::by("mailer")
     };
     store.write(step).await.unwrap();
-    put_dead_letters(store, &[letter(stream(1), LETTER)]).await;
+    let mut failure = fails(stream(1), 0, 1, 1);
+    failure.event = fact_page(0, LETTER);
+    put_failure(store, "mailer", &failure).await.unwrap();
 }
 
 /// Each of the purged stream's markers with the files of the database at

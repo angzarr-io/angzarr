@@ -157,7 +157,6 @@ impl<S: Step> Dispatcher<S> {
         Stopped {
             unhandled: self.lanes.unhandled(),
             lost: self.lost.load(Ordering::Acquire),
-            events: self.events,
         }
     }
 

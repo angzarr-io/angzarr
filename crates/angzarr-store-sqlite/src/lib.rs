@@ -25,7 +25,7 @@
 //! [`Processed`](angzarr_ports::Processed) (the positions a purge never
 //! touches),
 //! [`DeadLetterStore`](angzarr_ports::DeadLetterStore) (dead letters,
-//! durable, written in the step's write: migration 0006),
+//! durable, written in the step's write: migration 0023),
 //! [`RuntimeStore`](angzarr_ports::RuntimeStore) (the runtime's
 //! operational state, its suspensions, in table `runtime_state`, never as
 //! events: migrations 0013 and 0020),

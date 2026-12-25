@@ -17,7 +17,7 @@ use super::fixture::{
     ManualTime, Rig, COMPONENT,
 };
 use super::local_pool::LocalPool;
-use super::{start, Behind, Deadline, Hold, Limits, Stopped};
+use super::{start, Behind, Deadline, Hold, Limits};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -151,7 +151,6 @@ fn a_held_stream_is_tried_again_once_its_delay_has_passed() {
     let hold = Hold {
         failures: 1,
         error: unreachable_target(),
-        target: None,
     };
     let again = Behind {
         stream: ledger(1),
@@ -240,7 +239,6 @@ fn a_book_whose_step_panics_holds_its_stream_with_the_panic() {
     let hold = Hold {
         failures: 1,
         error: CodedError::panicked(),
-        target: None,
     };
     assert_eq!(rig.gated.last_handed().hold, Some(hold));
 }
@@ -489,6 +487,40 @@ fn a_stop_names_the_streams_it_leaves_and_why() {
     assert_eq!(rig.pool.live(), 0);
 }
 
+/// Why: a host gives a stop so much time and no more. A step that waits for
+/// something that never comes, a book's or a call's, is dropped then: its
+/// caller hears that the component stopped, and its stream is still owed.
+#[test]
+fn a_stop_whose_time_is_up_drops_the_steps_that_run_and_owes_their_streams() {
+    let (running, mut rig) = Rig::new(2, 1);
+    rig.gated.book(Book::Waits(9));
+    rig.wrote(1, 3);
+    let mut calls = [2, 3].map(|n| {
+        let mut call = rig.client.call(ledger(n), n.into(), Deadline::NONE);
+        assert!(poll_once(&mut call).is_pending());
+        call
+    });
+    rig.run();
+    let cut = running.cut();
+    let stopped = rig.pool.spawn_watched(running.stop());
+    rig.run();
+    assert!(stopped.take().is_none(), "it waits for its steps");
+
+    cut.fire();
+    rig.run();
+    let left = stopped.take().expect("it waits no longer").unhandled;
+    let owed: Vec<_> = left.iter().map(|b| (&b.stream, b.head)).collect();
+    assert_eq!(owed, [(&ledger(1), 3)]);
+    assert_eq!(rig.gated.dropped(), [2], "the call begun, with the book");
+    calls.each_mut().into_iter().for_each(|call| {
+        let std::task::Poll::Ready(answer) = poll_once(call) else {
+            panic!("its caller waits for nothing");
+        };
+        assert_stopped(Some(answer));
+    });
+    assert_eq!(rig.pool.live(), 0);
+}
+
 /// Why: a host that drops the component without stopping it (an error on its
 /// way up) must not leave its tasks running with nobody to stop them. A
 /// client still held does not keep it alive: it is told.
@@ -526,8 +558,8 @@ fn a_call_and_the_notice_of_the_same_events_do_not_run_side_by_side() {
     assert_eq!(rig.gated.handed(), [(ledger(1), 4)], "one turn, after it");
 }
 
-/// Why: a commit is not the only thing a stream is looked at for: a root
-/// marked before a restart, one released, a broker's message. Its own handle
+/// Why: a commit is not the only thing a stream is looked at for: a
+/// broker's message, a person's request. Its own handle
 /// reaches the one component concerned, as a commit does: with every instance
 /// busy and every place taken, merged, and looked at once.
 #[test]
@@ -639,48 +671,9 @@ fn a_call_that_panics_leaves_the_book_owed_on_its_stream() {
     assert_eq!(rig.gated.handed().len(), 2);
 }
 
-/// The streams `stopped`'s follower has, with their heads.
-fn told_since(mut stopped: Stopped) -> Vec<Touched> {
-    at_once(Box::pin(async move { stopped.events.next().await }))
-}
-
-/// Why: the event handlers stop first and the aggregates after, so an
-/// aggregate that finishes its last call commits an event with no handler
-/// left to hear it. The host marks such a stream only if it is still told.
-#[test]
-fn a_commit_after_the_component_ended_is_in_the_follower_it_gives_back() {
-    let (running, mut rig) = Rig::new(1, 1);
-    let stopped = rig.pool.spawn_watched(running.stop());
-    rig.run();
-    rig.wrote(26, 10);
-
-    let stopped = stopped.take().expect("the stop ended");
-
-    assert!(stopped.unhandled.is_empty());
-    let (stream, head) = (ledger(26), 10);
-    assert_eq!(told_since(stopped), [Touched::at(stream, head)]);
-}
-
-/// Why: a component that ended by itself, its instances dropped, is stopped
-/// by the host some time later. What was committed between must not read as
-/// nothing owed.
-#[test]
-fn a_commit_after_every_instance_was_lost_is_in_the_follower_too() {
-    let (running, mut rig) = Rig::new(1, 1);
-    rig.pool.abort(0);
-    rig.run();
-    rig.wrote(1, 3);
-
-    let stopped = at_once(running.stop());
-
-    let (stream, head) = (ledger(1), 3);
-    assert_eq!(told_since(stopped), [Touched::at(stream, head)]);
-}
-
 /// Why: a store tells of every stream written, and a component reads a few of
 /// them. One it does not read must take no instance, for it would keep the
-/// others waiting at every commit, and must not be named by the stop, for the
-/// host would mark a root the handler never reads. Its own handle is no way
+/// others waiting at every commit, and must not be named by the stop. Its own handle is no way
 /// round it.
 #[test]
 fn a_stream_the_component_does_not_want_takes_no_turn_and_is_not_owed() {

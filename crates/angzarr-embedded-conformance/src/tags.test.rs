@@ -47,20 +47,20 @@ const NO_CORRELATION_READS: Tag = Tag {
     why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are dropped (ruling 352) and answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
 };
 
-/// Dead letters have no administration: a letter is kept and its line is
-/// the alert, and nothing lists, replays or deletes one. A handler's
-/// failures and their operations take its place (rulings 396, 401).
+/// Dead letters have no administration: a letter is kept until its event is
+/// handled, and nothing lists or deletes one, or puts its event back. The
+/// operations on a handler's failures take its place (rulings 396, 401).
 const PENDING_DLQ_ADMIN: Tag = Tag {
     name: "pending_dlq_admin",
     why: "no administration of dead letters is served; the operations on a handler's failures (rulings 396, 401) are not built yet",
 };
 
 /// An ingester's fact that fails is reported and stops its feed until the
-/// next serve, the ingester's position left before the record: nothing is
-/// kept of it, neither a dead letter nor a park mark (ruling 430).
+/// next serve, the ingester's position left before the record: no
+/// dead letter is kept of it (ruling 430).
 const NO_INGESTER_LETTER: Tag = Tag {
     name: "divergence_no_ingester_letter",
-    why: "no fact has a dead letter and no feed a park mark (ruling 430): a fact that fails is reported and stops its feed until the next serve, held by angzarr-embedded's ingester.test.rs",
+    why: "no fact has a dead letter (ruling 430): one that fails is reported and stops its feed until the next serve, held by angzarr-embedded's ingester.test.rs",
 };
 
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
@@ -267,8 +267,7 @@ const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
 };
 
 /// Decision 14.168's event receiver scenarios (event_receiver.feature): built
-/// in angzarr-embedded (the park mark, release with an immediate catch-up, a
-/// park kept across a restart) and held to it by angzarr-embedded's own
+/// in angzarr-embedded and held to it by angzarr-embedded's own
 /// tests (`handle.test.rs`, `event_handler.test.rs`), but their Background (an inventory aggregate
 /// refusing StockShort, an order policy, a fulfillment aggregate and an order
 /// projector) and their steps are not bound by this runner yet.
@@ -277,38 +276,27 @@ const UNBOUND_RECEIVER: Tag = Tag {
     why: "event_receiver.feature's Background and steps (an order policy, a fulfillment aggregate and an order projector over an inventory aggregate) are not bound by this runner yet; angzarr-embedded's own tests hold decision 14.168's receiver rules",
 };
 
-/// Event handlers on their own tasks, fed by one hub: a handler waits on a
-/// stream at a failure that may pass, for as long as it takes, and holds it
-/// at an event that does not decode; what it waited on is marked in its
-/// position and gone on with at a start; its start time; HandleSync through
-/// the same entry; a stop that says what was left; and a letter counted
-/// until its event is dealt with. An App runs them so; this runner starts them
-/// beside one call and stops them after it.
+/// Event handlers on their own tasks, fed by one hub: one stream waiting while
+/// the others go on; its start time; and HandleSync through the same entry. An
+/// App runs them so; this runner starts them beside one call and stops them
+/// after it.
 const UNBOUND_HANDLERS_ON_TASKS: Tag = Tag {
     name: "unbound_handlers_on_tasks",
     why: "this runner starts the event handlers beside one call and stops them after it, so no step keeps one running across a wait, a restart or a stop; tested in angzarr-embedded and angzarr-embedded-host",
 };
 
-/// A letter replayed as its event's whole step and then flagged as
-/// processed, and a refusal's fact whose stream cannot be reached kept as a
-/// letter. The step itself is as the scenarios have it: no event counts as
-/// handled before each of its messages is answered, a refusal's included, and
-/// a refusal callback that fails holds the event (angzarr-embedded's
-/// `direct.test.rs`, `handle_retries.test.rs`). A target that cannot be
-/// reached holds the stream with no letter.
-const PENDING_LETTER_REPLAY: Tag = Tag {
-    name: "pending_letter_replay",
-    why: "a letter is not flagged as processed by its replay, and a target that cannot be reached leaves no letter to replay: its stream is held and handed again; the order of the answers is proved by angzarr-embedded's direct.test.rs",
+/// What becomes of an event its handler failed on: it is tried a few times, or
+/// once where that cannot help, and then its letter holds it, counting every
+/// failure, until the event is handled, with the stream's next event or by a
+/// catch-up, when the letter goes. The pinned spec has a letter replayed,
+/// flagged as processed and deleted by hand, and one kept of a command; the
+/// spec bump that removes these removes this tag.
+const PENDING_LETTER_WORDS: Tag = Tag {
+    name: "pending_letter_until_handled",
+    why: "built, and held by angzarr-embedded's tries.test.rs and direct.test.rs: a letter is its event's, and goes once that is handled; the pinned spec's scenarios replay a letter, flag it as processed or keep one of a command",
 };
 
-/// A command its target does not take, answered as its sender's fault, leaves
-/// one letter: its event's. The kernel's target keeps one of the command too.
-const PENDING_ONE_LETTER: Tag = Tag {
-    name: "pending_one_letter",
-    why: "a command its target answers as a type it does not take leaves the command's letter beside its event's; the event is held and the command sent once",
-};
-
-/// A broker as a feed (NATS): an event settled once handled or marked, read
+/// A broker as a feed (NATS): an event settled once handled or given up, read
 /// again from the store when its bytes are damaged. A broker here is a
 /// server this runner does not have; the rows that need none are bound.
 const PENDING_BROKER_FEED: Tag = Tag {
@@ -361,14 +349,13 @@ const PENDING_MESSAGE_IDS: Tag = Tag {
     why: "an output's id is made from its index in the answer, not from its stream, type and rank, and a client's message with no id is given one made from its bytes, not refused and not known by the fields its type marks",
 };
 
-/// What becomes of a handler that goes on failing: one letter a stream,
-/// counting each failure, put back by itself once it is old enough; no
-/// second call while one hangs; a handler suspended everywhere once too many
-/// of its streams have stopped; and events left unhandled, with no letter,
-/// while what every event needs is away.
+/// What becomes of a handler that goes on failing: its letter's event put back
+/// by itself once it is old enough; no second call while one hangs; a handler
+/// suspended everywhere once too many of its streams have stopped; and events
+/// left unhandled, with no letter, while its own process is away.
 const PENDING_HOLDS: Tag = Tag {
     name: "pending_handler_holds",
-    why: "not built: a letter counting each failure and put back by its age, no second call while one hangs, a handler suspended everywhere at a number of stopped streams, and no letter while what every event needs is away",
+    why: "not built: a letter's event put back by its age, no second call while one hangs, a handler suspended everywhere at a number of stopped streams, and no letter while the handler's own process is away",
 };
 
 /// A subject's sensitive values shredded, the event that tells each handler
@@ -378,11 +365,12 @@ const PENDING_SHRED: Tag = Tag {
     why: "not built: no value is sealed for a subject in the kernel, so nothing is shredded and no key store is asked",
 };
 
-/// The saved list of streams a handler has not finished, from which a start
-/// goes on with no later event needed.
-const PENDING_UNFINISHED: Tag = Tag {
-    name: "pending_unfinished_streams",
-    why: "not built: no list of unfinished streams is saved, so a stream left behind by a crash is looked at when its next event arrives or a person asks",
+/// A start hands no handler anything and saves no list of what is unfinished
+/// (ruling 423): a stream left behind, by a crash or a stop, is handed with its
+/// next event, or by a catch-up. The pinned spec has a start go on by itself.
+const NOTHING_AT_A_START: Tag = Tag {
+    name: "divergence_nothing_at_a_start",
+    why: "a start hands no handler anything (ruling 423): what a crash or a stop left on a stream is handed with its next event or by a catch-up, and the pinned spec's scenarios ask for no later event",
 };
 
 /// A projector's entry for a stream, kept by the platform: looked up, made
@@ -412,12 +400,6 @@ const PENDING_UNTYPED_OUTPUT: Tag = Tag {
     why: "an output whose payload names no type is sent, for its destination to refuse; it does not yet refuse the answer it is in before anything is sent",
 };
 
-/// An alert with no letter for a client's message that fails for good.
-const PENDING_CLIENT_ALERT: Tag = Tag {
-    name: "pending_client_alert",
-    why: "a client's command that fails for good leaves a dead letter, whose line is the alert, and a client's fact leaves neither; an alert with no letter is not built for either",
-};
-
 /// Ruling 419: an operator catches a handler up, and has no call that says
 /// which streams it is behind on.
 const NO_BEHIND_LIST: Tag = Tag {
@@ -438,9 +420,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1229", UNBUILT_ADMIN_APPLICATION),
     ("C-1473", PENDING_PURGE),
     // answer_declarations.feature
-    ("C-1089#2", PENDING_CLIENT_ALERT),
     ("C-1089#5", NO_NAMED_CAUSE),
-    ("C-1089#8", PENDING_CLIENT_ALERT),
+    ("C-1089#8", UNBOUND),
     // catch_up.feature
     ("C-1214", NO_BEHIND_LIST),
     ("C-1219#1", NO_BEHIND_LIST),
@@ -453,8 +434,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
     ("C-0958", UNBOUND),
-    ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1478", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1477", PENDING_LETTER_WORDS),
+    ("C-1478", NOTHING_AT_A_START),
     ("C-1479", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
@@ -508,7 +489,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1064", PENDING_PURGE),
     ("C-1722", PENDING_PURGE),
     // event_receiver.feature
-    ("C-1239", UNBOUND_RECEIVER),
+    ("C-1239", PENDING_LETTER_WORDS),
     ("C-1238", UNBOUND_RECEIVER),
     ("C-0838", UNBOUND),
     // fact_flow.feature
@@ -523,7 +504,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0786#8", UNBOUND),
     ("C-0786#9", UNBOUND),
     ("C-0786#10", UNBOUND),
-    ("C-1714", UNBOUND),
     ("C-1124#1", UNBOUND_COMPONENT_TASKS),
     ("C-1124#2", UNBOUND),
     ("C-1530", UNBOUND),
@@ -531,18 +511,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1600", UNBOUND),
     // handler_failure.feature
     ("C-1456", UNBOUND),
-    ("C-1158", PENDING_HOLDS),
-    ("C-1159", PENDING_HOLDS),
+    ("C-1159", PENDING_LETTER_WORDS),
     ("C-1160", SPACED_PLACEHOLDER),
     ("C-1519", PENDING_REMOTE_FEED),
-    ("C-1485", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1715", PENDING_HOLDS),
+    ("C-1485", PENDING_LETTER_WORDS),
+    ("C-1715", NOTHING_AT_A_START),
     ("C-1538", PENDING_HOLDS),
-    ("C-1166", SPACED_PLACEHOLDER),
-    ("C-1165#1", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1165#2", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1165#3", UNBOUND),
-    ("C-1526", UNBOUND),
+    ("C-1166", PENDING_LETTER_WORDS),
+    ("C-1165#1", UNBOUND),
+    ("C-1526", PENDING_LETTER_WORDS),
     ("C-1547", PENDING_HOLDS),
     ("C-1725", PENDING_HOLDS),
     ("C-1716", PENDING_HOLDS),
@@ -581,11 +558,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0656#8", UNBOUND),
     ("C-0656#9", UNBOUND),
     ("C-1364", PENDING_MESSAGE_IDS),
-    ("C-1453#2", PENDING_ONE_LETTER),
     ("C-0992#2", UNBOUND),
     ("C-0992#3", UNBOUND),
     ("C-0992#4", PENDING_UNTYPED_OUTPUT),
-    ("C-1167#6", PENDING_ONE_LETTER),
     ("C-1437", PENDING_PURGE),
     ("C-1724", PENDING_PURGE),
     ("C-1349", PENDING_PURGE),
@@ -596,13 +571,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1487#2", PENDING_PURGE),
     ("C-1487#3", PENDING_PURGE),
     ("C-1487#4", PENDING_PURGE),
-    ("C-1488", PENDING_LETTER_REPLAY),
+    ("C-1488", PENDING_LETTER_WORDS),
     ("C-1726", PENDING_PURGE),
     ("C-1495#2", PENDING_MESSAGE_IDS),
     // policy_refusal.feature
+    ("C-0981", PENDING_LETTER_WORDS),
     ("C-0979#3", PENDING_REACTOR_STATE),
     ("C-1489#3", UNBOUND),
-    ("C-1521", PENDING_LETTER_REPLAY),
+    ("C-1521", PENDING_LETTER_WORDS),
     // processed_state.feature
     ("C-0880", PENDING_PURGE),
     ("C-0881", PENDING_PURGE),
@@ -637,9 +613,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1711", PENDING_ENTRIES),
     ("C-1439", PENDING_REACTOR_STATE),
     // readiness.feature
-    ("C-1138", PENDING_HOLDS),
+    ("C-1138", PENDING_LETTER_WORDS),
     ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1500", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1500", PENDING_LETTER_WORDS),
     ("C-1501", UNBOUND_SUSPENSION),
     ("C-1523", PENDING_HOLDS),
     ("C-1540", PENDING_HOLDS),
@@ -673,17 +649,17 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1190", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1191", UNBOUND_RUNTIME_HEALTH),
     ("C-1192", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1193", PENDING_UNFINISHED),
+    ("C-1193", NOTHING_AT_A_START),
     ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1199", UNBOUND_RUNTIME_HEALTH),
     ("C-1200", NO_READINESS_WATCH),
-    ("C-1504", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1539", PENDING_UNFINISHED),
-    ("C-1541", PENDING_UNFINISHED),
-    ("C-1542", PENDING_UNFINISHED),
-    ("C-1545", PENDING_UNFINISHED),
+    ("C-1504", NOTHING_AT_A_START),
+    ("C-1539", NOTHING_AT_A_START),
+    ("C-1541", NOTHING_AT_A_START),
+    ("C-1542", NOTHING_AT_A_START),
+    ("C-1545", NOTHING_AT_A_START),
     ("C-1548", PENDING_PURGE),
     // state_building.feature
     ("C-0283", UNBOUND_FOLD),

@@ -9,7 +9,7 @@
 //! no cross-stream unit, and a step-scoped one is "just write").
 //! A handling step makes ONE atomic [`EventStore::write`]: optionally one
 //! stream's events at an expected length, with the step's positions,
-//! its reactor's state and dead letters, landing together or
+//! its reactor's state and the event it failed on, landing together or
 //! not at all. No transaction is held open; a race is caught by the expected length ([`StoreError::Conflict`]).
 //! A step's dedup lookups ([`EventStore::find_command`]) come before its
 //! write; its snapshot, when one is due, is in it ([`Append::snapshot`]).
@@ -18,10 +18,12 @@
 //! trait per capability, so a store that lacks one is honest by type.
 
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot};
+use angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
+use angzarr_proto::Any;
 use prost_types::Timestamp;
 
 use crate::error::StoreError;
@@ -35,11 +37,9 @@ use crate::stream::{Head, PositionKey, Slice, StreamRef};
 /// holding one component's rows only.
 ///
 /// **Owner-scoped.** A write names its `owner`, the component whose step
-/// it is, and every row in it is that component's: its marks are its own
-/// positions (keyed by its name, so another's is unrepresentable), and each
-/// dead letter's `source_component` is it. A write holding another
-/// component's letter is refused [`StoreError::ForeignRow`],
-/// landing nothing. Reads cross components; writes never do.
+/// it is, and every row in it is that component's, keyed by its name: its
+/// marks are its own positions, a failure its own dead letter. Another's row
+/// is unrepresentable. Reads cross components; writes never do.
 ///
 /// **Conditional marks.** Each [`Mark`] states the position it expects to
 /// replace; a stored position that differs refuses the whole write
@@ -61,26 +61,12 @@ pub struct Write<'a> {
     /// The owner's positions the step moves: each on a stream it consumes
     /// (any stream, in any edition), from the mark it read.
     pub marks: &'a [Mark<'a>],
-    /// The step's dead letters, each the owner's (its `source_component`):
-    /// what it gave up on, kept with the position it moved past (owner
-    /// ruling Q5, 2026-10-31: in the same atomic write). One under a key
-    /// already kept leaves the kept letter unchanged and adds nothing
-    /// (keep-first, decision 14.162; [`DeadLetter::key`]): a deleted letter
-    /// frees its key. A letter about
-    /// a malformed stream refuses the write ([`StoreError::MalformedStream`]).
-    /// A store that keeps no dead letters (no [`DeadLetterStore`]) lands the
-    /// rest of the write and drops them: the writer has them already.
-    pub dead_letters: &'a [DeadLetter],
-    /// The streams the step parks (decision 14.168; event-receivers.md
-    /// §5), each by one of its own `dead_letters`: the letter is added to
-    /// the owner's park mark on the stream (the letter kept under its key
-    /// when one is kept already, keep-first). PARK is state the
-    /// coordinator writes at the failure, never read from a letter's key
-    /// or what it holds. What the owner's position says of the stream is the
-    /// write's own mark's to say ([`Mark::waiting`]). A store that keeps no
-    /// dead letters keeps no park mark either, and drops these with the
-    /// letters.
-    pub parks: &'a [Park<'a>],
+    /// The event the step failed on, its few tries spent: the dead letter of
+    /// it, kept ([`Letter`]). It is the opposite of a mark: the owner's
+    /// position stays where it is, at that event. A store that keeps no dead
+    /// letters (no [`DeadLetterStore`]) lands the rest of the write and drops
+    /// it: the writer has it already.
+    pub failure: Option<FailedEvent<'a>>,
     /// The owner's state (a reactor's) on a stream it reacts to, as the
     /// step leaves it: it replaces the one kept for the owner on that
     /// stream ([`SnapshotStore::read_reactor_state`]), landing with the
@@ -128,12 +114,32 @@ pub struct ReactorState {
     pub state: Option<Snapshot>,
 }
 
-/// A stream a write's owner parks, by one of the write's letters: its
-/// index in [`Write::dead_letters`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Park<'a> {
+/// A write's owner failed on the event at `position` of `stream`, where it
+/// stands and stays: the event is its dead letter there from now on, or, one
+/// being kept already, that letter counts these tries and says why it failed
+/// latest ([`Letter`]).
+///
+/// Landed only while the owner stands at `position`, the write's own marks
+/// made ([`StoreError::PositionMoved`] otherwise): another copy of it may have
+/// handled the event meanwhile, and then nothing is owed. And only while the
+/// event is there: a purge that deleted it leaves the position, so a failure
+/// that comes after it is refused the same way, at the tombstone's sequence,
+/// and brings no byte of the event back.
+#[derive(Clone, Copy, Debug)]
+pub struct FailedEvent<'a> {
     pub stream: StreamRef<'a>,
-    pub letter: usize,
+    /// The owner's position: the sequence of the event it failed on.
+    pub position: u64,
+    /// What kind of component the owner is.
+    pub handler_kind: ComponentKind,
+    /// The event as the store has it, whichever page the cause is about.
+    pub event: &'a EventPage,
+    /// How often it was tried in this step.
+    pub tries: NonZeroU32,
+    /// Why the first of these tries failed; kept only by a new letter.
+    pub first: &'a LetterFailure,
+    /// Why the last of them did.
+    pub latest: &'a LetterFailure,
 }
 
 /// One stream's pages at the length the writer expects it to have, and its
@@ -155,31 +161,29 @@ pub struct Append<'a> {
 /// ([`StoreError::PositionMoved`] otherwise). `next` 0 forgets it, and with
 /// it the owner's state on the stream ([`Write::reactor_state`]), which is
 /// of what it did below that position; one the same write carries lands
-/// after. A mark that keeps the owner at 0, waiting, moves nothing and
-/// forgets nothing ([`Mark::forgets`]).
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// after.
+///
+/// A mark that moves the position takes the owner's dead letter on the stream
+/// with it ([`Letter`]), in the same write: the letter is there exactly as
+/// long as its event is not handled.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Mark<'a> {
     pub stream: StreamRef<'a>,
     pub expected: u64,
     pub next: u64,
-    /// What the position says of the owner's wait once this lands, whatever
-    /// it said before: `None` once the owner has handled the stream to its
-    /// end, and nothing is owed. One write for every feed and every cause: a
-    /// failed attempt is `next` as `expected`, with the failure's code, so
-    /// it lands only on a stream no other instance has moved. A step that
-    /// moved without reaching the end, a reset and a person moving past an
-    /// event leave [`Waiting::Unfinished`]; a write that parks the stream
-    /// ([`Write::parks`]) says why. It is the last word of its write: a
-    /// letter the same write removes changes nothing of it.
-    pub waiting: Option<Waiting>,
 }
 
 impl Mark<'_> {
     /// Whether it forgets the position, and with it the owner's state on
-    /// the stream: it puts the owner back at the start. A failure at a
-    /// stream's first event leaves the owner at 0 and forgets nothing.
+    /// the stream: it puts the owner back at the start. One that leaves it at
+    /// 0, where it was, forgets nothing.
     pub fn forgets(&self) -> bool {
-        self.next == 0 && (self.expected > 0 || self.waiting.is_none())
+        self.next == 0 && self.expected > 0
+    }
+
+    /// Whether it moves the position, forward or back.
+    pub fn moves(&self) -> bool {
+        self.next != self.expected
     }
 }
 
@@ -190,8 +194,7 @@ impl<'a> Write<'a> {
             owner,
             events: None,
             marks: &[],
-            dead_letters: &[],
-            parks: &[],
+            failure: None,
             reactor_state: None,
         }
     }
@@ -223,19 +226,6 @@ impl<'a> Write<'a> {
             ..Write::by(owner)
         }
     }
-
-    /// The first row of another component in it, refused
-    /// [`StoreError::ForeignRow`]: a dead letter whose component is not the
-    /// owner. Every store checks a
-    /// write with this before it lands any of it.
-    pub fn foreign_row(&self) -> Result<(), StoreError> {
-        let mut letters =
-            (self.dead_letters.iter()).map(|letter| letter.letter.source_component.as_str());
-        match letters.find(|of| *of != self.owner) {
-            Some(of) => Err(StoreError::foreign_row(self.owner, "dead-letter", of)),
-            None => Ok(()),
-        }
-    }
 }
 
 /// What a write answers.
@@ -257,7 +247,7 @@ pub struct Written {
 /// differing in any part are two streams, each reading its own events, and
 /// one with none reads empty.
 ///
-/// A handler's position, what it waits on beside it and a reactor's state
+/// A handler's position, its dead letter and a reactor's state
 /// are its own records and only refer to a stream, which another store may
 /// hold: none is refused for the events this store has.
 pub trait EventStore: MaybeSend + MaybeSync {
@@ -265,10 +255,11 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// stream not at `expected` ([`StoreError::Conflict`]); pages whose
     /// sequences do not run on from `expected`
     /// ([`StoreError::Discontinuous`]); a mark whose stored position is not
-    /// the one it expects ([`StoreError::PositionMoved`]); a reactor's
+    /// the one it expects, or a failure at another place than the owner's
+    /// ([`StoreError::PositionMoved`]); a reactor's
     /// state whose stored version is not the one it expects
-    /// ([`StoreError::ReactorStateMoved`]); a row of a
-    /// component other than its owner ([`StoreError::ForeignRow`]). An empty page
+    /// ([`StoreError::ReactorStateMoved`]); more than the store takes at once
+    /// ([`StoreError::TooLarge`]). An empty page
     /// list checks `expected` and writes no event; a snapshot it carries
     /// lands ([`Append::snapshot`]).
     fn write(
@@ -349,17 +340,6 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// a write of this process holds: the unit the wedge bound is a
     /// multiple of (decision 14.164). By default none.
     fn lock_wait(&self) -> Option<std::time::Duration> {
-        None
-    }
-
-    /// The reads of the dead letters the store keeps, when it keeps them
-    /// ([`DeadLetterStore`]): what a runtime holding the store as a plain
-    /// [`Store`] reads a handler's parked streams through (decision
-    /// 14.163: the letter at a handler's position parks its stream). By
-    /// default none, and nothing is parked: a store that keeps no letter
-    /// holds no stream by one. A store that keeps letters offers them (the
-    /// `dead_letters` contract holds it to).
-    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
         None
     }
 
@@ -466,100 +446,14 @@ pub trait SnapshotStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<crate::ReactorState, StoreError>> + MaybeSend;
 }
 
-/// Where a handler is on a stream: the next sequence it has yet to handle,
-/// 0 until written, and whether it waits there. What was never written is
-/// the default.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Position {
-    pub next: u64,
-    /// `None` while the handler is not known to owe the stream anything.
-    pub waiting: Option<Waiting>,
-}
-
-impl Position {
-    /// Whether it says anything a position never written does not: what a
-    /// store exports, imports and counts as a row it holds.
-    pub(crate) fn says_anything(&self) -> bool {
-        self.next > 0 || self.waiting.is_some()
-    }
-}
-
-/// Why a handler is not moving on a stream, saved beside its position so
-/// that a start finds it, whatever feeds the handler.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Waiting {
-    /// Work is owed on the stream, and nothing of its own is wrong.
-    Unfinished,
-    /// The stable code of the failure that stopped the handler there, and
-    /// no more: a message or an argument can quote an event's content, and
-    /// a purge must not leave that behind. No failure has an empty code: a
-    /// store keeps one as [`Waiting::Unfinished`].
-    Failed(String),
-    /// A failure of the aggregate `target`, which the handler's step on the
-    /// stream needs and could not have: its stable code, and no more, as
-    /// [`Waiting::Failed`]'s. An aggregate with no name is none: a store
-    /// keeps that as [`Waiting::Failed`].
-    Target { code: String, target: String },
-}
-
-impl Waiting {
-    /// How a store or a file spells it: a failure's code, and an unfinished
-    /// stream's empty one.
-    pub fn code(&self) -> &str {
-        match self {
-            Waiting::Unfinished => "",
-            Waiting::Failed(code) | Waiting::Target { code, .. } => code,
-        }
-    }
-
-    /// The aggregate whose failure it is, where the failure is not the
-    /// handler's own.
-    pub fn target(&self) -> Option<&str> {
-        match self {
-            Waiting::Target { target, .. } => Some(target),
-            Waiting::Unfinished | Waiting::Failed(_) => None,
-        }
-    }
-
-    /// What `code` spells ([`Waiting::code`]), a failure of `target`'s
-    /// where one is named ([`Waiting::target`]).
-    pub fn of(code: &str, target: Option<&str>) -> Waiting {
-        let code = code.to_string();
-        match target.filter(|target| !target.is_empty()) {
-            _ if code.is_empty() => Waiting::Unfinished,
-            Some(target) => Waiting::Target {
-                code,
-                target: target.to_string(),
-            },
-            None => Waiting::Failed(code),
-        }
-    }
-}
-
-/// Where each handler is on each stream, and where it waits. Positions are
-/// written only in a [`Write`] of their handler's, each conditional on the
-/// mark it replaces ([`Mark`]), but for one change a store makes itself:
-/// when the last letter that parks a stream for a handler leaves its park
-/// mark ([`DeadLetterStore::park_mark`]), by a removal, a
-/// drain or a purge, the handler's position there is left
-/// [`Waiting::Unfinished`] in the same commit, whatever it said and whether
-/// or not one was written, so a crash before the stream is handled again
-/// loses nothing. A letter that leaves others behind changes nothing of it.
+/// Where each handler is on each stream: the next sequence it has yet to
+/// handle, 0 until written. Positions are written only in a [`Write`] of
+/// their handler's, each conditional on the position it replaces ([`Mark`]).
 pub trait PositionStore: MaybeSend + MaybeSync {
     fn position(
         &self,
         key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<Position, StoreError>> + MaybeSend;
-
-    /// Every stream `handler` waits on, in [`StreamRef`]'s order: its
-    /// position there, and the letters that park it, by id, ascending (none
-    /// for one no person is awaited on, and from a store that keeps no
-    /// letters). What a start carries on with:
-    /// its cost is the streams waiting, never the streams handled.
-    fn waiting(
-        &self,
-        handler: &str,
-    ) -> impl Future<Output = Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError>> + MaybeSend;
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
 /// Every base port at once.
@@ -593,10 +487,7 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 /// removed any (nothing after the tombstone is a no-op answering 0); the
 /// old tombstones are kept. Its own call. The positions on the stream stay
 /// ([`Processed`]): sequences do not restart, so they stay true, and the
-/// tombstone is the next event of a handler at its position. What a
-/// position says of a wait ([`Position::waiting`]) stays with it, holding
-/// nothing of the event, but where the letters deleted were the last to
-/// park the stream: it is then [`Waiting::Unfinished`]. This
+/// tombstone is the next event of a handler at its position. This
 /// supersedes decision 14.68, by which a purge deleted the stream whole
 /// and a driver found it gone by its listing.
 ///
@@ -738,8 +629,7 @@ pub trait ListStreams: MaybeSend + MaybeSync {
 /// sequences, so the record stays true and the handler is handed the
 /// stream's tombstone next. It answers every stream whose position for `handler` is
 /// above 0 (0 is no position: what an unwritten or forgotten one reads
-/// as; a handler stopped at a stream's first event is at 0 too, and is found by
-/// [`PositionStore::waiting`]), with that position, in [`ListStreams`]' order: by aggregate, then main
+/// as), with that position, in [`ListStreams`]' order: by aggregate, then main
 /// first, then by edition and root. A distributed coordinator keeps it
 /// durably; a driver may hold one of its own in memory.
 pub trait Processed: MaybeSend + MaybeSync {
@@ -751,134 +641,72 @@ pub trait Processed: MaybeSend + MaybeSync {
 
 // ============================================================ dead letters
 
-/// Where on its stream a dead letter is: the event it is about, by its
-/// sequence (a policy's trigger, a projector's events), or the input to
-/// the stream it is about, by its id (`Command`: a command's id, or a
-/// parked fact's).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum DeadLetterAt {
-    Sequence(u64),
-    Command(Uuid),
-}
-
-/// A dead letter's identity: the stream it is about, where on it, and the
-/// component that could not take it (two policies on one event each keep
-/// their own). Ordered by stream, then place, then component: the order a
-/// stream's letters are read in. There is no order across streams.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct DeadLetterKey<'a> {
-    pub stream: StreamRef<'a>,
-    pub at: DeadLetterAt,
-    pub component: &'a str,
-}
-
-/// One dead letter as a store keeps it: angzarr's `AngzarrDeadLetter`
-/// whole, the stream it is about and where on it. Its component is the
-/// letter's `source_component`.
-#[derive(Clone, PartialEq, Debug)]
-pub struct DeadLetter {
-    pub stream: Cover,
-    pub at: DeadLetterAt,
-    pub letter: AngzarrDeadLetter,
-}
-
-impl DeadLetter {
-    /// Its identity. A stream that is no stream is
-    /// [`StoreError::MalformedStream`].
-    pub fn key(&self) -> Result<DeadLetterKey<'_>, StoreError> {
-        Ok(DeadLetterKey {
-            stream: StreamRef::try_from(&self.stream)?,
-            at: self.at,
-            component: &self.letter.source_component,
-        })
-    }
-}
-
-/// Where a letter about no stream is kept: an ingester's fact with no root
-/// names no stream, and nothing in the store led to it. It is kept here, at
-/// the fact's id ([`DeadLetterAt::Command`]), under its ingester: its
-/// failure's identity, the no-origin form of a letter's key. No aggregate
-/// is named `""`, so no stream's letters are ever these.
-pub const NO_ORIGIN: StreamRef<'static> = StreamRef::main("", Uuid::nil());
-
 /// A kept letter's id, given by the store when it first keeps the letter
-/// and never given to another, a deleted one's included (decision 14.162: a
-/// store-assigned row number). It follows its failure's identity, its
-/// [`DeadLetterKey`]: a letter raised again under a key already kept is
-/// that letter, its id unchanged (keep-first), and a letter kept anew
-/// after a delete is a new one, under a new id. Ids grow in the order
-/// letters are first kept.
+/// and never given to another, one that is gone included. Ids grow in the
+/// order letters are first kept.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct LetterId(pub u64);
 
-/// A letter as the store keeps it: its id, the letter, and the stream it parks for its component (its
-/// `source_component`), while it does: it is in that stream's park mark
-/// (decision 14.168).
+/// Why a try of an event failed, and when.
 #[derive(Clone, PartialEq, Debug)]
-pub struct KeptLetter {
-    pub id: LetterId,
-    pub letter: DeadLetter,
-    pub parks: Option<Cover>,
+pub struct LetterFailure {
+    pub at: Timestamp,
+    pub why: Why,
 }
 
-/// Opt-in: dead letters kept, durably where the store is: written only in
-/// a [`Write`], with the step that gave up on them, then read and drained
-/// per stream or by key. Ordering is per stream only: a stream's letters
-/// in key order ([`DeadLetterKey`]), and nothing orders one stream's
-/// against another's. A letter about an edition stream is that stream's,
-/// never main's. A [`Purge`] of a stream removes its letters with its other
-/// rows.
+/// The cause of a failure, never text (decision 14.37): exactly one of the
+/// two.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Why {
+    /// A key and its args.
+    Reason(Diagnostic),
+    /// A transport's own why, packed, its key implied by its type.
+    Transport(Any),
+}
+
+impl Why {
+    /// How a store spells which of the two it is.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Why::Reason(_) => "reason",
+            Why::Transport(_) => "transport",
+        }
+    }
+}
+
+/// A dead letter: the event a handler failed on and stands at. There is one
+/// for a handler and a stream at most, for the handler goes no further there:
+/// what fails again is the same event. It goes with the event handled
+/// ([`Mark`]), or purged ([`Purge`]).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Letter {
+    pub id: LetterId,
+    /// The handler's registered name.
+    pub handler: String,
+    pub handler_kind: ComponentKind,
+    pub stream: Cover,
+    /// The event as it was written; its sequence is the handler's position.
+    pub event: EventPage,
+    /// How many tries failed, over every step that did.
+    pub failures: u32,
+    pub first: LetterFailure,
+    pub latest: LetterFailure,
+}
+
+/// Opt-in: dead letters kept, durably where the store is. They are written
+/// only by a step that failed ([`Write::failure`]), and removed only by what
+/// ends them ([`Letter`]).
 pub trait DeadLetterStore: MaybeSend + MaybeSync {
-    /// Every letter about `stream`, in key order.
-    fn dead_letters(
-        &self,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend;
-
-    /// The letter of `key`, if one is kept.
-    fn dead_letter(
-        &self,
-        key: DeadLetterKey<'_>,
-    ) -> impl Future<Output = Result<Option<DeadLetter>, StoreError>> + MaybeSend;
-
-    /// Every stream of `aggregate` a letter is about, in every edition, in
-    /// [`StreamRef`]'s order, each once.
-    fn dead_lettered(
-        &self,
-        aggregate: &str,
-    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
-
-    /// Every letter about `stream`, in key order, removed as it is read:
-    /// one atomic take.
-    fn drain_dead_letters(
-        &self,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend;
-
-    /// Remove the letters of `keys`. A key with no letter is no error.
-    /// Returns how many were removed.
-    fn remove_dead_letters(
-        &self,
-        keys: &[DeadLetterKey<'_>],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
-
-    /// Every letter kept, on every stream and edition and the no-origin
-    /// place ([`NO_ORIGIN`]), in id order: those after `after` (from the
+    /// The letters of `handler` (of every one, with none) on `stream` (on
+    /// every one, with none), by id, ascending: those after `after` (from the
     /// first with none), at most `limit`.
-    fn kept_letters(
+    fn letters(
         &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
         after: Option<LetterId>,
         limit: usize,
-    ) -> impl Future<Output = Result<Vec<KeptLetter>, StoreError>> + MaybeSend;
-
-    /// `owner`'s park mark on `stream`: the letters parking it, by id,
-    /// ascending; empty when it is not parked. A letter leaves the mark
-    /// when it is removed, drained or purged.
-    fn park_mark(
-        &self,
-        owner: &str,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<LetterId>, StoreError>> + MaybeSend;
+    ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -899,12 +727,11 @@ pub enum ExportRow {
     },
     /// The stream's snapshot: an encoded `Snapshot`.
     Snapshot { stream: Cover, stored: Vec<u8> },
-    /// A handler's position on the stream, above 0 or waiting (at 0 and
-    /// waiting on nothing is no position: [`Processed`]).
+    /// A handler's position on the stream, above 0.
     Position {
         stream: Cover,
         handler: String,
-        position: Position,
+        next: u64,
     },
     /// A reactor's state on the stream ([`Write::reactor_state`]): an
     /// encoded `Snapshot`.
@@ -913,16 +740,10 @@ pub enum ExportRow {
         reactor: String,
         stored: Vec<u8>,
     },
-    /// A dead letter about the stream, where on it, and its component: an
-    /// encoded `AngzarrDeadLetter`, with its id. A letter about no stream is [`NO_ORIGIN`]'s.
+    /// A dead letter, and its event as stored: an encoded `EventPage`.
     DeadLetter {
-        stream: Cover,
-        at: DeadLetterAt,
-        component: String,
+        letter: Box<Letter>,
         stored: Vec<u8>,
-        id: LetterId,
-        /// The stream it parks for its component, while it does.
-        parks: Option<Cover>,
     },
     /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
     /// runtime's operational state, which an export carries (decision
@@ -938,10 +759,10 @@ pub enum ExportRow {
 ///
 /// **The order.** One stream at a time, in [`StreamRef`]'s order (by
 /// aggregate, then main first, then each edition by name, then root), every
-/// stream holding any row: events, a snapshot, a position above 0 or
-/// waiting, a reactor's state or a dead letter. Within a stream: its pages by
+/// stream holding any row: events, a snapshot, a position above 0, a
+/// reactor's state or a dead letter. Within a stream: its pages by
 /// sequence, then its snapshot, then the positions on it by handler, then
-/// the reactors' states on it by reactor, then the dead letters about it in key order ([`DeadLetterKey`]). Then the suspensions in
+/// the reactors' states on it by reactor, then the dead letters on it by handler. Then the suspensions in
 /// place, in their order ([`Suspension`]), from a store that keeps them
 /// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
@@ -968,12 +789,11 @@ pub enum ImportRow {
     /// The stream's snapshot.
     Snapshot { stream: Cover, snapshot: Snapshot },
     /// A handler's position on the stream: no owner and no [`Mark`], as it
-    /// was; a later write moves it from there. At 0 and waiting on nothing
-    /// is none.
+    /// was; a later write moves it from there. At 0 is none.
     Position {
         stream: Cover,
         handler: String,
-        position: Position,
+        next: u64,
     },
     /// A reactor's state on the stream, as it was.
     ReactorState {
@@ -981,10 +801,9 @@ pub enum ImportRow {
         reactor: String,
         state: Snapshot,
     },
-    /// A dead letter, under its own key ([`DeadLetter::key`]) and its own
-    /// id: a letter kept after the import is given an id
-    /// above every imported one.
-    DeadLetter(Box<KeptLetter>),
+    /// A dead letter, under its own id: a letter kept after the import is
+    /// given an id above every imported one.
+    DeadLetter(Box<Letter>),
     /// A suspension, put in place as it was: landed only by a store that
     /// keeps the runtime's operational state
     /// ([`RuntimeStore`](crate::RuntimeStore)), refused
@@ -1085,9 +904,6 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     fn lock_wait(&self) -> Option<std::time::Duration> {
         (**self).lock_wait()
     }
-    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
-        (**self).letter_reads()
-    }
     fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
         (**self).runtime_store()
     }
@@ -1118,16 +934,8 @@ impl<T: PositionStore + ?Sized> PositionStore for Arc<T> {
     fn position(
         &self,
         key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<Position, StoreError>> + MaybeSend {
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
         (**self).position(key)
-    }
-
-    fn waiting(
-        &self,
-        handler: &str,
-    ) -> impl Future<Output = Result<Vec<(Cover, Position, Vec<LetterId>)>, StoreError>> + MaybeSend
-    {
-        (**self).waiting(handler)
     }
 }
 
@@ -1179,54 +987,13 @@ impl<T: Watch + ?Sized> Watch for Arc<T> {
 }
 
 impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
-    fn dead_letters(
+    fn letters(
         &self,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend {
-        (**self).dead_letters(stream)
-    }
-
-    fn dead_letter(
-        &self,
-        key: DeadLetterKey<'_>,
-    ) -> impl Future<Output = Result<Option<DeadLetter>, StoreError>> + MaybeSend {
-        (**self).dead_letter(key)
-    }
-
-    fn dead_lettered(
-        &self,
-        aggregate: &str,
-    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
-        (**self).dead_lettered(aggregate)
-    }
-
-    fn drain_dead_letters(
-        &self,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend {
-        (**self).drain_dead_letters(stream)
-    }
-
-    fn remove_dead_letters(
-        &self,
-        keys: &[DeadLetterKey<'_>],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).remove_dead_letters(keys)
-    }
-
-    fn kept_letters(
-        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
         after: Option<LetterId>,
         limit: usize,
-    ) -> impl Future<Output = Result<Vec<KeptLetter>, StoreError>> + MaybeSend {
-        (**self).kept_letters(after, limit)
-    }
-
-    fn park_mark(
-        &self,
-        owner: &str,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<LetterId>, StoreError>> + MaybeSend {
-        (**self).park_mark(owner, stream)
+    ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend {
+        (**self).letters(handler, stream, after, limit)
     }
 }

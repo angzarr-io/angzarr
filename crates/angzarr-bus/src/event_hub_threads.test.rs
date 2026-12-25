@@ -10,7 +10,7 @@ use std::time::Duration;
 use angzarr_ports::{Backoff, CommitNotify, CommitSignal, Opaque};
 use tokio::task::JoinHandle;
 
-use super::fixture::{Broker, Disk, Does, Ledger, World};
+use super::fixture::{key, Broker, Disk, Does, Ledger, World};
 use super::{positions_of, start, Events, Hub, Parts};
 use crate::component::fixture::{some, COMPONENT};
 use crate::component::threads::Tokio;
@@ -63,7 +63,6 @@ impl Run {
             },
         };
         let hub = start(COMPONENT, parts, &Tokio, Arc::new(Tokio));
-        hub.take_up().await.expect("read");
         let attached = tokio::spawn(hub.attach(self.broker.connect()));
         (hub, attached)
     }
@@ -86,40 +85,27 @@ impl Run {
     async fn trouble(&self, hub: &Hub<Ledger>, root: u8, choices: &mut Choices) {
         let ledger = &self.ledger;
         match choices.below(14) {
-            0..=2 => ledger.next_on(root, Does::Fails("target-away")),
-            3 => ledger.next_on(root, Does::Parks("undecodable")),
-            4 => self.release(hub, root).await,
-            5 => ledger.pause(root, true),
-            6 | 7 => {
-                ledger.pause(root, false);
-                hub.take_up().await.expect("read");
-            }
+            0..=2 => ledger.next_on(root, Does::Away("target-away")),
+            3 | 4 => ledger.next_on(root, Does::GivesUp("bad-event")),
+            5..=7 => drop(hub.tell(&key(root), self.disk.head(root))),
             8 => self.broker.send_again(),
             _ => tokio::task::yield_now().await,
         }
     }
 
-    async fn release(&self, hub: &Hub<Ledger>, root: u8) {
-        self.disk.delete_letters(root);
-        hub.take_up().await.expect("read");
-    }
-
     fn is_done(&self) -> bool {
         let disk = &self.disk;
-        let read = |root| {
-            let position = disk.position(root);
-            position.next == disk.head(root) && position.waiting.is_none()
-        };
+        let read = |root| disk.position(root) == disk.head(root) && disk.letter(root).is_none();
         (1..=ROOTS).all(read) && self.broker.unanswered().is_empty()
     }
 
-    /// Release everything until all is handled and answered.
+    /// Tell of every stream until all is handled and answered.
     async fn settle(&self, hub: &Hub<Ledger>, attached: &Attached) {
-        (1..=ROOTS).for_each(|root| self.ledger.pause(root, false));
         while !self.is_done() {
             for root in 1..=ROOTS {
-                self.release(hub, root).await;
+                drop(hub.tell(&key(root), self.disk.head(root)));
             }
+            self.broker.send_again();
             assert!(!attached.is_finished(), "a promise was broken");
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -156,7 +142,7 @@ async fn round(seed: u64) {
             let root = run.commit(&mut choices);
             run.trouble(&hub, root, &mut choices).await;
         }
-        hub.stop().await.mark().await;
+        hub.stop().await;
         let ended = attached.await.expect("no promise was broken");
         ended.expect("the feed is sound");
     }
@@ -166,9 +152,8 @@ async fn round(seed: u64) {
 }
 
 /// Why: the other tests take their turns on one thread, where a message never
-/// comes in the middle of a step's end, nor a release between two lines of the
-/// hub's. Here they do. Failures, parks, suspensions coming and going, redeliveries,
-/// and stops and starts, with commits all the while: every answer done is true
+/// comes in the middle of a step's end. Here they do. Targets away, events
+/// given up, redeliveries, and stops and starts, with commits all the while: every answer done is true
 /// when it is given, and at the end every event was handed in order and every
 /// message answered.
 #[test]

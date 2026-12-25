@@ -6,10 +6,12 @@
 use std::collections::BTreeMap;
 use std::io::BufRead;
 
-use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot, Uuid};
+use angzarr_ports::angzarr_proto::v1::{
+    ComponentKind, Cover, Diagnostic, EventPage, Snapshot, Uuid,
+};
 use angzarr_ports::{
-    DeadLetter, DeadLetterAt, Import, ImportRow, Imported, KeptLetter, LetterId, Migrations,
-    Position, StreamRef, Suspension, Waiting,
+    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, StreamRef,
+    Suspension, Why,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -17,8 +19,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::ImportError;
-use crate::export::differing;
-use crate::record::{At, Count, PositionRecord, Record, SuspensionRecord};
+use crate::export::{differing, TIMESTAMP};
+use crate::record::{Count, DeadLetterRecord, FailureRecord, Record, SuspensionRecord, WhyRecord};
 use crate::{FORMAT, SCHEMA_VERSION};
 
 /// A file read and checked, landing nothing: what it says of its source,
@@ -248,7 +250,8 @@ pub(crate) struct Decoder<'p> {
     cover: MessageDescriptor,
     page: MessageDescriptor,
     snapshot: MessageDescriptor,
-    letter: MessageDescriptor,
+    reason: MessageDescriptor,
+    timestamp: MessageDescriptor,
     uuid: MessageDescriptor,
 }
 
@@ -264,7 +267,8 @@ impl<'p> Decoder<'p> {
             cover: get(Cover::full_name())?,
             page: get(EventPage::full_name())?,
             snapshot: get(Snapshot::full_name())?,
-            letter: get(AngzarrDeadLetter::full_name())?,
+            reason: get(Diagnostic::full_name())?,
+            timestamp: get(TIMESTAMP.to_string())?,
             uuid: get(Uuid::full_name())?,
         })
     }
@@ -298,34 +302,42 @@ impl<'p> Decoder<'p> {
             Record::Position(p) => ImportRow::Position {
                 stream: self.message(&self.cover, &p.cover, line)?,
                 handler: p.handler.clone(),
-                position: Position {
-                    next: p.next.0,
-                    waiting: waiting(p, line)?,
-                },
+                next: p.next.0,
             },
             Record::ReactorState(r) => ImportRow::ReactorState {
                 stream: self.message(&self.cover, &r.cover, line)?,
                 reactor: r.reactor.clone(),
                 state: self.message(&self.snapshot, &r.state, line)?,
             },
-            Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(KeptLetter {
-                id: LetterId(d.id.0),
-                letter: DeadLetter {
-                    stream: self.message(&self.cover, &d.cover, line)?,
-                    at: match &d.at {
-                        At::Sequence(Count(n)) => DeadLetterAt::Sequence(*n),
-                        At::CommandId(id) => DeadLetterAt::Command(self.uuid(id, line)?),
-                    },
-                    letter: self.message(&self.letter, &d.letter, line)?,
-                },
-                parks: match &d.parks {
-                    Some(cover) => Some(self.cover(cover, line)?),
-                    None => None,
-                },
-            })),
+            Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(self.letter(d, line)?)),
             Record::Suspension(s) => ImportRow::Suspension(self.suspension(s, line)?),
             Record::Header(_) | Record::End(_) => return Ok(None),
         }))
+    }
+
+    fn letter(&self, d: &DeadLetterRecord, line: u64) -> Result<Letter, ImportError> {
+        let kind = ComponentKind::from_str_name(&d.handler_kind)
+            .ok_or_else(|| unparsable(line, format!("no ComponentKind {}", d.handler_kind)))?;
+        Ok(Letter {
+            id: LetterId(d.id.0),
+            handler: d.handler.clone(),
+            handler_kind: kind,
+            stream: self.cover(&d.cover, line)?,
+            event: self.message(&self.page, &d.event, line)?,
+            failures: d.failures,
+            first: self.failure(&d.first, line)?,
+            latest: self.failure(&d.latest, line)?,
+        })
+    }
+
+    fn failure(&self, f: &FailureRecord, line: u64) -> Result<LetterFailure, ImportError> {
+        Ok(LetterFailure {
+            at: self.message(&self.timestamp, &f.at, line)?,
+            why: match &f.why {
+                WhyRecord::Reason(why) => Why::Reason(self.message(&self.reason, why, line)?),
+                WhyRecord::Transport(why) => Why::Transport(self.any(why, line)?),
+            },
+        })
     }
 
     /// A suspension of a whole aggregate where the record names neither a
@@ -344,16 +356,6 @@ impl<'p> Decoder<'p> {
             let stream = StreamRef::try_from(&cover)?;
             Ok(Suspension::of_stream(stream, &s.component))
         }
-    }
-
-    /// A `UUID` in proto3 JSON, as the build's 16 bytes.
-    fn uuid(&self, json: &Value, line: u64) -> Result<angzarr_ports::Uuid, ImportError> {
-        let id: Uuid = self.message(&self.uuid, json, line)?;
-        (&id).try_into().map_err(|_| ImportError::Undecodable {
-            line,
-            message: Uuid::full_name(),
-            ext_err_txt: "not 16 bytes".to_string(),
-        })
     }
 
     /// `json`, a message of `descriptor` in proto3 JSON, as the build's
@@ -408,17 +410,6 @@ impl<'p> Decoder<'p> {
             Value::Array(items) => items.iter().try_for_each(|v| self.resolved(v, line)),
             _ => Ok(()),
         }
-    }
-}
-
-/// What `position`, read at `line`, says of the wait: a target it names is
-/// a failure's, or the line is refused.
-fn waiting(position: &PositionRecord, line: u64) -> Result<Option<Waiting>, ImportError> {
-    let target = position.target.as_deref();
-    let waiting = (position.waiting.as_deref()).map(|code| Waiting::of(code, target));
-    match waiting.as_ref().and_then(Waiting::target) == target {
-        true => Ok(waiting),
-        false => Err(unparsable(line, "`target` beside no failure".to_string())),
     }
 }
 

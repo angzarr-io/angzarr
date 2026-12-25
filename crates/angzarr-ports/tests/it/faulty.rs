@@ -9,14 +9,13 @@ compile_error!("FaultyStore's tests run on MemoryStore: run `just test` (every f
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use angzarr_ports::contract::{command, dead_letter, main_stream, page, put_snapshot, snapshot};
+use angzarr_ports::contract::{command, fails, main_stream, page, put_snapshot, snapshot};
 use angzarr_ports::faulty::{At, Fault, FaultyStore, WriteRecord, INJECTED};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Cause, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, ListStreams, Mark,
-    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, StoreError,
-    StreamRef, Watch, Write,
+    Cause, DeadLetterStore, EventStore, ListStreams, Mark, PositionKey, PositionStore, Processed,
+    ReadStore, ReadUnit, SnapshotStore, StoreError, StreamRef, Watch, Write,
 };
 
 fn stream() -> StreamRef<'static> {
@@ -366,18 +365,12 @@ async fn every_write_is_recorded_as_it_was_made() {
         stream: other(),
         expected: 0,
         next: 4,
-        waiting: None,
     }];
-    let letters = [dead_letter(
-        other(),
-        DeadLetterAt::Sequence(3),
-        "balances",
-        1,
-    )];
+    let failure = fails(other(), 4, 1, 1);
     store.fail([Fault::Sound, Fault::Unavailable]);
     let write = Write {
         marks: &positions,
-        dead_letters: &letters,
+        failure: Some(failure.failed()),
         ..Write::append("balances", stream(), 0, &pages)
     };
     store.write(write).await.unwrap();
@@ -392,18 +385,14 @@ async fn every_write_is_recorded_as_it_was_made() {
             WriteRecord {
                 wrote: Some((stream().to_cover(), 2)),
                 positions: vec![("balances".to_string(), other().to_cover(), 4)],
-                letters: vec![(
-                    other().to_cover(),
-                    DeadLetterAt::Sequence(3),
-                    "balances".to_string()
-                )],
+                failure: Some(("balances".to_string(), other().to_cover(), 4)),
                 snapshot: None,
                 landed: true,
             },
             WriteRecord {
                 wrote: None,
                 positions: vec![("balances".to_string(), other().to_cover(), 4)],
-                letters: vec![],
+                failure: None,
                 snapshot: None,
                 landed: false,
             },
@@ -453,10 +442,7 @@ async fn clones_share_one_store_and_one_script() {
 async fn every_other_port_is_the_inner_stores() {
     let store: FaultyStore<MemoryStore> = FaultyStore::default();
     let pages = [page(0, 6)];
-    let letters = [
-        dead_letter(stream(), DeadLetterAt::Sequence(0), "balances", 2),
-        dead_letter(stream(), DeadLetterAt::Sequence(1), "balances", 3),
-    ];
+    let failure = fails(stream(), 4, 1, 2);
     let key = PositionKey {
         handler: "balances",
         stream: stream(),
@@ -465,13 +451,12 @@ async fn every_other_port_is_the_inner_stores() {
         stream: key.stream,
         expected: 0,
         next: 4,
-        waiting: None,
     }];
     let token = store.change_token().await.unwrap();
     store
         .write(Write {
             marks: &positions,
-            dead_letters: &letters,
+            failure: Some(failure.failed()),
             ..Write::append(key.handler, stream(), 0, &pages)
         })
         .await
@@ -496,7 +481,7 @@ async fn every_other_port_is_the_inner_stores() {
         store.read_snapshot(stream()).await.unwrap(),
         Some(snapshot(0, "1.0.0"))
     );
-    assert_eq!(store.position(key).await.unwrap().next, 4);
+    assert_eq!(store.position(key).await.unwrap(), 4);
     assert_eq!(
         store.processed("balances").await.unwrap(),
         vec![(stream().to_cover(), 4)]
@@ -512,40 +497,8 @@ async fn every_other_port_is_the_inner_stores() {
     );
     assert_eq!(unit.head(stream()).await.unwrap().next_sequence, 1);
     drop(unit);
-    assert_eq!(store.dead_letters(stream()).await.unwrap(), letters);
-    let letter_key = DeadLetterKey {
-        stream: stream(),
-        at: DeadLetterAt::Sequence(0),
-        component: "balances",
-    };
-    assert_eq!(
-        store.dead_letter(letter_key).await.unwrap(),
-        Some(letters[0].clone())
-    );
-    assert_eq!(
-        store.dead_lettered("ledger").await.unwrap(),
-        vec![stream().to_cover()]
-    );
-    let totals = DeadLetterKey {
-        at: DeadLetterAt::Sequence(1),
-        ..letter_key
-    };
-    assert_eq!(
-        store
-            .remove_dead_letters(&[letter_key, totals])
-            .await
-            .unwrap(),
-        2
-    );
-    store
-        .write(Write {
-            dead_letters: &letters,
-            ..Write::by("balances")
-        })
-        .await
-        .unwrap();
-    assert_eq!(store.drain_dead_letters(stream()).await.unwrap(), letters);
-    assert_eq!(store.dead_letters(stream()).await.unwrap(), vec![]);
+    let letters = store.letters(None, None, None, 9).await.unwrap();
+    assert_eq!(letters, [failure.letter("balances", letters[0].id.0)]);
 }
 
 /// The ports `FaultyStore` implements over its inner store, read from its

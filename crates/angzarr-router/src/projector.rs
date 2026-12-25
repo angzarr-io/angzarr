@@ -31,7 +31,7 @@ use angzarr_proto::Any;
 use crate::cpb;
 use crate::error::{call_handler, map_handler_error, CodedError, HandlerError};
 use crate::pb;
-use crate::rebuild::{fold_cause, is_tombstone, page_fold_error, run_page_fold, PageOrigin};
+use crate::rebuild::{fold_cause, folded, is_tombstone, page_fold_error, PageOrigin};
 
 pub use crate::PageContext;
 
@@ -167,14 +167,17 @@ impl<P> ProjectorDispatch<P> {
                     continue;
                 };
                 let ctx = PageContext::of(Some(cover), page);
-                fold_handler(|| thunk(&mut projection, event_any, &ctx)).map_err(|cause| {
-                    page_fold_error(
-                        PageOrigin::Persisted,
-                        page,
-                        &self.projection_type_url,
-                        cause.as_ref(),
-                    )
-                })?;
+                folded(
+                    || thunk(&mut projection, event_any, &ctx),
+                    |err| {
+                        page_fold_error(
+                            PageOrigin::Persisted,
+                            page,
+                            &self.projection_type_url,
+                            handler_cause(err).as_ref(),
+                        )
+                    },
+                )?;
             }
         }
 
@@ -189,23 +192,19 @@ impl<P> ProjectorDispatch<P> {
     }
 }
 
-/// Runs a projector's fold handler as a state's applier is run
-/// ([`run_page_fold`]): its failure is the fold's cause, a key and args
-/// (decision 14.37): a coded error's own, a refusal's key (a projector
-/// cannot refuse; [`fold_cause`]), a panic's
-/// ANGZARR_REASON_HANDLER_PANICKED, and none for an unclassified error,
-/// whose text stays in its own log.
-fn fold_handler(
-    handler: impl FnOnce() -> Result<(), HandlerError>,
-) -> Result<(), Option<pb::Diagnostic>> {
-    run_page_fold(handler, |err| match err {
+/// A projector's fold handler's failure as the fold's cause (decision 14.37): a
+/// coded error's key and args, a refusal's key (a projector cannot refuse;
+/// [`fold_cause`]), and none for an unclassified error, whose text stays in its
+/// own log.
+fn handler_cause(err: HandlerError) -> Option<pb::Diagnostic> {
+    match err {
         HandlerError::Coded(coded) => fold_cause(&coded),
         HandlerError::Refused(refusal) => fold_cause(&refusal),
         other => {
             map_handler_error(other);
             None
         }
-    })
+    }
 }
 
 #[cfg(test)]

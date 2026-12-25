@@ -255,11 +255,10 @@ impl<C> Lanes<C> {
                 Some(Owed::to(head.max(next)))
             }
             Outcome::At { more: false, .. } | Outcome::Parked => since,
-            Outcome::Held { error, target, .. } => Some(Owed {
+            Outcome::Held { error, .. } => Some(Owed {
                 hold: Some(Hold {
                     failures: failures(before.as_ref()).saturating_add(1),
                     error,
-                    target,
                 }),
                 held: true,
                 head: merged(before, since).map_or(0, |owed| owed.head),

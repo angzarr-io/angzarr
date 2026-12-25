@@ -154,7 +154,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
     assert_eq!(
         RetryConfig::default(),
         RetryConfig {
-            max_retries: 3,
+            max_retries: 2,
             max_race_runs: NonZeroU32::new(10).unwrap(),
             initial_backoff_ms: 100,
             multiplier: 2.0,

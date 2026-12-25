@@ -5,8 +5,8 @@
 //!
 //! A reactor is run on a policy's step, unchanged
 //! ([`Registry::reactor`](super::Registry::reactor)): the one delivery path
-//! of an event handler, its position, park marks, retry
-//! policy (`Kernel::react_served`), its outputs
+//! of an event handler, its position, its tries
+//! (`Kernel::react_served`), its outputs
 //! checked, addressed and stamped as a policy's and sent before the
 //! position moves past the trigger. Nothing is written
 //! before the effect. The step is handed one stored event at a time, so a verdict and an effect are each one
@@ -19,7 +19,7 @@
 //!   event, any SKIPs before any DELIVERs. The effect is run on the events
 //!   it DELIVERs; the outputs the verdict carries for those it SKIPs are
 //!   sent beside the effect's, under their usual reaction ids. A verdict
-//!   that fails is the step's failure, retried and then parked, as an effect's is; one a book may not have
+//!   that fails is the step's failure, tried again as an effect's is; one a book may not have
 //!   ([`Reacting::judged`]) is the reactor's bug, INTERNAL
 //!   `ANGZARR_REASON_REACTOR_VERDICT_INVALID`, the effect not run.
 //! - **Who answers it** is configuration, chosen once at registration: the

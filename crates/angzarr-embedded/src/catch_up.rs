@@ -20,15 +20,15 @@
 //! [`CatchUpError::ComponentNotFound`]. A stream
 //! ends [`CatchUpOutcome::CaughtUp`] at its head (or past it),
 //! [`CatchUpOutcome::Level`] when nothing was owed, or
-//! [`CatchUpOutcome::Held`] at a failure that holds its position (the
-//! next stream goes on). This runtime halts no handler and keeps no operator
-//! suspension (decision 14.163 is unbound here, the conformance tag
+//! [`CatchUpOutcome::Held`] at an event that failed, or where what the
+//! handler needs is away (the next stream goes on). This runtime halts no
+//! handler and keeps no operator suspension (decision 14.163 is unbound here, the conformance tag
 //! `unbound_suspension`), so it never answers HALTED or SUSPENDED.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use angzarr_bus::event_hub::StreamKey;
+use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_ports::{ListStreams, Processed};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -173,13 +173,6 @@ fn key(cover: &Cover) -> Key {
     )
 }
 
-/// Where one stream's run left its handler.
-struct Ran {
-    from: u64,
-    head: u64,
-    lettered: u32,
-}
-
 impl Kernel {
     /// The streams of `component`'s sources (only `aggregate`'s, when named)
     /// whose head is past its position, in the store's listing order. Lists
@@ -207,14 +200,13 @@ impl Kernel {
     }
 
     /// CatchUp: `component` handed `scope`'s streams, each from its
-    /// position to its head, in turn, at `sampled` (see the module). One
+    /// position to its head, in turn (see the module). One
     /// answer per stream, in the order they ended.
     pub async fn catch_up<S>(
         &self,
         store: &S,
         component: &str,
         scope: Scope,
-        sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError>
     where
         S: Store + ListStreams + Processed,
@@ -233,7 +225,7 @@ impl Kernel {
         let total = streams.len() as u64;
         let mut answers = Vec::with_capacity(streams.len());
         for (done, cover) in streams.into_iter().enumerate() {
-            let answer = self.caught_up_on(store, component, cover, sampled);
+            let answer = self.caught_up_on(store, component, cover);
             let mut answer = answer.await?;
             (answer.done, answer.total) = (done as u64 + 1, total);
             answers.push(answer);
@@ -285,56 +277,45 @@ impl Kernel {
         store: &S,
         name: &str,
         cover: Cover,
-        sampled: &Sampled,
     ) -> Result<StreamCatchUp, CatchUpError>
     where
         S: Store + Processed,
     {
-        let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
-        let mut port = self.port(store, &letters);
+        let mut port = self.port(store);
         let from = port.position(name, &cover).await.map_err(unavailable)?;
         let head = port.head(&cover).await.map_err(unavailable)?;
-        let ran = Ran {
-            from,
-            head,
-            lettered: 0,
+        let turned = match from < head {
+            true => Some(self.told(name, &cover, head).await?),
+            false => None,
         };
-        let ran = self.told(name, &cover, ran).await?;
-        let _unkept = port.write_letters(None).await;
         let position = port.position(name, &cover).await.map_err(unavailable)?;
-        let outcome = match () {
-            () if ran.from >= ran.head => CatchUpOutcome::Level,
-            () if position >= ran.head => CatchUpOutcome::CaughtUp,
-            () => CatchUpOutcome::Held,
+        let outcome = match turned {
+            None => CatchUpOutcome::Level,
+            Some(_) if position >= head => CatchUpOutcome::CaughtUp,
+            Some(_) => CatchUpOutcome::Held,
         };
         Ok(StreamCatchUp {
             cover: Some(cover),
-            from_position: (ran.from > 0).then(|| Sequence::at(ran.from)),
+            from_position: (from > 0).then(|| Sequence::at(from)),
             position: Some(Sequence::at(position)),
             outcome: outcome.into(),
-            dead_lettered: ran.lettered,
+            dead_lettered: matches!(turned, Some(Turned::Stopped(_))).into(),
             done: 0,
             total: 0,
         })
     }
 
     /// `name`, which runs on tasks of its own, told of `cover`'s stream up to
-    /// the head read, and waited for: its turns on the stream are the ones an
-    /// event of it brings, so it is handed nothing beside them. Its failure is
-    /// in the outcome.
-    async fn told(&self, name: &str, cover: &Cover, ran: Ran) -> Result<Ran, CatchUpError> {
+    /// `head`, and waited for: its turns on the stream are the ones an event of
+    /// it brings, so it is handed nothing beside them.
+    async fn told(&self, name: &str, cover: &Cover, head: u64) -> Result<Turned, CatchUpError> {
         let stream = StreamKey::try_from(cover).map_err(unavailable)?;
         let Some(runs) = self.memory().on_tasks(name) else {
             return Err(CatchUpError::ComponentNotFound {
                 component: name.to_string(),
             });
         };
-        if ran.from >= ran.head {
-            return Ok(ran);
-        }
-        // Where it stands afterwards says how that went.
-        let _turned = runs.tell(&stream, ran.head).await;
-        Ok(ran)
+        Ok(runs.tell(&stream, head).await)
     }
 }
 

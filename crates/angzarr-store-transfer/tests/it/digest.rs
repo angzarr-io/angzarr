@@ -221,7 +221,7 @@ fn a_digest_reports_what_it_could_not_compare_and_what_differs() {
 #[test]
 fn a_digest_of_another_version_is_refused() {
     let current = digest(&[]).unwrap();
-    for version in [7, 9] {
+    for version in [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
         let other = file(&[json!({"header": {"format": DIGEST_FORMAT,
             "schema_version": version}})]);
         for refused in [compare(&other, &current), compare(&current, &other)] {

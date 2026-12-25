@@ -1,6 +1,5 @@
 //! What an [`App`](crate::App) tells its host as it runs: what its event
-//! handlers report of each event, and what a stop left undone ([`Report`]),
-//! to the callback the host gave
+//! handlers report of each event ([`Report`]), to the callback the host gave
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)).
 //! Each failure is logged too, whatever the callback ([`logged`]).
 
@@ -28,9 +27,6 @@ pub enum Report<'a> {
     /// What an event handler reports of an event it was handed (angzarr-bus's
     /// `Report`).
     Served(&'a angzarr_bus::Report<'a>),
-    /// The application stopped, and its event handlers still owed these
-    /// streams something ([`Shutdown::pending`](crate::Shutdown::pending)).
-    Unfinished(&'a [angzarr_embedded::Pending]),
 }
 
 /// The host's report callback, as the App holds it.
@@ -46,12 +42,8 @@ pub(crate) fn unheard() -> OnReport {
 /// callback: a host that gave none is told nothing.
 pub(crate) fn logged(host: OnReport) -> OnReport {
     Arc::new(move |report: &Report<'_>| {
-        match report {
-            Report::Served(angzarr_bus::Report::Failed(failed)) => {
-                angzarr_embedded::log::item_failed(failed);
-            }
-            Report::Unfinished(_) => {}
-        }
+        let Report::Served(angzarr_bus::Report::Failed(failed)) = report;
+        angzarr_embedded::log::item_failed(failed);
         host(report);
     })
 }

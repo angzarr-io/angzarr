@@ -268,8 +268,8 @@ fn an_earlier_commit_told_late_does_not_lower_a_streams_head() {
     assert_eq!(taken(&mut follower), Some(vec![both]));
 }
 
-/// Why: a stream is told of again when a letter leaves it, at the head it has,
-/// and may be written before the follower takes either. Merged, it says what
+/// Why: a stream may be told of at the head it has, nothing written, and be
+/// written before the follower takes either. Merged, it says what
 /// was written, whichever came first: were it to begin where it was told of
 /// again, the event written would be sent to no subscriber.
 #[test]

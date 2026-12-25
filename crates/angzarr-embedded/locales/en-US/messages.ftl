@@ -40,13 +40,7 @@ malformed-empty-external-id = the fact's external id is empty: it is the fact's 
 malformed-fact-id-not-derived = the fact's id is not the one derived from its external id
 malformed-misplaced-expected-sequence = the command names a client as its sender and an expected sequence on its page: a client states its own in its handling
 
-projection-failed = the command committed, then { $failures ->
-    [one] projector { $projector } failed: { $error }
-   *[other] { $failures } projectors failed, the first { $projector }: { $error }
-}
-downstream = a policy command down the chain failed, at depth { $depth }: { $error }
 sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
-projector-panicked = the projector { $name } panicked: { $message }
 policy-output-no-body = an output holds neither a command nor a fact
 fact-output-expects-sequence = a fact output of type { $output_type } expects a sequence, which only a command may
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
@@ -73,8 +67,7 @@ upcast-rule = the upcast rule from { $source } failed: { $error }
 upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, or one unsequenced payload for a lone one
 upcast-answer-type = the upcaster answered a { $from_type } with a { $answered }, which its rules do not produce from it
 upcaster-undescribed = aggregate { $aggregate }'s upcaster sidecar is not described yet: it upcasts nothing until it is
-handler-stopped = { $handler } is handed nothing of { $stream }: its stream is parked
+handler-stopped = { $handler } is handed nothing of { $stream }: it is stopped there
 writer-wedged = a write to the store { $store } has held its write lock past the wedge bound
 
 stopped-unwritable = the runtime stopped while its store took no writes
-unfinished-at-shutdown = { $component } stopped with { $count } streams still owed, { $saved } of them kept for the next start. The first: { $streams }

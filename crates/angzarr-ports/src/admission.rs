@@ -1,15 +1,15 @@
 //! Whether a store admits a [`Write`]: the one rule every store judges by,
 //! so a write wrong in two ways is refused alike by each. In this order:
 //!
-//! 1. its rows are its owner's ([`Write::foreign_row`]);
-//! 2. its events run on from their stream's head;
-//! 3. each mark replaces the position it expects;
-//! 4. its reactor's state replaces the version it expects;
-//! 5. its letters are each about a stream.
+//! 1. its events run on from their stream's head;
+//! 2. each mark replaces the position it expects;
+//! 3. its reactor's state replaces the version it expects;
+//! 4. the event it failed on is where its owner stands, its marks made, and
+//!    no purge has deleted it.
 //!
-//! A mark and a reactor's state are the owner's records and only refer to a
-//! stream, which another store may hold: neither is judged against the
-//! events here.
+//! These are the owner's records and only refer to a stream, which another
+//! store may hold: none is judged against the events here, but for the
+//! tombstone of a purge.
 //!
 //! The rule reads nothing. It judges the [`Facts`] a store has fetched and,
 //! where they do not decide, says which it needs next ([`Halt::Needs`]):
@@ -18,7 +18,7 @@
 //! which costs less than a fact fetched for nothing.
 //!
 //! Two stages, because a store lands the first's rows before the second
-//! moves a position: [`lands`] (1 and 2), then [`Landing::moves`] (3 to 5),
+//! moves a position: [`lands`] (1), then [`Landing::moves`] (2 to 4),
 //! which only an admitted [`Landing`] has. A store may fetch a fact by
 //! doing what it asks about (moving the position), as
 //! long as a refusal undoes it.
@@ -26,12 +26,13 @@
 use angzarr_proto::v1::{EventPage, Sequence};
 
 use crate::error::StoreError;
-use crate::store::{Append, Mark, StateWrite, Write};
+use crate::store::{Append, FailedEvent, Mark, StateWrite, Write};
 use crate::stream::StreamRef;
+use crate::tombstone;
 
 /// The fact the rule needs next, each with the [`Facts`] field its answer
 /// goes in.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Need<'a> {
     /// This stream's head: [`Facts::length`].
     Length(StreamRef<'a>),
@@ -41,6 +42,12 @@ pub enum Need<'a> {
     /// The version of the owner's state on this one's stream, 0 while none
     /// is kept: [`Facts::state_version`].
     StateVersion(StateWrite<'a>),
+    /// Where the owner is on this one's stream once the write's marks are
+    /// made: [`Facts::standing`].
+    Standing(FailedEvent<'a>),
+    /// The sequence of this one's stream's latest tombstone, 0 for none:
+    /// [`Facts::purged`].
+    Purged(FailedEvent<'a>),
 }
 
 /// What a store has fetched for one write, as the rule asked for it.
@@ -49,10 +56,12 @@ pub struct Facts {
     pub length: Option<u64>,
     pub positions: Vec<u64>,
     pub state_version: Option<u64>,
+    pub standing: Option<u64>,
+    pub purged: Option<u64>,
 }
 
 /// Why the rule stopped short of admitting a write.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Debug)]
 pub enum Halt<'a> {
     /// The facts do not decide it: this one is next.
     Needs(Need<'a>),
@@ -72,9 +81,8 @@ pub struct Landing<'a> {
     write: Write<'a>,
 }
 
-/// Judge `write`'s rows and events.
+/// Judge `write`'s events.
 pub fn lands<'a>(write: &Write<'a>, facts: &Facts) -> Result<Landing<'a>, Halt<'a>> {
-    write.foreign_row()?;
     if let Some(events) = write.events {
         appends(events, facts)?;
     }
@@ -88,7 +96,7 @@ impl<'a> Landing<'a> {
         (self.write.events).map(|events| events.expected + events.pages.len() as u64)
     }
 
-    /// Judge the write's marks, its reactor's state and its letters: all
+    /// Judge the write's marks, its reactor's state and its failure: all
     /// that is left to admit.
     pub fn moves(&self, facts: &Facts) -> Result<(), Halt<'a>> {
         let owner = self.write.owner;
@@ -108,10 +116,31 @@ impl<'a> Landing<'a> {
                 );
             }
         }
-        for letter in self.write.dead_letters {
-            letter.key()?;
+        match self.write.failure {
+            Some(failure) => stands(owner, failure, facts),
+            None => Ok(()),
         }
-        Ok(())
+    }
+}
+
+/// `owner` is at the event of `failure`, and the event is there. A tombstone
+/// is deleted by no purge, so one it failed on is.
+fn stands<'a>(owner: &str, failure: FailedEvent<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
+    let FailedEvent {
+        stream, position, ..
+    } = failure;
+    let moved = |actual| StoreError::position_moved(owner, stream, position, actual);
+    let standing = known(facts.standing, Need::Standing(failure))?;
+    if standing != position {
+        return Err(moved(standing).into());
+    }
+    let purged = match tombstone::is(failure.event) {
+        true => 0,
+        false => known(facts.purged, Need::Purged(failure))?,
+    };
+    match purged > position {
+        true => Err(moved(purged).into()),
+        false => Ok(()),
     }
 }
 

@@ -52,35 +52,27 @@ pub(crate) enum Positions {
     Root,
     Handler,
     Next,
-    Waiting,
-    Target,
 }
 
-/// Dead letters (migrations 0006 and 0014): `id` the store's row number,
-/// the rest the letter's key and its bytes.
-#[derive(Iden, Clone, Copy)]
+/// Dead letters (migration 0023): one of a handler and a stream at most, `id`
+/// the store's row number.
+#[derive(Iden, Clone, Copy, PartialEq)]
 pub(crate) enum DeadLetters {
     Table,
     Id,
+    Handler,
+    HandlerKind,
     Domain,
     Edition,
     Root,
-    AtKind,
-    At,
-    Component,
-    Letter,
-}
-
-/// The park marks (migration 0016): a row per letter in a receiver's mark
-/// on a stream.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum ParkMarks {
-    Table,
-    Letter,
-    Component,
-    Domain,
-    Edition,
-    Root,
+    Event,
+    Failures,
+    FirstAt,
+    FirstWhyKind,
+    FirstWhy,
+    LatestAt,
+    LatestWhyKind,
+    LatestWhy,
 }
 
 /// The runtime's operational state (migrations 0013 and 0020): a row per
@@ -221,8 +213,4 @@ impl Keyed for Positions {
 
 impl Keyed for DeadLetters {
     const KEY: [Self; 3] = [DeadLetters::Domain, DeadLetters::Edition, DeadLetters::Root];
-}
-
-impl Keyed for ParkMarks {
-    const KEY: [Self; 3] = [ParkMarks::Domain, ParkMarks::Edition, ParkMarks::Root];
 }

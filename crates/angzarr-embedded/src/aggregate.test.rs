@@ -97,8 +97,8 @@ mod tx {
     use crate::toys::{Toy, ToyCtx};
     use crate::v1::Uuid;
     use crate::{
-        ids, pack, Aggregate, Decoder, Kernel, MemoryDeadLetters, Payload, PayloadError, Policy,
-        Registry, State, Upcaster,
+        ids, pack, Aggregate, Decoder, Kernel, Payload, PayloadError, Policy, Registry, State,
+        Upcaster,
     };
 
     use crate::toys::{
@@ -373,12 +373,9 @@ mod tx {
         let mut registry = registry();
         registry.declared_policy(Probing).unwrap();
         let registry = Arc::new(registry);
-        let log = Arc::new(MemoryDeadLetters::new());
         let clock = Arc::new(crate::toys::Clock::at(50));
         let kernel = crate::testing::Attended::new(Kernel::new(
-            Settings::new(registry.clone())
-                .log_with(log.clone())
-                .time_with(clock.clone()),
+            Settings::new(registry.clone()).time_with(clock.clone()),
         ));
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
@@ -551,15 +548,12 @@ mod tx {
     fn a_two_deep_chain_reports_a_failure_at_the_step_that_failed() {
         let plain = Arc::new(registry());
         let registry = Arc::new(two_deep(1));
-        let log = Arc::new(MemoryDeadLetters::new());
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
 
-        let kernel = crate::testing::Attended::new(Kernel::new(
-            Settings::new(registry.clone()).log_with(log.clone()),
-        ));
+        let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
         kernel
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready()
@@ -592,10 +586,8 @@ mod tx {
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let reports = crate::toys::Reports::new();
-        let refusing = crate::testing::Attended::new(Kernel::new(
-            Settings::new(registry.clone()).log_with(log.clone()),
-        ))
-        .told(reports.told());
+        let refusing = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+            .told(reports.told());
         let handled = refusing
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready();
@@ -608,7 +600,7 @@ mod tx {
         assert_eq!(
             at,
             [("probe-to-ledger", probe, Some(0))],
-            "two deep: at the probe's first event, which parks its stream"
+            "two deep: at the probe's first event, where its handler stops"
         );
         assert!(
             (failed.iter()).all(|f| coded_diagnostic::Diagnostic::code(&f.cause)

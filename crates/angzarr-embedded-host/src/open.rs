@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
-    Backoff, CommitNotify, EventHandlers, Kernel, Observed, OnTasks, Pending, Settings, Spawn,
-    Store, WriteWatches,
+    Backoff, CommitNotify, EventHandlers, Kernel, Observed, OnTasks, Settings, Spawn, Store,
+    WriteWatches,
 };
 use tokio::sync::OnceCell;
 
@@ -111,13 +111,11 @@ impl Opening {
 
 impl<S> Open<S> {
     /// What runs beside it stopped, each awaited: its handlers first, handed
-    /// what is pending for no longer than `within`, and what they still owe
-    /// marked and answered.
-    pub(crate) async fn stopped(self, within: Duration) -> Vec<Pending> {
-        let pending = self.handlers.shutdown(within).await;
+    /// what is pending for no longer than `within`.
+    pub(crate) async fn stopped(self, within: Duration) {
+        self.handlers.shutdown(within).await;
         for watching in self.ticking.into_iter().chain([self.recovering]) {
             watching.stopped().await;
         }
-        pending
     }
 }

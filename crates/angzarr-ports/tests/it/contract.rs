@@ -78,19 +78,17 @@
 //!   listing order.
 //! - **RULED(H) The wasm suite runs** (`just wasm-test`, in `just check`).
 //!
-//! - **RULED(W1) The write's shape:** `write(Write { events:
-//!   Option<Append { stream, expected, pages }>, positions: &[(PositionKey,
-//!   u64)], dead_letters: &[DeadLetter] }) ->
-//!   Result<Written { next_sequence: Option<u64> }>`.
-//! - **RULED(Q5, owner 2026-10-31) Dead letters are durable, opt-in
-//!   (`DeadLetterStore`):** written only in a write, in the same atomic
-//!   write as the position the step moved past
-//!   (`a_dead_letter_lands_with_its_write_or_not_at_all`); keyed by the
-//!   stream it is about, the place on it (a sequence or a command id) and
-//!   the component, a letter written again replacing the one kept; read
-//!   and drained per stream, in key order, or by key, with no order across
-//!   streams (`dead_letters_are_read_per_stream_in_key_order`); removed
-//!   with their stream by a purge.
+//! - **RULED(W1) The write's shape:** `write(Write { owner, events:
+//!   Option<Append { stream, expected, pages, snapshot }>, marks: &[Mark {
+//!   stream, expected, next }], failure: Option<FailedEvent>, reactor_state })
+//!   -> Result<Written { next_sequence: Option<u64> }>`.
+//! - **RULED(423, 436) Dead letters are failed events, opt-in
+//!   (`DeadLetterStore`):** one of a handler and a stream, on the event its
+//!   position stays at, written by the write that says the handler failed
+//!   (`a_failed_event_is_kept_where_its_handler_stays`); the event failing
+//!   again counts on the letter; it goes in the write that moves the
+//!   position (`a_position_moved_takes_its_letter_and_no_other`) and with
+//!   its stream by a purge.
 //! - **RULED(W2) Positions are written only in a write;** `PositionStore`
 //!   is reads alone.
 
@@ -312,11 +310,6 @@ mod export_every_kind {
 mod import {
     use super::*;
     angzarr_ports::store_contract!(import, #[tokio::test], MemoryStore::new());
-}
-
-mod import_dead_letters {
-    use super::*;
-    angzarr_ports::store_contract!(import_dead_letters, #[tokio::test], MemoryStore::new());
 }
 
 mod import_watch {

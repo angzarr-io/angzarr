@@ -18,7 +18,9 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
+use std::task::Poll;
 
 use angzarr_coordinator_base::{flat_args, DiagnosticToWire};
 use angzarr_ports::{tombstone, BoxFuture, Message, Typed};
@@ -136,9 +138,7 @@ impl Diagnostic for Rejected {
 /// INTERNAL, UNKNOWN, DATA_LOSS). A handler's bug is
 /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its own code and args its
 /// `cause`; the router's own errors on malformed input are bugs too. The
-/// kernel dead-letters it by its code and args at once, and an event
-/// handler's stream is parked. A retryable bug is
-/// retried first, then dead-lettered.
+/// kernel never tries it again.
 pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
     super::error::class(error.code as i32) == super::error::Class::BugFatal
 }
@@ -150,8 +150,7 @@ pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
 /// answering either under a key of its own has a bug: INTERNAL
 /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key the `cause` (the
 /// status's name when it has none), its args `cause.<arg>` and
-/// `cause.status` the status's name, dead-lettered at once and never run
-/// again as a race would be. An INVALID_ARGUMENT under a key of
+/// `cause.status` the status's name, never run again as a race would be. An INVALID_ARGUMENT under a key of
 /// `AngzarrReason` is the router's own answer, and it and every other
 /// failure are taken as answered: the router's one rule
 /// ([`angzarr_router::error::own_status`]), applied again here to a
@@ -257,6 +256,25 @@ impl Handed {
             .find(|(held, message)| *held == at.sequence && message.type_url() == type_url)
             .map(|(_, message)| message)
     }
+}
+
+/// What the call of business code `call` makes answers, a panic of it (in
+/// making it, or in any poll of it) answered as a crash
+/// ([`CodedError::panicked`]): it unwinds into no caller, and its caller
+/// tries it as it does any failure that may pass. A panicked call is not
+/// polled again.
+pub(crate) async fn guarded<T, F>(call: impl FnOnce() -> F) -> Result<T, CodedError>
+where
+    F: Future<Output = Result<T, CodedError>>,
+{
+    let Ok(mut work) = catch_unwind(AssertUnwindSafe(|| Box::pin(call()))) else {
+        return Err(CodedError::panicked());
+    };
+    std::future::poll_fn(|cx| {
+        catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)))
+            .unwrap_or_else(|_| Poll::Ready(Err(CodedError::panicked())))
+    })
+    .await
 }
 
 /// The dispatch to an event handler `dispatch` makes, to be run with
@@ -380,21 +398,6 @@ pub fn spec_coded(
 /// spec key and args, in the router's shape ([`spec_coded`]).
 pub(crate) fn verdict(verdict: angzarr_coordinator_base::rules::Verdict) -> CodedError {
     spec_coded(verdict.reason, verdict.args)
-}
-
-/// The router's `error` as a report: its key, its args, then the errors
-/// it lists, if any, as its `errors` list, each a report the same way.
-pub(crate) fn report(error: &CodedError) -> Report {
-    let keyed = (error.args.iter()).fold(Report::new(error.key.clone()), |keyed, (name, value)| {
-        keyed.arg(name.clone(), value.as_str())
-    });
-    match error.errors.as_slice() {
-        [] => keyed,
-        errors => {
-            let listed: Vec<Report> = errors.iter().map(report).collect();
-            keyed.arg("errors", coded_diagnostic::Arg::list(&listed))
-        }
-    }
 }
 
 // ------------------------------------------------------------- the table

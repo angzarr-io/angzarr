@@ -17,9 +17,8 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::block_on_ready;
-use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::Uuid;
-use angzarr_embedded::{Answer, Failure, Kernel, MemoryDeadLetters, Registry, StreamRef};
+use angzarr_embedded::{Answer, Failure, Kernel, Letter, Registry};
 
 use super::*;
 use crate::adapters;
@@ -68,17 +67,17 @@ fn a_projectors_bug_is_dead_lettered() {
     let (registry, port) = registered();
     port.fail.store(true, Ordering::SeqCst);
     let store = Mem::new();
-    let (log, reports) = (Arc::new(MemoryDeadLetters::new()), Reports::new());
+    let reports = Reports::new();
     let book = send("wallet", 1, any(Open { bonus: 5 }), None);
-    let answered = reported::<adapters::Wallet>(&store, &registry, &log, 1, book, &reports);
+    let answered = reported::<adapters::Wallet>(&store, &registry, 1, book, &reports);
     assert!(answered.is_ok(), "the call's own answer: {answered:?}");
-    let letters = log.letters();
+    let letters = letters(&store);
     assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(letters[0].source_component, "projector-balances");
+    assert_eq!(letters[0].handler, "projector-balances");
     let wallet = stream::<adapters::Wallet>();
-    assert_eq!(kept_letters(&store), letters, "kept at the wallet's stream");
+    assert_eq!(letters[0].stream, *wallet.cover());
     let failures = reports.of("projector-balances");
-    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures.len(), 2, "its try and its letter: {failures:?}");
     assert_eq!(
         failures[0].cause.code(),
         "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"
@@ -104,8 +103,7 @@ fn a_generated_projector_is_caught_up_from_the_store() {
     let (registry, port) = registered();
     let kernel = Attended::new(Kernel::new(Settings::new(registry)));
     let behind = Scope::Behind(CatchUpBehind { aggregate: None });
-    let when = sampled(3);
-    let caught = kernel.catch_up(&store, "projector-balances", behind, &when);
+    let caught = kernel.catch_up(&store, "projector-balances", behind);
     let caught = block_on_ready(caught).unwrap();
     assert_eq!(caught.len(), 2, "{caught:?}");
     let mut cents: Vec<_> = (port.lines.lock().unwrap().iter())
@@ -122,7 +120,7 @@ fn a_generated_projector_is_caught_up_from_the_store() {
 struct Opened {
     answered: Result<Answer, Failure<Infallible>>,
     failed: Vec<angzarr_bus::Failed>,
-    letters: Vec<AngzarrDeadLetter>,
+    letters: Vec<Letter>,
     waited: Vec<Duration>,
 }
 
@@ -135,15 +133,10 @@ fn opened_retrying(port: &BalancePort) -> Opened {
         ..Projectors::default()
     };
     let registry = Arc::new(generated_with(projectors));
-    let (store, log, waits) = (
-        Mem::new(),
-        Arc::new(MemoryDeadLetters::new()),
-        Arc::new(Waits::default()),
-    );
+    let (store, waits) = (Mem::new(), Arc::new(Waits::default()));
     let reports = Reports::new();
     let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
-            .log_with(log.clone())
             .on_retryable(two_retries())
             .time_with(waits.clone()),
     ))
@@ -153,7 +146,7 @@ fn opened_retrying(port: &BalancePort) -> Opened {
     Opened {
         answered,
         failed: reports.failed(),
-        letters: log.letters(),
+        letters: letters(&store),
         waited: waits.waited(),
     }
 }
@@ -187,10 +180,10 @@ fn a_retryable_bug_is_retried_until_the_projector_recovers() {
 }
 
 /// Why: a retryable bug is retried to the cap, never forever: then the
-/// stream is held with no letter, its cause the projector's own code,
+/// event is dead-lettered, its cause the projector's own code,
 /// reported to the host, never the caller's.
 #[test]
-fn a_retryable_bug_is_held_at_the_cap() {
+fn a_retryable_bug_is_dead_lettered_at_the_cap() {
     let port = BalancePort::default();
     port.down.store(u32::MAX, Ordering::SeqCst);
     let Opened {
@@ -214,7 +207,7 @@ fn a_retryable_bug_is_held_at_the_cap() {
         waited.starts_with(&[10, 20].map(Duration::from_millis)),
         "{waited:?}"
     );
-    assert!(letters.is_empty(), "{letters:?}");
+    assert_eq!(letters[0].failures, 3, "{letters:?}");
 }
 
 /// Why: a plain `Bug` keeps its meaning, a defect: with retrying on it
@@ -230,20 +223,8 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
         ..
     } = opened_retrying(&port);
     assert!(answered.is_ok(), "the call's own answer: {answered:?}");
-    assert_eq!(failures.len(), 1, "reported once: {failures:?}");
+    assert_eq!(failures.len(), 2, "its try and its letter: {failures:?}");
     assert_eq!(port.tries.load(Ordering::SeqCst), 1, "tried once");
     assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(letters[0].retry_count, 0);
-}
-
-/// The wallet's dead letters, as the store keeps them.
-fn kept_letters(store: &Mem) -> Vec<AngzarrDeadLetter> {
-    use angzarr_embedded::DeadLetterStore as _;
-    let wallet = stream::<adapters::Wallet>();
-    let stream = StreamRef::try_from(wallet.cover()).unwrap();
-    block_on_ready(store.dead_letters(stream))
-        .unwrap()
-        .into_iter()
-        .map(|kept| kept.letter)
-        .collect()
+    assert_eq!(letters[0].failures, 1);
 }

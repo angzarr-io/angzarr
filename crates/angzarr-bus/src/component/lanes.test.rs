@@ -262,7 +262,6 @@ fn an_attempt_is_told_of_the_failures_in_a_row_before_it() {
     let first = Hold {
         failures: 1,
         error: unreachable_target(),
-        target: None,
     };
     assert_eq!(next_hold(&mut lanes), Some(first));
     lanes.finished(&ledger(1), held(seconds(1)));
@@ -319,8 +318,8 @@ fn what_arrives_during_a_failing_book_is_held_with_it() {
     assert_eq!(next(&mut lanes), book(1, 7));
 }
 
-/// Why: only the step knows where the stream ends: a root resumed from its
-/// mark is told of at no known head, and a remote reader may be behind the
+/// Why: only the step knows where the stream ends: one that a
+/// person asks for is told of at no known head, and a remote reader may be behind the
 /// feed that told of it. Were the head to decide, such a stream would be
 /// tried again at once, for ever.
 #[test]
@@ -338,7 +337,7 @@ fn a_stream_read_to_its_end_is_owed_nothing_whatever_head_was_told() {
 }
 
 /// Why: whoever tells of a stream may have left something for the step to
-/// find (a broker's message to answer, a mark released), after the step last
+/// find (a broker's message to answer), after the step last
 /// looked and before it ended. One more turn finds it; the head says nothing
 /// about it, for a message is sent again at the head it had.
 #[test]
@@ -366,8 +365,8 @@ fn a_call_can_hold_a_stream_nobody_told_of() {
     assert_eq!(next(&mut lanes), book(1, 0));
 }
 
-/// Why: a parked stream waits for a person, not for a delay, so it takes no
-/// room here. Whoever releases it tells of it again.
+/// Why: a stream whose event was given up waits for its next event, not for a
+/// delay, so it takes no room here.
 #[test]
 fn a_parked_stream_is_forgotten_until_it_is_told_of_again() {
     let mut lanes = after(Outcome::Parked);
@@ -377,12 +376,11 @@ fn a_parked_stream_is_forgotten_until_it_is_told_of_again() {
     assert_eq!(next(&mut lanes), book(1, 3));
 }
 
-/// Why: the release of a park can come while the step that found it parked
-/// still runs, and it tells of the stream at a head told of before. Dropped
-/// with the park, the release would be lost and the stream wait for its next
-/// event.
+/// Why: the stream's next event can come while the step that gives one up still
+/// runs. Dropped with the park, it would be lost, and the event given up wait
+/// for the one after it.
 #[test]
-fn a_release_during_the_step_that_found_a_park_is_not_lost() {
+fn a_notice_during_the_step_that_parks_is_not_lost() {
     let mut lanes = Lanes::new();
     lanes.notice(wrote(1, 3));
     assert_eq!(next(&mut lanes), book(1, 3));

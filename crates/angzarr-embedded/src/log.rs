@@ -1,17 +1,25 @@
-//! The kernel's log seam: what it accepts, or fails without a dead letter,
-//! as a `tracing` event, for whatever subscriber the application installs
-//! (none, no output). A dead letter is its own record (the dead letter
-//! log); these are the outcomes nothing else records:
+//! The kernel's log seam: what it accepts, or fails with nobody to be
+//! answered, as a `tracing` event, for whatever subscriber the application
+//! installs (none, no output). An alert is an event at error:
 //!
+//! - an aggregate's handler that failed for good or crashed, the call's tries
+//!   over (C-1714): under [`HANDLER`], naming the aggregate ([`COMPONENT`]),
+//!   the stream, the command's or fact's type and id, and the failure. Its
+//!   caller is answered, and nothing is kept.
 //! - a stale COMMUTATIVE command accepted at the head (conflict-modes
 //!   review f5): recorded in traces and logs only, never on its events,
 //!   under [`CONFLICT`], naming the mode, the expected sequence, the head
 //!   and the pairs matched;
-//! - a fact not recorded (decision 14.120; one is parked only at its retry
-//!   cap, for its destination's own bug, decision 14.147),
+//! - a fact not recorded (decision 14.120),
 //!   under [`FACT`], at each failure, naming its stream, its type, its
-//!   `fact_id` and the reason: a client's fact its sender retries, and a
-//!   policy's fact held and sent again.
+//!   `fact_id` and the reason: a client's fact its sender retries, and an
+//!   event handler's, which is sent again.
+//!
+//! - an event handler's command to a stream that ended or was deleted
+//!   (BUS-ORDER-003): nobody will take it, and its event is handled all the
+//!   same, so it is told at error under [`COMMAND`], naming the stream, the
+//!   command's type, its id and the reason. A fact to such a stream is only
+//!   logged, under [`FACT`].
 //!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
@@ -27,10 +35,9 @@
 //!   lost, the stream, the sequence it expected (of a state, the version),
 //!   the one the store holds, the refusal's code and what became of the
 //!   step (`covered`: another
-//!   instance did it and this one's result is discarded; `answered`: handed
-//!   to the step's caller, which runs it again under the race re-run cap
-//!   or answers it; `rerun`: run again on the new head; `given_up`: at the
-//!   race re-run cap): at warn, `given_up` at error.
+//!   instance did it and this one's result is discarded; `rerun`: run again
+//!   on what the store holds now; `given_up`: at the race re-run cap): at
+//!   warn, `given_up` at error.
 //!
 //! - a publish of a step's committed events given up (the owner's ruling,
 //!   2026-12-13): tried again as the kernel retries a step, it failed at
@@ -52,10 +59,10 @@
 //!   it: under [`BUS`], naming the handler ([`SUBSCRIPTION`]), the failure's
 //!   code ([`REASON`]) and its code and args ([`ERROR`]), the stream
 //!   ([`STREAM`]), the sequence ([`SEQUENCE`], when it has one) and what
-//!   became of it ([`OUTCOME`]: `held`, handed again after its retry delay,
-//!   and `passed`, its position past it, not handed again, at warn (its
-//!   failure dead-lettered); `dead_lettered`, dead-lettered with
-//!   its stream held, at error).
+//!   became of it ([`OUTCOME`]: `tried`, one try of it failed, at warn;
+//!   `dead_lettered`, its tries over and its letter kept, at error; `held`,
+//!   what the handler needs is away and it is handed again after its retry
+//!   delay, at warn for the few quick tries and at error from then on).
 //!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
@@ -83,14 +90,19 @@ use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::Diagnostic;
 
-use super::check::Identified;
-use super::error::cover_text;
+use super::check::{Arm, Identified};
+use super::error::{cover_text, Failure, KernelError};
 use super::payload::type_name;
+use super::route::is_handler_fault;
 
+/// The target of an aggregate's handler that failed for good or crashed.
+pub const HANDLER: &str = "angzarr_embedded::handler";
 /// The target of a conflict mode's acceptance.
 pub const CONFLICT: &str = "angzarr_embedded::conflict";
 /// The target of a fact not recorded.
 pub const FACT: &str = "angzarr_embedded::fact";
+/// The target of an event handler's command that nobody took.
+pub const COMMAND: &str = "angzarr_embedded::command";
 /// The target of an upcaster sidecar's description refused.
 pub const UPCASTER: &str = "angzarr_embedded::upcaster";
 /// The target of a store write refused for contention.
@@ -123,6 +135,10 @@ pub const PAIRS: &str = "pairs";
 pub const SEQUENCE: &str = "sequence";
 /// The field naming a fact's full type name.
 pub const FACT_TYPE: &str = "fact_type";
+/// The field naming a command's full type name.
+pub const COMMAND_TYPE: &str = "command_type";
+/// The field naming a command's id.
+pub const COMMAND_ID: &str = "command_id";
 /// The field naming a fact's id.
 pub const FACT_ID: &str = "fact_id";
 /// The field naming a child's output stream: `stdout` or `stderr`.
@@ -140,8 +156,8 @@ pub const AGGREGATE: &str = "aggregate";
 /// version of the reactor's state.
 pub const ACTUAL: &str = "actual";
 /// The field naming what became of a step whose write was refused
-/// (`covered`, `answered`, `rerun` or `given_up`), or of an event
-/// its handler failed on (`held`, `passed` or `dead_lettered`).
+/// (`covered`, `rerun` or `given_up`), or of an event
+/// its handler failed on (`tried`, `dead_lettered` or `held`).
 pub const OUTCOME: &str = "outcome";
 /// The field naming the first sequence of the events a publish given up
 /// carried.
@@ -162,10 +178,6 @@ pub(crate) enum Lost {
     /// Another instance did the step: this one's result is discarded
     /// (`covered`).
     Covered,
-    /// The refusal is handed to the step's caller, which re-reads and runs
-    /// the step again under the race re-run cap, or answers it
-    /// (`answered`).
-    Answered,
     /// The step runs again on the new head (`rerun`).
     Rerun,
     /// The step is given up at the race re-run cap (`given_up`).
@@ -177,7 +189,6 @@ impl Lost {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Lost::Covered => "covered",
-            Lost::Answered => "answered",
             Lost::Rerun => "rerun",
             Lost::GivenUp => "given_up",
         }
@@ -205,6 +216,48 @@ pub(crate) fn commutative_accepted(
     );
 }
 
+/// `input`, whose caller waits, failed with `failure`, its tries over: a fact's
+/// only record ([`fact_not_recorded`]), and the alert where its aggregate's
+/// handler has a bug or crashed ([`HANDLER`]).
+pub(crate) fn input_failed<R>(input: &Identified, failure: &Failure<R>)
+where
+    Failure<R>: Diagnostic,
+{
+    if input.arm() == Arm::Fact {
+        fact_not_recorded(input, failure);
+    }
+    let Failure::Kernel(error) = failure else {
+        return;
+    };
+    if !handlers_fault(error) {
+        return;
+    }
+    tracing::error!(
+        target: HANDLER,
+        component = %input.aggregate(),
+        stream = %cover_text(input.cover()),
+        command_type = %type_name(&input.payload().type_url),
+        command_id = %input.command_id(),
+        reason = %error.code(),
+        error = %error,
+        "an aggregate's handler failed",
+    );
+}
+
+/// Whether `error` is an aggregate's handler's bug, or a crash of it.
+fn handlers_fault(error: &KernelError) -> bool {
+    use angzarr_proto::v1::{reason_args::CAUSE, AngzarrReason::HandlerPanicked};
+    match error {
+        KernelError::Router(coded) => {
+            let crashed =
+                (coded.args.get(CAUSE)).is_some_and(|c| c == HandlerPanicked.as_str_name());
+            crashed || is_handler_fault(coded)
+        }
+        KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
+        _ => false,
+    }
+}
+
 /// `fact` not recorded, failing with `failure`.
 pub(crate) fn fact_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
     tracing::warn!(
@@ -214,6 +267,19 @@ pub(crate) fn fact_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
         fact_id = %fact.command_id(),
         reason = %failure.code(),
         "a fact not recorded",
+    );
+}
+
+/// An event handler's `command` that nobody will take: its target, for
+/// `failure`, is over.
+pub(crate) fn command_not_taken(command: &Identified, failure: &dyn Diagnostic) {
+    tracing::error!(
+        target: COMMAND,
+        stream = %cover_text(command.cover()),
+        command_type = %type_name(&command.payload().type_url),
+        command_id = %command.command_id(),
+        reason = %failure.code(),
+        "a command to a stream that is over",
     );
 }
 
@@ -340,27 +406,14 @@ pub fn child_relaunch_failed(component: &str, failed: u32, failure: &dyn Diagnos
     );
 }
 
-/// A component stopped with work left ([`UnfinishedAtShutdown`]), at warn
-/// under [`BUS`]: `pending` its streams, one line for all of them.
-pub fn unfinished_at_shutdown(component: &str, pending: &[&crate::Pending]) {
-    let unfinished = crate::event_handlers::UnfinishedAtShutdown::of(component, pending);
-    tracing::warn!(
-        target: BUS,
-        component = %component,
-        count = unfinished.count,
-        saved = unfinished.saved,
-        streams = %unfinished.streams,
-        reason = %unfinished.code(),
-        "an event handler stopped with streams still owed: the next start goes on with those saved",
-    );
-}
-
-/// `failed`, an event a handler failed on, under [`BUS`]: at error when
-/// it was dead-lettered with its stream held, at warn otherwise.
+/// `failed`, an event a handler failed on, under [`BUS`]: at error, an alert,
+/// when it was dead-lettered, or is held and its quick tries are spent; at warn
+/// otherwise.
 pub fn item_failed(failed: &Failed) {
     let (outcome, level) = match failed.outcome {
-        Outcome::Held => ("held", tracing::Level::WARN),
-        Outcome::Passed => ("passed", tracing::Level::WARN),
+        Outcome::Tried => ("tried", tracing::Level::WARN),
+        Outcome::Held { alert: false } => ("held", tracing::Level::WARN),
+        Outcome::Held { alert: true } => ("held", tracing::Level::ERROR),
         Outcome::DeadLettered => ("dead_lettered", tracing::Level::ERROR),
     };
     let stream = cover_text(&failed.stream);

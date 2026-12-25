@@ -15,8 +15,8 @@ pub struct RowAt {
     pub kind: &'static str,
     /// The stream: `aggregate:edition:root`, the edition empty for main.
     pub stream: String,
-    /// Where on the stream: a page's sequence, a letter's sequence or
-    /// command id, a position's handler; empty for a snapshot.
+    /// Where on the stream: a page's sequence, a position's or a letter's
+    /// handler; empty for a snapshot.
     pub place: String,
 }
 

@@ -12,8 +12,8 @@ use angzarr_bus::event_hub::StreamKey;
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, Follower, ListStreams, Processed, Spawn, Time, Touched,
-    UnixTime,
+    Backoff, BoxFuture, CommitNotify, CommitSignal, Follower, ListStreams, Processed, Spawn, Time,
+    Touched, UnixTime,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
@@ -26,13 +26,14 @@ use crate::{
 
 /// A kernel and its event handlers, as an application's App runs them, but on
 /// no runtime: each call made here starts them over the call's store, and
-/// returns once they have handled all it led to, or are held, and have
-/// stopped. So a test reads what they made of a call as soon as it has its
-/// answer, and every call is also a restart.
+/// returns once they have handled all it led to, or given it up, or are held,
+/// and have stopped. So a test reads what they made of a call as soon as it has
+/// its answer, and every call is also a restart.
 ///
-/// A step's own retries are waited out on the kernel's time. A stream that is
-/// held is not waited for: its next event, or [`Attended::take_up`], goes on
-/// with it. Every other method is the kernel's.
+/// An event's own tries are waited out on the kernel's time. A stream whose
+/// event was given up, or that is held, has no other turn in the call: its next
+/// event, or [`Attended::told_of`], goes on with it. Every other method is the
+/// kernel's.
 pub struct Attended {
     kernel: Kernel,
     told: Telling,
@@ -102,31 +103,6 @@ impl Attended {
         .await
     }
 
-    /// The handlers going on, as at a start, with the streams their waiting
-    /// marks name, and all that leads to.
-    ///
-    /// # Errors
-    ///
-    /// The marks cannot be read.
-    pub async fn take_up<S>(&self, store: &S) -> Result<(), StoreError>
-    where
-        S: Store + CommitNotify + Clone + 'static,
-    {
-        self.running(store, async |handlers| {
-            let mut commits = store.follow();
-            handlers.running.take_up().await?;
-            for (name, _) in &handlers.running.running {
-                for (stream, ..) in store.waiting(name).await? {
-                    let head = store.head(StreamRef::try_from(&stream)?).await?;
-                    handlers.told(&stream, head.next_sequence).await;
-                }
-            }
-            handlers.settled(&mut commits).await;
-            Ok(())
-        })
-        .await
-    }
-
     /// The handlers told of each of `streams` up to its head, as each commit to
     /// it tells them, and all that leads to.
     ///
@@ -164,7 +140,11 @@ impl Attended {
             told: Holds::heard(&holds, Arc::clone(&self.told)),
         };
         let time = Arc::new(Held(Arc::clone(self.kernel.settings().time())));
-        let running = EventHandlers::timed(&self.kernel, &Arc::new(store.clone()), (&on, time));
+        // Told of each commit by whoever waits for it ([`Handlers::told`]), and
+        // by nothing beside it: an event given up would else have two turns.
+        let quiet = CommitSignal::new();
+        let store = Arc::new(store.clone());
+        let running = EventHandlers::told_by(&self.kernel, &store, (&on, time), &|| quiet.follow());
         let handlers = Handlers { running, holds };
         let ran = tasks.beside(run(&handlers)).await;
         tasks
@@ -280,9 +260,8 @@ impl Attended {
         store: &S,
         component: &str,
         scope: Scope,
-        sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
-        let call = self.kernel.catch_up(store, component, scope, sampled);
+        let call = self.kernel.catch_up(store, component, scope);
         self.during(store, call).await
     }
 }
@@ -300,7 +279,8 @@ impl std::ops::Deref for Attended {
     }
 }
 
-/// The streams held in one run, by handler: none has another turn in it.
+/// The streams held in one run, or whose event was given up, by handler: none
+/// has another turn in it.
 #[derive(Default)]
 struct Holds(Mutex<Holding>);
 
@@ -312,12 +292,12 @@ struct Holding {
 }
 
 impl Holds {
-    /// `told`, `holds` hearing of every hold first.
+    /// `told`, `holds` hearing of every hold and every letter first.
     fn heard(holds: &Arc<Holds>, told: Telling) -> Telling {
         let holds = Arc::clone(holds);
         Arc::new(move |report| {
             let Report::Failed(failed) = report;
-            if failed.outcome == Outcome::Held {
+            if failed.outcome != Outcome::Tried {
                 holds.add(&failed.subscription, &failed.stream);
             }
             told(report);
@@ -332,17 +312,19 @@ impl Holds {
         }
     }
 
-    /// Resolves once `handler` holds `stream`.
+    /// Whether `stream` is one of `handler`'s.
+    fn has(&self, handler: &str, stream: &Cover) -> bool {
+        let holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (holds.held.iter()).any(|(by, on)| by == handler && on == stream)
+    }
+
+    /// Resolves once `stream` is one of `handler`'s.
     async fn on(&self, handler: &str, stream: &Cover) {
         std::future::poll_fn(|cx| {
-            let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            let held = holds
-                .held
-                .iter()
-                .any(|(by, on)| by == handler && on == stream);
-            if held {
+            if self.has(handler, stream) {
                 return Poll::Ready(());
             }
+            let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             holds.waiting = Some(cx.waker().clone());
             Poll::Pending
         })
@@ -358,7 +340,7 @@ struct Handlers {
 
 impl Handlers {
     /// Every handler told of what `commits` has to tell, and waited for, until
-    /// there is no more: each stream is handled to its end, held or parked.
+    /// there is no more: each stream is handled to its end, held or given up.
     async fn settled(&self, commits: &mut Follower) {
         while let Some(touched) = at_once(commits.next()) {
             for Touched { stream, head, .. } in touched {
@@ -374,6 +356,9 @@ impl Handlers {
             return;
         };
         for (name, runs) in &self.running.running {
+            if self.holds.has(name, stream) {
+                continue;
+            }
             let mut turned = runs.tell(&key, head);
             let mut held = pin!(self.holds.on(name, stream));
             std::future::poll_fn(|cx| match turned.as_mut().poll(cx) {

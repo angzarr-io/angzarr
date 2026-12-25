@@ -90,8 +90,7 @@ impl Input {
 
 /// Why an input was refused before anything was minted, looked up or
 /// decided: angzarr's INVALID_ARGUMENT for a caller's input. For one the
-/// kernel's own chain built, it is a bug: the chain fails and the
-/// dead-letter log says so ([`DeadLetterLog`](super::DeadLetterLog)).
+/// kernel built of a handler's answer, it is that handler's bug.
 /// Listed in the order [`check`] tries them; the first that applies is the
 /// answer.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -710,8 +709,8 @@ impl Identified {
     }
 
     /// The input with its ids filled in, provenance as sent: what business
-    /// code is handed (`HandleRequest.command`, `RecordRequest.fact`), a
-    /// dead letter carries and an audit line names.
+    /// code is handed (`HandleRequest.command`, `RecordRequest.fact`) and an
+    /// audit line names.
     pub fn to_input(&self) -> Input {
         let cover = Some(self.cover.clone());
         let command_id = Some(self.command_id.clone());

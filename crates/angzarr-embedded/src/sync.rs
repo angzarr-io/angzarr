@@ -17,17 +17,16 @@
 //!   its read model current, and its answer is not kept anywhere.
 //! - Its failure is the call's: [`KernelError::SyncProjectionFailed`],
 //!   UNAVAILABLE, the decision committed (decision 14.105). The projector's
-//!   own retries and its park are as for any event. Of the named
+//!   own tries and its dead letter are as for any event. Of the named
 //!   projectors' failures, a store failure is the call's answer whatever
 //!   failed before it, else the first (owner's ruling "store wins
 //!   everywhere", 2026-12-12). The caller resends with the same command id;
 //!   the resend is a DUPLICATE, and waits for the named projectors again.
-//! - A call never answers around a stopped projector: one whose stream is
-//!   parked, or that is not running fails the call the same
-//!   way, its cause the projector stopped ([`Waited::stopped`];
-//!   `angzarr-embedded-handler-stopped`; decision 14.163). The caller learns
-//!   at once that its read model is held, until the letters parking it are
-//!   removed.
+//! - A call never answers around a projector that is not running or is kept
+//!   from the stream: it fails the call the same way, its cause the projector
+//!   stopped ([`Waited::stopped`]; `angzarr-embedded-handler-stopped`;
+//!   decision 14.163). One that gave an event of the stream up is tried on it
+//!   at once, and its failure there is the call's.
 //! - The wait is bounded by the kernel's deadline
 //!   ([`Settings::sync_within`]), timed on the kernel's
 //!   [`Time`](angzarr_ports::Time): a named projector still at work when it
@@ -37,15 +36,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::Future;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_ports::{BoxFuture, StoreError, Time, UnixTime};
 use angzarr_proto::v1::{AngzarrReason, Cover, EventBook, Projection};
-use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
@@ -55,7 +51,6 @@ use super::error::KernelError;
 use super::event_handlers::Runs;
 use super::handle::{keep_failure, Weighed};
 use super::registry::Registry;
-use super::route::Handed;
 
 #[cfg(doc)]
 use super::handle::Kernel;
@@ -96,96 +91,6 @@ impl Diagnostic for DeadlinePassed {
         let millis = u64::try_from(self.deadline.as_millis()).unwrap_or(u64::MAX);
         vec![("deadline_ms", millis.into())]
     }
-}
-
-/// A projector panicked while handling a committed book: caught, so that it
-/// unwinds into no caller and stops no other projector, and tried again, since
-/// a crash may pass. It travels as an UNAVAILABLE coded error under this
-/// code, `name` the projector and `message` the panic's text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectorPanicked {
-    /// The projector that panicked.
-    pub name: String,
-    /// The panic's message, empty when it carried no text.
-    pub message: String,
-}
-
-impl fmt::Display for ProjectorPanicked {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl Diagnostic for ProjectorPanicked {
-    fn code(&self) -> &str {
-        code!("projector-panicked")
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        vec![
-            ("name", self.name.as_str().into()),
-            ("message", self.message.as_str().into()),
-        ]
-    }
-}
-
-impl ProjectorPanicked {
-    /// This panic as the coded error a projector's failure travels as.
-    fn coded(&self) -> CodedError {
-        CodedError {
-            key: self.code().to_string(),
-            args: [
-                ("name".to_string(), self.name.clone()),
-                ("message".to_string(), self.message.clone()),
-            ]
-            .into_iter()
-            .collect(),
-            errors: Vec::new(),
-            code: Code::Unavailable,
-        }
-    }
-}
-
-/// The text a panic carried, when it carried any.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_default()
-}
-
-/// `handler` run over `request`, a panic of it (in the call or in any poll
-/// of its future) answered as [`ProjectorPanicked`]'s coded error, never
-/// unwound. A panicked future is not polled again.
-pub(crate) async fn guarded_dispatch(
-    name: &str,
-    handler: &dyn ProjectorService,
-    request: &angzarr_router::cpb::ProjectRequest,
-    (handed, deadline): (Handed, Deadline),
-) -> Result<angzarr_router::cpb::ProjectResponse, CodedError> {
-    let panicked = |payload: Box<dyn std::any::Any + Send>| {
-        ProjectorPanicked {
-            name: name.to_string(),
-            message: panic_message(payload.as_ref()),
-        }
-        .coded()
-    };
-    let dispatch = || super::route::handing(handed, || handler.project(request, deadline));
-    let mut work = match catch_unwind(AssertUnwindSafe(dispatch)) {
-        Ok(work) => work,
-        Err(payload) => return Err(panicked(payload)),
-    };
-    std::future::poll_fn(|cx| {
-        match catch_unwind(AssertUnwindSafe(|| {
-            Future::poll(std::pin::Pin::new(&mut work), cx)
-        })) {
-            Ok(poll) => poll,
-            Err(payload) => Poll::Ready(Err(panicked(payload))),
-        }
-    })
-    .await
-    .map_err(super::route::from_handler)
 }
 
 /// The projectors `projectors` names, each once, in the order first named,
@@ -321,8 +226,10 @@ impl<'w> Waited<'w> {
                 );
             }
             (Turned::To { .. }, None) => self.covered(name, book),
-            (Turned::Held(error), _) => self.keep_coded(name, book, error),
-            (Turned::Paused | Turned::Unread | Turned::Stopped, _) => {
+            (Turned::Away(error) | Turned::Stopped(error), _) => {
+                self.keep_coded(name, book, error);
+            }
+            (Turned::Paused | Turned::Unread | Turned::HubStopped, _) => {
                 self.stopped(name, book);
             }
         }
@@ -388,7 +295,8 @@ impl<'w> Waited<'w> {
     }
 
     /// The call failed at the named projector `name`, handed nothing of
-    /// `book`'s stream: the stream parked for it (decision 14.163). Its cause names the projector and
+    /// `book`'s stream: it is not running, or something keeps it from the
+    /// stream (decision 14.163). Its cause names the projector and
     /// the stream ([`Stopped`]). The call's failure,
     /// as answered to every named projector after ([`Self::keep`]).
     pub(crate) fn stopped(&mut self, name: &str, book: &EventBook) -> Report {
@@ -456,8 +364,8 @@ impl<'w> Waited<'w> {
     }
 }
 
-/// Why a named projector was handed nothing of a stream: its stream
-/// parked (decision 14.163).
+/// Why a named projector was handed nothing of a stream
+/// ([`Waited::stopped`]).
 #[derive(Debug)]
 pub(crate) struct Stopped {
     handler: String,

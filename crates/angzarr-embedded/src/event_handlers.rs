@@ -10,30 +10,27 @@
 //! - [`EventHandlers::caught_up`]: everything committed so far;
 //! - [`EventHandlers::quiet`]: everything, and all it leads to.
 //!
-//! **At a start** nothing is compared and nothing is caught up: the handlers go
-//! on with the streams their waiting marks name ([`EventHandlers::take_up`]).
+//! **At a start** nothing is compared, nothing is caught up and nothing is
+//! tried again: a handler hears of a stream when something is recorded on it,
+//! or when a person asks ([`Kernel::catch_up`]).
 //!
-//! **At a stop** what is pending is handed out for as long as the host allows,
-//! and every stream still owed something is marked, so that the next start goes
-//! on with it, and named ([`EventHandlers::shutdown`]).
+//! **At a stop** what is pending is handed out for as long as the host allows
+//! ([`EventHandlers::shutdown`]). What is left keeps its position, and is
+//! handed when its stream is next heard of.
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{
-    self, Called, Events, Hub, Parts, Saved, Stopping, StreamKey, Turned, Unhandled,
-};
+use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey, Turned};
+use angzarr_bus::StopHandle;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, MaybeSend, MaybeSync, Opaque, Spawn, Store, StoreError, Time,
+    Backoff, BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Opaque, Spawn, Store, Time,
 };
-use angzarr_proto::v1::Cover;
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
-use coded_diagnostic::{code, Arg, Diagnostic};
 
-use super::error::cover_text;
 use super::event_handler::{Answered, EventHandler, Telling};
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
@@ -58,20 +55,15 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::tell`].
     fn tell(&self, stream: &StreamKey, head: u64) -> BoxFuture<'static, Turned>;
 
-    /// [`Hub::take_up`].
-    fn take_up(&self) -> BoxFuture<'static, Result<(), StoreError>>;
-
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
 
-    /// Its tasks ended: a step that runs finishes, and no other begins. What
-    /// it owes is then to be marked. Nothing, once it was stopped.
-    fn stop(&self) -> BoxFuture<'static, Option<Marking>>;
-}
+    /// [`Hub::cut`]; none, it was stopped.
+    fn cut(&self) -> Option<StopHandle>;
 
-/// The marks of what a stopped handler still owes, saved, and the streams
-/// named ([`Stopping::mark`]).
-pub(crate) type Marking = BoxFuture<'static, Vec<Unhandled>>;
+    /// [`Hub::stop`]; nothing, once it was stopped.
+    fn stop(&self) -> BoxFuture<'static, ()>;
+}
 
 /// A handler's hub, until it is stopped.
 struct Running<S: Store + 'static> {
@@ -99,33 +91,32 @@ impl<S: Store + 'static> Runs for Running<S> {
         head: u64,
         deadline: Deadline,
     ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
-        let (turned, answer) = (Turned::Stopped, None);
+        let (turned, answer) = (Turned::HubStopped, None);
         let stopped = now(Ok(Called { turned, answer }));
         self.hub(|hub| hub.call(stream, head, deadline), stopped)
     }
 
     fn tell(&self, stream: &StreamKey, head: u64) -> BoxFuture<'static, Turned> {
-        self.hub(|hub| Box::pin(hub.tell(stream, head)), now(Turned::Stopped))
-    }
-
-    fn take_up(&self) -> BoxFuture<'static, Result<(), StoreError>> {
-        self.hub(Hub::take_up, now(Ok(())))
+        self.hub(
+            |hub| Box::pin(hub.tell(stream, head)),
+            now(Turned::HubStopped),
+        )
     }
 
     fn quiet(&self) -> BoxFuture<'static, u64> {
         self.hub(|hub| Box::pin(hub.quiet()), now(0))
     }
 
-    fn stop(&self) -> BoxFuture<'static, Option<Marking>> {
+    fn cut(&self) -> Option<StopHandle> {
+        self.hub(|hub| Some(hub.cut()), None)
+    }
+
+    fn stop(&self) -> BoxFuture<'static, ()> {
         let mut hub = self.hub.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(hub) = hub.take() else {
-            return now(None);
-        };
-        let stopping = hub.stop();
-        Box::pin(async move {
-            let marking: Marking = Box::pin(Stopping::mark(stopping.await));
-            Some(marking)
-        })
+        match hub.take() {
+            Some(hub) => Box::pin(hub.stop()),
+            None => now(()),
+        }
     }
 }
 
@@ -138,101 +129,17 @@ pub struct OnTasks<'a> {
     /// While these hold UNWRITABLE, no step begins; the host sets STOPPING
     /// before it stops them ([`EventHandler::paused_by`]).
     pub conditions: &'a RuntimeConditions,
-    /// Told of each attempt that failed and what became of it, and of each
-    /// position that did not move as its projector said ([`Telling`]).
+    /// Told of each attempt that failed, and what became of it ([`Telling`]).
     pub told: Telling,
 }
 
 /// A store's event handlers, running on tasks of their own. See the module.
 ///
-/// Dropped, they stop, and nothing they owe is marked
+/// Dropped, they stop, the steps running finished
 /// ([`EventHandlers::shutdown`]).
 pub struct EventHandlers {
     pub(crate) running: Vec<(String, Arc<dyn Runs>)>,
     time: Arc<dyn Time>,
-}
-
-/// One stream an event handler still owed something when it was stopped.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pending {
-    /// The event handler's registered name.
-    pub component: String,
-    /// The stream.
-    pub stream: Cover,
-    /// The handler's position there; none where it could not be read.
-    pub from: Option<u64>,
-    /// The stream's head, as far as the handler was told.
-    pub head: u64,
-    /// The failure that held it; none if it was only waiting.
-    pub held: Option<CodedError>,
-    /// Whether it is marked: the next start goes on with it. Where it is not,
-    /// it waits for its stream's next event, or for a catch-up a person asks
-    /// ([`Kernel::catch_up`]).
-    pub saved: bool,
-    /// Whether it was marked before the stop: readiness has been naming it.
-    pub known: bool,
-}
-
-impl Pending {
-    fn of(component: &str, unhandled: Unhandled) -> Pending {
-        Pending {
-            component: component.to_string(),
-            stream: unhandled.stream.cover().clone(),
-            from: unhandled.from,
-            head: unhandled.head,
-            held: unhandled.held.map(|hold| hold.error),
-            saved: unhandled.saved != Saved::Not,
-            known: unhandled.saved == Saved::Before,
-        }
-    }
-}
-
-/// How many streams the line about a stop names.
-const NAMED: usize = 10;
-
-/// An event handler stopped with work left on `count` streams, `saved` of them
-/// marked for the next start: the line about it, with the first streams' names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UnfinishedAtShutdown {
-    pub(crate) component: String,
-    pub(crate) streams: String,
-    pub(crate) count: usize,
-    pub(crate) saved: usize,
-}
-
-impl UnfinishedAtShutdown {
-    pub(crate) fn of(component: &str, pending: &[&Pending]) -> UnfinishedAtShutdown {
-        let first = pending.iter().take(NAMED);
-        let first: Vec<String> = first.map(|one| cover_text(&one.stream)).collect();
-        UnfinishedAtShutdown {
-            component: component.to_string(),
-            streams: first.join(", "),
-            count: pending.len(),
-            saved: pending.iter().filter(|one| one.saved).count(),
-        }
-    }
-}
-
-impl std::fmt::Display for UnfinishedAtShutdown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl Diagnostic for UnfinishedAtShutdown {
-    fn code(&self) -> &str {
-        code!("unfinished-at-shutdown")
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX).into();
-        vec![
-            ("component", self.component.as_str().into()),
-            ("streams", self.streams.as_str().into()),
-            ("count", count(self.count)),
-            ("saved", count(self.saved)),
-        ]
-    }
 }
 
 impl EventHandlers {
@@ -250,7 +157,7 @@ impl EventHandlers {
         if let Some(owner) = policies.find(|owner| owner.sources().is_empty()) {
             return Err(Misconfigured::NoInputAggregate {
                 component: owner.name().to_string(),
-                kind: owner.component().kind.as_str_name().to_string(),
+                kind: owner.kind.as_str_name().to_string(),
             });
         }
         let reacting = registry
@@ -279,18 +186,20 @@ impl EventHandlers {
         S: Store + CommitNotify + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
-        EventHandlers::timed(kernel, store, (on, time))
+        EventHandlers::told_by(kernel, store, (on, time), &|| store.follow())
     }
 
     /// [`EventHandlers::start`], a held stream's delays waited out on `time`
-    /// in place of the kernel's.
-    pub(crate) fn timed<S>(
+    /// in place of the kernel's, and each handler told of what `commits` has to
+    /// tell.
+    pub(crate) fn told_by<S>(
         kernel: &Kernel,
         store: &Arc<S>,
         (on, time): (&OnTasks<'_>, Arc<dyn Time>),
+        commits: &dyn Fn() -> Follower,
     ) -> EventHandlers
     where
-        S: Store + CommitNotify + 'static,
+        S: Store + 'static,
     {
         let handlers = EventHandler::all(kernel, store);
         let codec = kernel.registry().shared_decoder();
@@ -308,7 +217,7 @@ impl EventHandlers {
                 positions: handler.positions(),
                 handler,
                 events: Arc::clone(&events),
-                commits: store.follow(),
+                commits: commits(),
                 instances: INSTANCES,
                 retry: on.retry,
             };
@@ -321,23 +230,9 @@ impl EventHandlers {
         EventHandlers { running, time }
     }
 
-    /// Every handler going on with the streams its waiting marks name: at the
-    /// start, and after whatever let handlers go on that no commit tells of.
-    /// It waits for none of them.
-    ///
-    /// # Errors
-    ///
-    /// The marks cannot be read; the handlers before the failure have gone on.
-    pub async fn take_up(&self) -> Result<(), StoreError> {
-        for (_, runs) in &self.running {
-            runs.take_up().await?;
-        }
-        Ok(())
-    }
-
     /// Wait until no handler owes anything: every event is handled, and every
     /// event that led to. One that is held is waited for, for as long as it
-    /// fails. A parked stream owes nothing until it is released.
+    /// fails; one whose event was given up is not.
     pub async fn quiet(&self) {
         let mut before = Vec::new();
         loop {
@@ -353,26 +248,19 @@ impl EventHandlers {
     }
 
     /// Stop. What is pending is handed out, and what that leads to, for no
-    /// longer than `within`; then each handler finishes the steps it is in, and
-    /// what is still owed is marked, and named. Nothing more is begun where
-    /// `within` is zero.
-    pub async fn shutdown(self, within: Duration) -> Vec<Pending> {
+    /// longer than `within`; then the steps still running are cut off, which a
+    /// step handed again makes good, its messages under the same ids. Nothing
+    /// more is begun where `within` is zero.
+    pub async fn shutdown(self, within: Duration) {
         if !within.is_zero() {
-            let time = Arc::clone(&self.time);
-            first(Box::pin(self.quiet()), time.sleep(within)).await;
+            first(Box::pin(self.quiet()), self.time.sleep(within)).await;
         }
-        let mut stopped = Vec::with_capacity(self.running.len());
-        for (name, runs) in &self.running {
-            stopped.push((name, runs.stop().await));
+        // Whatever ended the wait, what runs now had its time.
+        let steps = self.running.iter().filter_map(|(_, runs)| runs.cut());
+        steps.for_each(|steps| steps.fire());
+        for (_, runs) in &self.running {
+            runs.stop().await;
         }
-        // Last: a handler's own last events are then in the others' marks.
-        let mut pending = Vec::new();
-        for (name, marking) in stopped {
-            let Some(marking) = marking else { continue };
-            let unhandled = marking.await;
-            pending.extend(unhandled.into_iter().map(|one| Pending::of(name, one)));
-        }
-        pending
     }
 }
 

@@ -12,20 +12,18 @@ use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
 use angzarr_ports::Time;
 
-use super::dead_letter::DeadLetterLog;
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
 use super::publish::Publishes;
 use super::registry::Registry;
 use super::snapshot_policy::SnapshotPolicy;
 use super::state_cache::StateCache;
 
-/// What an application's kernels run on: the registry, where dead letters
-/// go, how a step is retried, and what the
+/// What an application's kernels run on: the registry, how a step is
+/// retried, and what the
 /// host gives (its time, its broker, its metrics, its cache). Filled once,
 /// then shared, by `Arc`, by every [`Kernel`](crate::Kernel) made over it.
 pub struct Settings {
     registry: Arc<Registry>,
-    dead_letters: Arc<dyn DeadLetterLog>,
     retry: OnRetryable,
     /// The host's time ([`Settings::time_with`]), else [`Inert`].
     time: Arc<dyn Time>,
@@ -44,25 +42,11 @@ pub struct Settings {
     metrics: Arc<dyn Metrics>,
 }
 
-/// The log when none is given: it keeps nothing, since the store keeps
-/// each dead letter and the call answers it.
-struct Unlogged;
-
-impl DeadLetterLog for Unlogged {
-    fn write(&self, _line: &str) {}
-
-    fn letter(&self, _letter: &angzarr_proto::v1::AngzarrDeadLetter) {}
-}
-
 impl Settings {
-    /// Over `registry`, every other setting its default. With no
-    /// dead-letter log: each letter is kept by the store and answered by
-    /// the call that wrote it ([`Handled::dead_letters`](crate::Handled),
-    /// [`Failure::dead_letters`](crate::Failure::dead_letters)).
+    /// Over `registry`, every other setting its default.
     pub fn new(registry: impl Into<Arc<Registry>>) -> Settings {
         Settings {
             registry: registry.into(),
-            dead_letters: Arc::new(Unlogged),
             retry: OnRetryable::default(),
             time: Arc::new(Inert),
             timed: false,
@@ -98,14 +82,6 @@ impl Settings {
         self
     }
 
-    /// Writes each dead letter's line to `log` as well
-    /// ([`DeadLetterLog`]): an operator's alert, beside the store, which
-    /// keeps the letter, and the call, which answers it.
-    pub fn log_with(mut self, log: Arc<dyn DeadLetterLog>) -> Settings {
-        self.dead_letters = log;
-        self
-    }
-
     /// Publishes each step's committed events to `publish`, right after
     /// the step's write lands ([`crate::Publishes`]): what other processes
     /// hear of a commit by. A publish that fails is tried again as the kernel retries
@@ -117,9 +93,10 @@ impl Settings {
         self
     }
 
-    /// Retries a step's retryable failure as `retry` says, then
-    /// dead-letters it ([`OnRetryable::default`] unless told otherwise;
-    /// `max_retries = 0` turns it off). A failed publish of a step's
+    /// Retries what may pass as `retry` says ([`OnRetryable::default`] unless
+    /// told otherwise; `max_retries = 0` turns it off): a step whose caller
+    /// waits, then answers it; an event at its handler, then keeps its dead
+    /// letter. A failed publish of a step's
     /// committed events is retried the same way, then reported
     /// ([`Settings::publish_to`]).
     pub fn on_retryable(mut self, retry: OnRetryable) -> Settings {
@@ -212,10 +189,6 @@ impl Settings {
     pub fn sync_deadline(&self) -> Option<Duration> {
         self.sync_deadline
             .unwrap_or_else(|| self.timed.then_some(super::sync::DEFAULT_SYNC_DEADLINE))
-    }
-
-    pub(crate) fn dead_letters(&self) -> &dyn DeadLetterLog {
-        &*self.dead_letters
     }
 
     /// Where a step's committed events are published

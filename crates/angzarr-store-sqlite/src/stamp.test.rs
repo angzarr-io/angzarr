@@ -151,8 +151,8 @@ async fn an_older_page_after_a_current_one_is_refused() {
     assert!(open(&db).await.is_err());
 }
 
-/// Why: dead letters refuse a legacy store alone; a store of the current
-/// shapes holding some must open, or no store with a letter ever would.
+/// Why: a store of the current shapes holding dead letters must open, or no
+/// store with a letter ever would.
 #[tokio::test]
 async fn a_current_store_with_dead_letters_is_stamped_current() {
     let db = database();
@@ -568,8 +568,11 @@ async fn an_unrecognised_snapshot_does_not_replace_a_pages_refusal() {
     ));
 }
 
+/// Why (rulings 415, 423): the letters of a store from before migration 0023
+/// are not carried over, whatever wire package wrote them, so they keep no
+/// legacy store shut.
 #[tokio::test]
-async fn a_legacy_store_with_dead_letters_is_refused_with_their_count_untouched() {
+async fn a_legacy_store_with_dead_letters_opens_without_them() {
     let db = database();
     before_the_stamp(&db, &[old_page(0).encode_to_vec()], false).await;
     {
@@ -583,16 +586,10 @@ async fn a_legacy_store_with_dead_letters_is_refused_with_their_count_untouched(
         .await
         .unwrap();
     }
-    assert_eq!(
-        open(&db).await.err(),
-        Some(StoreError::WireLegacyTransient { dead_letters: 1 })
-    );
-    assert_eq!(
-        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
-            .await,
-        Ok(None),
-        "left as it was"
-    );
+    let store = open(&db).await.unwrap();
+    let stamp = store.wire_stamp().await.unwrap();
+    assert_eq!(stamp.oldest, WireVersion::V0);
+    assert_eq!(angzarr_ports::contract::every_letter(&store).await, []);
 }
 
 /// The stamp a store gets when it is opened for the first time by a build

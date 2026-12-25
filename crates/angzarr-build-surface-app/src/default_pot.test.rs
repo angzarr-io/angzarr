@@ -1,6 +1,6 @@
 //! The pot's AGGREGATE_HANDLES settle on the generated surface.
 
-use angzarr_embedded::{Answer, CommandBookExt as _, MemoryDeadLetters};
+use angzarr_embedded::{Answer, CommandBookExt as _};
 
 use std::sync::Arc;
 
@@ -15,15 +15,15 @@ use crate::fixtures::*;
 #[test]
 fn an_aggregate_handles_command_is_handed_its_window() {
     let registry = Arc::new(registry());
-    let (store, log) = (Mem::new(), Arc::new(MemoryDeadLetters::new()));
+    let store = Mem::new();
     for n in 1..=3 {
         let stake = send("pot", n, any(Stake { cents: 1 }), None);
-        let staked = handle::<adapters::Pot>(&store, &registry, &log, n, stake);
+        let staked = handle::<adapters::Pot>(&store, &registry, n, stake);
         assert!(matches!(staked, Ok(Answer::Accepted(_))), "{staked:?}");
     }
     let settle = |n: u8, expected: u64| send("pot", n, any(Settle {}), None).at(expected);
     for (n, expected, seen) in [(4, 1, 2), (5, 4, 0)] {
-        let answer = handle::<adapters::Pot>(&store, &registry, &log, n, settle(n, expected));
+        let answer = handle::<adapters::Pot>(&store, &registry, n, settle(n, expected));
         assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
         let cover = send("pot", n, any(Settle {}), None).cover.unwrap();
         let last = pages(&store, &cover).unwrap().pop().unwrap();

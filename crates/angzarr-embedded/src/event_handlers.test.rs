@@ -1,17 +1,15 @@
 //! A store's event handlers running beside its calls: what a caller waits for
-//! and what it does not, what a release and a start go on with, and what a stop
+//! and what it does not, what a start leaves alone, and what a stop
 //! leaves. The clock is tokio's, stopped: it moves only when every task waits.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{Position, Waiting};
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
-use super::{EventHandlers, OnTasks, Pending};
+use super::{EventHandlers, OnTasks};
 use crate::event_handler::tests::{
-    account, at_rest, away, bug, failed, key, Books, Scripted, Tasks, View, World, POLICY,
-    PROJECTOR, RETRY,
+    account, away, bug, key, Books, Scripted, Tasks, View, World, POLICY, PROJECTOR, RETRY,
 };
 use crate::toys::prelude::*;
 use crate::toys::{at, ledger_root, nth, registry};
@@ -21,7 +19,7 @@ use crate::KernelError;
 const HOUR: Duration = Duration::from_secs(3600);
 
 impl World {
-    /// Its handlers, running, and gone on with what they were left waiting on.
+    /// Its handlers, running.
     async fn running(&self) -> EventHandlers {
         let on = OnTasks {
             spawn: &Tasks,
@@ -29,9 +27,7 @@ impl World {
             conditions: &self.unwritable,
             told: Arc::new(|_: &angzarr_bus::Report<'_>| {}),
         };
-        let handlers = EventHandlers::start(&self.kernel, &self.store, &on);
-        handlers.take_up().await.expect("the marks are read");
-        handlers
+        EventHandlers::start(&self.kernel, &self.store, &on)
     }
 
     /// The account's `n`th command, answered once `PROJECTOR` has seen it.
@@ -55,16 +51,15 @@ impl World {
         World::new(registry, |settings| settings)
     }
 
-    /// How many events the ledger has.
     /// What catching `handler` up on the account came to.
     async fn catch_up(&self, handler: &str) -> Vec<CatchUpOutcome> {
         let scope = crate::toys::Scope::Stream(account());
-        let when = at(99);
-        let caught = (self.kernel).catch_up(&*self.store, handler, scope, &when);
+        let caught = (self.kernel).catch_up(&*self.store, handler, scope);
         let caught = caught.await.expect("caught up");
         caught.iter().map(StreamCatchUp::outcome).collect()
     }
 
+    /// How many events the ledger has.
     fn booked(&self) -> usize {
         let ledger = Cover {
             aggregate: "ledger".to_string(),
@@ -99,7 +94,7 @@ async fn a_blocked_handler_delays_no_other_component_and_no_caller() {
     let reacted = world.catch_up(POLICY).await;
     assert_eq!(reacted, [CatchUpOutcome::CaughtUp]);
     assert_eq!(world.booked(), 2);
-    assert_eq!(world.row(PROJECTOR), at_rest(0), "still at its first");
+    assert_eq!(world.position(PROJECTOR), 0, "still at its first");
     drop(gate);
 }
 
@@ -124,7 +119,8 @@ async fn a_sync_call_is_answered_by_the_projector_it_names_which_sees_each_event
 }
 
 /// Why: the event is stored, so the caller must hear that its read model did
-/// not take it, and why, rather than wait; and the work goes on without it.
+/// not take it, and why, rather than wait; and the stream's next event has it
+/// tried again.
 #[tokio::test(start_paused = true)]
 async fn a_sync_call_on_a_projector_that_fails_says_so_and_the_event_is_handled_later() {
     let view = Scripted::failing([away()]);
@@ -136,8 +132,9 @@ async fn a_sync_call_on_a_projector_that_fails_says_so_and_the_event_is_handled_
             if projector == PROJECTOR),
         "{refused:?}"
     );
+    world.commit(2).await;
     handlers.quiet().await;
-    assert_eq!(world.row(PROJECTOR), at_rest(1));
+    assert_eq!(world.position(PROJECTOR), 2);
 }
 
 /// Why: a projector that never answers must not keep the caller for good.
@@ -154,27 +151,30 @@ async fn a_sync_call_gives_up_at_its_deadline() {
         panic!("not {late:?}");
     };
     assert!(format!("{cause:?}").contains("sync-deadline-passed"));
-    assert_eq!(world.row(PROJECTOR), at_rest(0), "and it left no mark");
+    assert_eq!(world.position(PROJECTOR), 0);
 }
 
 // ---------------------------------------------------------------- a start
 
-/// Why: a stream that waited on something away when the process ended has
-/// maybe no further event, a timer's for one. The next run goes on with it by
-/// itself.
+/// Why (C-1477, ruling 423): a start hands nothing by itself, a stream whose
+/// event failed or that was held when the process ended included: a runtime of
+/// a million streams that looked for what it owes would not start. The
+/// stream's next event, or a catch-up, goes on with it.
 #[tokio::test(start_paused = true)]
-async fn a_held_root_carries_on_after_a_restart_with_no_new_event() {
-    let view = Scripted::failing([away(), away()]);
+async fn a_start_hands_nothing_until_an_event_or_a_catch_up() {
+    let view = Scripted::failing([away()]);
     let world = World::projecting(&view);
     let handlers = world.running().await;
     world.commit(1).await;
     assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::Held]);
-    // The process dies: nothing is marked by a stop.
     drop(handlers);
 
     let handlers = world.running().await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(view.handed(), [0], "looked at before the start alone");
+    assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::CaughtUp]);
     handlers.quiet().await;
-    assert_eq!(world.row(PROJECTOR), at_rest(1));
+    assert_eq!(world.position(PROJECTOR), 1);
 }
 
 /// Why: a triggered catch-up beside the handler's own turns would hand one
@@ -188,8 +188,8 @@ async fn a_catch_up_takes_the_streams_own_turn() {
     let _handlers = world.running().await;
     assert!(view.handed().is_empty(), "a start compares nothing");
 
-    let (scope, when) = (crate::toys::every_behind(), at(9));
-    let caught = (world.kernel).catch_up(&*world.store, PROJECTOR, scope, &when);
+    let scope = crate::toys::every_behind();
+    let caught = (world.kernel).catch_up(&*world.store, PROJECTOR, scope);
     let caught = caught.await.expect("answered");
     let outcomes: Vec<_> = caught.iter().map(|one| one.outcome()).collect();
     let caught_up = angzarr_proto_transport_distributed::v1::CatchUpOutcome::CaughtUp;
@@ -208,63 +208,29 @@ async fn a_one_shot_that_shuts_down_leaves_no_reaction_undone() {
     let world = World::both(&view, &policy);
     let handlers = world.running().await;
     world.commit(1).await;
-    assert!(handlers.shutdown(HOUR).await.is_empty());
+    handlers.shutdown(HOUR).await;
     assert_eq!(world.booked(), 1);
-    assert_eq!(world.row(PROJECTOR), at_rest(1));
+    assert_eq!(world.position(PROJECTOR), 1);
 }
 
-/// Why: a database that is away does not come back because a process wants to
-/// end. What can be handled is, and what cannot is named with its reason and
-/// kept for the next start: lost in silence, it would be found by nobody.
+/// Why (ruling 423): a host that must end now gives no time. Nothing is begun,
+/// and nothing forgotten either: the event is below no handler's position, and
+/// the stream's next event has both handled, in order.
 #[tokio::test(start_paused = true)]
-async fn a_normal_stop_finishes_what_it_can_and_names_the_rest() {
-    let view = Scripted::failing(std::iter::repeat_n(away(), 1000));
-    let policy = Scripted::default();
-    let world = World::both(&view, &policy);
-    let handlers = world.running().await;
-    world.commit(1).await;
-    let pending = handlers.shutdown(Duration::from_secs(10)).await;
-    assert_eq!(world.booked(), 1, "the policy was not held");
-    let [left] = &pending[..] else {
-        panic!("one stream of one handler, not {pending:?}");
-    };
-    assert_eq!((left.component.as_str(), left.saved), (PROJECTOR, true));
-    let why = left.held.as_ref().map(|error| error.args["cause"].as_str());
-    assert_eq!(why, Some("toy-away"));
-    assert!(view.handed().len() > 1, "retried on its usual delay");
-}
-
-/// Why: a host that must end now gives no time. Nothing is begun, and nothing
-/// forgotten either: each stream is named, marked, and handled by the next
-/// start with no event to tell of it.
-#[tokio::test(start_paused = true)]
-async fn a_stop_with_no_time_only_reports() {
+async fn a_stop_with_no_time_begins_nothing_and_loses_nothing() {
     let view = Scripted::default();
     let world = World::projecting(&view);
     let handlers = world.running().await;
     // No task has run since: the handler has yet to hear of it.
     world.commit(1).await;
-    let pending = handlers.shutdown(Duration::ZERO).await;
+    handlers.shutdown(Duration::ZERO).await;
     assert!(view.handed().is_empty(), "nothing is begun");
-    let left = Pending {
-        component: PROJECTOR.to_string(),
-        stream: account(),
-        from: Some(0),
-        head: 1,
-        held: None,
-        saved: true,
-        known: false,
-    };
-    assert_eq!(pending, [left]);
-    let unfinished = Position {
-        next: 0,
-        waiting: Some(Waiting::Unfinished),
-    };
-    assert_eq!(world.row(PROJECTOR), unfinished);
+    assert_eq!(world.position(PROJECTOR), 0);
 
     let handlers = world.running().await;
+    world.commit(2).await;
     handlers.quiet().await;
-    assert_eq!(world.row(PROJECTOR), at_rest(1));
+    assert_eq!(view.handed(), [0, 1]);
 }
 
 /// Why: a host that has shut down may move or delete the store's file. A task,
@@ -278,13 +244,12 @@ async fn nothing_holds_the_store_after_a_shutdown() {
     assert_eq!(Arc::strong_count(&world.store), 1, "the test's own");
     // Asked of a handler that has stopped, the kernel has nobody to ask.
     assert!(world.kernel.memory().on_tasks(PROJECTOR).is_none());
-    assert_eq!(world.row(PROJECTOR), failed(0));
+    assert_eq!(world.position(PROJECTOR), 0);
     assert_eq!(key().cover(), &account());
 }
 
 /// Why: a step waits for the store to take writes, and a stop waits for the
 /// step: on a full disk a stop would never end. The step has failed instead.
-/// Its mark cannot be saved either, which is what the host is told.
 #[tokio::test(start_paused = true)]
 async fn a_stop_waits_for_no_disk() {
     use crate::v1::RuntimeCondition::{Stopping, Unwritable};
@@ -299,7 +264,6 @@ async fn a_stop_waits_for_no_disk() {
 
     world.unwritable.set(Stopping, None);
     let stopped = tokio::time::timeout(HOUR, handlers.shutdown(Duration::ZERO)).await;
-    let pending = stopped.expect("it ends");
-    assert_eq!(pending.len(), 1, "{pending:?}");
+    stopped.expect("it ends");
     assert!(view.handed().is_empty());
 }

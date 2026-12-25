@@ -56,9 +56,6 @@ pub enum SqlError {
     BadRoot { length: usize },
     /// The store's stored identity, of `length` bytes, not a UUID's 16.
     BadIdentity { length: usize },
-    /// A dead letter's stored place, of `kind` and `length` bytes: neither
-    /// a sequence (kind 0, eight bytes) nor a command id (kind 1, sixteen).
-    BadDeadLetterPlace { kind: u64, length: usize },
     /// The migration ledger's `installed_on` of migration `version`, not
     /// SQLite's `YYYY-MM-DD HH:MM:SS`.
     BadInstalledOn { version: u64, installed_on: String },
@@ -77,7 +74,6 @@ impl SqlError {
             SqlError::AnotherStore => code!("another-store"),
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadIdentity { .. } => code!("bad-identity"),
-            SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
             SqlError::BadInstalledOn { .. } => code!("bad-installed-on"),
         }
     }
@@ -104,10 +100,6 @@ impl SqlError {
             SqlError::BadRoot { length } | SqlError::BadIdentity { length } => {
                 vec![("length", Arg::Uint(*length as u64))]
             }
-            SqlError::BadDeadLetterPlace { kind, length } => vec![
-                ("kind", Arg::Uint(*kind)),
-                ("length", Arg::Uint(*length as u64)),
-            ],
             SqlError::BadInstalledOn {
                 version,
                 installed_on,
@@ -243,7 +235,6 @@ pub fn errors() -> Vec<SqlError> {
         SqlError::AnotherStore,
         SqlError::BadRoot { length: 3 },
         SqlError::BadIdentity { length: 3 },
-        SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
         SqlError::BadInstalledOn {
             version: 4,
             installed_on: "yesterday".to_string(),
@@ -331,6 +322,9 @@ enum Class {
     /// Only a reopen mends it: the file moved (READONLY_DBMOVED), or a
     /// failed fsync (IOERR_FSYNC), after which no success is trusted.
     Lost,
+    /// The row is past SQLite's limit on one (TOOBIG): the same bytes are
+    /// refused every time, others land.
+    TooLarge,
     /// The content is not what was written: a short read (a truncated
     /// file), a corrupt filesystem, CORRUPT, NOTADB.
     Damaged,
@@ -348,10 +342,11 @@ fn class(code: u64) -> Class {
     match code {
         SQLITE_READONLY_DBMOVED | SQLITE_IOERR_FSYNC => Class::Lost,
         SQLITE_IOERR_SHORT_READ | SQLITE_IOERR_CORRUPTFS => Class::Damaged,
-        // FULL, IOERR, READONLY, CANTOPEN; CORRUPT, NOTADB.
+        // FULL, IOERR, READONLY, CANTOPEN; CORRUPT, NOTADB; TOOBIG.
         _ => match code & 0xff {
             13 | 10 | 8 | 14 => Class::Unwritable,
             11 | 26 => Class::Damaged,
+            18 => Class::TooLarge,
             _ => Class::Transient,
         },
     }
@@ -360,7 +355,8 @@ fn class(code: u64) -> Class {
 /// The database's failure, as the port's, in its class (decision 14.164):
 /// contention, or a driver failure with no code of SQLite's, transient; the
 /// medium refusing unwritable; a moved file or a failed fsync lost; a
-/// short read, a corrupt filesystem or file damaged. The cause carries the
+/// short read, a corrupt filesystem or file damaged; a row past SQLite's limit
+/// too large. The cause carries the
 /// driver's whole code and its text.
 pub(crate) fn unavailable(error: impl Driven) -> StoreError {
     let errno = error.errno();
@@ -372,6 +368,7 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
     match errno.map_or(Class::Transient, class) {
         Class::Transient => StoreError::transient(cause),
         Class::Unwritable => StoreError::unwritable(cause),
+        Class::TooLarge => StoreError::TooLarge { cause },
         Class::Lost => StoreError::Lost { cause },
         Class::Damaged => StoreError::Damaged { cause },
     }

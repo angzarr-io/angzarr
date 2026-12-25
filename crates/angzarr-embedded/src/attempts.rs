@@ -1,0 +1,194 @@
+//! The few tries of one event at its handler ([`Attempts`]), whatever the
+//! handler is and whatever it was that failed: its own call, or a message it
+//! sent.
+//!
+//! - **A failure that may pass** is tried again after a backoff, as often as
+//!   the settings say ([`OnRetryable`](crate::OnRetryable)), a crash and a race
+//!   lost to its cap among them. Any other ends the tries at once.
+//! - **What the handler needs being away** is no failure of the event
+//!   ([`Ended::Away`]): the store, damaged and lost included, or an upcaster
+//!   that cannot be reached. The hub holds the stream and goes on by itself.
+//! - **Any other failure** is the event's ([`Tried`]): its letter says how
+//!   often, and why the first time and the last.
+//!
+//! Each try that fails is told to the host (`angzarr_bus::Outcome::Tried`).
+
+use std::future::Future;
+use std::num::NonZeroU32;
+
+use angzarr_bus::{Failed, Outcome, Report};
+use angzarr_ports::{LetterFailure, Why};
+use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic};
+
+use super::check::Sampled;
+use super::error::{fault_of_kernel, KernelError, Recovery, UpcastError};
+use super::event_handler::Telling;
+use super::handle::Kernel;
+use super::store::StoreError;
+use crate::DiagnosticToWire as _;
+
+/// How the tries of an event ended, when it is not handled.
+#[derive(Debug)]
+pub(crate) enum Ended {
+    /// What the handler needs is away, for this.
+    Away(KernelError),
+    /// The event failed.
+    Failed(Box<Tried>),
+}
+
+impl Ended {
+    /// This and `other`, of two messages the one event led to: what is away is
+    /// told over any failure, and failures are added up.
+    pub(crate) fn and(self, other: Ended) -> Ended {
+        match (self, other) {
+            (Ended::Failed(one), Ended::Failed(other)) => Ended::Failed(Box::new(Tried {
+                tries: one.tries.saturating_add(other.tries.get()),
+                first: one.first,
+                ..*other
+            })),
+            (away @ Ended::Away(_), _) | (_, away) => away,
+        }
+    }
+}
+
+/// The failed tries of an event.
+#[derive(Debug)]
+pub(crate) struct Tried {
+    pub(crate) tries: NonZeroU32,
+    pub(crate) first: LetterFailure,
+    pub(crate) latest: LetterFailure,
+    /// The latest failure.
+    pub(crate) error: KernelError,
+}
+
+/// The event `sequence` of `stream` at the handler registered as `handler`:
+/// what its tries run on, and who is told of those that fail.
+pub(crate) struct Attempts<'a> {
+    pub(crate) kernel: &'a Kernel,
+    pub(crate) handler: &'a str,
+    pub(crate) stream: &'a Cover,
+    pub(crate) sequence: u64,
+    pub(crate) told: Option<&'a Telling>,
+}
+
+impl Attempts<'_> {
+    /// The host told that the handler failed on the event for `error`, and what
+    /// became of it.
+    pub(crate) fn tell(&self, error: &KernelError, outcome: Outcome) {
+        let Some(told) = self.told else {
+            return;
+        };
+        let why = fault_of_kernel(error);
+        told(&Report::Failed(&Failed {
+            subscription: self.handler.to_string(),
+            stream: self.stream.clone(),
+            sequence: Some(self.sequence),
+            cause: why.cause,
+            status: why.status,
+            outcome,
+        }));
+    }
+
+    /// The tries of one call, none made yet.
+    pub(crate) fn tries(&self) -> Tries<'_> {
+        Tries {
+            of: self,
+            failed: None,
+        }
+    }
+
+    /// What `call` answers, tried a few times.
+    pub(crate) async fn trying<T, Call>(&self, mut call: impl FnMut() -> Call) -> Result<T, Ended>
+    where
+        Call: Future<Output = Result<T, KernelError>>,
+    {
+        let mut tries = self.tries();
+        loop {
+            match call().await {
+                Ok(answer) => return Ok(answer),
+                Err(error) => tries.again(error).await?,
+            }
+        }
+    }
+}
+
+/// The tries of one call.
+pub(crate) struct Tries<'a> {
+    of: &'a Attempts<'a>,
+    failed: Option<Tried>,
+}
+
+impl Tries<'_> {
+    /// A try failed with `error`: once its backoff is waited out, the call is
+    /// to be made again.
+    ///
+    /// # Errors
+    ///
+    /// The tries are over: the failure will not pass, or it was the last.
+    pub(crate) async fn again(&mut self, error: KernelError) -> Result<(), Ended> {
+        let kernel = self.of.kernel;
+        self.of.tell(&error, Outcome::Tried);
+        let latest = LetterFailure {
+            at: Sampled::at(kernel.time()).now,
+            why: Why::Reason(reason(&error)),
+        };
+        let (tries, first) = match self.failed.take() {
+            None => (NonZeroU32::MIN, latest.clone()),
+            Some(before) => (before.tries.saturating_add(1), before.first),
+        };
+        let retry = kernel.retryable();
+        if !may_pass(&error) || tries.get() > retry.max_retries {
+            return Err(match away(&error) {
+                true => Ended::Away(error),
+                false => Ended::Failed(Box::new(Tried {
+                    tries,
+                    first,
+                    latest,
+                    error,
+                })),
+            });
+        }
+        kernel.time().backoff(&retry.backoff, tries.get() - 1).await;
+        self.failed = Some(Tried {
+            tries,
+            first,
+            latest,
+            error,
+        });
+        Ok(())
+    }
+}
+
+/// Whether what failed with `error` may pass when it is made again: a status
+/// that says so, and what could not be reached or lost its race; never a store
+/// lost for good (decision 14.164).
+pub(crate) fn may_pass(error: &KernelError) -> bool {
+    let lost = |error: &StoreError| matches!(error.first(), StoreError::Lost { .. });
+    error.recovery() == Recovery::Retry
+        && !matches!(error, KernelError::Store(error) if lost(error))
+}
+
+/// Whether `error` says that what a handler needs is away, which is no failure
+/// of the event it was at.
+fn away(error: &KernelError) -> bool {
+    match error {
+        KernelError::Store(_) => true,
+        KernelError::Upcast { error, .. } => matches!(error, UpcastError::Unavailable { .. }),
+        _ => false,
+    }
+}
+
+/// `error` as a letter says why: the key the spec spells and its args, as a
+/// caller would be answered (decision 14.48), else its own code; never text.
+fn reason(error: &KernelError) -> Diagnostic {
+    match error {
+        KernelError::Router(error) => error.diagnostic(),
+        error => (error.as_coded())
+            .filter(|coded| AngzarrReason::from_str_name(&coded.key).is_some())
+            .map_or_else(|| error.to_wire(), |coded| coded.diagnostic()),
+    }
+}
+
+#[cfg(test)]
+#[path = "attempts.test.rs"]
+mod tests;

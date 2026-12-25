@@ -3,21 +3,14 @@
 
 use std::io::Write as _;
 
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
-use angzarr_ports::angzarr_proto::v1::{
-    AngzarrDeadLetter, Cover, Diagnostic, EventMeta, EventPage, FactOrigin, FactPage,
-    ReferenceBook, Sequence, Snapshot,
-};
+use angzarr_ports::angzarr_proto::v1::{EventMeta, EventPage, FactOrigin, Sequence, Snapshot};
 use angzarr_ports::angzarr_proto::Any;
-use angzarr_ports::contract::put_snapshot;
+use angzarr_ports::contract::{every_letter, fails, put_failure, put_snapshot, Fails};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
-    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park,
-    PositionKey, PositionStore, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Waiting,
-    Write, NO_ORIGIN,
+    AppliedMigration, EventStore, Export, ExportRow, Import, ImportRow, Imported, Mark, Migration,
+    Migrations, PositionKey, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Why, Write,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
@@ -86,20 +79,8 @@ async fn source() -> MemoryStore {
         stream: stream(),
         expected: 0,
         next: 2,
-        waiting: None,
     }];
-    let letters = [DeadLetter {
-        stream: stream().to_cover(),
-        at: DeadLetterAt::Sequence(1),
-        letter: AngzarrDeadLetter {
-            why: Some(Why::Reason(Diagnostic::with_text_args(
-                "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
-                [("why".to_string(), "test".to_string())],
-            ))),
-            source_component: "projector".to_string(),
-            ..AngzarrDeadLetter::default()
-        },
-    }];
+    let failure = letter_on(stream(), 2);
     store
         .write(Write {
             marks: &positions,
@@ -108,7 +89,7 @@ async fn source() -> MemoryStore {
                 expected: 0,
                 state: &reactor_state(),
             }),
-            dead_letters: &letters,
+            failure: Some(failure.failed()),
             ..Write::append("projector", stream(), 0, &pages)
         })
         .await
@@ -206,10 +187,11 @@ async fn a_file_whose_reactors_states_differ_from_its_end_is_refused() {
 /// and tells its reader the one thing that helps, a fresh store.
 #[tokio::test]
 async fn a_file_of_another_version_is_refused_naming_both_and_a_fresh_store() {
+    let at = |version: u32| (format!("\"schema_version\":{version}"), version.to_string());
     for (said, found) in [
-        (r#""schema_version":7"#, "7"),
-        (r#""schema_version":9"#, "9"),
-        (r#""generation":"20261019""#, "null"),
+        at(SCHEMA_VERSION - 1),
+        at(SCHEMA_VERSION + 1),
+        (r#""generation":"20261019""#.to_string(), "null".to_string()),
     ] {
         let other = format!(
             "{{\"header\":{{\"format\":\"angzarr-store-jsonl\",{said}}}}}\n{{\"garbage\":1}}\n"
@@ -219,7 +201,7 @@ async fn a_file_of_another_version_is_refused_naming_both_and_a_fresh_store() {
         assert_eq!(
             refused,
             Err(ImportError::OtherVersion {
-                found: found.to_string(),
+                found,
                 current: SCHEMA_VERSION
             })
         );
@@ -587,38 +569,13 @@ async fn a_suspension_into_a_store_keeping_none_is_refused_and_lands_nothing() {
     assert!(empty(&target).await);
 }
 
-/// A letter of `component` about `stream` at `sequence`, its why a reason.
-fn letter_on(stream: StreamRef<'_>, sequence: u64, component: &str) -> DeadLetter {
-    DeadLetter {
-        stream: stream.to_cover(),
-        at: DeadLetterAt::Sequence(sequence),
-        letter: AngzarrDeadLetter {
-            why: Some(Why::Reason(Diagnostic::with_text_args(
-                "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
-                [("why".to_string(), "test".to_string())],
-            ))),
-            source_component: component.to_string(),
-            ..AngzarrDeadLetter::default()
-        },
-    }
-}
-
-/// `letters` kept in `store`, one write each, in their order.
-async fn keep(store: &MemoryStore, letters: &[DeadLetter]) {
-    for letter in letters {
-        store
-            .write(Write {
-                dead_letters: std::slice::from_ref(letter),
-                ..Write::by(&letter.letter.source_component)
-            })
-            .await
-            .unwrap();
-    }
-}
-
-/// Every letter `store` keeps, in id order.
-async fn kept(store: &MemoryStore) -> Vec<KeptLetter> {
-    store.kept_letters(None, usize::MAX).await.unwrap()
+/// A failure on the event at `sequence` of `stream`, first for a reason, then
+/// for a transport's.
+fn letter_on(stream: StreamRef<'static>, sequence: u64) -> Fails {
+    let mut failure = fails(stream, sequence, 3, 1);
+    failure.event = page(sequence);
+    failure.latest.why = Why::Transport(origin("cut off"));
+    failure
 }
 
 /// A store of two letters kept in the order other than the file's (the
@@ -626,14 +583,14 @@ async fn kept(store: &MemoryStore) -> Vec<KeptLetter> {
 /// the `tasks` stream first).
 async fn two_letters() -> MemoryStore {
     let store = MemoryStore::new();
-    keep(
-        &store,
-        &[
-            letter_on(StreamRef::main("wallet", uuid(2)), 4, "summary"),
-            letter_on(stream(), 1, "projector"),
-        ],
-    )
-    .await;
+    for (handler, s) in [
+        ("summary", StreamRef::main("wallet", uuid(2))),
+        ("projector", stream()),
+    ] {
+        put_failure(&store, handler, &letter_on(s, 0))
+            .await
+            .unwrap();
+    }
     store
 }
 
@@ -650,200 +607,30 @@ async fn a_letters_id_crosses_with_the_store() {
     let letters: Vec<&Value> = (records.iter())
         .filter_map(|r| r.get("deadLetter"))
         .collect();
-    let before = kept(&source).await;
+    let before = every_letter(&source).await;
     assert_eq!(letters[0]["cover"]["aggregate"], json!("tasks"));
     assert_eq!(letters[0]["id"], json!(before[1].id.0.to_string()));
     assert_eq!(letters[1]["id"], json!(before[0].id.0.to_string()));
     let target = MemoryStore::new();
     let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
     assert_eq!(imported.dead_letters, 2);
-    assert_eq!(kept(&target).await, before, "each letter, its id as it was");
+    assert_eq!(every_letter(&target).await, before, "each as it was");
     assert_eq!(exported(&target).await, original);
 }
 
-/// WHY: a parked stream stays parked across a store's move (decision
-/// 14.168: the park mark is the position store's state): the file says the stream each letter parks,
-/// and the import keeps it as it was, the store exporting back to its bytes.
+/// WHY: a kind this build has no name for would be told an operator wrongly:
+/// the line is refused, and nothing of the file lands.
 #[tokio::test]
-async fn a_park_mark_crosses_with_the_store() {
-    let source = MemoryStore::new();
-    let parker = letter_on(stream(), 1, "projector");
-    let parks = [Park {
-        stream: stream(),
-        letter: 0,
-    }];
-    let parking = Write {
-        dead_letters: std::slice::from_ref(&parker),
-        parks: &parks,
-        ..Write::by("projector")
-    };
-    source.write(parking).await.unwrap();
-    keep(
-        &source,
-        &[
-            letter_on(stream(), 2, "projector"),
-            letter_on(stream(), 0, "projector"),
-        ],
-    )
-    .await;
-    let ids: Vec<LetterId> = kept(&source).await.iter().map(|k| k.id).collect();
-    let original = exported(&source).await;
-    let records = lines(&original);
-    let letters: Vec<&Value> = (records.iter())
-        .filter_map(|r| r.get("deadLetter"))
-        .collect();
-    let by_id = |id: LetterId| {
-        (letters.iter())
-            .find(|l| l["id"] == json!(id.0.to_string()))
-            .unwrap()
-    };
-    assert_eq!(
-        by_id(ids[0])["parks"],
-        json!({"aggregate": "tasks", "root": {"value": "AQEBAQEBAQEBAQEBAQEBAQ=="}})
-    );
-    assert!(by_id(ids[1]).get("parks").is_none(), "parks none: absent");
+async fn a_letter_of_an_unnamed_kind_is_refused_and_lands_nothing() {
+    let mut whole = lines(&exported(&two_letters().await).await);
+    whole[1]["deadLetter"]["handlerKind"] = json!("COMPONENT_KIND_GHOST");
     let target = MemoryStore::new();
-    import(&target, &pool(), original.as_slice()).await.unwrap();
-    assert_eq!(kept(&target).await, kept(&source).await, "as they were");
-    assert_eq!(
-        target.park_mark("projector", stream()).await,
-        Ok(vec![ids[0]])
+    let refused = import(&target, &pool(), file(&whole).as_slice()).await;
+    assert!(
+        matches!(&refused, Err(ImportError::Unparsable { line: 2, .. })),
+        "{refused:?}"
     );
-    assert_eq!(exported(&target).await, original);
-}
-
-/// WHY: a store moved must keep which streams its handlers wait on, or no
-/// start of the store it became carries on with them: each position says
-/// what stopped its handler, by the failure's code, `""` for work owed with
-/// nothing wrong, and a handler that waits on nothing says nothing. One
-/// stopped at its first event crosses at 0, and one that waits for another
-/// aggregate names it (ruling 89).
-#[tokio::test]
-async fn what_a_handler_waits_on_crosses_with_its_position() {
-    let source = MemoryStore::new();
-    let refused = Waiting::Failed("shop-refused".to_string());
-    let (second, third) = (
-        StreamRef::main("tasks", uuid(2)),
-        StreamRef::main("tasks", uuid(3)),
-    );
-    let mark = |stream, next, waiting| Mark {
-        stream,
-        expected: 0,
-        next,
-        waiting,
-    };
-    let marks = [
-        mark(stream(), 0, Some(refused)),
-        mark(second, 2, Some(Waiting::Unfinished)),
-        mark(third, 3, None),
-        mark(
-            StreamRef::main("tasks", uuid(4)),
-            1,
-            Some(Waiting::of("shop-away", Some("shop"))),
-        ),
-    ];
-    source
-        .write(Write::marks("projector", &marks))
-        .await
-        .unwrap();
-    let original = exported(&source).await;
-    let said: Vec<_> = (lines(&original).iter())
-        .filter_map(|r| r.get("position"))
-        .map(|p| json!([p["next"], p.get("waiting"), p.get("target")]))
-        .collect();
-    assert_eq!(
-        said,
-        [
-            json!(["0", "shop-refused", null]),
-            json!(["2", "", null]),
-            json!(["3", null, null]),
-            json!(["1", "shop-away", "shop"]),
-        ]
-    );
-    let target = MemoryStore::new();
-    import(&target, &pool(), original.as_slice()).await.unwrap();
-    let waiting = target.waiting("projector").await;
-    assert_eq!(waiting, source.waiting("projector").await);
-    assert_eq!(waiting.unwrap().len(), 3, "all that wait");
-    assert_eq!(exported(&target).await, original);
-}
-
-/// WHY: a target is whose failure stopped the handler. A file that names one
-/// beside no failure says nothing a store can keep: it is refused, the line
-/// named, never landed with the name dropped.
-#[tokio::test]
-async fn a_target_beside_no_failure_is_refused() {
-    let whole = lines(&exported(&source().await).await);
-    let at = whole.iter().position(|r| r.get("position").is_some());
-    let line = at.unwrap();
-    for waiting in [json!(null), json!("")] {
-        let mut whole = whole.clone();
-        whole[line]["position"]["waiting"] = waiting;
-        check(file(&whole).as_slice(), &pool()).unwrap();
-        whole[line]["position"]["target"] = json!("shop");
-        let refused = check(file(&whole).as_slice(), &pool()).unwrap_err();
-        let named = u64::try_from(line).unwrap() + 1;
-        assert!(
-            matches!(&refused, ImportError::Unparsable { line, .. } if *line == named),
-            "{refused:?}"
-        );
-    }
-}
-
-/// The letter of an ingester's fact that names no root: kept at the
-/// no-origin place, at the fact's id.
-fn no_origin_letter() -> DeadLetter {
-    DeadLetter {
-        stream: NO_ORIGIN.to_cover(),
-        at: DeadLetterAt::Command(uuid(9)),
-        letter: AngzarrDeadLetter {
-            payload: Some(Payload::RejectedFact(ReferenceBook {
-                cover: Some(Cover::default()),
-                page: Some(FactPage {
-                    payload: Some(origin("as-held")),
-                    ..FactPage::default()
-                }),
-            })),
-            why: Some(Why::Reason(Diagnostic::with_text_args(
-                "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
-                [("why".to_string(), "no root".to_string())],
-            ))),
-            source_component: "carrier".to_string(),
-            ..AngzarrDeadLetter::default()
-        },
-    }
-}
-
-/// WHY: a letter about no stream is kept at angzarr-ports' `NO_ORIGIN`, the
-/// cover with no aggregate and the nil root: a file that could not say so would
-/// refuse, or drop, the one letter that holds the fact. It is written under
-/// that cover, counted by the end under it, and lands at its place with its id,
-/// the store exporting back to its bytes.
-#[tokio::test]
-async fn a_letter_about_no_stream_crosses_with_the_store() {
-    let source = MemoryStore::new();
-    keep(&source, &[no_origin_letter()]).await;
-    let original = exported(&source).await;
-    let records = lines(&original);
-    let letter = &records[1]["deadLetter"];
-    assert!(letter["cover"].get("aggregate").is_none(), "no aggregate");
-    assert_eq!(
-        letter["cover"]["root"],
-        json!({"value": "AAAAAAAAAAAAAAAAAAAAAA=="}),
-        "the nil root"
-    );
-    assert_eq!(letter["letter"]["sourceComponent"], json!("carrier"));
-    let target = MemoryStore::new();
-    let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
-    assert_eq!(imported.dead_letters, 1);
-    assert_eq!(imported.streams, 0, "the no-origin place is no stream");
-    let before = kept(&source).await;
-    assert_eq!(kept(&target).await, before);
-    assert_eq!(
-        target.dead_letters(NO_ORIGIN).await,
-        Ok(vec![no_origin_letter()])
-    );
-    assert_eq!(exported(&target).await, original);
+    assert!(empty(&target).await);
 }
 
 /// WHY: a letter's id names one letter: a file whose letters repeat an id
@@ -884,7 +671,7 @@ fn garbled() -> Any {
 /// cannot rebuild: the owner ruled it is written raw (its `type_url`, its
 /// bytes in base64, marked undecodable), never failing the export nor
 /// dropped, and an import lands it byte for byte. Here on a page's event
-/// and in a rejected fact's letter.
+/// and in a letter's.
 #[tokio::test]
 async fn an_undecodable_payload_crosses_raw_byte_for_byte() {
     let source = MemoryStore::new();
@@ -893,15 +680,9 @@ async fn an_undecodable_payload_crosses_raw_byte_for_byte() {
         .write(Write::append("projector", stream(), 0, &pages))
         .await
         .unwrap();
-    let mut letter = no_origin_letter();
-    let Some(Payload::RejectedFact(fact)) = &mut letter.letter.payload else {
-        panic!("a rejected fact");
-    };
-    fact.page = Some(FactPage {
-        payload: Some(garbled()),
-        ..FactPage::default()
-    });
-    keep(&source, std::slice::from_ref(&letter)).await;
+    let mut failure = letter_on(stream(), 0);
+    failure.event = page_with(0, garbled());
+    put_failure(&source, "projector", &failure).await.unwrap();
     let original = exported(&source).await;
     let records = lines(&original);
     let raw = json!({"@type": "/io.angzarr.v1.FactOrigin", "@undecodable": "/wE="});
@@ -912,17 +693,14 @@ async fn an_undecodable_payload_crosses_raw_byte_for_byte() {
     let kept_letter = (records.iter())
         .find_map(|r| r.get("deadLetter"))
         .expect("the letter");
-    assert_eq!(
-        kept_letter["letter"]["rejectedFact"]["page"]["payload"],
-        raw
-    );
+    assert_eq!(kept_letter["event"]["event"], raw);
     let target = MemoryStore::new();
     import(&target, &pool(), original.as_slice()).await.unwrap();
     let read = target.read(stream(), 0, None).await.unwrap().pages;
     assert_eq!(read, pages, "the page's event, its type and bytes");
     assert_eq!(
-        target.dead_letters(NO_ORIGIN).await,
-        Ok(vec![letter]),
+        every_letter(&target).await,
+        [failure.letter("projector", 1)],
         "the letter's payload, its type and bytes"
     );
     assert_eq!(exported(&target).await, original);
@@ -937,7 +715,7 @@ fn page_with(sequence: u64, event: Any) -> EventPage {
 }
 
 /// WHY: an undecodable payload may sit deeper than a row's own fields: in
-/// a list (a rejected book's later page) or inside a payload that does
+/// a list (a packed book's later page) or inside a payload that does
 /// decode (an event packing a message that packs it). Each is written raw
 /// where it sits, the rest expanded as ever, and lands byte for byte.
 #[tokio::test]
@@ -946,43 +724,34 @@ async fn an_undecodable_payload_in_a_list_or_a_packed_message_crosses_raw() {
         type_url: "/io.angzarr.v1.EventPage".to_string(),
         value: page_with(7, garbled()).encode_to_vec().into(),
     };
-    let source = MemoryStore::new();
-    let pages = [page_with(0, packing)];
-    source
-        .write(Write::append("projector", stream(), 0, &pages))
-        .await
-        .unwrap();
     let book = angzarr_ports::angzarr_proto::v1::EventBook {
         cover: Some(stream().to_cover()),
         pages: vec![page(0), page_with(1, garbled())],
         ..Default::default()
     };
-    let mut letter = letter_on(stream(), 0, "projector");
-    letter.letter.payload = Some(Payload::RejectedEvents(book));
-    keep(&source, std::slice::from_ref(&letter)).await;
+    let listing = Any {
+        type_url: "/io.angzarr.v1.EventBook".to_string(),
+        value: book.encode_to_vec().into(),
+    };
+    let source = MemoryStore::new();
+    let pages = [page_with(0, packing), page_with(1, listing)];
+    source
+        .write(Write::append("projector", stream(), 0, &pages))
+        .await
+        .unwrap();
     let original = exported(&source).await;
     let records = lines(&original);
     let raw = json!({"@type": "/io.angzarr.v1.FactOrigin", "@undecodable": "/wE="});
-    let event = (records.iter())
-        .find_map(|r| r.get("page").map(|p| &p["page"]["event"]))
-        .expect("the page");
+    let event = &records[1]["page"]["page"]["event"];
     assert_eq!(event["@type"], json!("/io.angzarr.v1.EventPage"));
     assert_eq!(event["event"], raw, "raw inside the packed page");
-    let kept_letter = (records.iter())
-        .find_map(|r| r.get("deadLetter"))
-        .expect("the letter");
-    let book = &kept_letter["letter"]["rejectedEvents"]["pages"];
+    let book = &records[2]["page"]["page"]["event"]["pages"];
     assert_eq!(book[1]["event"], raw, "raw at its place in the list");
     assert_ne!(book[0]["event"], raw, "the decodable page expanded");
     let target = MemoryStore::new();
     import(&target, &pool(), original.as_slice()).await.unwrap();
     let read = target.read(stream(), 0, None).await.unwrap().pages;
     assert_eq!(read, pages);
-    assert_eq!(
-        target.dead_letters(stream()).await,
-        Ok(vec![letter]),
-        "the book's pages, each as it was"
-    );
     assert_eq!(exported(&target).await, original);
 }
 

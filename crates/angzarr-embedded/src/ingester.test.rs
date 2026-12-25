@@ -20,7 +20,7 @@ use crate::toys::account;
 use crate::toys::prelude::*;
 use crate::toys::{cover, no_retries, payloads, registry, stored, AccountEvent};
 use crate::v1::{component_descriptor, ComponentDescriptor, Cover, IngesterDescriptor};
-use crate::{Ingest, Ingesting, Kernel, MemoryDeadLetters, Misconfigured, Registry};
+use crate::{Ingest, Ingesting, Kernel, Misconfigured, Registry};
 
 /// The ingester's name.
 const INGESTER: &str = "ingester-payments";
@@ -348,11 +348,10 @@ fn served(
 }
 
 /// What a serve came to: how it ended, its reports (each one's debug
-/// line), and the dead letters it raised.
+/// line).
 struct Served {
     ended: Result<(), Misconfigured>,
     reports: Vec<String>,
-    letters: Vec<crate::v1::AngzarrDeadLetter>,
 }
 
 /// [`served`], a retryable failure retried as `retry` says.
@@ -364,9 +363,8 @@ fn served_under(
 ) -> Served {
     let (handle, stop) = angzarr_bus::stop();
     db.lock().unwrap().stop = Some(handle);
-    let log = Arc::new(MemoryDeadLetters::new());
     let settings = Settings::new(registry.clone()).on_retryable(retry);
-    let kernel = Kernel::new(settings.log_with(log.clone()));
+    let kernel = Kernel::new(settings);
     let reports = Mutex::new(Vec::new());
     let report = |seen: &Ingesting<'_>| reports.lock().unwrap().push(format!("{seen:?}"));
     let ended = Ingest::new(store, &kernel)
@@ -375,7 +373,6 @@ fn served_under(
     Served {
         ended,
         reports: reports.into_inner().unwrap(),
-        letters: log.letters(),
     }
 }
 
@@ -489,11 +486,9 @@ fn rootless_pi_3() -> (Served, MemoryStore, Arc<Mutex<Db>>) {
 }
 
 /// That `served` reported the fact of record `external_id` failed, once,
-/// for `why`, and that nothing kept a letter of it: neither the log nor
-/// `store`.
+/// for `why`, and that `store` keeps no letter of it.
 #[track_caller]
 fn failed_alone(served: &Served, store: &MemoryStore, external_id: &str, why: &str) {
-    use crate::DeadLetterStore as _;
     let failed: Vec<&String> = (served.reports.iter())
         .filter(|report| report.starts_with("Failed"))
         .collect();
@@ -502,8 +497,7 @@ fn failed_alone(served: &Served, store: &MemoryStore, external_id: &str, why: &s
     };
     assert!(failed.contains(external_id), "{failed}");
     assert!(failed.contains(why), "{failed}");
-    assert_eq!(served.letters, []);
-    assert_eq!(store.kept_letters(None, usize::MAX).ready(), Ok(vec![]));
+    assert_eq!(crate::toys::letters(store), []);
 }
 
 /// WHY: a record passed without its fact recorded is lost, and nothing keeps
@@ -538,8 +532,9 @@ fn the_next_serve_reads_a_stopped_feed_again() {
 }
 
 /// WHY: a fact its destination fails to record (unreachable, a lost race) is
-/// tried again under the retry policy; its tries spent, it is still recorded
-/// nowhere, so its feed stops there as for any fact that failed, and the
+/// tried again under the retry policy, the kernel's alone: tried again by the
+/// ingester too, its business logic would be called nine times. Its tries
+/// spent, it is still recorded nowhere, so its feed stops there as for any fact that failed, and the
 /// record after it is not read past it.
 #[test]
 fn a_fact_its_destination_cannot_record_is_retried_then_stops_its_feed() {
@@ -561,9 +556,53 @@ fn a_fact_its_destination_cannot_record_is_retried_then_stops_its_feed() {
     assert!(recorded(&store).is_empty());
     let db = db.lock().unwrap();
     let pi_3 = crate::pack(&account::fact::PaymentReceived { cents: 300 });
-    assert!(db.refused.len() > 1, "tried again: {:?}", db.refused);
+    assert_eq!(db.refused.len(), 3, "three times in all: {:?}", db.refused);
     assert!(db.refused.iter().all(|asked| *asked == pi_3), "pi_4 never");
     assert_eq!(db.held, Some(2));
+}
+
+/// A time whose waits never end, the first of them stopping the serve.
+struct StoppedWhileWaiting(Arc<Mutex<Db>>);
+
+impl crate::Time for StoppedWhileWaiting {
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
+    }
+
+    fn sleep(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
+        self.0.lock().unwrap().stop.as_ref().unwrap().fire();
+        Box::pin(std::future::pending())
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// WHY: a stop has to end in time while a fact waits to be tried again: it is
+/// tried no more, nothing is reported failed, and the feed stays before it,
+/// for the next serve to read it again.
+#[test]
+fn a_stop_ends_the_wait_of_a_fact_that_is_to_be_tried_again() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = Arc::new(with_account_down(&db));
+    let (handle, stop) = angzarr_bus::stop();
+    db.lock().unwrap().stop = Some(handle);
+    let settings = Settings::new(registry).time_with(Arc::new(StoppedWhileWaiting(db.clone())));
+    let kernel = Kernel::new(settings);
+    let reports = Mutex::new(Vec::new());
+    let report = |seen: &Ingesting<'_>| reports.lock().unwrap().push(format!("{seen:?}"));
+
+    let ended = (Ingest::new(&store, &kernel).serve(INGESTER, stop, report)).ready();
+
+    assert_eq!(ended, Ok(()));
+    assert!(reports.lock().unwrap().is_empty());
+    assert_eq!(db.lock().unwrap().refused.len(), 1);
+    assert_eq!(db.lock().unwrap().held, Some(2));
 }
 
 /// WHY: an ingester's sends are the whole set of facts it may record
@@ -769,7 +808,7 @@ fn a_read_that_fails_holds_the_feed_and_reads_it_again() {
     let served = served_under(&store, &registry, &db, no_retries());
 
     assert_eq!(served.ended, Ok(()));
-    assert!(served.letters.is_empty());
+    assert_eq!(crate::toys::letters(&store), []);
     assert!(
         served
             .reports

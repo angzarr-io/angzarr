@@ -42,7 +42,7 @@ angzarr code starts its own runtime.
 
 - `Kernel` owns what it uses, so it moves into a spawned task; a clone
   shares it:
-  - `Arc<Settings>`: the registry, the dead-letter log, the time, the
+  - `Arc<Settings>`: the registry, the time, the
     snapshot policy, the publisher, the metrics, the retry and failure
     settings;
   - what the runtime remembers of its store (`Arc<RuntimeMemory>`) and that
@@ -155,7 +155,7 @@ angzarr code starts its own runtime.
 |---|---|---|---|
 | X2 | One `&Registry` read by all components, the targets' `CommandHandlerService` called directly | policy to target | `Run::attempt` through `coordinator::decide` |
 | X3 | One store handle (`StorePort`) writing several components' rows in one step | the target's events, then the policy's position | `StorePort::write`, `StorePort::write_mark` |
-| X4 | The caller's answer carries other components' outcomes | caller and downstream components | `Handled::books`, `Failure::Downstream`, `Failure::Projection` |
+| X4 | The caller's answer carries other components' outcomes | caller and downstream components | `Handled::books` |
 | X5 | A SIMPLE call's named projector runs in the caller's future: its position is its own, but its run and its failure are the caller's | projector and command | `Kernel::project_waited`, `sync::Waited::project` |
 | X6 | Rust-only metadata beside Describe | registry and component | `PolicyEntry`, `DescribedProjector` |
 | X7 | A source's upcaster called inside the policy's run | the source aggregate's upcaster and the policy | `Run::parts` through `Catalog::upcast_pages` |

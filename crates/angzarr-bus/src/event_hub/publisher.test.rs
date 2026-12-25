@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{CommitNotify, Opaque, Page, Position, Waiting};
+use angzarr_ports::{CommitNotify, Opaque, Page};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use coded_diagnostic::{Arg, Diagnostic};
 
-use super::super::fixture::{append_to, ledger, now, position_in, put_in, RETRY};
+use super::super::fixture::{append_to, ledger, position_in, put_in, RETRY};
 use super::super::{positions_of, start, Events, Hub, Parts};
 use super::Publisher;
 use crate::component::fixture::{some, ManualTime, COMPONENT};
@@ -129,7 +129,7 @@ impl World {
         append_to(self.store.inner(), &ledger(root), count);
     }
 
-    fn position(&self, root: u8) -> Position {
+    fn position(&self, root: u8) -> u64 {
         position_in(self.store.inner(), &ledger(root))
     }
 
@@ -140,13 +140,6 @@ impl World {
     fn pass(&mut self, span: Duration) {
         self.time.pass(span);
         self.run();
-    }
-}
-
-fn at(next: u64) -> Position {
-    Position {
-        next,
-        waiting: None,
     }
 }
 
@@ -164,12 +157,13 @@ fn what_is_committed_is_published_in_order_and_kept_by_position() {
     world.run();
     assert_eq!(world.broker.taken_of(1), [0, 1, 2, 3, 4]);
     assert_eq!(world.broker.taken_of(2), [0]);
-    assert_eq!(world.position(1), at(5));
+    assert_eq!(world.position(1), 5);
 }
 
 /// Why: ruling 36. However often the broker refuses, the publisher does not
-/// give up, park or skip: it goes on at the event that failed, by itself, and
-/// the later ones wait behind it. Its mark says why, by the failure's key.
+/// give up or skip: it goes on at the event that failed, by itself, and the
+/// later ones wait behind it. It writes nothing meanwhile, and leaves no
+/// letter: nothing is wrong with the event.
 #[test]
 fn an_outage_holds_the_stream_and_it_resumes_in_place() {
     let mut world = World::new();
@@ -177,21 +171,19 @@ fn an_outage_holds_the_stream_and_it_resumes_in_place() {
     world.commit(1, 1);
     world.run();
     world.broker.refuses([true; 12]);
+    let writes = world.store.attempts();
     world.commit(1, 1);
     world.run();
     world.commit(1, 1);
     world.run();
-    let away = Position {
-        next: 1,
-        waiting: Some(Waiting::Failed("broker-away".into())),
-    };
-    assert_eq!(world.position(1), away);
     for _ in 0..12 {
         assert_eq!(world.broker.taken_of(1), [0], "nothing overtakes it");
+        assert_eq!(world.position(1), 1);
+        assert_eq!(world.store.attempts(), writes);
         world.pass(RETRY.max);
     }
     assert_eq!(world.broker.taken_of(1), [0, 1, 2]);
-    assert_eq!(world.position(1), at(3));
+    assert_eq!(world.position(1), 3);
 }
 
 /// Why: a broker can take some events of a book and refuse one (the next is
@@ -202,30 +194,23 @@ fn an_outage_holds_the_stream_and_it_resumes_in_place() {
 #[test]
 fn what_the_broker_took_of_a_book_is_not_sent_again() {
     let mut world = World::new();
-    world.commit(1, 5);
-    put_in(
-        world.store.inner(),
-        &ledger(1),
-        0,
-        Some(Waiting::Unfinished),
-    );
     world.broker.refuses([false, false, true, true]);
-    let hub = world.start();
-    now(hub.take_up()).expect("read");
+    let _hub = world.start();
+    world.commit(1, 5);
     world.run();
     assert_eq!(world.broker.taken_of(1), [0, 1]);
-    assert_eq!(world.position(1).next, 2);
+    assert_eq!(world.position(1), 2);
     world.pass(SECOND);
     world.pass(2 * SECOND);
     assert_eq!(world.broker.taken_of(1), [0, 1, 2, 3, 4], "each once");
-    assert_eq!(world.position(1), at(5));
+    assert_eq!(world.position(1), 5);
 }
 
-/// Why: rulings 41 and 66. A process that dies in an outage forgot which
-/// streams it could not send, and they may get no other event. Their marks
-/// say so at the start.
+/// Why (C-1477): a process that dies in an outage forgot which streams it
+/// could not send. What was not sent goes out with the stream's next event,
+/// before it.
 #[test]
-fn a_crash_in_an_outage_leaves_what_was_not_sent_marked() {
+fn what_a_crash_left_unsent_goes_out_with_the_streams_next_event() {
     let mut world = World::new();
     let hub = world.start();
     world.broker.refuses([true]);
@@ -234,13 +219,13 @@ fn a_crash_in_an_outage_leaves_what_was_not_sent_marked() {
     drop(hub);
     world.pool = LocalPool::new();
 
-    let hub = world.start();
+    let _hub = world.start();
     world.run();
     assert!(world.broker.taken_of(1).is_empty());
-    now(hub.take_up()).expect("read");
+    world.commit(1, 1);
     world.run();
-    assert_eq!(world.broker.taken_of(1), [0, 1]);
-    assert_eq!(world.position(1), at(2));
+    assert_eq!(world.broker.taken_of(1), [0, 1, 2]);
+    assert_eq!(world.position(1), 3);
 }
 
 /// Why: the broker has the event and the position could not be saved. The
@@ -254,15 +239,14 @@ fn a_position_that_cannot_be_saved_repeats_the_event_and_loses_none() {
     world.commit(1, 1);
     world.run();
     assert_eq!(world.broker.taken_of(1), [0]);
-    let waiting = world.position(1).waiting;
-    assert!(matches!(waiting, Some(Waiting::Failed(code)) if code != "broker-away"));
+    assert_eq!(world.position(1), 0);
     world.pass(SECOND);
     assert_eq!(world.broker.taken_of(1), [0, 0]);
-    assert_eq!(world.position(1), at(1));
+    assert_eq!(world.position(1), 1);
 }
 
 /// Why: another process, or a person, moved the publisher's position while it
-/// sent. That is no failure: nothing is marked, and it goes on from there.
+/// sent. That is no failure: it goes on from there.
 #[test]
 fn a_position_moved_meanwhile_is_gone_on_from() {
     let mut world = World::new();
@@ -270,10 +254,10 @@ fn a_position_moved_meanwhile_is_gone_on_from() {
     world
         .store
         .before(angzarr_ports::faulty::At::Write, |store| {
-            put_in(store, &ledger(1), 1, None);
+            put_in(store, &ledger(1), 1);
         });
     world.commit(1, 1);
     world.run();
-    assert_eq!(world.position(1), at(1));
+    assert_eq!(world.position(1), 1);
     assert_eq!(world.broker.attempts(), 1);
 }

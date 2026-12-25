@@ -1,11 +1,14 @@
 //! Stored values read back: what a backend's rows decode to.
 
-use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
-use angzarr_ports::{DeadLetter, DeadLetterAt, StoreError, SuspendedStream, Suspension};
-use prost::Message;
+use angzarr_ports::angzarr_proto::Any;
+use angzarr_ports::{
+    Letter, LetterFailure, LetterId, StoreError, SuspendedStream, Suspension, Why,
+};
+use prost::{DecodeError, Message};
 
-use crate::error::{bad_root, undecodable, undecodable_text, SqlError};
+use crate::error::{bad_root, undecodable, undecodable_text};
 use crate::Dialect;
 
 /// A page's stored bytes, decoded as the wire version that wrote them and
@@ -88,53 +91,55 @@ pub(crate) fn stream_root(root: &[u8]) -> Result<angzarr_ports::Uuid, StoreError
     Ok(angzarr_ports::Uuid::from_bytes(root))
 }
 
-/// A dead letter's place as stored: its kind (0 a sequence, 1 a command
-/// id) and its bytes, a sequence's eight big-endian, so bytewise order is
-/// the place's order.
-pub(crate) fn place(at: DeadLetterAt) -> (i64, Vec<u8>) {
-    match at {
-        DeadLetterAt::Sequence(sequence) => (0, sequence.to_be_bytes().to_vec()),
-        DeadLetterAt::Command(id) => (1, id.as_bytes().to_vec()),
+/// A dead letter's row on its stream, as its columns hold it.
+pub(crate) struct LetterRow {
+    pub(crate) id: i64,
+    pub(crate) handler: String,
+    pub(crate) handler_kind: i32,
+    pub(crate) event: Vec<u8>,
+    pub(crate) failures: i64,
+    /// Of its first failure and its latest: when, why's kind and why.
+    pub(crate) first: (Vec<u8>, String, Vec<u8>),
+    pub(crate) latest: (Vec<u8>, String, Vec<u8>),
+}
+
+impl LetterRow {
+    /// The letter on `cover` it holds, decoded, and its event's own bytes.
+    pub(crate) fn letter(self, cover: Cover) -> Result<(Letter, Vec<u8>), StoreError> {
+        match self.decoded(&cover) {
+            Ok(letter) => Ok((letter, self.event)),
+            Err(undecoded) => Err(StoreError::dead_letter_unreadable(
+                cover,
+                undecodable(undecoded),
+            )),
+        }
+    }
+
+    fn decoded(&self, cover: &Cover) -> Result<Letter, DecodeError> {
+        Ok(Letter {
+            id: LetterId(self.id.unsigned_abs()),
+            handler: self.handler.clone(),
+            handler_kind: ComponentKind::try_from(self.handler_kind)
+                .unwrap_or(ComponentKind::Unspecified),
+            stream: cover.clone(),
+            event: EventPage::decode(self.event.as_slice())?,
+            failures: u32::try_from(self.failures).unwrap_or(u32::MAX),
+            first: failure(&self.first)?,
+            latest: failure(&self.latest)?,
+        })
     }
 }
 
-/// A dead letter's stored row about `cover`, decoded: its place's kind and
-/// bytes, and the letter's bytes.
-pub(crate) fn dead_letter(
-    cover: &Cover,
-    kind: i64,
-    at: &[u8],
-    letter: &[u8],
-) -> Result<DeadLetter, StoreError> {
-    let unreadable = |reason| StoreError::dead_letter_unreadable(cover.clone(), reason);
-    Ok(DeadLetter {
-        stream: cover.clone(),
-        at: letter_place(cover, kind, at)?,
-        letter: AngzarrDeadLetter::decode(letter).map_err(|e| unreadable(undecodable(e)))?,
+/// A stored failure, decoded.
+fn failure((at, kind, why): &(Vec<u8>, String, Vec<u8>)) -> Result<LetterFailure, DecodeError> {
+    let why = match kind.as_str() {
+        "transport" => Why::Transport(Any::decode(why.as_slice())?),
+        _ => Why::Reason(Diagnostic::decode(why.as_slice())?),
+    };
+    Ok(LetterFailure {
+        at: prost_types::Timestamp::decode(at.as_slice())?,
+        why,
     })
-}
-
-/// A dead letter's stored place about `cover`, its kind and bytes, as
-/// the ports place it ([`place`]'s inverse).
-pub(crate) fn letter_place(
-    cover: &Cover,
-    kind: i64,
-    at: &[u8],
-) -> Result<DeadLetterAt, StoreError> {
-    match (kind, at.len()) {
-        (0, 8) => Ok(DeadLetterAt::Sequence(u64::from_be_bytes(
-            at.try_into().unwrap_or_default(),
-        ))),
-        (1, 16) => Ok(DeadLetterAt::Command(stream_root(at)?)),
-        (kind, length) => Err(StoreError::dead_letter_unreadable(
-            cover.clone(),
-            SqlError::BadDeadLetterPlace {
-                kind: kind.unsigned_abs(),
-                length,
-            }
-            .cause(),
-        )),
-    }
 }
 
 /// A suspension's stored row: its aggregate, its stream's edition (`''` for

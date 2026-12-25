@@ -13,12 +13,12 @@ use std::time::Duration;
 
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{BoxFuture, Position, PositionKey, Waiting};
+use angzarr_ports::BoxFuture;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 use crate::angzarr_router::cpb::handle_response::Answer as Decision;
 use crate::angzarr_router::cpb::{self, CommandHandlerService, PolicyService};
-use crate::angzarr_router::error::{AngzarrReason, CodedError, RetryableStatus};
+use crate::angzarr_router::error::{AngzarrReason, Code, CodedError, RetryableStatus};
 use crate::angzarr_router::policy::{caused_by, command, fact};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{Clock, Scripted, View, PROJECTOR, RETRY};
@@ -32,14 +32,14 @@ use crate::{
     Any, CommandBookExt as _, EventHandlers, Kernel, OnRetryable, OnTasks, Registry, Settings,
 };
 
-const HOUR: Duration = Duration::from_secs(3600);
+pub(super) const HOUR: Duration = Duration::from_secs(3600);
 
-type Shared<T> = Arc<Mutex<T>>;
+pub(super) type Shared<T> = Arc<Mutex<T>>;
 
 // ----------------------------------------------------------- the aggregates
 
 /// `kind` of `aggregate`'s messages, holding `value`.
-fn message(aggregate: &str, kind: &str, value: u64) -> Any {
+pub(super) fn message(aggregate: &str, kind: &str, value: u64) -> Any {
     Any {
         type_url: format!("/{}", name_of(aggregate, kind)),
         value: value.to_be_bytes().to_vec().into(),
@@ -56,40 +56,57 @@ fn value_of(any: &Any) -> u64 {
 
 /// What an aggregate makes of the next message to a stream of its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Does {
+pub(super) enum Does {
     Takes,
     Refuses,
+    /// Its business code panics.
+    Panics,
     /// It cannot be reached.
     Away,
     /// It never answers.
     Hangs,
+    /// It takes the message once another target has one to take so too.
+    Meets,
+    /// It fails with this status and key: no refusal its command lists.
+    Fails(Code, &'static str),
 }
 
 /// A message as it reached its aggregate's business code.
 #[derive(Clone, Debug, PartialEq)]
-struct Reached {
-    stream: Cover,
-    value: u64,
-    id: Uuid,
+pub(super) struct Reached {
+    pub(super) stream: Cover,
+    pub(super) value: u64,
+    pub(super) id: Uuid,
 }
 
 /// The aggregates' business code: each message recorded as one event of its
 /// value, unless the script of its stream says otherwise.
 #[derive(Default)]
-struct Desk {
+pub(super) struct Desk {
     script: Mutex<HashMap<String, VecDeque<Does>>>,
     reached: Mutex<Vec<Reached>>,
+    /// Where two targets meet ([`Does::Meets`]).
+    both: Meeting,
+}
+
+/// Lets nobody on before two are here.
+struct Meeting(tokio::sync::Barrier);
+
+impl Default for Meeting {
+    fn default() -> Meeting {
+        Meeting(tokio::sync::Barrier::new(2))
+    }
 }
 
 impl Desk {
     /// The next messages to `stream` are answered so, one after the other.
-    fn answers(&self, stream: &Cover, does: impl IntoIterator<Item = Does>) {
+    pub(super) fn answers(&self, stream: &Cover, does: impl IntoIterator<Item = Does>) {
         let script = does.into_iter().collect();
         (self.script.lock().unwrap()).insert(format!("{stream:?}"), script);
     }
 
     /// What reached `stream`, each time it did.
-    fn reached(&self, stream: &Cover) -> Vec<Reached> {
+    pub(super) fn reached(&self, stream: &Cover) -> Vec<Reached> {
         let reached = self.reached.lock().unwrap();
         let to = reached.iter().filter(|one| &one.stream == stream);
         to.cloned().collect()
@@ -109,11 +126,15 @@ impl Desk {
         let value = value_of(value);
         let id = id.expect("an id");
         (self.reached.lock().unwrap()).push(Reached { stream, value, id });
+        if does == Does::Meets {
+            self.both.0.wait().await;
+        }
         match does {
-            Does::Takes => Ok(Decision::Accepted(cpb::Accepted {
+            Does::Takes | Does::Meets => Ok(Decision::Accepted(cpb::Accepted {
                 events: vec![message(&aggregate, "Done", value)],
                 state: None,
             })),
+            Does::Panics => panic!("the target's code panics"),
             Does::Refuses => Ok(Decision::Refused(message(&aggregate, "No", value))),
             Does::Away => Err(CodedError::retryable_bug(
                 RetryableStatus::Unavailable,
@@ -121,6 +142,12 @@ impl Desk {
                 [],
             )),
             Does::Hangs => std::future::pending().await,
+            Does::Fails(status, key) => Err(CodedError {
+                errors: Vec::new(),
+                key: key.to_string(),
+                args: Default::default(),
+                code: status,
+            }),
         }
     }
 }
@@ -193,22 +220,39 @@ fn aggregate(aggregate: &str) -> ComponentDescriptor {
 
 /// What a policy makes of an event, by its value and its stream.
 type Reacts = Box<dyn Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync>;
+/// A message of a value, to a stream of an aggregate.
+type Message = fn(&str, u128, u64) -> cpb::Output;
 /// What it makes of a command that came back.
 type Refused = Box<dyn Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync>;
 
 /// A policy that answers as a test says, and keeps the value of each event it
 /// was asked for.
-struct Rule {
+pub(super) struct Rule {
     name: &'static str,
     of: Vec<String>,
     sends: Vec<String>,
     reacts: Reacts,
     refused: Refused,
     asked: Shared<Vec<u64>>,
+    /// How it fails, one call after the other, before it answers again.
+    fails: Shared<VecDeque<Fails>>,
+    /// Registered as a reactor, a verdict before each effect.
+    reactor: bool,
+    /// How often its verdict was asked.
+    pub(super) verdicts: Shared<u32>,
+}
+
+/// How a handler's own code fails on an event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Fails {
+    /// It answers this status and key of its own.
+    With(Code, &'static str),
+    /// It panics.
+    Panics,
 }
 
 impl Rule {
-    fn new(
+    pub(super) fn new(
         (name, of): (&'static str, &str),
         reacts: impl Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync + 'static,
     ) -> Rule {
@@ -220,10 +264,54 @@ impl Rule {
             reacts: Box::new(reacts),
             refused: Box::new(|_| Vec::new()),
             asked: Shared::default(),
+            fails: Shared::default(),
+            reactor: false,
+            verdicts: Shared::default(),
         }
     }
 
-    fn refused(
+    /// It, failing on its next calls so.
+    pub(super) fn failing(self, fails: impl IntoIterator<Item = Fails>) -> Rule {
+        self.fails.lock().unwrap().extend(fails);
+        self
+    }
+
+    /// It, as a reactor whose verdict is always to deliver.
+    pub(super) fn reactor(self) -> Rule {
+        Rule {
+            reactor: true,
+            ..self
+        }
+    }
+
+    /// What it makes of the one event of `events`.
+    fn reacts_to(
+        &self,
+        events: Option<&crate::v1::EventBook>,
+    ) -> Result<Vec<cpb::Output>, CodedError> {
+        let (stream, page) = page_of(events);
+        let value = event_value(page);
+        self.asked.lock().unwrap().push(value);
+        let fails = self.fails.lock().unwrap().pop_front();
+        match fails {
+            Some(Fails::With(status, key)) => return Err(CodedError::new(status, key, [])),
+            Some(Fails::Panics) => panic!("the handler's code panics"),
+            None => {}
+        }
+        let outputs = (self.reacts)(value, stream);
+        Ok(caused_by(outputs, page.sequence.unwrap_or_default()))
+    }
+
+    /// What it makes of a command that came back.
+    fn told(&self, refused: &RefusedCommand) -> cpb::HandleRefusalResponse {
+        let (_, page) = page_of(refused.trigger.as_ref());
+        cpb::HandleRefusalResponse {
+            outputs: caused_by((self.refused)(refused), page.sequence.unwrap_or_default()),
+            state: None,
+        }
+    }
+
+    pub(super) fn refused(
         self,
         refused: impl Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync + 'static,
     ) -> Rule {
@@ -249,12 +337,10 @@ impl PolicyService for Rule {
         req: &'a cpb::ReactRequest,
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        let (stream, page) = page_of(req.events.as_ref());
-        let value = event_value(page);
-        self.asked.lock().unwrap().push(value);
-        let outputs = (self.reacts)(value, stream);
-        let outputs = caused_by(outputs, page.sequence.unwrap_or_default());
-        Box::pin(std::future::ready(Ok(cpb::ReactResponse { outputs })))
+        Box::pin(async move {
+            let outputs = self.reacts_to(req.events.as_ref())?;
+            Ok(cpb::ReactResponse { outputs })
+        })
     }
 
     fn handle_refusal<'a>(
@@ -263,12 +349,42 @@ impl PolicyService for Rule {
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
     {
-        let (_, page) = page_of(req.trigger.as_ref());
-        let outputs = caused_by((self.refused)(req), page.sequence.unwrap_or_default());
-        let state = None;
-        Box::pin(std::future::ready(Ok(cpb::HandleRefusalResponse {
-            outputs,
-            state,
+        Box::pin(std::future::ready(Ok(self.told(req))))
+    }
+}
+
+impl cpb::ReactorService for Rule {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move {
+            let outputs = self.reacts_to(req.trigger.as_ref())?;
+            let state = None;
+            Ok(cpb::ReactorResponse { outputs, state })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        req: &'a cpb::ReactorRefusal,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
+    {
+        let refused = req.refusal.as_ref().expect("the refused command");
+        Box::pin(std::future::ready(Ok(self.told(refused))))
+    }
+
+    fn verdict<'a>(
+        &'a self,
+        _: &'a cpb::VerdictRequest,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        *self.verdicts.lock().unwrap() += 1;
+        Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
+            verdicts: vec![cpb::ReactorVerdict::Deliver.into()],
+            ..Default::default()
         })))
     }
 }
@@ -287,22 +403,35 @@ impl Named for Rule {
     }
 }
 
+fn reactor_descriptor(rule: &Rule) -> ComponentDescriptor {
+    let kind = component_descriptor::Kind::Reactor(crate::v1::ReactorDescriptor {
+        input_aggregates: rule.of.clone(),
+        sends: rule.sends.clone(),
+        ..Default::default()
+    });
+    ComponentDescriptor {
+        name: rule.name.to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(kind),
+    }
+}
+
 /// The command `Do` of `value` to `aggregate`'s stream `n`.
-fn does(aggregate: &str, n: u128, value: u64) -> cpb::Output {
+pub(super) fn does(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     command(Some(root(n)), message(aggregate, "Do", value))
 }
 
 /// The fact `Note` of `value` to `aggregate`'s stream `n`.
-fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
+pub(super) fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     fact(Some(root(n)), message(aggregate, "Note", value))
 }
 
 /// A policy of the order that notes each of its events in stock 7.
-fn noting() -> Rule {
+pub(super) fn noting() -> Rule {
     Rule::new((POLICY, "order"), |value, _| vec![notes("stock", 7, value)])
 }
 
-const POLICY: &str = "OrderToStock";
+pub(super) const POLICY: &str = "OrderToStock";
 
 // ---------------------------------------------------------------- the world
 
@@ -318,24 +447,24 @@ impl angzarr_ports::Spawn for Process {
 
 /// An order and a stock, policies between them, and a store that outlives the
 /// process.
-struct World {
-    desk: Arc<Desk>,
-    store: Arc<FaultyStore<MemoryStore>>,
+pub(super) struct World {
+    pub(super) desk: Arc<Desk>,
+    pub(super) store: Arc<FaultyStore<MemoryStore>>,
     kernel: Kernel,
+    pub(super) reports: crate::toys::Reports,
     /// What each policy was asked for, by name.
     asked: HashMap<&'static str, Shared<Vec<u64>>>,
 }
 
 /// The handlers of a [`World`], running in a process of their own.
-struct Live {
+pub(super) struct Live {
     handlers: EventHandlers,
     process: Process,
 }
 
 impl Live {
-    /// The process ends where it stands: nothing it was doing goes on, and
-    /// nothing is saved at its end.
-    async fn crash(self) {
+    /// The process ends where it stands: nothing it was doing goes on.
+    pub(super) async fn crash(self) {
         let tasks = std::mem::take(&mut *self.process.0.lock().unwrap());
         // All at once, or a task still up goes on with another's stream.
         tasks.iter().for_each(|task| task.abort());
@@ -346,20 +475,25 @@ impl Live {
 
     /// Everything the events led to is done, or is held for good: a wait that
     /// nothing ends fails the test.
-    async fn quiet(&self) {
+    pub(super) async fn quiet(&self) {
         let quiet = tokio::time::timeout(HOUR, self.handlers.quiet()).await;
         quiet.expect("everything is handled");
     }
 }
 
 impl World {
-    fn of(rules: impl IntoIterator<Item = Rule>) -> World {
+    pub(super) fn of(rules: impl IntoIterator<Item = Rule>) -> World {
         World::over(Registry::new(), 0, rules)
     }
 
     /// Each message sent again up to `retries` times within its event's step.
-    fn trying(retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
+    pub(super) fn trying(retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
         World::over(Registry::new(), retries, rules)
+    }
+
+    /// Tried as often as a platform that says nothing of it has it.
+    pub(super) fn usual(rules: impl IntoIterator<Item = Rule>) -> World {
+        World::over(Registry::new(), OnRetryable::default().max_retries, rules)
     }
 
     fn over(mut registry: Registry, retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
@@ -372,8 +506,13 @@ impl World {
         let mut asked = HashMap::new();
         for rule in rules {
             asked.insert(rule.name, Arc::clone(&rule.asked));
-            let described = policy_descriptor(rule.name, &rule.of, &rule.sends);
-            let added = registry.described_policy(described, rule);
+            let added = match rule.reactor {
+                true => registry.reactor(reactor_descriptor(&rule), rule),
+                false => {
+                    let described = policy_descriptor(rule.name, &rule.of, &rule.sends);
+                    registry.described_policy(described, rule)
+                }
+            };
             added.expect("registered");
         }
         let burst = OnRetryable {
@@ -381,37 +520,65 @@ impl World {
             ..OnRetryable::default()
         };
         let settings = Settings::new(registry)
-            .log_with(Arc::new(crate::MemoryDeadLetters::new()))
             .on_retryable(burst)
             .time_with(Arc::new(Clock));
         World {
             desk,
             store: Arc::new(FaultyStore::new(MemoryStore::new())),
             kernel: Kernel::new(settings),
+            reports: crate::toys::Reports::new(),
             asked,
         }
     }
 
     /// A process started over the store, as a host starts one.
-    async fn started(&self) -> Live {
+    pub(super) async fn started(&self) -> Live {
+        self.started_over(&self.store).await
+    }
+
+    /// [`World::started`] over a store that is not the world's.
+    async fn started_over<S>(&self, store: &Arc<S>) -> Live
+    where
+        S: crate::Store + crate::CommitNotify + 'static,
+    {
         let process = Process::default();
         let on = OnTasks {
             spawn: &process,
             retry: RETRY,
             conditions: &RuntimeConditions::new(),
-            told: Arc::new(|_: &angzarr_bus::Report<'_>| {}),
+            told: self.reports.told(),
         };
-        let handlers = EventHandlers::start(&self.kernel, &self.store, &on);
-        handlers.take_up().await.expect("the marks are read");
+        let handlers = EventHandlers::start(&self.kernel, store, &on);
         Live { handlers, process }
     }
 
     /// A client's `Do` of `value` to `aggregate`'s stream `n`, accepted.
-    async fn records(&self, aggregate: &str, n: u128, value: u64) {
+    pub(super) async fn records(&self, aggregate: &str, n: u128, value: u64) {
+        self.records_in(&*self.store, (aggregate, n), value).await;
+    }
+
+    /// [`World::records`] in a store that is not the world's.
+    async fn records_in<S: crate::Store>(
+        &self,
+        store: &S,
+        (aggregate, n): (&str, u128),
+        value: u64,
+    ) {
         let book = CommandBook::command(cover(aggregate, n), message(aggregate, "Do", value));
         let when = at(1000 + value as i64 + 100 * n as i64);
-        let handled = self.kernel.handle_any(&*self.store, book, &when).await;
+        let handled = self.kernel.handle_any(store, book, &when).await;
         crate::toys::accepted(handled.expect("handled"));
+    }
+
+    /// A client's `Do` of `value` to `stream`, however it ends.
+    pub(super) async fn sends(
+        &self,
+        stream: &Cover,
+        value: u64,
+    ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
+        let payload = message(&stream.aggregate, "Do", value);
+        let book = CommandBook::command(stream.clone(), payload);
+        self.kernel.handle_any(&*self.store, book, &at(1000)).await
     }
 
     /// [`World::records`] of the order `n`, by a caller who waits until
@@ -426,38 +593,52 @@ impl World {
     }
 
     /// The value of each event of `aggregate`'s stream `n`.
-    fn recorded(&self, aggregate: &str, n: u128) -> Vec<u64> {
+    pub(super) fn recorded(&self, aggregate: &str, n: u128) -> Vec<u64> {
         let events = pages(self.store.inner(), &cover(aggregate, n));
         events.iter().map(event_value).collect()
     }
 
     /// What the policy `name` was asked for, each time.
-    fn asked(&self, name: &str) -> Vec<u64> {
+    pub(super) fn asked(&self, name: &str) -> Vec<u64> {
         self.asked[name].lock().unwrap().clone()
     }
 
-    /// Where [`POLICY`] stands on the order `n`.
-    fn stands(&self, n: u128) -> Position {
-        let stream = cover("order", n);
-        let (handler, stream) = (POLICY, sref(&stream));
-        let at = self.store.inner().position(PositionKey { handler, stream });
-        at.ready().expect("read")
+    /// The next sequence of the order `n` that [`POLICY`] has yet to handle.
+    pub(super) fn stands_at(&self, n: u128) -> u64 {
+        crate::toys::position(self.store.inner(), POLICY, &cover("order", n))
+    }
+
+    /// The one dead letter there is: the sequence of its event, what it last
+    /// failed for, and how often it has.
+    #[track_caller]
+    pub(super) fn letter(&self) -> (u64, String, u32) {
+        let letter = crate::toys::one_letter(self.store.inner());
+        let last = crate::toys::last_code(&letter).to_string();
+        (letter.event.plain_sequence(), last, letter.failures)
+    }
+
+    /// Every dead letter there is.
+    pub(super) fn letters(&self) -> Vec<crate::Letter> {
+        crate::toys::letters(self.store.inner())
+    }
+
+    /// How often a person was told that something is wrong.
+    pub(super) fn alerts(&self) -> usize {
+        use angzarr_bus::Outcome::{DeadLettered, Held, Tried};
+        let failed = self.reports.failed().into_iter();
+        let alerts = failed.filter(|failed| match failed.outcome {
+            Tried | Held { alert: false } => false,
+            Held { alert: true } | DeadLettered => true,
+        });
+        alerts.count()
     }
 
     /// [`POLICY`] brought up to date on the order `n`, by a caller who waits.
-    async fn caught_up(&self, n: u128) -> CatchUpOutcome {
+    pub(super) async fn caught_up(&self, n: u128) -> CatchUpOutcome {
         let scope = crate::toys::Scope::Stream(cover("order", n));
-        let when = at(99);
-        let caught = (self.kernel).catch_up(&*self.store, POLICY, scope, &when);
+        let caught = (self.kernel).catch_up(&*self.store, POLICY, scope);
         let caught = tokio::time::timeout(HOUR, caught).await;
         caught.expect("answered").expect("caught up")[0].outcome()
-    }
-}
-
-fn at_rest(next: u64) -> Position {
-    Position {
-        next,
-        waiting: None,
     }
 }
 
@@ -471,31 +652,23 @@ fn at_rest(next: u64) -> Position {
 async fn an_earlier_events_messages_are_answered_before_a_later_event_is_handed() {
     let world = World::of([noting()]);
     let stock = cover("stock", 7);
-    world.desk.answers(&stock, [Does::Away; 3]);
+    world.desk.answers(&stock, [Does::Away; 9]);
     let live = world.started().await;
     world.records("order", 1, 10).await;
     world.records("order", 1, 11).await;
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
     assert!(!world.asked(POLICY).contains(&11), "the later one waits");
-    let away = Waiting::Target {
-        code: AngzarrReason::UnhandledHandlerError
-            .as_str_name()
-            .to_string(),
-        target: "stock".to_string(),
-    };
-    let held = Position {
-        next: 0,
-        waiting: Some(away),
-    };
-    assert_eq!(world.stands(1), held, "and says whom it waits for");
+    assert_eq!(world.stands_at(1), 0);
 
+    world.desk.answers(&stock, []);
     world.records("order", 1, 12).await;
     live.quiet().await;
     let reached = world.desk.reached(&stock);
-    let values: Vec<u64> = reached.iter().map(|one| one.value).collect();
-    assert_eq!(values, [10, 10, 10, 10, 11, 12]);
+    let mut values: Vec<u64> = reached.iter().map(|one| one.value).collect();
+    values.dedup();
+    assert_eq!(values, [10, 11, 12]);
     assert_eq!(world.recorded("stock", 7), [10, 11, 12]);
-    assert_eq!(world.stands(1), at_rest(3));
+    assert_eq!(world.stands_at(1), 3);
 }
 
 // ------------------------------------------------------------- the refusal
@@ -514,15 +687,18 @@ async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
     let live = world.started().await;
     let order = cover("order", 1);
     (world.desk).answers(&cover("stock", 7), std::iter::repeat_n(Does::Refuses, 9));
-    (world.desk).answers(&order, [Does::Takes, Does::Away, Does::Away]);
+    let away = std::iter::repeat_n(Does::Away, 9);
+    (world.desk).answers(&order, std::iter::once(Does::Takes).chain(away));
     world.records("order", 1, 10).await;
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
-    assert_eq!(world.stands(1).next, 0, "not past the order's event");
+    assert_eq!(world.stands_at(1), 0, "not past the order's event");
 
+    world.desk.answers(&order, []);
+    world.records("order", 1, 11).await;
     live.quiet().await;
-    assert_eq!(world.recorded("order", 1), [10, 99], "declined, once");
+    assert_eq!(world.recorded("order", 1), [10, 11, 99], "declined, once");
     assert_eq!(world.recorded("stock", 7), []);
-    assert_eq!(world.stands(1), at_rest(2));
+    assert_eq!(world.stands_at(1), 3);
 }
 
 // --------------------------------------------------------------- the crash
@@ -542,7 +718,7 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
     let waited = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
     waited.expect_err("the second message is on its way");
     assert_eq!(world.recorded("stock", 7), [10]);
-    assert_eq!(world.stands(1), at_rest(0), "not handled");
+    assert_eq!(world.stands_at(1), 0, "not handled");
     live.crash().await;
 
     let live = world.started().await;
@@ -558,7 +734,7 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
     }
     let eighth = world.desk.reached(&cover("stock", 8));
     assert_eq!(eighth[0].id, eighth[1].id, "sent again under its id");
-    assert_eq!(world.stands(1), at_rest(2));
+    assert_eq!(world.stands_at(1), 2);
 }
 
 /// Why (C-1495): the narrowest stop: every message taken, and the position not
@@ -577,20 +753,20 @@ async fn after_a_crash_before_the_position_is_saved_nothing_is_recorded_twice() 
     live.crash().await;
     world.store.fail([]);
     assert_eq!(world.recorded("stock", 7), [10]);
-    assert_eq!(world.stands(1), at_rest(0), "and nothing says so");
+    assert_eq!(world.stands_at(1), 0, "and nothing says so");
 
     let live = world.started().await;
     world.records("order", 1, 11).await;
     live.quiet().await;
     assert_eq!(world.asked(POLICY), [10, 10, 11]);
     assert_eq!(world.recorded("stock", 7), [10, 11]);
-    assert_eq!(world.stands(1), at_rest(2));
+    assert_eq!(world.stands_at(1), 2);
 }
 
 // ------------------------------------------------------- one message fails
 
 /// A policy that notes each event in three stocks.
-fn three() -> Rule {
+pub(super) fn three() -> Rule {
     let to = |value, _: &Cover| [7, 8, 9].map(|n| notes("stock", n, value)).to_vec();
     Rule::new((POLICY, "order"), to)
 }
@@ -613,34 +789,74 @@ async fn of_three_messages_only_the_one_that_failed_is_sent_again() {
         assert_eq!(world.recorded("stock", n), [10], "stock {n}");
     }
     assert_eq!(world.asked(POLICY), [10], "asked nothing meanwhile");
-    assert_eq!(world.stands(1), at_rest(1));
+    assert_eq!(world.stands_at(1), 1);
 }
 
-/// Why (C-2289): an outage longer than the few tries has the whole event
-/// handed again. The others' messages were taken long since, and must not
-/// be recorded a second time; until the last is taken, the event is not
-/// handled.
-#[tokio::test(start_paused = true)]
-async fn a_message_that_keeps_failing_holds_its_event_and_no_other_message() {
-    let world = World::of([three()]);
-    let eighth = cover("stock", 8);
-    world.desk.answers(&eighth, [Does::Away; 3]);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
-    assert_eq!(world.stands(1).next, 0);
-    assert_eq!(world.recorded("stock", 7), [10]);
-    assert_eq!(world.recorded("stock", 9), [10]);
-    assert_eq!(world.recorded("stock", 8), []);
+// ------------------------------------------------- what a target can answer
 
-    live.quiet().await;
-    for n in [7, 8, 9] {
-        assert_eq!(world.recorded("stock", n), [10], "stock {n}");
+/// Why (C-0981, ruling 366): a target has answered a command once it took it
+/// or refused it with a refusal the command lists. A status that says no more
+/// than that something is wrong at the target, however it reads, is no such
+/// answer: were it taken for one, the event would count as handled and the
+/// command would be lost.
+#[tokio::test(start_paused = true)]
+async fn a_status_is_no_answer_to_a_command_and_its_event_is_not_handled() {
+    let failures = [
+        (Code::FailedPrecondition, "ACCOUNT_CLOSED"),
+        (Code::PermissionDenied, "CREDENTIAL_EXPIRED"),
+        (Code::NotFound, "NO_SUCH_THING"),
+        (Code::Internal, "LEDGER_MISMATCH"),
+    ];
+    for (status, key) in failures {
+        let rule = Rule::new((POLICY, "order"), |value, _| vec![does("stock", 7, value)]);
+        let rule = rule.refused(|_| panic!("a failure is no refusal"));
+        let world = World::of([rule]);
+        let stock = cover("stock", 7);
+        world.desk.answers(&stock, [Does::Fails(status, key); 9]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held, "{key}");
+        assert_eq!(world.stands_at(1), 0, "{key}");
+        assert_eq!(world.recorded("stock", 7), [], "{key}");
+        world.desk.answers(&stock, []);
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        assert_eq!(world.recorded("stock", 7), [10, 11], "{key}");
     }
-    let reached = world.desk.reached(&eighth);
-    assert_eq!(reached.len(), 4);
-    assert!(reached.iter().all(|one| one.id == reached[0].id));
-    assert_eq!(world.stands(1), at_rest(1));
+}
+
+/// Why (C-1487, ruling 366): nothing can be recorded in a stream that ended or
+/// was deleted, now or later. Were that a failure, the sender's own stream
+/// would wait for ever for a target that is gone. An operator is told of a
+/// command that nobody took; a fact is only logged.
+#[tokio::test(start_paused = true)]
+async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
+    let over = [AngzarrReason::StreamEnded, AngzarrReason::StreamPurged];
+    let messages: [(&str, Message); 2] = [(crate::log::COMMAND, does), (crate::log::FACT, notes)];
+    for (reason, (target, message)) in over.iter().flat_map(|one| messages.map(|m| (one, m))) {
+        let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+            10 => vec![message("stock", 7, value)],
+            _ => Vec::new(),
+        });
+        let rule = rule.refused(|_| panic!("it is not told"));
+        let world = World::of([rule]);
+        let key = reason.as_str_name();
+        let ended = Does::Fails(Code::FailedPrecondition, key);
+        world.desk.answers(&cover("stock", 7), [ended; 9]);
+        let live = world.started().await;
+        let logged = crate::testing::Logged::new();
+        let _here = tracing::dispatcher::set_default(&logged.dispatch());
+        world.records("order", 1, 10).await;
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        assert_eq!(world.asked(POLICY), [10, 11], "{key}");
+        assert_eq!(world.stands_at(1), 2, "{key}");
+        assert_eq!(world.desk.reached(&cover("stock", 7)).len(), 1, "{key}");
+        let told = logged.of(target);
+        assert_eq!(told.len(), 1, "{key} at {target}");
+        let reasons = told.iter().map(|line| line.field(crate::log::REASON));
+        assert_eq!(reasons.collect::<Vec<_>>(), [Some(key)]);
+    }
 }
 
 // --------------------------------------------------------- a moved target
@@ -676,7 +892,148 @@ async fn a_target_that_moved_is_told_of_each_time_and_exhausts_no_stack() {
     let every: Vec<u64> = (1..=MOVES).rev().collect();
     assert_eq!(*told.lock().unwrap(), every);
     assert_eq!(world.recorded("stock", 7), [10]);
-    assert_eq!(world.stands(1), at_rest(1));
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// What a refusal callback was told of a target that moved: the sequence the
+/// command expected, and the one the target is at.
+fn told(refused: &RefusedCommand) -> (u64, u64) {
+    let Some(crate::v1::refused_command::Answer::Moved(moved)) = &refused.answer else {
+        panic!("a target that moved, and not {refused:?}");
+    };
+    let at = |at: &Option<Sequence>| at.as_ref().expect("a sequence").sequence;
+    (at(&moved.expected), at(&moved.actual))
+}
+
+/// `output`, expecting its target at `sequence`.
+fn expecting(sequence: u64, output: cpb::Output) -> cpb::Output {
+    cpb::Output {
+        expected_sequence: Some(Sequence::at(sequence)),
+        ..output
+    }
+}
+
+/// The policy's answers to a target that moved: what `again` makes of the
+/// sequence it is at. `meanwhile` runs before the first is given.
+fn following(
+    reacts: impl Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync + 'static,
+    meanwhile: impl Fn() + Send + Sync + 'static,
+    again: impl Fn(u64) -> Vec<cpb::Output> + Send + Sync + 'static,
+) -> Rule {
+    let first = std::sync::Once::new();
+    Rule::new((POLICY, "order"), reacts).refused(move |refused| {
+        let (_, actual) = told(refused);
+        first.call_once(&meanwhile);
+        again(actual)
+    })
+}
+
+/// A world whose target can be moved from within a policy's answer.
+struct Moving(Arc<std::sync::OnceLock<World>>);
+
+impl Moving {
+    fn new() -> Moving {
+        Moving(Arc::default())
+    }
+
+    /// What records `value` in stock 7, wherever it is called.
+    fn moves(&self, value: u64) -> impl Fn() + Send + Sync + 'static {
+        let world = Arc::clone(&self.0);
+        move || {
+            let world = world.get().expect("the world");
+            world.records("stock", 7, value).ready();
+        }
+    }
+
+    fn holds(&self, world: World) -> &World {
+        self.0.get_or_init(|| world)
+    }
+}
+
+/// Why (C-1495, ruling 437): the target moves twice while its hold is sent, and
+/// the event is handed again because of another message. In the second round
+/// the target has moved once more, by the hold itself: the policy is told so
+/// one step sooner than in the first. If each answer took its id from the
+/// command that last came back, that hold would be under an id nobody has
+/// seen, and the wallet would hold the money twice.
+#[tokio::test(start_paused = true)]
+async fn a_command_sent_again_after_its_target_moved_is_recorded_once_over_two_rounds() {
+    let moving = Moving::new();
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    let rule = following(
+        move |value, _| match value {
+            10 => vec![hold(0), notes("stock", 8, 10)],
+            _ => Vec::new(),
+        },
+        moving.moves(2),
+        move |actual| vec![hold(actual)],
+    );
+    let world = moving.holds(World::of([rule]));
+    world.records("stock", 7, 1).await;
+    world.desk.answers(&cover("stock", 8), [Does::Away]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    world.records("order", 1, 11).await;
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10, 10, 11], "two rounds");
+    assert_eq!(world.recorded("stock", 7), [1, 2, 10], "held once");
+    assert_eq!(world.recorded("stock", 8), [10]);
+    assert_eq!(world.stands_at(1), 2);
+}
+
+/// Why (ruling 437, C-1495): an answer to a moved target may hold more than one
+/// command, and the second can find its target moved too. Taking the id of the
+/// first would make it a repeat of that one, which its stream already has: it
+/// would be dropped, and nobody told.
+#[tokio::test(start_paused = true)]
+async fn each_command_of_an_answer_to_a_moved_target_keeps_an_id_of_its_own() {
+    let hold = |sequence, value| expecting(sequence, does("stock", 7, value));
+    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9, 10)]);
+    let rule = rule.refused(move |refused| match told(refused) {
+        // The first moves the target on, so the second finds it moved.
+        (9, at) => vec![hold(at, 10), hold(at, 20)],
+        (_, at) => vec![hold(at, 20)],
+    });
+    let world = World::of([rule]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 7), [10, 20]);
+    assert_eq!(world.stands_at(1), 1);
+}
+
+// ---------------------------------------------------------------- the stop
+
+/// Why (ruling 410, bus-design "An orderly stop"): the host allows a stop so
+/// much time and then ends. A target that never answers, or one that moves
+/// each time a handler has decided again, would keep the process up for ever.
+/// The step is cut off: its event is not handled, and its messages have the
+/// same ids the next time.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_in_time_whatever_the_target_does() {
+    let moving = || {
+        let ahead = |at| expecting(at, does("stock", 7, 10));
+        // Whatever the stock is at, the policy expects one more.
+        Rule::new((POLICY, "order"), move |_, _| vec![ahead(1)])
+            .refused(move |refused| vec![ahead(told(refused).1 + 1)])
+    };
+    for (rule, does) in [(noting(), Does::Hangs), (moving(), Does::Takes)] {
+        let world = World::of([rule]);
+        world.desk.answers(&cover("stock", 7), [does]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        let stopping = live.handlers.shutdown(HOUR);
+        // A policy that is told of a move at once, again and again, leaves no
+        // task waiting, and the clock stands: it is moved here.
+        let passing = async {
+            tokio::task::yield_now().await;
+            tokio::time::advance(HOUR).await;
+        };
+        tokio::join!(stopping, passing);
+        assert_eq!(world.stands_at(1), 0, "{does:?}");
+        assert_eq!(world.recorded("stock", 7), [], "{does:?}");
+    }
 }
 
 // ------------------------------------------------------------ there and back
@@ -707,9 +1064,69 @@ fn to_and_fro() -> [Rule; 2] {
 }
 
 /// Why (code-plan F): a message is sent within its event's step. If anything
-/// of that step were held while the target is called, a chain that comes back
-/// to where it began would wait for itself. Two chains cross on each root, on
-/// more roots than a handler works on at once, and callers wait.
+/// of that step were held while the target is called, the source's stream or
+/// the store itself, a chain that comes back to where it began would wait for
+/// itself. Two chains cross: each is inside the other's stream, waiting for the
+/// other to be there too, before either target answers.
+async fn chains_that_cross_end<S>(store: Arc<S>)
+where
+    S: crate::Store + crate::CommitNotify + crate::ListStreams + crate::Processed + 'static,
+{
+    let world = World::of(to_and_fro());
+    let streams = [cover("order", 1), cover("stock", 1)];
+    // Before anything hears of them, so that the next message to each is the
+    // other chain's.
+    for stream in &streams {
+        world.records_in(&*store, (&stream.aggregate, 1), 1).await;
+        world.desk.answers(stream, [Does::Meets]);
+    }
+    let live = world.started_over(&store).await;
+    let kernel = &world.kernel;
+    let begun = |name: &'static str, from: &Cover| {
+        let scope = crate::toys::Scope::Stream(from.clone());
+        kernel.catch_up(&*store, name, scope)
+    };
+    let (order, stock) = tokio::join!(
+        begun(POLICY, &streams[0]),
+        begun("StockToOrder", &streams[1])
+    );
+    for caught in [order, stock] {
+        let caught = caught.expect("caught up")[0].outcome();
+        assert_eq!(caught, CatchUpOutcome::CaughtUp);
+    }
+    live.quiet().await;
+    for stream in &streams {
+        let read = store.read(sref(stream), 0, None).await.expect("read");
+        let values: Vec<u64> = read.pages.iter().map(event_value).collect();
+        assert_eq!(values, [1, 0], "{}: each step, once", stream.aggregate);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn chains_that_cross_inside_their_targets_end() {
+    chains_that_cross_end(Arc::new(MemoryStore::new())).await;
+}
+
+/// Over a file, whose one writer a step could keep waiting; its steps on
+/// threads of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chains_that_cross_inside_their_targets_end_over_sqlite() {
+    let path = test_dir::TestFile::new(
+        concat!(env!("CARGO_PKG_NAME"), "-chains-on-sqlite"),
+        "state.db",
+    );
+    let options = Default::default();
+    let open = angzarr_store_sqlite::connect::to_write(&path, &options);
+    let store = angzarr_store_sqlite::SqliteStore::over(open.await.expect("open"));
+    let crossed = chains_that_cross_end(Arc::new(store));
+    let crossed = tokio::time::timeout(Duration::from_secs(60), crossed).await;
+    crossed.expect("neither waits for the other");
+}
+
+/// Why (code-plan F): a chain that comes back to where it began has its own
+/// stream's next event to handle, and so has the other chain on that root. On
+/// more roots than a handler works on at once, with callers waiting, each step
+/// of each still happens, once.
 #[tokio::test(start_paused = true)]
 async fn chains_that_come_back_and_cross_end_while_callers_wait() {
     const ROOTS: u128 = 20;

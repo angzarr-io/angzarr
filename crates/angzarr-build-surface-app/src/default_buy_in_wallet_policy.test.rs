@@ -17,11 +17,10 @@ use angzarr_embedded::angzarr_router::policy::fact;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::RefusedBy;
 use angzarr_embedded::testing::Attended;
-use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::{
     CommandBook, CommandPage, Cover, EventMeta, EventRef, Produced, Sequence, Uuid, command_page,
 };
-use angzarr_embedded::{Answer, Any, Failure, Kernel, MemoryDeadLetters, Registry};
+use angzarr_embedded::{Answer, Any, Failure, Kernel, Letter, Registry};
 
 use super::*;
 use crate::adapters;
@@ -126,8 +125,7 @@ fn the_refused_callback_answers_the_sources_own_fact() {
     };
     let mut book = send("buyin", 2, any(start), Some(buy_in.clone()));
     book.cover.as_mut().unwrap().root = Some(buy_in.clone());
-    let log = Arc::new(MemoryDeadLetters::new());
-    let started = handle::<adapters::BuyIn>(&store, &registry, &log, 2, book);
+    let started = handle::<adapters::BuyIn>(&store, &registry, 2, book);
     assert!(matches!(started, Ok(Answer::Accepted(_))), "{started:?}");
     let cover = Cover {
         aggregate: "buyin".to_string(),
@@ -273,10 +271,9 @@ fn a_refusal_answered_with_nothing_sends_nothing() {
     };
     let mut book = send("buyin", 2, any(start), Some(buy_in.clone()));
     book.cover.as_mut().unwrap().root = Some(buy_in.clone());
-    let log = Arc::new(MemoryDeadLetters::new());
-    let started = handle::<adapters::BuyIn>(&store, &registry, &log, 2, book);
+    let started = handle::<adapters::BuyIn>(&store, &registry, 2, book);
     assert!(matches!(started, Ok(Answer::Accepted(_))), "{started:?}");
-    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    assert_eq!(letters(&store), []);
     let cover = Cover {
         aggregate: "buyin".to_string(),
         root: Some(buy_in),
@@ -400,7 +397,7 @@ fn held(store: &Mem) -> bool {
 struct Started {
     answered: Result<Answer, Failure<Infallible>>,
     failed: Vec<angzarr_bus::Failed>,
-    letters: Vec<AngzarrDeadLetter>,
+    letters: Vec<Letter>,
     waited: Vec<Duration>,
     store: Mem,
 }
@@ -412,14 +409,9 @@ fn started_retrying(policy: &Flaky) -> Started {
     let registry = Arc::new(wallet_and_buy_in(Some(policy.clone())));
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
-    let (log, waits, reports) = (
-        Arc::new(MemoryDeadLetters::new()),
-        Arc::new(Waits::default()),
-        Reports::new(),
-    );
+    let (waits, reports) = (Arc::new(Waits::default()), Reports::new());
     let kernel = Attended::new(Kernel::new(
         Settings::new(registry.clone())
-            .log_with(log.clone())
             .on_retryable(two_retries())
             .time_with(waits.clone()),
     ))
@@ -428,7 +420,7 @@ fn started_retrying(policy: &Flaky) -> Started {
     Started {
         answered,
         failed: reports.failed(),
-        letters: log.letters(),
+        letters: letters(&store),
         waited: waits.waited(),
         store,
     }
@@ -459,7 +451,8 @@ fn a_retryable_bug_is_retried_until_the_policy_recovers() {
 }
 
 /// Why: a retryable bug is retried to the cap, never forever: then the
-/// step fails, reported to the host (never the caller's, decision 14.171),
+/// step fails, reported to the host and dead-lettered (never the caller's,
+/// decision 14.171),
 /// and nothing is sent.
 #[test]
 fn a_retryable_bug_fails_the_step_at_the_cap() {
@@ -467,13 +460,17 @@ fn a_retryable_bug_fails_the_step_at_the_cap() {
     let Started {
         answered,
         failed,
+        letters,
         waited,
         store,
         ..
     } = started_retrying(&policy);
     assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
-    assert_eq!(failed.len(), 1, "given up once: {failed:?}");
-    assert_eq!(failed[0].outcome, angzarr_bus::Outcome::Held, "parked");
+    let outcomes: Vec<_> = failed.iter().map(|failed| failed.outcome).collect();
+    let given_up = angzarr_bus::Outcome::DeadLettered;
+    let tried = angzarr_bus::Outcome::Tried;
+    assert_eq!(outcomes, [tried, tried, tried, given_up], "given up once");
+    assert_eq!(letters[0].failures, 3, "{letters:?}");
     assert_eq!(policy.tries(), 3, "a reaction and two retries");
     assert!(
         waited.starts_with(&[10, 20].map(Duration::from_millis)),
@@ -490,15 +487,13 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     let policy = Flaky::broken();
     let Started {
         answered,
-        failed,
         letters,
         store,
         ..
     } = started_retrying(&policy);
     assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
-    assert_eq!(failed.len(), 1, "reported once: {failed:?}");
     assert_eq!(policy.tries(), 1, "reacted once");
     assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(letters[0].retry_count, 0);
+    assert_eq!(letters[0].failures, 1);
     assert!(!held(&store));
 }

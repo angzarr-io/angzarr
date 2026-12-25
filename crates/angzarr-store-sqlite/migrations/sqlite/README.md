@@ -56,21 +56,17 @@ as the refusal's message says.
 | 0020 | What a handler waits on beside its position (`positions.waiting`, and `positions.target`, the aggregate whose failure it is), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
 | 0021 | No change feed: its table, its identity and its followers' places. |
 | 0022 | No outbox: its table with its index, and any entry still pending. |
+| 0023 | A handler stays at the event it fails on: `dead_letters` made again, one letter of a handler and a stream, with the triggers that take it as its handler's position moves; no park marks, no feed park marks, no replays, and nothing waited on beside a position. |
 
-A letter written again under a key already kept leaves the kept letter
-unchanged (keep-first, decision 14.162; `put_dead_letter` in
-`src/statements.rs`). 0006's comment says such a letter replaces the kept
-one; the table it makes holds either, and the store keeps the first.
-
-Migration 0014 makes `dead_letters` again with `id`, an `AUTOINCREMENT` row
-number, so a letter has an id never given twice (angzarr-ports'
-`LetterId`), its key still unique: a
-letter raised again under it is that letter, under its id. The letters kept
-before it are copied in key order and numbered from 1. A letter about no
-stream is kept at the empty aggregate and edition
-and the nil root, at the entry's id. `dead_letter_replays` is neither
-written nor read; a trigger removes a letter's rows there with it, however
-it is removed.
+A dead letter (0023; angzarr-ports' `Letter`) is the event its handler's
+position is at. A failure there again counts on the letter it finds
+(`put_letter` in `src/statements.rs`), under the `id` it has: an
+`AUTOINCREMENT` row number, never given twice. Two triggers delete it in the
+write that moves the position, whichever statement moves it, so a letter is
+there exactly as long as its event is unhandled. 0023 carries over none of the
+letters 0006 and 0014 kept, whose key and bytes are of another kind, and
+deletes the positions at 0, which 0020 wrote only to say that a handler waited
+there.
 
 Migration 0009 stamps the wire package that wrote each page and snapshot
 (decision 14.113): a `wire` column on `events` and `snapshots`, a one-row
@@ -78,8 +74,7 @@ Migration 0009 stamps the wire package that wrote each page and snapshot
 own transaction. SQL cannot tell a row's version, so the migration marks the
 rows it finds 255 and the one-time `wire-stamp` backfill (`src/stamp.rs`, run
 under the same lock, recorded in `backfills`) classifies each by the shape of
-its bytes, marks it, and inserts the stamp; a row of no known shape, or a
-legacy store with dead-letter rows, refuses the open and
+its bytes, marks it, and inserts the stamp; a row of no known shape refuses the open and
 the transaction leaves the store as it was. An open also refuses a stamp
 whose `newest` is beyond the build's wire version.
 
@@ -108,22 +103,7 @@ handler) and, from 0020, its root's `edition`.
 An export carries its rows after the streams' and an import restores
 them; an import refuses a store holding any.
 
-Migration 0020 adds `positions.waiting`, what a handler waits on beside its
-position (angzarr-ports' `Waiting`): NULL for nothing, `''` for a stream it
-has not finished, else the failure's stable code, never a message or an
-argument, since a purge keeps the positions. `positions.target` names the
-aggregate whose failure it is, NULL for the handler's own and in every row
-the migration marks; a `CHECK` keeps it from standing beside no failure. It
-marks each stream the letters
-of `park_marks` park (`'dead-lettered'`, at 0 where the handler has no
-position). A build before 0016 recorded no park: it held a stream by its
-handler's letter about the very event the position is at (0 with no
-position), and each such stream not parked is left unfinished (`''`), so the
-first start tries it once more. Its trigger leaves a stream unfinished in the transaction that
-deletes the last letter parking it, so no way a letter leaves, today's or a
-later one, can lose the stream.
-
-It also makes `runtime_state` again with an `edition`, which a suspension of
+Migration 0020 makes `runtime_state` again with an `edition`, which a suspension of
 one stream names (`''` for main; decision 14.180), a whole aggregate's being
 `''` and `x''`. A row of 0013 held its root in main and in every edition, so
 it becomes one row for main and one for each edition the store knows the root

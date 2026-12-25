@@ -7,7 +7,7 @@ use angzarr_bus::coded_diagnostic::Diagnostic;
 use angzarr_bus::event_hub::{positions_of, Publisher};
 use angzarr_bus::{Page, Publish};
 use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
-use angzarr_ports::{CommitNotify as _, Position, Waiting};
+use angzarr_ports::CommitNotify as _;
 use angzarr_proto::v1::Cover;
 use tokio::sync::watch;
 
@@ -90,9 +90,8 @@ async fn what_is_committed_reaches_a_handler_through_the_broker() {
     assert_eq!(seen.books_of(2), (0..5).collect::<Vec<_>>());
 }
 
-/// Why: rulings 36 and 66. The server is down for longer than any count of
-/// attempts would allow. Commits go on, and each stream waits in its place:
-/// marked, so a stop or a crash would lose nothing. When the server returns
+/// Why: ruling 36. The server is down for longer than any count of attempts
+/// would allow. Commits go on, and each stream waits in its place. When the server returns
 /// each is published from where it stopped, in order, by itself, and once.
 #[tokio::test]
 async fn a_bare_publisher_resumes_in_order_after_an_outage() {
@@ -109,11 +108,7 @@ async fn a_bare_publisher_resumes_in_order_after_an_outage() {
     soon(failed.wait_for(|failures| failures.len() >= 6))
         .await
         .expect("it goes on");
-    let away = Position {
-        next: 1,
-        waiting: Some(Waiting::Failed("angzarr-bus-nats-publish".to_string())),
-    };
-    assert_eq!(world.position_of(PUBLISHER, 1).await, away);
+    assert_eq!(world.position_of(PUBLISHER, 1).await, 1);
 
     world.server_returns().await;
     world
@@ -126,11 +121,11 @@ async fn a_bare_publisher_resumes_in_order_after_an_outage() {
     assert_eq!(of("02"), ["02:0"]);
 }
 
-/// Why: ruling 66. The process dies in the outage, with the streams it could
-/// not send remembered only by their marks. The next one publishes them, though
-/// neither stream gets another event.
+/// Why (C-1477): the process dies in the outage, and what it could not send is
+/// remembered by nobody but its position. The next one publishes it, before the
+/// stream's next event.
 #[tokio::test]
-async fn a_publisher_killed_in_an_outage_publishes_at_its_next_start() {
+async fn what_a_publisher_killed_in_an_outage_owed_goes_out_with_the_next_event() {
     let mut world = World::new(Settings::default()).await;
     let (process, mut failed) = publishing(&world).await;
     world.server_dies().await;
@@ -143,34 +138,30 @@ async fn a_publisher_killed_in_an_outage_publishes_at_its_next_start() {
 
     let (_process, _) = publishing(&world).await;
     let (_handler, _attached) = world.attached(HELD).await;
-    let seen = world.until(|seen| seen.done(1).last() == Some(&2)).await;
-    assert_eq!(seen.books_of(1), [0, 1]);
+    world.commit(1, 1).await;
+    let seen = world.until(|seen| seen.done(1).last() == Some(&3)).await;
+    assert_eq!(seen.books_of(1), [0, 1, 2]);
 }
 
-/// Why: a stream is marked once an attempt at it has failed, so a crash in an
-/// outage loses every stream not tried yet. There are more here than instances,
-/// and an attempt that waited for the server's answer would keep the others
-/// from theirs for as long: here for an hour. While the client knows that the
-/// server is away each fails at once, so all are marked, and the next process
-/// publishes all.
+/// Why: there are more streams here than instances, and an attempt that waited
+/// for the server's answer would keep the others from theirs for as long: here
+/// for an hour. While the client knows that the server is away each fails at
+/// once, so every stream has its turn, and once the server is back every one is
+/// published with no further commit.
 #[tokio::test]
-async fn a_publisher_killed_in_an_outage_loses_none_of_many_streams() {
+async fn an_outage_keeps_no_instance_and_every_stream_goes_on_after_it() {
     let hour = Duration::from_secs(3600);
     let mut world = World::answered_within(hour, Settings::default()).await;
-    let (process, mut failed) = publishing(&world).await;
+    let (_process, mut failed) = publishing(&world).await;
     world.server_dies().await;
     for root in 1..=60 {
         world.commit(root, 1).await;
     }
-    // One that is tried a second time was marked after the first.
-    let twice = |failures: &Failures, root| failures.iter().filter(|at| **at == root).count() >= 2;
-    soon(failed.wait_for(|failures| (1..=60).all(|root| twice(failures, root))))
+    soon(failed.wait_for(|failures| (1..=60).all(|root| failures.contains(&root))))
         .await
         .expect("it goes on");
-    process.dies().await;
     world.server_returns().await;
 
-    let (_process, _) = publishing(&world).await;
     let (_handler, _attached) = world.attached(HELD).await;
     world
         .until(|seen| (1..=60).all(|root| seen.done(root) == [1]))

@@ -11,8 +11,7 @@
 //!
 //! - **A notice**: a stream is to be looked at ([`Touched`]), because it was
 //!   written, from the [`Follower`] the component is started with, or for a
-//!   reason of its own (a stream marked in an earlier run, one released, a
-//!   broker's message), through [`Notices`]. If the component wants the
+//!   reason of its own (a broker's message, a person's request), through [`Notices`]. If the component wants the
 //!   stream ([`Step::wants`]), it waits for nothing and is never refused: the
 //!   notices of one stream merge into one entry at the highest head, and the
 //!   component's own [`Step::hand`] reads the events from its position on.
@@ -53,8 +52,8 @@
 //!   [`Outcome`] counts, and its answer is discarded.
 //! - **A stop** ([`Running::stop`]) refuses new calls from the moment it is
 //!   asked, answers the calls already accepted, lets a book being handed
-//!   finish, starts no other, and names what is left ([`Stopped`]). It gives
-//!   the follower back, for what is committed after the component ended.
+//!   finish, starts no other, and names what is left ([`Stopped`]). A host
+//!   that waits no longer cuts the steps off ([`Running::cut`]).
 //! - **A panic** in a step ends that step alone, where panics unwind. A call
 //!   is answered `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, caused by
 //!   `ANGZARR_REASON_HANDLER_PANICKED`; a book is held with that error, on
@@ -91,9 +90,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{
-    BoxFuture, CommitSignal, Follower, MaybeSend, MaybeSync, Spawn, Time, Touched, UnixTime,
-};
+use angzarr_ports::{BoxFuture, Follower, MaybeSend, MaybeSync, Spawn, Time, Touched, UnixTime};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::{mpsc, oneshot};
@@ -101,6 +98,7 @@ use futures_channel::{mpsc, oneshot};
 pub use angzarr_proto::Deadline;
 pub use local::LocalClient;
 
+use crate::StopHandle;
 use dispatcher::{Dispatcher, Parts};
 use instance::Instance;
 use local::Reach;
@@ -158,8 +156,6 @@ pub struct Hold {
     pub failures: u32,
     /// The last one's error.
     pub error: CodedError,
-    /// The aggregate whose failure it is; none, it is the component's own.
-    pub target: Option<String>,
 }
 
 /// Where a step left its stream.
@@ -174,15 +170,8 @@ pub enum Outcome {
         more: bool,
     },
     /// A failure that may pass: tried again once `after` has passed.
-    Held {
-        after: Duration,
-        error: CodedError,
-        /// The aggregate whose failure it is; none, it is the component's
-        /// own.
-        target: Option<String>,
-    },
-    /// Stopped until something else releases it, and forgotten here: the
-    /// release tells of the stream again.
+    Held { after: Duration, error: CodedError },
+    /// Forgotten here until something tells of the stream again.
     Parked,
 }
 
@@ -275,11 +264,13 @@ pub fn start<S: Step>(
     let (notes, noted) = mpsc::unbounded();
     let (end, ended) = oneshot::channel();
     let lost = Arc::new(AtomicUsize::new(0));
+    let (cut, cut_off) = crate::stop();
     let mut instances = Vec::with_capacity(limits.instances.get());
     for place in 0..limits.instances.get() {
         let (give, given) = mpsc::unbounded();
         instances.push(give);
-        let instance = Instance::new(place, Arc::clone(&step), notes.clone(), time.clone());
+        let until = (time.clone(), cut_off.clone());
+        let instance = Instance::new(place, Arc::clone(&step), notes.clone(), until);
         spawn.spawn(Box::pin(instance.run(given)));
     }
     let parts = Parts {
@@ -296,6 +287,7 @@ pub fn start<S: Step>(
         reach: Arc::new(Reach::new(name, inbox, time)),
         ended,
         lost,
+        cut,
     }
 }
 
@@ -305,6 +297,8 @@ pub struct Running<Req, Resp> {
     reach: Arc<Reach<Req, Resp>>,
     ended: oneshot::Receiver<Stopped>,
     lost: Arc<AtomicUsize>,
+    /// Cuts off its steps.
+    cut: StopHandle,
 }
 
 impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
@@ -338,6 +332,14 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
         async move { answered.await.unwrap_or(0) }
     }
 
+    /// What ends its steps where they are, for a host whose time for a stop is
+    /// up. Fired, a step that runs is dropped, its write begun or not, and any
+    /// that would begin is dropped too: what each was given is owed as before,
+    /// and its caller is answered `ANGZARR_REASON_COMPONENT_STOPPED`.
+    pub fn cut(&self) -> StopHandle {
+        self.cut.clone()
+    }
+
     /// Stop it: a call made after this one is refused
     /// (`ANGZARR_REASON_COMPONENT_STOPPED`), whether or not the future is
     /// awaited. The future ends once every accepted call is answered, a book
@@ -350,7 +352,6 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
             ended.unwrap_or_else(|_| Stopped {
                 unhandled: Vec::new(),
                 lost: self.lost(),
-                events: CommitSignal::new().follow(),
             })
         })
     }
@@ -403,10 +404,6 @@ pub struct Stopped {
     pub unhandled: Vec<Behind>,
     /// How many of its tasks the host's executor dropped before their end.
     pub lost: usize,
-    /// The follower it was started with. A stream committed since the
-    /// component ended is in it, wanted or not: components end one after
-    /// another, and one still finishing its calls commits.
-    pub events: Follower,
 }
 
 #[cfg(test)]

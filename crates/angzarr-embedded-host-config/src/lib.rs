@@ -70,7 +70,7 @@
 //!                               # store's write lock this many lock waits
 //!                               # is wedged: liveness fails (at least 2)
 //! retry:
-//!   max_retries: 3              # a retryable failure is retried this often
+//!   max_retries: 2              # a retryable failure is retried this often
 //!                               # (0: never), then dead-lettered; waiting
 //!   max_race_runs: 10           # a command that keeps losing its write to
 //!                               # another write to its stream runs this often,
@@ -186,21 +186,20 @@ pub fn stamped(body: &str) -> String {
 /// The `retry` mapping: how the kernel retries a step whose failure is
 /// retryable (UNAVAILABLE, ABORTED, UNIMPLEMENTED, DEADLINE_EXCEEDED,
 /// RESOURCE_EXHAUSTED and the like), with exponential backoff and jitter,
-/// before it dead-letters it. Its defaults are the kernel's own
+/// before it gives it up. Its defaults are the kernel's own
 /// (angzarr-embedded's `OnRetryable`). Retrying is on with no config;
 /// `max_retries: 0` turns it off. Every key has a default, so the mapping
 /// may be left out.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RetryConfig {
-    /// Retries after the first attempt, then the step is dead-lettered; 0
-    /// turns retrying off.
+    /// Retries after the first attempt, then the step is given up: an event's
+    /// is dead-lettered, a caller's is answered; 0 turns retrying off.
     pub max_retries: u32,
     /// Runs of a command stamped with the head it loaded while it loses its
     /// write to another write to its stream, the first included: the race
     /// re-run cap (decision 14.84), then it is given up,
-    /// `RetryCapExhausted`, a policy's command dead-lettered and a command
-    /// its caller waits for answered. At least 1: there is no mode that
+    /// `RetryCapExhausted`. At least 1: there is no mode that
     /// hands a lost race back unrun, so a 0 is refused where the config
     /// gives it, at this key, as any value its type cannot hold.
     pub max_race_runs: NonZeroU32,
@@ -219,7 +218,7 @@ impl Default for RetryConfig {
     /// The kernel's own defaults.
     fn default() -> Self {
         RetryConfig {
-            max_retries: 3,
+            max_retries: 2,
             max_race_runs: NonZeroU32::new(10).expect("10 is not 0"),
             initial_backoff_ms: 100,
             multiplier: 2.0,

@@ -11,15 +11,12 @@
 
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
-#[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    DeadLetter, DeadLetterKey, KeptLetter, LetterId, Mark, Position, PositionKey, StoreError,
-    StreamRef, Suspension, Uuid, Waiting, WireVersion,
+    FailedEvent, LetterFailure, LetterId, Mark, PositionKey, StoreError, StreamRef, Suspension,
+    Uuid, Why, WireVersion,
 };
-use prost::Message;
-#[cfg(feature = "purge")]
-use prost::Name;
+use prost::{Message, Name};
 use prost_types::Timestamp;
 use sea_query::{
     Alias, Asterisk, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, Iden,
@@ -30,11 +27,10 @@ use sea_query_sqlx::{SqlxBinder, SqlxValues};
 use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 
 use crate::error::unavailable;
-use crate::rows;
 use crate::schema::{
-    Backfills, BulkLoad, DeadLetters, Events, KeepsSnapshots, Keyed, ParkMarks, Positions,
-    PragmaDataVersion, PragmaIntegrityCheck, ReactorStates, RuntimeState, Snapshots, SqliteMaster,
-    SqlxMigrations, StoreIdentity, WireStamp,
+    Backfills, BulkLoad, DeadLetters, Events, KeepsSnapshots, Keyed, Positions, PragmaDataVersion,
+    PragmaIntegrityCheck, ReactorStates, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations,
+    StoreIdentity, WireStamp,
 };
 use crate::Dialect;
 
@@ -292,51 +288,25 @@ pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -
 
 /// The columns a position is written in: its stream, its handler, where
 /// it stands.
-const POSITION: [Positions; 7] = [
+const POSITION: [Positions; 5] = [
     Positions::Domain,
     Positions::Edition,
     Positions::Root,
     Positions::Handler,
     Positions::Next,
-    Positions::Waiting,
-    Positions::Target,
 ];
-
-/// A position itself, of [`POSITION`], as it is read.
-const STANDS: [Positions; 3] = [Positions::Next, Positions::Waiting, Positions::Target];
 
 /// Whether a `positions` row is `key`'s: its handler's, on its stream.
 fn position_of(key: PositionKey<'_>) -> Condition {
     keyed::<Positions>(stream_key(key.stream)).add(Expr::col(Positions::Handler).eq(key.handler))
 }
 
-/// Row `(next, waiting, target)`: a handler's position on a stream.
+/// Row `(next)`: a handler's position on a stream.
 pub(crate) fn position(key: PositionKey<'_>) -> SelectStatement {
     Query::select()
-        .columns(STANDS)
+        .column(Positions::Next)
         .from(Positions::Table)
         .cond_where(position_of(key))
-        .to_owned()
-}
-
-/// Whether a position says anything one never written does not: above 0, or
-/// waiting.
-fn says_anything() -> Condition {
-    Cond::any()
-        .add(Expr::col(Positions::Next).gt(literal(0)))
-        .add(Expr::col(Positions::Waiting).is_not_null())
-}
-
-/// Rows `(domain, edition, root, next, waiting, target)`: the streams `handler`
-/// waits on, in stream order.
-pub(crate) fn waiting(handler: &str) -> SelectStatement {
-    Query::select()
-        .columns(Positions::KEY)
-        .columns(STANDS)
-        .from(Positions::Table)
-        .cond_where(Expr::col(Positions::Handler).eq(handler))
-        .cond_where(Expr::col(Positions::Waiting).is_not_null())
-        .order_by_columns(ascending(Positions::KEY))
         .to_owned()
 }
 
@@ -353,20 +323,7 @@ pub(crate) fn handler_positions(handler: &str) -> SelectStatement {
         .to_owned()
 }
 
-/// `waiting` as its two columns hold it: its code ([`Waiting::code`]) and
-/// the target it names ([`Waiting::target`]), NULL for none.
-fn waiting_columns(waiting: Option<&Waiting>) -> [Option<String>; 2] {
-    // As it is read: a failure with no code is none, and names no target.
-    let kept = waiting.map(|waiting| Waiting::of(waiting.code(), waiting.target()));
-    let target = kept.as_ref().and_then(Waiting::target);
-    [
-        kept.as_ref().map(|kept| kept.code().to_string()),
-        target.map(str::to_string),
-    ]
-}
-
-/// Move `owner`'s position on `mark`'s stream to `mark.next`, with what it
-/// says of the owner's wait there, only if it
+/// Move `owner`'s position on `mark`'s stream to `mark.next`, only if it
 /// stands at `mark.expected` (no row standing at 0): one row changed when
 /// it moved, none when the position is elsewhere (another instance moved
 /// it).
@@ -376,13 +333,7 @@ pub(crate) fn put_position(owner: &str, mark: &Mark<'_>) -> Result<InsertStateme
         handler: owner,
         stream: mark.stream,
     };
-    let stored = Query::select()
-        .column(Positions::Next)
-        .from(Positions::Table)
-        .cond_where(position_of(key))
-        .to_owned();
-    let standing = Func::coalesce([scalar(stored), literal(0)]);
-    let [waiting, target] = waiting_columns(mark.waiting.as_ref());
+    let standing = Func::coalesce([scalar(position(key)), literal(0)]);
     let moved = Query::select()
         .exprs([
             Expr::val(aggregate),
@@ -390,8 +341,6 @@ pub(crate) fn put_position(owner: &str, mark: &Mark<'_>) -> Result<InsertStateme
             Expr::val(root),
             Expr::val(owner),
             Expr::val(sequence_column(mark.next)),
-            Expr::val(waiting),
-            Expr::val(target),
         ])
         .cond_where(Expr::expr(standing).eq(sequence_column(mark.expected)))
         .to_owned();
@@ -407,7 +356,7 @@ pub(crate) fn put_position(owner: &str, mark: &Mark<'_>) -> Result<InsertStateme
                 Positions::Root,
                 Positions::Handler,
             ])
-            .update_columns(STANDS)
+            .update_column(Positions::Next)
             .to_owned(),
         )
         .to_owned())
@@ -438,50 +387,70 @@ pub(crate) fn export_snapshots<T: KeepsSnapshots>() -> SelectStatement {
     snapshot_columns::<T>().column(T::WIRE).to_owned()
 }
 
-/// Rows `(domain, edition, root, handler, next, waiting, target)`: every
-/// position above 0 or waiting, by stream and handler.
+/// Rows `(domain, edition, root, handler, next)`: every position above 0, by
+/// stream and handler.
 pub(crate) fn export_positions() -> SelectStatement {
     Query::select()
         .columns(Positions::KEY)
         .column(Positions::Handler)
-        .columns(STANDS)
+        .column(Positions::Next)
         .from(Positions::Table)
-        .cond_where(says_anything())
+        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
         .order_by_columns(ascending(Positions::KEY))
         .order_by(Positions::Handler, Order::Asc)
         .to_owned()
 }
 
-/// The columns a whole letter is read from: `(domain, edition, root,
-/// at_kind, at, component, letter, id)`.
-fn letter_columns() -> SelectStatement {
-    let place = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
-    Query::select()
-        .columns(DeadLetters::KEY)
-        .columns(place)
-        .column(DeadLetters::Letter)
-        .column(DeadLetters::Id)
-        .from(DeadLetters::Table)
-        .to_owned()
-}
+/// A letter's columns, its stream's first.
+const LETTER: [DeadLetters; 14] = [
+    DeadLetters::Domain,
+    DeadLetters::Edition,
+    DeadLetters::Root,
+    DeadLetters::Id,
+    DeadLetters::Handler,
+    DeadLetters::HandlerKind,
+    DeadLetters::Event,
+    DeadLetters::Failures,
+    DeadLetters::FirstAt,
+    DeadLetters::FirstWhyKind,
+    DeadLetters::FirstWhy,
+    DeadLetters::LatestAt,
+    DeadLetters::LatestWhyKind,
+    DeadLetters::LatestWhy,
+];
 
-/// Rows `(domain, edition, root, at_kind, at, component, letter, id)`:
-/// every dead letter, by stream and then key (place, component).
+/// Rows of [`LETTER`]: every dead letter, by stream and handler.
 pub(crate) fn export_dead_letters() -> SelectStatement {
-    let place = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
-    letter_columns()
+    Query::select()
+        .columns(LETTER)
+        .from(DeadLetters::Table)
         .order_by_columns(ascending(DeadLetters::KEY))
-        .order_by_columns(ascending(place))
+        .order_by(DeadLetters::Handler, Order::Asc)
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, at_kind, at, component, letter, id)`:
-/// the letters after `after` (from the first with none), at most `count`,
-/// in id order: the store-wide listing.
-pub(crate) fn kept_letters(after: Option<LetterId>, count: usize) -> SelectStatement {
-    let after = after.map_or(0, |id| i64::try_from(id.0).unwrap_or(i64::MAX));
-    letter_columns()
-        .cond_where(Expr::col(DeadLetters::Id).gt(after))
+/// Rows of [`LETTER`]: the letters of `handler` on `stream`, each of any
+/// where it is none, after `after`, at most `count`, by id.
+pub(crate) fn letters(
+    handler: Option<&str>,
+    stream: Option<StreamRef<'_>>,
+    after: Option<LetterId>,
+    count: usize,
+) -> SelectStatement {
+    let mut of = Cond::all();
+    if let Some(handler) = handler {
+        of = of.add(Expr::col(DeadLetters::Handler).eq(handler));
+    }
+    if let Some(stream) = stream {
+        of = of.add(letters_on(stream));
+    }
+    if let Some(after) = after {
+        of = of.add(Expr::col(DeadLetters::Id).gt(stored_id(after)));
+    }
+    Query::select()
+        .columns(LETTER)
+        .from(DeadLetters::Table)
+        .cond_where(of)
         .order_by(DeadLetters::Id, Order::Asc)
         .limit(limit(count))
         .to_owned()
@@ -492,94 +461,14 @@ fn stored_id(id: LetterId) -> i64 {
     i64::try_from(id.0).unwrap_or(i64::MAX)
 }
 
-/// Put the letter of id `id`, `owner`'s, in `owner`'s park mark on
-/// `stream`.
-pub(crate) fn put_park(id: LetterId, owner: &str, stream: StreamRef<'_>) -> InsertStatement {
-    let (aggregate, edition, root) = stream_key(stream);
-    Query::insert()
-        .into_table(ParkMarks::Table)
-        .columns([
-            ParkMarks::Letter,
-            ParkMarks::Component,
-            ParkMarks::Domain,
-            ParkMarks::Edition,
-            ParkMarks::Root,
-        ])
-        .values_panic([
-            stored_id(id).into(),
-            owner.into(),
-            aggregate.into(),
-            edition.into(),
-            root.into(),
-        ])
-        .on_conflict(
-            OnConflict::column(ParkMarks::Letter)
-                .update_columns([ParkMarks::Domain, ParkMarks::Edition, ParkMarks::Root])
-                .to_owned(),
-        )
-        .to_owned()
-}
-
-/// Row `(id)`: the letter kept under `key`.
-pub(crate) fn letter_id(key: DeadLetterKey<'_>) -> SelectStatement {
-    Query::select()
-        .column(DeadLetters::Id)
-        .from(DeadLetters::Table)
-        .cond_where(letter_of(key))
-        .to_owned()
-}
-
-/// Rows `(letter)`: `owner`'s park mark on `stream`, by id.
-pub(crate) fn park_mark(owner: &str, stream: StreamRef<'_>) -> SelectStatement {
-    Query::select()
-        .column(ParkMarks::Letter)
-        .from(ParkMarks::Table)
-        .cond_where(Expr::col(ParkMarks::Component).eq(owner))
-        .cond_where(keyed::<ParkMarks>(stream_key(stream)))
-        .order_by(ParkMarks::Letter, Order::Asc)
-        .to_owned()
-}
-
-/// Rows `(domain, edition, root, letter)`: every park mark of `owner`'s, by
-/// stream, each by id.
-pub(crate) fn park_marks(owner: &str) -> SelectStatement {
-    park_rows()
-        .cond_where(Expr::col(ParkMarks::Component).eq(owner))
-        .to_owned()
-}
-
-/// Rows `(domain, edition, root, letter)`: the streams the letters of
-/// `ids` park.
-pub(crate) fn parks_of(ids: &[LetterId]) -> SelectStatement {
-    let ids: Vec<i64> = ids.iter().map(|id| stored_id(*id)).collect();
-    park_rows()
-        .cond_where(Expr::col(ParkMarks::Letter).is_in(ids))
-        .to_owned()
-}
-
-/// Rows `(domain, edition, root, letter)`: every park mark. An export's.
-pub(crate) fn export_parks() -> SelectStatement {
-    park_rows()
-}
-
-fn park_rows() -> SelectStatement {
-    let [domain, edition, root] = ParkMarks::KEY;
-    Query::select()
-        .columns([domain, edition, root, ParkMarks::Letter])
-        .from(ParkMarks::Table)
-        .order_by_columns(ascending(ParkMarks::KEY))
-        .order_by(ParkMarks::Letter, Order::Asc)
-        .to_owned()
-}
-
 /// One row if the store holds anything an import refuses to land over: an
-/// event, a snapshot, a position above 0 or waiting, a reactor's state, a pending
+/// event, a snapshot, a position above 0, a reactor's state, a pending
 /// dead letter or any runtime state.
 pub(crate) fn holds_any_row() -> SelectStatement {
     let one = || Query::select().expr(literal(1)).to_owned();
     let positions = one()
         .from(Positions::Table)
-        .cond_where(says_anything())
+        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
         .to_owned();
     Query::select()
         .expr(literal(1))
@@ -615,10 +504,9 @@ pub(crate) fn bulk_load_end() -> DeleteStatement {
 pub(crate) fn import_position(
     stream: StreamRef<'_>,
     handler: &str,
-    position: &Position,
+    next: u64,
 ) -> Result<InsertStatement, StoreError> {
     let (aggregate, edition, root) = stream_key(stream);
-    let [waiting, target] = waiting_columns(position.waiting.as_ref());
     Ok(Query::insert()
         .into_table(Positions::Table)
         .columns(POSITION)
@@ -627,144 +515,74 @@ pub(crate) fn import_position(
             edition.into(),
             root.into(),
             handler.into(),
-            sequence_column(position.next).into(),
-            waiting.into(),
-            target.into(),
+            sequence_column(next).into(),
         ])
         .map_err(unavailable)?
         .to_owned())
 }
 
-/// Whether a `dead_letters` row is about `stream`.
-pub(crate) fn letters_about(stream: StreamRef<'_>) -> Condition {
+/// Whether a `dead_letters` row is on `stream`.
+fn letters_on(stream: StreamRef<'_>) -> Condition {
     keyed::<DeadLetters>(stream_key(stream))
 }
 
-/// Whether a `dead_letters` row is `key`'s: its stream's, at its place, of
-/// its component.
-pub(crate) fn letter_of(key: DeadLetterKey<'_>) -> Condition {
-    let (kind, at) = rows::place(key.at);
-    letters_about(key.stream)
-        .add(Expr::col(DeadLetters::AtKind).eq(kind))
-        .add(Expr::col(DeadLetters::At).eq(at))
-        .add(Expr::col(DeadLetters::Component).eq(key.component))
+/// `failure`'s when, why's kind and why, as their columns hold them.
+fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3] {
+    let packed = match why {
+        Why::Reason(reason) => reason.encode_to_vec(),
+        Why::Transport(why) => why.encode_to_vec(),
+    };
+    [at.encode_to_vec().into(), why.kind().into(), packed.into()]
 }
 
-/// Keep `letter`, unless a letter is kept under its key already: keep-first
-/// (decision 14.162), the kept letter unchanged. A new one takes the next
-/// id.
-pub(crate) fn put_dead_letter(letter: &DeadLetter) -> Result<InsertStatement, StoreError> {
-    insert_letter(letter, None)
-}
-
-/// Keep the imported `kept` under its own id.
-pub(crate) fn import_dead_letter(kept: &KeptLetter) -> Result<InsertStatement, StoreError> {
-    insert_letter(&kept.letter, Some(kept.id))
-}
-
-/// Keep `letter`, under `id` when given, else the next; keep-first.
-fn insert_letter(letter: &DeadLetter, id: Option<LetterId>) -> Result<InsertStatement, StoreError> {
-    let key = letter.key()?;
-    let (aggregate, edition, root) = stream_key(key.stream);
-    let (kind, at) = rows::place(key.at);
-    let mut columns = vec![
-        DeadLetters::Domain,
-        DeadLetters::Edition,
-        DeadLetters::Root,
-        DeadLetters::AtKind,
-        DeadLetters::At,
-        DeadLetters::Component,
-        DeadLetters::Letter,
-    ];
+/// Keep `owner`'s dead letter of `failed`, under `id` when given, else the
+/// next. Kept already, the letter counts these tries and says why the latest
+/// failed, and is otherwise as it was.
+pub(crate) fn put_letter(
+    owner: &str,
+    failed: &FailedEvent<'_>,
+    id: Option<LetterId>,
+) -> Result<InsertStatement, StoreError> {
+    let (aggregate, edition, root) = stream_key(failed.stream);
     let mut values: Vec<SimpleExpr> = vec![
         aggregate.into(),
         edition.into(),
         root.into(),
-        kind.into(),
-        at.into(),
-        key.component.into(),
-        letter.letter.encode_to_vec().into(),
+        id.map(stored_id).into(),
+        owner.into(),
+        i32::from(failed.handler_kind).into(),
+        failed.event.encode_to_vec().into(),
+        i64::from(failed.tries.get()).into(),
     ];
-    if let Some(id) = id {
-        columns.push(DeadLetters::Id);
-        values.push(stored_id(id).into());
-    }
+    values.extend(failure_columns(failed.first));
+    values.extend(failure_columns(failed.latest));
+    let [domain, edition, root] = DeadLetters::KEY;
+    let mut again = OnConflict::columns([domain, edition, root, DeadLetters::Handler]);
+    let counted = Expr::col((DeadLetters::Table, DeadLetters::Failures));
+    again.update_columns([
+        DeadLetters::LatestAt,
+        DeadLetters::LatestWhyKind,
+        DeadLetters::LatestWhy,
+    ]);
+    again.value(
+        DeadLetters::Failures,
+        counted.add(i64::from(failed.tries.get())),
+    );
     Ok(Query::insert()
         .into_table(DeadLetters::Table)
-        .columns(columns)
+        .columns(LETTER)
         .values(values)
         .map_err(unavailable)?
-        .on_conflict(
-            OnConflict::columns([
-                DeadLetters::Domain,
-                DeadLetters::Edition,
-                DeadLetters::Root,
-                DeadLetters::AtKind,
-                DeadLetters::At,
-                DeadLetters::Component,
-            ])
-            .do_nothing()
-            .to_owned(),
-        )
+        .on_conflict(again)
         .to_owned())
 }
 
-/// Rows `(at_kind, at, letter)` of `dead_letters` under `condition`.
-fn letters(condition: Condition) -> SelectStatement {
-    Query::select()
-        .columns([DeadLetters::AtKind, DeadLetters::At, DeadLetters::Letter])
-        .from(DeadLetters::Table)
-        .cond_where(condition)
-        .to_owned()
-}
-
-/// Rows `(at_kind, at, letter)`: `stream`'s dead letters, in key order
-/// (place, then component).
-pub(crate) fn dead_letters_of(stream: StreamRef<'_>) -> SelectStatement {
-    let order = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
-    letters(keyed::<DeadLetters>(stream_key(stream)))
-        .order_by_columns(ascending(order))
-        .to_owned()
-}
-
-/// Rows `(at_kind, at, letter)`: the dead letter of `key`.
-pub(crate) fn dead_letter(key: DeadLetterKey<'_>) -> SelectStatement {
-    letters(letter_of(key))
-}
-
-/// Rows `(edition, root)` of `aggregate`'s streams a dead letter is
-/// about, main first, then by edition, each by root.
-pub(crate) fn dead_lettered(aggregate: &str) -> SelectStatement {
-    Query::select()
-        .distinct()
-        .columns([DeadLetters::Edition, DeadLetters::Root])
-        .from(DeadLetters::Table)
-        .cond_where(Expr::col(DeadLetters::Domain).eq(aggregate))
-        .order_by_columns(ascending([DeadLetters::Edition, DeadLetters::Root]))
-        .to_owned()
-}
-
-/// Delete every dead letter `letters` is true of.
-pub(crate) fn delete_letters(letters: Condition) -> DeleteStatement {
+/// Delete every dead letter on `stream`.
+#[cfg(feature = "purge")]
+pub(crate) fn delete_letters_on(stream: StreamRef<'_>) -> DeleteStatement {
     Query::delete()
         .from_table(DeadLetters::Table)
-        .cond_where(letters)
-        .to_owned()
-}
-
-/// Rows `(domain, edition, root)`: each stream the dead letters `letters`
-/// is true of park, once.
-pub(crate) fn parked_by(letters: Condition) -> SelectStatement {
-    let ids = Query::select()
-        .column(DeadLetters::Id)
-        .from(DeadLetters::Table)
-        .cond_where(letters)
-        .to_owned();
-    Query::select()
-        .distinct()
-        .columns(ParkMarks::KEY)
-        .from(ParkMarks::Table)
-        .cond_where(Expr::col(ParkMarks::Letter).in_subquery(ids))
+        .cond_where(letters_on(stream))
         .to_owned()
 }
 
@@ -1264,7 +1082,6 @@ pub(crate) fn delete_events_between<D: Dialect>(
         .to_owned()
 }
 
-#[cfg(feature = "purge")]
 /// Rows `(sequence, page, wire)` of the stream's own whose page holds the
 /// bytes of the tombstone's type URL, the latest first: candidates for its
 /// tombstones, which the caller decodes to be sure.

@@ -23,7 +23,7 @@ use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, opened, registry, slice, AccountCmd, Edit};
 use crate::v1::{CommandBook, DeliveryOutcome, Projection};
 use crate::{
-    DeadlinePassed, Failure, Kernel, KernelError, MemoryDeadLetters, Payload, Recovery, Registry,
+    DeadlinePassed, Failure, Kernel, KernelError, Payload, Recovery, Registry,
     DEFAULT_SYNC_DEADLINE,
 };
 use coded_diagnostic::{Diagnostic, Report};
@@ -516,11 +516,8 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     let view = View::named("balances");
     view.fail_with(Some(view_store_down()));
     let registry = Arc::new(with_views(&[&view]));
-    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries()),
+        Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -559,7 +556,7 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
         "the args by name, as the metadata holds them"
     );
     assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
-    assert_eq!(log.letters(), [], "nothing is dead-lettered");
+    assert_eq!(crate::toys::one_letter(&store).handler, "balances");
     assert_eq!(view.seen(), [] as [u64; 0]);
 
     view.fail_with(None);
@@ -573,6 +570,7 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     assert_eq!(again.projections, [deposit_projection("balances")]);
     assert_eq!(view.seen(), [2]);
     assert_eq!(account_sequences(&store), [0, 1, 2]);
+    assert_eq!(crate::toys::letters(&store), [], "handled");
 }
 
 /// Of a SIMPLE call's named projectors' failures, the first stands unless
@@ -776,12 +774,9 @@ fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
         ..view_store_down()
     }));
     let registry = Arc::new(with_views(&[&balances, &other]));
-    let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ))
-    .told(reports.told());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
@@ -792,7 +787,7 @@ fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
     let failed = reports.failed();
     let names: Vec<_> = failed.iter().map(|f| f.subscription.as_str()).collect();
     assert_eq!(names, ["other"]);
-    assert_eq!(log.letters().len(), 1, "dead-lettered, as under Handle");
+    crate::toys::one_letter(&store);
     assert_eq!(balances.seen(), [2], "the named one applied");
 }
 
@@ -816,17 +811,14 @@ impl crate::toys::Named for Panicking {
 }
 
 /// A named projector that panics fails the call, its decision committed; the
-/// panic never unwinds into the caller. A crash may pass, so the stream is
-/// held at the event with no letter, and the call is answered the panic.
+/// panic never unwinds into the caller. A crash may pass, so it is asked three
+/// times before the call is answered the panic and the event's letter is kept.
 #[test]
 fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     let mut registry = registry();
     registry.handler_projector(&["account"], Panicking).unwrap();
     let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
 
     let failure = kernel
@@ -844,9 +836,10 @@ fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     assert!(
         cause
             .to_string()
-            .contains("angzarr-embedded-projector-panicked"),
+            .contains("ANGZARR_REASON_HANDLER_PANICKED"),
         "{cause}"
     );
-    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    let letter = crate::toys::one_letter(&store);
+    assert_eq!(letter.failures, 3, "a crash may pass");
     assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
 }

@@ -371,7 +371,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^nothing of the message is recorded, and no letter is kept$",
         |w, _| {
             nothing_of_it(w);
-            assert_eq!(w.log.letters(), []);
+            assert_eq!(w.letters(), []);
             done()
         },
     ),
@@ -450,8 +450,53 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r"^business logic crashes on every (\w+) command, though its process lives$",
+        |w, c| {
+            let order = w.business("order");
+            order.sent(c.text(0));
+            order.every(|answer| answer.crashes = true);
+            done()
+        },
+    ),
+    when(
+        r"^a client sends an AddItem command (once|twice)$",
+        |w, c| {
+            Box::pin(async move {
+                let times = if c.text(0) == "once" { 1 } else { 2 };
+                for _ in 0..times {
+                    let cover = w.order();
+                    let message = message(w, "a client's AddItem command", &cover, None);
+                    sends(w, message).await;
+                }
+            })
+        },
+    ),
+    then(
+        r"^each call fails UNAVAILABLE, which tells it that sending the same again may help$",
+        |w, _| {
+            for answer in w.answers() {
+                assert_eq!(answer.status(), Some(status("UNAVAILABLE")), "{answer:?}");
+            }
+            done()
+        },
+    ),
+    then(
+        r#"^(one alert is|two alerts are) raised naming "([\w-]+)", and nothing is recorded, and no letter is kept$"#,
+        |w, c| {
+            let raised = w.logged.of(angzarr_embedded::log::HANDLER);
+            let named = (raised.iter())
+                .filter(|line| line.field(angzarr_embedded::log::COMPONENT) == Some(c.text(1)));
+            let alerts = if c.text(0) == "one alert is" { 1 } else { 2 };
+            assert_eq!(named.count(), alerts, "{raised:?}");
+            assert_eq!(w.alerts().len(), alerts, "no other");
+            nothing_recorded(w);
+            assert_eq!(w.letters(), []);
+            done()
+        },
+    ),
     then(r"^no alert is raised, and no letter is kept$", |w, _| {
-        assert_eq!(w.log.letters(), []);
+        assert_eq!(w.letters(), []);
         assert_eq!(w.alerts(), [] as [String; 0]);
         done()
     }),
@@ -538,7 +583,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     then(r"^nothing is recorded, and no letter is kept$", |w, _| {
         nothing_recorded(w);
-        assert_eq!(w.log.letters(), []);
+        assert_eq!(w.letters(), []);
         done()
     }),
     then(

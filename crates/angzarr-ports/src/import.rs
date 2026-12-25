@@ -9,7 +9,7 @@ use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 
 use crate::error::StoreError;
 use crate::runtime_store::Suspension;
-use crate::store::{DeadLetterAt, ImportRow, Imported, KeptLetter, LetterId, Position, NO_ORIGIN};
+use crate::store::{ImportRow, Imported, Letter, LetterId};
 use crate::stream::{cover, key, Key, StreamRef};
 use crate::tombstone;
 
@@ -21,15 +21,15 @@ pub struct PlannedStream {
 }
 
 /// What an import lands, checked: each stream's pages; each stream's
-/// snapshot; each handler's position on a stream, above 0 or waiting; each reactor's
+/// snapshot; each handler's position on a stream, above 0; each reactor's
 /// state on a stream; each dead letter; each suspension, in its order; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ImportPlan {
     pub streams: Vec<PlannedStream>,
     pub snapshots: Vec<(Cover, Snapshot)>,
-    pub positions: Vec<(Cover, String, Position)>,
+    pub positions: Vec<(Cover, String, u64)>,
     pub reactor_states: Vec<(Cover, String, Snapshot)>,
-    pub dead_letters: Vec<KeptLetter>,
+    pub dead_letters: Vec<Letter>,
     pub suspensions: Vec<Suspension>,
     pub imported: Imported,
 }
@@ -52,7 +52,7 @@ impl ImportPlan {
 ///   of the pages;
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
 /// - a stream has one snapshot, a handler one position on it, a reactor
-///   one state, a dead letter's key one letter, a letter's id one letter, a suspension one
+///   one state, a handler one dead letter on it, a letter's id one letter, a suspension one
 ///   row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
 ///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]).
@@ -71,14 +71,12 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         check_stream(k, run)?;
     }
     below_heads(&snapshots, &pages)?;
-    positions.retain(|_, position| position.says_anything());
+    positions.retain(|_, next| *next > 0);
     let mut streams: BTreeSet<&Key> = pages.keys().collect();
     streams.extend(snapshots.keys());
     streams.extend(positions.keys().map(|(k, _)| k));
     streams.extend(reactor_states.keys().map(|(k, _)| k));
-    // The no-origin place is no stream (`NO_ORIGIN`).
-    let nowhere = key(NO_ORIGIN);
-    streams.extend(letters.keys().map(|(k, ..)| k).filter(|k| **k != nowhere));
+    streams.extend(letters.keys().map(|(k, _)| k));
     let imported = Imported {
         streams: streams.len() as u64,
         pages: pages.values().map(|run| run.len() as u64).sum(),
@@ -99,7 +97,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
             .map(|(k, s)| (cover(&k), s))
             .collect(),
         positions: (positions.into_iter())
-            .map(|((k, handler), position)| (cover(&k), handler, position))
+            .map(|((k, handler), next)| (cover(&k), handler, next))
             .collect(),
         reactor_states: (reactor_states.into_iter())
             .map(|((k, reactor), state)| (cover(&k), reactor, state))
@@ -110,23 +108,20 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     })
 }
 
-/// A dead letter's place on its stream: where, then which component.
-type LetterPlace = (Key, DeadLetterAt, String);
-
 /// The rows by kind and key, each key's row once.
 struct Gathered {
     pages: BTreeMap<Key, Vec<EventPage>>,
     snapshots: BTreeMap<Key, Snapshot>,
-    positions: BTreeMap<(Key, String), Position>,
+    positions: BTreeMap<(Key, String), u64>,
     reactor_states: BTreeMap<(Key, String), Snapshot>,
-    letters: BTreeMap<LetterPlace, KeptLetter>,
+    letters: BTreeMap<(Key, String), Letter>,
     suspensions: BTreeSet<Suspension>,
     ids: BTreeSet<LetterId>,
 }
 
 impl Gathered {
     /// `rows` gathered, refused [`StoreError::ImportDuplicateRow`] at the
-    /// second row of a snapshot, position, reactor's state or letter key.
+    /// second row of a snapshot, position, reactor's state or letter.
     fn of(rows: &[ImportRow]) -> Result<Gathered, StoreError> {
         let mut gathered = Gathered {
             pages: BTreeMap::new(),
@@ -170,10 +165,10 @@ impl Gathered {
             ImportRow::Position {
                 stream,
                 handler,
-                position,
+                next,
             } => {
                 let place = (key(StreamRef::try_from(stream)?), handler.clone());
-                if self.positions.insert(place, position.clone()).is_some() {
+                if self.positions.insert(place, *next).is_some() {
                     return twice(stream, "position", handler);
                 }
             }
@@ -187,23 +182,19 @@ impl Gathered {
                     return twice(stream, "reactor-state", reactor);
                 }
             }
-            ImportRow::DeadLetter(kept) => {
-                let letter = &kept.letter;
-                let k = letter.key()?;
-                if !self.ids.insert(kept.id) {
-                    return twice(&letter.stream, "dead-letter-id", &kept.id.0.to_string());
+            ImportRow::DeadLetter(letter) => {
+                let Letter {
+                    id,
+                    handler,
+                    stream,
+                    ..
+                } = &**letter;
+                let place = (key(StreamRef::try_from(stream)?), handler.clone());
+                if !self.ids.insert(*id) {
+                    return twice(stream, "dead-letter-id", &id.0.to_string());
                 }
-                let place = (key(k.stream), k.at, k.component.to_string());
-                if self.letters.insert(place, (**kept).clone()).is_some() {
-                    let at = match k.at {
-                        DeadLetterAt::Sequence(n) => n.to_string(),
-                        DeadLetterAt::Command(id) => id.to_string(),
-                    };
-                    return twice(
-                        &letter.stream,
-                        "dead-letter",
-                        &format!("{at}:{}", k.component),
-                    );
+                if self.letters.insert(place, (**letter).clone()).is_some() {
+                    return twice(stream, "dead-letter", handler);
                 }
             }
             ImportRow::Suspension(suspension) => {

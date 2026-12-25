@@ -6,7 +6,6 @@
 
 use std::time::Duration;
 
-use angzarr_ports::{Position, Waiting};
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
 
@@ -169,13 +168,14 @@ fn a_call_about_a_stream_the_handler_does_not_read_is_answered_at_once() {
 // ------------------------------------------------------ held and paused
 
 /// Why: a caller must not sit out the delay of a failure that is over. It is
-/// tried at once, and what turns out is the caller's answer and the stream's.
+/// tried at once, and what turns out is the caller's answer and the stream's:
+/// an attempt of its own, counted on after those before it.
 #[test]
 fn a_call_on_a_held_stream_is_tried_at_once() {
     let mut world = World::new();
     let hub = world.start(1);
-    world.ledger.next_on(1, Does::Fails("busy"));
-    world.ledger.next_on(1, Does::Fails("still-busy"));
+    world.ledger.next_on(1, Does::Away("busy"));
+    world.ledger.next_on(1, Does::Away("still-busy"));
     world.disk.commit(1, 1);
     world.run();
 
@@ -183,50 +183,60 @@ fn a_call_on_a_held_stream_is_tried_at_once() {
     world.run();
     assert_eq!(
         answer(&failed).turned,
-        Turned::Held(failure("still-busy")),
+        Turned::Away(failure("still-busy")),
         "that attempt's failure is the call's"
     );
+    let failures: Vec<u32> = (world.ledger.held().iter())
+        .map(|(_, _, failures)| *failures)
+        .collect();
+    assert_eq!(failures, [1, 2]);
     let well = call(&world, &hub, 1, 1);
     world.run();
+    // No time has passed.
     assert_eq!(answer(&well), went_to(1));
-    // No time has passed: each call was an attempt of its own.
-    assert_eq!(world.ledger.attempts(), [0, 1, 2]);
-    assert_eq!(world.disk.position(1).waiting, None, "nothing is owed");
+    assert_eq!(world.disk.position(1), 1);
 }
 
-/// Why: a letter that parks the stream waits for a person. A caller that
-/// waited with it would wait for days; it is told at once.
+/// Why: an event that was given up is tried again when its stream is asked
+/// for, and its caller hears what that try came to; and a suspended stream
+/// waits for a person, for days: its caller is told at once.
 #[test]
-fn a_call_on_a_parked_stream_fails_at_once() {
+fn a_call_on_a_stream_given_up_or_suspended_is_answered_at_once() {
     let mut world = World::new();
     let hub = world.start(1);
-    world.ledger.next_on(1, Does::Parks("bad-event"));
+    for _ in 0..2 {
+        world.ledger.next_on(1, Does::GivesUp("bad-event"));
+    }
     world.disk.commit(1, 1);
     world.run();
-
-    let called = call(&world, &hub, 1, 1);
+    let again = call(&world, &hub, 1, 1);
     world.run();
-    assert_eq!(answer(&called).turned, Turned::Paused);
-    assert_eq!(world.ledger.books_of(1), [vec![0]], "handed once, before");
+    let stopped = Turned::Stopped(failure("bad-event"));
+    assert_eq!(answer(&again).turned, stopped);
+    assert_eq!(world.disk.letter(1).map(|letter| letter.failures), Some(2));
+
+    world.ledger.pause(1, true);
+    let paused = call(&world, &hub, 1, 1);
+    world.run();
+    assert_eq!(answer(&paused).turned, Turned::Paused);
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![0]]);
 }
 
 // ------------------------------------------------- a caller that leaves
 
 /// Why: a caller that leaves cuts its step short, and with it nothing else:
-/// the mark that stood stands, a message that came meanwhile is under it, and
-/// the stream is tried again when its hold is over.
+/// nothing is written, a message that came meanwhile waits on, and the stream
+/// is tried again when its hold is over.
 #[test]
 fn a_caller_that_leaves_before_the_write_leaves_the_stream_as_it_was() {
     let mut world = World::new();
     let hub = world.start_fed(1);
     let broker = Broker::new(&world.disk);
     let _attached = world.attach(&hub, &broker);
-    world.ledger.next_on(1, Does::Fails("busy"));
+    world.ledger.next_on(1, Does::Away("busy"));
     world.disk.commit(1, 1);
     broker.publish(1, 0);
     world.run();
-    let marked = world.disk.position(1);
-    assert_eq!(marked.waiting, Some(Waiting::Failed("busy".to_string())));
 
     let _shut = world.ledger.waits_on(1);
     let late = hub.call(&key(1), 1, Deadline::within(Duration::from_millis(500)));
@@ -235,15 +245,16 @@ fn a_caller_that_leaves_before_the_write_leaves_the_stream_as_it_was() {
     world.disk.commit(1, 1);
     broker.publish(1, 1);
     world.run();
-    assert_eq!(broker.unanswered(), [1], "the turn may remove the mark");
     world.pass(Duration::from_millis(500));
 
     let passed = late.take().expect("it is answered").expect_err("too late");
     assert_eq!(passed.key, AngzarrReason::DeadlinePassed.as_str_name());
-    assert_eq!(world.disk.position(1), marked);
-    assert!(broker.unanswered().is_empty(), "it is under the mark");
+    assert_eq!(world.disk.faulty.attempts(), 0);
+    assert_eq!(broker.unanswered(), [0, 1], "nothing is saved");
+    broker.send_again();
     world.pass(Duration::from_millis(500));
-    assert_eq!(world.disk.position(1).next, 2, "the hold was over");
+    assert_eq!(world.disk.position(1), 2, "the hold was over");
+    assert_eq!(broker.unanswered(), []);
 }
 
 /// Why: a write cut short may have landed or not, and nobody would know. Once
@@ -263,11 +274,7 @@ fn a_caller_that_leaves_during_the_write_does_not_stop_it() {
 
     open.send(()).expect("the step still runs");
     world.run();
-    let handled = Position {
-        next: 1,
-        waiting: None,
-    };
-    assert_eq!(world.disk.position(1), handled);
+    assert_eq!(world.disk.position(1), 1);
 }
 
 // ------------------------------------------------------------------ quiet
@@ -280,7 +287,7 @@ fn a_hub_is_quiet_once_nothing_waits_runs_or_is_held() {
     let hub = world.start(1);
     let before = world.finish(hub.quiet());
 
-    world.ledger.next_on(1, Does::Fails("busy"));
+    world.ledger.next_on(1, Does::Away("busy"));
     let open = world.ledger.waits_on(2);
     world.disk.commit(1, 1);
     world.disk.commit(2, 1);

@@ -11,15 +11,13 @@
 //! after its step's, conditional on the mark it read
 //! ([`StoreError::PositionMoved`] when another instance moved it). A race is
 //! caught by that length ([`StoreError::Conflict`]); nothing is held open
-//! between a step's reads and its write. Every write that moves a reader's
-//! position (a policy's, an inline projector's) is made through [`step_write`],
-//! which holds the one rule for a refused mark. A step's dedup lookup comes
+//! between a step's reads and its write. A step's dedup lookup comes
 //! before its write; a snapshot that is due is in it.
 //!
 //! **What the kernel needs of a store** is the base ports, [`Store`]: it
 //! reads snapshots, streams and positions, looks commands up, and writes,
-//! a step's dead letters in its write (kept by a store that is a
-//! [`DeadLetterStore`], dropped by one that is not).
+//! an event a handler gave up among it ([`FailedEvent`], read back from a
+//! store that is a [`DeadLetterStore`]).
 //! The rest (purge, read units, watch) is the
 //! application's, through the store directly.
 //!
@@ -42,227 +40,31 @@ use std::collections::HashMap;
 use angzarr_ports::{Codec, Message, Page};
 use angzarr_proto::Any;
 
-use super::dead_letter::CallLetters;
-use super::log::{self, Lost};
+use super::log;
 use super::publish::Publishing;
 use super::route::Handed;
 use super::snapshot_policy::StepState;
 use super::state_cache::StateCache;
 
 pub use angzarr_ports::{
-    Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EventStore, Head, LetterId, ListStreams, Mark, Position, PositionKey,
-    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store,
-    StoreError, StreamRef, Waiting, Watch, Write, Written,
+    Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
+    Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
+    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef, Watch,
+    Why, Write, Written,
 };
 
 /// The purge port, in every build; without the `purge` feature every
 /// store angzarr ships refuses it (`StoreError::PurgeNotEnabled`).
 pub use angzarr_ports::Purge;
 
-/// A policy's position on the stream it consumes, moved past a trigger:
-/// `handler`'s on `stream`, from `held` (the position its run read when it
-/// took the trigger, or last marked itself) to `next`. Its mark is
-/// conditional on `held`, never on a position read again before the write:
-/// one read again would take another chain's move as its own and write
-/// `next` over it, moving the position back.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Advance<'a> {
-    pub(crate) handler: &'a str,
-    pub(crate) stream: &'a Cover,
-    pub(crate) held: u64,
-    pub(crate) next: u64,
-    /// Whether the handler still waits on the stream once there: its waiting
-    /// mark stood, and `next` is not the stream's end ([`Stands`]).
-    pub(crate) unfinished: bool,
-}
-
-/// Where a step's handler stands on its trigger's stream, and what the
-/// step's mark says of it once past the trigger: whether a waiting mark
-/// stays, because it stood and more is owed ([`Waiting::Unfinished`]).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Stands {
-    pub(crate) next: u64,
-    pub(crate) unfinished: bool,
-}
-
-impl From<u64> for Stands {
-    /// At `next`, waiting on nothing.
-    fn from(next: u64) -> Stands {
-        Stands {
-            next,
-            unfinished: false,
-        }
-    }
-}
-
-impl<'a> Advance<'a> {
-    /// The store's mark of this advance: from `held` to `next` on its
-    /// stream (a malformed one is [`StoreError::MalformedStream`]).
-    pub(crate) fn mark(&self) -> Result<Mark<'a>, StoreError> {
-        Ok(Mark {
-            stream: StreamRef::try_from(self.stream)?,
-            expected: self.held,
-            next: self.next,
-            waiting: self.unfinished.then_some(Waiting::Unfinished),
-        })
-    }
-}
-
-/// What a reader's step write came to ([`step_write`]).
-#[derive(Debug)]
-pub(crate) enum Stepped {
-    /// The write landed whole.
-    Landed,
-    /// Another instance moved the position to the write's next or past
-    /// ([`StoreError::covers_mark`]): it did the step. Nothing of the
-    /// write landed but its dead letters.
-    Covered,
-}
-
-/// A reader's step write (a policy's or an inline projector's: its marks and
-/// its dead letters, all `write.owner`'s), with the one rule
-/// for a refused mark:
-///
-/// - landed: [`Stepped::Landed`];
-/// - refused [`StoreError::PositionMoved`] at the marks' next or past
-///   (the greatest `next` of the write's marks): another instance did the
-///   step, [`Stepped::Covered`]. The step's dead letters are its own
-///   failures still, so they are kept in a write of their own;
-/// - refused otherwise, a [`StoreError::PositionMoved`] short of the next
-///   included: the error, for the caller to re-read and run again or to answer.
-///
-/// Every refusal for contention, covered or answered, is logged at warn
-/// ([`log::contention`]), naming `write.owner` as the component that lost.
-pub(crate) async fn step_write<S: EventStore + PositionStore>(
-    store: &S,
-    write: Write<'_>,
-) -> Result<Stepped, StoreError> {
-    let last = write.marks.iter().max_by_key(|mark| mark.next);
-    let refused = match store.write(write).await {
-        Ok(_written) => return Ok(Stepped::Landed),
-        Err(refused) => refused,
-    };
-    let covered = match (refused.first(), last) {
-        (refused, Some(mark)) => refused.covers_mark(mark.next),
-        (_, None) => false,
-    };
-    let lost = match covered {
-        true => Lost::Covered,
-        false => Lost::Answered,
-    };
-    log::contention(write.owner, &refused, lost);
-    if !covered {
-        return Err(refused);
-    }
-    write_owned_letters(store, write.dead_letters).await?;
-    Ok(Stepped::Covered)
-}
-
-/// Write `letters` as their components' own: one write per component,
-/// none for no letters. A write holds one component's rows only.
-pub(crate) async fn write_owned_letters<S: EventStore>(
-    store: &S,
-    letters: &[DeadLetter],
-) -> Result<(), StoreError> {
-    write_parking_letters(store, letters, None).await
-}
-
-/// [`write_owned_letters`], each letter of `park`'s handler parking its
-/// stream in the same write (decision 14.168: PARK is state the
-/// coordinator writes with the failure's letter).
-pub(crate) async fn write_parking_letters<S: EventStore>(
-    store: &S,
-    letters: &[DeadLetter],
-    park: Option<Parking<'_>>,
-) -> Result<(), StoreError> {
-    let component = |l: &DeadLetter| l.letter.source_component.clone();
-    for run in letters.chunk_by(|a, b| component(a) == component(b)) {
-        let owner = run[0].letter.source_component.as_str();
-        let parks = parks_of(run.len(), owner, park)?;
-        let mark = (park.filter(|park| park.handler == owner)).map(|park| park.mark());
-        let marks: Vec<Mark<'_>> = mark.transpose()?.into_iter().collect();
-        let write = Write {
-            dead_letters: run,
-            parks: &parks,
-            marks: &marks,
-            ..Write::by(owner)
-        };
-        let Err(refused) = store.write(write).await else {
-            continue;
-        };
-        // Another instance went past the trigger: it has nothing to wait for
-        // here, and the failure is told all the same.
-        let past = |mark: &Mark<'_>| refused.covers_mark(mark.next.saturating_add(1));
-        if !marks.iter().any(past) {
-            return Err(refused);
-        }
-        log::contention(owner, &refused, Lost::Covered);
-        let told = Write {
-            dead_letters: run,
-            ..Write::by(owner)
-        };
-        store.write(told).await?;
-    }
-    Ok(())
-}
-
-/// A handler's stream to park, by the letters its failure raised: it stays
-/// from `held`, the position its step read, to
-/// `next`, its trigger (past framework pages before it), waiting there for
-/// the failure `code`, its stable code alone, saved beside its position in
-/// the write that parks it.
-#[derive(Clone, Copy)]
-pub(crate) struct Parking<'p> {
-    pub(crate) handler: &'p str,
-    pub(crate) stream: &'p Cover,
-    pub(crate) held: u64,
-    pub(crate) next: u64,
-    pub(crate) code: &'p str,
-}
-
-impl<'p> Parking<'p> {
-    fn mark(&self) -> Result<Mark<'p>, StoreError> {
-        Ok(Mark {
-            stream: StreamRef::try_from(self.stream)?,
-            expected: self.held,
-            next: self.next,
-            waiting: Some(Waiting::Failed(self.code.to_string())),
-        })
-    }
-}
-
-/// The parks of `count` letters of `owner`'s: each parks `park`'s stream
-/// when `owner` is its handler; none otherwise.
-fn parks_of<'p>(
-    count: usize,
-    owner: &str,
-    park: Option<Parking<'p>>,
-) -> Result<Vec<angzarr_ports::Park<'p>>, StoreError> {
-    let Some(park) = park.filter(|park| park.handler == owner) else {
-        return Ok(Vec::new());
-    };
-    let stream = StreamRef::try_from(park.stream)?;
-    Ok((0..count)
-        .map(|letter| angzarr_ports::Park { stream, letter })
-        .collect())
-}
-
 /// The store operations a step makes, keyed by the wire `Cover` the kernel
-/// carries. A stream with no events reads as an empty slice at 0. A write
-/// that moves a position is a policy step's last, so it keeps the dead
-/// letters the step raised, placed at that step's trigger (the position
-/// less one, on the stream it is on); a step that moves none keeps them in
-/// a write of their own ([`StorePort::write_letters`]). It is an
+/// carries. A stream with no events reads as an empty slice at 0. It is an
 /// angzarr-ports store: each `Cover` as a
 /// [`StreamRef`] (a malformed one is the store's
 /// [`StoreError::MalformedStream`]), a read of a stream with no events as
-/// `None`, a step's write as one [`Write`], with the call's dead letters
-/// ([`CallLetters`]). A store that keeps no dead letters drops them
-/// ([`Write::dead_letters`]); the call answers them still.
+/// `None`, a step's write as one [`Write`].
 pub(crate) struct StorePort<'s, S> {
     store: &'s S,
-    letters: &'s CallLetters<'s>,
     /// Where a step's committed events are published, if anywhere.
     publish: Option<Publishing<'s>>,
     /// The streams' latest states, when the kernel keeps them.
@@ -276,14 +78,9 @@ pub(crate) struct StorePort<'s, S> {
 }
 
 impl<'s, S> StorePort<'s, S> {
-    pub(crate) fn new(
-        store: &'s S,
-        letters: &'s CallLetters<'s>,
-        publish: Option<Publishing<'s>>,
-    ) -> StorePort<'s, S> {
+    pub(crate) fn new(store: &'s S, publish: Option<Publishing<'s>>) -> StorePort<'s, S> {
         StorePort {
             store,
-            letters,
             publish,
             cache: None,
             typed: Typed::default(),
@@ -478,63 +275,7 @@ impl<S: Store> StorePort<'_, S> {
         stream: &Cover,
     ) -> Result<u64, StoreError> {
         let stream = StreamRef::try_from(stream)?;
-        self.store
-            .position(PositionKey { handler, stream })
-            .await
-            .map(|at| at.next)
-    }
-
-    /// A handler's position moved past the events it was handed:
-    /// `advance`'s mark, conditional on the position it read
-    /// ([`Advance::held`]), with the dead letters its handing raised, in
-    /// its one step write ([`step_write`]); the step's other letters each
-    /// in their component's write, first. A mark another instance covered
-    /// is no failure. A mark refused otherwise is the error, its letters
-    /// kept in a write of their own first: the events stay owed below the
-    /// mark. A failure to keep the other letters is the error before the
-    /// mark is written: the mark and its letters are unwritten, the events
-    /// owed, and every letter is still the call's answer.
-    pub(crate) async fn write_mark(&mut self, advance: &Advance<'_>) -> Result<(), StoreError> {
-        let marks = [advance.mark()?];
-        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) = (self.letters)
-            .place(Some((advance.stream, advance.next.saturating_sub(1))))
-            .into_iter()
-            .partition(|l| l.letter.source_component == advance.handler);
-        write_owned_letters(self.store, &others).await?;
-        let write = Write {
-            marks: &marks,
-            dead_letters: &own,
-            ..Write::by(advance.handler)
-        };
-        match step_write(self.store, write).await {
-            Ok(_stepped) => Ok(()),
-            Err(refused) => {
-                write_owned_letters(self.store, &own).await?;
-                Err(refused)
-            }
-        }
-    }
-
-    /// The dead letters raised since the last write that kept any, in a
-    /// write of their own, placed at `trigger` where a letter names no
-    /// place of its own: a step that moves no position, a projector's, a
-    /// dead-lettered fact's. Nothing is written when none was raised.
-    pub(crate) async fn write_letters(
-        &mut self,
-        trigger: Option<(&Cover, u64)>,
-    ) -> Result<(), StoreError> {
-        self.park_letters(trigger, None).await
-    }
-
-    /// [`StorePort::write_letters`], the letters of `park`'s handler
-    /// parking its stream in the same write (decision 14.168).
-    pub(crate) async fn park_letters(
-        &mut self,
-        trigger: Option<(&Cover, u64)>,
-        park: Option<Parking<'_>>,
-    ) -> Result<(), StoreError> {
-        let letters = self.letters.place(trigger);
-        write_parking_letters(self.store, &letters, park).await
+        self.store.position(PositionKey { handler, stream }).await
     }
 }
 

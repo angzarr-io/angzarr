@@ -3,13 +3,26 @@
 
 use std::time::Duration;
 
+use angzarr_proto::CodedError;
+
 use super::super::fixture::{event, key};
+use super::super::reader::Ended;
 use super::super::Answer;
-use super::{Left, Roots, KEPT};
+use super::{Roots, KEPT};
 
 /// A message of root 1 that told of `head`, its ticket its name.
-fn came(roots: &mut Roots<char>, head: u64, ticket: char) -> Option<char> {
-    roots.came(&key(1), head, None, Some(ticket))
+fn came(roots: &mut Roots<char>, head: u64, ticket: char) {
+    roots.came(&key(1), head, None, Some(ticket));
+}
+
+/// The position is `next`, and nothing is left.
+fn at(next: u64) -> Ended {
+    Ended::At { next, more: false }
+}
+
+fn away(after: Duration) -> Ended {
+    let error = CodedError::panicked();
+    Ended::Away { after, error }
 }
 
 /// Why: a position past the event is one half of the promise. The messages it
@@ -17,75 +30,93 @@ fn came(roots: &mut Roots<char>, head: u64, ticket: char) -> Option<char> {
 #[test]
 fn a_position_answers_the_messages_it_passed() {
     let mut roots = Roots::new();
-    assert_eq!(came(&mut roots, 1, 'a'), None);
-    assert_eq!(came(&mut roots, 3, 'b'), None);
+    came(&mut roots, 1, 'a');
+    came(&mut roots, 3, 'b');
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), Left::At(1)), ['a']);
+    assert_eq!(roots.end(&key(1), &at(1)), ['a']);
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), Left::At(3)), ['b']);
+    assert_eq!(roots.end(&key(1), &at(3)), ['b']);
 }
 
-/// Why: the mark is the other half. It answers what waited, and what comes
-/// until the next step; and not what comes during that step, which may be
-/// about to remove it.
+/// Why: the letter of an event given up is the other half. It answers what
+/// waited, whatever head that told of; and not what comes during the turn,
+/// which the next one, brought by it, answers: that one may remove the letter.
 #[test]
-fn a_mark_answers_what_comes_until_the_next_step_begins() {
-    let mut roots = Roots::new();
-    came(&mut roots, 9, 'a');
-    roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), Left::Marked { more: true }), ['a']);
-    assert_eq!(came(&mut roots, 10, 'b'), Some('b'), "at once");
-    roots.begin(&key(1));
-    assert_eq!(came(&mut roots, 11, 'c'), None, "a step runs");
-    assert_eq!(roots.end(&key(1), Left::At(10)), Vec::<char>::new());
+fn a_letter_answers_what_came_before_its_turn() {
+    for ended in [Ended::Stopped(CodedError::panicked()), Ended::Paused] {
+        let mut roots = Roots::new();
+        came(&mut roots, 9, 'a');
+        roots.begin(&key(1));
+        came(&mut roots, 11, 'b');
+        assert_eq!(roots.end(&key(1), &ended), ['a']);
+        roots.begin(&key(1));
+        assert_eq!(roots.end(&key(1), &at(10)), Vec::<char>::new());
+        roots.begin(&key(1));
+        assert_eq!(roots.end(&key(1), &at(11)), ['b']);
+        assert!(roots.roots.is_empty());
+    }
 }
 
-/// Why: a stream its handler is paused on is forgotten here, however many
-/// wait for a person. Its next message is a turn, which looks at the store: a
-/// release may have come meanwhile, which this is not told of.
+/// Why: a message sent again during the turn that handles its event is that
+/// event's: waiting for a turn nothing brings, it would hold a place in the
+/// broker's window.
 #[test]
-fn a_paused_streams_mark_is_not_remembered() {
+fn a_position_answers_what_came_during_its_turn_too() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), Left::Marked { more: false }), ['a']);
+    came(&mut roots, 1, 'b');
+    came(&mut roots, 2, 'c');
+    assert_eq!(roots.end(&key(1), &at(1)), ['b']);
+    roots.begin(&key(1));
+    assert_eq!(roots.end(&key(1), &at(2)), ['c']);
+}
+
+/// Why: a handler that takes longer than the broker's ack wait has its message
+/// sent again for as long as it takes. Each takes the place of the last, or one
+/// message would hold two places in the broker's window.
+#[test]
+fn a_message_sent_again_during_its_turn_takes_the_place_of_the_last() {
+    let mut roots = Roots::new();
+    came(&mut roots, 1, 'a');
+    roots.begin(&key(1));
+    came(&mut roots, 1, 'b');
+    came(&mut roots, 1, 'c');
+    let root = &roots.roots[&key(1)];
+    assert_eq!((root.tickets.len(), root.since.len()), (1, 0));
+    let stopped = Ended::Stopped(CodedError::panicked());
+    assert_eq!(roots.end(&key(1), &stopped), ['c']);
     assert!(roots.roots.is_empty());
-    assert_eq!(came(&mut roots, 2, 'b'), None);
 }
 
 /// Why: with nothing saved nothing is done: the messages are sent back, to
-/// come again after the delay the stream is held for. A step another copy
-/// overtook says nothing of the messages at all.
+/// come again after the delay the stream is held for.
 #[test]
-fn a_step_that_saved_nothing_answers_nothing_done() {
+fn a_turn_that_saved_nothing_sends_its_messages_back() {
     let after = Duration::from_secs(4);
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), Left::Moved), Vec::<char>::new());
-    roots.begin(&key(1));
-    let unsaved = Left::Unsaved(after);
-    assert_eq!(roots.end(&key(1), unsaved), ['a']);
-    assert_eq!(unsaved.answer(), Answer::Again(after));
+    assert_eq!(roots.end(&key(1), &away(after)), ['a']);
+    assert_eq!(away(after).answer(), Answer::Again(after));
 }
 
-/// Why: a turn that touched nothing: a position that cannot be read, or a sync
-/// call that is cancelled before its write. If the mark stood it stands, and
-/// answers what came meanwhile and what comes next. If none did, the messages
-/// wait for a turn that says.
+/// Why: a turn that did not end, its caller gone or its task dropped, says
+/// nothing of the messages: they wait for one that does, those that came
+/// during it among them.
 #[test]
-fn a_turn_that_touched_nothing_puts_the_mark_back() {
+fn a_turn_that_did_not_end_leaves_its_messages() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), Left::AsItWas), Vec::<char>::new());
+    came(&mut roots, 2, 'b');
+    roots.dropped(&key(1));
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), Left::Marked { more: true }), ['a']);
-
+    let stopped = Ended::Stopped(CodedError::panicked());
+    assert_eq!(roots.end(&key(1), &stopped), ['a', 'b']);
     roots.begin(&key(1));
-    assert_eq!(came(&mut roots, 2, 'b'), None, "a step runs");
-    assert_eq!(roots.end(&key(1), Left::AsItWas), ['b']);
-    assert_eq!(came(&mut roots, 3, 'c'), Some('c'));
+    roots.dropped(&key(1));
+    assert!(roots.roots.is_empty(), "nothing is kept of it");
 }
 
 /// Why: memory follows the streams, not the events (8a.2). A feed that wants
@@ -103,7 +134,7 @@ fn a_thousand_notices_of_one_stream_are_one_entry() {
     assert_eq!(roots.kept, super::size(&event(0)));
     assert_eq!(roots.begin(&key(1)), Some(event(0)), "the next to hand");
     assert_eq!(roots.kept, 0);
-    assert!(roots.end(&key(1), Left::At(1000)).is_empty());
+    assert!(roots.end(&key(1), &at(1000)).is_empty());
     assert!(roots.roots.is_empty());
 }
 
@@ -125,21 +156,9 @@ fn events_past_the_byte_limit_are_not_kept() {
     }
     assert!(roots.begin(&key(1)).is_some());
     assert!(roots.begin(&key(2)).is_none(), "no room beside the first");
-    assert_eq!(roots.end(&key(2), Left::At(1)), ['a']);
+    assert_eq!(roots.end(&key(2), &at(1)), ['a']);
     roots.came(&key(3), 1, Some(large(0)), None);
     assert!(roots.begin(&key(3)).is_some());
-}
-
-/// Why: a stop has to know every message left, with the head it told of: the
-/// stream it names may have been told of by nothing else.
-#[test]
-fn what_is_left_is_taken_whole() {
-    let mut roots = Roots::new();
-    came(&mut roots, 1, 'a');
-    roots.came(&key(2), 7, None, Some('b'));
-    let mut left = roots.into_waiting();
-    left.sort_by_key(|(_, _, ticket)| *ticket);
-    assert_eq!(left, [(key(1), 1, 'a'), (key(2), 7, 'b')]);
 }
 
 /// Why: a caller that stops waiting must not be kept for as long as its stream

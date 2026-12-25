@@ -11,7 +11,6 @@ use super::coordinator::History;
 use super::error::{Failure, KernelError};
 use super::registry::Registry;
 use super::route::{self, Rejected};
-use super::store::DeadLetter;
 use super::stream::{Envelope, Stream};
 
 /// What a command's handling answers (decision 14.124): accepted, with
@@ -70,17 +69,22 @@ pub(crate) fn answer<A>(
 pub(crate) fn recorded<A>(outcome: Result<A, Failure<Rejected>>) -> Result<A, Failure<Infallible>> {
     match outcome {
         Ok(accepted) => Ok(accepted),
-        Err(Failure::Rejected(rejected)) => {
-            Err(Failure::Kernel(KernelError::Router(route::spec_coded(
-                angzarr_proto::v1::AngzarrReason::UndeclaredRefusal,
-                [(
-                    angzarr_proto::v1::reason_args::REFUSAL_TYPE.to_string(),
-                    super::payload::type_name(&rejected.refusal_object().type_url).to_string(),
-                )],
-            ))))
-        }
+        Err(Failure::Rejected(rejected)) => Err(Failure::Kernel(undeclared(&rejected))),
         Err(failure) => Err(unrefused(failure)),
     }
+}
+
+/// `rejected`, a refusal a fact was answered: a bug, for a fact cannot be
+/// refused.
+pub(crate) fn undeclared(rejected: &Rejected) -> KernelError {
+    let refusal = super::payload::type_name(&rejected.refusal_object().type_url);
+    KernelError::Router(route::spec_coded(
+        angzarr_proto::v1::AngzarrReason::UndeclaredRefusal,
+        [(
+            angzarr_proto::v1::reason_args::REFUSAL_TYPE.to_string(),
+            refusal.to_string(),
+        )],
+    ))
 }
 
 /// `failure`, any but a refusal, as the call's.
@@ -88,16 +92,6 @@ pub(crate) fn unrefused<R, Q>(failure: Failure<R>) -> Failure<Q> {
     match failure {
         Failure::Rejected(_) => unreachable!("a refusal is an answer, never the call's failure"),
         Failure::Kernel(error) => Failure::Kernel(error),
-        Failure::Downstream(downstream) => Failure::Downstream(downstream),
-        Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        } => Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        },
     }
 }
 
@@ -107,20 +101,16 @@ pub enum Handled {
     /// (possibly nothing: a decision with no events).
     Applied(Recorded),
     /// Step 3 found the command's events already on its stream: these, in
-    /// sequence order. No business code of it ran and none of its events
-    /// was written; the policy steps its stream still owed ran, and these
-    /// are the dead letters they wrote.
-    Duplicate(EventBook, Vec<DeadLetter>),
+    /// sequence order. No business code of it ran and nothing was written.
+    Duplicate(EventBook),
 }
 
 impl Handled {
-    /// As angzarr's `DeliveryOutcome`: APPLIED or DUPLICATE. A projector's
-    /// failure is the call's [`Failure::Projection`], never an applied
-    /// outcome's.
+    /// As angzarr's `DeliveryOutcome`: APPLIED or DUPLICATE.
     pub fn delivery(&self) -> DeliveryOutcome {
         match self {
             Handled::Applied(_) => DeliveryOutcome::Applied,
-            Handled::Duplicate(..) => DeliveryOutcome::Duplicate,
+            Handled::Duplicate(_) => DeliveryOutcome::Duplicate,
         }
     }
 
@@ -129,7 +119,7 @@ impl Handled {
     pub fn books(&self) -> Vec<EventBook> {
         match self {
             Handled::Applied(recorded) => recorded.books.clone(),
-            Handled::Duplicate(book, _) => vec![book.clone()],
+            Handled::Duplicate(book) => vec![book.clone()],
         }
     }
 
@@ -144,17 +134,7 @@ impl Handled {
     ) -> Result<Option<D::State>, KernelError> {
         match self {
             Handled::Applied(recorded) => recorded.state::<D>(stream, registry),
-            Handled::Duplicate(..) => Ok(None),
-        }
-    }
-
-    /// The dead letters the call wrote, whole and keyed as the store keeps
-    /// them (owner ruling Q5): what its steps with no caller left gave up
-    /// on.
-    pub fn dead_letters(&self) -> &[DeadLetter] {
-        match self {
-            Handled::Applied(recorded) => recorded.dead_letters(),
-            Handled::Duplicate(_, letters) => letters,
+            Handled::Duplicate(_) => Ok(None),
         }
     }
 }
@@ -175,8 +155,6 @@ pub struct Recorded {
     /// Each step's events, one book per step that wrote any, in the order
     /// written.
     pub(crate) steps: Vec<EventBook>,
-    /// The dead letters the chain's steps and its projectors wrote.
-    pub(crate) dead_letters: Vec<DeadLetter>,
 }
 
 impl Recorded {
@@ -209,12 +187,6 @@ impl Recorded {
         }
     }
 
-    /// The dead letters the chain's steps and its projectors wrote, whole
-    /// and keyed as the store keeps them (owner ruling Q5).
-    pub fn dead_letters(&self) -> &[DeadLetter] {
-        &self.dead_letters
-    }
-
     /// The state of the `D` stream `stream` as the chain left it: the
     /// history its last step in the chain was decided on, then what that
     /// step wrote, folded as replay folds it ([`Stream::resume`],
@@ -245,37 +217,5 @@ impl Recorded {
             Some((_, kept)) => *kept = history,
             None => self.histories.push((cover.clone(), history)),
         }
-    }
-}
-
-/// `handled`, answering `letters`, the dead letters the call wrote: in
-/// what it recorded or its duplicate, or its failure further down the chain
-/// or at a projector. A command that failed itself ([`Failure::Rejected`],
-/// [`Failure::Kernel`]) answers none: its own are its caller's, never kept,
-/// but for a dead-lettered fact's, which the store keeps.
-pub(crate) fn lettered<R>(
-    handled: Result<Handled, Failure<R>>,
-    letters: Vec<DeadLetter>,
-) -> Result<Handled, Failure<R>> {
-    match handled {
-        Ok(Handled::Applied(mut recorded)) => {
-            recorded.dead_letters = letters;
-            Ok(Handled::Applied(recorded))
-        }
-        Ok(Handled::Duplicate(events, _)) => Ok(Handled::Duplicate(events, letters)),
-        Err(Failure::Downstream(mut downstream)) => {
-            downstream.dead_letters = letters;
-            Err(Failure::Downstream(downstream))
-        }
-        Err(Failure::Projection {
-            committed,
-            failures,
-            ..
-        }) => Err(Failure::Projection {
-            committed,
-            failures,
-            dead_letters: letters,
-        }),
-        failed @ Err(Failure::Rejected(_) | Failure::Kernel(_)) => failed,
     }
 }

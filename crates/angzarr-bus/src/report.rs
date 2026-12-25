@@ -7,14 +7,16 @@ use coded_diagnostic::Report as Cause;
 /// What became of an event its handler failed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
-    /// Held: it is handed again, after its retry delay. It holds its stream:
-    /// nothing after it is handed meanwhile.
-    Held,
-    /// Passed: the handler's position is past it; it is not handed again, and
-    /// the stream goes on. Its failure is dead-lettered.
-    Passed,
-    /// Dead-lettered, and its stream parked at it: it is not handed again
-    /// until its letter is removed.
+    /// Held: what the handler needs is away. It is handed again by itself,
+    /// after a delay, and nothing after it is handed meanwhile. `alert`: the
+    /// few quick tries are spent, and an operator is to hear of each failure
+    /// from here on.
+    Held { alert: bool },
+    /// A try of it failed, and what comes next is told apart: another try, or
+    /// its letter.
+    Tried,
+    /// Dead-lettered: its tries are over and its letter is kept. The handler
+    /// stays at it, and is handed it again with its stream's next event.
     DeadLettered,
 }
 

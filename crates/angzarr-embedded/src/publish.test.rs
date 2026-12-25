@@ -19,7 +19,7 @@ use crate::toys::{
     Edit as _,
 };
 use crate::v1::Cover;
-use crate::{Kernel, MemoryDeadLetters, Payload as _};
+use crate::{Kernel, Payload as _};
 
 /// A broker that records what it is given, and whether the store held each
 /// page when it was published.
@@ -90,11 +90,8 @@ fn every_step_is_published_after_its_commit_in_commit_order() {
     let store = Arc::new(MemoryStore::new());
     opened(&store, &registry, 1, 0);
     let recorder = Arc::new(Recorder::new(&store, false));
-    let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .publish_to(recorder.clone()),
+        Settings::new(registry.clone()).publish_to(recorder.clone()),
     ));
     let account_head = pages(&store, &cover("account", 1)).len() as u64;
     kernel
@@ -141,11 +138,7 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
     let store = Arc::new(MemoryStore::new());
     opened(&store, &registry, 1, 0);
     let recorder = Arc::new(Recorder::new(&store, true));
-    let (log, waits, measured) = (
-        Arc::new(MemoryDeadLetters::new()),
-        Arc::new(Waits::default()),
-        Arc::new(Measured::new()),
-    );
+    let (waits, measured) = (Arc::new(Waits::default()), Arc::new(Measured::new()));
     let retry = crate::OnRetryable {
         max_retries: 1,
         backoff: crate::Backoff {
@@ -157,7 +150,6 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
     };
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
-            .log_with(log.clone())
             .publish_to(recorder.clone())
             .on_retryable(retry)
             .time_with(waits.clone())

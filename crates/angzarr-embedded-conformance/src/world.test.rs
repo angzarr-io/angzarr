@@ -2,7 +2,7 @@
 //! in-memory store, every aggregate behind a scripted business process
 //! ([`Business`]) registered by its descriptor, as a child's is. Givens
 //! describe the aggregates and write their history; whens hand the kernel
-//! inputs, keeping each answer and what the dead-letter log was told;
+//! inputs, keeping each answer and what the bus reported;
 //! thens read the answers, the deliveries and the store.
 
 use angzarr_embedded::Settings;
@@ -19,6 +19,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::{Logged, MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
@@ -27,8 +28,8 @@ use angzarr_embedded::v1::{
     StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    Answer, Any, EventStore, Failure, Input, Kernel, MemoryDeadLetters, OnRetryable, PositionKey,
-    PositionStore, Registry, SnapshotStore, StreamRef, Time, Timestamp, Write, DEAD_LETTER_PREFIX,
+    Answer, Any, DeadLetterStore, EventStore, Failure, Input, Kernel, Letter, OnRetryable,
+    PositionKey, PositionStore, Registry, SnapshotStore, StreamRef, Time, Timestamp, Write,
 };
 
 use crate::tests::answer::Answered;
@@ -88,8 +89,6 @@ pub(crate) struct Coordinator {
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
     pub(crate) waits: Arc<Waits>,
-    /// Shared: an App the scenario hosts writes to it too.
-    pub(crate) log: Arc<MemoryDeadLetters>,
     /// Inputs given, not yet handled.
     pub(crate) pending: Vec<Input>,
     /// Every input handled, with its answer, in order: a fact's is
@@ -111,6 +110,8 @@ pub(crate) struct Coordinator {
     /// The observer telling [`Coordinator::failed`].
     told: angzarr_embedded::Telling,
     pub(crate) policies: Vec<PolicyDef>,
+    /// The order, and its event, that a scenario's handler fails on.
+    pub(crate) trigger: Option<(String, String)>,
     /// Aggregates spoken of that no component of is registered.
     pub(crate) absent: BTreeSet<String>,
     /// The window cap, if not the kernel's default.
@@ -167,8 +168,6 @@ pub(crate) struct Coordinator {
     /// What a runtime-health scenario's store refuses, and what its start
     /// came to.
     pub(crate) started: crate::tests::runtime_health::Started,
-    /// The projector a lost store meets, and its event.
-    pub(crate) lost: crate::tests::store_lost::Lost,
     /// What catch_up.feature's arrivals, start and operator calls came to
     /// (decision 14.166).
     pub(crate) caught: crate::tests::catch_up::Caught,
@@ -380,7 +379,6 @@ impl Coordinator {
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
             waits: Arc::new(Waits::default()),
-            log: Arc::new(MemoryDeadLetters::new()),
             pending: Vec::new(),
             handled: Vec::new(),
             baseline: None,
@@ -397,6 +395,7 @@ impl Coordinator {
                     .push(one);
             }),
             policies: Vec::new(),
+            trigger: None,
             absent: BTreeSet::new(),
             window_cap: None,
             memory: std::sync::Arc::default(),
@@ -418,7 +417,6 @@ impl Coordinator {
             dropped: Vec::new(),
             projecting: Vec::new(),
             started: Default::default(),
-            lost: Default::default(),
             caught: Default::default(),
             configured: Default::default(),
             reactors: Default::default(),
@@ -664,7 +662,6 @@ impl Coordinator {
             .position(key)
             .ready()
             .expect("the in-memory store reads")
-            .next
     }
 
     /// Every stream of `aggregate` the store holds.
@@ -1003,7 +1000,6 @@ impl Coordinator {
     pub(crate) fn kernel(&self, registry: &Arc<Registry>) -> angzarr_embedded::testing::Attended {
         let settings = Settings::new(registry.clone())
             .metrics(self.metrics.clone())
-            .log_with(self.log.clone())
             .on_retryable(self.retry)
             .time_with(self.waits.clone())
             // Every wait is over at once here, and no scenario's call
@@ -1054,7 +1050,6 @@ impl Coordinator {
             .map(|def| def.name.clone())
             .chain(self.projecting.iter().map(|p| p.name.clone()))
             .collect();
-        let sampled = self.samples.next_sample();
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
         let mut caught = Vec::new();
@@ -1062,9 +1057,7 @@ impl Coordinator {
             let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
                 angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
             );
-            let answered = self
-                .logged
-                .during(kernel.catch_up(&store, &name, behind, &sampled));
+            let answered = self.logged.during(kernel.catch_up(&store, &name, behind));
             caught.extend(answered.await.unwrap_or_default());
         }
         caught
@@ -1106,14 +1099,33 @@ impl Coordinator {
         self.answers().pop().expect("an input was handled")
     }
 
-    /// The dead-letter log's alerts: its lines, each prefixed with its
-    /// warning.
+    /// Every dead letter the store holds.
+    pub(crate) fn letters(&self) -> Vec<Letter> {
+        let letters = self.store.letters(None, None, None, usize::MAX).ready();
+        letters.expect("the in-memory store reads")
+    }
+
+    /// The reasons alerted on: an event given up or held for a while, as the
+    /// bus reported it to the host, and a client's message or an event
+    /// handler's command, as the kernel logs it.
     pub(crate) fn alerts(&self) -> Vec<String> {
-        let lines = self.log.lines();
-        for line in &lines {
-            assert!(line.starts_with(DEAD_LETTER_PREFIX), "{line}");
-        }
-        lines
+        use angzarr_embedded::angzarr_bus::Outcome;
+        use angzarr_embedded::log::{COMMAND, HANDLER, REASON};
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let alerts = |outcome| {
+            matches!(
+                outcome,
+                Outcome::DeadLettered | Outcome::Held { alert: true }
+            )
+        };
+        let reported = failed.iter().filter(|failed| alerts(failed.outcome));
+        let reported = reported.map(|failed| failed.cause.code().to_string());
+        let logged = [COMMAND, HANDLER].map(|target| self.logged.of(target));
+        let logged = logged
+            .iter()
+            .flatten()
+            .filter_map(|line| line.field(REASON));
+        reported.chain(logged.map(str::to_string)).collect()
     }
 }
 

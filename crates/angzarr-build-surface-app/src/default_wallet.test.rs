@@ -10,8 +10,7 @@ use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::{
-    Aggregate, Answer, CommandBookExt as _, Envelope, MemoryDeadLetters, Payload, State, Stream,
-    type_name,
+    Aggregate, Answer, CommandBookExt as _, Envelope, Payload, State, Stream, type_name,
 };
 
 use super::*;
@@ -426,16 +425,16 @@ mod conflict {
     #[test]
     fn a_commutative_command_is_accepted_at_the_head_when_stale() {
         let registry = Arc::new(registry());
-        let (store, log) = (Mem::new(), Arc::new(MemoryDeadLetters::new()));
+        let store = Mem::new();
         let open = send("wallet", 1, any(Open { bonus: 0 }), None);
-        handle::<adapters::Wallet>(&store, &registry, &log, 1, open).unwrap();
+        handle::<adapters::Wallet>(&store, &registry, 1, open).unwrap();
         let cover = send("wallet", 1, any(Note {}), None).cover.unwrap();
         let opened = pages(&store, &cover).unwrap_or_default().len() as u64;
         let note = send("wallet", 2, any(Note {}), None);
-        handle::<adapters::Wallet>(&store, &registry, &log, 2, note).unwrap();
+        handle::<adapters::Wallet>(&store, &registry, 2, note).unwrap();
         // Read before the second note: its window holds that note alone.
         let stale = send("wallet", 3, any(Note {}), None).at(opened);
-        let answer = handle::<adapters::Wallet>(&store, &registry, &log, 3, stale);
+        let answer = handle::<adapters::Wallet>(&store, &registry, 3, stale);
         assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
         use angzarr_embedded::GeneratedDescriptors as _;
         let descriptor = crate::descriptors::DESCRIPTORS

@@ -52,8 +52,7 @@ fn status(error: &StoreError) -> Code {
         | StoreError::MigrationsPending { .. }
         | StoreError::BackupUncreatable { .. }
         | StoreError::ImportTargetNotEmpty
-        | StoreError::WireNewerThanBuild { .. }
-        | StoreError::WireLegacyTransient { .. } => Code::FailedPrecondition,
+        | StoreError::WireNewerThanBuild { .. } => Code::FailedPrecondition,
         StoreError::PurgeNotEnabled => Code::Unimplemented,
         _ => Code::Internal,
     }

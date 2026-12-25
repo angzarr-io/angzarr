@@ -74,7 +74,7 @@ store:
                               # is wedged: liveness fails (at least 2)
 
 retry:
-  max_retries: 3              # a retryable failure is retried this often
+  max_retries: 2              # a retryable failure is retried this often
                               # (0: never), then dead-lettered; waiting
   max_race_runs: 10           # a command that keeps losing its write to
                               # another write to its stream runs this often,
