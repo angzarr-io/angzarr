@@ -410,10 +410,10 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
-/// A dead letter put back, or a stream caught up on: how far the handler goes.
-const PENDING_PUT_BACK: Tag = Tag {
-    name: "pending_put_back",
-    why: "the piece about putting back: a dead letter put back brings its handler up to the stream's newest event, where it is to hand over the failed event alone",
+/// What a dead letter put back brings, where the spec says two things.
+const DIVERGENCE_PUT_BACK_ALONE: Tag = Tag {
+    name: "divergence_put_back_alone",
+    why: "its last line has the order's next event handed over by the put-back; C-1159 and ruling 455 have a put-back give the failed event alone, and the later ones come with the stream's next event or a backfill",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -482,7 +482,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
     ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1900", PENDING_PUT_BACK),
     ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
     ("C-1265#2", PENDING_BROKER_FEED),
@@ -525,7 +524,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2260#1", PENDING_MESSAGE_IDS),
     ("C-2260#2", PENDING_ARRIVAL_LOG),
     // handler_failure.feature
-    ("C-1159#1", PENDING_PUT_BACK),
     ("C-2123", UNBOUND),
     ("C-1456", PENDING_REACTOR_STATE),
     ("C-1519", PENDING_REMOTE_FEED),
@@ -559,7 +557,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1180", UNBOUND_SUSPENSION),
     ("C-1183", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),
-    ("C-1906#2", PENDING_PUT_BACK),
     ("C-2282", UNBOUND_SUSPENSION),
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
@@ -580,6 +577,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_facts.feature
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
+    ("C-1726", DIVERGENCE_PUT_BACK_ALONE),
     // policy_refusal.feature
     ("C-0979#3", PENDING_REACTOR_STATE),
     ("C-2298", PENDING_ANSWER_TO_DELETED),

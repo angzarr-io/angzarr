@@ -37,6 +37,8 @@ pub(crate) struct Dlq {
     away: bool,
     /// The letters as the operator put one back.
     pub(crate) before: Vec<Letter>,
+    /// The letters once that act had ended.
+    after: Vec<Letter>,
     /// How many alerts there were then.
     alerted: usize,
     /// The pages of the last listing, or why it was refused.
@@ -150,6 +152,7 @@ pub(crate) async fn puts_back(w: &mut Coordinator, which: Option<Which>) {
     };
     let told = w.logged.during(kernel.during(&store, call)).await;
     w.dlq.told = Some(told);
+    w.dlq.after = w.letters();
 }
 
 /// The events `handler`, a projector, was handed, by stream, in order.
@@ -519,15 +522,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^each handler whose event was handled is given OrderConfirmed of that order after it$",
+        r"^each handler whose event was handled is given OrderConfirmed of that order once that order has its next event$",
         |w, _| {
-            let handled: Vec<Letter> = left(w);
-            assert!(!handled.is_empty());
-            for one in handled {
-                let events = handed(w, &one.handler, &one.stream);
-                assert_eq!(events, ["OrderPlaced", "OrderConfirmed"], "{}", one.handler);
-            }
-            done()
+            Box::pin(async move {
+                let handled: Vec<Letter> = left(w);
+                let order = handled.first().expect("one at least").stream.clone();
+                assert!(handled.iter().all(|one| one.stream == order));
+                let given = |w: &Coordinator, events: &[&str]| {
+                    for one in &handled {
+                        assert_eq!(handed(w, &one.handler, &order), events, "{}", one.handler);
+                    }
+                };
+                given(w, &["OrderPlaced"]);
+                w.record(&order, "OrderShipped", None).await;
+                given(w, &["OrderPlaced", "OrderConfirmed", "OrderShipped"]);
+            })
         },
     ),
     then(
@@ -620,9 +629,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
 ];
 
-/// The letters that were on the DLQ as the operator put some back, and are not.
+/// The letters that were on the DLQ as the operator put some back, and were not
+/// once that had ended.
 fn left(w: &Coordinator) -> Vec<Letter> {
-    let now: BTreeSet<_> = w.letters().iter().map(|one| one.id).collect();
+    let now: BTreeSet<_> = w.dlq.after.iter().map(|one| one.id).collect();
     let before = w.dlq.before.iter();
     before
         .filter(|one| !now.contains(&one.id))

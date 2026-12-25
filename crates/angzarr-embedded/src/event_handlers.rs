@@ -61,6 +61,7 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>>;
 
     /// [`Hub::tell`].
+    #[cfg(any(test, feature = "test-support"))]
     fn tell(&self, stream: &StreamKey, head: u64) -> BoxFuture<'static, Turned>;
 
     /// [`Hub::quiet`].
@@ -118,6 +119,7 @@ impl<S: Store + Purge + 'static> Runs for Running<S> {
         self.hub(|hub| hub.backfill(stream, sequence), unanswered())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn tell(&self, stream: &StreamKey, head: u64) -> BoxFuture<'static, Turned> {
         self.hub(
             |hub| Box::pin(hub.tell(stream, head)),

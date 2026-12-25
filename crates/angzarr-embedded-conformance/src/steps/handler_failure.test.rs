@@ -148,7 +148,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" projects (\w+(?:, \w+)* and \w+) of order "([\w-]+)", in that order, each once$"#,
+        r#"^"(\w+)" projects (\w+(?:(?:, \w+)* and \w+)?) of order "([\w-]+)", in that order, each once$"#,
         |w, c| {
             let order = w.cover("order", c.text(2));
             let said = c.text(1).replace(" and ", ", ");
