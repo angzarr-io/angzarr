@@ -30,7 +30,7 @@ there too.
 
 The first two cost the same however long the history is.
 
-**Two measurements.** For each handler angzarr also reports, without being asked, how many dead letters it has, and how old the
+**Two measurements** *(planned)*. For each handler angzarr also reports, without being asked, how many dead letters it has, and how old the
 oldest is. They go out through OpenTelemetry, on the meter that the platform hands in. So a missed alert
 still shows. How far a handler is behind is shown nowhere, since that would compare every stream. The cost:
 nobody can see that a quiet stream waits, short of having it brought up to date.

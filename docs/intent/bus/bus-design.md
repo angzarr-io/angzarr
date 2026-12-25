@@ -181,7 +181,7 @@ was tried. Those of one stream, here and in the list, are the dead letters of it
 last failure is that old is then put back by itself, again and again until it is handled. That of a permanent
 failure never is. The bus looks for such dead letters from time to time, on the platform's clock.
 
-**Two measurements** for each handler: how many dead letters it has, and how old the oldest is (Management).
+**Two measurements** *(planned)* for each handler: how many dead letters it has, and how old the oldest is (Management).
 
 **Behind a broker** *(planned)*, the DLQ is the broker's, and is managed with the broker's own tools; angzarr builds nothing around it.
 How the order in a stream, and the answer "done" (*Transports*), go together with a broker's DLQ is `[open]`.

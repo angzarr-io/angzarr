@@ -163,13 +163,16 @@ set a start time (Bus).
 **Told of a delete.** A handler has copies of its own to erase. So a delete is given to every handler of the stream, as its
 last event, in place of the events it had not reached. What angzarr kept for the handler goes with the stream, in the same
 write (Store). If it is kept in another store, it goes when the handler's coordinator hears of the delete. Until then an older event
-may still be given, and a lookup answered; afterwards nothing. An answer that is still being made is dropped, but
-for messages already taken.
+may still be given, and a lookup answered; afterwards nothing. An answer that is still being made is sent all the
+same, since its event did happen, but not a delete in it. The cost: a message can take effect for a stream that is gone, until
+the handler's answer to the delete undoes it.
 
 **Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It is sent
 last, once every other message of the answer has been answered and any refusal among them has been handled, and has its id and correlation like any message. A delete that
 states a sequence, or names handlers to wait for, is the handler's error. The logic is not told what became of it. *No such
-stream* and *deleted before* count as done. A build that cannot delete does not send it, and only logs that, which is easily
+stream* and *deleted before* count as done. Two costs, both only when an answer is sent again after a crash: a stream that did
+not exist, and was created meanwhile, is deleted then; and a command of the same answer to the deleted stream raises an alert for
+nothing. A build that cannot delete does not send it, and only logs that, which is easily
 overlooked. If only the target's build cannot, or the target cannot be reached, the event goes on the DLQ, and its stream waits (Bus).
 
 **Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.

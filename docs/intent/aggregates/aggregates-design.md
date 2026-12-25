@@ -165,6 +165,7 @@ declares it. Its events are removed, in a delete build only. The business logic 
 to wait for, as for an end, and state the expected sequence, since a program that prunes chose the stream
 by what it saw. The answer is one of these: *deleted*, by this call or an earlier one, with what each named
 handler answered (what may be left elsewhere, or for a while in the file: Store); or *no such stream* or *moved on*, and nothing was changed.
+A caller who was waiting for a handler of an event may hear *deleted*, though the handler had just handled it.
 A build that cannot delete answers with an error.
 
 **Who asked.** A call that ends or deletes a stream brings an id, as a client's command does, and may bring a correlation;
