@@ -306,12 +306,16 @@ pub struct Follower {
 
 impl Follower {
     /// It, told of no stream but those that are `wanted`: the events of the
-    /// others take none of its room.
+    /// others take none of its room. `wanted` is asked at every commit, on the
+    /// thread that commits and under the signal's lock: it answers at once, from
+    /// what it holds, and calls nothing that commits, follows or panics.
     #[must_use]
     pub fn only(self, wanted: impl Fn(&Cover) -> bool + Send + Sync + 'static) -> Follower {
         let mut signal = lock(&self.shared);
         let following = signal.followers.entry(self.place).or_default();
         following.behind.retain(|stream, _| wanted(stream));
+        let left = following.behind.values().flat_map(|one| one.pages.values());
+        following.kept = left.map(|page| page.size()).sum();
         following.only = Some(Box::new(wanted));
         drop(signal);
         self
