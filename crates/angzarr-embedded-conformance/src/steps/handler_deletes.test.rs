@@ -2,8 +2,10 @@
 //! what holds it back, and what its handler hears of it
 //! (policy_addressing.feature, policy_facts.feature).
 
+use std::sync::Arc;
+
 use angzarr_embedded::angzarr_ports::tombstone;
-use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::{event_meta::Causation, Cover, DeleteStreamRequest, EventRef, Sequence};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 
@@ -14,7 +16,7 @@ use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::deletes::{deletes, is_gone};
 use crate::tests::policies::{last_policy, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root, Script, Translation};
-use crate::tests::policy_facts::{as_left, reached, the_events_letter};
+use crate::tests::policy_facts::{reached, the_events_letter};
 use crate::tests::world::{root, Coordinator, Remote};
 
 /// The event of a customer that its handler answers with a delete.
@@ -170,12 +172,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 if c.text(2) == "there is no such order" {
                     return;
                 }
-                w.write(&order, &["OrderPlaced"]);
                 if c.text(2) == "the order was deleted before" {
+                    w.write(&order, &["OrderPlaced"]);
                     return deletes(w, &order).await;
                 }
-                let cannot = angzarr_embedded::spec_coded(AngzarrReason::PurgeNotEnabled, []);
-                let remote = Remote::rejecting(root(c.text(1)), cannot);
+                let remote = Remote::holding(&order, &["OrderPlaced"]).of_a_plain_build();
                 w.remotes.insert("order".to_string(), remote);
             })
         },
@@ -196,8 +197,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert!(!w.alerts().is_empty(), "an alert");
             assert_eq!(w.position(&last_policy(w).name, &customer(w)), 0);
             let order = w.order();
-            assert_eq!(w.remotes["order"].deletes().len(), 1, "asked of it, once");
-            assert!(!is_gone(w, &order));
+            let theirs = &w.remotes["order"];
+            assert_eq!(theirs.deletes().len(), 1, "asked of it, once");
+            let kept = theirs.process().pages(&order);
+            assert_eq!(kept.len(), 1);
+            assert!(!tombstone::is(&kept[0]));
             done()
         },
     ),
@@ -232,7 +236,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 args: Default::default(),
                 code: Code::Unavailable,
             };
-            let remote = Remote::rejecting(root(c.text(2)), away);
+            let remote = Remote::holding(&stock, &["StockAdded"]);
+            let remote = remote.away(Some((root(c.text(2)), away)));
             w.remotes.insert("inventory".to_string(), remote);
             done()
         },
@@ -249,10 +254,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^one dead letter holds the (\w+) event, "inventory" "[\w-]+" keeps its events, and "\w+" is not handed (\w+)$"#,
+        r#"^one dead letter holds the (\w+) event, "inventory" "([\w-]+)" keeps its events, and "\w+" is not handed (\w+)$"#,
         |w, c| {
             the_events_letter(w, c.text(0), "inventory-away");
-            assert!(!was_handed(w, c.text(1)));
+            let stock = w.cover("inventory", c.text(1));
+            let kept = w.remotes["inventory"].process().pages(&stock);
+            assert_eq!(kept.len(), 1);
+            assert!(!tombstone::is(&kept[0]));
+            assert!(!was_handed(w, c.text(2)));
             done()
         },
     ),
@@ -260,12 +269,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^once "inventory" can be reached and the dead letter is put back, "inventory" "([\w-]+)" is deleted, "\w+" is handed (\w+), and the dead letter has left the DLQ$"#,
         |w, c| {
             Box::pin(async move {
-                let back = Remote::taking(true);
+                let back = w.remotes.remove("inventory").expect("away").away(None);
                 w.remotes.insert("inventory".to_string(), back.clone());
                 puts_back(w, Some(Which::Handler(last_policy(w).name))).await;
                 let stock = w.cover("inventory", c.text(0));
-                let deleted = back.deletes().into_iter().map(|asked| asked.stream);
-                assert_eq!(deleted.collect::<Vec<_>>(), [Some(stock)]);
+                let left = back.process().pages(&stock);
+                assert!(
+                    matches!(&left[..], [mark] if tombstone::is(mark)),
+                    "{left:?}"
+                );
                 assert!(was_handed(w, c.text(1)));
                 assert_eq!(w.letters(), []);
             })
@@ -281,18 +293,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let sources = ["order", "customer"];
                 let script = w.policy_from(c.text(0), &sources, c.text(3));
                 locked(&script).reactions = vec![delete_on(EXPIRED, &target)];
-                locked(&script).sends = Some(Vec::new());
-                // This release does not declare that it deletes: the delete
-                // fails, whatever its target.
                 for (held, event) in [(&source, EXPIRED), (&target, "Noted")] {
                     w.write(held, &[event]);
                 }
-                w.hears_of(&[source]).await;
+                w.hears_of_in_a_plain_build(&[source]).await;
                 w.dlq.before = w.letters();
                 assert_eq!(w.dlq.before.len(), 1);
                 assert!(!is_gone(w, &target));
-                // The next release does.
-                locked(&script).sends = None;
             })
         },
     ),
@@ -365,16 +372,22 @@ async fn expires(w: &mut Coordinator, event: &str) {
     w.written = locked(&store.written).clone();
 }
 
-/// The store as the application left it, crashed after `billing` had answered
-/// and before the delete was sent.
+/// The customer records what is to delete the order, and the application crashes
+/// once `billing` has answered, the delete about to be made.
 async fn crashed_before_the_delete(w: &mut Coordinator) {
-    let header = last_policy(w);
-    let close = script(w).reactions[1].clone();
-    let account = w.cover("billing", ACCOUNT);
-    let source = (customer(w), EXPIRED);
-    // The command that recorded it: its id is spent.
-    w.command(&source.0, EXPIRED);
-    as_left(w, (&header, close), source, &account).await;
+    let cover = customer(w);
+    let book = w.command(&cover, &format!("Record{EXPIRED}"));
+    let ends = Arc::new(tokio::sync::Notify::new());
+    let mut store = Yielding::over(&w.store);
+    store.ends = Some(Arc::clone(&ends));
+    tokio::select! {
+        () = ends.notified() => {}
+        () = w.handle_over(&store, book) => panic!("the process ended first"),
+    }
+    let position = w.position(&last_policy(w).name, &cover);
+    assert_eq!(position, 0, "not saved");
+    // What it remembered went with it.
+    w.memory = Arc::default();
 }
 
 /// How many times billing closed the account.

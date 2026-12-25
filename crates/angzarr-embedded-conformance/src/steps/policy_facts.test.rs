@@ -439,7 +439,7 @@ async fn crashed_after_the_first(w: &mut Coordinator, name: &str) {
 
 /// `source` and `target` as a coordinator left them that recorded the event and
 /// sent `first` alone of what the policy answers it with, no position kept.
-pub(crate) async fn as_left(
+async fn as_left(
     w: &mut Coordinator,
     (policy, first): (&Header, Reaction),
     (source, event): (Cover, &str),
