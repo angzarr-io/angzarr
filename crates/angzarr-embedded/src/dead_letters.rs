@@ -20,8 +20,8 @@
 //! The letters are those kept as the call begins, in the order they were first
 //! kept: one that a stream has only since is not put back. A caller that
 //! leaves, dropping the [`PutBack`], has no further letter put back; the event in
-//! hand is finished. It is an operator's act:
-//! one line of the log says what it came to ([`crate::log::ACTS`]).
+//! hand is finished. It is an operator's act: one line of the log says what it came
+//! to ([`crate::log::ACTS`]).
 
 use std::collections::VecDeque;
 use std::ops::Deref;
@@ -243,8 +243,7 @@ where
     P::Target: Store + DeadLetterStore + Sized,
 {
     /// What became of the next letter, once its event has ended; none, once each
-    /// has.
-    /// An error is the call's, and ends it: what the handler needs is away, or
+    /// has. An error is the call's, and ends it: what the handler needs is away, or
     /// its process stops or has stopped.
     pub async fn next(&mut self) -> Option<Result<ReplayedDeadLetter, CodedError>> {
         let Some(letter) = self.letters.front() else {

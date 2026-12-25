@@ -28,7 +28,7 @@ use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, St
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    tombstone, BoxFuture, Codec, FailedEvent, Mark, Message, Opaque, Page, Purge, Write,
+    tombstone, BoxFuture, Codec, FailedEvent, Message, Opaque, Page, Purge, Write,
 };
 use angzarr_proto::v1::{ComponentKind, Cover, EventBook, EventPage};
 use angzarr_router::cpb::ProjectResponse;
@@ -229,9 +229,11 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
     /// The position saved past `book`, with nothing else in the write: false
     /// where another instance moved it first, or `book`'s stream was deleted.
     async fn passed(&self, book: &Book) -> Result<bool, KernelError> {
-        let Some(mark) = begun(book) else {
+        let mark = book.mark(book.next());
+        // The hub was told of the delete.
+        if mark.expected >= mark.next {
             return Ok(false);
-        };
+        }
         match self.positions.save(&[mark]).await {
             Ok(()) => Ok(true),
             Err(error) if self.moved(&error, book.next()) => Ok(false),
@@ -262,15 +264,17 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         stored: &EventPage,
         (attempts, tried): (&Attempts<'_>, Tried),
     ) -> Handled<Answered> {
-        let Some(mark) = begun(book) else {
-            return Handled::Moved;
-        };
+        // Where the hub was told of the delete, the mark's position is none at all.
+        // The store is then to refuse the letter, and that is logged, so it is
+        // written where the handler stands: at its event. A handler given a delete
+        // may stand before it.
+        let position = book.mark(book.next()).expected.min(attempts.sequence);
         // Told of a delete, a handler that cannot forget the stream is not one
         // that cannot handle its events.
         let counts = tried.counts && !tombstone::is(stored);
         let failure = FailedEvent {
             stream: book.stream.at(),
-            position: mark.expected,
+            position,
             handler_kind: self.receives.kind(),
             event: stored,
             tries: tried.tries,
@@ -427,13 +431,6 @@ impl Diagnostic for StoppedUnwritable {
     fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
         Vec::new()
     }
-}
-
-/// The write of `book`'s step, begun: its mark; none, the hub was told that the
-/// stream is deleted, so nothing of the step is saved ([`Book::mark`]).
-fn begun(book: &Book) -> Option<Mark<'_>> {
-    let mark = book.mark(book.next());
-    (mark.expected < mark.next).then_some(mark)
 }
 
 /// `error` as a coordinator answers it, else its reason under its status.

@@ -167,8 +167,8 @@ impl<T> Roots<T> {
     }
 
     /// Nothing that waits for `stream` is needed soon: its events are dropped, and
-    /// are read if they are given after all. The highest head told of before the step's write began: one told of
-    /// since is nobody's to let go.
+    /// are read if they are given after all. The highest head told of before the
+    /// step's write began: one told of since is nobody's to let go.
     pub(super) fn let_go(&mut self, stream: &StreamKey) -> u64 {
         self.passed(stream, u64::MAX);
         self.root(stream).before

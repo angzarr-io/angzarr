@@ -312,23 +312,18 @@ impl<S: Step> Dispatcher<S> {
     }
 
     /// Take `call` if it can start at once or there is room for it to wait;
-    /// else answer it busy. An instance that is free by a note not acted on yet
-    /// makes room for one that can start on it. What came before it is given out first, so an
-    /// instance still free then has nothing else to do. The commits of the
-    /// moment are taken in after that and before the call: one that committed
-    /// and then calls has its call find the events, and no book of them before
-    /// it.
+    /// else answer it busy. A call that will start on an instance which is free by a
+    /// note not acted on yet needs no room, this one or any before it. What came
+    /// before it is given out first, so an instance still free then has nothing else
+    /// to do. The commits of the moment are taken in after that and before the call:
+    /// one that committed and then calls has its call find the events, and no book of
+    /// them before it.
     fn called(&mut self, stream: Cover, call: CallOf<S>, cx: &mut Context<'_>) {
         self.give();
         self.told(cx);
         let starts = !self.free.is_empty() && !self.lanes.is_taken(&stream);
-        let freed = match self.lanes.may_start(&stream, self.has_ended(&stream)) {
-            true => (self.noted.iter())
-                .filter(|note| matches!(note, Note::Free { .. }))
-                .count(),
-            false => 0,
-        };
-        if starts || self.lanes.waiting() < self.waiting.saturating_add(freed) {
+        let starting = self.lanes.starting(&stream, &self.having_ended());
+        if starts || self.lanes.waiting() < self.waiting.saturating_add(starting) {
             let owes = self.step.owes(&call.request);
             self.lanes.call(stream, owes, call);
             self.give();
@@ -339,12 +334,13 @@ impl<S: Step> Dispatcher<S> {
         }
     }
 
-    /// Whether what ran on `stream` has ended, by a note not acted on yet.
-    fn has_ended(&self, stream: &Cover) -> bool {
-        self.noted.iter().any(|note| match note {
-            Note::Free { place, .. } => self.has[*place].as_ref() == Some(stream),
-            Note::Over { .. } => false,
-        })
+    /// The stream of each instance that is free by a note not acted on yet.
+    fn having_ended(&self) -> Vec<&Cover> {
+        let ended = self.noted.iter().filter_map(|note| match note {
+            Note::Free { place, .. } => self.has[*place].as_ref(),
+            Note::Over { .. } => None,
+        });
+        ended.collect()
     }
 
     fn close(&mut self) {

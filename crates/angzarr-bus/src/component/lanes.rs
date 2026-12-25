@@ -253,11 +253,17 @@ impl<C> Lanes<C> {
         lane.is_some_and(|lane| lane.running.is_some())
     }
 
-    /// Whether a call made to `stream` now is the next thing there: none waits, and
-    /// nothing runs, unless what does has `ended`.
-    pub(super) fn may_start(&self, stream: &Cover, ended: bool) -> bool {
-        let lane = self.lanes.get(stream);
-        lane.is_none_or(|lane| lane.calls.is_empty() && (ended || lane.running.is_none()))
+    /// How many calls will start, one more made to `stream` among them, on the
+    /// instances that had the streams which have `ended`: one each, of those whose
+    /// stream nothing else runs on.
+    pub(super) fn starting(&self, stream: &Cover, ended: &[&Cover]) -> usize {
+        let called = |turn: &&Turn| matches!(turn, Turn::Called(_));
+        let ready = self.ready.keys().take(ended.len()).filter(called).count();
+        let waits = |stream: &Cover| self.lanes.get(stream).is_some_and(|l| !l.calls.is_empty());
+        let next = ended.iter().filter(|stream| waits(stream)).count();
+        let free = !self.is_taken(stream) || ended.contains(&stream);
+        let one_more = usize::from(free && !waits(stream));
+        ended.len().min(ready + next + one_more)
     }
 
     /// What runs next, if anything may. Its stream is taken until it is

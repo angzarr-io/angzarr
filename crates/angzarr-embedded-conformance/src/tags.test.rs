@@ -406,7 +406,7 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
 /// What a dead letter put back brings, where the spec says two things.
 const DIVERGENCE_PUT_BACK_ALONE: Tag = Tag {
     name: "divergence_put_back_alone",
-    why: "its last line has the order's next event handed over by the put-back; C-1159 and ruling 455 have a put-back give the failed event alone, and the later ones come with the stream's next event or a backfill",
+    why: "its last line, in the specification pinned here, still has the order's next event handed over by the put-back; C-1159 and ruling 455 have a put-back give the failed event alone, and the later ones come with the stream's next event or a backfill, as the specification's own later revision says",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
