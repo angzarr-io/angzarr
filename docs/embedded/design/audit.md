@@ -1158,6 +1158,12 @@ the handler's event.
 - There is one for a handler and an event, under the same id while it stands.
 - The write that moves the handler past the event removes it, as does a purge
   that removes the event.
+- An operator lists them by pages (`list_dead_letters`), and has one, or every
+  one of a handler or of a stream, put back (`Kernel::put_back`): the running
+  handler is given what it missed on that stream, one event at a time to the
+  head, and he is told of each letter as it ends (`PutBack::next`). It is judged
+  by the store, the handler's position or the letter itself, and nothing but the
+  handler's own step moves the one or removes the other.
 - Its why (`Why`) is a `reason`, the key the spec spells and its args as they
   were answered (decisions 14.37 and 14.48), never English; or a `transport`'s
   own, which the kernel never sets.

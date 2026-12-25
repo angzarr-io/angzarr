@@ -1,0 +1,309 @@
+//! What an operator asks of the dead letters (dead-letters.md, sections 6 and
+//! 7), over the messages of `DeadLetterQueueService`.
+//!
+//! [`list_dead_letters`] answers them by pages, as the store has them.
+//!
+//! [`Kernel::put_back`] has the handler of each letter it is asked for given
+//! what it missed on that stream, the failed event first, through the running
+//! handler ([`EventHandlers`](crate::EventHandlers)), one event at a time to the
+//! stream's head. It answers a [`PutBack`], which tells of each letter as it
+//! ends ([`PutBack::next`]): handled, failed again and why, or suspended. What
+//! became of it is read from the store: the handler's position is past the
+//! event, or the letter is still there. It writes nothing of its own: the
+//! handler's own step moves the position, and takes the letter off with it.
+//!
+//! The letters are those kept as the call begins, in the order they were first
+//! kept: one that a stream has only since is not put back. A caller that
+//! leaves, dropping the [`PutBack`], ends the call after the event in hand. It is
+//! an operator's act: one line of the log says what it came to
+//! ([`crate::log::ACTS`]).
+
+use std::collections::VecDeque;
+use std::ops::Deref;
+
+use angzarr_bus::event_hub::{StreamKey, Turned};
+use angzarr_coordinator_base::Refusal;
+use angzarr_proto::v1::{
+    dead_letter_failure::Why, reason_args as args, AngzarrReason, ComponentKind, Cover,
+    DeadLetterFailure,
+};
+use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
+use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
+use angzarr_proto_transport_distributed::v1::{
+    Handled, ListDeadLettersRequest, ListDeadLettersResponse, ReplayedDeadLetter, Suspended,
+};
+
+use crate::error::cover_text;
+use crate::handle::catch_up::handed;
+use crate::log;
+use crate::route::spec_coded;
+use crate::{
+    CodedError, DeadLetterStore, Kernel, Letter, LetterId, Sampled, Store, StoreError, StreamRef,
+};
+
+/// How many letters a page holds unless fewer are asked for, and at most: each
+/// holds its event whole.
+const PAGE: usize = 100;
+
+/// Why a store's call failed, as any call answers it.
+fn unavailable(error: StoreError) -> CodedError {
+    error.coded()
+}
+
+/// The request's `field` is missing or malformed.
+fn invalid(field: &str) -> CodedError {
+    let field = (args::FIELD.to_string(), field.to_string());
+    spec_coded(AngzarrReason::DeadLetterQueryInvalid, [field])
+}
+
+/// The stream that the request names.
+fn named(stream: &Cover) -> Result<StreamRef<'_>, CodedError> {
+    if stream.aggregate.is_empty() {
+        return Err(invalid("stream"));
+    }
+    StreamRef::try_from(stream).map_err(|_| invalid("stream"))
+}
+
+/// The page of `store`'s dead letters that `request` asks for, by id: of one
+/// handler, of one stream, of both, or all.
+///
+/// # Errors
+///
+/// `ANGZARR_REASON_DEAD_LETTER_QUERY_INVALID` for a stream, a page size or a
+/// page token that cannot be, else the store's.
+pub async fn list_dead_letters(
+    store: &impl DeadLetterStore,
+    request: &ListDeadLettersRequest,
+) -> Result<ListDeadLettersResponse, CodedError> {
+    let handler = Some(&*request.handler).filter(|handler| !handler.is_empty());
+    let stream = request.stream.as_ref().map(named).transpose()?;
+    let size = usize::try_from(request.page_size).map_err(|_| invalid("page_size"))?;
+    let size = match size {
+        0 => PAGE,
+        size => size.min(PAGE),
+    };
+    let after = match &*request.page_token {
+        "" => None,
+        token => Some(LetterId(token.parse().map_err(|_| invalid("page_token"))?)),
+    };
+    // One more than the page: whether there is another.
+    let letters = store.letters(handler, stream, after, size + 1).await;
+    let mut letters = letters.map_err(unavailable)?;
+    let more = letters.len() > size;
+    letters.truncate(size);
+    let last = letters.last().filter(|_| more);
+    Ok(ListDeadLettersResponse {
+        next_page_token: last.map(|last| last.id.0.to_string()).unwrap_or_default(),
+        dead_letters: letters.into_iter().map(Into::into).collect(),
+    })
+}
+
+/// One letter to put back: where its event is, and whose.
+struct Named {
+    id: LetterId,
+    handler: String,
+    kind: ComponentKind,
+    stream: Cover,
+    sequence: u64,
+}
+
+impl From<Letter> for Named {
+    fn from(letter: Letter) -> Named {
+        Named {
+            id: letter.id,
+            sequence: letter.event.plain_sequence(),
+            handler: letter.handler,
+            kind: letter.handler_kind,
+            stream: letter.stream,
+        }
+    }
+}
+
+/// The letters of `store` that `which` names, by id.
+async fn all_named(
+    store: &impl DeadLetterStore,
+    which: Option<&Which>,
+) -> Result<VecDeque<Named>, CodedError> {
+    let (handler, stream) = match which {
+        Some(Which::Id(id)) => return Ok([one_named(store, *id).await?].into()),
+        Some(Which::Handler(handler)) if !handler.is_empty() => (Some(&**handler), None),
+        Some(Which::Stream(stream)) => (None, Some(named(stream)?)),
+        _ => return Err(invalid("which")),
+    };
+    // By pages, so that no more than one page's events are held.
+    let mut all = VecDeque::new();
+    loop {
+        let after = all.back().map(|last: &Named| last.id);
+        let letters = store.letters(handler, stream, after, PAGE).await;
+        let letters = letters.map_err(unavailable)?;
+        if letters.is_empty() {
+            return Ok(all);
+        }
+        all.extend(letters.into_iter().map(Named::from));
+    }
+}
+
+/// The letter `id`.
+async fn one_named(store: &impl DeadLetterStore, id: i64) -> Result<Named, CodedError> {
+    let missing = || {
+        let id = (args::ID.to_string(), id.to_string());
+        spec_coded(AngzarrReason::DeadLetterNotFound, [id])
+    };
+    let before = u64::try_from(id).ok().and_then(|id| id.checked_sub(1));
+    let before = LetterId(before.ok_or_else(missing)?);
+    let found = store.letters(None, None, Some(before), 1).await;
+    let found = found.map_err(unavailable)?.into_iter().map(Named::from);
+    let mut found = found.filter(|letter| i64::try_from(letter.id.0) == Ok(id));
+    found.next().ok_or_else(missing)
+}
+
+/// What the log says a call to put back `which` was asked for.
+fn asked_for(which: Option<&Which>) -> String {
+    match which {
+        None => "nothing".to_string(),
+        Some(Which::Id(id)) => format!("dead letter {id}"),
+        Some(Which::Handler(handler)) => format!("every one of {handler}"),
+        Some(Which::Stream(stream)) => format!("every one on {}", cover_text(stream)),
+    }
+}
+
+impl Kernel {
+    /// The dead letters of `store` that `which` names, put back (see the
+    /// module). Every refusal is answered here, before anything is handed.
+    ///
+    /// # Errors
+    ///
+    /// `ANGZARR_REASON_DEAD_LETTER_QUERY_INVALID` where nothing is named,
+    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` for an id that no letter has,
+    /// else the store's.
+    pub async fn put_back<P>(
+        &self,
+        store: P,
+        which: Option<Which>,
+    ) -> Result<PutBack<P>, CodedError>
+    where
+        P: Deref,
+        P::Target: Store + DeadLetterStore + Sized,
+    {
+        let mut act = log::Act::asked(log::PUT_BACK, asked_for(which.as_ref()));
+        match all_named(&*store, which.as_ref()).await {
+            Ok(letters) => {
+                act.of(letters.len());
+                Ok(PutBack {
+                    kernel: self.clone(),
+                    store,
+                    letters,
+                    act,
+                })
+            }
+            Err(refused) => {
+                act.failed(&refused.key);
+                Err(refused)
+            }
+        }
+    }
+}
+
+/// A call to put back `which`, refused before a kernel was asked, `cause` the
+/// store's that could not be opened: logged as every act is.
+pub fn put_back_unopened(which: Option<&Which>, cause: StoreError) -> CodedError {
+    let refused = unavailable(cause);
+    log::Act::asked(log::PUT_BACK, asked_for(which)).failed(&refused.key);
+    refused
+}
+
+/// Dead letters being put back ([`Kernel::put_back`]), one by one. No task runs
+/// it: a letter's stream is handled while [`PutBack::next`] is polled. Dropped,
+/// it ends after the event in hand, and what was handed stays handled.
+#[must_use = "a dead letter is put back only while `next` is polled"]
+pub struct PutBack<P> {
+    kernel: Kernel,
+    store: P,
+    /// What is left, the first the one in hand.
+    letters: VecDeque<Named>,
+    act: log::Act,
+}
+
+impl<P> PutBack<P>
+where
+    P: Deref,
+    P::Target: Store + DeadLetterStore + Sized,
+{
+    /// What became of the next letter, once it has ended; none, once each has.
+    /// An error is the call's, and ends it: what the handler needs is away, or
+    /// its process stops.
+    pub async fn next(&mut self) -> Option<Result<ReplayedDeadLetter, CodedError>> {
+        let Some(letter) = self.letters.front() else {
+            self.act.end();
+            return None;
+        };
+        let (id, ended) = (letter.id.0, self.tried(letter).await);
+        self.letters.pop_front();
+        match &ended {
+            Ok(Outcome::Handled(_)) => self.act.one("handled"),
+            Ok(Outcome::FailedAgain(_)) => self.act.one("failed_again"),
+            Ok(Outcome::Suspended(_)) => self.act.one("suspended"),
+            Err(error) => {
+                self.act.failed(&error.key);
+                self.letters.clear();
+            }
+        }
+        Some(ended.map(|outcome| ReplayedDeadLetter {
+            id: i64::try_from(id).unwrap_or(i64::MAX),
+            outcome: Some(outcome),
+        }))
+    }
+
+    /// `letter`'s handler given what it missed on the stream, from the event
+    /// on: what became of the event.
+    async fn tried(&self, letter: &Named) -> Result<Outcome, CodedError> {
+        let name = &letter.handler;
+        let Some(runs) = self.kernel.memory().on_tasks(name) else {
+            return Ok(self.unknown(letter));
+        };
+        let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
+        let mut port = self.kernel.port(&*self.store);
+        loop {
+            let from = port.position(name, &letter.stream).await;
+            let from = from.map_err(unavailable)?;
+            if from > letter.sequence {
+                return Ok(Outcome::Handled(Handled {}));
+            }
+            let head = port.head(&letter.stream).await.map_err(unavailable)?;
+            let turned = handed((&*runs, name), &stream, (from, head)).await?;
+            let position = port.position(name, &letter.stream).await;
+            match turned {
+                _ if position.map_err(unavailable)? > letter.sequence => {
+                    return Ok(Outcome::Handled(Handled {}))
+                }
+                Some(Turned::Paused) => return Ok(Outcome::Suspended(Suspended {})),
+                Some(Turned::Unread) => return Ok(self.unknown(letter)),
+                _ => {}
+            }
+            let kept = (self.store).letters(Some(name), Some(stream.at()), None, 1);
+            if let Some(kept) = kept.await.map_err(unavailable)?.pop() {
+                return Ok(Outcome::FailedAgain(kept.latest.into()));
+            }
+            // Its event was deleted meanwhile, and the letter with it: the
+            // handler has the stream's delete to come.
+        }
+    }
+
+    /// No running handler takes `letter`'s event.
+    fn unknown(&self, letter: &Named) -> Outcome {
+        let kind = letter.kind.as_str_name().to_string();
+        let args = [
+            (args::COMPONENT.to_string(), letter.handler.clone()),
+            (args::COMPONENT_KIND.to_string(), kind),
+        ];
+        let error = spec_coded(AngzarrReason::DeadLetterReceiverUnknown, args);
+        Outcome::FailedAgain(DeadLetterFailure {
+            at: Some(Sampled::at(self.kernel.time()).now),
+            why: Some(Why::Reason(error.diagnostic())),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "dead_letters.test.rs"]
+mod tests;

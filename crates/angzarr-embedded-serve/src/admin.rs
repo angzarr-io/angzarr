@@ -1,9 +1,10 @@
-//! What an operator calls ([`serve_admin`]): `ReadinessAdminService`, over an
-//! embedded application. `CatchUp` is `App::catch_up`, each stream answered as
-//! it ends; the call's stream is polled by the connection it answers, so a
-//! caller who leaves drops it, and the catch-up ends after the event in hand.
-//! `GetRuntimeReadiness` is angzarr-coordinator-grpc's, over the App's own
-//! conditions.
+//! What an operator calls ([`serve_admin`]): `ReadinessAdminService` and
+//! `DeadLetterQueueService`, over an embedded application. `CatchUp` is
+//! `App::catch_up`, `ListDeadLetters` `App::dead_letters` and
+//! `ReplayDeadLetters` `App::put_back`. A stream of answers has each as it
+//! comes, polled by the connection it goes over, so a caller who leaves drops
+//! it, and the act ends after the event in hand. `GetRuntimeReadiness` is
+//! angzarr-coordinator-grpc's, over the App's own conditions.
 //!
 //! Nothing here asks who is calling: these are an operator's calls, for a
 //! listener of the operator's own, never the one the application's clients
@@ -14,14 +15,18 @@ use std::sync::Arc;
 
 use angzarr_coordinator::angzarr_coordinator_base::DiagnosticToWire;
 use angzarr_coordinator_grpc::{RuntimeReadiness, Server};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::dead_letter_queue_service_server::{
+    DeadLetterQueueService, DeadLetterQueueServiceServer,
+};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_server::{
     ReadinessAdminService, ReadinessAdminServiceServer,
 };
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     CatchUpRequest, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
-    ListComponentReadinessRequest, ListComponentReadinessResponse, StreamCatchUp,
+    ListComponentReadinessRequest, ListComponentReadinessResponse, ListDeadLettersRequest,
+    ListDeadLettersResponse, ReplayDeadLettersRequest, ReplayedDeadLetter, StreamCatchUp,
 };
-use angzarr_embedded::{v1, CatchUpError, CodedError};
+use angzarr_embedded::{v1, CatchUpError, CodedError, DeadLetterStore};
 use angzarr_embedded_host::{App, Stores};
 use angzarr_proto_status::to_status;
 use futures_util::{stream, Stream};
@@ -30,12 +35,19 @@ use tonic::{Request, Response, Status};
 /// `server`, serving what an operator asks of `app` on every listener. It
 /// serves `GetRuntimeReadiness` too, so a server of it takes no
 /// [`RuntimeReadiness`] of its own.
-pub fn serve_admin<R: Stores<Key = ()> + 'static>(server: Server, app: &Arc<App<R>>) -> Server {
+pub fn serve_admin<R>(server: Server, app: &Arc<App<R>>) -> Server
+where
+    R: Stores<Key = ()> + 'static,
+    R::Store: DeadLetterStore,
+{
+    let letters = Letters(Arc::clone(app));
     let readiness = Readiness {
         app: Arc::clone(app),
         runtime: RuntimeReadiness::new(app.runtime_conditions()),
     };
-    server.add_service(ReadinessAdminServiceServer::new(readiness))
+    server
+        .add_service(ReadinessAdminServiceServer::new(readiness))
+        .add_service(DeadLetterQueueServiceServer::new(letters))
 }
 
 /// What a call answers one by one, polled by its connection.
@@ -86,12 +98,43 @@ impl<R: Stores<Key = ()> + 'static> ReadinessAdminService for Readiness<R> {
         request: Request<CatchUpRequest>,
     ) -> Result<Response<Answers<StreamCatchUp>>, Status> {
         let CatchUpRequest { component, scope } = request.into_inner();
-        let scope = scope.ok_or(CatchUpError::RequestInvalid { field: "scope" });
-        let scope = scope.map_err(refused)?;
         let caught = self.app.catch_up(&(), &component, scope).await;
         let answers = stream::unfold(caught.map_err(refused)?, |mut caught| async {
             let answer = caught.next().await?;
             Some((answer.map_err(refused), caught))
+        });
+        Ok(Response::new(Box::pin(answers)))
+    }
+}
+
+/// `App`'s `DeadLetterQueueService`.
+struct Letters<R: Stores>(Arc<App<R>>);
+
+#[tonic::async_trait]
+impl<R> DeadLetterQueueService for Letters<R>
+where
+    R: Stores<Key = ()> + 'static,
+    R::Store: DeadLetterStore,
+{
+    async fn list_dead_letters(
+        &self,
+        request: Request<ListDeadLettersRequest>,
+    ) -> Result<Response<ListDeadLettersResponse>, Status> {
+        let listed = self.0.dead_letters(&(), request.get_ref()).await;
+        listed.map(Response::new).map_err(|error| to_status(&error))
+    }
+
+    type ReplayDeadLettersStream = Answers<ReplayedDeadLetter>;
+
+    async fn replay_dead_letters(
+        &self,
+        request: Request<ReplayDeadLettersRequest>,
+    ) -> Result<Response<Answers<ReplayedDeadLetter>>, Status> {
+        let letters = self.0.put_back(&(), request.into_inner().which).await;
+        let letters = letters.map_err(|error| to_status(&error))?;
+        let answers = stream::unfold(letters, |mut letters| async {
+            let answer = letters.next().await?;
+            Some((answer.map_err(|error| to_status(&error)), letters))
         });
         Ok(Response::new(Box::pin(answers)))
     }

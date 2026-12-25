@@ -1313,7 +1313,7 @@ async fn both_answered(w: &mut Coordinator) {
     marked(w, &copies[0]);
     let registry = Arc::new(w.registry());
     let samples = [w.next_sample(), w.next_sample()];
-    let store = Yielding(w.store.clone());
+    let store = Yielding::over(&w.store);
     let kernel = w.kernel(&registry);
     let [one, two] = [0, 1].map(|n| {
         let Input::Command(book) = copies[n].clone() else {

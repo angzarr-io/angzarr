@@ -21,7 +21,9 @@ use angzarr_embedded::angzarr_ports::{
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage, Snapshot};
-use angzarr_embedded::{CatchUpError, EventHandlers, OnTasks, StoreError, StreamRef};
+use angzarr_embedded::{
+    CatchUpError, DeadLetterStore, EventHandlers, Letter, LetterId, OnTasks, StoreError, StreamRef,
+};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope as CatchUp;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
 
@@ -310,12 +312,42 @@ pub(crate) struct Caught {
 /// calls made at once interleave at every store call, as they do over a store
 /// that waits on its disk.
 #[derive(Clone)]
-pub(crate) struct Yielding(pub(crate) MemoryStore);
+pub(crate) struct Yielding {
+    store: MemoryStore,
+    /// Its records of the handlers' dead letters cannot be reached.
+    pub(crate) away: bool,
+}
+
+impl Yielding {
+    pub(crate) fn over(store: &MemoryStore) -> Yielding {
+        Yielding {
+            store: store.clone(),
+            away: false,
+        }
+    }
+}
+
+impl DeadLetterStore for Yielding {
+    async fn letters(
+        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        tokio::task::yield_now().await;
+        if self.away {
+            let cause = angzarr_embedded::angzarr_ports::Cause::new("store-away", []);
+            return Err(StoreError::transient(cause));
+        }
+        self.store.letters(handler, stream, after, limit).await
+    }
+}
 
 impl EventStore for Yielding {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
-        self.0.write(write).await
+        self.store.write(write).await
     }
 
     async fn read(
@@ -325,12 +357,12 @@ impl EventStore for Yielding {
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         tokio::task::yield_now().await;
-        self.0.read(stream, from, to).await
+        self.store.read(stream, from, to).await
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
         tokio::task::yield_now().await;
-        self.0.head(stream).await
+        self.store.head(stream).await
     }
 
     async fn find_command(
@@ -339,16 +371,16 @@ impl EventStore for Yielding {
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.find_command(stream, command_id).await
+        self.store.find_command(stream, command_id).await
     }
 
     async fn probe(&self) -> Result<(), StoreError> {
-        self.0.probe().await
+        self.store.probe().await
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.covers(aggregate).await
+        self.store.covers(aggregate).await
     }
 
     async fn write_hooked(
@@ -357,53 +389,53 @@ impl EventStore for Yielding {
         hook: &dyn WriteLockHook,
     ) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
-        self.0.write_hooked(write, hook).await
+        self.store.write_hooked(write, hook).await
     }
 
     fn runtime_store(&self) -> Option<&dyn DynRuntimeStore> {
-        self.0.runtime_store()
+        self.store.runtime_store()
     }
 }
 
 impl SnapshotStore for Yielding {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.read_snapshot(stream).await
+        self.store.read_snapshot(stream).await
     }
 
     async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
-        self.0.read_reactor_state(key).await
+        self.store.read_reactor_state(key).await
     }
 }
 
 impl PositionStore for Yielding {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
-        self.0.position(key).await
+        self.store.position(key).await
     }
 }
 
 impl ListStreams for Yielding {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.list_streams(aggregate).await
+        self.store.list_streams(aggregate).await
     }
 }
 
 impl Processed for Yielding {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         tokio::task::yield_now().await;
-        self.0.processed(handler).await
+        self.store.processed(handler).await
     }
 }
 
 impl CommitNotify for Yielding {
     fn next_commit(&self) -> CommitWait {
-        self.0.next_commit()
+        self.store.next_commit()
     }
 
     fn follow(&self) -> Follower {
-        self.0.follow()
+        self.store.follow()
     }
 }
 
@@ -414,7 +446,7 @@ impl ReadStore for Yielding {
         Self: 's;
 
     async fn begin_read(&self) -> Result<Self::Reads<'_>, StoreError> {
-        self.0.begin_read().await
+        self.store.begin_read().await
     }
 }
 
@@ -635,10 +667,14 @@ fn reports_failed(w: &Coordinator, order: &str, at: u64) {
 
 fn refused(w: &mut Coordinator, status: String, reason: String) {
     use angzarr_embedded::coded_diagnostic::Diagnostic as _;
+    let status = crate::tests::answer::status(&status);
+    if let Some(error) = w.dlq.refused() {
+        assert_eq!((error.code, &*error.key), (status, &*reason));
+        return;
+    }
     let caught = w.caught.caught.as_ref().expect("a catch-up");
     let error = caught.as_ref().expect_err("the call is refused");
     assert_eq!(error.code(), reason, "{error:?}");
-    let status = crate::tests::answer::status(&status);
     assert_eq!(error.status(), status, "{error:?}");
 }
 
@@ -663,7 +699,7 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
     let book = w.command(&cover, "RecordHappened");
     let registry = Arc::new(w.registry());
     let sampled = w.next_sample();
-    let store = Yielding(w.store.clone());
+    let store = Yielding::over(&w.store);
     let kernel = w.kernel(&registry);
     let looking = async {
         match second {

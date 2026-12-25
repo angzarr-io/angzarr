@@ -145,6 +145,8 @@ pub(crate) struct Coordinator {
     /// Aggregates another coordinator owns, by name: each the inputs its
     /// port was handed, as the policy's coordinator stamped them.
     pub(crate) remotes: BTreeMap<String, Remote>,
+    /// What the operator asked of the dead letters, and was answered.
+    pub(crate) dlq: crate::tests::dead_letter_queue::Dlq,
     /// What the kernel's log seam recorded during the scenario's calls.
     pub(crate) logged: Logged,
     /// The input a Given words, its name and kind, that a When sends.
@@ -418,6 +420,7 @@ impl Coordinator {
             kept_readiness: None,
             clock: None,
             remotes: BTreeMap::new(),
+            dlq: Default::default(),
             accepting: None,
             results: Vec::new(),
             logged: Logged::new(),

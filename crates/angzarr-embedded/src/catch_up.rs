@@ -43,6 +43,7 @@ use coded_diagnostic::{Arg, Diagnostic};
 
 use super::*;
 use crate::error::cover_text;
+use crate::event_handlers::Runs;
 
 /// Why a catch-up was refused, under the spec's keys
 /// (readiness-admin.md §1).
@@ -228,13 +229,14 @@ impl Kernel {
         &self,
         store: P,
         component: &str,
-        scope: Scope,
+        scope: impl Into<Option<Scope>>,
     ) -> Result<CatchUp<P>, CatchUpError>
     where
         P: Deref,
         P::Target: Store + ListStreams + Processed + Sized,
     {
-        let mut act = log::Act::asked(log::CATCH_UP, asked_for(component, &scope));
+        let scope = scope.into();
+        let mut act = log::Act::asked(log::CATCH_UP, asked_for(component, scope.as_ref()));
         match self.streams_of(&*store, component, scope).await {
             Ok(streams) => {
                 act.of(streams.len());
@@ -248,24 +250,25 @@ impl Kernel {
                 })
             }
             Err(refused) => {
-                act.failed(&refused);
+                act.failed(refused.code().as_ref());
                 Err(refused)
             }
         }
     }
 
-    /// The streams `scope` names, or that `component` is behind on.
+    /// The streams `scope` names, or that `component` is behind on. A scope is
+    /// asked for: with none, the call names nothing.
     async fn streams_of<S>(
         &self,
         store: &S,
         component: &str,
-        scope: Scope,
+        scope: Option<Scope>,
     ) -> Result<Vec<Cover>, CatchUpError>
     where
         S: ListStreams + Processed,
     {
         self.handler_named(component)?;
-        match scope {
+        match scope.ok_or(CatchUpError::RequestInvalid { field: "scope" })? {
             Scope::Stream(cover) => {
                 valid_stream(&cover)?;
                 self.sources_read(component, Some(&cover.aggregate))?;
@@ -313,27 +316,33 @@ impl Kernel {
             }),
         }
     }
+}
 
-    /// The handler `name`, which runs on tasks of its own, told that `stream`
-    /// has events up to `head`, and waited for: its turns on the stream are the
-    /// ones an event of it brings, so it is handed nothing beside them.
-    async fn told(
-        &self,
-        name: &str,
-        stream: &StreamKey,
-        head: u64,
-    ) -> Result<Turned, CatchUpError> {
-        let Some(runs) = self.memory().on_tasks(name) else {
-            return Err(CatchUpError::ComponentNotFound {
-                component: name.to_string(),
-            });
+/// The running handler `runs`, `name`, told of `stream`'s events from `from` on,
+/// below `head`, one at a time, and waited for: its turns on the stream are the
+/// ones an event of it brings, so it is handed nothing beside them. How the last
+/// turn ended; none, there was none to hand.
+///
+/// # Errors
+///
+/// What the handler needs is away, or its process stops.
+pub(crate) async fn handed(
+    (runs, name): (&dyn Runs, &str),
+    stream: &StreamKey,
+    (from, head): (u64, u64),
+) -> Result<Option<Turned>, CodedError> {
+    let (mut at, mut last) = (from, None);
+    while at < head {
+        let turned = runs.tell(stream, at + 1).await;
+        let next = match turned {
+            Turned::To { next } => next,
+            Turned::Away(error) => return Err(error),
+            Turned::HubStopped => return Err(stopped(name)),
+            turned => return Ok(Some(turned)),
         };
-        match runs.tell(stream, head).await {
-            Turned::Away(error) => Err(CatchUpError::Away(error)),
-            Turned::HubStopped => Err(CatchUpError::Away(stopped(name))),
-            turned => Ok(turned),
-        }
+        (at, last) = (next, Some(turned));
     }
+    Ok(last)
 }
 
 /// A catch-up asked for ([`Kernel::catch_up`]), stream by stream. No task runs
@@ -367,7 +376,7 @@ where
         match &answer {
             Ok(one) => self.act.one(word(one.outcome())),
             Err(error) => {
-                self.act.failed(error);
+                self.act.failed(error.code().as_ref());
                 self.streams.clear();
             }
         }
@@ -381,7 +390,14 @@ where
         let name = &self.component;
         let from = port.position(name, &cover).await.map_err(unavailable)?;
         let head = port.head(&cover).await.map_err(unavailable)?;
-        let turned = self.handed(&cover, (from, head)).await?;
+        let Some(runs) = self.kernel.memory().on_tasks(name) else {
+            return Err(CatchUpError::ComponentNotFound {
+                component: name.clone(),
+            });
+        };
+        let stream = StreamKey::try_from(&cover).map_err(unavailable)?;
+        let turned = handed((&*runs, name), &stream, (from, head)).await;
+        let turned = turned.map_err(CatchUpError::Away)?;
         let position = port.position(name, &cover).await.map_err(unavailable)?;
         let outcome = match &turned {
             None => CatchUpOutcome::Level,
@@ -399,26 +415,6 @@ where
             total: self.total,
         })
     }
-
-    /// The handler told of `cover`'s events from `from` on, below `head`, one
-    /// at a time: how the last turn ended; none, there was none to hand.
-    async fn handed(
-        &self,
-        cover: &Cover,
-        (from, head): (u64, u64),
-    ) -> Result<Option<Turned>, CatchUpError> {
-        let stream = StreamKey::try_from(cover).map_err(unavailable)?;
-        let (mut at, mut last) = (from, None);
-        while at < head {
-            let turned = (self.kernel).told(&self.component, &stream, at + 1).await?;
-            let next = match turned {
-                Turned::To { next } => next,
-                _ => return Ok(Some(turned)),
-            };
-            (at, last) = (next, Some(turned));
-        }
-        Ok(last)
-    }
 }
 
 /// What the log calls `outcome`.
@@ -433,23 +429,28 @@ fn word(outcome: CatchUpOutcome) -> &'static str {
 }
 
 /// What the log says a catch-up of `component` on `scope` was asked for.
-fn asked_for(component: &str, scope: &Scope) -> String {
+fn asked_for(component: &str, scope: Option<&Scope>) -> String {
     match scope {
-        Scope::Stream(cover) => format!("{component} on {}", cover_text(cover)),
-        Scope::Behind(CatchUpBehind { aggregate: None }) => {
+        None => format!("{component} on nothing named"),
+        Some(Scope::Stream(cover)) => format!("{component} on {}", cover_text(cover)),
+        Some(Scope::Behind(CatchUpBehind { aggregate: None })) => {
             format!("{component} on every stream behind")
         }
-        Scope::Behind(CatchUpBehind {
+        Some(Scope::Behind(CatchUpBehind {
             aggregate: Some(aggregate),
-        }) => format!("{component} on every stream of {aggregate} behind"),
+        })) => format!("{component} on every stream of {aggregate} behind"),
     }
 }
 
 /// A catch-up refused before a kernel was asked, `cause` the store's that could
 /// not be opened: logged as every act is.
-pub fn catch_up_unopened(component: &str, scope: &Scope, cause: StoreError) -> CatchUpError {
+pub fn catch_up_unopened(
+    component: &str,
+    scope: Option<&Scope>,
+    cause: StoreError,
+) -> CatchUpError {
     let refused = unavailable(cause);
-    log::Act::asked(log::CATCH_UP, asked_for(component, scope)).failed(&refused);
+    log::Act::asked(log::CATCH_UP, asked_for(component, scope)).failed(refused.code().as_ref());
     refused
 }
 

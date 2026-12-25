@@ -64,7 +64,8 @@
 //!   what the handler needs is away and it is handed again after its retry
 //!   delay, at warn for the few quick tries and at error from then on).
 //!
-//! - an operator's act, a catch-up, once it has ended (MANAGE-ANSWER-001),
+//! - an operator's act, a catch-up or dead letters put back, once it has ended
+//!   (MANAGE-ANSWER-001),
 //!   done or not: one line, at info under [`ACTS`], naming the act ([`ACT`]),
 //!   what it was asked for ([`ASKED`]) and what it came to ([`OUTCOME`]): how
 //!   many ended how, `not_done` those its caller left undone, `none` where
@@ -127,12 +128,14 @@ pub const CHILD: &str = "angzarr_embedded::child";
 /// The event handler that tells of it, by name.
 pub const SUBSCRIPTION: &str = "subscription";
 
-/// The field naming an operator's act: [`CATCH_UP`].
+/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`].
 pub const ACT: &str = "act";
 /// The field naming what an act was asked for.
 pub const ASKED: &str = "asked";
 /// A handler's catch-up, asked for ([`Kernel::catch_up`](crate::Kernel::catch_up)).
 pub const CATCH_UP: &str = "catch_up";
+/// Dead letters put back ([`Kernel::put_back`](crate::Kernel::put_back)).
+pub const PUT_BACK: &str = "put_back";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
@@ -424,9 +427,9 @@ impl Act {
         }
     }
 
-    /// It ended with `error`.
-    pub(crate) fn failed(&mut self, error: &dyn Diagnostic) {
-        self.failed = Some(error.code().to_string());
+    /// It ended with the error of the code `code`.
+    pub(crate) fn failed(&mut self, code: &str) {
+        self.failed = Some(code.to_string());
         self.end();
     }
 

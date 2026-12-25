@@ -78,19 +78,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_coordinator::angzarr_coordinator_base::UpcastPages;
+use angzarr_coordinator::angzarr_coordinator_base::{Refusal, UpcastPages};
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
 use angzarr_embedded::{
-    catch_up_unopened, known_edition, CatchUp, CatchUpError, EventStore, Failure, Handled, Kernel,
-    KernelError, Observed, Registry, Sampled, Settings, StateCache, StoreError, StreamRef,
+    catch_up_unopened, known_edition, list_dead_letters, put_back_unopened, CatchUp, CatchUpError,
+    DeadLetterStore, EventStore, Failure, Handled, Kernel, KernelError, Observed, PutBack,
+    Registry, Sampled, Settings, StateCache, StoreError, StreamRef,
 };
 use angzarr_embedded::{Answer, HandledSync};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
+use angzarr_proto_transport_distributed::v1::{ListDeadLettersRequest, ListDeadLettersResponse};
 use angzarr_store_sqlite::SqliteStore;
 use tokio::sync::OnceCell;
 
@@ -241,12 +244,44 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         component: &str,
-        scope: Scope,
+        scope: impl Into<Option<Scope>>,
     ) -> Result<CatchUp<Arc<Observed<R::Store>>>, CatchUpError> {
+        let scope = scope.into();
         let open = self.open_in(key).await;
-        let open = open.map_err(|cause| catch_up_unopened(component, &scope, cause))?;
+        let open = open.map_err(|cause| catch_up_unopened(component, scope.as_ref(), cause))?;
         let store = Arc::clone(&open.store);
         open.kernel.catch_up(store, component, scope).await
+    }
+
+    /// The page of the dead letters in the store of `key` that `request` asks
+    /// for ([`list_dead_letters`]).
+    pub async fn dead_letters(
+        &self,
+        key: &R::Key,
+        request: &ListDeadLettersRequest,
+    ) -> Result<ListDeadLettersResponse, CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        let open = self.open_in(key).await.map_err(|cause| cause.coded())?;
+        list_dead_letters(&*open.store, request).await
+    }
+
+    /// The dead letters in the store of `key` that `which` names, put back, each
+    /// told of as it ends ([`Kernel::put_back`], [`PutBack::next`]). What it
+    /// answers borrows nothing of the App, and ends with [`App::shutdown`].
+    pub async fn put_back(
+        &self,
+        key: &R::Key,
+        which: Option<Which>,
+    ) -> Result<PutBack<Arc<Observed<R::Store>>>, CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| put_back_unopened(which.as_ref(), cause))?;
+        let store = Arc::clone(&open.store);
+        open.kernel.put_back(store, which).await
     }
 
     /// Where the application's streams are kept.

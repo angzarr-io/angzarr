@@ -1,23 +1,35 @@
 //! An operator's calls over a real connection: what the wire has them say of
 //! what the application did, and that a caller who leaves ends what he asked.
 
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
-use angzarr_embedded::testing::MemoryStore;
+use angzarr_embedded::angzarr_ports::BoxFuture;
+use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
+use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{Cover, Uuid};
+use angzarr_embedded::Registry;
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto::google::rpc::Code;
+use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::dead_letter_queue_service_client::DeadLetterQueueServiceClient;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
+use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
+use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpBehind, CatchUpOutcome, CatchUpRequest, GetRuntimeReadinessRequest, StreamCatchUp,
+    CatchUpBehind, CatchUpOutcome, CatchUpRequest, GetRuntimeReadinessRequest, Handled,
+    ListDeadLettersRequest, ReplayDeadLettersRequest, StreamCatchUp,
 };
 use tonic::transport::{Channel, Endpoint};
 
 use super::serve_admin;
-use crate::served::tests::{command, cover, table_app, TableApp, SEAT, SUMMARY};
+use crate::served::tests::{
+    app_on, command, cover, descriptor_of, summary_descriptor, table_app, Table, TableApp, SEAT,
+    SUMMARY,
+};
 
 type Admin = ReadinessAdminServiceClient<Channel>;
 
@@ -47,21 +59,21 @@ fn behind(aggregate: Option<&str>) -> Scope {
     Scope::Behind(CatchUpBehind { aggregate })
 }
 
+/// Table `n` seated, and all that led to.
+async fn seated(app: &TableApp, n: u8) {
+    let sampled = Samples::starting_at(1).next_sample();
+    let handled = app.handle(command(n, SEAT), &sampled).await;
+    handled.expect("seated");
+    app.quiet().await;
+}
+
 /// Why (C-1216, C-1217): an operator reads on the wire what became of each
 /// stream; and a call that finds nothing to do ends, with no answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backfill_is_answered_stream_by_stream() {
-    let store = MemoryStore::new();
-    let app = table_app(store.clone()).await;
-    let writes = async |n| {
-        let sampled = angzarr_embedded::testing::Samples::starting_at(1).next_sample();
-        app.handle(command(n, SEAT), &sampled)
-            .await
-            .expect("seated");
-    };
-    writes(1).await;
-    writes(2).await;
-    app.quiet().await;
+    let app = table_app(MemoryStore::new()).await;
+    seated(&app, 1).await;
+    seated(&app, 2).await;
     let (_running, channel) = administered(&app).await;
     let mut admin = Admin::new(channel);
 
@@ -131,4 +143,72 @@ async fn the_runtimes_readiness_is_answered_beside_it() {
     let asked = admin.get_runtime_readiness(GetRuntimeReadinessRequest {});
     let readiness = asked.await.expect("answered").into_inner();
     assert_eq!(readiness, app.runtime_readiness());
+}
+
+/// The table's summary, which fails until it is mended.
+struct Broken(Arc<AtomicBool>);
+
+impl ProjectorService for Broken {
+    fn project<'a>(
+        &'a self,
+        _: &'a ProjectRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        let mended = match self.0.load(SeqCst) {
+            true => Ok(ProjectResponse::default()),
+            false => Err(CodedError::bug("summary-broken", [])),
+        };
+        Box::pin(std::future::ready(mended))
+    }
+}
+
+/// Why (C-1900, C-1029, C-1030): what an operator reads on the wire is all he
+/// has to decide by: the letter whole, what became of it, and why a call did
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn dead_letters_are_listed_and_put_back_over_the_wire() {
+    let mended = Arc::new(AtomicBool::new(false));
+    let mut registry = Registry::new();
+    let table = registry.command_handler("table", Table, descriptor_of("table"));
+    table.expect("registers");
+    let summary = Broken(Arc::clone(&mended));
+    let summary = registry.described_projector(summary_descriptor(&["table"]), summary);
+    summary.expect("registers");
+    let app = app_on(MemoryStore::new(), registry).await;
+    seated(&app, 1).await;
+    let (_running, channel) = administered(&app).await;
+    let mut admin = DeadLetterQueueServiceClient::new(channel);
+
+    let listed = admin.list_dead_letters(ListDeadLettersRequest::default());
+    let listed = listed.await.expect("listed").into_inner();
+    let [letter] = &listed.dead_letters[..] else {
+        panic!("one: {listed:?}");
+    };
+    assert_eq!((&*letter.handler, letter.failures), (SUMMARY, 1));
+    let event = letter.rejected_events.as_ref().expect("its event");
+    assert_eq!(event.cover, Some(cover(1)));
+
+    mended.store(true, SeqCst);
+    let asks = |which| ReplayDeadLettersRequest { which };
+    let told = admin.replay_dead_letters(asks(Some(Which::Id(letter.id))));
+    let mut told = told.await.expect("answered").into_inner();
+    let one = told.message().await.expect("one").expect("one");
+    assert_eq!(one.id, letter.id);
+    assert_eq!(one.outcome, Some(Outcome::Handled(Handled {})));
+    assert_eq!(told.message().await.expect("its end"), None);
+
+    for (which, code) in [
+        (Some(Which::Id(letter.id)), Code::NotFound),
+        (None, Code::InvalidArgument),
+    ] {
+        let refused = admin.replay_dead_letters(asks(which)).await;
+        assert_eq!(from_status(&refused.expect_err("refused")).code, code);
+    }
+    let garbage = ListDeadLettersRequest {
+        page_token: "garbage".to_string(),
+        ..ListDeadLettersRequest::default()
+    };
+    let refused = admin.list_dead_letters(garbage).await.expect_err("refused");
+    let refused = from_status(&refused);
+    assert_eq!(refused.key, "ANGZARR_REASON_DEAD_LETTER_QUERY_INVALID");
 }

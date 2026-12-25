@@ -275,4 +275,4 @@ async fn first(mut one: BoxFuture<'_, ()>, mut other: BoxFuture<'_, ()>) {
 
 #[cfg(test)]
 #[path = "event_handlers.test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -110,6 +110,7 @@ mod catalog;
 mod check;
 mod codec;
 mod coordinator;
+mod dead_letters;
 mod digest;
 mod error;
 mod event_handler;
@@ -209,8 +210,8 @@ pub use angzarr_proto;
 /// it, which every call of a service is given.
 pub use angzarr_proto::{CodedError, Deadline};
 /// angzarr's distributed transport's messages (`io.angzarr.transport.distributed.v1`),
-/// re-exported: the in-process [`Kernel::catch_up`] takes and
-/// answers its service's messages, so an application names the copy the kernel is
+/// re-exported: the in-process [`Kernel::catch_up`], [`list_dead_letters`] and
+/// [`Kernel::put_back`] take and answer their services' messages, so an application names the copy the kernel is
 /// built on.
 pub use angzarr_proto_transport_distributed;
 /// An aggregate's coordinator's service, generated from the spec: what
@@ -245,6 +246,7 @@ pub use codec::MessageCodec;
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.
 pub use coded_diagnostic;
+pub use dead_letters::{list_dead_letters, put_back_unopened, PutBack};
 pub use digest::Folded;
 pub use error::{
     class, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, UpcastError,

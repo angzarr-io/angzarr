@@ -22,8 +22,22 @@ const HOUR: Duration = Duration::from_secs(3600);
 
 impl World {
     /// Its handlers, running.
-    async fn running(&self) -> EventHandlers {
+    pub(crate) async fn running(&self) -> EventHandlers {
         self.telling(Arc::new(|_: &Report<'_>| {})).await
+    }
+
+    /// Its handlers, running over `store`, which is its own underneath.
+    pub(crate) async fn running_over<S>(&self, store: &Arc<S>) -> EventHandlers
+    where
+        S: crate::Store + crate::CommitNotify + 'static,
+    {
+        let on = OnTasks {
+            spawn: &Tasks,
+            retry: RETRY,
+            conditions: &self.unwritable,
+            told: Arc::new(|_: &Report<'_>| {}),
+        };
+        EventHandlers::start(&self.kernel, store, &on)
     }
 
     /// Its handlers, running, what they report told to `told`.
@@ -78,7 +92,7 @@ impl World {
 }
 
 /// A handler at its work until it is let go.
-fn busy(of: &Scripted) -> Arc<tokio::sync::Notify> {
+pub(crate) fn busy(of: &Scripted) -> Arc<tokio::sync::Notify> {
     let gate = Arc::new(tokio::sync::Notify::new());
     of.0.lock().unwrap().busy = Some(Arc::clone(&gate));
     gate
@@ -318,7 +332,7 @@ async fn a_catch_up_answers_each_stream_before_the_next_is_begun() {
 }
 
 /// Account 2, opened.
-async fn open_second(world: &World) {
+pub(crate) async fn open_second(world: &World) {
     use crate::toys::Edit as _;
     use crate::Payload as _;
     let opened = crate::toys::AccountCmd::Open.to_any();
@@ -339,13 +353,7 @@ async fn a_catch_up_ends_with_what_is_away_and_keeps_what_is_done() {
     world.commit(1).await;
     open_second(&world).await;
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
-    let on = OnTasks {
-        spawn: &Tasks,
-        retry: RETRY,
-        conditions: &world.unwritable,
-        told: Arc::new(|_: &Report<'_>| {}),
-    };
-    let _handlers = EventHandlers::start(&world.kernel, &store, &on);
+    let _handlers = world.running_over(&store).await;
     // The first stream's step lands; the disk is gone at the second's.
     let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
     let lost = crate::StoreError::Lost { cause: gone };

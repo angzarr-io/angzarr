@@ -16,8 +16,9 @@
 //!   store, every page it answers upcast through the application's own
 //!   upcasters, as the kernel's readers' are, serving each
 //!   aggregate as far as the [`Exposure`] it is given says: the App's.
-//! - [`serve_admin`]: what an operator calls, `ReadinessAdminService`,
-//!   on a server of its own: no gate stands before it.
+//! - [`serve_admin`]: what an operator calls, `ReadinessAdminService` and
+//!   `DeadLetterQueueService`, on a server of its own: no gate stands before
+//!   them.
 //! - [`coded`]: a kernel failure as the edge answers it.
 //! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
 //!   command-handler, event-query and event-stream services
@@ -28,8 +29,8 @@
 //! angzarr-coordinator-grpc (the edge and its server), angzarr-embedded (the
 //! kernel's vocabulary), angzarr-embedded-host (the application served and
 //! its upcasters), angzarr-reads (the read engine), and, for an operator's
-//! calls, angzarr-proto-status (a failure as a gRPC status), tonic (the service's
-//! trait) and futures-util (an answer given one by one, with no task of its own).
+//! calls, angzarr-proto-status (a failure as a gRPC status), tonic (the services'
+//! traits) and futures-util (an answer given one by one, with no task of its own).
 
 use std::sync::Arc;
 
