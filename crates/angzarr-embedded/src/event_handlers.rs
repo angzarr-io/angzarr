@@ -24,6 +24,7 @@ use std::time::Duration;
 use angzarr_bus::event_hub::{
     self, Called, Events, Hub, Parts, Saved, Stopping, StreamKey, Turned, Unhandled,
 };
+use angzarr_bus::StopHandle;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, MaybeSend, MaybeSync, Opaque, Spawn, Store, StoreError, Time,
@@ -63,6 +64,9 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
+
+    /// [`Hub::cut`]; none, it was stopped.
+    fn cut(&self) -> Option<StopHandle>;
 
     /// Its tasks ended: a step that runs finishes, and no other begins. What
     /// it owes is then to be marked. Nothing, once it was stopped.
@@ -114,6 +118,10 @@ impl<S: Store + 'static> Runs for Running<S> {
 
     fn quiet(&self) -> BoxFuture<'static, u64> {
         self.hub(|hub| Box::pin(hub.quiet()), now(0))
+    }
+
+    fn cut(&self) -> Option<StopHandle> {
+        self.hub(|hub| Some(hub.cut()), None)
     }
 
     fn stop(&self) -> BoxFuture<'static, Option<Marking>> {
@@ -353,14 +361,18 @@ impl EventHandlers {
     }
 
     /// Stop. What is pending is handed out, and what that leads to, for no
-    /// longer than `within`; then each handler finishes the steps it is in, and
+    /// longer than `within`; then the steps still running are cut off, which a
+    /// step handed again makes good, its messages under the same ids; and
     /// what is still owed is marked, and named. Nothing more is begun where
     /// `within` is zero.
     pub async fn shutdown(self, within: Duration) -> Vec<Pending> {
+        let time = Arc::clone(&self.time);
         if !within.is_zero() {
-            let time = Arc::clone(&self.time);
             first(Box::pin(self.quiet()), time.sleep(within)).await;
         }
+        // Whatever ended the wait, what runs now had its time.
+        let steps = self.running.iter().filter_map(|(_, runs)| runs.cut());
+        steps.for_each(|steps| steps.fire());
         let mut stopped = Vec::with_capacity(self.running.len());
         for (name, runs) in &self.running {
             stopped.push((name, runs.stop().await));

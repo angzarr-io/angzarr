@@ -112,6 +112,7 @@ use super::store::StreamRef;
 use super::store::{Advance, Parking, Store, StoreError, StorePort};
 use super::stream::Stream;
 use super::sync::Waited;
+use super::wedge::Yielded;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
@@ -1254,7 +1255,14 @@ impl<'k> Run<'k> {
         let mut moves = Moves::Held;
         while let Some(order) = due.pop_front() {
             match self.output(port, (policy, event), &order).await {
-                Ok(answered) => due.extend(answered),
+                Ok(answered) => {
+                    if !answered.is_empty() {
+                        // A target may move for ever (ruling 410): a stop, and
+                        // whatever else has this thread, gets its turn.
+                        Yielded::default().await;
+                    }
+                    due.extend(answered);
+                }
                 Err((failure, moved)) => {
                     moves = moves.max(moved);
                     failed = Some(keep_failure(failed, failure));

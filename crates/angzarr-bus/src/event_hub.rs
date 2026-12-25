@@ -505,6 +505,12 @@ impl<H: Handler> Hub<H> {
         attached(feed, taker, self.stopped.clone())
     }
 
+    /// What cuts off the steps that run, for a host whose time for the stop is
+    /// up ([`Running::cut`]): their events are owed as before.
+    pub fn cut(&self) -> StopHandle {
+        self.running.cut()
+    }
+
     /// Stop the handler: from this call on no message is taken; a step that
     /// runs finishes, and no other begins. The future ends with the tasks.
     /// Nothing is marked yet.

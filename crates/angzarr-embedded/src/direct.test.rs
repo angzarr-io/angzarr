@@ -858,6 +858,40 @@ async fn each_command_of_an_answer_to_a_moved_target_keeps_an_id_of_its_own() {
     assert_eq!(world.stands(1), at_rest(1));
 }
 
+// ---------------------------------------------------------------- the stop
+
+/// Why (ruling 410, bus-design "An orderly stop"): the host allows a stop so
+/// much time and then ends. A target that never answers, or one that moves
+/// each time a handler has decided again, would keep the process up for ever.
+/// The step is cut off: its event is not handled, and its messages have the
+/// same ids the next time.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_in_time_whatever_the_target_does() {
+    let moving = || {
+        let ahead = |at| expecting(at, does("stock", 7, 10));
+        // Whatever the stock is at, the policy expects one more.
+        Rule::new((POLICY, "order"), move |_, _| vec![ahead(1)])
+            .refused(move |refused| vec![ahead(told(refused).1 + 1)])
+    };
+    for (rule, does) in [(noting(), Does::Hangs), (moving(), Does::Takes)] {
+        let world = World::of([rule]);
+        world.desk.answers(&cover("stock", 7), [does]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        let stopping = live.handlers.shutdown(HOUR);
+        // A policy that is told of a move at once, again and again, leaves no
+        // task waiting, and the clock stands: it is moved here.
+        let passing = async {
+            tokio::task::yield_now().await;
+            tokio::time::advance(HOUR).await;
+        };
+        let (left, ()) = tokio::join!(stopping, passing);
+        assert_eq!(left.len(), 1, "{does:?}: it says what is left");
+        assert_eq!(world.stands(1).next, 0, "{does:?}");
+        assert_eq!(world.recorded("stock", 7), [], "{does:?}");
+    }
+}
+
 // ------------------------------------------------------------ there and back
 
 /// How often a message goes on to the other aggregate.

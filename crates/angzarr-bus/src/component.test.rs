@@ -489,6 +489,40 @@ fn a_stop_names_the_streams_it_leaves_and_why() {
     assert_eq!(rig.pool.live(), 0);
 }
 
+/// Why: a host gives a stop so much time and no more. A step that waits for
+/// something that never comes, a book's or a call's, is dropped then: its
+/// caller hears that the component stopped, and its stream is still owed.
+#[test]
+fn a_stop_whose_time_is_up_drops_the_steps_that_run_and_owes_their_streams() {
+    let (running, mut rig) = Rig::new(2, 1);
+    rig.gated.book(Book::Waits(9));
+    rig.wrote(1, 3);
+    let mut calls = [2, 3].map(|n| {
+        let mut call = rig.client.call(ledger(n), n.into(), Deadline::NONE);
+        assert!(poll_once(&mut call).is_pending());
+        call
+    });
+    rig.run();
+    let cut = running.cut();
+    let stopped = rig.pool.spawn_watched(running.stop());
+    rig.run();
+    assert!(stopped.take().is_none(), "it waits for its steps");
+
+    cut.fire();
+    rig.run();
+    let left = stopped.take().expect("it waits no longer").unhandled;
+    let owed: Vec<_> = left.iter().map(|b| (&b.stream, b.head)).collect();
+    assert_eq!(owed, [(&ledger(1), 3)]);
+    assert_eq!(rig.gated.dropped(), [2], "the call begun, with the book");
+    calls.each_mut().into_iter().for_each(|call| {
+        let std::task::Poll::Ready(answer) = poll_once(call) else {
+            panic!("its caller waits for nothing");
+        };
+        assert_stopped(Some(answer));
+    });
+    assert_eq!(rig.pool.live(), 0);
+}
+
 /// Why: a host that drops the component without stopping it (an error on its
 /// way up) must not leave its tasks running with nobody to stop them. A
 /// client still held does not keep it alive: it is told.

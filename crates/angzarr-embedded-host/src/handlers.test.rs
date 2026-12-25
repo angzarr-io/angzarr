@@ -323,7 +323,8 @@ async fn an_app_shut_down_lets_its_store_go() {
 }
 
 /// Why: work a stop cuts off was named nowhere, and a stream with no later
-/// event kept it for good. The step that runs finishes; the event behind it is
+/// event kept it for good. With no time given, the step that runs is cut off;
+/// its event and the one behind it are
 /// left, marked, logged in one line for the component, and told to the host.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_warns_of_what_it_left_undone() {
@@ -347,20 +348,14 @@ async fn a_stop_warns_of_what_it_left_undone() {
     seat(&app, 1).await;
     begun(&view, 1).await;
     seat(&app, 2).await;
-    let mut stopping = std::pin::pin!(logged.during(app.shutdown(Duration::ZERO)));
-    // Told to stop with the first event at its work.
-    let begun = std::future::poll_fn(|cx| {
-        std::task::Poll::Ready(std::future::Future::poll(stopping.as_mut(), cx).is_pending())
-    });
-    assert!(begun.await, "the step that runs is waited for");
-    gate.notify_one();
-    let stopped = stopping.await;
+    // Told to stop with the first event at its work, which nothing ends.
+    let stopped = logged.during(app.shutdown(Duration::ZERO)).await;
 
     assert_eq!(view.seen().len(), 1, "no other step begins");
     let [left] = &stopped.pending[..] else {
         panic!("one stream: {:?}", stopped.pending);
     };
-    assert_eq!((left.from, left.head), (Some(1), 2));
+    assert_eq!((left.from, left.head), (Some(0), 2));
     assert!(left.saved && !left.known && left.held.is_none(), "{left:?}");
     assert_eq!(*told.lock().unwrap(), stopped.pending);
     let warned = logged.of(angzarr_embedded::log::BUS);

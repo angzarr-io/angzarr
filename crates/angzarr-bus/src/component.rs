@@ -54,7 +54,8 @@
 //! - **A stop** ([`Running::stop`]) refuses new calls from the moment it is
 //!   asked, answers the calls already accepted, lets a book being handed
 //!   finish, starts no other, and names what is left ([`Stopped`]). It gives
-//!   the follower back, for what is committed after the component ended.
+//!   the follower back, for what is committed after the component ended. A host
+//!   that waits no longer cuts the steps off ([`Running::cut`]).
 //! - **A panic** in a step ends that step alone, where panics unwind. A call
 //!   is answered `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, caused by
 //!   `ANGZARR_REASON_HANDLER_PANICKED`; a book is held with that error, on
@@ -101,6 +102,7 @@ use futures_channel::{mpsc, oneshot};
 pub use angzarr_proto::Deadline;
 pub use local::LocalClient;
 
+use crate::StopHandle;
 use dispatcher::{Dispatcher, Parts};
 use instance::Instance;
 use local::Reach;
@@ -275,11 +277,13 @@ pub fn start<S: Step>(
     let (notes, noted) = mpsc::unbounded();
     let (end, ended) = oneshot::channel();
     let lost = Arc::new(AtomicUsize::new(0));
+    let (cut, cut_off) = crate::stop();
     let mut instances = Vec::with_capacity(limits.instances.get());
     for place in 0..limits.instances.get() {
         let (give, given) = mpsc::unbounded();
         instances.push(give);
-        let instance = Instance::new(place, Arc::clone(&step), notes.clone(), time.clone());
+        let until = (time.clone(), cut_off.clone());
+        let instance = Instance::new(place, Arc::clone(&step), notes.clone(), until);
         spawn.spawn(Box::pin(instance.run(given)));
     }
     let parts = Parts {
@@ -296,6 +300,7 @@ pub fn start<S: Step>(
         reach: Arc::new(Reach::new(name, inbox, time)),
         ended,
         lost,
+        cut,
     }
 }
 
@@ -305,6 +310,8 @@ pub struct Running<Req, Resp> {
     reach: Arc<Reach<Req, Resp>>,
     ended: oneshot::Receiver<Stopped>,
     lost: Arc<AtomicUsize>,
+    /// Cuts off its steps.
+    cut: StopHandle,
 }
 
 impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
@@ -336,6 +343,14 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
         // Refused once the component stops: then it is not waited for.
         self.reach.quiet(ask);
         async move { answered.await.unwrap_or(0) }
+    }
+
+    /// What ends its steps where they are, for a host whose time for a stop is
+    /// up. Fired, a step that runs is dropped, its write begun or not, and any
+    /// that would begin is dropped too: what each was given is owed as before,
+    /// and its caller is answered `ANGZARR_REASON_COMPONENT_STOPPED`.
+    pub fn cut(&self) -> StopHandle {
+        self.cut.clone()
     }
 
     /// Stop it: a call made after this one is refused

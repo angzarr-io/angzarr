@@ -1,7 +1,9 @@
 //! An instance: one task that does what it is given, one thing at a time,
 //! and tells the dispatcher what each came to.
 
+use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
@@ -13,7 +15,7 @@ use futures_channel::oneshot;
 
 use super::lanes::Work;
 use super::{Answered, Asked, Behind, Cancellation, Hold, Outcome, Step};
-use crate::RetryPolicy;
+use crate::{RetryPolicy, Stop};
 
 /// A call an instance is given: what it asks, and where its answer goes.
 pub(super) struct Call<Req, Resp> {
@@ -48,6 +50,8 @@ pub(super) enum Note {
 pub(super) struct Instance<S> {
     step: Arc<S>,
     time: Arc<dyn Time>,
+    /// Fired, no step goes on ([`Running::cut`](super::Running::cut)).
+    cut: Stop,
     end: End,
 }
 
@@ -80,14 +84,19 @@ impl<S: Step> Instance<S> {
         place: usize,
         step: Arc<S>,
         notes: UnboundedSender<Note>,
-        time: Arc<dyn Time>,
+        (time, cut): (Arc<dyn Time>, Stop),
     ) -> Instance<S> {
         let end = End {
             place,
             notes,
             dropped: true,
         };
-        Instance { step, time, end }
+        Instance {
+            step,
+            time,
+            cut,
+            end,
+        }
     }
 
     /// Do what is `given`, until the dispatcher gives no more.
@@ -107,16 +116,19 @@ impl<S: Step> Instance<S> {
     async fn hand(&self, behind: Behind) {
         let hold = behind.hold.clone();
         let handing = Box::pin(async { self.step.hand(behind).await });
-        let handed = ran(handing, |_| false).await;
-        let how = handed.unwrap_or_else(|_| {
-            let failures = hold.as_ref().map_or(0, |hold| hold.failures);
-            Outcome::Held {
-                after: RetryPolicy::default().after(failures, self.time.draw()),
-                error: CodedError::panicked(),
-                target: None,
+        let how = match ran(handing, self.cut_off()).await {
+            Ok(how) => Some(how),
+            Err(Cut::Panicked) => {
+                let failures = hold.as_ref().map_or(0, |hold| hold.failures);
+                Some(Outcome::Held {
+                    after: RetryPolicy::default().after(failures, self.time.draw()),
+                    error: CodedError::panicked(),
+                    target: None,
+                })
             }
-        });
-        self.free(Some(how));
+            Err(Cut::Left) => None,
+        };
+        self.free(how);
     }
 
     async fn call(&self, stream: Cover, hold: Option<Hold>, call: Call<S::Request, S::Response>) {
@@ -134,8 +146,10 @@ impl<S: Step> Instance<S> {
             cancellation: cancellation.clone(),
         };
         let answering = Box::pin(async { self.step.call(asked).await });
-        let left =
-            |cx: &mut Context<'_>| !cancellation.is_closed() && reply.poll_canceled(cx).is_ready();
+        let mut cut = self.cut_off();
+        let left = |cx: &mut Context<'_>| {
+            cut(cx) || !cancellation.is_closed() && reply.poll_canceled(cx).is_ready()
+        };
         let (answer, how) = match ran(answering, left).await {
             Ok(Answered { answer, outcome }) => (Some(answer), outcome),
             Err(Cut::Panicked) => (Some(Err(CodedError::panicked())), None),
@@ -148,6 +162,12 @@ impl<S: Step> Instance<S> {
         }
     }
 
+    /// Whether the steps are cut off; the step's task is woken when they are.
+    fn cut_off(&self) -> impl FnMut(&mut Context<'_>) -> bool {
+        let mut cut = self.cut.fired();
+        move |cx| Pin::new(&mut cut).poll(cx).is_ready()
+    }
+
     fn free(&self, how: Option<Outcome>) {
         let place = self.end.place;
         self.end.note(Note::Free { place, how });
@@ -156,7 +176,7 @@ impl<S: Step> Instance<S> {
 
 /// Why a step did not come to its end.
 pub(super) enum Cut {
-    /// Its caller left.
+    /// Its caller left, or it was cut off.
     Left,
     /// It panicked. The message is the panic hook's, the host's.
     Panicked,
