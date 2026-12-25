@@ -34,7 +34,7 @@ use std::fmt;
 use std::ops::Deref;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
-use angzarr_ports::{DeadLetterStore, ListStreams, Processed};
+use angzarr_ports::{ListStreams, Processed};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
@@ -233,7 +233,7 @@ impl Kernel {
     ) -> Result<CatchUp<P>, CatchUpError>
     where
         P: Deref,
-        P::Target: Store + ListStreams + Processed + DeadLetterStore + Sized,
+        P::Target: Store + ListStreams + Processed + Sized,
     {
         let scope = scope.into();
         let mut act = log::Act::asked(log::CATCH_UP, asked_for(component, scope.as_ref()));
@@ -348,7 +348,7 @@ pub struct CatchUp<P> {
 impl<P> CatchUp<P>
 where
     P: Deref,
-    P::Target: Store + Processed + DeadLetterStore + Sized,
+    P::Target: Store + Processed + Sized,
 {
     /// The next stream's end, once it has ended; none, once each has. An error
     /// is the call's, and ends it.

@@ -87,7 +87,6 @@ struct Readiness<R: Stores> {
 impl<R> ReadinessAdminService for Readiness<R>
 where
     R: Stores<Key = ()> + 'static,
-    R::Store: DeadLetterStore,
 {
     async fn list_component_readiness(
         &self,

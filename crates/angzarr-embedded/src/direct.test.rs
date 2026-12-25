@@ -1145,7 +1145,6 @@ where
         + crate::CommitNotify
         + crate::ListStreams
         + crate::Processed
-        + crate::DeadLetterStore
         + 'static,
 {
     let world = World::of(to_and_fro());
