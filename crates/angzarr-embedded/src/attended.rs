@@ -12,8 +12,8 @@ use angzarr_bus::event_hub::StreamKey;
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, CommitSignal, Follower, ListStreams, Processed, Spawn, Time,
-    Touched, UnixTime,
+    Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, Follower, ListStreams,
+    Processed, Spawn, Time, Touched, UnixTime,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
@@ -269,9 +269,15 @@ impl Attended {
 }
 
 /// A store an operator's calls are made over.
-pub trait Managed: Store + ListStreams + Processed + CommitNotify + Clone + 'static {}
+pub trait Managed:
+    Store + ListStreams + Processed + DeadLetterStore + CommitNotify + Clone + 'static
+{
+}
 
-impl<S> Managed for S where S: Store + ListStreams + Processed + CommitNotify + Clone + 'static {}
+impl<S> Managed for S where
+    S: Store + ListStreams + Processed + DeadLetterStore + CommitNotify + Clone + 'static
+{
+}
 
 impl std::ops::Deref for Attended {
     type Target = Kernel;

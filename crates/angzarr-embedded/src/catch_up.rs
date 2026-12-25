@@ -26,15 +26,17 @@
 //! ([`CatchUpError::Away`]), and what is done stays done.
 //!
 //! It asks for one event at a time, so a caller that leaves, dropping the
-//! [`CatchUp`], ends the call after the event in hand. It is an operator's
-//! act: one line of the log says what it came to (`crate::log::ACTS`).
+//! [`CatchUp`], ends the call after the event in hand; but a stream on which
+//! the handler has a dead letter is handled to its end, as when the letter is
+//! put back ([`Kernel::put_back`]), for nothing else would bring what is behind
+//! the letter. It is an operator's act: one line of the log says what it came to (`crate::log::ACTS`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::ops::Deref;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
-use angzarr_ports::{ListStreams, Processed};
+use angzarr_ports::{DeadLetterStore, ListStreams, Processed};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
@@ -233,7 +235,7 @@ impl Kernel {
     ) -> Result<CatchUp<P>, CatchUpError>
     where
         P: Deref,
-        P::Target: Store + ListStreams + Processed + Sized,
+        P::Target: Store + ListStreams + Processed + DeadLetterStore + Sized,
     {
         let scope = scope.into();
         let mut act = log::Act::asked(log::CATCH_UP, asked_for(component, scope.as_ref()));
@@ -318,31 +320,6 @@ impl Kernel {
     }
 }
 
-/// The running handler `runs`, `name`, asked for `stream`'s events from `from`
-/// on, below `head`, one at a time, and no more: its turns on the stream are the
-/// ones an event of it brings, so it is handed nothing beside them. How the last
-/// turn ended; none, there was none to hand.
-///
-/// # Errors
-///
-/// What the handler needs is away, or its process stops.
-async fn handed(
-    (runs, name): (&dyn Runs, &str),
-    stream: &StreamKey,
-    (from, head): (u64, u64),
-) -> Result<Option<Turned>, CodedError> {
-    let (mut at, mut last) = (from, None);
-    while at < head {
-        let turned = runs.backfill(stream, at).await?.turned;
-        let turned = ended(name, turned)?;
-        let Turned::To { next } = turned else {
-            return Ok(Some(turned));
-        };
-        (at, last) = (next, Some(turned));
-    }
-    Ok(last)
-}
-
 /// How a turn of the handler `name` ended, for an operator's call.
 ///
 /// # Errors
@@ -358,7 +335,8 @@ pub(crate) fn ended(name: &str, turned: Turned) -> Result<Turned, CodedError> {
 
 /// A catch-up asked for ([`Kernel::catch_up`]), stream by stream. No task runs
 /// it: a stream is caught up while [`CatchUp::next`] is polled. Dropped, it ends
-/// after the event in hand, and what was handed stays handled.
+/// after the event in hand, and what was handed stays handled; a stream the
+/// handler has a dead letter on is handled to its end.
 #[must_use = "a stream is caught up only while `next` is polled"]
 pub struct CatchUp<P> {
     kernel: Kernel,
@@ -373,7 +351,7 @@ pub struct CatchUp<P> {
 impl<P> CatchUp<P>
 where
     P: Deref,
-    P::Target: Store + Processed + Sized,
+    P::Target: Store + Processed + DeadLetterStore + Sized,
 {
     /// The next stream's end, once it has ended; none, once each has. An error
     /// is the call's, and ends it.
@@ -406,8 +384,7 @@ where
             return Err(CatchUpError::Away(stopped(name)));
         };
         let stream = StreamKey::try_from(&cover).map_err(unavailable)?;
-        let turned = handed((&*runs, name), &stream, (from, head)).await;
-        let turned = turned.map_err(CatchUpError::Away)?;
+        let turned = self.handed(&*runs, &stream, (from, head)).await?;
         let position = port.position(name, &cover).await.map_err(unavailable)?;
         let outcome = match &turned {
             None => CatchUpOutcome::Level,
@@ -424,6 +401,40 @@ where
             done: self.total + 1 - self.streams.len() as u64,
             total: self.total,
         })
+    }
+
+    /// The running handler `runs` asked for `stream`'s events from `from` on,
+    /// below `head`, one at a time, and no more: its turns on the stream are the
+    /// ones an event of it brings, so it is handed nothing beside them. How the
+    /// last turn ended; none, there was none to hand.
+    ///
+    /// Where it has a dead letter on the stream it is told of the stream, as a
+    /// letter put back is ([`Kernel::put_back`]): whoever told of the events
+    /// behind the letter was answered under it, and nothing else brings them
+    /// once it is gone. Looked at before each event, for a commit's turn may
+    /// leave one meanwhile.
+    async fn handed(
+        &self,
+        runs: &dyn Runs,
+        stream: &StreamKey,
+        (from, head): (u64, u64),
+    ) -> Result<Option<Turned>, CatchUpError> {
+        let name = &*self.component;
+        let (mut at, mut last) = (from, None);
+        while at < head {
+            let letter = (self.store).letters(Some(name), Some(stream.at()), None, 1);
+            let turned = match letter.await.map_err(unavailable)?.is_empty() {
+                true => runs.backfill(stream, at).await.map(|called| called.turned),
+                false => Ok(runs.tell(stream, head).await),
+            };
+            let turned = turned.and_then(|turned| ended(name, turned));
+            let turned = turned.map_err(CatchUpError::Away)?;
+            let Turned::To { next } = turned else {
+                return Ok(Some(turned));
+            };
+            (at, last) = (next, Some(turned));
+        }
+        Ok(last)
     }
 }
 

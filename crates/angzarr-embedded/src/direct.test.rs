@@ -1390,7 +1390,12 @@ fn to_and_fro() -> [Rule; 2] {
 /// other to be there too, before either target answers.
 async fn chains_that_cross_end<S>(store: Arc<S>)
 where
-    S: crate::Store + crate::CommitNotify + crate::ListStreams + crate::Processed + 'static,
+    S: crate::Store
+        + crate::CommitNotify
+        + crate::ListStreams
+        + crate::Processed
+        + crate::DeadLetterStore
+        + 'static,
 {
     let world = World::of(to_and_fro());
     let streams = [cover("order", 1), cover("stock", 1)];

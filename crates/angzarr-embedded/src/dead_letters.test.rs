@@ -13,7 +13,7 @@ use angzarr_proto::v1::dead_letter_failure::Why;
 use angzarr_proto::v1::DeadLetterFailure;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::{
-    Handled, ListDeadLettersRequest, ReplayedDeadLetter,
+    catch_up_request::Scope, Handled, ListDeadLettersRequest, ReplayedDeadLetter,
 };
 
 use super::{list_dead_letters, Which};
@@ -272,6 +272,71 @@ async fn a_letter_handled_meanwhile_is_told_so_though_the_next_event_is_held() {
     assert_eq!(waits.next().await, Some(Ok(handled(&letter))));
 }
 
+/// Why (C-1900): who told of the events behind a letter was answered under it.
+/// Once a catch-up clears it nothing stands for them, so they are the stream's
+/// to its end, whether its operator leaves or what the next one needs is away:
+/// else they would wait for an event that may never come, and no list show them.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_that_clears_a_letter_leaves_nothing_behind_it() {
+    for leaves in [true, false] {
+        let (view, world, _) = failed_once([]).await;
+        let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+        let handlers = world.running_over(&store).await;
+        let gate = busy(&view);
+        let stream = Scope::Stream(account());
+        let caught = (world.kernel).catch_up(&*store, PROJECTOR, stream).await;
+        let mut caught = caught.expect("answered");
+        // The clock moves once every task waits: the handler is at its event.
+        let waited = tokio::time::timeout(HOUR, caught.next()).await;
+        assert!(waited.is_err(), "it is at the letter's");
+        view.0.lock().unwrap().busy = None;
+        if leaves {
+            drop(caught);
+            gate.notify_one();
+        } else {
+            let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
+            let lost = crate::StoreError::Lost { cause: gone };
+            store.fail([Fault::Sound, Fault::Error(lost)]);
+            gate.notify_one();
+            caught.next().await.expect("why").expect_err("away");
+        }
+        handlers.quiet().await;
+        assert_eq!(world.position(PROJECTOR), 3, "leaves: {leaves}");
+        assert_eq!(world.letters(), []);
+    }
+}
+
+/// Why (C-1900): the same of a letter that came while the catch-up ran: a long
+/// one meets the turns that the stream's new events bring.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_sees_a_letter_that_came_since_it_began() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    for n in 1..=3 {
+        world.commit(n).await;
+    }
+    let handlers = world.running().await;
+    let store = FaultyStore::new(Arc::clone(&world.store));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (shut, at) = (view.clone(), Arc::clone(&gate));
+    store.before_nth(At::Letters, 2, move |store| {
+        failed_on(store, 1);
+        shut.0.lock().unwrap().busy = Some(at);
+    });
+    let stream = Scope::Stream(account());
+    let caught = (world.kernel).catch_up(&store, PROJECTOR, stream).await;
+    let mut caught = caught.expect("answered");
+    let waited = tokio::time::timeout(HOUR, caught.next()).await;
+    assert!(waited.is_err(), "it is at the letter's");
+    assert_eq!(view.handed(), [0, 1]);
+    drop(caught);
+    view.0.lock().unwrap().busy = None;
+    gate.notify_one();
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 1, 2]);
+    assert_eq!(world.letters(), []);
+}
+
 /// Why (C-1153): a handler renamed or removed leaves its letters. Answered as
 /// handled, or taken off, its event is lost with nobody told.
 #[tokio::test(start_paused = true)]
@@ -329,18 +394,23 @@ async fn a_letter_that_another_took_the_place_of_is_not_told_with_its_reason() {
     let mut asked = world.kernel.put_back(&store, which).await;
     let asked = asked.as_mut().expect("answered");
     store.before(At::Letters, |store| {
-        let root = crate::StreamRef::try_from(&account())
-            .expect("a stream")
-            .root;
-        let stream = crate::StreamRef::main("account", root);
         passed(store, 0, 1);
-        let later = angzarr_ports::contract::fails(stream, 1, 1, 7);
-        let failed = angzarr_ports::contract::put_failure(&**store, PROJECTOR, &later);
-        crate::testing::block_on_ready(failed).expect("its letter kept");
+        failed_on(store, 1);
     });
     let told = asked.next().await.expect("one");
     assert!(store.ran(At::Letters));
     assert_eq!(told, Ok(handled(&letter)));
+}
+
+/// Another turn of the handler gives the account's event `sequence` up.
+fn failed_on(store: &MemoryStore, sequence: u64) {
+    let root = crate::StreamRef::try_from(&account())
+        .expect("a stream")
+        .root;
+    let stream = crate::StreamRef::main("account", root);
+    let failure = angzarr_ports::contract::fails(stream, sequence, 1, 7);
+    let failed = angzarr_ports::contract::put_failure(store, PROJECTOR, &failure);
+    crate::testing::block_on_ready(failed).expect("its letter kept");
 }
 
 /// Another copy of the handler goes from `expected` to `next` on the account.

@@ -904,7 +904,9 @@ runs three ways:
   running handler is asked for a turn of the stream, so what a commit hands
   it and what a catch-up does never cross. Each stream's end is told as it
   comes (`CatchUp::next`); it is asked for one event at a time, so a caller who
-  leaves ends the call after the event in hand. Where it is on a stream is its
+  leaves ends the call after the event in hand. A stream it has a dead letter
+  on is handled to its end all the same, as when the letter is put back: whoever
+  told of the events behind the letter was answered under it. Where it is on a stream is its
   own record in the store (`Processed`),
   which a purge never touches: a purged stream keeps its sequences, so the
   projector is handed the stream's tombstone, then what follows it.
