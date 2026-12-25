@@ -873,21 +873,27 @@ async fn bookkeeping_reading_through(error: crate::StoreError) -> Result<(), End
     stepped(&store, &kernel, &served, &opening).await
 }
 
-/// C-1192 and C-1193, decision 14.164 (health.md section 5): a delivery
-/// that meets the store damaged on a read, or lost for good, is never
-/// dead-lettered for it: the failure is the store's, not the handler's (a
-/// damaged store's delivery is held, a lost one's ends the run). Here the reads
-/// that fail are the ledger's stream, loaded for the policy's command.
+/// C-1193, C-1526, decision 14.164 (health.md section 5): a delivery whose
+/// command meets the store lost for good is never dead-lettered for it: the
+/// failure is the store's, for every stream alike. Damage that the command
+/// meets in its target's stream is that target's failure, which no wait mends,
+/// and is not tried again. Here the reads that fail are the ledger's stream,
+/// loaded for the policy's command; the handler's own is C-1192's.
 #[tokio::test]
-async fn a_served_step_meeting_a_store_damaged_or_lost_on_a_read_is_no_failure_of_its_event() {
-    let damaged = crate::StoreError::Damaged {
-        cause: angzarr_ports::Cause::new("toy-damaged", []),
-    };
+async fn a_served_step_whose_target_meets_a_lost_store_is_no_failure_and_one_that_meets_damage_is()
+{
     let lost = crate::StoreError::Lost {
         cause: angzarr_ports::Cause::new("toy-lost", []),
     };
-    for error in [damaged, lost] {
-        let stepped = bookkeeping_reading_through(error.clone()).await;
-        assert!(store_away(&stepped), "{error:?}: {:?}", stepped.err());
-    }
+    let stepped = bookkeeping_reading_through(lost).await;
+    assert!(store_away(&stepped), "{:?}", stepped.err());
+
+    let damaged = crate::StoreError::Damaged {
+        cause: angzarr_ports::Cause::new("toy-damaged", []),
+    };
+    let stepped = bookkeeping_reading_through(damaged).await;
+    let Err(Ended::Failed(tried)) = &stepped else {
+        panic!("not a failure: {:?}", stepped.err());
+    };
+    assert_eq!(tried.tries.get(), 1);
 }

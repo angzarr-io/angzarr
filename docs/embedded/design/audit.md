@@ -863,7 +863,8 @@ kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accep
   position past the event removes it. A start hands nothing (ruling 423).
   What the handler needs being away (the store, an upcaster) is no failure
   of the event: no letter, and the hub holds the stream and tries again by
-  itself.
+  itself. Damage that an output's target meets in the store is that target's
+  failure, not a store that is away.
 - **Re-runs always deduplicate** (see [below](#re-runs)).
 - **Propagating one aggregate into another** (hatpick's list into its draw
   systems) is a policy whose target records the change in its own events.

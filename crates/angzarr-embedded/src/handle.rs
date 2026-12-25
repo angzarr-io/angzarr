@@ -1096,7 +1096,7 @@ impl<'k> Run<'k> {
         (checked, chain): Due,
     ) -> Result<Vec<Due>, Ended> {
         let delivered = checked.identify(self.sampled);
-        let mut tries = turn.tries.tries();
+        let mut tries = turn.tries.sending();
         let returned = loop {
             match self.sent(port, &delivered).await {
                 Ok(None) => return Ok(Vec::new()),

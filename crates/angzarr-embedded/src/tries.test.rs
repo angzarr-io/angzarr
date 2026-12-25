@@ -10,7 +10,9 @@ use super::direct_tests::{
 };
 use crate::angzarr_router::error::Code;
 use crate::toys::cover;
+use crate::StoreError;
 use angzarr_ports::faulty::Fault;
+use angzarr_ports::Cause;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
@@ -195,16 +197,12 @@ async fn a_target_that_fails_for_good_is_sent_the_message_once() {
 /// of the one whose write it is, the handler's or its target's, at once.
 #[tokio::test(start_paused = true)]
 async fn a_write_larger_than_the_store_takes_fails_its_event_at_once() {
-    let too_large = || {
-        let cause = angzarr_ports::Cause::new("test-too-large", []);
-        Fault::Error(crate::StoreError::TooLarge { cause })
-    };
     // The order's own write lands; then the stock's, and the position's.
     for landing in [1, 2] {
         let world = World::usual([noting()]);
         let live = world.started().await;
         let before = std::iter::repeat_n(Fault::Sound, landing);
-        world.store.fail(before.chain([too_large()]));
+        world.store.fail(before.chain([Fault::Error(too_large())]));
         world.records("order", 1, 10).await;
         left_alone(&live).await;
         assert_eq!(world.asked(POLICY), [10], "{landing}");
@@ -216,6 +214,97 @@ async fn a_write_larger_than_the_store_takes_fails_its_event_at_once() {
         left_alone(&live).await;
         assert_eq!(world.recorded("stock", 7), [10, 11], "{landing}: each once");
         assert_eq!(world.letters(), [], "{landing}");
+    }
+}
+
+/// Why (BUS-AWAY-001: the target of a message is not something that every event
+/// needs; C-1526): one damaged stream, which no wait mends, would hold a stream
+/// of every handler that sends to it, for ever and without a letter. It is that
+/// target's failure, at once, and the handler's other streams go on.
+#[tokio::test(start_paused = true)]
+async fn a_damaged_target_stream_is_the_targets_failure() {
+    let unreadable = StoreError::Unreadable {
+        stream: Box::new(cover("stock", 7)),
+        sequence: 0,
+        reason: Cause::new("test-unreadable", []),
+    };
+    for (reads, error) in [(true, unreadable), (true, damaged()), (false, damaged())] {
+        let world = World::usual([noting()]);
+        let live = world.started().await;
+        match reads {
+            // After the order's own, and the policy's of its event.
+            true => world.store.fail_read_with(3, error.clone()),
+            false => (world.store).fail([Fault::Sound, Fault::Error(error.clone())]),
+        }
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.stands_at(1), 0, "{error:?}: not past it");
+        let (sequence, _, failures) = world.letter();
+        assert_eq!((sequence, failures), (0, 1), "{error:?}");
+        assert_eq!(world.alerts(), 1, "{error:?}");
+        world.records("order", 2, 20).await;
+        left_alone(&live).await;
+        assert_eq!(world.stands_at(2), 1, "{error:?}: another stream");
+    }
+}
+
+/// Why (C-1192, BUS-AWAY-001): damage that the handler's own write meets is not
+/// its event's, and a store that is away or lost is so for every stream,
+/// whoever met it: a letter for each event would bury the ones that did fail.
+/// The stream waits, and goes on by itself.
+#[tokio::test(start_paused = true)]
+async fn the_handlers_own_damage_and_a_store_that_is_away_are_no_failure() {
+    let lost = StoreError::Lost {
+        cause: Cause::new("test-lost", []),
+    };
+    let own = vec![Fault::Sound, Fault::Sound, Fault::Error(damaged())];
+    let targets = vec![Fault::Sound, Fault::Error(lost)];
+    // The last is of its own stream, which it is read from.
+    for (writes, read) in [(own, false), (targets, false), (vec![], true)] {
+        let world = World::usual([noting()]);
+        let live = world.started().await;
+        world.store.fail(writes);
+        if read {
+            world.store.fail_read_with(2, damaged());
+        }
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        let writes = world.store.writes();
+        assert!(writes.iter().all(|write| write.failure.is_none()));
+        assert_eq!(world.stands_at(1), 1, "by itself");
+        assert_eq!(world.recorded("stock", 7), [10]);
+    }
+}
+
+/// Why: a letter that the store takes no more than its event cannot be kept, and
+/// nothing can then say that the stream waits but the alerts: with none, the
+/// event would be forgotten.
+#[tokio::test(start_paused = true)]
+async fn a_letter_too_large_to_keep_is_alerted_for_as_long_as_it_is() {
+    let world = World::usual([noting()]);
+    let live = world.started().await;
+    let refused = std::iter::repeat_n(Fault::Error(too_large()), 1000);
+    (world.store).fail(std::iter::once(Fault::Sound).chain(refused));
+    world.records("order", 1, 10).await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(world.letters(), []);
+    assert!(world.alerts() > 10, "{}", world.alerts());
+    world.store.fail([]);
+    left_alone(&live).await;
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// What the store refuses for its size.
+fn too_large() -> StoreError {
+    StoreError::TooLarge {
+        cause: Cause::new("test-too-large", []),
+    }
+}
+
+/// The store says that what it holds is damaged.
+fn damaged() -> StoreError {
+    StoreError::Damaged {
+        cause: Cause::new("test-damaged", []),
     }
 }
 
