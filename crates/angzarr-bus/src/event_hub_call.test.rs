@@ -503,15 +503,15 @@ fn one_round(world: &World) {
     assert_eq!(world.disk.letter(1).map(|letter| letter.failures), Some(1));
 }
 
-/// Why (C-1158): a call about an event recorded during the turn is about one
-/// that the turn never saw. The failed event is handed again for it, and the
-/// call hears of that, not of the turn before.
+/// Why (C-1158): a call about an event recorded once the letter's write has begun
+/// is about the stream's next event. The failed event is handed again for it, and
+/// the call hears of that, not of the turn before.
 #[test]
 fn a_call_about_an_event_the_turn_did_not_see_has_a_turn_of_its_own() {
     let mut world = World::new();
     let hub = world.start(1);
     let (open, gate) = futures_channel::oneshot::channel();
-    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    (world.ledger).next_on(1, Does::GivesUpInTheWrite(gate, "bad-event"));
     world.disk.commit(1, 1);
     world.run();
     world.disk.commit(1, 1);

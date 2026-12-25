@@ -222,7 +222,7 @@ impl Disk {
     }
 
     /// How many letters landed on `stream` so far.
-    fn landed_on(&self, stream: &Cover) -> usize {
+    pub(crate) fn landed_on(&self, stream: &Cover) -> usize {
         let letters = locked(&self.letters);
         letters.iter().filter(|one| *one == stream).count()
     }

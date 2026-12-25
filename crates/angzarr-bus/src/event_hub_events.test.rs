@@ -241,9 +241,10 @@ fn an_event_that_comes_as_the_letter_is_written_has_the_failed_one_tried_again()
     }
 }
 
-/// Why (C-1485): a caller that waited for an event that had come behind one that
-/// failed is told of the failure by the turn that met it: a turn of its own would be a
-/// second round of tries of the same event.
+/// Why (C-2296, C-1485): an event that comes while an earlier one is tried is let
+/// go when that fails for good, whoever waits for it. Its caller is told of the
+/// failure by the turn that met it: a turn of its own would be a second round of
+/// tries of the same event.
 #[test]
 fn a_call_for_an_event_let_go_is_answered_by_the_failure() {
     let mut world = World::one_a_call();
@@ -251,8 +252,8 @@ fn a_call_for_an_event_let_go_is_answered_by_the_failure() {
     (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
     let hub = standing(&world, 5);
     world.disk.commit(1, 1);
-    world.disk.commit(1, 1);
     world.run();
+    world.disk.commit(1, 1);
     let called = hub.call(&key(1), 7, Deadline::NONE);
     let called = world.pool.spawn_watched(called);
     world.run();
@@ -263,12 +264,12 @@ fn a_call_for_an_event_let_go_is_answered_by_the_failure() {
     assert_eq!(world.ledger.books_of(1), [[5]]);
 }
 
-/// Why (C-2296): what was let go behind a letter is given once the letter's event
-/// is handled, whatever has it given again. Told of late, or sent a second time,
-/// that event is in memory alone: taken for all the stream has, it would settle
-/// the letter and leave those behind it waiting, with nothing to show for them.
+/// Why (C-1159, ruling 455): the letter's event that comes again alone, put back
+/// or sent a second time, is given alone and settles the letter. Those that were
+/// let go behind it come with the stream's next event, each once: the hub
+/// remembers nothing of them, not even that there are any.
 #[test]
-fn an_event_that_comes_again_after_its_letter_has_those_behind_it_given() {
+fn an_event_that_comes_again_after_its_letter_is_given_alone() {
     for mut world in kinds() {
         world.ledger.next_on(1, Does::GivesUp("bad-event"));
         world.disk.commit(1, 8);
@@ -279,18 +280,20 @@ fn an_event_that_comes_again_after_its_letter_has_those_behind_it_given() {
         told.wrote(&[wrote(&[event(5), event(6), event(7)])]);
         world.run();
         assert!(world.disk.letter(1).is_some());
+        assert_eq!(holds(&hub), (0, 0));
+
         let again = world.ledger.books_of(1).len();
-        // One that asks for less looks at nothing, and nothing is learnt by it.
-        let called = hub.call(&key(1), 5, Deadline::NONE);
-        let called = world.pool.spawn_watched(called);
-        world.run();
-        let called = called.take().expect("answered").expect("by the step");
-        assert_eq!(called.turned, Turned::To { next: 5 });
         told.wrote(&[wrote(&[event(5)])]);
         world.run();
+        assert_eq!(world.ledger.books_of(1)[again..], [[5]]);
+        assert_eq!(world.disk.letter(1), None);
+        assert_eq!(world.disk.position(1), 6);
+
+        world.disk.commit(1, 1);
+        told.wrote(&[wrote(&[event(8)])]);
+        world.run();
         let books = world.ledger.books_of(1)[again..].concat();
-        assert_eq!(books, [5, 6, 7]);
-        assert_eq!(world.disk.position(1), 8);
+        assert_eq!(books, [5, 6, 7, 8]);
     }
 }
 
@@ -626,7 +629,7 @@ fn an_event_that_comes_between_two_turns_of_a_call_is_let_go_with_the_second() {
     assert!(world.disk.letter(1).is_some());
     let called = called.take().expect("answered").expect("by the step");
     assert_eq!(called.turned, Turned::Stopped(failure("bad-event")));
-    assert_eq!(holds(&hub), (1, 0), "no event, the head alone");
+    assert_eq!(holds(&hub), (0, 0));
 }
 
 // ------------------------------------------------- every order of things
@@ -770,8 +773,8 @@ impl Anything {
         }
     }
 
-    /// Nothing is in the way any more, and what was late comes. A stream with a
-    /// letter, or one that a person left behind, has its next event.
+    /// Nothing is in the way any more, and what was late comes. A stream that had
+    /// a letter, or that a person left behind, has its next event.
     fn ends(&mut self) {
         self.gates.clear();
         for root in [1, 2] {
@@ -785,7 +788,7 @@ impl Anything {
         }
         self.world.run();
         for root in [1, 2] {
-            if self.left.contains(&root) || self.world.disk.letter(root).is_some() {
+            if self.left.contains(&root) || self.world.disk.landed_on(key(root).cover()) > 0 {
                 self.world.disk.commit(root, 1);
                 self.tells(false);
             }
@@ -800,8 +803,9 @@ impl Anything {
 /// together. The tests above force the orders somebody thought of; this forces
 /// thousands that nobody did. That a book runs on from the position is held by
 /// the handler itself, at every book, and by the broker that no message is
-/// answered with nothing saved. Where nothing leaves a stream behind it has no
-/// event more at the end: a turn that was lost would show.
+/// answered with nothing saved. What was let go behind a letter is given by the
+/// stream's next event at the latest. Where nothing leaves a stream behind it has
+/// no event more at the end: a turn that was lost would show.
 #[test]
 fn whatever_happens_every_event_is_given_in_order_and_none_is_lost() {
     for seed in 1..=2_000 {
