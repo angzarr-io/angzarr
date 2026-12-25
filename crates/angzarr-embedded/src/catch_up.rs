@@ -1,36 +1,30 @@
-//! The behind diagnostic and the triggered catch-up, in process
-//! (angzarr-project's `docs/design/readiness-admin.md` §5 and §6; decision
-//! 14.166): ReadinessAdminService's ListBehindStreams and CatchUp as this
-//! runtime answers them for the event handlers its registry runs, an internal API its host calls in process (decision
-//! 14.167). Each answers the service's own messages (`BehindStream`,
-//! `StreamCatchUp`) and takes its request's scope (`CatchUpRequest.scope`),
+//! The triggered catch-up, in process (angzarr-project's
+//! `docs/design/readiness-admin.md` §6; decision 14.166):
+//! ReadinessAdminService's CatchUp as this runtime answers it for the event
+//! handlers its registry runs, an internal API its host calls in process
+//! (decision 14.167). It answers the service's own messages
+//! (`StreamCatchUp`) and takes its request's scope (`CatchUpRequest.scope`),
 //! the local fast path standing in for the RPC.
 //!
-//! Neither runs on its own. An event handler catches a stream up when an
+//! It never runs on its own. An event handler catches a stream up when an
 //! event of it arrives: the stream is read from the handler's position
-//! before the new event is handed. These two are for
-//! inspection, and for a stream no new event arrives on: work a crash left
-//! owed, a lost publish, a handler added over existing history.
+//! before the new event is handed. This one is for a stream no new event
+//! arrives on: work a crash left owed, a lost publish, a handler added over
+//! existing history.
 //!
-//! - **The diagnostic** ([`Kernel::behind_streams`]) lists each source
-//!   aggregate's streams with their heads ([`ListStreams`], answered
-//!   without reading an event) and the handler's positions
-//!   ([`Processed`], one read), and answers each stream whose head is past
-//!   the position. Its cost is per stream, never per event.
-//! - **The catch-up** ([`Kernel::catch_up`]) hands one named stream, or
-//!   every stream the diagnostic finds behind as it starts, from the
-//!   handler's position, through the running handler
-//!   ([`EventHandlers`](crate::EventHandlers)), as an arriving event's
-//!   catch-up hands it: the same steps, positions, dead letters, retries
-//!   and failure setting. A handler that is not running is answered
-//!   [`CatchUpError::ComponentNotFound`]. A stream
-//!   ends [`CatchUpOutcome::CaughtUp`] at its head (or past it),
-//!   [`CatchUpOutcome::Level`] when nothing was owed,
-//!   [`CatchUpOutcome::Held`] at a failure that holds its position (the
-//!   next stream goes on), or [`CatchUpOutcome::Halted`] when the handler
-//!   is halted, which ends the call. This runtime keeps no operator
-//!   suspension (decision 14.163 is unbound here, the conformance tag
-//!   `unbound_suspension`), so it never answers SUSPENDED.
+//! [`Kernel::catch_up`] hands one named stream, or every stream the handler
+//! is behind on as the call starts, from the handler's position, through the
+//! running handler ([`EventHandlers`](crate::EventHandlers)), as an arriving
+//! event's catch-up hands it: the same steps, positions, dead letters, retries
+//! and failure setting. A handler that is not running is answered
+//! [`CatchUpError::ComponentNotFound`]. A stream
+//! ends [`CatchUpOutcome::CaughtUp`] at its head (or past it),
+//! [`CatchUpOutcome::Level`] when nothing was owed,
+//! [`CatchUpOutcome::Held`] at a failure that holds its position (the
+//! next stream goes on), or [`CatchUpOutcome::Halted`] when the handler
+//! is halted, which ends the call. This runtime keeps no operator
+//! suspension (decision 14.163 is unbound here, the conformance tag
+//! `unbound_suspension`), so it never answers SUSPENDED.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -39,15 +33,13 @@ use angzarr_bus::event_hub::StreamKey;
 use angzarr_ports::{ListStreams, Processed};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::{
-    BehindStream, CatchUpBehind, CatchUpOutcome, StreamCatchUp,
-};
+use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
 use angzarr_router::error::Code;
 use coded_diagnostic::{Arg, Diagnostic};
 
 use super::*;
 
-/// Why a diagnostic or a catch-up was refused, under the spec's keys
+/// Why a catch-up was refused, under the spec's keys
 /// (readiness-admin.md §1).
 #[derive(Clone, PartialEq, Debug)]
 pub enum CatchUpError {
@@ -190,40 +182,27 @@ struct Ran {
 }
 
 impl Kernel {
-    /// ListBehindStreams: each stream of `component`'s sources (only
-    /// `aggregate`'s, when named) whose head is past its position, in the
-    /// store's listing order. Lists the streams with their heads and reads
-    /// the handler's positions once; no event is read.
-    pub async fn behind_streams<S: angzarr_ports::EventStore + ListStreams + Processed>(
+    /// The streams of `component`'s sources (only `aggregate`'s, when named)
+    /// whose head is past its position, in the store's listing order. Lists
+    /// the streams with their heads and reads the handler's positions once;
+    /// no event is read.
+    async fn behind<S: ListStreams + Processed>(
         &self,
         store: &S,
         component: &str,
         aggregate: Option<&str>,
-    ) -> Result<Vec<BehindStream>, CatchUpError> {
-        self.handler_named(component)?;
+    ) -> Result<Vec<Cover>, CatchUpError> {
         let sources = self.sources_read(component, aggregate)?;
         let processed = store.processed(component).await.map_err(unavailable)?;
         let positions: BTreeMap<Key, u64> = (processed.iter())
             .map(|(cover, position)| (key(cover), *position))
             .collect();
+        let at = |cover: &Cover| positions.get(&key(cover)).copied().unwrap_or_default();
         let mut behind = Vec::new();
         for source in &sources {
-            let listed = store
-                .list_streams(Some(source))
-                .await
-                .map_err(unavailable)?;
-            for (cover, head) in listed {
-                let position = positions.get(&key(&cover)).copied();
-                let at = position.unwrap_or_default();
-                if head > at {
-                    behind.push(BehindStream {
-                        cover: Some(cover),
-                        position: position.map(Sequence::at),
-                        next_sequence: Some(Sequence::at(head)),
-                        behind: head - at,
-                    });
-                }
-            }
+            let listed = store.list_streams(Some(source)).await;
+            let listed = listed.map_err(unavailable)?.into_iter();
+            behind.extend(listed.filter_map(|(cover, head)| (head > at(&cover)).then_some(cover)));
         }
         Ok(behind)
     }
@@ -250,10 +229,7 @@ impl Kernel {
                 vec![cover]
             }
             Scope::Behind(CatchUpBehind { aggregate }) => {
-                let behind = self.behind_streams(store, component, aggregate.as_deref());
-                (behind.await?.into_iter())
-                    .filter_map(|b| b.cover)
-                    .collect()
+                self.behind(store, component, aggregate.as_deref()).await?
             }
         };
         let total = streams.len() as u64;

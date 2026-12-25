@@ -94,7 +94,7 @@ use angzarr_embedded::{
 };
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
+use angzarr_proto_transport_distributed::v1::StreamCatchUp;
 use angzarr_store_sqlite::SqliteStore;
 use tokio::sync::OnceCell;
 
@@ -261,26 +261,6 @@ impl<R: Stores> App<R> {
                 open.handlers.quiet().await;
             }
         }
-    }
-
-    /// ListBehindStreams, in process (decision 14.167): each stream of
-    /// event handler `component`'s sources in the store of `key` (only
-    /// `aggregate`'s, when named) whose head is past its position
-    /// ([`Kernel::behind_streams`]). Only when asked: no start or
-    /// readiness runs it.
-    pub async fn behind_streams(
-        &self,
-        key: &R::Key,
-        component: &str,
-        aggregate: Option<&str>,
-    ) -> Result<Vec<BehindStream>, CatchUpError> {
-        let open = self.open_in(key).await;
-        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-
-        let behind = open
-            .kernel
-            .behind_streams(&*open.store, component, aggregate);
-        off_worker(self.may_block, behind).await
     }
 
     /// CatchUp, in process (decision 14.167): event handler `component`

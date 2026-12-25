@@ -401,6 +401,13 @@ const PENDING_CLIENT_ALERT: Tag = Tag {
     why: "a client's command that fails for good leaves a dead letter, whose line is the alert, and a client's fact leaves neither; an alert with no letter is not built for either",
 };
 
+/// Ruling 419: an operator catches a handler up, and has no call that says
+/// which streams it is behind on.
+const NO_BEHIND_LIST: Tag = Tag {
+    name: "divergence_no_behind_list",
+    why: "nobody can ask which streams a handler is behind on (ruling 419); catching it up stays",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -418,6 +425,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1089#5", NO_NAMED_CAUSE),
     ("C-1089#8", PENDING_CLIENT_ALERT),
     // catch_up.feature
+    ("C-1214", NO_BEHIND_LIST),
+    ("C-1219#1", NO_BEHIND_LIST),
+    ("C-1219#3", NO_BEHIND_LIST),
     ("C-1520", UNBOUND),
     ("C-0994", UNBOUND),
     ("C-1449", UNBOUND_HANDLERS_ON_TASKS),

@@ -1,10 +1,11 @@
-//! The behind diagnostic and the triggered catch-up on the kernel
-//! (decision 14.166): what each answers, and what each refuses, before the
+//! The triggered catch-up on the kernel
+//! (decision 14.166): what it answers, and what it refuses, before the
 //! conformance scenarios (catch_up.feature) run them through a host.
 
 use crate::testing::Attended;
 use crate::Settings;
 use angzarr_ports::memory::MemoryStore;
+use angzarr_proto_transport_distributed::v1::CatchUpBehind;
 use coded_diagnostic::Diagnostic as _;
 use std::sync::Arc;
 
@@ -30,12 +31,12 @@ fn behind_on_two() -> (Arc<Registry>, MemoryStore) {
     (registry, store)
 }
 
-/// The diagnostic answers each stream behind, with no position where the
-/// handler holds none, its head and how far behind, and leaves out a
-/// stream it is level with. Guards a diagnostic that answers every
-/// stream, or reads a position as 0 where none is kept.
+/// A catch-up of everything behind hands each stream behind, one from its
+/// start where the handler has no position on it and one from where the
+/// handler is, and leaves out a stream it is level with. Guards one that
+/// hands every stream, or reads a missing position as level.
 #[test]
-fn the_diagnostic_answers_the_streams_behind_and_omits_the_level_ones() {
+fn everything_behind_is_caught_up_and_the_level_ones_are_left_out() {
     let (registry, store) = behind_on_two();
     crate::testing::mark(
         &store,
@@ -45,16 +46,17 @@ fn the_diagnostic_answers_the_streams_behind_and_omits_the_level_ones() {
     )
     .ready()
     .unwrap();
-    let kernel = Kernel::new(Settings::new(registry.clone()));
-    let behind = (kernel.behind_streams(&store, "bookkeeping", None)).ready();
-    let answered: Vec<_> = (behind.unwrap().iter())
-        .map(|b| (b.cover.clone(), b.position, b.next_sequence, b.behind))
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
+    let caught = (kernel.catch_up(&store, "bookkeeping", every_behind(), &at(30))).ready();
+    let answered: Vec<_> = (caught.unwrap().into_iter())
+        .map(|c| (c.cover.clone(), c.from_position, c.position, c.outcome()))
         .collect();
+    let caught_up = CatchUpOutcome::CaughtUp;
     assert_eq!(
         answered,
         [
-            (Some(cover("account", 1)), None, seq(2), 2),
-            (Some(cover("account", 2)), seq(1), seq(2), 1)
+            (Some(cover("account", 1)), None, seq(2), caught_up),
+            (Some(cover("account", 2)), seq(1), seq(2), caught_up)
         ]
     );
 }
@@ -117,7 +119,7 @@ fn a_halt_partway_ends_the_call() {
     assert_eq!(position(&store, "unlucky", &cover("account", 2)), 0);
 }
 
-/// What neither can answer is refused under its key, nothing handed: a
+/// What it cannot answer is refused under its key, nothing handed: a
 /// component the runtime does not run, an aggregate, an aggregate the
 /// handler does not read, and a stream whose root is not 16 bytes.
 /// Guards a refusal answered as an empty catch-up.
@@ -131,18 +133,16 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
         }),
         ..cover("account", 1)
     };
+    let asked =
+        |component, scope| (kernel.catch_up(&store, component, scope, &at(30)).ready()).err();
+    let ledgers = Scope::Behind(CatchUpBehind {
+        aggregate: Some("ledger".to_string()),
+    });
     let refused = [
-        kernel
-            .behind_streams(&store, "shipping", None)
-            .ready()
-            .err(),
-        kernel.behind_streams(&store, "account", None).ready().err(),
-        (kernel.behind_streams(&store, "bookkeeping", Some("ledger")))
-            .ready()
-            .err(),
-        (kernel.catch_up(&store, "bookkeeping", Scope::Stream(short), &at(30)))
-            .ready()
-            .err(),
+        asked("shipping", every_behind()),
+        asked("account", every_behind()),
+        asked("bookkeeping", ledgers),
+        asked("bookkeeping", Scope::Stream(short)),
     ];
     let codes: Vec<_> = (refused.iter())
         .map(|e| e.as_ref().map(|e| e.code().to_string()))
@@ -225,42 +225,6 @@ impl angzarr_ports::ListStreams for Broken {
     }
 }
 
-// The diagnostic reads the store's identity only for a projector keeping
-// its own position (decision 14.172); this store fails every call.
-impl angzarr_ports::EventStore for Broken {
-    async fn write(
-        &self,
-        _write: angzarr_ports::Write<'_>,
-    ) -> Result<angzarr_ports::Written, crate::StoreError> {
-        Err((self.0)())
-    }
-
-    async fn read(
-        &self,
-        _stream: angzarr_ports::StreamRef<'_>,
-        _from: u64,
-        _to: Option<u64>,
-    ) -> Result<angzarr_ports::Slice, crate::StoreError> {
-        Err((self.0)())
-    }
-
-    async fn find_command(
-        &self,
-        _stream: angzarr_ports::StreamRef<'_>,
-        _command_id: angzarr_ports::Uuid,
-    ) -> Result<Vec<crate::v1::EventPage>, crate::StoreError> {
-        Err((self.0)())
-    }
-
-    async fn probe(&self) -> Result<(), crate::StoreError> {
-        Err((self.0)())
-    }
-
-    async fn covers(&self, _aggregate: &str) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
-        Err((self.0)())
-    }
-}
-
 impl angzarr_ports::Processed for Broken {
     async fn processed(
         &self,
@@ -291,7 +255,7 @@ fn a_lost_or_damaged_store_is_answered_under_its_own_key() {
     let (registry, _store) = behind_on_two();
     let kernel = Kernel::new(Settings::new(registry.clone()));
     let answered = |broken: Broken| {
-        let refused = kernel.behind_streams(&broken, "bookkeeping", None);
+        let refused = kernel.behind(&broken, "bookkeeping", None);
         let refused = refused.ready().unwrap_err();
         (refused.code().to_string(), refused.status())
     };

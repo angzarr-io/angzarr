@@ -238,9 +238,8 @@ impl ReadinessAdminService for RuntimeReadiness {
 
     type ListBehindStreamsStream = NoBehind;
 
-    /// The runtime holds no event receiver's positions: the receiver's own
-    /// coordinator answers which of its streams are behind (decision
-    /// 14.166; angzarr-embedded's in process, `Kernel::behind_streams`).
+    /// Not answered: nobody is told which streams a receiver is behind on
+    /// (ruling 419).
     async fn list_behind_streams(
         &self,
         _request: Request<ListBehindStreamsRequest>,
@@ -250,8 +249,8 @@ impl ReadinessAdminService for RuntimeReadiness {
 
     type CatchUpStream = NoCatchUp;
 
-    /// As [`Self::list_behind_streams`]: a catch-up is the receiver's own
-    /// coordinator's (decision 14.166).
+    /// The runtime holds no event receiver's positions: a catch-up is the
+    /// receiver's own coordinator's (decision 14.166).
     async fn catch_up(
         &self,
         _request: Request<CatchUpRequest>,

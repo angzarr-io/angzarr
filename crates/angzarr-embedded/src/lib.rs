@@ -216,8 +216,8 @@ pub use angzarr_proto;
 /// it, which every call of a service is given.
 pub use angzarr_proto::{CodedError, Deadline};
 /// angzarr's distributed transport's messages (`io.angzarr.transport.distributed.v1`),
-/// re-exported: the in-process admin calls ([`Kernel::behind_streams`],
-/// [`Kernel::catch_up`], [`Kernel::delete_dead_letter`]) take and answer
+/// re-exported: the in-process admin calls ([`Kernel::catch_up`],
+/// [`Kernel::delete_dead_letter`]) take and answer
 /// its services' messages, so an application names the copy the kernel is
 /// built on.
 pub use angzarr_proto_transport_distributed;

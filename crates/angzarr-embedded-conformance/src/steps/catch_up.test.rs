@@ -6,27 +6,22 @@
 //!
 //! An event that arrives (decision 14.166) is one the kernel commits, the
 //! scenario's handlers running: each reads the stream from its position on.
-//! A start is [`Coordinator::resume`], over a store that counts what it is
-//! asked ([`Counted`]). The operator's diagnostic and catch-up are the
-//! kernel's in-process calls (`Kernel::behind_streams`, `Kernel::catch_up`),
-//! as a host makes them.
+//! A start is [`Coordinator::resume`]. The operator's catch-up is the
+//! kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitWait, DynLetterReads, DynOutbox, DynRuntimeStore, EventStore, Follower,
     Head, ListStreams, Outbox, OutboxEntry, Position, PositionKey, PositionStore, Processed,
-    ReactorState, ReadStore, ReadUnit, Slice, SnapshotStore, Uuid, Write, WriteLockHook, Written,
+    ReactorState, ReadStore, Slice, SnapshotStore, Uuid, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage, Snapshot};
 use angzarr_embedded::{CatchUpError, StoreError, StreamRef};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope as CatchUp;
-use angzarr_proto_transport_distributed::v1::{
-    BehindStream, CatchUpBehind, CatchUpOutcome, StreamCatchUp,
-};
+use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::world::Coordinator;
@@ -75,36 +70,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         handed_nothing_at_all(w, c.arg(0));
         done()
     }),
-    when(
-        r#"^the operator asks which streams "(\w+)" is behind on(?: in aggregate "([\w-]+)")?$"#,
-        |w, c| Box::pin(async move { asks_behind(w, c.arg(0), c.arg(1)).await }),
-    ),
-    then(
-        r#"^the answer holds order "([\w-]+)" (?:at position (\d+)|with no position), head (\d+), (\d+) events behind$"#,
-        |w, c| {
-            behind_at(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    given(
-        r#"^"(\w+)" has processed order "([\w-]+)" to next_sequence (\d+), order "([\w-]+)" to next_sequence (\d+), and nothing of order "([\w-]+)"$"#,
-        |w, c| {
-            let (first, second) = ((c.arg(1), c.arg(2)), (c.arg(3), c.arg(4)));
-            processed_three(w, c.arg(0), first, second, c.arg(5));
-            done()
-        },
-    ),
     given(
         r#"^"(\w+)" has processed order "([\w-]+)" to next_sequence (\d+) and nothing of order "([\w-]+)"$"#,
         |w, c| {
             processed_two(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    then(
-        r#"^the answer holds nothing of order "([\w-]+)"$"#,
-        |w, c| {
-            behind_nothing_of(w, c.arg(0));
             done()
         },
     ),
@@ -248,87 +217,20 @@ pub(crate) struct Caught {
     /// Whether the scenario's recording projectors are registered, in the
     /// registry: set once an event arrives or the operator calls.
     pub(crate) inline: bool,
-    /// The last diagnostic's answer, and what it asked of the store.
-    behind: Option<(Result<Vec<BehindStream>, CatchUpError>, Counts)>,
     /// The last catch-up's answer.
     caught: Option<Result<Vec<StreamCatchUp>, CatchUpError>>,
 }
 
-/// What a [`Counted`] store was asked: the streams listed (`covers`,
-/// `list_streams`) and the event reads (`read`, `find_command`,
-/// `read_snapshot`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) struct Counts {
-    pub(crate) listed: u64,
-    pub(crate) read: u64,
-}
-
-/// The scenario's store, counting what it is asked: a start's cost and
-/// the diagnostic's are what they ask of the store (decision 14.166: a
-/// start's cost must not grow with the store). Yielding, each call first
-/// yields once to the runtime, so calls made at once interleave at every
-/// store call, as they do over a store that waits on its disk.
+/// The scenario's store: each call first yields once to the runtime, so
+/// calls made at once interleave at every store call, as they do over a store
+/// that waits on its disk.
 #[derive(Clone)]
-pub(crate) struct Counted {
-    store: MemoryStore,
-    listed: Arc<AtomicU64>,
-    read: Arc<AtomicU64>,
-    /// The stream of each event read, in order.
-    streams: Arc<Mutex<Vec<Cover>>>,
-    yielding: bool,
-}
+pub(crate) struct Yielding(pub(crate) MemoryStore);
 
-impl Counted {
-    pub(crate) fn over(store: MemoryStore) -> Counted {
-        Counted {
-            store,
-            listed: Arc::default(),
-            read: Arc::default(),
-            streams: Arc::default(),
-            yielding: false,
-        }
-    }
-
-    pub(crate) fn yielding(store: MemoryStore) -> Counted {
-        Counted {
-            yielding: true,
-            ..Counted::over(store)
-        }
-    }
-
-    pub(crate) fn counts(&self) -> Counts {
-        Counts {
-            listed: self.listed.load(Ordering::SeqCst),
-            read: self.read.load(Ordering::SeqCst),
-        }
-    }
-
-    async fn turn(&self) {
-        if self.yielding {
-            tokio::task::yield_now().await;
-        }
-    }
-
-    fn listing(&self) {
-        self.listed.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn reading(&self) {
-        self.read.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// An event read of `stream`, counted and kept.
-    fn reading_of(&self, stream: StreamRef<'_>) {
-        self.reading();
-        let cover = stream.to_cover();
-        self.streams.lock().unwrap().push(cover);
-    }
-}
-
-impl EventStore for Counted {
+impl EventStore for Yielding {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        self.turn().await;
-        self.store.write(write).await
+        tokio::task::yield_now().await;
+        self.0.write(write).await
     }
 
     async fn read(
@@ -337,14 +239,13 @@ impl EventStore for Counted {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        self.reading_of(stream);
-        self.turn().await;
-        self.store.read(stream, from, to).await
+        tokio::task::yield_now().await;
+        self.0.read(stream, from, to).await
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        self.turn().await;
-        self.store.head(stream).await
+        tokio::task::yield_now().await;
+        self.0.head(stream).await
     }
 
     async fn find_command(
@@ -352,19 +253,17 @@ impl EventStore for Counted {
         stream: StreamRef<'_>,
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
-        self.reading();
-        self.turn().await;
-        self.store.find_command(stream, command_id).await
+        tokio::task::yield_now().await;
+        self.0.find_command(stream, command_id).await
     }
 
     async fn probe(&self) -> Result<(), StoreError> {
-        self.store.probe().await
+        self.0.probe().await
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.listing();
-        self.turn().await;
-        self.store.covers(aggregate).await
+        tokio::task::yield_now().await;
+        self.0.covers(aggregate).await
     }
 
     async fn write_hooked(
@@ -372,132 +271,90 @@ impl EventStore for Counted {
         write: Write<'_>,
         hook: &dyn WriteLockHook,
     ) -> Result<Written, StoreError> {
-        self.turn().await;
-        self.store.write_hooked(write, hook).await
+        tokio::task::yield_now().await;
+        self.0.write_hooked(write, hook).await
     }
 
     fn outbox(&self) -> Option<&dyn DynOutbox> {
-        self.store.outbox()
+        self.0.outbox()
     }
 
     fn letter_reads(&self) -> Option<&dyn DynLetterReads> {
-        self.store.letter_reads()
+        self.0.letter_reads()
     }
 
     fn runtime_store(&self) -> Option<&dyn DynRuntimeStore> {
-        self.store.runtime_store()
+        self.0.runtime_store()
     }
 }
 
-impl SnapshotStore for Counted {
+impl SnapshotStore for Yielding {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
-        self.reading();
-        self.turn().await;
-        self.store.read_snapshot(stream).await
+        tokio::task::yield_now().await;
+        self.0.read_snapshot(stream).await
     }
 
     async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
-        self.store.read_reactor_state(key).await
+        self.0.read_reactor_state(key).await
     }
 }
 
-impl PositionStore for Counted {
+impl PositionStore for Yielding {
     async fn position(&self, key: PositionKey<'_>) -> Result<Position, StoreError> {
-        self.turn().await;
-        self.store.position(key).await
+        tokio::task::yield_now().await;
+        self.0.position(key).await
     }
 
     async fn waiting(
         &self,
         handler: &str,
     ) -> Result<Vec<(Cover, Position, Vec<angzarr_embedded::LetterId>)>, StoreError> {
-        self.store.waiting(handler).await
+        self.0.waiting(handler).await
     }
 }
 
-impl ListStreams for Counted {
+impl ListStreams for Yielding {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.listing();
-        self.turn().await;
-        self.store.list_streams(aggregate).await
+        tokio::task::yield_now().await;
+        self.0.list_streams(aggregate).await
     }
 }
 
-impl Processed for Counted {
+impl Processed for Yielding {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.turn().await;
-        self.store.processed(handler).await
+        tokio::task::yield_now().await;
+        self.0.processed(handler).await
     }
 }
 
-impl Outbox for Counted {
+impl Outbox for Yielding {
     async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        Outbox::pending(&self.store, limit).await
+        Outbox::pending(&self.0, limit).await
     }
 
     async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        Outbox::clear(&self.store, owner, ids).await
+        Outbox::clear(&self.0, owner, ids).await
     }
 }
 
-impl CommitNotify for Counted {
+impl CommitNotify for Yielding {
     fn next_commit(&self) -> CommitWait {
-        self.store.next_commit()
+        self.0.next_commit()
     }
 
     fn follow(&self) -> Follower {
-        self.store.follow()
+        self.0.follow()
     }
 }
 
-impl ReadStore for Counted {
+impl ReadStore for Yielding {
     type Reads<'s>
-        = CountedReads<'s>
+        = <MemoryStore as ReadStore>::Reads<'s>
     where
         Self: 's;
 
-    async fn begin_read(&self) -> Result<CountedReads<'_>, StoreError> {
-        let unit = self.store.begin_read().await?;
-        Ok(CountedReads {
-            unit,
-            counted: self,
-        })
-    }
-}
-
-/// A read unit begun on a [`Counted`] store, its lists and reads counted
-/// as the store's own are.
-pub(crate) struct CountedReads<'s> {
-    unit: <MemoryStore as ReadStore>::Reads<'s>,
-    counted: &'s Counted,
-}
-
-impl ReadUnit for CountedReads<'_> {
-    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.counted.listing();
-        self.unit.covers(aggregate).await
-    }
-
-    async fn read(
-        &mut self,
-        stream: StreamRef<'_>,
-        from: u64,
-        to: Option<u64>,
-    ) -> Result<Slice, StoreError> {
-        self.counted.reading_of(stream);
-        self.unit.read(stream, from, to).await
-    }
-
-    async fn head(&mut self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        self.unit.head(stream).await
-    }
-
-    async fn read_snapshot(
-        &mut self,
-        stream: StreamRef<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
-        self.counted.reading();
-        self.unit.read_snapshot(stream).await
+    async fn begin_read(&self) -> Result<Self::Reads<'_>, StoreError> {
+        self.0.begin_read().await
     }
 }
 
@@ -558,34 +415,10 @@ fn processed_two(w: &mut Coordinator, name: String, first: String, at: u64, noth
     assert_eq!(w.position(&name, &stream(w, "order", &nothing)), 0);
 }
 
-fn processed_three(
-    w: &mut Coordinator,
-    name: String,
-    (first, at): (String, u64),
-    (second, second_at): (String, u64),
-    nothing: String,
-) {
-    mark(w, &name, &first, at);
-    mark(w, &name, &second, second_at);
-    assert_eq!(w.position(&name, &stream(w, "order", &nothing)), 0);
-}
-
 fn fails_at(w: &mut Coordinator, name: String, sequence: u64, order: String) {
     assert!(sequence < w.pages(&stream(w, "order", &order)).len() as u64);
     let projected = w.projectors.get_mut(&name).expect("the projector");
     projected.fails_at = Some(sequence);
-}
-
-/// The diagnostic, as the operator asks it, over the counted store.
-async fn asks_behind(w: &mut Coordinator, name: String, aggregate: String) {
-    w.caught.inline = true;
-    w.begin();
-    let registry = Arc::new(w.registry());
-    let store = Counted::over(w.store.clone());
-    let kernel = w.kernel(&registry);
-    let only = Some(aggregate.as_str()).filter(|a| !a.is_empty());
-    let behind = kernel.behind_streams(&store, &name, only).await;
-    w.caught.behind = Some((behind, store.counts()));
 }
 
 /// The catch-up, as the operator asks it.
@@ -656,41 +489,6 @@ fn handed_nothing_of(w: &mut Coordinator, name: String, order: String) {
     );
 }
 
-fn the_behind(w: &Coordinator) -> &[BehindStream] {
-    let (behind, _) = w.caught.behind.as_ref().expect("a diagnostic");
-    behind.as_ref().expect("the diagnostic is answered")
-}
-
-fn behind_at(w: &mut Coordinator, order: String, position: String, head: u64, behind: u64) {
-    let cover = stream(w, "order", &order);
-    let held = (the_behind(w).iter())
-        .find(|b| b.cover.as_ref() == Some(&cover))
-        .unwrap_or_else(|| panic!("{order} is behind: {:?}", the_behind(w)));
-    let position = position.parse::<u64>().ok().map(Sequence::at);
-    assert_eq!(held.position, position, "{held:?}");
-    assert_eq!(
-        (held.next_sequence, held.behind),
-        (Some(Sequence::at(head)), behind),
-        "{held:?}"
-    );
-}
-
-fn behind_nothing_of(w: &mut Coordinator, order: String) {
-    let cover = stream(w, "order", &order);
-    assert!(
-        the_behind(w)
-            .iter()
-            .all(|b| b.cover.as_ref() != Some(&cover)),
-        "{:?}",
-        the_behind(w)
-    );
-}
-
-pub(crate) fn read_no_event(w: &mut Coordinator) {
-    let (_, counts) = w.caught.behind.as_ref().expect("a diagnostic");
-    assert_eq!(counts.read, 0, "{counts:?}");
-}
-
 fn the_caught(w: &Coordinator) -> &[StreamCatchUp] {
     let caught = w.caught.caught.as_ref().expect("a catch-up");
     caught.as_ref().expect("the catch-up is answered")
@@ -723,9 +521,11 @@ fn each_caught_numbered(w: &mut Coordinator) {
     assert_eq!(numbered, [(caught_up, 1, 2), (caught_up, 2, 2)]);
 }
 
+/// Nothing is left to catch up: asked again of everything behind, the
+/// catch-up finds no stream.
 async fn none_behind_then(w: &mut Coordinator, name: String) {
-    asks_behind(w, name, String::new()).await;
-    assert_eq!(the_behind(w), [], "nothing behind");
+    asks_behind_all(w, name).await;
+    assert_eq!(the_caught(w), [], "nothing behind");
 }
 
 fn sequence_lettered(w: &mut Coordinator, sequence: u64, order: String) {
@@ -762,9 +562,8 @@ fn reports_outcome(w: &mut Coordinator, order: String, said: String, at: u64, le
 
 fn refused(w: &mut Coordinator, status: String, reason: String) {
     use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-    let behind = w.caught.behind.as_ref().map(|(b, _)| b.as_ref().err());
-    let caught = w.caught.caught.as_ref().map(|c| c.as_ref().err());
-    let error = (behind.or(caught).flatten()).expect("the call is refused");
+    let caught = w.caught.caught.as_ref().expect("a catch-up");
+    let error = caught.as_ref().expect_err("the call is refused");
     assert_eq!(error.code(), reason, "{error:?}");
     let status = crate::tests::answer::status(&status);
     assert_eq!(error.status(), status, "{error:?}");
@@ -791,7 +590,7 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
     let book = w.command(&cover, "RecordHappened");
     let registry = Arc::new(w.registry());
     let samples = [w.next_sample(), w.next_sample()];
-    let store = Counted::yielding(w.store.clone());
+    let store = Yielding(w.store.clone());
     let kernel = w.kernel(&registry);
     let looking = async {
         match second {
