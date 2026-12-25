@@ -190,7 +190,7 @@ failure never is. The bus looks for such dead letters from time to time, on the 
 **Two measurements** *(planned)* for each handler: how many dead letters it has, and how old the oldest is (Management).
 
 **Behind a broker** *(planned)*, the DLQ is the broker's, and is managed with the broker's own tools; angzarr builds nothing around it.
-How the order in a stream, and the answer "done" (*Transports*), go together with a broker's DLQ is `[open]`.
+When the broker is told "done" stands under *Transports*.
 
 **A known gap.** A dead letter whose handler no longer exists can never be handled. Unless its stream is deleted, it
 stays until handlers can be forgotten, which is planned (Management).
@@ -245,12 +245,11 @@ every failed one raises an alert.
 within the limits of age and amount that the platform sets. NATS is the first, and RabbitMQ is next; others are added
 as they are needed, and each passes the same shared tests.
 
-**When a broker is told "done"** *(planned)*. When the event is handled, or when it is itself a dead letter.
-Otherwise the answer is no (a nack), and the broker brings the event again. So it is for an event that waits
-behind a failed one: the failed event is read from the event store and tried first, and if it fails again, the later one is
-not done. If the failed one is handled, the later one follows at once. If not, the later one reaches the broker's own limit and goes on the
-broker's DLQ too, though it never failed itself. A suspended handler's events are not done either, so a long suspension fills the broker's DLQ. There is one exception. A
-copy too damaged to say which stream it is of is "done", with an alert, since bringing it again would not mend it.
+**When a broker is told "done"** *(planned)*. Only when the event is handled. Otherwise the answer is no (a nack), and the
+broker brings the event again, up to its own limit; then it goes on the broker's DLQ. That holds for an event that failed, one too damaged to read, one of a
+suspended handler, and one that waits behind a failed event. For the last, the failed event is read from the event store and tried
+first. If it is handled now, the later one follows at once, without a further event of the stream. The costs: events stand on the broker's
+DLQ that never failed themselves, the failed one is tried again each time a later one is brought, and a long suspension fills that DLQ.
 
 ## A handler asked again
 
