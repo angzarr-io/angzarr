@@ -7,10 +7,11 @@
 
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, RefusedCommand};
-use angzarr_embedded::{Any, Input};
+use angzarr_embedded::{log, type_name, Any, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::business::{recorded, Delivered, Refusal};
+use crate::tests::business::{recorded, Delivered, Race, Refusal};
+use crate::tests::deletes::{is_gone, over};
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, internal, locked, payload, Root, Translation};
 use crate::tests::policy_facts::the_events_letter;
@@ -68,6 +69,9 @@ fn named_policy<'w>(w: &'w Coordinator, name: &str) -> &'w crate::tests::world::
         .find(|p| p.name == name)
         .unwrap_or_else(|| panic!("the policy {name}"))
 }
+
+/// The buy-in that is deleted while its hold is refused.
+const BUY_IN: &str = "the-buy-in";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -208,6 +212,58 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(sent.count(), 1, "{} sent once", c.text(0));
             the_events_letter(w, c.text(1), c.text(2));
             assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
+            done()
+        },
+    ),
+    // C-2298
+    given(
+        r#"^"(\w+)" answered an? (\w+) event with an? (\w+) command, and the buy-in was then deleted$"#,
+        |w, c| {
+            let def = named_policy(w, c.text(0));
+            let answers = locked(&def.script).reactions.clone();
+            let [one] = &answers[..] else {
+                panic!("one command: {answers:?}");
+            };
+            assert_eq!((&*one.on, &*one.command), (c.text(1), c.text(2)));
+            let buy_in = w.cover("buy-in", BUY_IN);
+            w.business("wallet")
+                .every(|answer| answer.race = Some(Race::Deletes(buy_in)));
+            done()
+        },
+    ),
+    when(r#"^wallet "([\w-]+)" refuses (\w+) with (\w+)$"#, |w, c| {
+        Box::pin(async move {
+            assert_eq!((c.text(1), c.text(2)), ("HoldFunds", "InsufficientFunds"));
+            let refusal = Refusal::Typed(insufficient_funds(220, 500));
+            w.business("wallet")
+                .every(|answer| answer.refuse = Some(refusal));
+            let (buy_in, wallet) = ("buy-in".to_string(), c.arg(0));
+            records_buy_in(
+                w,
+                buy_in,
+                "BuyInStarted".to_string(),
+                wallet,
+                BUY_IN.to_string(),
+            )
+            .await;
+        })
+    }),
+    then(
+        r#"^"(\w+)"'s refusal callback is called with that refusal, and its (\w+) fact is sent$"#,
+        |w, c| {
+            receives_refusal(w, c.arg(0), "InsufficientFunds".to_string(), 220, 500);
+            let sent = over(w, log::FACT, "ANGZARR_REASON_STREAM_PURGED");
+            let sent = sent.field(log::FACT_TYPE).map(type_name);
+            let fact = w.type_url("buy-in", c.text(1));
+            assert_eq!(sent, Some(type_name(&fact)));
+            done()
+        },
+    ),
+    then(
+        r"^the deleted buy-in records nothing, which is logged, and no dead letter is written$",
+        |w, _| {
+            assert!(is_gone(w, &w.cover("buy-in", BUY_IN)));
+            over(w, log::FACT, "ANGZARR_REASON_STREAM_PURGED");
             done()
         },
     ),

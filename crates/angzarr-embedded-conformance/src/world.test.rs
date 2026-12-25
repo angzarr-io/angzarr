@@ -22,7 +22,9 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-use angzarr_embedded::testing::{Fault, FaultyStore, Logged, MemoryStore, Ready as _, Samples};
+use angzarr_embedded::testing::{
+    Fault, FaultyStore, Logged, MemoryStore, Ready as _, Samples, WriteRecord,
+};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, DeleteStreamRequest,
@@ -89,6 +91,8 @@ impl Time for Waits {
 #[world(init = Self::new)]
 pub(crate) struct Coordinator {
     pub(crate) store: MemoryStore,
+    /// The writes that the last When made, where a Then speaks of them.
+    pub(crate) writes: Vec<WriteRecord>,
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
     /// How many streams may stop a handler before it is suspended, where the
@@ -504,6 +508,7 @@ impl Coordinator {
         let alerted = suspended.clone();
         Coordinator {
             store: MemoryStore::new(),
+            writes: Vec::new(),
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
             suspend_after: None,

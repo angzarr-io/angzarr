@@ -28,7 +28,7 @@ use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, St
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    tombstone, BoxFuture, Codec, FailedEvent, Message, Opaque, Page, Purge, Write,
+    tombstone, BoxFuture, Codec, FailedEvent, Mark, Message, Opaque, Page, Purge, Write,
 };
 use angzarr_proto::v1::{ComponentKind, Cover, EventBook, EventPage};
 use angzarr_router::cpb::ProjectResponse;
@@ -38,7 +38,7 @@ use coded_diagnostic::{code, Diagnostic};
 use super::attempts::{Attempts, Ended, Tried};
 use super::check::Sampled;
 use super::error::{fault_of_kernel, on_write, KernelError};
-use super::handle::Kernel;
+use super::handle::{Kernel, Reacted};
 use super::hatch::Projector;
 use super::log;
 use super::projector::project_request;
@@ -198,7 +198,11 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         let at = (&stored, typed(page));
         let stepped = match &self.receives {
             Receives::Projector(projector) => self.projected(projector, book, at, &attempts).await,
-            Receives::Reacts(policy) => self.reacted(policy, at, &attempts).await,
+            Receives::Reacts(policy) => match self.reacted(policy, at, &attempts).await {
+                Ok(Reacted::Deleted) => return Handled::Moved,
+                Ok(Reacted::Sent) => Ok(Answered::Nothing),
+                Err(ended) => Err(ended),
+            },
         };
         // The one thing left of the step that did all else.
         let ended = match stepped {
@@ -223,12 +227,14 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
     }
 
     /// The position saved past `book`, with nothing else in the write: false
-    /// where another instance moved it first.
+    /// where another instance moved it first, or `book`'s stream was deleted.
     async fn passed(&self, book: &Book) -> Result<bool, KernelError> {
-        let next = book.next();
-        match self.positions.save(&[book.mark(next)]).await {
+        let Some(mark) = begun(book) else {
+            return Ok(false);
+        };
+        match self.positions.save(&[mark]).await {
             Ok(()) => Ok(true),
-            Err(error) if self.moved(&error, next) => Ok(false),
+            Err(error) if self.moved(&error, book.next()) => Ok(false),
             Err(error) => Err(on_write(self.name(), book.stream.cover(), error)),
         }
     }
@@ -256,14 +262,15 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         stored: &EventPage,
         (attempts, tried): (&Attempts<'_>, Tried),
     ) -> Handled<Answered> {
-        // The position as it was read: the event's own sequence.
-        let position = book.mark(attempts.sequence).expected;
+        let Some(mark) = begun(book) else {
+            return Handled::Moved;
+        };
         // Told of a delete, a handler that cannot forget the stream is not one
         // that cannot handle its events.
         let counts = tried.counts && !tombstone::is(stored);
         let failure = FailedEvent {
             stream: book.stream.at(),
-            position,
+            position: mark.expected,
             handler_kind: self.receives.kind(),
             event: stored,
             tries: tried.tries,
@@ -284,7 +291,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                 }
                 Handled::Stopped(coded(&tried.error))
             }
-            Err(error) if self.moved(&error, position + 1) => Handled::Moved,
+            Err(error) if self.moved(&error, book.next()) => Handled::Moved,
             Err(error) => Handled::Away(self.coded(&error), tried.tries.get()),
         }
     }
@@ -320,17 +327,17 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         attempts.trying(project).await
     }
 
-    /// `policy`'s step on `stored`.
+    /// `policy`'s step on `stored`, but for its write.
     async fn reacted(
         &self,
         policy: &PolicyEntry,
         (stored, typed): (&EventPage, Option<&Message>),
         attempts: &Attempts<'_>,
-    ) -> Result<Answered, Ended> {
+    ) -> Result<Reacted, Ended> {
         let sampled = Sampled::at(self.kernel.time());
         let at = (attempts.stream, stored, typed);
         let step = (self.kernel).react_served(&*self.store, policy, at, (&sampled, attempts));
-        step.await.map(|()| Answered::Nothing)
+        step.await
     }
 }
 
@@ -420,6 +427,13 @@ impl Diagnostic for StoppedUnwritable {
     fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
         Vec::new()
     }
+}
+
+/// The write of `book`'s step, begun: its mark; none, the hub was told that the
+/// stream is deleted, so nothing of the step is saved ([`Book::mark`]).
+fn begun(book: &Book) -> Option<Mark<'_>> {
+    let mark = book.mark(book.next());
+    (mark.expected < mark.next).then_some(mark)
 }
 
 /// `error` as a coordinator answers it, else its reason under its status.

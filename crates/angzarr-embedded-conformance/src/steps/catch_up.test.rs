@@ -562,13 +562,12 @@ fn ends_the_call(w: &mut Coordinator) {
     runtime.expect("a runtime").block_on(left);
 }
 
-/// `kernel`'s handlers running over `store`, a catch-up of `name` left once the
-/// handler is `midway`, and the handlers waited for until they owe nothing.
-async fn left_in_the_middle(
-    kernel: &angzarr_embedded::Kernel,
-    store: &MemoryStore,
-    (name, midway): (&str, &Midway),
-) {
+/// `kernel`'s handlers running over `store` as an application runs them, on the
+/// runtime that this is called on.
+pub(crate) fn started<S>(kernel: &angzarr_embedded::Kernel, store: &Arc<S>) -> EventHandlers
+where
+    S: angzarr_embedded::Store + Purge + CommitNotify + 'static,
+{
     let on = OnTasks {
         spawn: &angzarr_embedded_host::TokioSpawn::current(),
         retry: Backoff {
@@ -580,7 +579,17 @@ async fn left_in_the_middle(
         conditions: &RuntimeConditions::starting(),
         told: Arc::new(|_| {}),
     };
-    let handlers = EventHandlers::start(kernel, &Arc::new(store.clone()), &on);
+    EventHandlers::start(kernel, store, &on)
+}
+
+/// `kernel`'s handlers running over `store`, a catch-up of `name` left once the
+/// handler is `midway`, and the handlers waited for until they owe nothing.
+async fn left_in_the_middle(
+    kernel: &angzarr_embedded::Kernel,
+    store: &MemoryStore,
+    (name, midway): (&str, &Midway),
+) {
+    let handlers = started(kernel, &Arc::new(store.clone()));
     {
         let behind = CatchUp::Behind(CatchUpBehind { aggregate: None });
         let asked = kernel.catch_up(store, name, behind).await;

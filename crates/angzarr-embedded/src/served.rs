@@ -27,9 +27,9 @@ impl Kernel {
         policy: &PolicyEntry,
         (source, page, typed): (&Cover, &EventPage, Option<&Message>),
         (sampled, tries): (&Sampled, &Attempts<'_>),
-    ) -> Result<(), Ended> {
+    ) -> Result<Reacted, Ended> {
         if angzarr_router::page_event(page).is_none() {
-            return Ok(());
+            return Ok(Reacted::Sent);
         }
         let mut port = self.port(store);
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);

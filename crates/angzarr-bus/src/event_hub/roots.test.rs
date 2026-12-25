@@ -186,7 +186,7 @@ fn what_is_let_go_leaves_no_event_and_says_how_far_it_went() {
     let mut roots: Roots<char> = Roots::new();
     roots.told(&key(1), &wrote(1, 0..1));
     roots.begin(&key(1));
-    let (known, writing) = roots.steps(&key(1));
+    let (known, writing, _) = roots.steps(&key(1));
     assert_eq!(known, 1);
     roots.told(&key(1), &wrote(1, 1..3));
     roots.told(&key(1), &Touched::at(ledger(1), u64::MAX));
@@ -287,7 +287,7 @@ fn an_event_told_of_late_below_what_was_let_go_goes_with_it() {
     roots.told(&key(1), &wrote(1, 0..1));
     roots.told(&key(1), &wrote(1, 2..3));
     roots.begin(&key(1));
-    let (_, writing) = roots.steps(&key(1));
+    let (_, writing, _) = roots.steps(&key(1));
     writing.close();
     let let_go = 0..roots.let_go(&key(1));
     roots.told(&key(1), &wrote(1, 1..2));
@@ -311,4 +311,18 @@ fn who_told_during_a_dropped_turn_hears_how_the_next_ends() {
     roots.dropped(&key(1));
     roots.begin(&key(1));
     assert_eq!(roots.heard(&key(1), &stopped()).len(), 1);
+}
+
+/// Why: a notice can come after the one of the delete that took its event. Kept, the
+/// event would be given after an earlier tombstone, and its step be refused, again
+/// and again without a pause.
+#[test]
+fn an_event_told_of_after_its_delete_is_not_kept() {
+    let mut roots: Roots<char> = Roots::new();
+    let deleted = angzarr_ports::tombstone::page(8, Default::default());
+    roots.told(&key(1), &Touched::wrote(ledger(1), &[deleted]));
+    roots.told(&key(1), &wrote(1, 6..7));
+    let given = roots.run(&key(1), 6, 9);
+    let given: Vec<u64> = given.iter().map(Page::plain_sequence).collect();
+    assert_eq!(given, [8]);
 }

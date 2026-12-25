@@ -280,13 +280,6 @@ const PENDING_DELETE_WAITS: Tag = Tag {
     why: "not built: a delete that names handlers to be waited for is refused, UNIMPLEMENTED",
 };
 
-/// The answer to an event, or to a refusal, whose stream was deleted while its
-/// handler worked.
-const PENDING_ANSWER_TO_DELETED: Tag = Tag {
-    name: "pending_answer_to_deleted",
-    why: "the piece about deletes: no step yet deletes an event's stream while what its handler answered is on its way",
-};
-
 /// What a delete would take, asked for before it.
 const PENDING_DELETE_PREVIEW: Tag = Tag {
     name: "pending_delete_preview",
@@ -563,7 +556,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // per_call_delivery.feature
     ("C-1317#2", UNBOUND),
     ("C-1317#3", UNBOUND),
-    ("C-1464", PENDING_ANSWER_TO_DELETED),
     ("C-1466", PENDING_ENTRIES),
     ("C-1053", PENDING_END),
     // policy_addressing.feature
@@ -580,7 +572,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1726", DIVERGENCE_PUT_BACK_ALONE),
     // policy_refusal.feature
     ("C-0979#3", PENDING_REACTOR_STATE),
-    ("C-2298", PENDING_ANSWER_TO_DELETED),
     ("C-2252", UNBOUND),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),

@@ -20,9 +20,11 @@ use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::policy;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::v1::{command_page, DeleteStreamRequest, EventBook};
+use angzarr_embedded::testing::MemoryStore;
+use angzarr_embedded::v1::{command_page, Cover, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{type_name, Any};
 
+use crate::tests::business::deleted_meanwhile;
 use crate::tests::world::{package, root as root_of};
 
 /// The full name of a delete, as a sender lists it.
@@ -105,6 +107,8 @@ pub(crate) struct Script {
     pub(crate) sends_deletes: bool,
     /// Its verdict, as a reactor: the effect is already done.
     pub(crate) done: bool,
+    /// A stream that is deleted before its next answer, in this store.
+    pub(crate) meanwhile: Option<(MemoryStore, Cover)>,
     /// Every trigger it was handed, one event each.
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
@@ -321,6 +325,10 @@ impl PolicyService for Policy {
         Box::pin(async move {
             let source = request.events.clone().unwrap_or_default();
             let outputs = locked(&self.script).answers(&source)?;
+            let meanwhile = locked(&self.script).meanwhile.take();
+            if let Some((store, stream)) = meanwhile {
+                deleted_meanwhile(&store, &stream).await;
+            }
             Ok(ReactResponse { outputs })
         })
     }

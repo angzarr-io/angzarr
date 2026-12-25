@@ -42,8 +42,9 @@
 //!
 //! A tombstone takes the events that wait before it. A stream deleted while a
 //! turn of it begins, before the hub was told, may have such an event given once
-//! more, as it may where the delete lands a moment after a read. It is then
-//! handled, the tombstone follows it, and no letter of it is kept.
+//! more, as it may where the delete lands a moment after a read. No letter of it
+//! is kept, nor its position where the hub is told before the step's write begins
+//! ([`Book::mark`]), and the tombstone follows it.
 //!
 //! # What waits
 //!
@@ -110,6 +111,7 @@ mod roots;
 
 use std::future::Future;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::{
@@ -187,8 +189,9 @@ pub enum Handled<A = ()> {
     /// (another instance's event, one that does not decode); the rest is
     /// handed again. `answer` is the business code's.
     To { next: u64, answer: A },
-    /// Nothing landed: another copy of the handler moved the position. The
-    /// stream is read again from where it is now.
+    /// Nothing landed: another copy of the handler moved the position, or the
+    /// stream was deleted meanwhile. The stream is read again from where it is
+    /// now.
     Moved,
     /// What the handler needs is away, for this. Nothing landed. The hub holds
     /// the stream and tries again by itself. With it, how many tries of the
@@ -250,6 +253,8 @@ pub struct Book {
     /// Closed as the step's write begins: what is told of from then on is after
     /// it.
     writing: Cancellation,
+    /// How far the hub was told that the stream is deleted, by now.
+    deleted: Arc<AtomicU64>,
 }
 
 impl Book {
@@ -265,6 +270,13 @@ impl Book {
         self.next
     }
 
+    /// Whether the hub was told that its events are deleted. A delete leaves the
+    /// tombstone of an earlier one.
+    fn is_deleted(&self) -> bool {
+        let event = self.pages.last().is_some_and(|page| !page.is_tombstone());
+        event && self.deleted.load(Ordering::Relaxed) > self.next
+    }
+
     /// What the step's write says of the handler's position once the events
     /// below `next` are handled.
     ///
@@ -273,12 +285,21 @@ impl Book {
     /// gives up, and a caller that leaves from here on ([`Hub::call`]) does not
     /// cut the step short. A handler whose business code saves the position
     /// itself takes it before that runs.
+    ///
+    /// Where the hub was told by now that the book's events are deleted, nothing
+    /// of the step is to be saved. The mark then expects `u64::MAX`, where no
+    /// handler stands, so a store refuses a write that holds it, and the step is
+    /// [`Handled::Moved`]. A delete that is told of later is not known of: the
+    /// events count as handled, and it follows them.
     pub fn mark(&self, next: u64) -> Mark<'_> {
         self.cancellation.close();
         self.writing.close();
         Mark {
             stream: self.stream.at(),
-            expected: self.position,
+            expected: match self.is_deleted() {
+                true => u64::MAX,
+                false => self.position,
+            },
             next,
         }
     }

@@ -135,7 +135,7 @@ async fn stepped<S: crate::Store + angzarr_ports::Purge>(
     };
     let (at, sampled) = ((&account, page, None), at_clock());
     let step = kernel.react_served(store, policy, at, (&sampled, &tries));
-    step.await
+    step.await.map(drop)
 }
 
 /// The kernel the tests' buses run on: retries off, unless a test says.

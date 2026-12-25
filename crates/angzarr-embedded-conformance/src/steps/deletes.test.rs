@@ -2,16 +2,23 @@
 //! mark it leaves handed to a policy as each event is (C-1317), and what a
 //! client (C-1316) and a policy (C-1487) send to one after that.
 
+use std::sync::Arc;
+
 use angzarr_embedded::angzarr_ports::tombstone;
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::testing::LoggedEvent;
+use angzarr_embedded::testing::{FaultyStore, LoggedEvent};
 use angzarr_embedded::v1::{CommandBook, Cover};
 use angzarr_embedded::{log, type_name, CommandBookExt as _, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::business::Delivered;
+use crate::tests::catch_up::started;
 use crate::tests::policies::{arm_of, last_policy, reaction};
 use crate::tests::policy::{bare, locked, Reaction, Root};
 use crate::tests::world::{root, sref, Coordinator};
+
+/// The event that a policy is at while its order is deleted.
+const REACTED: &str = "OrderPlaced";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -165,6 +172,53 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-1464
+    given(
+        r#"^a policy "(\w+)" is reacting to an event of order "([\w-]+)" it was handed$"#,
+        |w, c| {
+            let order = w.cover("order", c.text(1));
+            let script = w.policy(c.text(0), "order", "inventory");
+            locked(&script).meanwhile = Some((w.store.clone(), order));
+            done()
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" is deleted before "(\w+)" answers, and it then answers with "(\w+)"$"#,
+        |w, c| {
+            let sent = reaction(REACTED, "inventory", c.text(2), Root::Named("inv-7".into()));
+            let script = w.policy(c.text(1), "order", "inventory");
+            locked(&script).reactions.push(sent);
+            let order = w.cover("order", c.text(0));
+            answers_a_deleted(w, &order);
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is sent, and nothing else of that answer is saved$"#,
+        |w, c| {
+            let sent = w.business("inventory").delivered();
+            let sent: Vec<String> = (sent.iter().filter_map(Delivered::payload))
+                .map(|any| bare(&any))
+                .collect();
+            assert_eq!(sent, [c.text(0)]);
+            // The one position saved is past the delete, of which the policy was
+            // told next.
+            let saved = w.writes.iter().flat_map(|write| &write.positions);
+            let saved: Vec<u64> = saved.map(|(_, _, next)| *next).collect();
+            assert_eq!(saved, [2]);
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed the delete of order "([\w-]+)"$"#,
+        |w, c| {
+            let events = [(REACTED.to_string(), 0), ("StreamDeleted".to_string(), 1)];
+            assert_eq!(handed(w), events);
+            assert_eq!(w.position(c.text(0), &w.cover("order", c.text(1))), 2);
+            assert_eq!(w.letters(), []);
+            done()
+        },
+    ),
     then(r#"^"(\w+)" is handed the (\w+) event$"#, |w, c| {
         let (event, _) = handed(w).pop().expect("an event");
         assert_eq!(event, c.text(1));
@@ -189,6 +243,25 @@ pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
     purged.expect("the stream is deleted");
 }
 
+/// `order` records what a policy is to answer, whose script has the order deleted
+/// before it does. The handlers run as an application's do: one hears of a commit
+/// while it is at work.
+fn answers_a_deleted(w: &mut Coordinator, order: &Cover) {
+    let book = w.command(order, &format!("Record{REACTED}"));
+    let sampled = w.next_sample();
+    let kernel = w.kernel(&Arc::new(w.registry()));
+    let store = Arc::new(FaultyStore::new(w.store.clone()));
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    runtime.expect("a runtime").block_on(async {
+        let handlers = started(kernel.kernel(), &store);
+        let recorded = kernel.kernel().handle_any(&*store, book, &sampled).await;
+        recorded.expect("recorded");
+        handlers.quiet().await;
+        handlers.shutdown(std::time::Duration::ZERO).await;
+    });
+    w.writes = store.writes();
+}
+
 /// The client's message to `player` that `words` say.
 fn says(w: &mut Coordinator, player: &Cover, words: &str) -> Input {
     let states = |book: CommandBook, sequence| book.at(sequence).into();
@@ -210,7 +283,7 @@ fn says(w: &mut Coordinator, player: &Cover, words: &str) -> Input {
 
 /// The one line that `target` had, for a message that a stream that is over
 /// did not take, for `reason`; and nothing is dead-lettered.
-fn over(w: &Coordinator, target: &str, reason: &str) -> LoggedEvent {
+pub(crate) fn over(w: &Coordinator, target: &str, reason: &str) -> LoggedEvent {
     let mut logged = w.logged.of(target);
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert_eq!(w.letters(), []);

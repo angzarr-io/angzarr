@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::cpb::{
@@ -18,9 +19,9 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
-    EventDescriptor, EventPage, EventRef, FactDescriptor, Produced, RootField, Sequence,
+    EventDescriptor, EventMeta, EventPage, EventRef, FactDescriptor, Produced, RootField, Sequence,
 };
-use angzarr_embedded::{Any, EventStore, Input, StreamRef, Timestamp, Write};
+use angzarr_embedded::{Any, EventStore, Input, Purge as _, StreamRef, Timestamp, Write};
 
 use angzarr_embedded::v1::RootKind;
 
@@ -37,6 +38,29 @@ pub(crate) enum Race {
     SameStreamEvent(String),
     /// On another root of the same aggregate.
     OtherRoot,
+    /// This stream is deleted.
+    Deletes(Cover),
+}
+
+/// `stream` of `store` deleted by somebody else, and heard of by whoever follows
+/// the store, for each has a turn meanwhile.
+pub(crate) async fn deleted_meanwhile(store: &MemoryStore, stream: &Cover) {
+    let at = StreamRef::try_from(stream).expect("a stream");
+    let read = store.read(at, 0, None).await.expect("read");
+    let meta = EventMeta::default();
+    let purged = store.purge(at, read.next_sequence, &meta);
+    purged.await.expect("deleted");
+    for _ in 0..10 {
+        let mut yielded = false;
+        std::future::poll_fn(|cx| match std::mem::replace(&mut yielded, true) {
+            true => Poll::Ready(()),
+            false => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+    }
 }
 
 /// How business code turns an input down: a command's typed refusal, an OK
@@ -541,11 +565,12 @@ impl Business {
     /// Another write on `stream`'s aggregate while a delivery is decided.
     async fn land(&self, stream: &Cover, race: Race) {
         let event = match &race {
+            Race::Deletes(stream) => return deleted_meanwhile(&self.store, stream).await,
             Race::SameStreamEvent(event) => event.clone(),
             Race::SameStream | Race::OtherRoot => "OrderNoteAdded".to_string(),
         };
         let stream = match race {
-            Race::SameStream | Race::SameStreamEvent(_) => stream.clone(),
+            Race::SameStream | Race::SameStreamEvent(_) | Race::Deletes(_) => stream.clone(),
             Race::OtherRoot => Cover {
                 root: Some(angzarr_embedded::v1::Uuid::from_bytes([0xee; 16])),
                 ..stream.clone()

@@ -27,6 +27,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use angzarr_ports::{Page, Touched};
@@ -68,6 +69,9 @@ struct Root<T> {
     before: u64,
     /// Closed once the turn's write has begun ([`Book::mark`](super::Book)).
     writing: Cancellation,
+    /// Past the newest tombstone that was told of, which a step reads as its write
+    /// begins ([`Book::mark`](super::Book)).
+    deleted: Arc<AtomicU64>,
     /// An instance has it.
     running: bool,
 }
@@ -95,7 +99,8 @@ impl<T> Roots<T> {
     }
 
     /// `stream` was told of: the events it brings are kept, as far as there is
-    /// room. A purge's tombstone stands for every event before it.
+    /// room. A purge's tombstone stands for every event before it, those that come
+    /// after it too.
     pub(super) fn told(&mut self, stream: &StreamKey, touched: &Touched) {
         if touched.pages.is_empty() && !self.roots.contains_key(stream) {
             return;
@@ -109,8 +114,12 @@ impl<T> Roots<T> {
         }
         for page in &touched.pages {
             let sequence = page.plain_sequence();
+            let deleted = &self.root(stream).deleted;
             if page.is_tombstone() {
+                deleted.fetch_max(sequence + 1, Ordering::Relaxed);
                 self.passed(stream, sequence);
+            } else if sequence < deleted.load(Ordering::Relaxed) {
+                continue;
             }
             if self.kept + page.size() <= KEPT {
                 self.kept += page.size();
@@ -204,12 +213,13 @@ impl<T> Roots<T> {
 
     /// A step on `stream` begins. Its events go up to what is given at least: what
     /// was told of while the one before it was writing is before this one's write.
-    /// Closed, what is given beside it says that the step's write has begun.
-    pub(super) fn steps(&mut self, stream: &StreamKey) -> (u64, Cancellation) {
+    /// Closed, what is given beside it says that the step's write has begun; the
+    /// last says how far the stream is deleted.
+    pub(super) fn steps(&mut self, stream: &StreamKey) -> (u64, Cancellation, Arc<AtomicU64>) {
         let root = self.root(stream);
         root.writing = Cancellation::default();
         root.before = root.told;
-        (root.before, root.writing.clone())
+        (root.before, root.writing.clone(), Arc::clone(&root.deleted))
     }
 
     /// The turn on `stream` ended so. The tickets to answer now. What no later
@@ -303,6 +313,7 @@ impl<T> Roots<T> {
             told: 0,
             before: 0,
             writing: Cancellation::default(),
+            deleted: Arc::default(),
             running: false,
         })
     }

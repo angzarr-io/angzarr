@@ -353,7 +353,8 @@ impl Run<'_> {
     /// handler asked for what this build is not to do, which is no failure of
     /// its event. None is sent either if the event was deleted meanwhile: what a
     /// delete removes nothing brings back, and the handler goes on from the
-    /// delete that overtook it.
+    /// delete that overtook it. The store is asked for that only where there is a
+    /// delete to send, or a message found the stream over.
     ///
     /// # Errors
     ///
@@ -363,16 +364,18 @@ impl Run<'_> {
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
         deletes: Vec<Checked>,
-    ) -> Result<(), Ended> {
+    ) -> Result<Reacted, Ended> {
         let own = |delete: &Identified| Some(delete.cover()) == turn.event.cover.as_ref();
         let deletes = deletes.into_iter().map(|one| one.identify(self.sampled));
-        if !ENABLED {
-            deletes.for_each(|delete| log::delete_not_sent(&delete));
-            return Ok(());
-        }
         let (last, first): (Vec<_>, Vec<_>) = deletes.partition(own);
-        if (first.is_empty() && last.is_empty()) || self.event_gone(port, turn).await? {
-            return Ok(());
+        let none = first.is_empty() && last.is_empty();
+        if (self.over || (ENABLED && !none)) && self.event_gone(port, turn).await? {
+            return Ok(Reacted::Deleted);
+        }
+        if !ENABLED {
+            let deletes = first.iter().chain(&last);
+            deletes.for_each(log::delete_not_sent);
+            return Ok(Reacted::Sent);
         }
         for deletes in [first, last] {
             let mut failed = None;
@@ -383,29 +386,25 @@ impl Run<'_> {
             }
             failed.map_or(Ok(()), Err)?;
         }
-        Ok(())
+        Ok(Reacted::Sent)
     }
 
     /// Whether the event of `turn` was deleted since it was handed on, its
     /// stream's delete standing after it: asked a few times of a store that
-    /// cannot say.
+    /// cannot say. A delete is not deleted by another.
     async fn event_gone<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
     ) -> Result<bool, Ended> {
-        let (Some(stream), Some(event)) = (&turn.event.cover, turn.event.pages.last()) else {
+        let event = turn.event.pages.last().filter(|one| !tombstone::is(one));
+        let (Some(stream), Some(_)) = (&turn.event.cover, event) else {
             return Ok(false);
         };
         let mut tries = turn.tries.sending();
         loop {
             match last_of(port, stream).await {
-                Ok((_, last)) => {
-                    let after = |last: &EventPage| {
-                        tombstone::is(last) && last.plain_sequence() > event.plain_sequence()
-                    };
-                    return Ok(last.as_ref().is_some_and(after));
-                }
+                Ok((_, last)) => return Ok(last.as_ref().is_some_and(tombstone::is)),
                 Err(error) => tries.again(KernelError::Store(error)).await?,
             }
         }

@@ -776,6 +776,18 @@ struct Run<'k> {
     recorded: Recorded,
     /// How a failure that may pass, and a race lost, is tried again.
     retry: OnRetryable,
+    /// A message to the stream of the event in hand found it over ([`is_over`]).
+    over: bool,
+}
+
+/// What the messages of an answer came to, each of them answered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Reacted {
+    /// They were sent.
+    Sent,
+    /// The same, but for its deletes: the event was found to be deleted
+    /// meanwhile, and nothing of the step is to be saved.
+    Deleted,
 }
 
 /// What the originating command's step came to.
@@ -837,6 +849,7 @@ impl<'k> Run<'k> {
             sampled,
             recorded: Recorded::default(),
             retry: kernel.retryable(),
+            over: false,
         }
     }
 
@@ -979,7 +992,8 @@ impl<'k> Run<'k> {
     /// answer have no order among them (ruling 409). What a refusal callback
     /// answers a refused command is sent after them, and so on until
     /// nothing more is answered. The deletes among them go last
-    /// ([`Run::delete`]), and none goes while anything else failed.
+    /// ([`Run::delete`]), and none goes while anything else failed, or once the
+    /// event is known to be deleted itself, which is answered.
     ///
     /// # Errors
     ///
@@ -989,7 +1003,7 @@ impl<'k> Run<'k> {
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
         due: Vec<Checked>,
-    ) -> Result<(), Ended> {
+    ) -> Result<Reacted, Ended> {
         let mut due = VecDeque::from(due);
         let mut failed: Option<Ended> = None;
         let mut deletes = Vec::new();
@@ -1027,7 +1041,7 @@ impl<'k> Run<'k> {
         let delivered = checked.identify(self.sampled);
         let mut tries = turn.tries.sending();
         let refusal = loop {
-            match self.sent(port, &delivered).await {
+            match self.sent(port, turn, &delivered).await {
                 Ok(None) => return Ok(Vec::new()),
                 Ok(Some(refusal)) => break refusal,
                 Err(error) => tries.again(error).await?,
@@ -1067,13 +1081,14 @@ impl<'k> Run<'k> {
         turn.tries.trying(reacted).await
     }
 
-    /// `delivered`, a message of a handler's, sent once, as a step of its own:
+    /// `delivered`, a message of `turn`'s handler, sent once, as a step of its own:
     /// none, when its target took it (or had it already) or is over
     /// ([`is_over`]), which nothing mends and an operator is told of; its
     /// typed refusal, packed, a command refused. A status is no answer (ruling 366).
     async fn sent<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
+        turn: Turn<'_>,
         delivered: &Identified,
     ) -> Result<Option<Any>, KernelError> {
         let Err(failure) = self.step(port, delivered).await else {
@@ -1081,6 +1096,7 @@ impl<'k> Run<'k> {
         };
         let command = delivered.arm() == Arm::Command;
         if is_over(&failure) {
+            self.over |= turn.event.cover.as_ref() == Some(delivered.cover());
             // A fact not recorded is logged by its step.
             if command {
                 log::command_not_taken(delivered, &failure);

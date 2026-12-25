@@ -280,7 +280,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         task: &Task,
         (Pages { pages, next: whole }, seen): (Pages, u64),
     ) -> Result<Stepped<H::Answer>, CodedError> {
-        let (came, writing) = locked(&self.mail).steps(stream);
+        let (came, writing, deleted) = locked(&self.mail).steps(stream);
         let seen = seen.max(came);
         let end = Some(task.told.max(seen));
         let book = Book {
@@ -291,6 +291,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             deadline: task.deadline,
             cancellation: task.cancellation.clone(),
             writing,
+            deleted,
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {
