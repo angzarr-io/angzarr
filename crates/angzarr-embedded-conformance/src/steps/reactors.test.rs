@@ -20,7 +20,7 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::ids::{reaction_id, trigger_key};
 use angzarr_embedded::v1::{
     component_descriptor, fact_page, ComponentDescriptor, Cover, EventBook, EventRef, FactPage,
-    Produced, ReactorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
+    Produced, ReactorDescriptor, ReferenceBook, Sequence, Uuid,
 };
 use angzarr_embedded::{Any, Registry, StreamRef};
 
@@ -290,9 +290,6 @@ struct Seen {
     effects_before: usize,
 }
 
-/// The state a reactor that keeps one declares.
-const KEPT_STATE: &str = "shipping.v1.CarriersBooked";
-
 /// A reactor as declared, and its outside world.
 struct Def {
     name: String,
@@ -300,7 +297,6 @@ struct Def {
     effect: Effect,
     /// What it may send beside its effect's output.
     also: Option<Effect>,
-    keeps_state: bool,
     idempotent: bool,
     verdict: Verdict,
     outside: Arc<Mutex<Seen>>,
@@ -312,9 +308,6 @@ struct Def {
 impl Def {
     fn descriptor(&self) -> ComponentDescriptor {
         let sends = std::iter::once(&self.effect).chain(&self.also);
-        let state = self.keeps_state.then(|| StateDescriptor {
-            type_name: KEPT_STATE.to_string(),
-        });
         ComponentDescriptor {
             name: self.name.clone(),
             rules_version: "conformance".to_string(),
@@ -324,7 +317,7 @@ impl Def {
                     .map(|effect| full_name(&effect.output_aggregate, &effect.output))
                     .collect(),
                 idempotent: self.idempotent,
-                state,
+                state: None,
             })),
         }
     }
@@ -610,7 +603,6 @@ fn declared(w: &mut Coordinator, name: String, source: String, effect: Effect, i
         source,
         effect,
         also: None,
-        keeps_state: false,
         idempotent,
         verdict: Verdict::Knows,
         outside: Arc::default(),

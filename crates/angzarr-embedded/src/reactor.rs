@@ -30,8 +30,8 @@
 //!   declaration takes its type, as every event handler's do, its
 //!   trigger's own stream among them (decision 14.184).
 //!
-//! A reactor's private state is its own: the runtime hands it none and
-//! writes none, though the store has a place for one, apart from every
+//! A reactor's private state is its own: one that declares a state for the
+//! runtime to keep is refused when it is registered, though the store has a place for one, apart from every
 //! stream's snapshot (`angzarr_ports::Write::reactor_state`). A restart, a rebuild of that state or another
 //! component's catch-up hands it nothing its position has passed, so only
 //! a new or redelivered trigger runs an effect.
@@ -59,8 +59,6 @@ use super::policy::or_no_callback;
 /// declaration chose.
 pub(crate) struct Reacting {
     name: String,
-    /// Whether it declares a kept state (reactors.md §6).
-    keeps_state: bool,
     effects: Arc<dyn cpb::ReactorService>,
     /// Who its verdict is asked of: `effects`, or [`Delivers`].
     verdict: Arc<dyn cpb::ReactorService>,
@@ -102,8 +100,9 @@ impl Reacting {
     /// idempotent [`Delivers`].
     /// Refused for a descriptor that is not a reactor's
     /// ([`Misconfigured::DescriptorNoKind`]) or breaks the
-    /// coordinator's rules, and for a registration that does not match the
-    /// declaration ([`Misconfigured::DescriptorNotItsComponent`]).
+    /// coordinator's rules, for a registration that does not match the
+    /// declaration ([`Misconfigured::DescriptorNotItsComponent`]), and for a
+    /// declared state ([`Misconfigured::ReactorStateNotKept`]).
     pub(crate) fn new(
         descriptor: ComponentDescriptor,
         effects: Arc<dyn cpb::ReactorService>,
@@ -119,13 +118,17 @@ impl Reacting {
                 kind: ComponentKind::Reactor.as_str_name().to_string(),
             });
         }
+        if declared.state.is_some() {
+            return Err(Misconfigured::ReactorStateNotKept {
+                component: descriptor.name,
+            });
+        }
         let verdict: Arc<dyn cpb::ReactorService> = match idempotent {
             true => Arc::new(Delivers),
             false => effects.clone(),
         };
         let reacting = Reacting {
             name: descriptor.name,
-            keeps_state: declared.state.is_some(),
             effects,
             verdict,
         };
@@ -136,18 +139,16 @@ impl Reacting {
     /// effect, or, for one applied already, the outputs to send in its place. A
     /// failure is the verdict's own, its class kept, but for a reactor that
     /// has no `Verdict`: its bug, naming the call. A verdict left unset, and
-    /// outputs or, from a reactor that declares one, a state beside a DELIVER,
-    /// are the reactor's bug ([`verdict_invalid`]).
+    /// outputs beside a DELIVER, are the reactor's bug ([`verdict_invalid`]).
     async fn judged(&self, cause: Cause) -> Result<Option<Vec<cpb::Output>>, CodedError> {
         use cpb::ReactorVerdict::{Deliver, Skip};
         let request = cpb::VerdictRequest { cause: Some(cause) };
         let answer = self.verdict.verdict(&request, Deadline::NONE).await;
         let answer =
             answer.map_err(|error| error.of_required(cpb::reactor_service_calls::VERDICT))?;
-        let stated = self.keeps_state && answer.state.is_some();
         match answer.verdict() {
             Skip => Ok(Some(answer.outputs)),
-            Deliver if answer.outputs.is_empty() && !stated => Ok(None),
+            Deliver if answer.outputs.is_empty() => Ok(None),
             verdict => Err(verdict_invalid(&self.name, verdict)),
         }
     }

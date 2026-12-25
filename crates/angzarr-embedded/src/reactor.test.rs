@@ -901,29 +901,30 @@ fn handed(sequence: u64) -> cpb::ReactRequest {
     }
 }
 
-/// reactors.md §3, C-1461: a state answered beside a DELIVER says that there is
-/// something to keep and nothing done. Guards the reactor's bug,
-/// REACTOR_VERDICT_INVALID, passed over: the effect run, the state lost.
+/// Why (review finding 6, piece K10): no reactor's state is kept yet. One that
+/// declares a state would be handed none with every event, and what it returns
+/// would be dropped without a word: it would decide wrongly each time. It is
+/// refused when it is registered.
 #[test]
-fn a_state_beside_a_deliver_is_the_reactors_bug() {
-    use angzarr_router::cpb::PolicyService as _;
-    let booker = Booker::new(|_| {
-        Ok(cpb::VerdictResponse {
-            state: Some(ledger::Recorded::default().to_any()),
-            ..verdict(cpb::ReactorVerdict::Deliver, Vec::new())
-        })
-    });
-    let mut declared = descriptor(BOOKER, false);
-    if let Some(crate::v1::component_descriptor::Kind::Reactor(reactor)) = &mut declared.kind {
-        reactor.state = Some(crate::v1::StateDescriptor {
-            type_name: "toy.ledger.v1.Recorded".to_string(),
-        });
+fn a_reactor_that_declares_a_state_is_refused() {
+    use coded_diagnostic::Diagnostic as _;
+    for idempotent in [false, true] {
+        let mut declared = descriptor(BOOKER, idempotent);
+        if let Some(crate::v1::component_descriptor::Kind::Reactor(reactor)) = &mut declared.kind {
+            reactor.state = Some(crate::v1::StateDescriptor {
+                type_name: "toy.ledger.v1.Recorded".to_string(),
+            });
+        }
+        let mut registry = registry();
+        let registered = match idempotent {
+            true => registry.idempotent_reactor(declared, Booker::delivering()),
+            false => registry.reactor(declared, Booker::delivering()),
+        };
+        let refused = registered.err().expect("it is refused");
+        assert_eq!(refused.code(), "angzarr-embedded-reactor-state-not-kept");
+        assert!(refused.to_string().contains(BOOKER), "{refused}");
+        assert_eq!(registry.kind_of(BOOKER), None, "not registered");
     }
-    let effects = Arc::new(booker.clone());
-    let (reacting, _) = crate::reactor::Reacting::new(declared, effects, false).unwrap();
-    let refused = (reacting.react(&handed(3), Deadline::NONE).ready()).unwrap_err();
-    assert_eq!(refused.key, "ANGZARR_REASON_REACTOR_VERDICT_INVALID");
-    assert_eq!(booker.booked(), [0u64; 0], "no effect run");
 }
 
 /// Why: a reactor not declared idempotent has to answer `Verdict`, and one

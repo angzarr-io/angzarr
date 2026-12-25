@@ -72,11 +72,14 @@
 
 use std::sync::Arc;
 
+use angzarr_ports::BoxFuture;
 use angzarr_proto::v1::{
     component_descriptor, ComponentDescriptor, ComponentKind, IngesterDescriptor, PolicyDescriptor,
     ProjectorDescriptor,
 };
-use angzarr_router::cpb::ProjectorService;
+use angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
+use angzarr_router::error::CodedError;
+use angzarr_router::Deadline;
 use prost::Message;
 
 use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
@@ -157,9 +160,11 @@ pub struct Projector {
 impl Projector {
     /// The projector `name`.
     pub fn new(name: impl Into<String>, service: impl ProjectorService + 'static) -> Projector {
+        let name = name.into();
+        let of = name.clone();
         Projector {
-            name: name.into(),
-            service: Arc::new(service),
+            name,
+            service: Arc::new(Unpublished { of, service }),
         }
     }
 
@@ -171,6 +176,40 @@ impl Projector {
     /// Its service.
     pub(crate) fn service(&self) -> &dyn ProjectorService {
         &*self.service
+    }
+}
+
+/// A projector of name `of`, whose answers are held to what is done with them:
+/// nothing here publishes, so a message it answers to be published is its bug,
+/// INTERNAL `ANGZARR_REASON_UNDECLARED_OUTPUT` naming its type, and never
+/// dropped without a word.
+struct Unpublished<P> {
+    of: String,
+    service: P,
+}
+
+impl<P: ProjectorService> ProjectorService for Unpublished<P> {
+    fn project<'a>(
+        &'a self,
+        req: &'a ProjectRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        use angzarr_proto::v1::{reason_args as args, AngzarrReason};
+        Box::pin(async move {
+            let answer = self.service.project(req, deadline).await?;
+            let Some(message) = answer.publish.first() else {
+                return Ok(answer);
+            };
+            let output_type = super::payload::type_name(&message.type_url).to_string();
+            let named = [
+                (args::COMPONENT.to_string(), self.of.clone()),
+                (args::OUTPUT_TYPE.to_string(), output_type),
+            ];
+            Err(super::route::spec_coded(
+                AngzarrReason::UndeclaredOutput,
+                named,
+            ))
+        })
     }
 }
 

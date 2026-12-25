@@ -249,12 +249,11 @@ const PENDING_REMOTE_FEED: Tag = Tag {
 };
 
 /// A reactor's kept state, handed with its trigger and its verdict and
-/// replaced in the step's write by what it returns. The kernel hands None and keeps
-/// nothing; what a verdict's state must keep to is judged already
-/// (C-1461).
+/// replaced in the step's write by what it returns. A reactor that declares one
+/// is refused when it is registered.
 const PENDING_REACTOR_STATE: Tag = Tag {
     name: "pending_reactor_state",
-    why: "piece K10 (reactor state): the kernel hands a reactor no state and stores none",
+    why: "piece K10 (reactor state): a reactor that declares a state is refused, for the kernel keeps none",
 };
 
 /// Events a broker could not be sent, kept and published in order when it
