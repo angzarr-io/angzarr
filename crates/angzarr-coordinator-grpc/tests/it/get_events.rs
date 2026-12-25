@@ -82,7 +82,6 @@ async fn the_selections_reach_the_engine_as_asked() {
     let with = |selection| Query {
         cover: Some(cover(1)),
         selection,
-        correlation_id: None,
     };
 
     let set = with(Some(query::Selection::Sequences(SequenceSet {
@@ -179,25 +178,4 @@ async fn a_malformed_root_is_invalid_argument_with_its_key() {
 
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(from_status(&status).key, "angzarr-reads-bad-root");
-}
-
-/// Why: no read selects by correlation (ruling 352). A query that asks for
-/// it is told so, for one stream as for an aggregate; the failure mode is
-/// the filter ignored and every event answered as the correlation's.
-#[tokio::test]
-async fn a_query_by_correlation_is_unimplemented_never_answered_unfiltered() {
-    let (_dir, _harness, channel) = seeded("events-correlation", 2).await;
-    let of_stream = Query {
-        correlation_id: Some(angzarr_proto::v1::Uuid::from_bytes([0xc0; 16])),
-        ..from_sequence(1, 0)
-    };
-    let mut of_aggregate = of_stream.clone();
-    of_aggregate.cover.as_mut().unwrap().root = None;
-
-    for query in [of_stream, of_aggregate] {
-        let status = events(&channel, WRITER, query).await.unwrap_err();
-        assert_eq!(status.code(), Code::Unimplemented);
-        let info = from_status(&status);
-        assert_eq!(info.key, "angzarr-coordinator-unimplemented");
-    }
 }

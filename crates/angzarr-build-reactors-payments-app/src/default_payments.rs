@@ -1,9 +1,9 @@
-//! DefaultPayments: the scaffold of `PaymentsState`'s implementation,
+//! DefaultPayments: the scaffold of `Payments`'s implementation,
 //! bodies written: a payment is taken; one of no cents is declined.
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold: the anchor's domain type.
+/// The state the `apply_` methods fold: its domain type.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultPayments {
     pub state: PaymentsState,
@@ -26,5 +26,14 @@ impl Payments for DefaultPayments {
 
     fn apply_payment_taken(state: &mut Self, event: &PaymentTaken, _page: &PageContext<'_>) {
         state.state.taken += event.cents;
+    }
+
+    fn snapshot(&self) -> Option<PaymentsState> {
+        Some(self.state.clone())
+    }
+
+    fn restore(&mut self, state: PaymentsState) -> Result<(), Report> {
+        self.state = state;
+        Ok(())
     }
 }

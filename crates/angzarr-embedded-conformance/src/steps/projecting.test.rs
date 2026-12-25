@@ -74,9 +74,7 @@ impl Projecting {
             rules_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: vec![self.source.clone()],
-                accepts_resequenced: false,
-                keeps_position: false,
-                per_call: 0,
+                state: None,
             })),
         };
         registry

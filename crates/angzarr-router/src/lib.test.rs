@@ -77,10 +77,11 @@ fn decode_message_decodes_or_names_the_message_type() {
     );
 }
 
-// A page's aggregate event is its body's event arm; a meta-event is never
-// business code's (decision 14.106).
+// A page's aggregate event is its body's event arm; a meta-event is never an
+// aggregate's business code's (decision 14.106). A handler is handed the
+// stream's end besides (event-receivers.md, 2.2), as an event of its own type.
 #[test]
-fn a_pages_event_is_its_event_arm_only() {
+fn a_pages_event_is_its_event_arm_and_a_handlers_the_streams_end_too() {
     let event = angzarr_proto::Any {
         type_url: "/a.B".to_string(),
         value: vec![1].into(),
@@ -90,6 +91,17 @@ fn a_pages_event_is_its_event_arm_only() {
         ..Default::default()
     };
     assert_eq!(page_event(&page), Some(&event));
+    assert_eq!(stream_event(&page), Some(&event));
+    let ended = pb::EventPage {
+        body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent {
+            kind: Some(pb::meta_event::Kind::Ended(pb::StreamEnded {})),
+        })),
+        ..Default::default()
+    };
+    let handed = page_event(&ended).expect("handed to a handler");
+    assert_eq!(handed.type_url, type_url("io.angzarr.v1.StreamEnded"));
+    assert!(handed.value.is_empty());
+    assert_eq!(stream_event(&ended), None);
     let fork = pb::EventPage {
         body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent::default())),
         ..Default::default()

@@ -70,15 +70,13 @@ pub enum Misconfigured {
         component: String,
         ext_err_txt: String,
     },
-    /// An upcaster sidecar of `component` (of `aggregate`) that describes
-    /// itself as another component's (`described_component`) or another
-    /// aggregate's (`described_aggregate`) upcaster (decision 14.155):
+    /// An upcaster sidecar of `component` that describes itself as no
+    /// component's or another's (`described_component`) upcaster (decision
+    /// 14.155):
     /// `ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT`.
     UpcasterNotItsComponent {
         component: String,
-        aggregate: String,
         described_component: String,
-        described_aggregate: String,
     },
     /// An upcaster of `component` with a rule taking one of its current
     /// types, `from_type`: `ANGZARR_REASON_UPCAST_FROM_CURRENT_TYPE`.
@@ -158,13 +156,13 @@ impl Diagnostic for Misconfigured {
                     text(args::REFUSED, component),
                 ]
             }
-            M::UpcasterUnknownAggregate { aggregate } => vec![text(args::AGGREGATE, aggregate)],
+            M::UpcasterUnknownAggregate { aggregate } => vec![text(args::COMPONENT, aggregate)],
             M::UpcasterForAnotherAggregate {
                 aggregate,
                 upcaster,
             } => {
                 vec![
-                    text(args::AGGREGATE, aggregate),
+                    text(args::COMPONENT, aggregate),
                     text(args::UPCASTER, upcaster),
                 ]
             }
@@ -198,14 +196,10 @@ impl Diagnostic for Misconfigured {
             ],
             M::UpcasterNotItsComponent {
                 component,
-                aggregate,
                 described_component,
-                described_aggregate,
             } => vec![
                 text(args::COMPONENT, component),
-                text(args::AGGREGATE, aggregate),
                 text(args::DESCRIBED_COMPONENT, described_component),
-                text(args::DESCRIBED_AGGREGATE, described_aggregate),
             ],
             M::UpcastFromCurrentType {
                 component,

@@ -32,6 +32,20 @@ use crate::{EventStore, ListStreams, PositionKey, PositionStore, Store, StreamRe
 use angzarr_proto_transport_distributed::v1 as wire;
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
+/// The output to `to` of the type named `type_name`, the `place`th of an answer
+/// of that type there, as its id is derived.
+pub(crate) fn placed<'a>(to: &'a Cover, type_name: &'a str, place: u32) -> ids::Placed<'a> {
+    ids::Placed {
+        aggregate: &to.aggregate,
+        root: to.root.as_ref().expect("a rooted stream"),
+        type_name,
+        place,
+    }
+}
+
+/// The full name of the ledger's command `Record`.
+pub(crate) const RECORD: &str = "toy.ledger.cmd.v1.Record";
+
 /// The router-shaped error a kernel `failure` is: a coded key and its
 /// args.
 #[track_caller]
@@ -340,7 +354,6 @@ pub fn policy_descriptor<S: AsRef<str>>(
         kind: Some(crate::v1::component_descriptor::Kind::Policy(
             crate::v1::PolicyDescriptor {
                 input_aggregates: strings(inputs),
-                per_call: 0,
                 sends: strings(sends),
             },
         )),
@@ -358,9 +371,7 @@ pub fn projector_descriptor<S: AsRef<str>>(
         kind: Some(crate::v1::component_descriptor::Kind::Projector(
             crate::v1::ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.as_ref().to_string()).collect(),
-                accepts_resequenced: false,
-                keeps_position: false,
-                per_call: 0,
+                state: None,
             },
         )),
     }

@@ -9,21 +9,15 @@
 //!   `CommandHandlerCoordinatorService` (a command's Handle and HandleSync, answering `CommandResult` and `CommandSyncResult`, accepted
 //!   or refused; a fact's Record and RecordSync, answering `Accepted` and
 //!   `AcceptedSync`; decisions 14.105, 14.121 and 14.124);
-//!   `PolicyCoordinatorService` (`Execute`, answering `Addressed` command or
-//!   fact books); `ProjectorCoordinatorService`; `EventQueryService`
-//!   (`Query`, `CorrelationQuery`, `TemporalQuery`, `ListStreams` with its
-//!   aggregate filter); `EventStreamService` (`SubscribeRequest`, a stream, a
-//!   correlation or an aggregate, live only); `EditionAdminService`
-//!   (`ForkStream`, `ListEditions`, `EndEdition`, `EndStream`, `DeleteStream`); and `DlqAdminService`,
-//!   which answers plain results (decision 14.106). No `connect` is
+//!   `EventQueryService` (`Query`, `TemporalQuery`, `ListStreams` with its
+//!   aggregate filter); `EventStreamService` (`SubscribeRequest`, a stream or
+//!   an aggregate, live only); `EntryService` (a projector's entry looked up)
+//!   and `AliasService`; `StreamAdminService` (`EndStream`, `DeleteStream`);
+//!   the readiness, suspension and admin-registry services; and
+//!   `DeadLetterQueueService`. No `connect` is
 //!   generated: hand a client the channel your transport made.
 //! - The bus envelope and its claim check (`BusEnvelope`, `ClaimCheck`,
-//!   `PayloadReference`, the URI naming the store; decision 14.107), and the
-//!   dead-letter envelope (`DeadLetterEnvelope`: core's `AngzarrDeadLetter`
-//!   with the captured stack trace, sererr's `CapturedError`), and
-//!   `PayloadRetrievalFailed`, a dead letter's transport why.
-//! - `CloudEventsResponse`, of the official CloudEvents format's
-//!   `CloudEvent` ([`cloudevents`], vendored; decision 14.108).
+//!   `PayloadReference`, the URI naming the store; decision 14.107).
 //! - `v1::DistributedReason`: the keys only a distributed coordinator
 //!   answers, `DISTRIBUTED_REASON_*` (decision 14.104), with their `args()`
 //!   and `surface()`, [`REASONS_EN_US`] and [`reason_key_args`].
@@ -44,33 +38,13 @@ mod bearer;
 
 pub use bearer::{BearerInterceptor, BearerNotText};
 
-/// The official CloudEvents Protobuf Format (`io.cloudevents.v1`; decision
-/// 14.108), vendored verbatim in the spec: what `CloudEventsResponse`
-/// carries.
-pub mod cloudevents {
-    pub mod v1 {
-        // The upstream file's comments are prose, not rustdoc.
-        #![allow(clippy::doc_lazy_continuation, clippy::doc_overindented_list_items)]
-        include!(concat!(env!("OUT_DIR"), "/io.cloudevents.v1.rs"));
-    }
-}
-
-/// sererr's captured errors (`sererr.v1`), which the dead-letter envelope's
-/// stack trace holds.
-pub mod sererr {
-    pub mod v1 {
-        include!(concat!(env!("OUT_DIR"), "/sererr.v1.rs"));
-    }
-}
-
 // The spec's proto comments are prose, not rustdoc lists; and
 // tonic-prost-build's code, not ours, whose routers' long, deeply nested
 // `call` arms trip the shared crates' complexity lints (the root
 // Cargo.toml's [workspace.lints]). The one stated exemption, at its include
 // site, as angzarr-proto's `grpc` feature had it before decision 14.64 moved
-// the stubs here. Core's messages and sererr's are extern-pathed
-// (`::angzarr_proto::v1`, `crate::sererr::v1`), so the module needs no
-// nesting by package.
+// the stubs here. Core's messages are extern-pathed
+// (`::angzarr_proto::v1`), so the module needs no nesting by package.
 #[allow(
     clippy::doc_overindented_list_items,
     clippy::doc_lazy_continuation,

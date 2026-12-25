@@ -1838,7 +1838,7 @@ async fn assert_closed<S: Store>(store: &S, stream: StreamRef<'_>, at: u64, what
 
 #[cfg(feature = "purge")]
 /// A purge deletes a stream's events, snapshot and command ids and keeps
-/// the stream: it appends ONE tombstone ([`tombstone::StreamClosed`]) at
+/// the stream: it appends ONE tombstone ([`tombstone::StreamDeleted`]) at
 /// the next sequence, so a purged stream is listed and its last event is
 /// the tombstone. A purge of what holds nothing after the tombstone
 /// removes nothing and appends nothing.

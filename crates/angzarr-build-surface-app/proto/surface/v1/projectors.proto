@@ -5,12 +5,17 @@ syntax = "proto3";
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
+import "surface/v1/lamp.proto";
+import "surface/v1/wallet.proto";
 
 message Balances {
   option (io.angzarr.v1.component) = {
     component_name: "projector-balances"
     projector: {}
   };
+  message Follows {
+    Deposited deposited = 1;
+  }
 }
 
 message Lights {
@@ -18,4 +23,8 @@ message Lights {
     component_name: "projector-lights"
     projector: {}
   };
+  message Follows {
+    Opened opened = 1;
+    SwitchedOn switched_on = 2;
+  }
 }

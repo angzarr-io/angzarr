@@ -28,7 +28,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use prost::Message;
 use prost_types::Timestamp;
@@ -432,14 +431,11 @@ fn last_recorded_at(log: &Log) -> Option<Timestamp> {
         .and_then(|m| m.recorded_at)
 }
 
-/// The command (or fact) that caused `page`: its causation's command or
-/// fact arm (decision 14.102), when it names a well-formed id.
+/// The input that caused `page` (decision 14.102), when it names a well-formed
+/// id.
 fn cause(page: &EventPage) -> Option<Uuid> {
-    let id = match page.meta.as_ref()?.causation.as_ref()? {
-        Causation::Command(cause) => cause.command_id.as_ref(),
-        Causation::Fact(cause) => cause.fact_id.as_ref(),
-    };
-    Uuid::try_from(id?).ok()
+    let causation = page.meta.as_ref()?.causation.as_ref()?;
+    Uuid::try_from(causation.input_id()?).ok()
 }
 
 fn covers_of(streams: &BTreeMap<Key, Arc<Log>>, aggregate: &str) -> Vec<Cover> {

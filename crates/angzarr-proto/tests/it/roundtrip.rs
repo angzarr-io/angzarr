@@ -6,16 +6,16 @@
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use angzarr_proto::ids::{external_fact_id, reaction_id};
+use angzarr_proto::ids::{external_fact_id, reaction_id, Placed};
 use angzarr_proto::v1::{
-    angzarr_dead_letter, command_cause, command_page, component_descriptor, event_meta, event_page,
-    fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter, CallShape,
-    ClientCause, ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions,
-    CommandPage, ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeliveryOutcome,
-    Diagnostic, EditionCreated, EditionEnded, EventDescriptor, EventMeta, EventPage, EventRef,
-    FactCause, FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent,
-    PolicyDescriptor, Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
-    StateDescriptor, Uuid,
+    command_cause, command_page, component_descriptor, dead_letter_failure, event_meta, event_page,
+    fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter, ClientCause,
+    ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions, CommandPage,
+    ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeadLetterFailure, DeliveryOutcome,
+    Diagnostic, EventDescriptor, EventMeta, EventPage, EventRef, FactCause, FactDescriptor,
+    FactOptions, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor, Produced,
+    ProjectorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, StreamDeleted,
+    StreamEnded, Uuid,
 };
 use prost::{Message, Name};
 
@@ -40,11 +40,7 @@ fn trigger() -> EventRef {
             root: Some(uuid(0xab)),
             edition: Some("what-if".into()),
         }),
-        sequence: Some(Sequence {
-            sequence: u64::MAX,
-            sub: 1,
-            sub_count: None,
-        }),
+        sequence: Some(Sequence::at(u64::MAX)),
     }
 }
 
@@ -92,6 +88,17 @@ fn produced() -> Produced {
     }
 }
 
+/// The id of the message of `type_name` that `list-to-draw` sends.
+fn sent(type_name: &str) -> Uuid {
+    let output = Placed {
+        aggregate: "draws",
+        root: &uuid(0xcd),
+        type_name,
+        place: 0,
+    };
+    reaction_id(&trigger(), "list-to-draw", output).unwrap()
+}
+
 fn client_command() -> CommandPage {
     CommandPage {
         payload: Some(any("/draws.v1.Draw", &[9])),
@@ -110,7 +117,7 @@ fn produced_command() -> CommandPage {
     CommandPage {
         expected_sequence: Some(Sequence::at(4)),
         provenance: Some(command_page::Provenance::Produced(produced())),
-        command_id: Some(reaction_id(&trigger(), "list-to-draw", 2).unwrap()),
+        command_id: Some(sent("draws.v1.Draw")),
         ..client_command()
     }
 }
@@ -127,7 +134,7 @@ fn external_fact() -> FactPage {
 fn produced_fact() -> FactPage {
     FactPage {
         provenance: Some(fact_page::Provenance::Produced(produced())),
-        fact_id: Some(reaction_id(&trigger(), "list-to-draw", 0).unwrap()),
+        fact_id: Some(sent("payments.v1.PaymentReceived")),
         ..external_fact()
     }
 }
@@ -224,28 +231,6 @@ fn an_absent_expected_sequence_is_distinct_from_zero() {
     assert_eq!(zero.encode_to_vec(), [ld(1), 0], "field 1, present at 0");
 }
 
-// Decision 14.123: a part of a split event is (sequence, sub); only part
-// (n, 0) carries the count, and an unsplit event is its sequence alone.
-#[test]
-fn a_sequence_is_numbered_sequence_sub_and_count() {
-    let head = Sequence {
-        sequence: 9,
-        sub: 0,
-        sub_count: Some(2),
-    };
-    let second = Sequence {
-        sequence: 9,
-        sub: 1,
-        sub_count: None,
-    };
-    for part in [&head, &second] {
-        assert_eq!(&round_trip(part), part);
-    }
-    assert_eq!(head.encode_to_vec(), [1 << 3, 9, 3 << 3, 2]);
-    assert_eq!(second.encode_to_vec(), [1 << 3, 9, 2 << 3, 1]);
-    assert_eq!(Sequence::at(9).encode_to_vec(), [1 << 3, 9]);
-}
-
 // Decisions 14.102 and 14.127: an event's causation mirrors its input, the
 // command arm or the fact arm, each with the input's id and provenance.
 #[test]
@@ -326,27 +311,21 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
         // Above u32::MAX: the widened sequence survives the wire.
         sequence: Some(Sequence::at(u64::from(u32::MAX) + 7)),
     };
-    let fork = EventPage {
-        body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
-        })),
-        ..event.clone()
-    };
     let end = EventPage {
         body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Ended(EditionEnded {})),
+            kind: Some(meta_event::Kind::Ended(StreamEnded {})),
         })),
         ..event.clone()
     };
-    for page in [&event, &fork, &end] {
+    for page in [&event, &end] {
         assert_eq!(&round_trip(page), page);
     }
-    // MetaEvent: created 1, ended 2 (decision 14.129).
+    // MetaEvent: ended 1.
     assert_eq!(
         tags(&MetaEvent {
-            kind: Some(meta_event::Kind::Ended(EditionEnded {}))
+            kind: Some(meta_event::Kind::Ended(StreamEnded {}))
         }),
-        [ld(2)]
+        [ld(1)]
     );
     // event 1, meta 2, sequence 3 (a Sequence), meta_event 4.
     assert_eq!(
@@ -377,10 +356,8 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
         .encode_to_vec(),
         [ld(2), 0]
     );
-    // EditionCreated and EditionEnded are empty (decisions 14.107 and
-    // 14.129): the page's sequence and cover say where and which edition.
-    assert!(EditionCreated { parent: None }.encode_to_vec().is_empty());
-    assert!(EditionEnded {}.encode_to_vec().is_empty());
+    // StreamEnded is empty: the page's sequence and cover say where.
+    assert!(StreamEnded {}.encode_to_vec().is_empty());
 }
 
 #[test]
@@ -454,13 +431,12 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec!["order".into()],
             sends: vec!["inventory.v1.ReserveStock".into()],
-            per_call: CallShape::Book as i32,
         }),
         component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["wallet".into()],
-            accepts_resequenced: true,
-            keeps_position: false,
-            per_call: CallShape::Event as i32,
+            state: Some(StateDescriptor {
+                type_name: "wallet.v1.WalletRow".into(),
+            }),
         }),
     ];
     for (kind, tag) in kinds.into_iter().zip([ld(3), ld(4), ld(5)]) {
@@ -512,58 +488,42 @@ fn a_component_descriptor_names_its_kind_by_arm() {
     }
 }
 
-// Decisions 14.101 and 14.107: a dead letter's why is exactly one of a
-// typed refusal, a reason or a transport's own why.
+/// A letter holds the event itself, with its stream, and how often and why the
+/// handler failed on it, first and last, so whoever reads it needs no log. A
+/// failure's why is a reason or a transport's own, exactly one.
 #[test]
-fn a_dead_letter_has_one_payload_and_one_why() {
+fn a_dead_letter_holds_its_event_its_handler_and_its_first_and_latest_failure() {
     let reason = Diagnostic::with_text_args(
         "ANGZARR_REASON_HANDLER_UNAVAILABLE",
         [("aggregate".to_string(), "draws".to_string())],
     );
-    let whys = [
-        angzarr_dead_letter::Why::Refusal(any("/draws.v1.DrawClosed", &[8, 3])),
-        angzarr_dead_letter::Why::Reason(reason),
-        angzarr_dead_letter::Why::Transport(any(
-            "/io.angzarr.transport.distributed.v1.PayloadRetrievalFailed",
-            &[],
-        )),
-    ];
-    for (why, tag) in whys.into_iter().zip([ld(3), ld(4), ld(5)]) {
-        let original = AngzarrDeadLetter {
-            payload: Some(angzarr_dead_letter::Payload::RejectedCommand(book(
-                client_command(),
-            ))),
-            why: Some(why),
-            retry_count: 0,
-            occurred_at: None,
-            source_component: "list-to-draw".into(),
-            source_component_kind: ComponentKind::Policy as i32,
-        };
-        assert_eq!(round_trip(&original), original);
-        assert_eq!(original.encode_to_vec()[0], ld(1));
-        assert!(original.encode_to_vec().contains(&tag));
-    }
-    // The payloads: rejected_command 1, rejected_events 2 (a fact is never
-    // dead-lettered, decision 14.120).
-    let events = AngzarrDeadLetter {
-        payload: Some(angzarr_dead_letter::Payload::RejectedEvents(
-            angzarr_proto::v1::EventBook::default(),
-        )),
+    let failure = |why| DeadLetterFailure {
+        at: Some(prost_types::Timestamp::default()),
+        why: Some(why),
+    };
+    let first = failure(dead_letter_failure::Why::Reason(reason));
+    let latest = failure(dead_letter_failure::Why::Transport(any("/t.v1.Lost", &[])));
+    // DeadLetterFailure: at 1, reason 2, transport 3.
+    assert_eq!(tags(&first), [ld(1), ld(2)]);
+    assert_eq!(tags(&latest), [ld(1), ld(3)]);
+    let letter = AngzarrDeadLetter {
+        handler: "list-to-draw".into(),
+        rejected_events: Some(angzarr_proto::v1::EventBook::default()),
+        first: Some(first),
+        latest: Some(latest),
         ..AngzarrDeadLetter::default()
     };
-    assert_eq!(events.encode_to_vec(), [ld(2), 0]);
-    // retry_count 6 (a varint), occurred_at 7, source_component 8, its kind 9.
+    assert_eq!(round_trip(&letter), letter);
+    // handler 2, rejected_events 4, first 6, latest 7.
+    assert_eq!(tags(&letter), [ld(2), ld(4), ld(6), ld(7)]);
     let counted = AngzarrDeadLetter {
-        retry_count: 2,
+        id: 9,
+        handler_kind: ComponentKind::Projector as i32,
+        failures: 3,
         ..AngzarrDeadLetter::default()
     };
-    assert_eq!(counted.encode_to_vec(), [6 << 3, 2]);
-    let named = AngzarrDeadLetter {
-        source_component: "c".into(),
-        source_component_kind: ComponentKind::Projector as i32,
-        ..AngzarrDeadLetter::default()
-    };
-    assert_eq!(named.encode_to_vec(), [ld(8), 1, b'c', 9 << 3, 3]);
+    // id 1, handler_kind 3, failures 5: varints.
+    assert_eq!(counted.encode_to_vec(), [1 << 3, 9, 3 << 3, 3, 5 << 3, 3]);
 }
 
 /// Main is unset, not a magic name: an unset edition is absent from the wire
@@ -614,7 +574,8 @@ fn type_names_are_io_angzarr_v1() {
     assert_eq!(EventPage::full_name(), "io.angzarr.v1.EventPage");
     assert_eq!(EventMeta::full_name(), "io.angzarr.v1.EventMeta");
     assert_eq!(MetaEvent::full_name(), "io.angzarr.v1.MetaEvent");
-    assert_eq!(EditionCreated::full_name(), "io.angzarr.v1.EditionCreated");
+    assert_eq!(StreamEnded::full_name(), "io.angzarr.v1.StreamEnded");
+    assert_eq!(StreamDeleted::full_name(), "io.angzarr.v1.StreamDeleted");
     assert_eq!(CommandPage::full_name(), "io.angzarr.v1.CommandPage");
     assert_eq!(ReferenceBook::full_name(), "io.angzarr.v1.ReferenceBook");
     // angzarr's type URL prefix is "/" (identity-and-streams.md §1), which
@@ -627,31 +588,15 @@ fn type_names_are_io_angzarr_v1() {
 }
 
 // Decision 14.91: a fact is declared by its own option, never by a flag on
-// a command's.
+// a command's. What each emits and refuses is named by its nested messages
+// (ruling 406), so an option holds the conflict mode alone.
 #[test]
 fn a_command_and_a_fact_are_declared_by_their_own_options() {
-    let command = CommandOptions {
-        component: "io.angzarr.examples.v1.TableState".into(),
-        emits: vec!["io.angzarr.examples.v1.BetPlaced".into()],
-        refuses: vec!["io.angzarr.examples.v1.AlreadyBet".into()],
-        conflict: ConflictMode::Unspecified as i32,
-    };
-    assert_eq!(round_trip(&command), command);
-    assert_eq!(tags(&command)[..], [ld(1), ld(2), ld(3)]);
-    // conflict 4, a varint; unset is STRICT (decision 14.122).
+    // conflict 1, a varint; unset is STRICT (decision 14.122).
     let commutative = CommandOptions {
         conflict: ConflictMode::Commutative as i32,
-        ..CommandOptions::default()
     };
-    assert_eq!(commutative.encode_to_vec(), [4 << 3, 2]);
-    let fact = FactOptions {
-        component: "io.angzarr.examples.v1.BuyInState".into(),
-        emits: vec!["io.angzarr.examples.v1.FundsHeld".into()],
-    };
-    assert_eq!(round_trip(&fact), fact);
-    assert_eq!(tags(&fact)[..], [ld(1), ld(2)]);
-    // The two share component and emits by number.
-    let converted = FactOptions::decode(&*command.encode_to_vec()).unwrap();
-    assert_eq!(converted.component, command.component);
-    assert_eq!(converted.emits, command.emits);
+    assert_eq!(commutative.encode_to_vec(), [1 << 3, 2]);
+    assert!(CommandOptions::default().encode_to_vec().is_empty());
+    assert!(FactOptions {}.encode_to_vec().is_empty());
 }

@@ -9,22 +9,47 @@ use angzarr_embedded::Timestamp;
 
 use crate::tests::answer::Answered;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::business::{Delivered, Race};
 use crate::tests::world::Coordinator;
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
-    given(r#"^the coordinator's clock reads "([^"]+)"$"#, |w, c| {
-        clock_reads(w, c.arg(0));
-        done()
-    }),
+    // The kernel has the time from the sample its caller hands it with the
+    // call, and no clock of its own: five seconds later is a time it is
+    // never told of.
+    given(
+        r#"^an? (\w+) (command|fact) is accepted for an "order" aggregate at "([^"]+)"$"#,
+        |w, c| {
+            w.clock = Some(c.text(2).parse().expect("an RFC 3339 instant"));
+            let order = w.business("order");
+            if c.text(1) == "fact" {
+                order.declare_fact(c.text(0));
+            }
+            order.nth(1, |answer| answer.race = Some(Race::SameStream));
+            w.accepting = Some((c.arg(0), c.arg(1)));
+            done()
+        },
+    ),
+    given(
+        r"^another event is recorded while business logic decides on it$",
+        |_, _| done(),
+    ),
     when(
-        r#"^an? (\w+) (command|fact) is accepted for an "order" aggregate$"#,
-        |w, c| Box::pin(async move { accepted_for_order(w, c.arg(0), c.arg(1)).await }),
+        r"^business logic is asked again five seconds later, on the state that includes that event$",
+        |w, _| {
+            Box::pin(async move {
+                let (name, kind) = w.accepting.take().expect("an input");
+                accepted_for_order(w, name, kind).await;
+            })
+        },
     ),
     then(
-        r#"^the (?:ContextualCommand|HandleRequest|request) delivered to business code has recorded_at "([^"]+)"$"#,
+        r#"^both requests delivered to business code have recorded_at "([^"]+)"$"#,
         |w, c| {
-            delivered_recorded_at(w, c.arg(0));
+            let at: Timestamp = c.text(0).parse().expect("an RFC 3339 instant");
+            let delivered = w.business("order").delivered();
+            let stamped: Vec<_> = delivered.iter().map(Delivered::recorded_at).collect();
+            assert_eq!(stamped, [Some(&at), Some(&at)]);
             done()
         },
     ),
@@ -37,10 +62,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
 ];
 
-fn clock_reads(w: &mut Coordinator, at: String) {
-    w.clock = Some(at.parse().expect("an RFC 3339 instant"));
-}
-
 async fn accepted_for_order(w: &mut Coordinator, name: String, kind: String) {
     w.begin();
     let cover = w.order();
@@ -52,12 +73,6 @@ async fn accepted_for_order(w: &mut Coordinator, name: String, kind: String) {
         _ => w.command(&cover, &name).into(),
     };
     w.handle(book).await;
-}
-
-fn delivered_recorded_at(w: &mut Coordinator, at: String) {
-    let delivered = w.business("order").delivered().pop().expect("delivered");
-    let at: Timestamp = at.parse().expect("an RFC 3339 instant");
-    assert_eq!(delivered.recorded_at(), Some(&at));
 }
 
 fn answer_accepted(w: &mut Coordinator) {

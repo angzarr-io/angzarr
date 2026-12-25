@@ -29,7 +29,7 @@ fn to_ledger(body: cpb::output::Body) -> cpb::Output {
             ..Default::default()
         }),
         body: Some(body),
-        cause: None,
+        cause: Some(Sequence::at(4)),
         expected_sequence: None,
     }
 }
@@ -52,7 +52,7 @@ fn ledger_in(edition: Option<&str>) -> Cover {
 
 #[test]
 fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
-    let trigger = cover_in("account", 1, "what-if");
+    let trigger = event_of(cover_in("account", 1, "what-if"));
     let checked = addressed(
         to_ledger_declared(),
         crate::toys::registry().catalog(),
@@ -76,7 +76,7 @@ fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
     let main = addressed(
         to_ledger_declared(),
         crate::toys::registry().catalog(),
-        &cover("account", 1),
+        &trigger_at(4),
         vec![to_ledger(cpb::output::Body::Command(record()))],
     )
     .unwrap();
@@ -94,14 +94,14 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_aggregate_and_type() {
         let refused = addressed(
             to_ledger_declared(),
             crate::toys::registry().catalog(),
-            &cover("account", 1),
+            &trigger_at(4),
             vec![cpb::Output {
                 cover: Some(crate::v1::Cover {
                     root: root.clone(),
                     ..Default::default()
                 }),
                 body: Some(cpb::output::Body::Command(record())),
-                cause: None,
+                cause: Some(Sequence::at(4)),
                 expected_sequence: None,
             }],
         )
@@ -122,14 +122,14 @@ fn an_output_with_no_body_is_the_policys_bug() {
     let refused = addressed(
         to_ledger_declared(),
         crate::toys::registry().catalog(),
-        &cover("account", 1),
+        &trigger_at(4),
         vec![cpb::Output {
             cover: Some(crate::v1::Cover {
                 root: Some(ledger_root()),
                 ..Default::default()
             }),
             body: None,
-            cause: None,
+            cause: Some(Sequence::at(4)),
             expected_sequence: None,
         }],
     )
@@ -150,7 +150,8 @@ fn an_output_with_no_body_is_the_policys_bug() {
 /// waiting for what came of its own event.
 #[test]
 fn an_output_may_go_to_its_triggers_own_stream() {
-    let trigger = ledger_in(Some("what-if"));
+    let stream = ledger_in(Some("what-if"));
+    let trigger = event_of(stream.clone());
     let sent = addressed(
         to_ledger_declared(),
         crate::toys::registry().catalog(),
@@ -163,7 +164,7 @@ fn an_output_may_go_to_its_triggers_own_stream() {
     let covers: Vec<Cover> = (sent.expect("both are sent").into_iter())
         .map(|(cover, _)| cover)
         .collect();
-    assert_eq!(covers, [trigger.clone(), trigger]);
+    assert_eq!(covers, [stream.clone(), stream]);
 }
 
 /// A policy lists what it sends (decision 14.126), and the kernel holds
@@ -179,7 +180,7 @@ fn an_output_the_policy_does_not_list_in_its_sends_is_its_bug() {
     let refused = addressed(
         to_ledger_declared(),
         crate::toys::registry().catalog(),
-        &cover("account", 1),
+        &trigger_at(4),
         vec![
             to_ledger(cpb::output::Body::Command(record())),
             to_ledger(cpb::output::Body::Fact(recorded)),
@@ -198,7 +199,7 @@ fn one_bad_output_refuses_the_whole_answer() {
     let refused = addressed(
         to_ledger_declared(),
         crate::toys::registry().catalog(),
-        &cover("account", 1),
+        &trigger_at(4),
         vec![
             to_ledger(cpb::output::Body::Command(record())),
             cpb::Output {
@@ -207,12 +208,20 @@ fn one_bad_output_refuses_the_whole_answer() {
                     ..Default::default()
                 }),
                 body: Some(cpb::output::Body::Command(record())),
-                cause: None,
+                cause: Some(Sequence::at(4)),
                 expected_sequence: None,
             },
         ],
     );
     assert!(refused.is_err());
+}
+
+/// The event 4 of `stream`, which every output of [`to_ledger`] names.
+fn event_of(stream: Cover) -> EventRef {
+    EventRef {
+        stream: Some(stream),
+        sequence: Some(Sequence::at(4)),
+    }
 }
 
 /// The trigger's place, `sequence` of account 1.
@@ -263,13 +272,12 @@ fn stamp_of(order: &super::Order) -> (Produced, Option<crate::v1::Uuid>, Option<
     }
 }
 
-/// Each output's identity is derived from (trigger, policy, index), so a
-/// re-run of the policy deduplicates at its target; commands and facts
-/// share one index space (decision 14.69); each carries the trigger's
-/// correlation and produced provenance naming the trigger, the policy, and
-/// the trigger's depth + 1 (decisions 14.119, 14.126).
+/// Each output carries the trigger's correlation and produced provenance
+/// naming the trigger, the policy, and the trigger's depth + 1 (decisions
+/// 14.119, 14.126), a command and a fact alike. Guards an output whose target
+/// could not say what caused it.
 #[test]
-fn each_output_is_stamped_its_reaction_identity_commands_and_facts_in_one_index_space() {
+fn each_output_is_stamped_with_its_trigger_its_policy_and_its_depth() {
     let trigger = trigger_at(4);
     let orders = answered(
         "bookkeeping",
@@ -281,12 +289,8 @@ fn each_output_is_stamped_its_reaction_identity_commands_and_facts_in_one_index_
         ],
     );
     assert_eq!(orders.len(), 2);
-    for (index, order) in orders.iter().enumerate() {
-        let (produced, id, correlation) = stamp_of(order);
-        assert_eq!(
-            id,
-            crate::ids::reaction_id(&trigger, "bookkeeping", index as u32).ok()
-        );
+    for order in &orders {
+        let (produced, _, correlation) = stamp_of(order);
         assert_eq!(correlation, Some(crate::toys::correlation(9)));
         assert_eq!(produced.causation, Some(trigger.clone()));
         assert_eq!(produced.component, "bookkeeping");
@@ -296,6 +300,80 @@ fn each_output_is_stamped_its_reaction_identity_commands_and_facts_in_one_index_
     }
     assert_eq!(orders[0].arm(), crate::Arm::Command);
     assert_eq!(orders[1].arm(), crate::Arm::Fact);
+}
+
+/// The ids of `orders`, in order.
+fn ids_of(orders: &[super::Order]) -> Vec<Option<crate::v1::Uuid>> {
+    orders.iter().map(|order| stamp_of(order).1).collect()
+}
+
+/// Another ledger, and another type sent to a ledger.
+fn elsewhere() -> Cover {
+    cover("ledger", 77)
+}
+fn another_type() -> crate::Any {
+    crate::Any {
+        type_url: "type.googleapis.com/toy.ledger.cmd.v1.Other".to_string(),
+        value: Default::default(),
+    }
+}
+
+/// Ruling 248, C-1364: an output's id is made of its stream, its type and its
+/// rank among the outputs of that type to that stream, never of its place in
+/// the whole answer. Guards an answer that lists its outputs in another order
+/// when its event is handed again, or adds one, giving a message another's id:
+/// it would be dropped as a repeat, or recorded twice.
+#[test]
+fn an_outputs_id_does_not_depend_on_its_place_in_the_answer() {
+    let ids = |outputs| {
+        let orders = answered("bookkeeping", &trigger_at(4), &recorded_by(2), outputs);
+        ids_of(&orders)
+    };
+    let here = || (ledger_in(None), OutputBody::Command(record(), None));
+    let there = || (elsewhere(), OutputBody::Command(record(), None));
+    let other = || (ledger_in(None), OutputBody::Command(another_type(), None));
+    let one = ids(vec![here(), there(), other(), here()]);
+    let two = ids(vec![other(), here(), here(), there()]);
+    assert_eq!(two, [&one[2], &one[0], &one[3], &one[1]].map(Clone::clone));
+    let distinct: std::collections::BTreeSet<_> =
+        (one.iter().flatten()).map(|id| id.value.to_vec()).collect();
+    assert_eq!(distinct.len(), 4, "each its own");
+    let to = ledger_in(None);
+    let first = crate::toys::placed(&to, crate::toys::RECORD, 0);
+    assert_eq!(
+        one[0],
+        crate::ids::reaction_id(&trigger_at(4), "bookkeeping", first).ok()
+    );
+}
+
+/// Rulings 248 and 437: what a policy answers an event, a refusal and a moved
+/// target are three name spaces, and every message of an answer to a move is
+/// named by the first command of its chain, whatever its place. Guards an
+/// answer to a refusal dropped as a repeat of an answer to a move.
+#[test]
+fn the_three_answers_name_their_messages_apart() {
+    let (trigger, meta) = (trigger_at(4), recorded_by(2));
+    let outputs = || {
+        vec![
+            (ledger_in(None), OutputBody::Command(record(), None)),
+            (elsewhere(), OutputBody::Fact(record())),
+        ]
+    };
+    let reacted = answered("bookkeeping", &trigger, &meta, outputs());
+    let sent = stamp_of(&reacted[0]).1.expect("its id");
+    let refused = super::refusal_answered("bookkeeping", &sent, (&trigger, &meta), outputs());
+    let moved = super::moved_answered("bookkeeping", &sent, (&trigger, &meta), outputs());
+    let all: std::collections::BTreeSet<_> = [&reacted, &refused, &moved]
+        .into_iter()
+        .flat_map(|orders| ids_of(orders))
+        .flatten()
+        .map(|id| id.value.to_vec())
+        .collect();
+    assert_eq!(all.len(), 6);
+    assert!(moved
+        .iter()
+        .all(|order| order.chain.as_ref() == Some(&sent)));
+    assert!(refused.iter().all(|order| order.chain.is_none()));
 }
 
 /// A trigger a client's command recorded is depth 0: its outputs are
@@ -511,80 +589,35 @@ fn a_policy_by_another_policys_descriptor_is_refused() {
     assert_eq!(refused(both(&["shelf"])), another);
 }
 
-/// A book of the account's events at `sequences`.
-fn book_at(sequences: &[u64]) -> crate::v1::EventBook {
-    crate::v1::EventBook {
-        cover: Some(cover("account", 1)),
-        pages: (sequences.iter())
-            .map(|&at| crate::v1::EventPage {
-                sequence: Some(Sequence::at(at)),
-                ..crate::v1::EventPage::default()
-            })
-            .collect(),
-        ..crate::v1::EventBook::default()
-    }
-}
-
-/// `to_ledger`'s command, naming `cause`.
-fn caused(cause: Option<u64>) -> cpb::Output {
-    cpb::Output {
-        cause: cause.map(Sequence::at),
-        ..to_ledger(cpb::output::Body::Command(record()))
-    }
-}
-
-/// Each output names the handed page that caused it (decision 14.141):
-/// grouped under it, in page order, so each takes that page as its
-/// trigger.
+/// An output is of the one event its handler was handed (decision 14.141):
+/// one naming another event, or none, is the handler's bug, INTERNAL, saying
+/// which it named, and refuses the whole answer. Guards an output recorded
+/// with a cause that is not its own.
 #[test]
-fn outputs_are_grouped_under_the_page_each_names() {
-    let book = book_at(&[2, 3]);
-    let grouped = super::by_cause(
-        "account-ledger",
-        &book,
-        vec![caused(Some(3)), caused(Some(2))],
-    )
-    .expect("every cause a page of the book");
-    let pages: Vec<_> = (grouped.iter())
-        .map(|(page, outputs)| (page.sequence, outputs.len()))
-        .collect();
-    assert_eq!(
-        pages,
-        [(Some(Sequence::at(2)), 1), (Some(Sequence::at(3)), 1)]
-    );
-}
-
-/// An output whose cause is unset, or names a page the handed book does
-/// not hold, is the component's bug, INTERNAL
-/// ANGZARR_REASON_CAUSE_NOT_IN_BOOK naming the component, the book's
-/// stream and the sequence named (empty when unset): never taken as the
-/// first page's (decision 14.141).
-#[test]
-fn an_output_whose_cause_is_not_a_page_of_the_book_is_the_components_bug() {
-    let book = book_at(&[2]);
-    for (cause, sequence) in [(None, ""), (Some(5), "5")] {
-        let refused = super::by_cause(
-            "account-ledger",
-            &book,
-            vec![caused(Some(2)), caused(cause)],
+fn an_output_of_another_event_is_the_components_bug() {
+    for (cause, named) in [(None, ""), (Some(5), "5")] {
+        let stray = cpb::Output {
+            cause: cause.map(Sequence::at),
+            ..to_ledger(cpb::output::Body::Command(record()))
+        };
+        let sound = to_ledger(cpb::output::Body::Command(record()));
+        let refused = addressed(
+            to_ledger_declared(),
+            crate::toys::registry().catalog(),
+            &trigger_at(4),
+            vec![sound, stray],
         )
-        .expect_err("a cause not in the book");
-        assert_eq!(
-            refused.key,
-            crate::v1::AngzarrReason::CauseNotInBook.as_str_name()
-        );
+        .expect_err("a cause that is not the event");
+        assert_eq!(refused.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
         assert_eq!(refused.code, angzarr_router::error::Code::Internal);
-        let args: Vec<_> = refused.args.into_iter().collect();
+        let arg = |name: &str| refused.args.get(name).map(String::as_str);
         assert_eq!(
-            args,
-            [
-                ("component".to_string(), "account-ledger".to_string()),
-                ("sequence".to_string(), sequence.to_string()),
-                (
-                    "stream".to_string(),
-                    crate::error::cover_text(&cover("account", 1))
-                ),
-            ]
+            arg("cause"),
+            Some("angzarr-embedded-output-of-another-event")
+        );
+        assert_eq!(
+            (arg("cause.named"), arg("cause.handed")),
+            (Some(named), Some("4"))
         );
     }
 }

@@ -8,39 +8,36 @@ package surface.v1;
 import "io/angzarr/v1/options.proto";
 import "io/angzarr/v1/types.proto";
 
-message LampState {
+message Lamp {
   option (io.angzarr.v1.component) = {
     component_name: "lamp"
     aggregate: {aggregate: "lamp"}
   };
-
-  bool on = 1;
+  message Takes {
+    SwitchOn switch_on = 1;
+    Aim aim = 2;
+  }
 }
 
 message SwitchOn {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.LampState"
-    emits: "surface.v1.SwitchedOn"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    SwitchedOn switched_on = 1;
+  }
 }
 
-message SwitchedOn {
-  option (io.angzarr.v1.event) = {component: "surface.v1.LampState"};
-  option (io.angzarr.v1.event) = {component: "surface.v1.Lights"};
-}
+message SwitchedOn {}
 
 message Aim {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.LampState"
-    emits: "surface.v1.Aimed"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Aimed aimed = 1;
+  }
 
   io.angzarr.v1.Cover at = 1;
 }
 
 message Aimed {
-  option (io.angzarr.v1.event) = {component: "surface.v1.LampState"};
-
   io.angzarr.v1.Cover at = 1;
 }
 

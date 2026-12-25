@@ -398,10 +398,18 @@ mod tx {
                 aggregate: "probe".to_string(),
                 root: probe_root().value.to_vec(),
                 recorded_seconds: 50,
-                command_id: ids::reaction_id(&trigger, "probing", 0)
-                    .unwrap()
-                    .value
-                    .to_vec(),
+                command_id: ids::reaction_id(
+                    &trigger,
+                    "probing",
+                    crate::toys::placed(
+                        &probe_cover(),
+                        <Probe as prost::Name>::full_name().as_str(),
+                        0
+                    ),
+                )
+                .unwrap()
+                .value
+                .to_vec(),
                 correlation_id: crate::toys::correlation(6).value.to_vec(),
                 causation: None,
                 first: 0,

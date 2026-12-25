@@ -158,7 +158,7 @@ pub fn app(
     config: Option<&str>,
     manifest: Option<&str>,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
-    let components = model::components(descriptor_set, files, model::ALL_KINDS)?;
+    let components = model::components(descriptor_set, files)?;
     let config_text = match config {
         Some(text) => text.to_string(),
         None => crate::headed(FILE_NAME, seeded_config(&components, seed)),
@@ -461,11 +461,10 @@ pub fn lint_app(
     descriptor_set: &[u8],
     files: &[&str],
 ) -> Result<Linted, CodegenError> {
-    let (components, mut warnings) = model::declarations(descriptor_set, files)?;
-    warnings.extend(crate::warnings::of_all(&components));
+    let components = model::components(descriptor_set, files)?;
     Ok(Linted {
+        warnings: crate::warnings::warnings(descriptor_set, files)?,
         lints: lint(&read(config)?, &components),
-        warnings,
     })
 }
 
@@ -509,12 +508,14 @@ fn kind_name(kind: Kind) -> &'static str {
     .as_str_name()
 }
 
-/// The kind a component of the protos is listed as in a host config.
-fn config_kind(kind: ComponentKind) -> Kind {
+/// The kind a component of the protos is listed as in a host config: none for
+/// a reactor, which a host config has no kind for.
+fn config_kind(kind: ComponentKind) -> Option<Kind> {
     match kind {
-        ComponentKind::Aggregate => Kind::Aggregate,
-        ComponentKind::Policy => Kind::Policy,
-        ComponentKind::Projector => Kind::Projector,
+        ComponentKind::Aggregate => Some(Kind::Aggregate),
+        ComponentKind::Policy => Some(Kind::Policy),
+        ComponentKind::Projector => Some(Kind::Projector),
+        ComponentKind::Reactor => None,
     }
 }
 
@@ -523,7 +524,7 @@ fn config_kind(kind: ComponentKind) -> Kind {
 fn listed<'a>(components: &'a [Component], kind: Kind, name: &str) -> Option<&'a Component> {
     components
         .iter()
-        .find(|c| config_kind(c.kind) == kind && c.component_name == name)
+        .find(|c| config_kind(c.kind) == Some(kind) && c.component_name == name)
 }
 
 fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
@@ -620,11 +621,10 @@ struct Entry {
 }
 
 impl Entry {
-    /// `component`'s entry in its seeded language: by its name, an aggregate's
+    /// `component`'s entry, of `kind`, in its seeded language: by its name, an aggregate's
     /// also by its aggregate; its Python project its aggregate's, else its name
     /// (as `scaffold python --aggregate` names it).
-    fn of(component: &Component, seed: &AppSeed) -> Entry {
-        let kind = config_kind(component.kind);
+    fn of(component: &Component, kind: Kind, seed: &AppSeed) -> Entry {
         let by = if kind == Kind::Aggregate {
             &component.aggregate
         } else {
@@ -740,6 +740,7 @@ fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
     let runs = |c: &Component| match c.kind {
         ComponentKind::Aggregate => true,
         ComponentKind::Policy => c.is_connected(components),
+        ComponentKind::Reactor => false,
         ComponentKind::Projector => {
             !c.sources.is_empty()
                 && c.sources
@@ -752,10 +753,11 @@ fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
         .flat_map(|kind| {
             components
                 .iter()
-                .filter(move |c| config_kind(c.kind) == kind)
+                .filter(move |c| config_kind(c.kind) == Some(kind))
+                .map(move |c| (c, kind))
         })
-        .filter(|c| runs(c))
-        .map(|c| Entry::of(c, seed))
+        .filter(|(c, _)| runs(c))
+        .map(|(c, kind)| Entry::of(c, kind, seed))
         .collect();
     for (name, language) in &seed.languages {
         let known =

@@ -1421,14 +1421,14 @@ mod upcasting {
         );
         let rule = crate::v1::UpcastRule {
             from_type: "toy.account.cmd.v0.Credit".to_string(),
-            to_types: vec!["toy.account.cmd.v1.Deposit".to_string()],
+            to_type: "toy.account.cmd.v1.Deposit".to_string(),
         };
         let descriptor = crate::v1::ComponentDescriptor {
             name: "account".to_string(),
             rules_version: "v2".to_string(),
             kind: Some(crate::v1::component_descriptor::Kind::Upcaster(
                 crate::v1::UpcasterDescriptor {
-                    aggregate: "account".to_string(),
+                    component: "account".to_string(),
                     rules: vec![rule],
                 },
             )),
@@ -1692,7 +1692,7 @@ mod admission {
                         component: "refunds".to_string(),
                         depth: 1,
                     })),
-                    fact_id: crate::ids::reaction_id(&trigger, "refunds", 0).ok(),
+                    fact_id: Some(crate::toys::command_id(7)),
                     correlation_id: Some(crate::toys::correlation(1)),
                 }),
             };

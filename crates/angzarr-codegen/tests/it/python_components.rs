@@ -100,14 +100,14 @@ fn test_a_projector_is_scaffolded_under_its_component_name() {
     for (path, owner) in [
         (format!("{package}/_gen/logic.py"), Owner::Generated),
         (
-            format!("{package}/default_wallet_ledger_projection.py"),
+            format!("{package}/default_wallet_ledger_projector.py"),
             Owner::User,
         ),
         (format!("{package}/_gen/domain.py"), Owner::Generated),
         (format!("{package}/_gen/main.py"), Owner::Generated),
         (format!("{package}/__main__.py"), Owner::User),
         (
-            format!("{package}/_gen/io/angzarr/examples/v1/wallet_ledger_projection_angzarr.py"),
+            format!("{package}/_gen/io/angzarr/examples/v1/wallet_ledger_projector_angzarr.py"),
             Owner::Generated,
         ),
     ] {
@@ -126,10 +126,10 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
         logic,
         &[
             "class LedgerView(ABC):",
-            "async def project_posted(self, projection: LedgerView, \
-             event: Posted, ctx: PageContext) -> LedgerView: ...",
-            "async def project_audited(self, projection: LedgerView, \
-             event: Audited, ctx: PageContext) -> LedgerView: ...",
+            "async def project_posted(self, projection: LedgerViewEntry, \
+             event: Posted, ctx: PageContext) -> LedgerViewEntry: ...",
+            "async def project_audited(self, projection: LedgerViewEntry, \
+             event: Audited, ctx: PageContext) -> LedgerViewEntry: ...",
         ],
     );
     let implementation = implementation(&files).source.as_str();
@@ -137,8 +137,8 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
         implementation,
         &[
             "class DefaultLedgerView(LedgerView):",
-            "async def project_posted(self, projection: LedgerView, \
-             event: Posted, ctx: PageContext) -> LedgerView: \
+            "async def project_posted(self, projection: LedgerViewEntry, \
+             event: Posted, ctx: PageContext) -> LedgerViewEntry: \
              raise NotImplementedError # TODO: project Posted",
         ],
     );
@@ -152,10 +152,10 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
         dispatch,
         &[
             "def new_ledger_view_dispatch(logic: LedgerView) -> _az.ProjectorDispatch:",
-            "dispatch = _az.ProjectorDispatch(\"projector-ledger-view\", _kinds.LedgerView)",
+            "dispatch = _az.ProjectorDispatch(\"projector-ledger-view\", _kinds.LedgerViewEntry)",
             "dispatch.for_aggregates(\"ledger\", \"audit\")",
-            "projected = _run(logic.project_posted(_to_ledger_view(projection), event, ctx))",
-            "projection.CopyFrom(_from_ledger_view(projected))",
+            "projected = _run(logic.project_posted(_to_ledger_view_entry(projection), event, ctx))",
+            "projection.CopyFrom(_from_ledger_view_entry(projected))",
             "dispatch.on_event(\"kinds.v1.Posted\", _project_posted)",
             "dispatch.on_event(\"kinds.v1.Audited\", _project_audited)",
             "return asyncio.run_coroutine_threadsafe(coroutine, _LOOP).result()",
@@ -171,26 +171,26 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
 /// A map field is a dict of the plain type, converted entry by entry.
 #[test]
 fn test_a_map_field_is_a_dict_of_its_plain_type() {
-    let files = ledger();
+    let files = view();
     let domain = source(&files, "/domain.py");
     assert_has(
         domain,
         &[
             "from dataclasses import dataclass, field",
-            "wallets: dict[str, WalletLedgerRow] = field(default_factory=dict)",
-            "@dataclass(frozen=True) class WalletLedgerRow:",
+            "rows: dict[str, LedgerViewRow] = field(default_factory=dict)",
+            "@dataclass(frozen=True) class LedgerViewRow:",
             "from angzarr_client.router import PageContext as PageContext",
         ],
     );
     assert!(!domain.contains("CommandContext"), "{domain}");
     // A map's entry is no plain type of its own.
-    assert!(!domain.contains("Entry"), "{domain}");
-    let dispatch = source(&files, "wallet_ledger_projection_angzarr.py");
+    assert!(!domain.contains("RowsEntry"), "{domain}");
+    let dispatch = source(&files, "ledger_view_angzarr.py");
     assert_has(
         dispatch,
         &[
-            "wallets={k: _to_wallet_ledger_row(v) for k, v in pb.wallets.items()},",
-            "wallets={k: _from_wallet_ledger_row(v) for k, v in value.wallets.items()},",
+            "rows={k: _to_ledger_view_row(v) for k, v in pb.rows.items()}",
+            "rows={k: _from_ledger_view_row(v) for k, v in value.rows.items()}",
         ],
     );
 }
@@ -208,7 +208,7 @@ fn test_a_command_with_no_emits_returns_none_whatever_its_aggregates_events() {
     .unwrap();
     assert_has(
         source(&files, "/logic.py"),
-        &["def raw(self, cmd: Raw, state: LedgerState, ctx: CommandContext) -> None: ..."],
+        &["def raw(self, cmd: Raw, ctx: CommandContext) -> None: ..."],
     );
 }
 
@@ -218,8 +218,8 @@ fn test_a_command_with_no_emits_of_an_aggregate_with_no_events_returns_none() {
     assert_has(
         source(&files, "/logic.py"),
         &[
-            "def touch(self, cmd: Touch, state: BareState, ctx: CommandContext) -> None: ...",
-            "def tap(self, cmd: Tap, state: BareState, ctx: CommandContext) -> None | TapRefused: ...",
+            "def touch(self, cmd: Touch, ctx: CommandContext) -> None: ...",
+            "def tap(self, cmd: Tap, ctx: CommandContext) -> None | TapRefused: ...",
         ],
     );
 }
@@ -520,7 +520,7 @@ fn test_the_spec_table_is_scaffolded() {
              -> list[CardDealt | TurnStarted | DealerPlayed | RoundSettled | SeatReleased] | TableNotFound | NoRoundInProgress | NotYourTurn: ...",
         ],
     );
-    let dispatch = source(&files, "table_angzarr.py");
+    let dispatch = source(&files, "table_aggregate_angzarr.py");
     assert_has(
         dispatch,
         &["_az.AggregateDispatch(\"table\", \"table\", rebuilder)"],
@@ -534,7 +534,7 @@ fn test_each_component_takes_its_name_from_the_proto() {
     for (files, dispatch, name) in [
         (
             ledger(),
-            "wallet_ledger_projection_angzarr.py",
+            "wallet_ledger_projector_angzarr.py",
             "projector-wallet-ledger",
         ),
         (view(), "ledger_view_angzarr.py", "projector-ledger-view"),
@@ -570,7 +570,7 @@ fn test_a_component_declaring_no_name_is_refused_with_no_default() {
     assert_eq!(
         scaffold_python(&descriptors(&[FILE]), &[FILE], &app("things")),
         Err(CodegenError::Markup(MarkupError::ComponentName {
-            component: "bad.v1.ThingState".to_string(),
+            component: "bad.v1.Thing".to_string(),
             name: String::new(),
         }))
     );
@@ -827,8 +827,15 @@ fn test_a_projectors_descriptor_lists_its_sources_in_order() {
             .iter()
             .map(|d| format!("0a{:02x}{}", d.len(), hex_of(d)))
             .collect();
-        // And, after them, that a call hands it one event (`per_call`).
-        format!("2a{:02x}{inner}2001", inner.len() / 2 + 2)
+        // And, after them, the state it keeps.
+        let state = "kinds.v1.LedgerViewEntry";
+        let kept = format!(
+            "12{:02x}0a{:02x}{}",
+            state.len() + 2,
+            state.len(),
+            hex_of(state)
+        );
+        format!("2a{:02x}{inner}{kept}", (inner.len() + kept.len()) / 2)
     };
     assert!(hex.contains(&sources(&["ledger", "audit"])), "{hex}");
 }

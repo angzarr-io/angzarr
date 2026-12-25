@@ -52,3 +52,8 @@ mod fixtures;
 #[cfg(test)]
 #[path = "roots.test.rs"]
 mod roots;
+
+// What a handler does with an event it does not name.
+#[cfg(test)]
+#[path = "ends.test.rs"]
+mod ends;

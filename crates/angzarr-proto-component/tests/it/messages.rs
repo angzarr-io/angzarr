@@ -7,7 +7,8 @@
 use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventBook,
-    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, TargetMoved, Uuid,
+    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Snapshot,
+    TargetMoved, Uuid,
 };
 use angzarr_proto_component::v1::{
     handle_response, output, upcast_request, upcasted, Accepted, HandleRefusalResponse,
@@ -165,10 +166,10 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
         cause,
         expected_sequence: None,
     };
-    // command 2, fact 3, cause 4, cover 5, expected_sequence 6 (a
+    // cover 1, command 2, fact 3, cause 4, expected_sequence 5 (a
     // command's alone).
-    assert_eq!(tags(&command), [ld(2), ld(4), ld(5), ld(6)]);
-    assert_eq!(tags(&fact), [ld(3), ld(4), ld(5)]);
+    assert_eq!(tags(&command), [ld(1), ld(2), ld(4), ld(5)]);
+    assert_eq!(tags(&fact), [ld(1), ld(3), ld(4)]);
     round_trip(&ReactResponse {
         outputs: vec![command, fact],
     });
@@ -208,20 +209,30 @@ fn handle_refusal_takes_a_refusal_or_a_moved_target_and_answers_outputs_and_stat
     assert_eq!(tags(&answer), [ld(1), ld(2)]);
 }
 
+/// A projector is handed its entry with the event, and answers a new one, or
+/// what it publishes.
 #[test]
-fn project_takes_one_streams_run() {
-    round_trip(&ProjectRequest {
+fn project_takes_an_event_and_its_entry_and_answers_an_entry_or_what_it_publishes() {
+    let request = ProjectRequest {
         events: Some(events()),
-        resequenced: true,
-    });
-    round_trip(&ProjectResponse {
-        projection: Some(any("/ledger.v1.WalletLedgerProjection")),
-        preview: Some(any("/ledger.v1.Preview")),
-    });
+        state: Some(Snapshot::default()),
+    };
+    round_trip(&request);
+    assert_eq!(tags(&request), [ld(1), ld(2)]);
+    let kept = ProjectResponse {
+        state: Some(any("/ledger.v1.WalletLedger")),
+        ..ProjectResponse::default()
+    };
+    assert_eq!(tags(&kept), [ld(1)]);
+    let published = ProjectResponse {
+        publish: vec![any("/io.cloudevents.v1.CloudEvent")],
+        ..ProjectResponse::default()
+    };
+    assert_eq!(tags(&published), [ld(2)]);
 }
 
-/// Decisions 14.96, 14.97 and 14.123: a stream's pages are answered by
-/// their (sequence, sub), a lone payload by NoSequence; never by position.
+/// Decisions 14.96 and 14.97: a stream's pages are answered by
+/// their sequence, a lone payload by NoSequence; never by position.
 #[test]
 fn an_upcast_is_keyed_by_sequence_or_no_sequence() {
     let pages = UpcastRequest {
@@ -241,15 +252,10 @@ fn an_upcast_is_keyed_by_sequence_or_no_sequence() {
     // aggregate 1, pages 2, lone_payload 3.
     assert_eq!(tags(&pages), [ld(1), ld(2)]);
     assert_eq!(tags(&lone), [ld(1), ld(3)]);
-    let split = Sequence {
-        sequence: 4,
-        sub: 0,
-        sub_count: Some(2),
-    };
     let response = UpcastResponse {
         pages: vec![
             Upcasted {
-                key: Some(upcasted::Key::Sequence(split)),
+                key: Some(upcasted::Key::Sequence(Sequence::at(4))),
                 payload: Some(any("/table.v2.BetPlaced")),
             },
             Upcasted {

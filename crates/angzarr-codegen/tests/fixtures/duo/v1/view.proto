@@ -4,11 +4,16 @@
 syntax = "proto3";
 package duo.v1;
 import "io/angzarr/v1/options.proto";
+import "duo/v1/left.proto";
+import "duo/v1/right.proto";
 
 message DuoView {
   option (io.angzarr.v1.component) = {
     component_name: "projector-duo-view"
     projector: {}
   };
-  int64 seen = 1;
+  message Follows {
+    LeftMoved left_moved = 1;
+    RightMoved right_moved = 2;
+  }
 }

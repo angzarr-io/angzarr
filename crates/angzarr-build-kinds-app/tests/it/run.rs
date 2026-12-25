@@ -64,7 +64,7 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             "tally: Noted from ledger",
             "view: Posted from ledger (1)",
             "view: Audited from audit (2)",
-            "generated policy: 49bd00eef2815f39bc2a91179c4619f9",
+            "generated policy: 842b6f4bb633525aa42505289c41f3e9",
             // Batch: Noted then Posted, one step each. The audit refuses
             // root 2 with one of RunAudit's two refusal types, and the
             // policy's callback is handed it as their choice, typed.
@@ -86,7 +86,7 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             "tally: 1 events from ledger",
             "view: Posted from ledger (1)",
             "view: Audited from audit (2)",
-            "hand-written policy: 49bd00eef2815f39bc2a91179c4619f9",
+            "hand-written policy: 842b6f4bb633525aa42505289c41f3e9",
         ]
     );
 }

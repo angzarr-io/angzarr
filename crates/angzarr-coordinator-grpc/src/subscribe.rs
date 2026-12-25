@@ -5,8 +5,8 @@
 //! streams and of the events it wrote there
 //! (`angzarr_ports::CommitNotify::follow`), and those are read through the
 //! GetEvents read path, a window at a time, into the subscriber's buffer. It
-//! keeps nothing of where its subscriber is. `CorrelationFrom` is
-//! UNIMPLEMENTED. The crate's header has the behaviour.
+//! keeps nothing of where its subscriber is. The crate's header has the
+//! behaviour.
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -22,15 +22,17 @@ use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, AggregateFrom, DistributedReason, SubscribeRequest,
+    subscribe_request, subscribe_response, AggregateFrom, Connected, DistributedReason,
+    SubscribeRequest, SubscribeResponse,
 };
 use angzarr_reads::{Invalid, Query, ReadError, ReadPorts, Select};
 use tokio::sync::mpsc;
+use tokio_stream::StreamExt;
 use tonic::{Request, Response, Status};
 
 use angzarr_coordinator_base::{CodedError, Refusal};
 
-use crate::edge::{unimplemented, Presented};
+use crate::edge::Presented;
 use crate::{status_of, Edge, Queries, ServedReads};
 
 /// A read half that can be followed: the reads, and the store's word of each
@@ -83,8 +85,7 @@ impl Default for Follow {
     }
 }
 
-type Books =
-    Pin<Box<dyn tonic::codegen::tokio_stream::Stream<Item = Result<EventBook, Status>> + Send>>;
+type Answers = Pin<Box<dyn tokio_stream::Stream<Item = Result<SubscribeResponse, Status>> + Send>>;
 
 type Sender = mpsc::Sender<Result<EventBook, Status>>;
 
@@ -123,15 +124,11 @@ enum Target {
 }
 
 impl Target {
-    /// An `AggregateFrom`'s: its aggregate (required), no edition named.
+    /// An `AggregateFrom`'s: its aggregate (required).
     fn aggregate(from: AggregateFrom) -> Result<Target, Invalid> {
         if from.aggregate.is_empty() {
             return Err(Invalid::NoAggregate);
         }
-        Invalid::known_edition(&Cover {
-            edition: from.edition.and_then(|one| one.name),
-            ..Cover::default()
-        })?;
         Ok(Target::Aggregate(from.aggregate))
     }
 
@@ -422,12 +419,12 @@ where
     G: Gate + 'static,
     G::Identity: 'static,
 {
-    type SubscribeStream = Books;
+    type SubscribeStream = Answers;
 
     async fn subscribe(
         &self,
         request: Request<SubscribeRequest>,
-    ) -> Result<Response<Books>, Status> {
+    ) -> Result<Response<Answers>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
         let valid = session.ensure_valid().await;
@@ -437,9 +434,6 @@ where
                 followed_cover(from.cover).map(Target::Stream)
             }
             Some(subscribe_request::Target::Aggregate(from)) => Target::aggregate(from),
-            Some(subscribe_request::Target::Correlation(_)) => {
-                return Err(unimplemented("subscribe_correlation"))
-            }
             None => Err(Invalid::NoTarget),
         }
         .map_err(|invalid| status_of(&ReadError::from(invalid)))?;
@@ -463,9 +457,13 @@ where
             followed,
             subscriber,
         );
-        Ok(Response::new(Box::pin(
-            tokio_stream::wrappers::ReceiverStream::new(rx),
-        )))
+        let connected = subscribe_response::What::Connected(Connected {});
+        let books = tokio_stream::wrappers::ReceiverStream::new(rx);
+        let books = books.map(|book| book.map(subscribe_response::What::Events));
+        let answers = tokio_stream::once(Ok(connected)).chain(books);
+        Ok(Response::new(Box::pin(answers.map(|answer| {
+            answer.map(|what| SubscribeResponse { what: Some(what) })
+        }))))
     }
 }
 

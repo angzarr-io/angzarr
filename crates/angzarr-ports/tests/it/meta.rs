@@ -1537,7 +1537,7 @@ fn key_derived(page: &EventPage) -> Option<Uuid> {
             }
             fact_cause::Provenance::Produced(_) => Uuid::try_from(cause.fact_id.as_ref()?).ok(),
         },
-        Causation::Command(cause) => Uuid::try_from(cause.command_id.as_ref()?).ok(),
+        input => Uuid::try_from(input.input_id()?).ok(),
     }
 }
 

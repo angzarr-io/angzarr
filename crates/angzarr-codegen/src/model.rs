@@ -6,23 +6,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use prost_reflect::{
-    DescriptorPool, DynamicMessage, EnumDescriptor, ExtensionDescriptor, FieldDescriptor, Kind,
-    MessageDescriptor, Value,
+    DescriptorPool, DynamicMessage, EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor, Value,
 };
 
+mod declared;
 mod resolve;
 
-use angzarr_proto::v1::{CallShape, ConflictMode, RootKind};
+use angzarr_proto::v1::{ConflictMode, RootKind};
+use declared::Markup;
 
-use crate::error::{CodegenError, MarkupError, ProtoError, UseError};
-use crate::warnings::Warning;
+use crate::error::{CodegenError, ProtoError, UseError};
 
-const COMPONENT: &str = "io.angzarr.v1.component";
-const COMMAND: &str = "io.angzarr.v1.command";
-const FACT: &str = "io.angzarr.v1.fact";
-const EVENT: &str = "io.angzarr.v1.event";
-const COMMUTES_WITH: &str = "io.angzarr.v1.commutes_with";
-const ROOT: &str = "io.angzarr.v1.root";
+/// A delete, which a policy or a reactor may name in its Sends
+/// (component-options.md section 10).
+pub(crate) const DELETE_STREAM: &str = "io.angzarr.v1.DeleteStreamRequest";
+/// What is left of a deleted stream, and the last event of an ended one: the
+/// meta-event list (event-receivers.md section 2.2), which every event handler
+/// is handed, named or not. Each with the method that answers it.
+pub(crate) const ENDS: [(&str, &str); 2] = [
+    ("io.angzarr.v1.StreamDeleted", "stream_deleted"),
+    ("io.angzarr.v1.StreamEnded", "stream_ended"),
+];
 /// The well-known types the domain layer maps, each as its own type on
 /// both sides: angzarr-embedded's `Timestamp`, and prost's `Duration`.
 pub(crate) const TIMESTAMP: &str = "google.protobuf.Timestamp";
@@ -35,13 +39,15 @@ pub(crate) const UUID: &str = "io.angzarr.v1.UUID";
 pub(crate) const COVER: &str = "io.angzarr.v1.Cover";
 const WELL_KNOWN: &str = "google.protobuf";
 
-/// A component kind a generator emits.
+/// A component's kind.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ComponentKind {
     Aggregate,
     Policy,
-    /// Only the descriptor's: the markup is the write side.
     Projector,
+    /// Held to every rule, and given its descriptor: no code is generated for
+    /// one ([`crate::scaffold::application`]).
+    Reactor,
 }
 
 impl ComponentKind {
@@ -53,6 +59,7 @@ impl ComponentKind {
             ComponentKind::Aggregate => Proto::Aggregate,
             ComponentKind::Policy => Proto::Policy,
             ComponentKind::Projector => Proto::Projector,
+            ComponentKind::Reactor => Proto::Reactor,
         }
         .as_str_name()
     }
@@ -61,10 +68,11 @@ impl ComponentKind {
     /// oneof that is set, with that arm's declaration (decision 14.78);
     /// `None` when no arm is.
     fn declared(options: &DynamicMessage) -> Option<(ComponentKind, DynamicMessage)> {
-        const ARMS: [(&str, ComponentKind); 3] = [
+        const ARMS: [(&str, ComponentKind); 4] = [
             ("aggregate", ComponentKind::Aggregate),
             ("policy", ComponentKind::Policy),
             ("projector", ComponentKind::Projector),
+            ("reactor", ComponentKind::Reactor),
         ];
         ARMS.into_iter().find_map(|(arm, kind)| {
             if !options.has_field_by_name(arm) {
@@ -84,27 +92,18 @@ impl ComponentKind {
             ComponentKind::Aggregate => NameKind::Aggregate,
             ComponentKind::Policy => NameKind::Policy,
             ComponentKind::Projector => NameKind::Projector,
+            ComponentKind::Reactor => NameKind::Reactor,
         }
     }
 }
-
-/// The write side's kinds: what owns a policy's aggregates.
-pub(crate) const WRITE_KINDS: &[ComponentKind] = &[ComponentKind::Aggregate, ComponentKind::Policy];
-/// Every kind: what the Rust markup (scaffold, adapters, register, domain
-/// layer), the Python scaffold and the descriptors are generated for.
-pub(crate) const ALL_KINDS: &[ComponentKind] = &[
-    ComponentKind::Aggregate,
-    ComponentKind::Policy,
-    ComponentKind::Projector,
-];
 
 /// One input of an aggregate: a command (`(command)`), or a fact (`(fact)`,
 /// decision 14.91).
 pub(crate) struct Input {
     pub message: MessageDescriptor,
-    /// The events it may record, each a message of the set: one its
-    /// component folds, or one nothing folds (decision 14.146). Empty
-    /// means none.
+    /// The events it may record (its Emits; decision 14.146), empty meaning
+    /// none; for a fact that any aggregate may take (component-options.md
+    /// section 7), every event of its aggregate.
     pub emits: Vec<MessageDescriptor>,
     /// Its typed refusals; always empty for a fact.
     pub refuses: Vec<MessageDescriptor>,
@@ -115,6 +114,8 @@ pub(crate) struct Input {
     /// Its `(root)` field, the one naming the stream it lands on
     /// (decision 14.150); `None` when it marks none.
     pub root: Option<Root>,
+    /// The numbers of a fact's `(id_part)` fields, ascending.
+    pub id_parts: Vec<u32>,
 }
 
 /// An input's `(root)` field and how it names the stream.
@@ -125,82 +126,62 @@ pub(crate) struct Root {
     pub kind: RootKind,
 }
 
-/// One component: its anchor message and what it handles.
+/// One component: its marker and what it handles.
 pub(crate) struct Component {
-    /// The message its declaration is on: what every `(command)`, `(fact)`
-    /// and `(event)` naming it names, and whose package holds its inputs.
-    pub anchor: MessageDescriptor,
-    /// An aggregate's declared state (its declaration's `state`, decision
-    /// 14.170): what its events fold into and what it is snapshotted as, the
-    /// anchor or a message of any package. `None`, for one declaring none,
-    /// which folds into its anchor ([`Component::fold`]) and is never
-    /// snapshotted, and for every other kind.
+    /// The message its declaration is on, whose package holds its commands
+    /// and refusals.
+    pub marker: MessageDescriptor,
+    /// What its Keeps names: the message an aggregate's events fold into and
+    /// that it is snapshotted as (decision 14.170), or a projector's or a
+    /// reactor's entry; of any package. `None` for one that declares none.
     pub state: Option<MessageDescriptor>,
     pub kind: ComponentKind,
-    /// The generated names' stem, the name of its interface (the domain layer's
-    /// trait) and of its adapter: an aggregate's anchor less one trailing
-    /// `State` (`WalletState` as `Wallet`), so a state anchoring it keeps its
-    /// own name as a domain type; a policy's or projector's anchor as it is
-    /// ([`stem`]).
+    /// What the generated names stand on: its interface (the domain layer's
+    /// trait) and its adapter are named so. Its marker's name.
     pub name: String,
     /// Its one required name in an application
     /// (`ComponentOptions.component_name`, decision 14.87).
     pub component_name: String,
     /// The stream aggregate it owns (an aggregate's).
     pub aggregate: String,
-    /// A policy's source aggregate, derived from the events it names.
-    pub input_aggregate: String,
-    /// What a call hands an event handler (decision 14.174): one event, or
-    /// a book of one or more; one event when its declaration says neither.
-    pub per_call: CallShape,
-    /// A projector's `accepts_resequenced` (decision 14.168): it takes an
-    /// event out of order, so a replay of one it skipped may be
-    /// resequenced to it. False for every other kind.
-    pub accepts_resequenced: bool,
-    /// A projector's `keeps_position` (decision 14.172): it keeps its own
-    /// position, which angzarr asks its service for. False for every other
-    /// kind.
-    pub keeps_position: bool,
-    /// An aggregate's commands and facts; any other kind takes none.
+    /// Whether a reactor declares every effect idempotent
+    /// (`ReactorDecl.idempotent`).
+    pub idempotent: bool,
+    /// An aggregate's commands and facts, in the order its Takes names them;
+    /// any other kind takes none.
     pub inputs: Vec<Input>,
-    /// An aggregate's events, each once: those it folds, its own, then those an
-    /// aggregate's inputs emit that nothing folds ([`Component::unfolded`]); or
-    /// the events a policy or projector reacts to.
+    /// An aggregate's events, each once: those its commands and facts emit.
+    /// Or the events a handler follows, those of the meta-event list left out.
     pub events: Vec<MessageDescriptor>,
-    /// The full names of the events its inputs emit that it does not fold:
-    /// recorded, but its state takes nothing from them.
-    pub unfolded: BTreeSet<String>,
-    /// An event handler's (a policy's or projector's) source aggregates, each
-    /// once, in the order of the events it handles: derived from their owners
-    /// (decisions 14.78, 14.118). Empty for an aggregate, which subscribes to
-    /// nothing.
+    /// An event handler's source aggregates, each once, in the order of the
+    /// events it follows: worked out from the events (decision 14.78). Empty
+    /// for an aggregate, which subscribes to nothing.
     pub sources: Vec<String>,
-    /// A policy's `sends`: the full names of the commands and facts it may send
-    /// (decision 14.126).
+    /// The events a handler follows that nothing in the set emits, their
+    /// aggregate generated elsewhere.
+    pub elsewhere: Vec<MessageDescriptor>,
+    /// What its Sends names, by full name, in order (decision 14.126).
     pub sends: Vec<String>,
-    /// The events each of an aggregate's events commutes with
-    /// (`(commutes_with)`, decision 14.122), by the event's full name; an
-    /// event declaring none is absent.
+    /// Those of its `sends` that any aggregate may take: facts whose sender
+    /// names the aggregate as well as the root.
+    pub shared: Vec<MessageDescriptor>,
+    /// The events each of an aggregate's events commutes with, by the event's
+    /// full name, each pair on both (decision 14.122); an event of none is
+    /// absent.
     pub commutes: BTreeMap<String, Vec<String>>,
 }
 
-/// The stem of the names generated for a component of `kind` anchored on
-/// `anchor`: an aggregate's anchor less one trailing `State` (`WalletState` as
-/// `Wallet`); any other anchor as it is. A state of the anchor's package taking
-/// that name collides with its own trait: refused where the domain layer is
-/// built ([`ProtoError::StateName`](crate::ProtoError::StateName)).
-pub(crate) fn stem(kind: ComponentKind, anchor: &str) -> String {
-    match anchor.strip_suffix("State") {
-        Some(stem) if kind == ComponentKind::Aggregate && !stem.is_empty() => stem.to_string(),
-        _ => anchor.to_string(),
-    }
-}
-
 impl Component {
-    /// What an aggregate's events fold into: its declared state, else its
-    /// anchor (decision 14.170).
-    pub fn fold(&self) -> &MessageDescriptor {
-        self.state.as_ref().unwrap_or(&self.anchor)
+    /// Whether `input`, one it takes, is declared in its own package: every
+    /// one but a fact that names no events may be. Its layer declares it, and
+    /// a sender that names no aggregate reaches this one.
+    pub fn at_home(&self, input: &Input) -> bool {
+        input.message.package_name() == self.marker.package_name()
+    }
+
+    /// Whether its Sends names a delete.
+    pub fn deletes(&self) -> bool {
+        self.sends.iter().any(|sent| sent == DELETE_STREAM)
     }
 
     /// Its first implementation's type, the user's, which its adapter
@@ -216,35 +197,39 @@ impl Component {
     }
 
     /// Its interface's handlers, each by its method's name, with the message it
-    /// takes: one per input of an aggregate, per event a policy or projector
-    /// reacts to, and a fold (`apply_<event>`) per event an aggregate folds.
-    fn handlers(&self) -> Vec<(String, &MessageDescriptor)> {
-        let (handled, folds): (Vec<&MessageDescriptor>, &[MessageDescriptor]) = match self.kind {
-            ComponentKind::Aggregate => (
-                self.inputs.iter().map(|i| &i.message).collect(),
-                &self.events,
-            ),
-            ComponentKind::Policy | ComponentKind::Projector => (self.events.iter().collect(), &[]),
-        };
-        let folds = folds
-            .iter()
-            .map(|m| (format!("apply_{}", crate::common::snake(m.name())), m));
-        (handled.into_iter())
-            .map(|m| (crate::scaffold::method(m.name()), m))
-            .chain(folds)
+    /// takes: one per input of an aggregate and a fold (`apply_<event>`) per
+    /// event; one per event a handler follows, and one for a delete and for an
+    /// end.
+    fn handlers(&self) -> Vec<(String, String)> {
+        let handled =
+            |m: &MessageDescriptor| (crate::scaffold::method(m.name()), m.full_name().to_string());
+        if self.kind == ComponentKind::Aggregate {
+            let folds = self.events.iter().map(|m| {
+                let fold = format!("apply_{}", crate::common::snake(m.name()));
+                (fold, m.full_name().to_string())
+            });
+            return (self.inputs.iter().map(|i| handled(&i.message)))
+                .chain(folds)
+                .collect();
+        }
+        (self.events.iter().map(handled))
+            .chain(ENDS.map(|(event, method)| (method.to_string(), event.to_string())))
             .collect()
     }
 
     /// A component an application of `components` runs: a policy each of
-    /// whose sources an aggregate of them owns, and each of whose `sends` an
-    /// aggregate of them takes (its adapter names each source), and any
-    /// other.
+    /// whose events an aggregate of them emits, and each of whose `sends` an
+    /// aggregate of them takes, but for a delete and a fact that any may take
+    /// (its adapter names each source), and any other.
     pub fn is_connected(&self, components: &[Component]) -> bool {
         let owned = |aggregate: &String| owner(components, aggregate).is_some();
         match self.kind {
             ComponentKind::Policy => {
                 let sent = crate::common::sent(self, components).count();
-                self.sources.iter().all(owned) && sent == self.sends.len()
+                let unaddressed = self.shared.len() + usize::from(self.deletes());
+                self.elsewhere.is_empty()
+                    && self.sources.iter().all(owned)
+                    && sent + unaddressed == self.sends.len()
             }
             _ => true,
         }
@@ -267,10 +252,14 @@ pub(crate) struct Package {
     pub enums: Vec<EnumDescriptor>,
     /// Each component's interface the package's layer declares, as source.
     pub interfaces: Vec<String>,
-    /// The states this package declares of components anchored in another
+    /// The states this package declares of components marked in another
     /// (decision 14.170): domain types of this layer, which their
     /// components' layers name at its path.
     pub states: Vec<MessageDescriptor>,
+    /// The facts this package declares that any aggregate may take
+    /// (component-options.md section 7): domain types of this layer, which the
+    /// layers of the aggregates that take them name at its path.
+    pub shared_facts: Vec<MessageDescriptor>,
 }
 
 impl Package {
@@ -287,6 +276,10 @@ impl Package {
                 self.enums
                     .iter()
                     .map(|e| (e.full_name().to_string(), crate::common::enum_name(e))),
+            )
+            .chain(
+                self.taken_from_elsewhere()
+                    .map(|m| (m.full_name().to_string(), crate::common::message_name(m))),
             )
             .collect();
         for message in &self.messages {
@@ -313,10 +306,23 @@ impl Package {
 }
 
 impl Package {
+    /// The facts of other packages that this one's aggregates take
+    /// ([`Component::at_home`]), each once: its layer names them as its own.
+    pub(crate) fn taken_from_elsewhere(&self) -> impl Iterator<Item = &MessageDescriptor> {
+        let mut seen = BTreeSet::new();
+        (self.components.iter())
+            .flat_map(|c| c.inputs.iter().filter(|input| !c.at_home(input)))
+            .map(|input| &input.message)
+            .filter(move |message| seen.insert(message.full_name().to_string()))
+    }
+
     /// Each type of another package a message of this one holds, as the
-    /// holding message's full name and the other package, in order.
+    /// holding message's full name and the other package, in order; and each
+    /// fact of another package its aggregates take.
     pub(crate) fn foreign(&self) -> Vec<(String, String)> {
-        let mut foreign = Vec::new();
+        let mut foreign: Vec<(String, String)> = (self.taken_from_elsewhere())
+            .map(|m| (m.full_name().to_string(), m.package_name().to_string()))
+            .collect();
         for message in &self.messages {
             for field in message.fields() {
                 let kind = match field.kind() {
@@ -362,47 +368,53 @@ fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError> {
     Ok(())
 }
 
-/// The markup domain layer's packages by name: every type the state
-/// ([`Component::fold`]), inputs, events and refusals of each aggregate, reach,
-/// and the events each projector projects but those of another package that an
-/// aggregate of the descriptor set folds, each in its own package's layer (a
-/// package of types alone has one). A policy holds no domain type, and a
-/// projector none of another package's events an owner folds: those are their
-/// owners', generated with them, here or, for a reference, in its own
-/// generation. A projector's event of its own package is its layer's, as that
-/// package's one layer holds every type of it.
+/// The markup domain layer's packages by name: every type the state, inputs,
+/// events and refusals of each aggregate, the facts of `files` that any
+/// aggregate may take, reach, and the events each projector projects but those
+/// of another package that an aggregate of the descriptor set emits, each in
+/// its own package's layer (a package of types alone has one). A policy holds
+/// no domain type, a projector none of another package's events an aggregate
+/// emits, and an aggregate none of another package's fact it takes: those are
+/// generated with the files that declare them, here or, for a reference, in
+/// their own generation. A projector's event of its own package is its
+/// layer's, as that package's one layer holds every type of it.
 pub(crate) fn build_markup(
     descriptor_set: &[u8],
     files: &[&str],
 ) -> Result<BTreeMap<String, Package>, CodegenError> {
-    let components = components(descriptor_set, files, ALL_KINDS)?
-        .into_iter()
-        .filter(|c| c.kind != ComponentKind::Policy)
+    let components = (components(descriptor_set, files)?.into_iter())
+        .filter(|c| [ComponentKind::Aggregate, ComponentKind::Projector].contains(&c.kind))
         .collect();
     let pool = pool_components(descriptor_set)?;
-    let folded = |event: &MessageDescriptor| {
+    let emitted = |event: &MessageDescriptor| {
         (pool.iter()).any(|owner| {
             owner.kind == ComponentKind::Aggregate
                 && (owner.events.iter()).any(|e| e.full_name() == event.full_name())
         })
     };
-    let packages = packages(components, |c| {
-        let own = c.anchor.package_name();
+    let mut packages = packages(components, |c| {
+        let own = c.marker.package_name();
+        let aggregate = c.kind == ComponentKind::Aggregate;
         let events = (c.events.iter())
-            .filter(|e| c.kind != ComponentKind::Projector || e.package_name() == own || !folded(e))
+            .filter(|e| aggregate || e.package_name() == own || !emitted(e))
             .cloned();
-        (c.kind == ComponentKind::Aggregate)
-            .then(|| c.fold().clone())
-            .into_iter()
+        (c.state.iter().filter(|_| aggregate).cloned())
             .chain(
-                c.inputs
-                    .iter()
+                (c.inputs.iter().filter(|input| c.at_home(input)))
                     .flat_map(|i| std::iter::once(&i.message).chain(&i.refuses))
                     .cloned()
                     .chain(events),
             )
             .collect()
     })?;
+    for fact in shared_facts(descriptor_set, files)? {
+        let mut reach = Reach::default();
+        reach.message(&fact)?;
+        hold(&mut packages, reach);
+        (packages.entry(fact.package_name().to_string()).or_default())
+            .shared_facts
+            .push(fact);
+    }
     for package in packages.values() {
         let names = package.names();
         refuse_taken(&names)?;
@@ -473,17 +485,53 @@ pub(crate) fn decode(descriptor_set: &[u8]) -> Result<DescriptorPool, ProtoError
     })
 }
 
+/// The facts `files` declare that any aggregate may take.
+fn shared_facts(
+    descriptor_set: &[u8],
+    files: &[&str],
+) -> Result<Vec<MessageDescriptor>, CodegenError> {
+    let pool = decode(descriptor_set)?;
+    let messages: Vec<MessageDescriptor> = pool
+        .files()
+        .flat_map(|f| f.messages().collect::<Vec<_>>())
+        .collect();
+    let Some(markup) = Markup::of(&pool) else {
+        return Ok(Vec::new());
+    };
+    let declarations = resolve::read(&markup, &messages, Some(files))?;
+    Ok((messages.iter())
+        .filter(|m| files.contains(&m.parent_file().name()))
+        .filter(|m| declarations.any_may_take(m))
+        .cloned()
+        .collect())
+}
+
 /// Every marked-up component of every file in the descriptor set, so a
 /// scaffold finds the owners of a policy's aggregates declared outside the
 /// files it scaffolds.
 pub(crate) fn pool_components(descriptor_set: &[u8]) -> Result<Vec<Component>, CodegenError> {
-    let pool = decode(descriptor_set)?;
-    let names: Vec<String> = pool.files().map(|f| f.name().to_string()).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    declare(descriptor_set, &names, WRITE_KINDS, None)
+    declare(descriptor_set, None)
 }
 
-/// `components` grouped by their anchor's package, with every type `roots`
+/// Every type `reach` found, held by its own package's layer.
+fn hold(packages: &mut BTreeMap<String, Package>, reach: Reach) {
+    for message in reach.messages {
+        let package = packages
+            .entry(message.package_name().to_string())
+            .or_default();
+        if !package.messages.contains(&message) {
+            package.messages.push(message);
+        }
+    }
+    for e in reach.enums {
+        let package = packages.entry(e.package_name().to_string()).or_default();
+        if !package.enums.contains(&e) {
+            package.enums.push(e);
+        }
+    }
+}
+
+/// `components` grouped by their marker's package, with every type `roots`
 /// reaches in its own package.
 fn packages(
     components: Vec<Component>,
@@ -495,33 +543,20 @@ fn packages(
         for root in roots(&component) {
             reach.message(&root)?;
         }
-        for message in reach.messages {
-            let package = packages
-                .entry(message.package_name().to_string())
-                .or_default();
-            if !package.messages.contains(&message) {
-                package.messages.push(message);
-            }
-        }
-        for e in reach.enums {
-            let package = packages.entry(e.package_name().to_string()).or_default();
-            if !package.enums.contains(&e) {
-                package.enums.push(e);
-            }
-        }
-        let fold = component.fold();
-        if component.kind == ComponentKind::Aggregate
-            && fold.package_name() != component.anchor.package_name()
+        hold(&mut packages, reach);
+        if let Some(state) = (component.state.as_ref())
+            .filter(|_| component.kind == ComponentKind::Aggregate)
+            .filter(|state| state.package_name() != component.marker.package_name())
         {
-            let states = &mut (packages.entry(fold.package_name().to_string()))
+            let states = &mut (packages.entry(state.package_name().to_string()))
                 .or_default()
                 .states;
-            if !states.contains(fold) {
-                states.push(fold.clone());
+            if !states.contains(state) {
+                states.push(state.clone());
             }
         }
         packages
-            .entry(component.anchor.package_name().to_string())
+            .entry(component.marker.package_name().to_string())
             .or_default()
             .components
             .push(component);
@@ -530,30 +565,14 @@ fn packages(
 }
 
 /// Every component declared in `files`, in declaration order, refusing a
-/// kind outside `kinds`, and a declaration the resolver refuses.
+/// declaration the resolver refuses.
 pub(crate) fn components(
     descriptor_set: &[u8],
     files: &[&str],
-    kinds: &[ComponentKind],
 ) -> Result<Vec<Component>, CodegenError> {
-    let components = declare(descriptor_set, files, kinds, None)?;
+    let components = declare(descriptor_set, Some(files))?;
     one_handler_of_each_name(&components)?;
     Ok(components)
-}
-
-/// [`components`] as a lint reads them: every rule of the declarations
-/// held as generation holds it, with a lint's warnings: an input's `emits`
-/// naming an event its component folds none of
-/// ([`Warning::UnappliedEmit`]), and the consumers skipped as outside the
-/// generation.
-pub(crate) fn declarations(
-    descriptor_set: &[u8],
-    files: &[&str],
-) -> Result<(Vec<Component>, Vec<Warning>), CodegenError> {
-    let mut warnings = Vec::new();
-    let components = declare(descriptor_set, files, ALL_KINDS, Some(&mut warnings))?;
-    one_handler_of_each_name(&components)?;
-    Ok((components, warnings))
 }
 
 /// `components` each with a handler of each name: two messages one of
@@ -564,39 +583,33 @@ pub(crate) fn declarations(
 fn one_handler_of_each_name(components: &[Component]) -> Result<(), ProtoError> {
     for component in components {
         let names: Vec<(String, String)> = (component.handlers().into_iter())
-            .map(|(name, message)| (message.full_name().to_string(), name))
+            .map(|(name, message)| (message, name))
             .collect();
         refuse_taken(&names)?;
     }
     Ok(())
 }
 
-/// The components declared in `files`. An unapplied emit is kept, never
-/// refused: when `warnings` is given it is warned of there, with the
-/// consumers skipped.
-fn declare(
-    descriptor_set: &[u8],
-    files: &[&str],
-    kinds: &[ComponentKind],
-    mut warnings: Option<&mut Vec<Warning>>,
-) -> Result<Vec<Component>, CodegenError> {
+/// The components declared in `files`; with `files` `None`, those of the whole
+/// set.
+fn declare(descriptor_set: &[u8], files: Option<&[&str]>) -> Result<Vec<Component>, CodegenError> {
     let pool = decode(descriptor_set)?;
-    let mut messages = Vec::new();
-    for file in files {
+    let mut generated = Vec::new();
+    for file in files.unwrap_or_default() {
         let found = pool
             .get_file_by_name(file)
             .ok_or_else(|| UseError::FileNotInSet {
                 file: file.to_string(),
             })?;
-        messages.extend(found.messages());
+        generated.extend(found.messages());
     }
-    // A component's inputs and events are wherever the set declares them:
-    // the files' messages first, then every other file's.
-    let mut declaring = messages.clone();
+    // What a declaration names is wherever the set declares it: the files'
+    // messages first, then every other file's.
+    let mut messages = generated.clone();
     for file in pool.files() {
         for message in file.messages() {
-            if !declaring.contains(&message) {
-                declaring.push(message);
+            if !messages.contains(&message) {
+                messages.push(message);
             }
         }
     }
@@ -604,579 +617,9 @@ fn declare(
     let Some(markup) = Markup::of(&pool) else {
         return Ok(Vec::new());
     };
-    let mut declared = Vec::new();
-    for message in &messages {
-        declared.extend(markup.declared(message, kinds)?);
-    }
-    resolve::one_option(&markup, &declaring)?;
-    // Events first, so a command's `emits` can be checked against them.
-    for message in &declaring {
-        for consumer in markup.consumers(message) {
-            let skipped = attach_event(&mut declared, message, &consumer);
-            if let (Some(skipped), Some(warnings)) = (skipped, warnings.as_deref_mut()) {
-                warnings.push(Warning::ConsumerSkipped {
-                    consumer: skipped,
-                    event: message.full_name().to_string(),
-                });
-            }
-        }
-    }
-    for message in &declaring {
-        if let Some((input, fact)) = markup.input(message) {
-            markup.attach_input(
-                &mut declared,
-                message,
-                &input,
-                fact,
-                warnings.as_deref_mut(),
-            )?;
-        }
-    }
-    // A (root) mark names an input's stream: on any other message it
-    // means nothing.
-    for message in messages.iter().filter(|m| markup.input(m).is_none()) {
-        if let Some(field) = marked_roots(markup.root.as_ref(), message).first() {
-            return Err(MarkupError::RootOnNonInput {
-                message: message.full_name().to_string(),
-                field: field.name().to_string(),
-            }
-            .into());
-        }
-    }
-    let owners = markup.owners(&declaring);
-    for component in &mut declared {
-        component.derive_sources(&owners);
-        markup.commuting(&mut component.component);
-    }
-    resolve::check(&markup, &declaring, &declared)?;
-    Ok(declared.into_iter().map(|d| d.component).collect())
-}
-
-/// angzarr's declaration options as a descriptor set has them:
-/// `(component)`, and `(command)`, `(fact)` and `(event)` where its
-/// options.proto declares them.
-struct Markup<'a> {
-    pool: &'a DescriptorPool,
-    component: ExtensionDescriptor,
-    command: Option<ExtensionDescriptor>,
-    fact: Option<ExtensionDescriptor>,
-    event: Option<ExtensionDescriptor>,
-    /// `(commutes_with)`, where the set's options.proto has one.
-    commutes_with: Option<ExtensionDescriptor>,
-    /// `(root)`, where the set's options.proto has one.
-    root: Option<ExtensionDescriptor>,
-}
-
-impl<'a> Markup<'a> {
-    /// `None` for a set that never imported options.proto.
-    fn of(pool: &'a DescriptorPool) -> Option<Markup<'a>> {
-        Some(Markup {
-            pool,
-            component: pool.get_extension_by_name(COMPONENT)?,
-            command: pool.get_extension_by_name(COMMAND),
-            fact: pool.get_extension_by_name(FACT),
-            event: pool.get_extension_by_name(EVENT),
-            commutes_with: pool.get_extension_by_name(COMMUTES_WITH),
-            root: pool.get_extension_by_name(ROOT),
-        })
-    }
-
-    /// The events `message` declares it commutes with
-    /// (`(commutes_with)`), by full name.
-    fn commutes_with(&self, message: &MessageDescriptor) -> Vec<String> {
-        let Some(ext) = self.commutes_with.as_ref() else {
-            return Vec::new();
-        };
-        let options = message.options();
-        if !options.has_extension(ext) {
-            return Vec::new();
-        }
-        options
-            .get_extension(ext)
-            .as_list()
-            .map(|l| {
-                l.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// The kind and aggregate of the component whose command or fact
-    /// `full_name` is; `None` when it is no message or no input.
-    fn input_owner(&self, full_name: &str) -> Option<(ComponentKind, String)> {
-        let message = self.pool.get_message_by_name(full_name)?;
-        let (declared, _) = self.input(&message)?;
-        self.kind_of(&string_field(&declared, "component"))
-    }
-
-    /// The kind and aggregate of the component anchored on `anchor`; `None`
-    /// when it is no message or declares no kind.
-    fn kind_of(&self, anchor: &str) -> Option<(ComponentKind, String)> {
-        let owner = self.pool.get_message_by_name(anchor)?;
-        let (kind, declaration) = ComponentKind::declared(&self.component(&owner)?)?;
-        Some((kind, string_field(&declaration, "aggregate")))
-    }
-
-    /// The commuting events of each event `component` folds that declares
-    /// some, kept on the component.
-    fn commuting(&self, component: &mut Component) {
-        if component.kind != ComponentKind::Aggregate {
-            return;
-        }
-        for event in &component.events {
-            let others = self.commutes_with(event);
-            if !others.is_empty() {
-                component
-                    .commutes
-                    .insert(event.full_name().to_string(), others);
-            }
-        }
-    }
-
-    /// The `(component)` `message` declares.
-    fn component(&self, message: &MessageDescriptor) -> Option<DynamicMessage> {
-        values(message, Some(&self.component)).pop()
-    }
-
-    /// The `(command)` or `(fact)` `message` declares, and whether it is
-    /// the fact: it is an input. A message declaring both is a command
-    /// here; refusing it is the resolver's.
-    fn input(&self, message: &MessageDescriptor) -> Option<(DynamicMessage, bool)> {
-        values(message, self.command.as_ref())
-            .pop()
-            .map(|command| (command, false))
-            .or_else(|| {
-                values(message, self.fact.as_ref())
-                    .pop()
-                    .map(|fact| (fact, true))
-            })
-    }
-
-    /// The `(event)` entries of `message`: each a component consuming it.
-    fn consumers(&self, message: &MessageDescriptor) -> Vec<DynamicMessage> {
-        values(message, self.event.as_ref())
-    }
-
-    /// The aggregate of every aggregate component of the set by its
-    /// anchor's full name.
-    fn aggregates(&self) -> BTreeMap<String, String> {
-        let mut aggregates = BTreeMap::new();
-        for file in self.pool.files() {
-            for message in file.messages() {
-                let Some(options) = self.component(&message) else {
-                    continue;
-                };
-                if let Some((ComponentKind::Aggregate, declaration)) =
-                    ComponentKind::declared(&options)
-                {
-                    aggregates.insert(
-                        message.full_name().to_string(),
-                        string_field(&declaration, "aggregate"),
-                    );
-                }
-            }
-        }
-        aggregates
-    }
-
-    /// The anchors of `aggregates` folding `message`, each once, in the
-    /// order its entries name them (component-options.md section 4): each
-    /// aggregate naming it, whose entry always folds.
-    fn folders(
-        &self,
-        aggregates: &BTreeMap<String, String>,
-        message: &MessageDescriptor,
-    ) -> Vec<String> {
-        let mut found: Vec<String> = Vec::new();
-        for consumer in self.consumers(message) {
-            let component = string_field(&consumer, "component");
-            if aggregates.contains_key(&component) && !found.contains(&component) {
-                found.push(component);
-            }
-        }
-        found
-    }
-
-    /// The aggregate of the owner of each event of `messages` the set has one
-    /// for, by the event's full name: the one aggregate folding it
-    /// ([`Markup::folders`], decision 14.78).
-    fn owners(&self, messages: &[MessageDescriptor]) -> BTreeMap<String, String> {
-        let aggregates = self.aggregates();
-        let mut owners = BTreeMap::new();
-        for message in messages {
-            let folders = self.folders(&aggregates, message);
-            if let Some(aggregate) = folders.first().and_then(|f| aggregates.get(f)) {
-                owners.insert(message.full_name().to_string(), aggregate.clone());
-            }
-        }
-        owners
-    }
-
-    /// The component `message` declares; `None` when it declares none, or
-    /// one of a kind outside `kinds` (a projector beside the markup, the
-    /// write side). Refused: a declaration setting no kind.
-    fn declared(
-        &self,
-        message: &MessageDescriptor,
-        kinds: &[ComponentKind],
-    ) -> Result<Option<Declared>, CodegenError> {
-        let Some(options) = self.component(message) else {
-            return Ok(None);
-        };
-        let full_name = || message.full_name().to_string();
-        let Some((kind, declaration)) = ComponentKind::declared(&options) else {
-            // No arm of the kind oneof is set.
-            return Err(MarkupError::UnsupportedKind {
-                component: full_name(),
-                kind: 0,
-            }
-            .into());
-        };
-        // The markup is the write side: a projector beside it is skipped.
-        if !kinds.contains(&kind) {
-            return Ok(None);
-        }
-        let component_name = string_field(&options, "component_name");
-        if !crate::names::well_formed(&component_name) {
-            return Err(MarkupError::ComponentName {
-                component: full_name(),
-                name: component_name,
-            }
-            .into());
-        }
-        let state = self.state(message, kind, &declaration)?;
-        Ok(Some(Declared {
-            entries: Vec::new(),
-            component: Component {
-                anchor: message.clone(),
-                state,
-                kind,
-                name: stem(kind, message.name()),
-                component_name,
-                aggregate: string_field(&declaration, "aggregate"),
-                input_aggregate: String::new(),
-                per_call: call_shape(&declaration),
-                accepts_resequenced: bool_field(&declaration, "accepts_resequenced"),
-                keeps_position: bool_field(&declaration, "keeps_position"),
-                inputs: Vec::new(),
-                events: Vec::new(),
-                unfolded: BTreeSet::new(),
-                sources: Vec::new(),
-                sends: strings_field(&declaration, "sends"),
-                commutes: BTreeMap::new(),
-            },
-        }))
-    }
-
-    /// The state an aggregate anchored on `anchor` declares (`declaration`'s
-    /// `state`, decision 14.170), resolved against the set: `None` when it
-    /// declares none, and for any other kind; refused when it names no message.
-    fn state(
-        &self,
-        anchor: &MessageDescriptor,
-        kind: ComponentKind,
-        declaration: &DynamicMessage,
-    ) -> Result<Option<MessageDescriptor>, MarkupError> {
-        let named = string_field(declaration, "state");
-        if kind != ComponentKind::Aggregate || named.is_empty() {
-            return Ok(None);
-        }
-        match self.pool.get_message_by_name(&named) {
-            Some(state) => Ok(Some(state)),
-            None => Err(MarkupError::UnknownState {
-                component: anchor.full_name().to_string(),
-                state: named,
-            }),
-        }
-    }
-
-    /// The input the `(command)` or `(fact)` `message` declares (`declared`)
-    /// added to the component it names, when that is generated here; refused
-    /// when nothing declares it, and when it is declared outside that
-    /// component's package (decision 14.154).
-    fn attach_input(
-        &self,
-        components: &mut [Declared],
-        message: &MessageDescriptor,
-        declared: &DynamicMessage,
-        fact: bool,
-        unapplied: Option<&mut Vec<Warning>>,
-    ) -> Result<(), CodegenError> {
-        let named = string_field(declared, "component");
-        if let Some(owner) = Declared::named(components, &named) {
-            in_package(message, &owner.component.anchor, fact)?;
-            let mut input = command_input(
-                self.pool,
-                &owner.component,
-                message,
-                declared,
-                fact,
-                unapplied,
-            )?;
-            input.root = root_field(self.root.as_ref(), message)?;
-            for event in &input.emits {
-                if !owner.component.events.contains(event) {
-                    owner.component.events.push(event.clone());
-                    owner
-                        .component
-                        .unfolded
-                        .insert(event.full_name().to_string());
-                }
-            }
-            owner.component.inputs.push(input);
-            return Ok(());
-        }
-        // Declared, but outside the files: generated elsewhere.
-        match self.pool.get_message_by_name(&named) {
-            Some(m) if m.options().has_extension(&self.component) => {
-                Ok(in_package(message, &m, fact)?)
-            }
-            _ => Err(MarkupError::UnknownComponent {
-                message: message.full_name().to_string(),
-                component: named,
-            }
-            .into()),
-        }
-    }
-}
-
-/// `input`, a `(command)` (a `(fact)` when `fact`), declared in the package
-/// of `anchor`, its aggregate's: else [`MarkupError::ForeignInput`].
-fn in_package(
-    input: &MessageDescriptor,
-    anchor: &MessageDescriptor,
-    fact: bool,
-) -> Result<(), MarkupError> {
-    if input.package_name() == anchor.package_name() {
-        return Ok(());
-    }
-    Err(MarkupError::ForeignInput {
-        message: input.full_name().to_string(),
-        kind: if fact { "fact" } else { "command" }.to_string(),
-        package: input.package_name().to_string(),
-        aggregate_package: anchor.package_name().to_string(),
-    })
-}
-
-/// The values `message` sets of the message option `ext`: one for a
-/// singular option, each entry of a repeated one; none when it is unset, or
-/// the set lacks the option.
-fn values(message: &MessageDescriptor, ext: Option<&ExtensionDescriptor>) -> Vec<DynamicMessage> {
-    let options = message.options();
-    let Some(ext) = ext.filter(|ext| options.has_extension(ext)) else {
-        return Vec::new();
-    };
-    match options.get_extension(ext).into_owned() {
-        Value::Message(m) => vec![m],
-        Value::List(entries) => entries
-            .into_iter()
-            .filter_map(|v| match v {
-                Value::Message(m) => Some(m),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// A component as it is declared, with the `(event)` entries naming it.
-struct Declared {
-    component: Component,
-    /// Each event it names, with the aggregate its entry overrides (empty:
-    /// none), in the order the set declares them.
-    entries: Vec<(MessageDescriptor, String)>,
-}
-
-impl Declared {
-    /// The one of `components` whose anchor is `full_name`.
-    fn named<'d>(components: &'d mut [Declared], full_name: &str) -> Option<&'d mut Declared> {
-        components
-            .iter_mut()
-            .find(|d| d.component.anchor.full_name() == full_name)
-    }
-
-    /// `event`, of an `(event)` entry for this component, added to its
-    /// events; `aggregate` is the entry's override.
-    fn attach(&mut self, event: &MessageDescriptor, aggregate: String) {
-        let events = &mut self.component.events;
-        if !events.contains(event) {
-            events.push(event.clone());
-        }
-        if self.component.kind != ComponentKind::Aggregate {
-            self.entries.push((event.clone(), aggregate));
-        }
-    }
-
-    /// An event handler's source aggregates, derived from the events it
-    /// handles (decisions 14.78, 14.118): each event's owner's aggregate,
-    /// else its entry's override, each once, in order; a policy's
-    /// `input_aggregate` is the first. An aggregate subscribes to nothing.
-    fn derive_sources(&mut self, owners: &BTreeMap<String, String>) {
-        let component = &mut self.component;
-        if component.kind == ComponentKind::Aggregate {
-            return;
-        }
-        for (event, aggregate) in &self.entries {
-            let source = owners.get(event.full_name()).unwrap_or(aggregate);
-            if !source.is_empty() && !component.sources.contains(source) {
-                component.sources.push(source.clone());
-            }
-        }
-        if component.kind == ComponentKind::Policy {
-            component.input_aggregate = component.sources.first().cloned().unwrap_or_default();
-        }
-    }
-}
-
-/// The `(event)` entry `consumer` of `event` attached to the component it
-/// names. A consumer outside the set is a reference to a component generated
-/// elsewhere (decision 14.50), skipped: its name is returned.
-fn attach_event(
-    components: &mut [Declared],
-    event: &MessageDescriptor,
-    consumer: &DynamicMessage,
-) -> Option<String> {
-    let name = string_field(consumer, "component");
-    match Declared::named(components, &name) {
-        Some(component) => {
-            component.attach(event, string_field(consumer, "aggregate"));
-            None
-        }
-        None => Some(name),
-    }
-}
-
-/// The input the `(command)` or `(fact)` `message` declares (`declared`;
-/// `fact` when it is the `(fact)`) of `component`: its emits, each a
-/// message of `pool` (one its component folds none of warned of in
-/// `unapplied`, when that is given), and its refusals, each a message of
-/// `pool` in the command's own package. A fact declares none.
-fn command_input(
-    pool: &DescriptorPool,
-    component: &Component,
-    message: &MessageDescriptor,
-    declared: &DynamicMessage,
-    fact: bool,
-    mut unapplied: Option<&mut Vec<Warning>>,
-) -> Result<Input, MarkupError> {
-    let command = || message.full_name().to_string();
-    let mut emits = Vec::new();
-    for event in strings_field(declared, "emits") {
-        if let Some(found) = component.events.iter().find(|e| e.full_name() == event) {
-            emits.push(found.clone());
-            continue;
-        }
-        let found = pool
-            .get_message_by_name(&event)
-            .ok_or_else(|| MarkupError::UnknownEmit {
-                command: command(),
-                event: event.clone(),
-            })?;
-        if let Some(warnings) = unapplied.as_deref_mut() {
-            warnings.push(Warning::UnappliedEmit {
-                command: command(),
-                event,
-            });
-        }
-        emits.push(found);
-    }
-    let refuses = strings_field(declared, "refuses")
-        .into_iter()
-        .map(|refusal| {
-            let found =
-                pool.get_message_by_name(&refusal)
-                    .ok_or_else(|| MarkupError::UnknownRefusal {
-                        command: command(),
-                        refusal: refusal.clone(),
-                    })?;
-            if found.package_name() != message.package_name() {
-                return Err(MarkupError::ForeignRefusal {
-                    command: command(),
-                    refusal,
-                    package: found.package_name().to_string(),
-                    aggregate_package: message.package_name().to_string(),
-                });
-            }
-            Ok(found)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Input {
-        message: message.clone(),
-        emits,
-        refuses,
-        fact,
-        conflict: conflict_mode(declared),
-        root: None,
-    })
-}
-
-/// The fields of `message` marked `(root)` (`ext`, where the set has it).
-fn marked_roots(
-    ext: Option<&ExtensionDescriptor>,
-    message: &MessageDescriptor,
-) -> Vec<FieldDescriptor> {
-    let Some(ext) = ext else {
-        return Vec::new();
-    };
-    message
-        .fields()
-        .filter(|field| {
-            let options = field.options();
-            options.has_extension(ext)
-                && matches!(options.get_extension(ext).as_ref(), Value::Bool(true))
-        })
-        .collect()
-}
-
-/// The `(root)` field of the input `message`, and its kind: a singular
-/// `string` (a natural key) or `io.angzarr.v1.UUID` (the root itself),
-/// outside any oneof; refused otherwise, and when two fields are marked
-/// (decision 14.150).
-fn root_field(
-    ext: Option<&ExtensionDescriptor>,
-    message: &MessageDescriptor,
-) -> Result<Option<Root>, MarkupError> {
-    let marked = marked_roots(ext, message);
-    let field = match marked.as_slice() {
-        [] => return Ok(None),
-        [one] => one.clone(),
-        [first, second, ..] => {
-            return Err(MarkupError::TwoRootFields {
-                message: message.full_name().to_string(),
-                field: first.name().to_string(),
-                other: second.name().to_string(),
-            });
-        }
-    };
-    let unrootable = || MarkupError::RootFieldType {
-        message: message.full_name().to_string(),
-        field: field.name().to_string(),
-    };
-    if field.is_list() || field.is_map() || field.containing_oneof().is_some() {
-        return Err(unrootable());
-    }
-    let kind = match field.kind() {
-        Kind::String => RootKind::NaturalKey,
-        Kind::Message(m) if m.full_name() == UUID => RootKind::Uuid,
-        _ => return Err(unrootable()),
-    };
-    Ok(Some(Root { field, kind }))
-}
-
-/// The conflict mode a `(command)` names; STRICT (unspecified) where it
-/// names none, or for a `(fact)`, which has no such field.
-fn conflict_mode(declared: &DynamicMessage) -> ConflictMode {
-    let Some(field) =
-        prost_reflect::ReflectMessage::descriptor(declared).get_field_by_name("conflict")
-    else {
-        return ConflictMode::Unspecified;
-    };
-    declared
-        .get_field(&field)
-        .as_enum_number()
-        .and_then(|n| ConflictMode::try_from(n).ok())
-        .unwrap_or(ConflictMode::Unspecified)
+    let declarations = resolve::read(&markup, &messages, files)?;
+    resolve::field_marks(&markup, &generated)?;
+    Ok(declarations.components(files)?)
 }
 
 /// The messages and enums reachable from a component's roots.
@@ -1231,47 +674,5 @@ impl Reach {
         }
         self.enums.push(e.clone());
         Ok(())
-    }
-}
-
-fn string_field(message: &DynamicMessage, name: &str) -> String {
-    match message.get_field_by_name(name).as_deref() {
-        Some(Value::String(s)) => s.clone(),
-        _ => String::new(),
-    }
-}
-
-/// A bool field's value: false when unset or not a bool.
-fn bool_field(message: &DynamicMessage, name: &str) -> bool {
-    matches!(
-        message.get_field_by_name(name).as_deref(),
-        Some(Value::Bool(true))
-    )
-}
-
-/// The `per_call` of `declaration`, one event when it is unset or of a kind
-/// that declares none.
-fn call_shape(declaration: &DynamicMessage) -> CallShape {
-    match declaration.get_field_by_name("per_call").as_deref() {
-        Some(Value::EnumNumber(n)) if *n == CallShape::Book as i32 => CallShape::Book,
-        _ => CallShape::Event,
-    }
-}
-
-/// A repeated string field's values.
-fn strings_field(message: &DynamicMessage, name: &str) -> Vec<String> {
-    list_field(message, name)
-        .into_iter()
-        .filter_map(|v| match v {
-            Value::String(s) => Some(s),
-            _ => None,
-        })
-        .collect()
-}
-
-fn list_field(message: &DynamicMessage, name: &str) -> Vec<Value> {
-    match message.get_field_by_name(name).as_deref() {
-        Some(Value::List(values)) => values.clone(),
-        _ => Vec::new(),
     }
 }

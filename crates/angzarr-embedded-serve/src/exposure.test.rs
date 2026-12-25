@@ -356,7 +356,9 @@ impl Subject {
                 let heads: Result<Vec<_>, Status> = answered.into_inner().collect().await;
                 let book = |head: angzarr_proto_transport_distributed::v1::StreamHead| EventBook {
                     cover: head.cover,
-                    next_sequence: head.next_sequence,
+                    next_sequence: head
+                        .last_sequence
+                        .map(|last| Sequence::at(last.sequence + 1)),
                     ..EventBook::default()
                 };
                 Ok(heads?.into_iter().map(book).collect())
@@ -371,7 +373,6 @@ impl Subject {
             Call::SubscribeAggregate => {
                 let from = AggregateFrom {
                     aggregate: aggregate.to_string(),
-                    ..AggregateFrom::default()
                 };
                 let target = subscribe_request::Target::Aggregate(from);
                 self.followed(target, arrival, &stream).await
@@ -403,7 +404,7 @@ impl Subject {
         let mut books = subscribed.into_inner();
         let ended = loop {
             match books.next().await {
-                Some(Ok(book)) => sent.push(book),
+                Some(Ok(answer)) => sent.extend(crate::tests::events(answer)),
                 Some(Err(status)) => break status.code(),
                 None => panic!("a subscription ends with why"),
             }

@@ -145,7 +145,7 @@ fn caused_by_names_the_cause_on_every_output() {
 }
 
 #[test]
-fn an_undeclared_event_a_meta_event_or_no_book_answers_nothing() {
+fn an_undeclared_event_a_page_with_none_or_no_book_answers_nothing() {
     let policy = order_policy();
     let empty = cpb::ReactResponse::default();
     assert_eq!(
@@ -173,6 +173,36 @@ fn an_undeclared_event_a_meta_event_or_no_book_answers_nothing() {
         Ok(empty),
         "a book with no page"
     );
+}
+
+// Ruling 421: the delete and the end of a stream reach a policy as any event
+// does, and one it has no reaction to written for fails UNIMPLEMENTED, so that
+// the event is kept as a dead letter; the failure mode is a target never told.
+#[test]
+fn an_end_with_no_reaction_written_fails_unimplemented() {
+    use prost::Name;
+    let ended = pb::EventPage {
+        body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent {
+            kind: Some(pb::meta_event::Kind::Ended(pb::StreamEnded {})),
+        })),
+        ..Default::default()
+    };
+    let ends = [
+        (
+            pb::StreamDeleted::full_name(),
+            angzarr_ports::tombstone::page(3),
+        ),
+        (pb::StreamEnded::full_name(), ended),
+    ];
+    for (name, page) in ends {
+        let failed = order_policy().react(&trigger("order", page.clone()));
+        let failed = failed.expect_err("nothing answers it");
+        assert_eq!(failed.code, crate::error::Code::Unimplemented);
+        assert_eq!(failed.key, "angzarr-router-answer-unwritten");
+        assert_eq!(failed.args.get("event_type"), Some(&name));
+        let written = order_policy().on_event("order", &name, |_, _| Ok(Vec::new()));
+        assert!(written.react(&trigger("order", page)).is_ok());
+    }
 }
 
 // Every page of the book is handed over, in order, each with its own

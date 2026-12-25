@@ -2,28 +2,43 @@ syntax = "proto3";
 package one.v1;
 import "io/angzarr/v1/options.proto";
 
-message ThingState {
+message Thing {
   option (io.angzarr.v1.component) = {
     component_name: "things"
     aggregate: {aggregate: "things"}
   };
+  message Takes {
+    RecordPoked record_poked = 1;
+    RecordProdded record_prodded = 2;
+  }
 }
 
-// A projector of one input_aggregate, its entries leaving the aggregate unset or
-// naming it: the one-entry list.
+message RecordPoked {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    Poked poked = 1;
+  }
+}
+
+message RecordProdded {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    Prodded prodded = 1;
+  }
+}
+
+// A projector of two events of one aggregate: its one source.
 message ThingView {
   option (io.angzarr.v1.component) = {
     component_name: "projector-thing-view"
     projector: {}
   };
+  message Follows {
+    Poked poked = 1;
+    Prodded prodded = 2;
+  }
 }
 
-message Poked {
-  option (io.angzarr.v1.event) = {component: "one.v1.ThingState"};
-  option (io.angzarr.v1.event) = {component: "one.v1.ThingView"};
-}
+message Poked {}
 
-message Prodded {
-  option (io.angzarr.v1.event) = {component: "one.v1.ThingState"};
-  option (io.angzarr.v1.event) = {component: "one.v1.ThingView"};
-}
+message Prodded {}

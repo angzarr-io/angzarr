@@ -221,7 +221,6 @@ fn main_is_written_once_with_the_in_process_implementations() {
     ] {
         assert!(main.contains(module), "{module}:\n{main}");
     }
-    assert!(!main.contains("pub mod buy_in_state;"), "{main}");
     assert!(
         main.contains("include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-app.rs\"));"),
         "{main}"
@@ -338,11 +337,11 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
     // The Python child's aggregate is its command and event sets.
     let adapters = crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
     assert!(
-        adapters.contains("`buyin.v1.BuyInState`, served by a child process"),
+        adapters.contains("`buyin.v1.BuyIn`, served by a child process"),
         "{adapters}"
     );
     assert!(
-        adapters.contains("`buyin.v1.WalletState`, delegating to"),
+        adapters.contains("`buyin.v1.Wallet`, delegating to"),
         "{adapters}"
     );
     assert!(

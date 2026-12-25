@@ -6,27 +6,33 @@ package addressed.v1;
 import "io/angzarr/v1/options.proto";
 import "io/angzarr/v1/types.proto";
 
-message AlarmState {
+message Alarm {
   option (io.angzarr.v1.component) = {
     component_name: "alarms"
     aggregate: {aggregate: "alarms"}
   };
+  message Takes {
+    Arm arm = 1;
+  }
+  message Keeps {
+    AlarmState alarm_state = 1;
+  }
+}
 
+message AlarmState {
   io.angzarr.v1.Cover target = 1;
 }
 
 message Arm {
-  option (io.angzarr.v1.command) = {
-    component: "addressed.v1.AlarmState"
-    emits: "addressed.v1.Armed"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Armed armed = 1;
+  }
 
   io.angzarr.v1.Cover target = 1;
 }
 
 message Armed {
-  option (io.angzarr.v1.event) = {component: "addressed.v1.AlarmState"};
-
   io.angzarr.v1.Cover target = 1;
   optional io.angzarr.v1.Cover previous = 2;
   repeated io.angzarr.v1.Cover copies = 3;

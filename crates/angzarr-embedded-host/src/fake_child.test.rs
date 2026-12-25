@@ -855,14 +855,14 @@ impl ComponentService for Fake {
                 sends: [HOLD, HOLD_TOO_MUCH, SEAT_RELEASED]
                     .map(|url| url.trim_start_matches('/').to_string())
                     .to_vec(),
-                per_call: 0,
             }),
             kind::UPCASTER => Kind::Upcaster(pb::UpcasterDescriptor {
-                aggregate: aggregate.clone(),
+                // The registered name of the component it belongs to.
+                component: renamed.clone().unwrap_or_else(|| self.name.clone()),
                 rules: ["Sit", "Die", "Bad"]
                     .map(|old| pb::UpcastRule {
                         from_type: format!("test.table.v0.{old}"),
-                        to_types: vec!["test.table.v1.Seat".to_string()],
+                        to_type: "test.table.v1.Seat".to_string(),
                     })
                     .to_vec(),
             }),
@@ -871,9 +871,7 @@ impl ComponentService for Fake {
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
-                accepts_resequenced: false,
-                keeps_position: false,
-                per_call: 0,
+                state: None,
             }),
             _ => Kind::Aggregate(pb::AggregateDescriptor {
                 aggregate: aggregate.clone(),
@@ -1069,39 +1067,7 @@ impl ProjectorService for Fake {
                 return Err(fail(tonic::Code::Aborted, "VIEW_STALE"));
             }
         }
-        Ok(Response::new(cpb::ProjectResponse {
-            projection: None,
-            preview: None,
-        }))
-    }
-
-    // The runtime asks a projector nothing about its position (ruling 194).
-    async fn positions(
-        &self,
-        _: Request<cpb::PositionsRequest>,
-    ) -> Result<Response<cpb::PositionsResponse>, Status> {
-        Err(Status::unimplemented("positions"))
-    }
-
-    async fn list_positions(
-        &self,
-        _: Request<cpb::ListPositionsRequest>,
-    ) -> Result<Response<cpb::ListPositionsResponse>, Status> {
-        Err(Status::unimplemented("list_positions"))
-    }
-
-    async fn clear(
-        &self,
-        _: Request<cpb::ClearRequest>,
-    ) -> Result<Response<cpb::ClearResponse>, Status> {
-        Err(Status::unimplemented("clear"))
-    }
-
-    async fn advance(
-        &self,
-        _: Request<cpb::AdvanceRequest>,
-    ) -> Result<Response<cpb::AdvanceResponse>, Status> {
-        Err(Status::unimplemented("advance"))
+        Ok(Response::new(cpb::ProjectResponse::default()))
     }
 }
 

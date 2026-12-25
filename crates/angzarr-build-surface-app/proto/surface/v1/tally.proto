@@ -2,28 +2,34 @@ syntax = "proto3";
 
 // The tally: declared here, implemented by hand on the untyped kernel
 // traits, and registered by its component name with its generated
-// descriptor. It declares its anchor its state, so it is snapshotted
+// descriptor. It declares its state, so it is snapshotted
 // (decision 14.170).
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message TallyState {
+message Tally {
   option (io.angzarr.v1.component) = {
     component_name: "tally"
-    aggregate: {aggregate: "tally", state: "surface.v1.TallyState"}
+    aggregate: {aggregate: "tally"}
   };
+  message Takes {
+    Count count = 1;
+  }
+  message Keeps {
+    TallyState tally_state = 1;
+  }
+}
 
+message TallyState {
   uint64 count = 1;
 }
 
 message Count {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.TallyState"
-    emits: "surface.v1.Counted"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Counted counted = 1;
+  }
 }
 
-message Counted {
-  option (io.angzarr.v1.event) = {component: "surface.v1.TallyState"};
-}
+message Counted {}

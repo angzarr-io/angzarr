@@ -6,22 +6,21 @@ package bad.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message ThingState {
+message Thing {
   option (io.angzarr.v1.component) = {
     component_name: "things"
     aggregate: {aggregate: "things"}
   };
+  message Takes {
+    Context context = 1;
+  }
 }
 
 message Context {
-  option (io.angzarr.v1.command) = {
-    component: "bad.v1.ThingState"
-    emits: "bad.v1.Done"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Done done = 1;
+  }
 }
 
-message Done {
-  option (io.angzarr.v1.event) = {
-    component: "bad.v1.ThingState"
-  };
-}
+message Done {}

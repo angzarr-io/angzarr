@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+// What a handler answers besides the events that it names: the delete and the
+// end of a stream that it follows; and what a policy sends besides an
+// aggregate's own inputs: a fact that any aggregate may take, and a delete.
+package handled.v1;
+
+import "handled/notes/v1/notes.proto";
+import "io/angzarr/v1/options.proto";
+import "io/angzarr/v1/types.proto";
+
+message Order {
+  option (io.angzarr.v1.component) = {
+    component_name: "order"
+    aggregate: {aggregate: "order"}
+  };
+  message Takes {
+    PlaceOrder place_order = 1;
+  }
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+    OrderPriced order_priced = 2;
+  }
+}
+
+message OrderPlaced {}
+
+// No handler here names it.
+message OrderPriced {}
+
+message Journal {
+  option (io.angzarr.v1.component) = {
+    component_name: "journal"
+    aggregate: {aggregate: "journal"}
+  };
+  message Takes {
+    OpenJournal open_journal = 1;
+    handled.notes.v1.RecordNote record_note = 2;
+  }
+}
+
+message OpenJournal {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    JournalOpened journal_opened = 1;
+  }
+}
+
+message JournalOpened {}
+
+message OrderJournalPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-order-journal"
+    policy: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+  message Sends {
+    handled.notes.v1.RecordNote record_note = 1;
+    io.angzarr.v1.DeleteStreamRequest delete = 2;
+  }
+}
+
+message OrderOpeningPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-order-opening"
+    policy: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+  message Sends {
+    OpenJournal open_journal = 1;
+  }
+}
+
+message OrderBoard {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-order-board"
+    projector: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+}

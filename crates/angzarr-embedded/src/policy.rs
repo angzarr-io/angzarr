@@ -19,8 +19,7 @@
 //! decision 14.179). The kernel addresses it (the aggregate whose
 //! declaration takes its type, at the root, in the trigger's edition) and stamps it with produced provenance (decision
 //! 14.119), either arm alike: its id [`ids::reaction_id`](super::ids::reaction_id)(trigger,
-//! the policy's name, index), commands and facts counted in one index
-//! space, the trigger's correlation, the trigger as its cause, the policy
+//! the policy's name, its stream, type and rank there), the trigger's correlation, the trigger as its cause, the policy
 //! as its component and the trigger's depth + 1; a command goes in a
 //! `CommandBook`, a fact in a `ReferenceBook`, each checked like any
 //! input. Its events name it as their causation (`EventMeta.causation`'s
@@ -35,13 +34,15 @@
 //! and keeps its invites to itself. A target is sent commands for the
 //! source events it was targeted for, in source order.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use angzarr_proto::ids::{callback_output_id, reaction_id, Placed, SentBack};
 use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
-    EventBook, EventMeta, EventPage, EventRef, FactPage, Produced, ReferenceBook, RefusedCommand,
-    Sequence, Uuid,
+    EventBook, EventMeta, EventRef, FactPage, Produced, ReferenceBook, RefusedCommand, Sequence,
+    Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
@@ -105,7 +106,34 @@ impl coded_diagnostic::Diagnostic for FactExpectsSequence {
     }
 }
 
-/// What an event handler's outputs are held to: its name, its ``sends`
+/// An output whose cause is not the event its handler was handed, or is unset:
+/// its sender's bug, the cause of its ANGZARR_REASON_UNHANDLED_HANDLER_ERROR.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OutputOfAnotherEvent {
+    /// The sequence it names, if any.
+    pub(crate) named: Option<u64>,
+    /// The handed event's.
+    pub(crate) handed: u64,
+}
+
+impl std::fmt::Display for OutputOfAnotherEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for OutputOfAnotherEvent {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("output-of-another-event")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        let named = self.named.map_or_else(String::new, |at| at.to_string());
+        vec![("named", named.into()), ("handed", self.handed.into())]
+    }
+}
+
+/// What an event handler's outputs are held to: its name, its `sends`
 /// (decision 14.126), the full names of the commands and facts it may
 /// send.
 #[derive(Clone, Copy, Debug)]
@@ -118,6 +146,7 @@ pub(crate) struct Declared<'a> {
 /// one refusal alike, checked and addressed by the kernel (decisions 14.42 and
 /// 14.179): the one addressing of an output. One failure refuses the whole
 /// answer as the handler's bug, INTERNAL:
+/// - **cause**: the event it was handed ([`OutputOfAnotherEvent`]);
 /// - **body**: a command or a fact, with its payload, a fact expecting no
 ///   sequence ([`FactExpectsSequence`]);
 /// - **root**: its Cover's, 16 bytes (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
@@ -138,12 +167,28 @@ pub(crate) struct Declared<'a> {
 pub(crate) fn addressed(
     declared: Declared<'_>,
     catalog: &Catalog,
-    trigger: &Cover,
+    trigger: &EventRef,
     outputs: Vec<cpb::Output>,
 ) -> Result<Vec<(Cover, OutputBody)>, CodedError> {
-    (outputs.into_iter())
-        .map(|output| address(declared, catalog, trigger, output))
-        .collect()
+    let source = trigger.stream.clone().unwrap_or_default();
+    let address = |output: cpb::Output| {
+        caused_by(trigger, output.cause.as_ref())?;
+        address(declared, catalog, &source, output)
+    };
+    outputs.into_iter().map(address).collect()
+}
+
+/// Whether `cause`, an output's, is the event `trigger`.
+fn caused_by(trigger: &EventRef, cause: Option<&Sequence>) -> Result<(), CodedError> {
+    if cause.is_some() && cause == trigger.sequence.as_ref() {
+        return Ok(());
+    }
+    let another = OutputOfAnotherEvent {
+        named: cause.map(|at| at.sequence),
+        handed: trigger.sequence.unwrap_or_default().sequence,
+    };
+    let another = crate::DiagnosticToWire::to_wire(&another);
+    Err(CodedError::bug(&another.code, another.flat_args()))
 }
 
 /// One of [`addressed`]'s outputs.
@@ -596,8 +641,8 @@ pub trait Policy: Send + Sync + 'static {
 pub struct Order {
     pub(crate) input: Input,
     pub(crate) trigger: EventRef,
-    /// The first command of the chain that this one goes on with, where it is
-    /// what its sender answered to a target that had moved ([`moved_answered`]).
+    /// The first command of the chain it is in, where it is of what its sender
+    /// answered to a target that had moved ([`moved_answered`]).
     pub(crate) chain: Option<Uuid>,
 }
 
@@ -637,58 +682,10 @@ pub(crate) fn cover_in(aggregate: &str, source: &Cover, root: &Uuid) -> Cover {
     }
 }
 
-/// `outputs` of `component`'s answer to `event` , grouped by the page each names as its cause
-/// (`Output.cause`; decisions 14.118 and 14.141), in page order: each
-/// output's trigger is that page. An output whose cause is unset or names
-/// no page of the book is the component's bug ([`cause_not_in_book`]).
-pub(crate) fn by_cause<'e>(
-    component: &str,
-    event: &'e EventBook,
-    outputs: Vec<cpb::Output>,
-) -> Result<Vec<(&'e EventPage, Vec<cpb::Output>)>, CodedError> {
-    let mut grouped: Vec<(&EventPage, Vec<cpb::Output>)> =
-        event.pages.iter().map(|page| (page, Vec::new())).collect();
-    for output in outputs {
-        let named = page_of(event, output.cause.as_ref())
-            .ok_or_else(|| cause_not_in_book(component, event, output.cause.as_ref()))?;
-        grouped[named].1.push(output);
-    }
-    grouped.retain(|(_, outputs)| !outputs.is_empty());
-    Ok(grouped)
-}
-
-/// The index of the page of `event` that `cause` names, if it names one.
-pub(crate) fn page_of(event: &EventBook, cause: Option<&Sequence>) -> Option<usize> {
-    let cause = cause?;
-    (event.pages.iter()).position(|page| page.sequence.as_ref() == Some(cause))
-}
-
-/// `component`'s answer to `event` refused: an output whose `cause` is unset or
-/// names no page of the book, INTERNAL `ANGZARR_REASON_CAUSE_NOT_IN_BOOK`
-/// naming the component, the book's stream and the sequence named, empty when
-/// unset (decision 14.141).
-pub(crate) fn cause_not_in_book(
-    component: &str,
-    event: &EventBook,
-    cause: Option<&Sequence>,
-) -> CodedError {
-    use angzarr_proto::v1::reason_args as args;
-    let sequence = cause.map_or_else(String::new, |at| at.sequence.to_string());
-    let stream = event.cover.as_ref().map(super::error::cover_text);
-    super::route::spec_coded(
-        AngzarrReason::CauseNotInBook,
-        [
-            (args::COMPONENT.to_string(), component.to_string()),
-            (args::STREAM.to_string(), stream.unwrap_or_default()),
-            (args::SEQUENCE.to_string(), sequence),
-        ],
-    )
-}
-
 /// The orders policy `policy` owes for `trigger` (recorded with
 /// `trigger_meta`): each addressed output, in order, stamped with produced
-/// provenance (decision 14.119): its id derived from (trigger, policy,
-/// index), commands and facts in one index space (decision 14.69), the
+/// provenance (decision 14.119): its id derived from the trigger, the policy
+/// and its place ([`stamped`]), the
 /// trigger's correlation, the trigger as its cause, the policy as its
 /// component, and the trigger's depth + 1.
 pub(crate) fn answered(
@@ -697,18 +694,19 @@ pub(crate) fn answered(
     trigger_meta: &EventMeta,
     outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
-    let id = |index| super::ids::reaction_id(trigger, policy, index).ok();
+    let id = |placed: Placed<'_>| reaction_id(trigger, policy, placed).ok();
     stamped(policy, (trigger, trigger_meta), outputs, id)
 }
 
 /// `outputs`, each stamped with produced provenance naming `trigger` and
 /// `policy` at the trigger's depth + 1, the trigger's correlation, and its
-/// id `id(index)`, commands and facts in one index space.
+/// id: `id` of its [`Placed`], the place its rank among the answer's outputs
+/// of its type to its stream.
 fn stamped(
     policy: &str,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     outputs: Vec<(Cover, OutputBody)>,
-    id: impl Fn(u32) -> Option<Uuid>,
+    id: impl Fn(Placed<'_>) -> Option<Uuid>,
 ) -> Vec<Order> {
     let correlation_id = trigger_meta.correlation_id.clone().unwrap_or_default();
     let produced = Produced {
@@ -716,10 +714,10 @@ fn stamped(
         component: policy.to_string(),
         depth: trigger_meta.depth() + 1,
     };
-    (0..)
-        .zip(outputs)
-        .map(|(index, (cover, body))| {
-            let id = id(index);
+    let mut places = Places::default();
+    (outputs.into_iter())
+        .map(|(cover, body)| {
+            let id = places.next(&cover, &body, &id);
             let correlation_id = Some(correlation_id.clone());
             let input = match body {
                 OutputBody::Command(payload, expected_sequence) => Input::Command(CommandBook {
@@ -751,46 +749,72 @@ fn stamped(
         .collect()
 }
 
+/// How many of one answer's outputs of each type went to each stream so far.
+#[derive(Default)]
+struct Places(BTreeMap<(String, Vec<u8>, String), u32>);
+
+impl Places {
+    /// The next output's id: `id` of `body` to `cover`, at its rank.
+    fn next(
+        &mut self,
+        cover: &Cover,
+        body: &OutputBody,
+        id: impl Fn(Placed<'_>) -> Option<Uuid>,
+    ) -> Option<Uuid> {
+        let root = cover.root.as_ref()?;
+        let type_name = type_name(&body.payload().type_url);
+        let of = (
+            cover.aggregate.clone(),
+            root.value.to_vec(),
+            type_name.to_string(),
+        );
+        let next = self.0.entry(of).or_default();
+        let place = *next;
+        *next += 1;
+        id(Placed {
+            aggregate: &cover.aggregate,
+            root,
+            type_name,
+            place,
+        })
+    }
+}
+
 /// The orders `component`'s refusal callback owes for the refusal of
 /// `refused` (its id), the reaction to `trigger` (recorded with
 /// `trigger_meta`): each addressed output, in order, stamped as
 /// [`answered`] stamps React's, produced provenance naming the trigger, but
-/// its id [`ids::refusal_output_id`](super::ids::refusal_output_id) of
-/// (the refused command's id, component, index) (decision 14.145), so it
-/// never shares an id with React's output of the same index.
+/// its id derived from the refused command's ([`callback_output_id`];
+/// decision 14.145), so it never shares an id with an output of React's.
 pub(crate) fn refusal_answered(
     component: &str,
     refused: &Uuid,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
-    let id = |index| super::ids::refusal_output_id(refused, component, index).ok();
+    let id =
+        |placed: Placed<'_>| callback_output_id(refused, SentBack::Refused, component, placed).ok();
     stamped(component, (trigger, trigger_meta), outputs, id)
 }
 
 /// [`refusal_answered`], for a command whose target had moved past the
-/// sequence it expected: `moved` is its id, `chain` its [`Order::chain`]. How
-/// often a target moves differs each time the event is handed, so the ids do
-/// not depend on it (C-1495): they come from the first command of the chain.
-/// The first output is the command sent again, and keeps one id through the
-/// chain. Each other one begins a chain of its own.
+/// sequence it expected: `first` is the first command of its chain, the one
+/// that was not itself of an answer to a move. How often a target moves
+/// differs each time the event is handed, so no id depends on it (C-1495):
+/// every one comes from the first command, and every output, whatever its
+/// place, stays in the chain. So a command sent again, and a fact beside it,
+/// has one id in every round.
 pub(crate) fn moved_answered(
     component: &str,
-    (moved, chain): (&Uuid, Option<&Uuid>),
+    first: &Uuid,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
-    let first = chain.unwrap_or(moved);
-    let id = |index| match (index, chain) {
-        (0, Some(_)) => Some(moved.clone()),
-        _ => super::ids::refusal_output_id(first, component, index).ok(),
-    };
+    let id =
+        |placed: Placed<'_>| callback_output_id(first, SentBack::Moved, component, placed).ok();
     let orders = stamped(component, (trigger, trigger_meta), outputs, id);
-    let chained = (0..).zip(orders).map(|(index, order)| Order {
-        chain: match index {
-            0 => Some(first.clone()),
-            _ => id(index),
-        },
+    let chained = orders.into_iter().map(|order| Order {
+        chain: Some(first.clone()),
         ..order
     });
     chained.collect()

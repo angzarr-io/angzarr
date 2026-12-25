@@ -290,7 +290,6 @@ fn policy_descriptor(name: &str) -> ComponentDescriptor {
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec![Tallies::NAME.to_string()],
-            per_call: 0,
             sends: Vec::new(),
         })),
     }
@@ -302,9 +301,7 @@ fn projector_descriptor(name: &str) -> ComponentDescriptor {
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec![Tallies::NAME.to_string()],
-            accepts_resequenced: false,
-            keeps_position: false,
-            per_call: 0,
+            state: None,
         })),
     }
 }

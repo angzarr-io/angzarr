@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_router::cpb::{
     self, upcast_request, upcasted, UpcastRequest, UpcastResponse,
 };
-use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::Ready as _;
@@ -21,6 +21,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{log, Answer, Any, Input, Registry, UpcastError, UpcasterReadiness};
 
+use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Delivered, Rule};
 use crate::tests::policy::{bare, internal, locked};
@@ -46,9 +47,8 @@ pub(crate) enum Keying {
 pub(crate) enum Fault {
     EmptyRulesVersion,
     OtherKind,
-    NoAggregate,
+    NoComponent,
     OtherComponent,
-    OtherAggregate,
     TakesCurrent,
     Duplicate,
     ProducesNothing,
@@ -62,9 +62,8 @@ impl Fault {
         match fault {
             "has an empty rules version" => Fault::EmptyRulesVersion,
             "is of another kind than COMPONENT_KIND_UPCASTER" => Fault::OtherKind,
-            "is an upcaster naming no aggregate" => Fault::NoAggregate,
+            "is an upcaster naming no component" => Fault::NoComponent,
             "is an upcaster of another component" => Fault::OtherComponent,
-            "is an upcaster of another aggregate" => Fault::OtherAggregate,
             "has a rule taking one of \"order\"'s current types" => Fault::TakesCurrent,
             "has two rules taking one type" => Fault::Duplicate,
             "has a rule producing nothing" => Fault::ProducesNothing,
@@ -87,28 +86,25 @@ impl Fault {
             Fault::EmptyRulesVersion => descriptor.rules_version.clear(),
             Fault::OtherKind => {
                 descriptor.kind = Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                    aggregate: upcaster.aggregate.clone(),
+                    aggregate: upcaster.component.clone(),
                     ..AggregateDescriptor::default()
                 }))
             }
-            Fault::NoAggregate => upcaster.aggregate.clear(),
-            Fault::OtherComponent => descriptor.name = "invoice".to_string(),
-            Fault::OtherAggregate => upcaster.aggregate = "invoice".to_string(),
+            Fault::NoComponent => upcaster.component.clear(),
+            Fault::OtherComponent => upcaster.component = "invoice".to_string(),
             Fault::TakesCurrent => upcaster.rules.push(UpcastRule {
-                from_type: first.to_types[0].clone(),
-                to_types: first.to_types.clone(),
+                from_type: first.to_type.clone(),
+                to_type: first.to_type.clone(),
             }),
             Fault::Duplicate => upcaster.rules.push(first),
-            Fault::ProducesNothing => upcaster.rules[0].to_types.clear(),
-            Fault::ProducesUnknown => {
-                upcaster.rules[0].to_types = vec![format!("{package}OrderPlacedV9")]
-            }
+            Fault::ProducesNothing => upcaster.rules[0].to_type.clear(),
+            Fault::ProducesUnknown => upcaster.rules[0].to_type = format!("{package}OrderPlacedV9"),
             Fault::Cycle => {
                 let between = format!("{package}OrderPlacedV0");
-                upcaster.rules[0].to_types = vec![between.clone()];
+                upcaster.rules[0].to_type = between.clone();
                 upcaster.rules.push(UpcastRule {
                     from_type: between,
-                    to_types: vec![first.from_type],
+                    to_type: first.from_type,
                 });
             }
         }
@@ -150,14 +146,14 @@ impl Sidecar {
         let rules = (self.rules.iter())
             .map(|(old, current)| UpcastRule {
                 from_type: format!("{package}{old}"),
-                to_types: vec![format!("{package}{current}")],
+                to_type: format!("{package}{current}"),
             })
             .collect();
         let mut descriptor = ComponentDescriptor {
             name: aggregate.to_string(),
             rules_version: "sidecar-1".to_string(),
             kind: Some(component_descriptor::Kind::Upcaster(UpcasterDescriptor {
-                aggregate: aggregate.to_string(),
+                component: aggregate.to_string(),
                 rules,
             })),
         };
@@ -295,7 +291,7 @@ fn handed(delivered: &Delivered) -> (String, Vec<u8>, bool) {
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^an "(\w+)" aggregate whose upcaster sidecar upcasts (\w+) to (\w+)$"#,
+        r#"^an "(\w+)" aggregate whose upcaster (?:sidecar upcasts|turns) (\w+) (?:to|into) (\w+)$"#,
         |w, c| {
             aggregate_upcasting(w, c.arg(0), c.arg(1), c.arg(2));
             done()
@@ -305,13 +301,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the "(\w+)" upcaster sidecar upcasts (\w+) to (\w+)(, a command of "\w+" that business code does not handle)?$"#,
         |w, c| {
             sidecar_upcasts(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            done()
-        },
-    ),
-    when(
-        r#"^the "(\w+)" upcaster sidecar is configured but unreachable$"#,
-        |w, c| {
-            sidecar_down(w, c.arg(0));
             done()
         },
     ),
@@ -368,13 +357,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^each event keeps the sequence and EventMeta it was stored with$",
         |w, _| {
             keeps_meta(w);
-            done()
-        },
-    ),
-    then(
-        r#"^the "(\w+)" coordinator reports NOT_SERVING$"#,
-        |w, c| {
-            reports_not_serving(w, c.arg(0));
             done()
         },
     ),
@@ -441,16 +423,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { business_back_up(w, c.arg(0)).await }),
     ),
     then(
-        r#"^the "(\w+)" coordinator reports itself (not )?ready$"#,
-        |w, c| {
-            reports_ready(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r"^the coordinator asks the sidecar to describe (the rules it upcasts by|its rules again)$",
+        r"^the coordinator asks the sidecar to describe (the rules it upcasts by, and to upcast nothing before|its rules again)$",
         |w, c| {
             asked_to_describe(w, c.arg(0));
+            nothing_asked_undescribed(w);
             done()
         },
     ),
@@ -483,7 +459,26 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the coordinator logs an error naming the sidecar and the "(\w+)" aggregate$"#,
+        r#"^a command to order "([\w-]+)" that was refused before is accepted$"#,
+        |w, c| {
+            Box::pin(async move {
+                assert_eq!(told_to(w, c.text(0)).await, None);
+            })
+        },
+    ),
+    then(
+        r#"^a command to order "([\w-]+)" waits for a corrected one, answered UNAVAILABLE, and a command to an order with current events only is accepted$"#,
+        |w, c| {
+            Box::pin(async move {
+                assert_eq!(told_to(w, c.text(0)).await, Some(status("UNAVAILABLE")));
+                let current = w.cover("order", "order-current");
+                w.write(&current, &["OrderPlaced"]);
+                assert_eq!(told_to(w, "order-current").await, None);
+            })
+        },
+    ),
+    then(
+        r#"^an alert is raised that names the sidecar and the "(\w+)" aggregate$"#,
         |w, c| {
             logs_refusal(w, c.arg(0));
             done()
@@ -532,6 +527,24 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
+        r"^the upcaster is given that payload alone, with no page and no sequence, and its answer is marked as having no sequence$",
+        |w, _| {
+            let sidecar = w.sidecar("order");
+            let [request] = &sidecar.requests[..] else {
+                panic!("asked once: {:?}", sidecar.requests);
+            };
+            let given = matches!(request.input, Some(upcast_request::Input::LonePayload(_)));
+            assert!(given, "{request:?}");
+            let answer = sidecar.answer(request);
+            let [one] = &answer.pages[..] else {
+                panic!("one answer: {answer:?}");
+            };
+            let unsequenced = Some(upcasted::Key::NoSequence(cpb::NoSequence {}));
+            assert_eq!(one.key, unsequenced, "{one:?}");
+            done()
+        },
+    ),
+    then(
         r#"^business logic is given an? (\w+) (command|fact) for "(\w+)", and never the old form$"#,
         |w, c| {
             let fact = c.text(1).strip_prefix("command").map_or("fact", |_| "");
@@ -566,10 +579,6 @@ pub(crate) fn sidecar_upcasts(
             refusal: internal("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE").into(),
         });
     }
-}
-
-fn sidecar_down(w: &mut Coordinator, aggregate: String) {
-    w.sidecar(&aggregate).down = true;
 }
 
 fn stored_old_event(w: &mut Coordinator, order: String, event: String) {
@@ -741,17 +750,6 @@ fn keeps_meta(w: &mut Coordinator) {
     }
 }
 
-/// The readiness the kernel holds for the aggregate's upcaster, which its
-/// coordinator reports (decision 14.155; upcasting.md section 5): a
-/// sidecar configured but unreachable never described its rules, so it is
-/// not ready, and the coordinator is not serving what needs it. As "the
-/// coordinator reports itself not ready" reads it.
-fn reports_not_serving(w: &mut Coordinator, aggregate: String) {
-    let now = readiness(w, &aggregate);
-    assert!(now.is_some(), "{aggregate} has an upcaster");
-    assert_ne!(now, Some(UpcasterReadiness::Ready));
-}
-
 // ---------------------------------------------------------------------
 // The sidecar describes its rules; the coordinator routes by them
 // (decision 14.155).
@@ -890,17 +888,6 @@ async fn business_back_up(w: &mut Coordinator, aggregate: String) {
     w.kept_readiness = registry.catalog().upcaster_readiness(&aggregate);
 }
 
-fn reports_ready(w: &mut Coordinator, aggregate: String, not: String) {
-    let now = w
-        .kept_readiness
-        .clone()
-        .or_else(|| readiness(w, &aggregate));
-    match not.is_empty() {
-        true => assert_eq!(now, Some(UpcasterReadiness::Ready)),
-        false => assert_ne!(now, Some(UpcasterReadiness::Ready)),
-    }
-}
-
 fn asked_to_describe(w: &mut Coordinator, again: String) {
     let times = match again.as_str() {
         "its rules again" => 2,
@@ -956,6 +943,15 @@ fn logs_refusal(w: &mut Coordinator, aggregate: String) {
         }),
         "{refused:?}"
     );
+}
+
+/// The status an AddItem command to order `order` is answered with, `None`
+/// for one accepted.
+async fn told_to(w: &mut Coordinator, order: &str) -> Option<Code> {
+    let cover = w.cover("order", order);
+    let book = w.command(&cover, "AddItem");
+    w.handle(book).await;
+    w.answer().status()
 }
 
 async fn no_command_reaches(w: &mut Coordinator, aggregate: String) {

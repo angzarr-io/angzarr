@@ -722,12 +722,11 @@ fn test_an_aggregates_adapter_takes_its_snapshots_through_its_interface() {
             ),
         ]
     );
-    let catalog = adapter_snapshots(&file, "Catalog<I>");
-    assert_eq!(
-        snapshots_anchor(catalog).as_deref(),
-        Some("crate::domain::CatalogState")
-    );
-    assert!(methods(catalog).is_empty());
+    // One declaring no state has none: its `State` keeps the kernel's
+    // defaults, which take no snapshot, over a message that holds nothing.
+    let stateless = "impl<I:crate::domain::Catalog>::angzarr_embedded::StateforCatalog<I>{\
+                     typeAnchor=();}";
+    assert!(flat.contains(stateless), "{source}");
 }
 
 /// The orders' implementation as the scaffold writes it.
@@ -945,15 +944,7 @@ fn test_each_components_scaffold_imports_its_packages_layer() {
         golden(&format!("rust/shapes/{}", f.path), &f.source);
     }
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(
-        paths,
-        [
-            "catalog_state.rs",
-            "default_catalog.rs",
-            "order_state.rs",
-            "default_order.rs"
-        ]
-    );
+    assert_eq!(paths, ["default_catalog.rs", "default_order.rs"]);
 }
 
 /// A scaffold imports its package's layer at its domain path, and holds

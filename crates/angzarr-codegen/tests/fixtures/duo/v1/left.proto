@@ -2,16 +2,23 @@ syntax = "proto3";
 package duo.v1;
 import "io/angzarr/v1/options.proto";
 
-message LeftState {
+message Left {
   option (io.angzarr.v1.component) = {
     component_name: "left"
     aggregate: {aggregate: "left"}
   };
+  message Takes {
+    RecordLeftMoved record_left_moved = 1;
+  }
+}
+
+message RecordLeftMoved {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    LeftMoved left_moved = 1;
+  }
 }
 
 // The projector of both aggregates' events: named by string, so this file
 // does not import the one that declares it.
-message LeftMoved {
-  option (io.angzarr.v1.event) = {component: "duo.v1.LeftState"};
-  option (io.angzarr.v1.event) = {component: "duo.v1.DuoView"};
-}
+message LeftMoved {}

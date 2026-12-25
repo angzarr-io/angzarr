@@ -78,8 +78,9 @@ async fn handle_sync_answers_the_events_the_delivery_and_the_named_projections()
         let Some(Outcome::Answered(body)) = &result.outcome else {
             panic!("what it answered: {result:?}");
         };
-        assert_eq!(body.type_url, PROJECTED);
-        assert_eq!(body.value, result.handler.as_bytes());
+        let entry = body.state.as_ref().expect("its entry");
+        assert_eq!(entry.type_url, PROJECTED);
+        assert_eq!(entry.value, result.handler.as_bytes());
     }
 
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();

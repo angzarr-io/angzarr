@@ -553,34 +553,12 @@ fn test_markup_domain_without_a_component_generates_nothing() {
 }
 
 #[test]
-fn test_markup_domain_refuses_a_command_naming_an_unknown_component() {
+fn test_markup_domain_refuses_an_aggregate_taking_a_message_that_is_no_input() {
     assert_eq!(
-        refusal("bad/v1/unknown_component.proto"),
-        CodegenError::Markup(MarkupError::UnknownComponent {
-            message: "bad.v1.Poke".to_string(),
-            component: "bad.v1.Nowhere".to_string(),
-        })
-    );
-}
-
-#[test]
-fn test_markup_domain_refuses_a_command_naming_a_message_that_is_no_component() {
-    assert_eq!(
-        refusal("bad/v1/not_a_component.proto"),
-        CodegenError::Markup(MarkupError::UnknownComponent {
-            message: "bad.v1.Poke".to_string(),
-            component: "bad.v1.Plain".to_string(),
-        })
-    );
-}
-
-#[test]
-fn test_markup_domain_refuses_a_command_emitting_a_message_the_set_lacks() {
-    assert_eq!(
-        refusal("bad/v1/unknown_emit.proto"),
-        CodegenError::Markup(MarkupError::UnknownEmit {
-            command: "bad.v1.Poke".to_string(),
-            event: "bad.v1.Prodded".to_string(),
+        refusal("bad/v1/takes_no_input.proto"),
+        CodegenError::Markup(MarkupError::Misplaced {
+            message: "bad.v1.Thing".to_string(),
+            type_name: "bad.v1.Plain".to_string(),
         })
     );
 }

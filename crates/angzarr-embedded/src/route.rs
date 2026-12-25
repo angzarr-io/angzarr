@@ -439,7 +439,7 @@ pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
                     *state = reset();
                     continue;
                 }
-                let Some(any) = angzarr_router::page_event(page) else {
+                let Some(any) = angzarr_router::stream_event(page) else {
                     continue;
                 };
                 let failed = |cause: &dyn Diagnostic| FoldFailure {

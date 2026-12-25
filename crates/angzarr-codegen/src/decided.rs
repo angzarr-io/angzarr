@@ -3,14 +3,14 @@
 //! enum of exactly its emits (`<Input>Emits`), and what lets a policy send
 //! each input of an aggregate, by the root its type allows (decision
 //! 14.150): its `Sendable`, and its `Rooted` (a `(root)` field: the root
-//! derived from it) or `Unrooted` (none: a typed root of its aggregate,
+//! derived from it, an empty one refused) or `Unrooted` (none: a typed root of its aggregate,
 //! `<Aggregate>Root`, built from a UUID or a natural key, never bytes).
 
 use angzarr_proto::v1::RootKind;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::common::{emits_name, root_type_name};
+use crate::common::{emits_name, message_name, root_type_name};
 use crate::model::{Component, Input};
 use crate::rust::{ident, root};
 
@@ -19,19 +19,33 @@ use crate::rust::{ident, root};
 pub(crate) fn items(component: &Component) -> TokenStream {
     let mut items = root_type(component);
     for input in &component.inputs {
-        items.extend(emits_enum(input));
-        items.extend(sendable(component, input));
+        items.extend(emits_enum(component, input));
+        if component.at_home(input) {
+            items.extend(sendable(component, input));
+        }
     }
     items
+}
+
+/// What lets a policy send `fact`, which any aggregate may take: its sender
+/// names the aggregate, by a root of it.
+pub(crate) fn shared_fact(fact: &prost_reflect::MessageDescriptor) -> TokenStream {
+    let ty = ident(fact.name());
+    let root = root();
+    quote!(impl #root::markup::SharedFact for #ty {})
 }
 
 /// What `input`'s decision returns: one variant per event its `emits`
 /// lists, `Each` for several in order and, for a command, `Then`: these,
 /// then a step deciding more on the state `S` once they are applied, which
 /// fails as the command does. A fact's has no step.
-fn emits_enum(input: &Input) -> TokenStream {
-    let name = format_ident!("{}", emits_name(input));
-    let events: Vec<syn::Ident> = input.emits.iter().map(|e| ident(e.name())).collect();
+fn emits_enum(component: &Component, input: &Input) -> TokenStream {
+    let name = format_ident!("{}", emits_name(component, input));
+    let events: Vec<syn::Ident> = input
+        .emits
+        .iter()
+        .map(|e| ident(&message_name(e)))
+        .collect();
     let message = input.message.name();
     if input.fact {
         let doc = format!(
@@ -170,14 +184,15 @@ fn sendable(component: &Component, input: &Input) -> TokenStream {
     let rooted = match &input.root {
         Some(field) => {
             let f = ident(field.field.name());
+            let name = field.field.name();
             let root = root();
             let derived = match field.kind {
-                RootKind::Uuid => quote!(Ok(self.#f.clone())),
-                _ => quote!(#m::natural_root(#aggregate, &self.#f)),
+                RootKind::Uuid => quote!(#m::uuid_root::<Self>(#name, &self.#f)),
+                _ => quote!(#m::natural_root::<Self>(#aggregate, #name, &self.#f)),
             };
             quote! {
                 impl #m::Rooted for #ty {
-                    fn root(&self) -> Result<#root::v1::Uuid, #root::ids::UuidError> {
+                    fn root(&self) -> Result<#root::v1::Uuid, #m::RootError> {
                         #derived
                     }
                 }

@@ -30,7 +30,7 @@ fn impls(source: &str, ty: &str) -> Vec<(String, String)> {
 #[test]
 fn test_a_stand_in_is_its_aggregates_command_and_event_sets_from_its_proto() {
     let source = stand_ins(&descriptors(BLACKJACK), &[PLAYER]).unwrap();
-    let found = impls(&source, "Player");
+    let found = impls(&source, "PlayerAggregate");
     let traits: Vec<&str> = found.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
         traits,
@@ -152,7 +152,7 @@ fn test_a_stand_in_compiles_and_is_a_policys_target_and_source() {
          <T as ::angzarr_embedded::markup::CommandTarget>::AGGREGATE\n}}\n\
          fn source<T: ::angzarr_embedded::markup::EventSource>() -> Vec<String> {{ T::event_types() }}\n\
          pub fn check() -> (&'static str, Vec<String>) {{\n\
-         (target::<stand_ins::Player>(), source::<stand_ins::Player>())\n}}\n"
+         (target::<stand_ins::PlayerAggregate>(), source::<stand_ins::PlayerAggregate>())\n}}\n"
     ));
 }
 

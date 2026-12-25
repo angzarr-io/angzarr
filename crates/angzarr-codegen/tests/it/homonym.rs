@@ -1,6 +1,6 @@
 //! The homonym fixture (`tests/fixtures/homonym`): two aggregates, in two
-//! packages, each recording an event named `Created`, and a projector and a
-//! policy consuming both.
+//! packages, each recording an event named `Created`, and a projector
+//! following both.
 
 use crate::common;
 
@@ -12,7 +12,7 @@ const PAYMENTS: &str = "homonym/payments/v1/payments.proto";
 const LEDGER: &str = "homonym/ledger/v1/ledger.proto";
 
 /// Each package's Rust path, so the generation reaches its handlers: the
-/// ledger's consumers name the other packages' events.
+/// ledger's projector names the other packages' events.
 const PATHS: &[(&str, &str)] = &[
     ("homonym.orders.v1", "crate::orders"),
     ("homonym.payments.v1", "crate::payments"),

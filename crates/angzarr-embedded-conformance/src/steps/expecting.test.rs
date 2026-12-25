@@ -24,7 +24,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Delivered};
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, locked, payload, Reaction, Root, Translation};
-use crate::tests::world::{package, root, sref, Coordinator};
+use crate::tests::world::{package, placed, root, sref, Coordinator};
 
 /// The event answered, the command it is answered with, and the event a
 /// decided hold records.
@@ -179,7 +179,6 @@ impl Desk {
                     format!("{}{MISSED}", package("buy-in")),
                 ],
                 idempotent: true,
-                per_call: 0,
                 state: None,
             })),
         };
@@ -318,7 +317,12 @@ fn the_hold(w: &mut Coordinator, name: &str, expected: Option<u64>) -> CommandBo
     };
     let mut book = w.command(&wallet, HOLD);
     let page = book.page.as_mut().expect("a page");
-    page.command_id = reaction_id(&deposit, name, 0).ok();
+    page.command_id = reaction_id(
+        &deposit,
+        name,
+        placed(&wallet, &format!("{}{HOLD}", package("wallet"))),
+    )
+    .ok();
     page.correlation_id = Some(root("p-1"));
     page.expected_sequence = expected.map(Sequence::at);
     page.provenance = Some(command_page::Provenance::Produced(Produced {

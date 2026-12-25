@@ -35,6 +35,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::WireError::Missing",
     "angzarr_embedded::WireError::UnknownEnum",
     "angzarr_embedded::type_name",
+    "angzarr_embedded::v1::DeleteStreamRequest",
     "angzarr_embedded::v1::Sequence",
     "angzarr_embedded::v1::Uuid",
     "angzarr_embedded::v1::Uuid::from",
@@ -46,6 +47,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::Bug::coded",
     "angzarr_embedded::markup::Bug::from",
     "angzarr_embedded::markup::Bug::retryable",
+    "angzarr_embedded::markup::Bug::unimplemented",
     "angzarr_embedded::markup::CommandContext",
     "angzarr_embedded::markup::CommandTarget",
     "angzarr_embedded::markup::Commands",
@@ -92,6 +94,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::TypedRefusal::of",
     "angzarr_embedded::markup::Reaction",
     "angzarr_embedded::markup::Received",
+    "angzarr_embedded::markup::RootError",
     "angzarr_embedded::markup::Rooted",
     "angzarr_embedded::markup::Sendable",
     "angzarr_embedded::markup::Sends",
@@ -102,7 +105,9 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::Unrefusable",
     "angzarr_embedded::markup::Unrooted",
     "angzarr_embedded::markup::Unsendable",
+    "angzarr_embedded::markup::SharedFact",
     "angzarr_embedded::markup::type_url_of",
+    "angzarr_embedded::markup::uuid_root",
     "angzarr_embedded::coded_diagnostic::Arg",
     "angzarr_embedded::coded_diagnostic::Arg::from",
     "angzarr_embedded::coded_diagnostic::Diagnostic",
@@ -225,6 +230,18 @@ fn test_generated_code_names_only_the_runtimes_public_api() {
             BLACKJACK,
             &[("io.angzarr.examples.v1", "crate::wire")],
             &["player"],
+        ),
+        generated_with(
+            &["handled/notes/v1/notes.proto", "handled/v1/handled.proto"],
+            &[
+                ("handled.notes.v1", "crate::wire::notes"),
+                ("handled.v1", "crate::wire"),
+            ],
+            &[
+                ("handled.notes.v1", "crate::domain::notes"),
+                ("handled.v1", "crate::domain"),
+            ],
+            &[],
         ),
         generated_with(
             &[

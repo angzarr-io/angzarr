@@ -391,9 +391,7 @@ is neither sent again with that number nor dead-lettered.
   only when every pair of a window event's type and an answered event's
   type is declared commuting (`EventDescriptor.commutes_with`, a
   declaration on either event of the pair counting for both, from
-  `Aggregate::events`); otherwise
-  `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` (args `window_event_types`,
-  `command_event_types`, each type once, in order) and nothing is
+  `Aggregate::events`); otherwise it is the mismatch, and nothing is
   written.
 
 In every mode an expected sequence ahead of the head, or a window longer
@@ -610,7 +608,7 @@ never classifies). A status means there is no business answer (decision
 | Class | Statuses | What the kernel does |
 |---|---|---|
 | fatal, the caller's | FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED | `KernelError::Router`, `Recovery::Business`: to the caller; with no caller left (a policy's command), dead-lettered; never retried |
-| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered; an event handler's command whose expected sequence was refused, to its refusal callback. A handler never answers ABORTED (the owner's ruling Q1): one that does has a bug, taken as INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its own code as the cause, and dead-lettered at once. A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
+| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered; an event handler's command whose expected sequence was refused, to its refusal callback. A handler never answers ABORTED (the owner's ruling Q1): one that does has a bug, taken as INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its own code as the cause, and dead-lettered at once. A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
 | bug, fatal | INTERNAL, UNKNOWN, DATA_LOSS (a remote child's UNAUTHENTICATED arrives INTERNAL) | `KernelError::Router`, `Recovery::Bug`, dead-lettered at once |
 | bug, retryable | every other status (UNAVAILABLE, DEADLINE_EXCEEDED and RESOURCE_EXHAUSTED, a handler's in process or a remote child's as it picked them; UNIMPLEMENTED, but for a call the component had to answer, taken as INTERNAL and named; a remote child's CANCELLED, and a call that failed on the way, arrive UNAVAILABLE) | retried under the capped backoff, then dead-lettered; `Recovery::Retry` |
 
@@ -923,8 +921,9 @@ state (owner ruling 2026-11-26): an aggregate's rebuild, and the router's
 projector fold (`ProjectorDispatch`), which puts a projection back to its
 default at a tombstone before what follows folds. A projector that keeps
 state outside its projection (an external store) is handed the tombstone
-itself, by registering a handler for `StreamClosed`'s type name, to clear
-it; one with no handler skips it silently. A projector the framework does
+itself, by registering a handler for `StreamDeleted`'s type name, to clear
+it; one with no handler for it fails UNIMPLEMENTED, and its letter holds the
+delete. A projector the framework does
 not hold the state of (a hand-written `ProjectorService`, or an
 `AsyncProjector`'s one instance across streams) resets its own, per stream.
 An aggregate's `had_prior_events` therefore means
@@ -1236,7 +1235,7 @@ no edge of its own: it is in the store, on its events' causation.
 | `KernelError::Malformed` | step 1 refused the book | `Invalid` |
 | `KernelError::UnknownType` | a command or fact type the aggregate does not decode, after upcasting | `Invalid` |
 | `KernelError::InvalidPayload` | a command or fact that decodes but is not a valid aggregate value (`WireError`: a required field absent, an undefined enum value) | `Invalid` |
-| `KernelError::Router` | a status: the router's error, a handler's failure, the coordinator's ABORTED (`EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE`), an undeclared refusal (`UNDECLARED_REFUSAL`, INTERNAL) | by its status's class: a fatal bug `Bug`, ABORTED and a retryable bug `Retry`, the caller's statuses `Business` |
+| `KernelError::Router` | a status: the router's error, a handler's failure, the coordinator's ABORTED (`EXPECTED_SEQUENCE_MISMATCH`), an undeclared refusal (`UNDECLARED_REFUSAL`, INTERNAL) | by its status's class: a fatal bug `Bug`, ABORTED and a retryable bug `Retry`, the caller's statuses `Business` |
 | `KernelError::HandlerUnavailable` | a remote handler that could not be reached | `Retry` |
 | `KernelError::RetryCapExhausted` | an input that lost its race at every run the cap allows; ABORTED on the wire | `Retry` |
 | `KernelError::RulesVersionMismatch`, `StateTypeMismatch` | an answer of another rules version or another state type than the registered one | `Bug` |
@@ -1548,8 +1547,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   and a policy's fact held at its position.
 - **conflict.test.rs**: the conflict modes, each race forced: AGGREGATE_HANDLES
   hands the handler the window, COMMUTATIVE accepts only declared commuting
-  pairs and answers `CONFLICT_NOT_COMMUTATIVE`
-  otherwise, an expected sequence ahead of the head or a window past the
+  pairs and answers the mismatch otherwise, an expected sequence ahead of the head or a window past the
   cap is the mismatch; an undeclared refusal is INTERNAL
   `UNDECLARED_REFUSAL`.
 - **handle.test.rs**: the chain as committed steps. A reaction's events

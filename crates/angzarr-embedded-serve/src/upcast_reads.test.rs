@@ -50,7 +50,7 @@ async fn read_through(
     registry
         .upcast_with(
             "table",
-            upcaster.on_event(SEATED_V1, &[SEATED], move |_| rule()),
+            upcaster.on_event(SEATED_V1, SEATED, move |_| rule()),
         )
         .expect("the upcaster registers");
     let app = app_on(store.clone(), registry).await;
@@ -61,7 +61,6 @@ async fn read_through(
             lower: Some(Sequence::at(0)),
             upper: None,
         })),
-        correlation_id: None,
     };
     let mut queries = EventQueryServiceClient::new(channel);
     let mut books = queries.get_events(query).await?.into_inner();

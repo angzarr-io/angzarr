@@ -52,9 +52,11 @@ impl Arm {
     }
 }
 
-/// What `sender`, a policy, sends: each command and fact its `sends` lists
-/// (decision 14.126) that an aggregate of `pool` takes, with the aggregate, in
-/// the order it lists them. Its outputs are exactly these.
+/// What `sender`, a policy, sends to an aggregate its type names: each command
+/// and fact its `sends` lists (decision 14.126) that an aggregate of `pool`
+/// takes as its own, with the aggregate, in the order it lists them. Its
+/// outputs are these, the facts that any aggregate may take
+/// (`Component::shared`) and, when it lists one, a delete.
 pub(crate) fn sent<'a>(
     sender: &'a crate::model::Component,
     pool: &'a [crate::model::Component],
@@ -62,7 +64,12 @@ pub(crate) fn sent<'a>(
     sender.sends.iter().filter_map(move |sends| {
         (pool.iter())
             .filter(|c| c.kind == crate::model::ComponentKind::Aggregate)
-            .flat_map(|c| c.inputs.iter().map(move |i| (c, i)))
+            .flat_map(|c| {
+                c.inputs
+                    .iter()
+                    .filter(|i| c.at_home(i))
+                    .map(move |i| (c, i))
+            })
             .find(|(_, i)| i.message.full_name() == sends)
     })
 }
@@ -208,14 +215,21 @@ pub(crate) fn wrap(text: &str, width: usize) -> String {
     lines.join("\n")
 }
 
-/// The root type of `component`'s streams (`BuyInState`'s as `BuyInRoot`,
-/// its stem's): what a policy sends an input marking no root field to
+/// The root type of `component`'s streams (`BuyInAggregateRoot`): what a policy sends an input marking no root field to
 /// (decision 14.150).
 pub(crate) fn root_type_name(component: &crate::model::Component) -> String {
     format!("{}Root", component.name)
 }
 
-/// What `input`'s decision returns (`<Input>Emits`): exactly its emits.
-pub(crate) fn emits_name(input: &crate::model::Input) -> String {
-    format!("{}Emits", input.message.name())
+/// What `component`'s decision of `input` returns (`<Input>Emits`): exactly its
+/// emits. For a fact of another package the aggregate's name leads it: another
+/// aggregate may take it in the same package.
+pub(crate) fn emits_name(
+    component: &crate::model::Component,
+    input: &crate::model::Input,
+) -> String {
+    match component.at_home(input) {
+        true => format!("{}Emits", input.message.name()),
+        false => format!("{}{}Emits", component.name, input.message.name()),
+    }
 }

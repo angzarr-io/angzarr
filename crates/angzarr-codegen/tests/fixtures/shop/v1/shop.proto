@@ -7,12 +7,21 @@ package shop.v1;
 import "google/protobuf/timestamp.proto";
 import "io/angzarr/v1/options.proto";
 
-message CartState {
+message Cart {
   option (io.angzarr.v1.component) = {
     component_name: "carts"
     aggregate: {aggregate: "carts"}
   };
+  message Takes {
+    AddLine add_line = 1;
+    Checkout checkout = 2;
+  }
+  message Keeps {
+    CartState cart_state = 1;
+  }
+}
 
+message CartState {
   string owner = 1;
   repeated Line lines = 2;
   map<string, int64> totals = 3;
@@ -37,31 +46,27 @@ enum Status {
 }
 
 message AddLine {
-  option (io.angzarr.v1.command) = {
-    component: "shop.v1.CartState"
-    emits: ["shop.v1.LineAdded"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    LineAdded line_added = 1;
+  }
 
   Line line = 1;
 }
 
 message Checkout {
-  option (io.angzarr.v1.command) = {
-    component: "shop.v1.CartState"
-    emits: ["shop.v1.CheckedOut"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    CheckedOut checked_out = 1;
+  }
 }
 
 message LineAdded {
-  option (io.angzarr.v1.event) = {component: "shop.v1.CartState"};
-
   Line line = 1;
   google.protobuf.Timestamp at = 2;
 }
 
 message CheckedOut {
-  option (io.angzarr.v1.event) = {component: "shop.v1.CartState"};
-
   string owner = 1;
   repeated Line lines = 2;
   map<string, int64> totals = 3;

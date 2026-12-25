@@ -631,8 +631,8 @@ pub use angzarr_router::cpb::Output;
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).
 pub use super::outputs::{
-    natural_root, AggregateRoot, Continuation, Outputs, Rooted, Sendable, Sends, SentCommand,
-    UnderivedRoot, Unrooted, Unsendable,
+    natural_root, uuid_root, AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable,
+    Sends, SentCommand, SharedFact, Unrooted, Unsendable,
 };
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`
@@ -796,7 +796,7 @@ impl PolicyContext {
 
     /// The id of the command (or fact) that produced the event: its cause.
     pub fn command_id(&self) -> Option<&Uuid> {
-        command_id_of(&self.meta)
+        self.meta.causation.as_ref()?.input_id()
     }
 
     /// The fact the event records, for a fact's event.
@@ -807,16 +807,6 @@ impl PolicyContext {
     /// The full version of the build that decided the event.
     pub fn rules_version(&self) -> &str {
         &self.meta.rules_version
-    }
-}
-
-/// The producing input's id `meta` names as the event's cause, a command
-/// or a fact (decision 14.102).
-fn command_id_of(meta: &EventMeta) -> Option<&Uuid> {
-    match &meta.causation {
-        Some(Causation::Command(cause)) => cause.command_id.as_ref(),
-        Some(Causation::Fact(cause)) => cause.fact_id.as_ref(),
-        None => None,
     }
 }
 
@@ -914,10 +904,7 @@ impl<P: AsyncProjector> Projected<P> {
         let ran = project_book(taken.instance(), events).await;
         drop(taken);
         ran.map_err(|bug| angzarr_router::error::map_handler_error(bug.into()))?;
-        Ok(cpb::ProjectResponse {
-            projection: None,
-            preview: None,
-        })
+        Ok(cpb::ProjectResponse::default())
     }
 }
 
@@ -1063,7 +1050,7 @@ impl ProjectionContext {
 
     /// The id of the command (or fact) that produced the event: its cause.
     pub fn command_id(&self) -> Option<&Uuid> {
-        command_id_of(&self.meta)
+        self.meta.causation.as_ref()?.input_id()
     }
 
     /// The event's correlation.
@@ -1570,9 +1557,8 @@ where
 /// A HandleRefusal callback's answer as [`Policy::on_refused`] returns it
 /// (decision 14.140): its outputs, each in the arm its type declares with
 /// the root of its stream, possibly none; or its error as a [`Bug`]
-/// ([`IntoBug`]), retried first when it is retryable, or a root it could
-/// not derive as a bug of its report,
-/// whose code and args are the dead letter's `cause`. The kernel addresses
+/// ([`IntoBug`]), retried first when it is retryable, or a root
+/// field that names no stream ([`RootError`]). The kernel addresses
 /// each to the aggregate its type's declaration names and checks it
 /// against the policy's `sends`.
 pub fn refusal_answer<M, E: IntoBug>(
@@ -1583,9 +1569,8 @@ pub fn refusal_answer<M, E: IntoBug>(
 
 /// A policy's event handler's answer as [`Policy::on_event`] returns it:
 /// its outputs, as handled (`Some`); or its error as a [`Bug`]
-/// ([`IntoBug`]), retried first when it is retryable, or a root it could
-/// not derive as a bug of its report, whose code and args are the dead
-/// letter's `cause`.
+/// ([`IntoBug`]), retried first when it is retryable, or a root
+/// field that names no stream ([`RootError`]).
 pub fn policy_answer<M, E: IntoBug>(
     answer: Result<Outputs<M>, E>,
 ) -> Result<Option<Vec<cpb::Output>>, Bug> {

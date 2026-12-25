@@ -61,6 +61,16 @@ fn mended(w: &Coordinator, name: &str, order: Option<&str>) {
     locked(script).fails_on.retain(keeps);
 }
 
+/// The projector `name` of `source`, which cannot answer now, whatever it is
+/// handed.
+fn unavailable(w: &mut Coordinator, name: &str, source: &str) {
+    let away = CodedError {
+        code: Code::Unavailable,
+        ..CodedError::bug("LEDGER_OFFLINE", [])
+    };
+    *run_inline(w, name, source).every.lock().unwrap() = Some(away);
+}
+
 /// `event` recorded on order `order`, through the chain.
 async fn records(w: &mut Coordinator, order: &str, event: &str) {
     w.begin();
@@ -90,6 +100,69 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"(\w+)" projects the (\w+) event of order "([\w-]+)"$"#,
         |w, c| {
             projects(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^an application whose platform (?:names no number of tries|sets the tries to (five)), with a projector "(\w+)" of aggregate "([\w-]+)" that answers UNAVAILABLE to every event$"#,
+        |w, c| {
+            if c.text(0) == "five" {
+                w.retry.max_retries = 4;
+            }
+            unavailable(w, c.text(1), c.text(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed the event (three|five) times, and then one dead letter holds it$"#,
+        |w, c| {
+            let tries = if c.text(1) == "three" { 3 } else { 5 };
+            let handed = handed_to(w, c.text(0));
+            assert_eq!(handed.len(), tries, "{handed:?}");
+            let letters = w.letters();
+            let [letter] = &letters[..] else {
+                panic!("one letter: {letters:?}");
+            };
+            let held = (letter.stream.clone(), event_of(letter));
+            assert!(handed.iter().all(|one| *one == held), "{handed:?}");
+            assert_eq!(letter.failures as usize, tries, "{letter:?}");
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that failed on the (\w+) event of order "([\w-]+)", its dead letter kept$"#,
+        |w, c| {
+            Box::pin(async move {
+                unavailable(w, c.text(0), c.text(1));
+                records(w, c.text(3), c.text(2)).await;
+                assert_eq!(w.letters().len(), 1);
+            })
+        },
+    ),
+    when(
+        r#"^the operator asks for "(\w+)" to be caught up on it$"#,
+        |w, _| {
+            Box::pin(async move {
+                w.catch_up_all().await;
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" projects (\w+(?:, \w+)* and \w+) of order "([\w-]+)", in that order, each once$"#,
+        |w, c| {
+            let order = w.cover("order", c.text(2));
+            let said = c.text(1).replace(" and ", ", ");
+            let said: Vec<(Cover, String)> = (said.split(", "))
+                .map(|event| (order.clone(), event.to_string()))
+                .collect();
+            assert_eq!(handled(w, c.text(0)), said);
+            done()
+        },
+    ),
+    then(
+        r"^the dead letter has left the DLQ, nobody having removed it$",
+        |w, _| {
+            assert_eq!(w.letters(), []);
             done()
         },
     ),
@@ -132,7 +205,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^exactly one dead letter holds that event, as rejected_events, its source_component "(\w+)", counted twice, an alert raised each time$"#,
+        r#"^exactly one dead letter holds that event, naming "(\w+)" and counting two failures, an alert raised each time$"#,
         |w, c| {
             let letters = w.letters();
             let [letter] = &letters[..] else {
@@ -168,19 +241,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         })
     }),
     then(
-        r"^exactly one dead letter holds the (\w+) event, its reason (\w+)(.*), its retry_count 0, and an alert is raised once$",
+        r"^exactly one dead letter holds the (\w+) event, its reason (\w+), counting one failure, and an alert is raised once$",
         |w, c| {
             let letters = w.letters();
             let [letter] = &letters[..] else {
                 panic!("one letter: {letters:?}");
             };
             assert_eq!((event_of(letter).as_str(), letter.failures), (c.text(0), 1));
-            let reason = crate::tests::outcomes::reason_of(letter).expect("a reason");
-            assert_eq!(reason.code, c.text(1));
-            if let Some(cause) = c.text(2).strip_prefix(" with arg cause ") {
-                let named = ("cause".to_string(), cause.to_string());
-                assert!(reason.flat_args().contains(&named), "{reason:?}");
-            }
+            assert!(gives(letter, c.text(1)), "{letter:?}");
             assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
             done()
         },
@@ -199,11 +267,27 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    then(r"^the reason of the dead letter is (\w+)$", |w, c| {
+        let letters = w.letters();
+        let [letter] = &letters[..] else {
+            panic!("one letter: {letters:?}");
+        };
+        assert!(gives(letter, c.text(0)), "{letter:?}");
+        done()
+    }),
     when(
         r#"^an? (\w+) event for "([\w-]+)" is delivered to the projector$"#,
         |w, c| Box::pin(async move { delivered_to_projector(w, c.arg(0), c.arg(1)).await }),
     ),
 ];
+
+/// Whether `letter` gives `code` as its reason: the business logic's own code
+/// is the cause of an error that it did not declare.
+fn gives(letter: &angzarr_embedded::Letter, code: &str) -> bool {
+    let reason = crate::tests::outcomes::reason_of(letter).expect("a reason");
+    let own = ("cause".to_string(), code.to_string());
+    reason.code == code || reason.flat_args().contains(&own)
+}
 
 /// The bare type name of the event `letter` holds.
 fn event_of(letter: &angzarr_embedded::Letter) -> String {

@@ -40,7 +40,6 @@ impl Described for Registry {
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: table.input_aggregates().to_vec(),
                 sends: table.sends().to_vec(),
-                per_call: 0,
             })),
         };
         self.described_policy(descriptor, table)
@@ -56,9 +55,7 @@ impl Described for Registry {
             rules_version: RULES.to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
-                accepts_resequenced: false,
-                keeps_position: false,
-                per_call: 0,
+                state: None,
             })),
         };
         self.described_projector(descriptor, projector)

@@ -1,5 +1,5 @@
 //! `EventQueryService`: `GetEvents` and `ListStreams` (with its aggregate
-//! filter) through the gate onto the reads engine; the other RPCs are
+//! filter) through the gate onto the reads engine; `GetEventBook` is
 //! UNIMPLEMENTED with a typed status.
 
 use std::pin::Pin;
@@ -8,9 +8,7 @@ use angzarr_coordinator::{Gate, Queries};
 use angzarr_proto::v1::{EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
 use angzarr_proto_transport_distributed::v1::temporal_query::PointInTime;
-use angzarr_proto_transport_distributed::v1::{
-    query, CorrelationQuery, ListStreamsRequest, Query, StreamHead,
-};
+use angzarr_proto_transport_distributed::v1::{query, ListStreamsRequest, Query, StreamHead};
 use angzarr_reads::{Query as ReadQuery, Select};
 use tonic::{Request, Response, Status};
 
@@ -29,8 +27,9 @@ fn plain(at: Option<Sequence>) -> u64 {
 }
 
 /// The wire query as the reads engine's: which pages of the stream. An
-/// unset selection is every page.
-fn read_query(query: Query) -> ReadQuery {
+/// unset selection is every page. One from a time is UNIMPLEMENTED, never
+/// answered whole.
+fn read_query(query: Query) -> Result<ReadQuery, Status> {
     let select = match query.selection {
         None => Select::All,
         Some(query::Selection::Range(range)) => Select::Range {
@@ -47,11 +46,12 @@ fn read_query(query: Query) -> ReadQuery {
             Some(PointInTime::AsOfTime(time)) => Select::AsOfTime(time),
             None => Select::All,
         },
+        Some(query::Selection::FromTime(_)) => return Err(unimplemented("get_events_from_time")),
     };
-    ReadQuery {
+    Ok(ReadQuery {
         cover: query.cover.unwrap_or_default(),
         select,
-    }
+    })
 }
 
 #[tonic::async_trait]
@@ -71,16 +71,11 @@ where
     type GetEventsStream = Books;
 
     /// The books of the query the caller may read
-    /// ([`Session::events`](angzarr_coordinator::Session::events)). One by
-    /// correlation is UNIMPLEMENTED, never answered unfiltered.
+    /// ([`Session::events`](angzarr_coordinator::Session::events)).
     async fn get_events(&self, request: Request<Query>) -> Result<Response<Books>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
-        let query = request.into_inner();
-        if query.correlation_id.is_some() {
-            return Err(unimplemented("get_events_correlation"));
-        }
-        let query = read_query(query);
+        let query = read_query(request.into_inner())?;
         let books = session.events(&query).await;
         let books = books.map_err(|refused| status_of(&refused))?;
         Ok(Response::new(Box::pin(tokio_stream::iter(
@@ -88,21 +83,12 @@ where
         ))))
     }
 
-    type GetCorrelatedEventsStream = Books;
-
-    async fn get_correlated_events(
-        &self,
-        _request: Request<CorrelationQuery>,
-    ) -> Result<Response<Books>, Status> {
-        Err(unimplemented("get_correlated_events"))
-    }
-
     type ListStreamsStream = Heads;
 
     /// One `StreamHead` per stream of the request's aggregate (every
     /// aggregate when unset; C-0832, C-0957) the caller may list
     /// ([`Session::streams`](angzarr_coordinator::Session::streams)), its
-    /// cover and its head (decision 14.166, C-1220). A caller that may not
+    /// cover and its last sequence (decision 14.166, C-1220). A caller that may not
     /// list at all is refused PERMISSION_DENIED, never answered an empty
     /// list (C-1086, decision 14.143).
     async fn list_streams(
@@ -117,7 +103,7 @@ where
         let heads = covers.into_iter().map(|(cover, head)| {
             Ok(StreamHead {
                 cover: Some(cover),
-                next_sequence: Some(Sequence::at(head)),
+                last_sequence: head.checked_sub(1).map(Sequence::at),
             })
         });
         Ok(Response::new(Box::pin(tokio_stream::iter(heads))))

@@ -2,22 +2,23 @@ syntax = "proto3";
 package bad.v1;
 import "io/angzarr/v1/options.proto";
 
-message BinState {
+message Bin {
   option (io.angzarr.v1.component) = {
     component_name: "bins"
     aggregate: {aggregate: "bins"}
   };
+  message Takes {
+    Fill fill = 1;
+  }
 }
 
 // The bin takes a fact: the domain layer names their choice BinFact, which
 // a message here already is.
 message Fill {
-  option (io.angzarr.v1.fact) = {
-    component: "bad.v1.BinState"
-    emits: "bad.v1.BinFact"
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    BinFact bin_fact = 1;
+  }
 }
 
-message BinFact {
-  option (io.angzarr.v1.event) = {component: "bad.v1.BinState"};
-}
+message BinFact {}

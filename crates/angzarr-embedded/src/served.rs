@@ -4,15 +4,15 @@
 //! ([`EventHandler`](crate::EventHandler)), and saves its position past the
 //! event once every message is answered.
 
-use angzarr_ports::{tombstone, Message};
+use angzarr_ports::Message;
 
 use super::*;
 
 impl Kernel {
     /// `policy` on one event of `source` (`page`, as stored): upcast, reacted
     /// to, its outputs checked and stamped ([`Run::orders`]) and sent
-    /// ([`Run::deliver`]). A framework meta-event is never a trigger. The step
-    /// is `sampled` (its host's, [`Sampled::at`]), its calls tried as `tries`
+    /// ([`Run::deliver`]). The stream's delete and its end are triggers as any
+    /// event ([`angzarr_router::page_event`]). The step is `sampled` (its host's, [`Sampled::at`]), its calls tried as `tries`
     /// says.
     ///
     /// # Errors
@@ -28,7 +28,7 @@ impl Kernel {
         (source, page, typed): (&Cover, &EventPage, Option<&Message>),
         (sampled, tries): (&Sampled, &Attempts<'_>),
     ) -> Result<(), Ended> {
-        if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
+        if angzarr_router::page_event(page).is_none() {
             return Ok(());
         }
         let mut port = self.port(store);

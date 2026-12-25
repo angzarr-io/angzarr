@@ -5,28 +5,34 @@ package twin.right.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message RightState {
+message Right {
   option (io.angzarr.v1.component) = {
     component_name: "right"
     aggregate: {aggregate: "right"}
   };
+  message Takes {
+    Note note = 1;
+  }
 }
 
 message Note {
-  option (io.angzarr.v1.fact) = {
-    component: "twin.right.v1.RightState"
-    emits: ["twin.right.v1.Noted"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    Noted noted = 1;
+  }
 }
 
-message Noted {
-  option (io.angzarr.v1.event) = {component: "twin.right.v1.RightState"};
-  option (io.angzarr.v1.event) = {component: "twin.right.v1.TwinPolicy"};
-}
+message Noted {}
 
 message TwinPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-right-right"
-    policy: {sends: ["twin.right.v1.Note"]}
+    policy: {}
   };
+  message Follows {
+    Noted noted = 1;
+  }
+  message Sends {
+    Note note = 1;
+  }
 }

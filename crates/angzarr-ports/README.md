@@ -19,7 +19,7 @@ answers `StoreError::PurgeNotEnabled` (code
 only with the feature. The suite holds a default build to that (the
 `purge_not_enabled` section) and a purge build to the purge (the `purge`
 sections, which exist only with the feature). Reading a tombstone
-(`tombstone`, `StreamClosed`) is in every build, so a default build folds a
+(`tombstone`, `StreamDeleted`) is in every build, so a default build folds a
 store that a purge build wrote. The feature propagates: `angzarr-store-sqlite/purge`,
 `angzarr-embedded/purge`, `angzarr-bus/purge` and the test crates' `purge` all
 enable `angzarr-ports/purge`. A product that purges (angzarr, Cherenkov,

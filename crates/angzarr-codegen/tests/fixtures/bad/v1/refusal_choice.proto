@@ -2,25 +2,26 @@ syntax = "proto3";
 package bad.v1;
 import "io/angzarr/v1/options.proto";
 
-message SlotState {
+message Slot {
   option (io.angzarr.v1.component) = {
     component_name: "slots"
     aggregate: {aggregate: "slots"}
   };
+  message Takes {
+    Book book = 1;
+  }
 }
 
 // Two refusals: the domain layer names their choice BookRefuses, which a
 // message here already is.
 message Book {
-  option (io.angzarr.v1.command) = {
-    component: "bad.v1.SlotState"
-    refuses: "bad.v1.Taken"
-    refuses: "bad.v1.BookRefuses"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Refuses {
+    Taken taken = 1;
+    BookRefuses book_refuses = 2;
+  }
 }
 
-message Taken {
-}
+message Taken {}
 
-message BookRefuses {
-}
+message BookRefuses {}

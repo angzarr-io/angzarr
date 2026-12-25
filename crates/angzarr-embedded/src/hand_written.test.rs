@@ -541,7 +541,6 @@ fn policy_descriptor(name: &str, source: &str, sends: TypeName) -> ComponentDesc
         kind: Some(component_descriptor::Kind::Policy(
             ::angzarr_embedded::v1::PolicyDescriptor {
                 input_aggregates: vec![source.to_string()],
-                per_call: 0,
                 sends: vec![sends.full_name()],
             },
         )),

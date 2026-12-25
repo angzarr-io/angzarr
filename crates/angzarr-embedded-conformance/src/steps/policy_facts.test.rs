@@ -5,8 +5,9 @@
 
 use angzarr_embedded::angzarr_router::error::{Code, CodedError, PayloadKind};
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::v1::{EventPage, EventRef};
-use angzarr_embedded::Input;
+use angzarr_embedded::ids::{reaction_id, Placed};
+use angzarr_embedded::v1::{EventPage, EventRef, Sequence};
+use angzarr_embedded::{type_name, Input};
 use cucumber::codegen::Regex;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -15,7 +16,7 @@ use crate::tests::outcomes::reason_of;
 use crate::tests::policies::{arm_of, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
 use crate::tests::streams::sequence_of;
-use crate::tests::world::{root, Coordinator, Remote};
+use crate::tests::world::{placed, root, Coordinator, Remote};
 
 /// The fact the policy of these scenarios sends.
 const HOLD: &str = "RecordStockHoldRequest";
@@ -72,9 +73,103 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-1364
+    given(
+        r#"^a policy "(\w+)" whose business code answers (\w+) with two (\w+) commands for root "([\w-]+)" and then a (\w+) fact for root "([\w-]+)", the cover of each naming (?:no aggregate|aggregate "([\w-]+)")$"#,
+        |w, c| {
+            let header = Header {
+                name: c.arg(0),
+                input: "order".to_string(),
+                output: "inventory".to_string(),
+            };
+            let command = Reaction {
+                covering: Some(c.arg(6)),
+                ..reaction(c.text(1), "inventory", c.text(2), Root::Named(c.arg(3)))
+            };
+            let fact = Reaction {
+                arm: Arm::Fact,
+                covering: Some(c.arg(6)),
+                ..reaction(c.text(1), "inventory", c.text(4), Root::Named(c.arg(5)))
+            };
+            for one in [command.clone(), command, fact] {
+                reacts(w, &header, one);
+            }
+            done()
+        },
+    ),
+    then(
+        r#"^the commands are sent to aggregate "inventory" root "([\w-]+)" and the fact to aggregate "inventory" root "([\w-]+)", and nothing to any other aggregate$"#,
+        |w, c| {
+            let [first, second, fact] = the_three(w);
+            for command in [&first, &second] {
+                assert!(matches!(command, Input::Command(_)), "{command:?}");
+                assert_eq!(command.cover(), Some(&w.cover("inventory", c.text(0))));
+            }
+            assert!(matches!(fact, Input::Fact(_)), "{fact:?}");
+            assert_eq!(fact.cover(), Some(&w.cover("inventory", c.text(1))));
+            let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
+            for other in aggregates.iter().filter(|name| *name != "inventory") {
+                let sent = w.business(other).delivered();
+                assert!(sent.iter().all(|one| one.produced().is_none()), "{sent:?}");
+            }
+            done()
+        },
+    ),
+    then(
+        r#"^the id of each is the reaction id of the (\w+) event, "(\w+)", the stream it goes to, its type, and its rank among the messages of that type to that stream: 0 and 1 for the commands, 0 for the fact$"#,
+        |w, c| {
+            let event = EventRef {
+                stream: Some(w.order()),
+                sequence: Some(Sequence::at(sequence_of(w, "order-1", c.text(0)))),
+            };
+            for (message, rank) in the_three(w).iter().zip([0, 1, 0]) {
+                let to = message.cover().expect("a cover");
+                let type_url = &message.payload().expect("a payload").type_url;
+                let placed = Placed {
+                    place: rank,
+                    ..placed(to, type_name(type_url))
+                };
+                let id = match message {
+                    Input::Command(book) => book.page.as_ref().unwrap().command_id.clone(),
+                    Input::Fact(book) => book.page.as_ref().unwrap().fact_id.clone(),
+                };
+                assert_eq!(id, reaction_id(&event, c.text(1), placed).ok());
+            }
+            done()
+        },
+    ),
+    then(
+        r#"^each carries that correlation, and produced provenance naming order "([\w-]+)" at sequence (\d+) as its cause and "(\w+)"$"#,
+        |w, c| {
+            let correlation = w.pages(&w.order()).last().unwrap().meta.clone().unwrap();
+            for delivered in w.business("inventory").delivered() {
+                let produced = delivered.produced().expect("produced");
+                let cause = produced.causation.expect("a cause");
+                assert_eq!(cause.stream, Some(w.cover("order", c.text(0))));
+                assert_eq!(cause.sequence, Some(Sequence::at(c.arg(1))));
+                assert_eq!(produced.component, c.text(2));
+                assert_eq!(
+                    crate::tests::streams::correlation(&delivered),
+                    correlation.correlation_id
+                );
+            }
+            done()
+        },
+    ),
+    then(
+        r#"^neither command carries an expected sequence, "\w+" having stated none$"#,
+        |w, _| {
+            for message in the_three(w) {
+                if let Input::Command(book) = message {
+                    assert_eq!(book.page.expect("a page").expected_sequence, None);
+                }
+            }
+            done()
+        },
+    ),
     // C-1167
     given(
-        r#"^a policy "(\w+)" whose business code answers (\w+) with a (\w+) command for "inventory" "([\w-]+)" and then (?:a (\w+) (command|fact)|(\w+), a (?:command|fact) there, sent as a (command|fact)) for "inventory" "([\w-]+)"$"#,
+        r#"^a policy "(\w+)" whose business code answers (\w+) with a (\w+) command for "inventory" "([\w-]+)" and (?:a (\w+) (command|fact)|(\w+), a (?:command|fact) there, sent as a (command|fact)) for "inventory" "([\w-]+)"$"#,
         |w, c| {
             let header = Header {
                 name: c.arg(0),
@@ -113,7 +208,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^one dead letter holds the (\w+) event as rejected_events with the target's reason, none holds the message, and an alert is raised$",
+        r"^one dead letter holds the (\w+) event with the target's reason, and an alert is raised$",
         |w, c| {
             let answered = w.row["rejection"].clone();
             the_events_letter(w, c.text(0), &reason_in(&answered));
@@ -142,7 +237,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"inventory" "([\w-]+)" recorded the first, and the policy's coordinator crashed before sending the second$"#,
+        r#"^"inventory" "([\w-]+)" recorded its fact, and the policy's coordinator crashed before the one for "[\w-]+" was sent$"#,
         |w, c| Box::pin(async move { crashed_after_the_first(w, c.text(0)).await }),
     ),
     when(
@@ -277,6 +372,14 @@ fn reason_in(text: &str) -> String {
     named.unwrap_or_else(|| "inventory-malformed".to_string())
 }
 
+/// The three messages of the policy's one answer, as the inventory was handed
+/// them.
+fn the_three(w: &mut Coordinator) -> [Input; 3] {
+    let handed = w.business("inventory").delivered();
+    let handed: Vec<Input> = handed.iter().filter_map(Delivered::input).collect();
+    handed.try_into().expect("three messages")
+}
+
 /// What the inventory's `name` was handed.
 fn sent_to(w: &mut Coordinator, name: &str) -> Vec<Input> {
     let handed = match w.remotes.get("inventory") {
@@ -304,7 +407,7 @@ fn taken(w: &Coordinator, name: &str) -> usize {
 }
 
 /// The one letter kept: `event`, rejected with `reason`.
-fn the_events_letter(w: &Coordinator, event: &str, reason: &str) {
+pub(crate) fn the_events_letter(w: &Coordinator, event: &str, reason: &str) {
     let letters = w.letters();
     let [letter] = &letters[..] else {
         panic!("one letter: {letters:?}");
@@ -345,6 +448,9 @@ async fn crashed_after_the_first(w: &mut Coordinator, name: &str) {
 fn answers(w: &mut Coordinator, event: &str, answer: &str) {
     let facts = match answer {
         "the same two facts" => [("inv-7", FIRST), ("inv-8", FIRST)],
+        "the same two facts, now the one for \"inv-8\" first" => {
+            [("inv-8", FIRST), ("inv-7", FIRST)]
+        }
         "two facts of that type, the one for \"inv-7\" now with another quantity" => {
             [("inv-7", ANOTHER), ("inv-8", FIRST)]
         }

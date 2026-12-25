@@ -164,7 +164,6 @@ pub(crate) fn seating_descriptor() -> ComponentDescriptor {
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec!["table".to_string()],
             sends: vec!["test.player.v1.SitDown".to_string()],
-            per_call: 0,
         })),
     }
 }

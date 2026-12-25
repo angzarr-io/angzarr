@@ -52,8 +52,8 @@ impl<E> Envelope<E> {
         &self.causation
     }
 
-    /// The producing command's id, what deduplication finds: a command's,
-    /// a fact's derived id, or a reaction's.
+    /// The producing input's id, what deduplication finds
+    /// ([`Causation::input_id`]).
     pub fn command_id(&self) -> &Uuid {
         &self.command_id
     }
@@ -70,7 +70,7 @@ impl<E> Envelope<E> {
                 Some(angzarr_proto::v1::fact_cause::Provenance::External(origin)) => Some(origin),
                 _ => None,
             },
-            Causation::Command(_) => None,
+            Causation::Command(_) | Causation::Request(_) => None,
         }
     }
 
@@ -128,7 +128,7 @@ impl<E> Envelope<E> {
         let sequence = page.plain_sequence();
         let meta = Envelope::stamped(sequence, page.meta.clone().unwrap_or_default(), ())
             .map_err(KernelError::Replay)?;
-        let payload = angzarr_router::page_event(page)
+        let payload = angzarr_router::stream_event(page)
             .cloned()
             .unwrap_or_default();
         let event = E::from_any(&payload)
@@ -147,12 +147,10 @@ impl<E> Envelope<E> {
     ) -> Result<Envelope<E>, ReplayError> {
         let incomplete = |field| ReplayError::IncompleteMeta { sequence, field };
         let causation = meta.causation.ok_or_else(|| incomplete("causation"))?;
-        let command_id = match &causation {
-            Causation::Command(cause) => cause.command_id.clone(),
-            Causation::Fact(cause) => cause.fact_id.clone(),
-        }
-        .filter(Uuid::is_well_formed)
-        .ok_or_else(|| incomplete("causation"))?;
+        let command_id = (causation.input_id())
+            .filter(|id| id.is_well_formed())
+            .cloned()
+            .ok_or_else(|| incomplete("causation"))?;
         let correlation_id = meta
             .correlation_id
             .filter(Uuid::is_well_formed)
@@ -309,7 +307,7 @@ impl<D: Aggregate> Stream<D> {
                 }));
             }
             self.next = page.plain_sequence() + 1;
-            if angzarr_router::page_event(page).is_none() {
+            if angzarr_router::stream_event(page).is_none() {
                 continue;
             }
             self.fold_one(Envelope::decode(&self.cover, page)?)?;
@@ -409,7 +407,7 @@ impl<D: Aggregate> Stream<D> {
         Self::registered(registry)?;
         let mut envelopes = Vec::with_capacity(book.pages.len());
         for page in &book.pages {
-            if angzarr_router::page_event(page).is_some() && !tombstone::is(page) {
+            if angzarr_router::stream_event(page).is_some() && !tombstone::is(page) {
                 envelopes.push(Envelope::decode(&cover, page)?);
             }
         }

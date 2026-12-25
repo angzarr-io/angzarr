@@ -7,27 +7,35 @@ package pyimport.v1;
 import "io/angzarr/v1/options.proto";
 import "pyimport/v1/unused.proto";
 
-message LoneState {
+message Lone {
   option (io.angzarr.v1.component) = {
     component_name: "lone"
     aggregate: {aggregate: "lone"}
   };
+  message Takes {
+    Touch touch = 1;
+  }
+  message Keeps {
+    LoneState lone_state = 1;
+  }
+}
 
+message LoneState {
   uint32 count = 1;
 }
 
 message Touch {
-  option (io.angzarr.v1.command) = {
-    component: "pyimport.v1.LoneState"
-    emits: ["pyimport.v1.Touched"]
-    refuses: ["pyimport.v1.TouchRefused"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Touched touched = 1;
+  }
+  message Refuses {
+    TouchRefused touch_refused = 1;
+  }
 }
 
 message TouchRefused {
   string reason = 1;
 }
 
-message Touched {
-  option (io.angzarr.v1.event) = {component: "pyimport.v1.LoneState"};
-}
+message Touched {}

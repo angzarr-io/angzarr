@@ -9,11 +9,11 @@
 //! command's events, and waits: one behind is handed the events between
 //! first, in the stream's one turn.
 //!
-//! - What it answers is kept, as a [`Projection`] the kernel builds
-//!   (decision 14.97), one per named projector, for the command's own
+//! - What it answers is the call's, as a [`HandlerResult`], one per named
+//!   projector, for the command's own
 //!   stream. One whose position is past the events already, handed them by
-//!   their commit's own notice or by another caller's, covers them by its
-//!   position and holds no answer ([`Waited::covered`]): the position proves
+//!   their commit's own notice or by another caller's, had handled them
+//!   ([`Waited::covered`]): the position proves
 //!   its read model current, and its answer is not kept anywhere.
 //! - Its failure is the call's: [`KernelError::SyncProjectionFailed`],
 //!   UNAVAILABLE, the decision committed (decision 14.105). The projector's
@@ -41,7 +41,10 @@ use std::time::Duration;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_ports::{BoxFuture, StoreError, Time, UnixTime};
-use angzarr_proto::v1::{AngzarrReason, Cover, EventBook, Projection};
+use angzarr_proto::v1::handler_result::Outcome;
+use angzarr_proto::v1::{
+    AlreadyHandled, AngzarrReason, Cover, EventBook, HandlerAnswer, HandlerResult,
+};
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
@@ -61,11 +64,11 @@ pub const DEFAULT_SYNC_DEADLINE: Duration = Duration::from_secs(30);
 
 /// What [`Kernel::handle_sync`] answers: the command's outcome, as
 /// [`Kernel::handle_any`] answers it (its events and its delivery, APPLIED
-/// or DUPLICATE), and each named projector's [`Projection`], one per name,
+/// or DUPLICATE), and each named projector's [`HandlerResult`], one per name,
 /// in the order first named.
 pub struct HandledSync {
     pub handled: Handled,
-    pub projections: Vec<Projection>,
+    pub results: Vec<HandlerResult>,
 }
 
 /// A named projector was still running when the SIMPLE call's deadline
@@ -136,7 +139,7 @@ pub(crate) struct Waited<'w> {
     timer: Option<BoxFuture<'w, ()>>,
     /// When the first projector on tasks of its own was asked.
     began: Option<UnixTime>,
-    answered: BTreeMap<String, Projection>,
+    answered: BTreeMap<String, Outcome>,
     failed: Option<Missed>,
 }
 
@@ -185,7 +188,7 @@ impl<'w> Waited<'w> {
     /// The named projector `name`, which runs on tasks of its own as `runs`,
     /// asked to have applied `book`, and waited for, within the deadline: it
     /// is handed the events between first, in the stream's one turn. What it
-    /// answered the last event of `book` is its projection. It is asked
+    /// answered the last event of `book` is its result. It is asked
     /// whatever failed before it: a store failure is the call's answer
     /// ([`Self::keep`]).
     pub(crate) async fn asked(&mut self, name: &str, runs: &dyn Runs, book: &EventBook) {
@@ -215,17 +218,13 @@ impl<'w> Waited<'w> {
         };
         match (called.turned, called.answer.flatten()) {
             (Turned::To { .. }, Some(response)) => {
-                self.answered.insert(
-                    name.to_string(),
-                    Projection {
-                        cover: book.cover.clone(),
-                        projector: name.to_string(),
-                        next_sequence: Some(angzarr_proto::v1::Sequence::at(head)),
-                        projection: response.projection,
-                    },
-                );
+                let answer = HandlerAnswer {
+                    state: response.state,
+                    ..HandlerAnswer::default()
+                };
+                (self.answered).insert(name.to_string(), Outcome::Answered(answer));
             }
-            (Turned::To { .. }, None) => self.covered(name, book),
+            (Turned::To { .. }, None) => self.covered(name),
             (Turned::Away(error) | Turned::Stopped(error), _) => {
                 self.keep_coded(name, book, error);
             }
@@ -259,22 +258,13 @@ impl<'w> Waited<'w> {
         Deadline::within(deadline.saturating_sub(now.duration_since(began)))
     }
 
-    /// The named projector `name` is past `book`, so is handed nothing of
-    /// it: its projection, unless it answered the call already, covers the
-    /// book by position, holding no answer (none is kept to repeat).
-    pub(crate) fn covered(&mut self, name: &str, book: &EventBook) {
-        let next = book
-            .pages
-            .last()
-            .map_or(0, |page| page.plain_sequence() + 1);
+    /// The named projector `name` is past the call's events, so is handed
+    /// nothing of them: unless it answered the call already, it had handled
+    /// them before (no answer is kept to repeat).
+    pub(crate) fn covered(&mut self, name: &str) {
         self.answered
             .entry(name.to_string())
-            .or_insert_with(|| Projection {
-                cover: book.cover.clone(),
-                projector: name.to_string(),
-                next_sequence: Some(angzarr_proto::v1::Sequence::at(next)),
-                projection: None,
-            });
+            .or_insert(Outcome::AlreadyHandled(AlreadyHandled {}));
     }
 
     /// The call failed at the named projector `name` over `book`'s stream,
@@ -342,23 +332,17 @@ impl<'w> Waited<'w> {
     }
 
     /// The call's answer: its failure, else each named projector's
-    /// projection in the order named; one that was handed nothing (a
-    /// decision that recorded no event) names itself and `stream`, and
-    /// holds no projection.
-    pub(crate) fn finish(mut self, stream: &Cover) -> Result<Vec<Projection>, KernelError> {
+    /// result in the order named; one that was handed nothing (a
+    /// decision that recorded no event) had nothing to do.
+    pub(crate) fn finish(mut self) -> Result<Vec<HandlerResult>, KernelError> {
         if let Some(failed) = self.failed.take() {
             return Err(failed.error);
         }
-        Ok(self
-            .names
-            .iter()
-            .map(|name| {
-                self.answered.remove(name).unwrap_or_else(|| Projection {
-                    cover: Some(stream.clone()),
-                    projector: name.clone(),
-                    next_sequence: Some(angzarr_proto::v1::Sequence::at(0)),
-                    projection: None,
-                })
+        let nothing = || Outcome::Answered(HandlerAnswer::default());
+        Ok((self.names.into_iter())
+            .map(|handler| HandlerResult {
+                outcome: Some(self.answered.remove(&handler).unwrap_or_else(nothing)),
+                handler,
             })
             .collect())
     }

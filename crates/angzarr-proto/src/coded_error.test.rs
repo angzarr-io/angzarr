@@ -42,10 +42,7 @@ fn spec_keys_spot_checked_against_the_spec() {
         Code::Unavailable
     );
     assert_eq!(status(AngzarrReason::StoreUnavailable), Code::Unavailable);
-    assert_eq!(
-        status(AngzarrReason::EditionNotForked),
-        Code::FailedPrecondition
-    );
+    assert_eq!(status(AngzarrReason::StreamEnded), Code::FailedPrecondition);
     assert_eq!(status(AngzarrReason::PayloadUndecodable), Code::DataLoss);
     assert_eq!(
         status(AngzarrReason::NoComponentOfKind),

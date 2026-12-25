@@ -1,7 +1,7 @@
 //! Projectors: ONE port, run two ways.
 //!
 //! A projector is a [`ProjectorService`]: handed a book of
-//! one stream's events, it answers a `Projection`. A hand-written one, a
+//! one stream's events, it answers once they are projected. A hand-written one, a
 //! generated one (through [`markup::Projected`](super::markup::Projected)) and a
 //! remote one (a child's `ProjectorService`, the host's) are the same
 //! port, and run any of these ways:
@@ -31,7 +31,7 @@
 //!   the tombstone, then what is written after it. A stream whose last
 //!   event is a tombstone is destroyed.
 
-use angzarr_proto::v1::{event_page, Cover, EventBook, EventPage};
+use angzarr_proto::v1::{Cover, EventBook, EventPage};
 use angzarr_router::cpb::ProjectRequest;
 
 use super::catalog::Catalog;
@@ -39,8 +39,8 @@ use super::error::KernelError;
 
 /// The request handing a projector `pages` read from `cover`'s stream,
 /// `next_sequence` long, each upcast through its aggregate's upcast port: the
-/// event arm. A meta-event is the system layer's and is never handed,
-/// though its sequence counts. Refused with the upcast's error.
+/// event a page hands over ([`angzarr_router::page_event`]), the stream's delete
+/// and its end among them. Refused with the upcast's error.
 pub(super) async fn project_request(
     catalog: &Catalog,
     cover: &Cover,
@@ -55,7 +55,7 @@ pub(super) async fn project_request(
     })?;
     let pages = pages
         .into_iter()
-        .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))
+        .filter(|page| angzarr_router::page_event(page).is_some())
         .collect();
     let book = EventBook {
         cover: Some(cover.clone()),
@@ -65,6 +65,6 @@ pub(super) async fn project_request(
     };
     Ok(ProjectRequest {
         events: Some(book),
-        resequenced: false,
+        state: None,
     })
 }

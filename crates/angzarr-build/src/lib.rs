@@ -419,8 +419,7 @@ pub fn adapters_with_into(
 /// An application split into one crate per aggregate generates its
 /// cross-aggregate policies here, in a crate depending on every aggregate
 /// crate, none of which depends on another. `protos` holds both ends' proto
-/// files and the policies' (a policy names its ends by string, so its file need
-/// not import theirs); every aggregate they declare is a reference, generated
+/// files and the policies'; every aggregate they declare is a reference, generated
 /// by its own crate, whose types are read at its package's public domain layer,
 /// the Rust path `domain` names (`("approvals.v1", "::approvals::domain")`). No
 /// wire path is needed: a policy holds no domain type, so the wiring crate
@@ -432,9 +431,9 @@ pub fn adapters_with_into(
 /// whose other end that crate does not own is skipped with a warning on
 /// every build ([`adapters_with`]).
 ///
-/// It prints no warning: a policy whose source or target no aggregate of the
-/// descriptor set owns fails the build (`angzarr-codegen-unowned-aggregate`),
-/// as does an end's package with no path in `domain`
+/// It prints no warning: a policy following an event that no aggregate of the
+/// descriptor set emits fails the build
+/// (`ANGZARR_REASON_EVENT_SOURCE_UNKNOWN`), as does an end's package with no path in `domain`
 /// (`angzarr-codegen-no-domain-path`).
 pub fn policies(
     protos: &[&str],

@@ -4,9 +4,9 @@
 //! scenarios say "the handler interfaces are generated"; the Rust is the
 //! one language bound here (Python's are the Python generator's).
 
-use cucumber::{then, when};
+use cucumber::{given, then, when};
 
-use crate::spec::protos::full;
+use crate::spec::declarations::quoted;
 use crate::spec::world::Generator;
 
 /// Tokens as text without spacing.
@@ -37,24 +37,12 @@ fn domain(w: &mut Generator) -> syn::File {
     syn::parse_file(&source).unwrap_or_else(|e| panic!("{e}:\n{source}"))
 }
 
-/// The stem of the names generated for the component anchored on `name`
-/// (Scheme A): a state less its `State` (`OrderState` as `Order`), any
-/// other anchor as it is.
-pub(crate) fn stem(name: &str) -> &str {
-    match name.strip_suffix("State") {
-        Some(stem) if !stem.is_empty() => stem,
-        _ => name,
-    }
-}
-
-/// The interface of the component anchored on `name`: its trait, named
-/// its stem.
+/// The interface of the component whose marker is `name`: its trait.
 fn interface(file: &syn::File, name: &str) -> syn::ItemTrait {
-    let trait_name = stem(name);
     file.items
         .iter()
         .find_map(|item| match item {
-            syn::Item::Trait(t) if t.ident == trait_name => Some(t.clone()),
+            syn::Item::Trait(t) if t.ident == name => Some(t.clone()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no trait {name}"))
@@ -177,32 +165,18 @@ fn route_of(routed: &str, message: &str) -> Option<(String, String)> {
         })
 }
 
-#[when(
-    regex = r#"^(?:the handler interfaces are generated(?: again)?|angzarr-cli scaffolds the component)$"#
-)]
+#[when("the handler interfaces are generated")]
 fn interfaces_generated(w: &mut Generator) {
     w.generate_interfaces();
 }
 
-#[when(
-    regex = r#"^"([^"]+)"'s option is changed to \((command|fact)\) with the same component and emits$"#
-)]
-fn option_changed(w: &mut Generator, message: String, option: String) {
-    w.protos
-        .message(&full(&message))
-        .input
-        .as_mut()
-        .expect("an input")
-        .fact = option == "fact";
-}
-
-// ---- C-0612, C-0861: the policy's one refusal callback
+// ---- C-0861, C-1042, C-1078, C-2142: the policy's one refusal callback
 
 /// The policy `name`'s interface, and its refusal callbacks.
 fn callbacks(w: &mut Generator, name: &str) -> Vec<syn::TraitItemFn> {
-    let anchor = w.named(name);
+    let marker = w.named(name);
     let file = domain(w);
-    let t = interface(&file, short(&anchor));
+    let t = interface(&file, short(&marker));
     trait_methods(&t)
         .into_iter()
         .filter(|f| f.sig.ident == "refused")
@@ -247,59 +221,80 @@ fn moved_alone(w: &mut Generator, policy: String) {
     assert_eq!(variants(&domain(w), &choice), ["TargetMoved"]);
 }
 
-// ---- C-0625, C-0745: a refusal is typed and refused under its status
-
-/// The handler of the input declared last, its attribute and its signature.
-fn last_handler(w: &mut Generator) -> (syn::ImplItemFn, String) {
-    let message = short(&w.last_input.clone().expect("an input")).to_string();
-    let (f, attribute, _) = adapter_handler(w, &message);
-    (f, attribute)
+/// What came back, as the scenario names it: each refusal, and `the target
+/// has moved`, in the order of the choice's variants.
+#[then(regex = r#"^what came back is a choice of exactly (.+)$"#)]
+fn came_back_choice(w: &mut Generator, choices: String) {
+    let policy = w.last();
+    let callback = callbacks(w, &policy).remove(0);
+    let (_, choice) = parameters(&callback)[1].clone();
+    let wanted: Vec<String> = (quoted(&choices).iter())
+        .map(|named| match named.as_str() {
+            "the target has moved" => "TargetMoved".to_string(),
+            refusal => short(refusal).to_string(),
+        })
+        .collect();
+    assert_eq!(variants(&domain(w), &choice), wanted);
 }
 
-/// How the generated adapter routes a handler, as a command or a fact
-/// handler: by its attribute, `#[handles_cmd]` or `#[handles_fact]`
-/// (decision 14.110).
-#[then(regex = r#"^its handler (?:for "([^"]+)" )?is routed as an? (command|fact) handler$"#)]
-fn routed_as(w: &mut Generator, _message: String, kind: String) {
-    let (_, found) = last_handler(w);
-    let attribute = match kind.as_str() {
-        "command" => "handles_cmd",
-        _ => "handles_fact",
-    };
-    assert_eq!(found, attribute);
+/// The callback of the policy declared last returns the reaction's
+/// `Outputs`, of exactly what its sends lists, or a `Bug`: nothing says
+/// "not mine".
+#[then(
+    "the callback answers a list of a choice of exactly its sends types, or a Bug, and cannot decline"
+)]
+fn callback_answers(w: &mut Generator) {
+    let policy = w.last();
+    let mut sends = w.component_named(&policy).sends.clone();
+    sends.sort();
+    let sends: Vec<String> = sends.iter().map(|s| short(s).to_string()).collect();
+    callback_returns(w, &sends);
 }
 
-#[then(regex = r#"^its generated signature returns (.+)$"#)]
-fn signature_returns(w: &mut Generator, returns: String) {
-    let (f, _) = last_handler(w);
-    let actual = text(&f.sig.output)
-        .trim_start_matches("->")
-        .replace("::angzarr_embedded::markup::", "");
-    let wanted = returns.replace(' ', "");
-    match wanted.split_once("Refuses<..>") {
-        // A command's failure is its typed refusals, or, naming none, the
-        // `Failed<Unrefusable>` of a command that cannot refuse.
-        Some((head, tail)) => {
-            assert!(actual.starts_with(head), "{actual}");
-            assert!(
-                actual.contains("Refuses<") || actual.contains("Unrefusable"),
-                "{actual}"
-            );
-            assert!(actual.ends_with(tail), "{actual}");
-        }
-        None => assert_eq!(actual, wanted),
-    }
+#[then(regex = r#"^its refusal callback returns a list of a choice of exactly (.+)$"#)]
+fn callback_returns_exactly(w: &mut Generator, choice: String) {
+    callback_returns(w, &sendable(&choice));
+}
+
+fn callback_returns(w: &mut Generator, wanted: &[String]) {
+    let policy = w.last();
+    let callback = callbacks(w, &policy).remove(0);
+    returns_exactly(w, &policy, &callback.sig, wanted);
+}
+
+/// `sig`, a method of `policy`'s interface, returns the policy's `Outputs`,
+/// which take exactly `wanted`, by short name.
+fn returns_exactly(w: &mut Generator, policy: &str, sig: &syn::Signature, wanted: &[String]) {
+    let marker = w.named(policy);
+    assert_eq!(
+        text(&sig.output),
+        format!("->Result<Outputs<{}Sends>,Bug>", short(&marker))
+    );
+    let mut wanted = wanted.to_vec();
+    wanted.sort();
+    assert_eq!(sends(w, short(&marker)), wanted);
 }
 
 // ---- C-0794: a policy sends each output in the arm its destination declares
 
-/// What the policy anchored on `name` may send: each `C` of the domain
+/// What a scenario's list of outputs names, by short name: each quoted
+/// message, and a delete.
+fn sendable(outputs: &str) -> Vec<String> {
+    let delete = outputs
+        .contains("a delete")
+        .then_some("DeleteStreamRequest");
+    (quoted(outputs).iter())
+        .map(|name| short(name).to_string())
+        .chain(delete.map(str::to_string))
+        .collect()
+}
+
+/// What the policy whose marker is `name` may send: each `C` of the domain
 /// layer's `impl Sends<C> for <Policy>Sends`, its marker, by short name,
 /// but `Unsendable`, which every policy sends so that one output is held
 /// by the bound.
 pub(crate) fn sends(w: &mut Generator, name: &str) -> Vec<String> {
-    let marker = format!("{}Sends", stem(name));
-    marked(w, &marker)
+    marked(w, &format!("{name}Sends"))
 }
 
 /// Each `C` of the domain layer's `impl Sends<C> for <marker>`, by its last
@@ -327,36 +322,46 @@ fn marked(w: &mut Generator, marker: &str) -> Vec<String> {
     sent
 }
 
+/// The reaction of `policy` to `event`.
+fn reaction(w: &mut Generator, policy: &str, event: &str) -> syn::Signature {
+    let marker = w.named(policy);
+    let t = interface(&domain(w), short(&marker));
+    let found = (trait_methods(&t).into_iter())
+        .find(|f| f.sig.ident == snake(short(event)))
+        .expect("the reaction");
+    found.sig.clone()
+}
+
 /// The reaction answers its `Outputs` (the owner's ruling "R9 generated
 /// API"), which take `output` only where the policy sends it.
 #[then(regex = r#"^the reaction of "([\w-]+)" to "([^"]+)" may return "([^"]+)"$"#)]
 fn reaction_may_return(w: &mut Generator, policy: String, event: String, output: String) {
-    let anchor = w.named(&policy);
-    let file = domain(w);
-    let t = interface(&file, short(&anchor));
-    let reaction = trait_methods(&t)
-        .into_iter()
-        .find(|f| f.sig.ident == snake(short(&event)))
-        .expect("the reaction")
-        .clone();
-    assert_eq!(
-        text(&reaction.sig.output),
-        format!("->Result<Outputs<{}Sends>,Bug>", stem(short(&anchor)))
-    );
-    let sent = sends(w, short(&anchor));
-    assert!(sent.contains(&short(&output).to_string()), "{sent:?}");
+    let sig = reaction(w, &policy, &event);
+    returns_exactly(w, &policy, &sig, &[short(&output).to_string()]);
+}
+
+/// A delete names its stream by the aggregate of the root it is given.
+#[then(
+    regex = r#"^the reaction of "([\w-]+)" returns a list of a choice of exactly ((?:"[^"]+"| and )+(?:a delete)?)(?:, whose stream is named by its aggregate and a root)?$"#
+)]
+fn reaction_returns(w: &mut Generator, policy: String, choice: String) {
+    let event = w.component_named(&policy).follows[0].clone();
+    let sig = reaction(w, &policy, &event);
+    returns_exactly(w, &policy, &sig, &sendable(&choice));
 }
 
 // ---- C-1044: a reaction returns only what its policy sends
 
-/// `Outputs::send` and `send_to` take only a type the policy `Sends`:
-/// with no `Sends<output>`, a reaction sending it does not compile.
-#[then(regex = r#"^a reaction returning "([^"]+)" does not compile$"#)]
-fn reaction_returning_does_not_compile(w: &mut Generator, output: String) {
-    let policy = w.last_component.clone().expect("a policy");
-    let anchor = w.named(&policy);
-    let sent = sends(w, short(&anchor));
-    assert!(!sent.contains(&short(&output).to_string()), "{sent:?}");
+/// `Outputs` take only a type the policy `Sends`: with no `Sends<output>`,
+/// a reaction sending it does not compile.
+#[then(regex = r#"^a reaction returning (.+?),? does not compile$"#)]
+fn reaction_returning_does_not_compile(w: &mut Generator, outputs: String) {
+    let policy = w.last();
+    let marker = w.named(&policy);
+    let sent = sends(w, short(&marker));
+    for output in sendable(&outputs) {
+        assert!(!sent.contains(&output), "{sent:?}");
+    }
 }
 
 /// The arm an output travels in is its type's: its generated `Sendable`
@@ -365,8 +370,8 @@ fn reaction_returning_does_not_compile(w: &mut Generator, output: String) {
     regex = r#"^the generated code of "([\w-]+)" sends "([^"]+)" in the Output's (command|fact) arm$"#
 )]
 fn sends_in_arm(w: &mut Generator, policy: String, output: String, arm: String) {
-    let anchor = w.named(&policy);
-    assert!(sends(w, short(&anchor)).contains(&short(&output).to_string()));
+    let marker = w.named(&policy);
+    assert!(sends(w, short(&marker)).contains(&short(&output).to_string()));
     let file = domain(w);
     let fact = file
         .items
@@ -388,34 +393,60 @@ fn sends_in_arm(w: &mut Generator, policy: String, output: String, arm: String) 
     assert_eq!(fact, format!("constFACT:bool={};", arm == "fact"));
 }
 
-// ---- C-0797: a handler returns a list of its component's events
+// ---- C-0797, C-0876: a handler returns a list of its message's emits
 
-/// The handler returns its input's emits enum (the owner's ruling "R9
-/// generated API"): a list (`Each`) of the component's events, each a
-/// variant, of no fixed cardinality.
-#[then(regex = r#"^the (\w+) handler returns a list of the component's events$"#)]
-fn returns_a_list(w: &mut Generator, message: String) {
+/// The return type of the interface's handler of `message`, and what its
+/// emits enum offers: a list (`Each`) or one of exactly its Emits, or none.
+fn answers(w: &mut Generator, message: &str) -> String {
     let file = domain(w);
-    let f = handler(&file, &snake(&message));
-    let returns = text(&f.sig.output);
+    let returns = text(&handler(&file, &snake(message)).sig.output);
     let emits = format!("{message}Emits");
-    assert!(
-        returns.starts_with(&format!("->Result<{emits}")),
-        "{returns}"
-    );
-    assert!(variants(&file, &emits).contains(&"Each".to_string()));
+    let declared = w.last_input.clone().expect("an input");
+    let declared = w.untaken(&declared).emits.clone();
+    let mut wanted: Vec<String> = declared.iter().map(|e| short(e).to_string()).collect();
+    // A list, and a command's continuation, each of the same.
+    wanted.push("Each".to_string());
+    let mut offered = variants(&file, &emits);
+    offered.retain(|variant| variant != "Then");
+    assert_eq!(offered, wanted);
     let source = w.interfaces().domain.replace([' ', '\n'], "");
     assert!(source.contains(&format!("Each(Vec<{emits}")), "{emits}");
-    w.handler = Some(message);
+    let none = format!("pubfnnone()->Self{{{message}Emits::Each(Vec::new())}}");
+    assert!(source.contains(&none), "{none}");
+    w.handler = Some(message.to_string());
+    returns
 }
 
-/// Its emits enum's `none()` is the empty list.
-#[then("it may return an empty list")]
-fn may_be_empty(w: &mut Generator) {
+#[then(
+    regex = r#"^the (\w+) handler returns a list of the events that its emits lists, which may be empty$"#
+)]
+fn returns_a_list(w: &mut Generator, message: String) {
+    let returns = answers(w, &message);
+    let wanted = format!("->Result<{message}Emits");
+    assert!(returns.starts_with(&wanted), "{returns}");
+}
+
+/// A fact's handler fails with a `Bug` alone: no refusal is among its
+/// answers.
+#[then(
+    regex = r#"^the (\w+) handler returns a list of the events that its emits lists, or fails$"#
+)]
+fn returns_a_list_or_fails(w: &mut Generator, message: String) {
+    let returns = answers(w, &message);
+    assert_eq!(returns, format!("->Result<{message}Emits,Bug>"));
+}
+
+/// Neither the emits enum nor the handler's failure has a place for `other`.
+#[then(
+    regex = r#"^one that answers with (?:the refusal )?"([^"]+)"(?:, another event of the component,)? does not compile$"#
+)]
+fn answer_does_not_compile(w: &mut Generator, other: String) {
     let message = w.handler.clone().expect("the handler's input");
-    let source = w.interfaces().domain.replace([' ', '\n'], "");
-    let wanted = format!("pubfnnone()->Self{{{message}Emits::Each(Vec::new())}}");
-    assert!(source.contains(&wanted), "{wanted}");
+    let file = domain(w);
+    let emits = variants(&file, &format!("{message}Emits"));
+    assert!(!emits.contains(&short(&other).to_string()), "{emits:?}");
+    let returns = text(&handler(&file, &snake(&message)).sig.output);
+    assert!(!returns.contains(short(&other)), "{returns}");
 }
 
 // ---- C-1048: an AGGREGATE_HANDLES handler is handed the window
@@ -430,18 +461,18 @@ fn arguments(sig: &syn::Signature) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The aggregate of the scenario and its commands' short names, each with
-/// whether it names AGGREGATE_HANDLES.
+/// The scenario's aggregate and its commands' short names, each with whether
+/// it names AGGREGATE_HANDLES.
 fn commands_by_mode(w: &mut Generator) -> (String, Vec<(String, bool)>) {
-    let anchor = w.last_component.clone().expect("an aggregate");
-    let commands = (w.protos.messages.iter())
+    let marker = w.named(&w.last());
+    let commands = (w.protos.iter())
         .filter_map(|(name, message)| {
-            let input = message.input.as_ref()?;
+            let input = message.input.as_ref().filter(|input| !input.fact)?;
             let windowed = input.conflict.as_deref() == Some("AGGREGATE_HANDLES");
-            (input.component == anchor && !input.fact).then(|| (short(name).to_string(), windowed))
+            Some((short(name).to_string(), windowed))
         })
         .collect();
-    (short(&anchor).to_string(), commands)
+    (short(&marker).to_string(), commands)
 }
 
 #[then(
@@ -450,10 +481,7 @@ fn commands_by_mode(w: &mut Generator) -> (String, Vec<(String, bool)>) {
 fn takes_the_window(w: &mut Generator, message: String) {
     let (aggregate, _) = commands_by_mode(w);
     let file = domain(w);
-    let window = (
-        "window".to_string(),
-        format!("Window<{}Event>", stem(&aggregate)),
-    );
+    let window = ("window".to_string(), format!("Window<{aggregate}Event>"));
     let interface = handler(&file, &snake(&message));
     assert_eq!(
         arguments(&interface.sig).get(1),
@@ -504,4 +532,86 @@ fn others_take_no_window(w: &mut Generator) {
         let (adapter, _, _) = adapter_handler(w, message);
         assert_eq!(arguments(&adapter.sig).len(), 2, "{}", text(&adapter.sig));
     }
+}
+
+// ---- C-2141, C-2142: the functions a component must have, and needs not
+
+/// A component of the outline, declared as its words say, its interface
+/// generated.
+#[given(
+    regex = r#"^(.+), written in Rust, whose author wrote every function but the one for (?:.+)$"#
+)]
+#[given(regex = r#"^(.+), whose author wrote no function for .+$"#)]
+fn component_written(w: &mut Generator, component: String) {
+    let named = quoted(&component);
+    let last_word = component.rsplit(' ').next().expect("a word").to_string();
+    match component.split(' ').nth(1).expect("a kind") {
+        "aggregate" => {
+            w.aggregate("OrderAggregate", "order");
+            let message = component.split(" takes the ").nth(1);
+            let fact = message.is_some_and(|m| m.starts_with("fact"));
+            let input = match message {
+                Some(_) => last_word,
+                None => "AddItem".to_string(),
+            };
+            let input = w.input(&format!("order.{input}"), "OrderAggregate");
+            input.fact = fact;
+            input.emits = vec!["order.ItemAdded".to_string()];
+        }
+        "projector" => {
+            w.component(&named[0], "PROJECTOR", "projectors").follows =
+                vec![format!("order.{last_word}")];
+        }
+        "policy" => {
+            w.aggregate("InventoryAggregate", "inventory");
+            let sent = format!("inventory.{last_word}");
+            w.input(&sent, "InventoryAggregate").fact = component.contains(" fact ");
+            let policy = w.component(&named[0], "POLICY", "policies");
+            policy.follows = vec!["order.OrderPlaced".to_string()];
+            policy.sends = vec![sent];
+        }
+        other => panic!("no Rust is generated for a {other}"),
+    }
+}
+
+/// The author's own build compiles against the interface, whose methods with
+/// no default body are the ones it must write.
+#[when(regex = r#"^its author builds it$"#)]
+fn author_builds(w: &mut Generator) {
+    w.generate_interfaces();
+}
+
+/// The method that answers `missing`, as the outline names it.
+fn method_of(missing: &str) -> String {
+    match missing {
+        "a refused command" => "refused".to_string(),
+        fold if fold.starts_with("bringing its state up to date by ") => {
+            format!(
+                "apply_{}",
+                snake(fold.rsplit(' ').next().expect("an event"))
+            )
+        }
+        message => snake(message),
+    }
+}
+
+/// The interface requires a method of its own for `missing`: rustc refuses
+/// an implementation without it, naming the type and the method.
+#[then(regex = r#"^that fails, naming the component and (.+)$"#)]
+fn build_fails(w: &mut Generator, missing: String) {
+    let marker = w.named(&w.last());
+    let t = interface(&domain(w), short(&marker));
+    let wanted = method_of(&missing);
+    let methods = trait_methods(&t);
+    let found = (methods.iter())
+        .find(|f| f.sig.ident == wanted)
+        .unwrap_or_else(|| panic!("no method {wanted}"));
+    assert!(found.default.is_none(), "{wanted} is not required");
+}
+
+/// The policy of C-2142 is asked for no refusal callback.
+#[then("it builds")]
+fn it_builds(w: &mut Generator) {
+    let policy = w.last();
+    assert!(callbacks(w, &policy).is_empty());
 }

@@ -470,7 +470,9 @@ fn provenance() -> Produced {
 /// The id bookkeeping's coordinator derives for its first output to
 /// [`trigger`].
 fn stamp() -> Uuid {
-    ids::reaction_id(&trigger(), "bookkeeping", 0).unwrap()
+    let to = ledger();
+    let output = crate::toys::placed(&to, crate::toys::RECORD, 0);
+    ids::reaction_id(&trigger(), "bookkeeping", output).unwrap()
 }
 
 /// Bookkeeping's command to `cover`, stamped as its coordinator stamps it.
@@ -637,17 +639,6 @@ fn a_malformed_produced_input_is_refused() {
             "a cause with no sequence",
             produced(&|p| p.causation.as_mut().unwrap().sequence = None).into(),
             Malformed::BadCause(ids::UuidError::MissingCause),
-        ),
-        (
-            "a cause in an empty edition",
-            produced(&|p| {
-                p.causation.as_mut().unwrap().stream = Some(Cover {
-                    edition: Some(String::new()),
-                    ..cover("account", 1)
-                })
-            })
-            .into(),
-            Malformed::BadCause(ids::UuidError::EmptyEdition),
         ),
         (
             "no sending component",

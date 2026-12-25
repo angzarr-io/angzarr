@@ -22,7 +22,10 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
+use angzarr_proto::v1::{
+    dead_letter_failure, AngzarrDeadLetter, ComponentKind, Cover, DeadLetterFailure, Diagnostic,
+    EventBook, EventPage, Sequence, Snapshot,
+};
 use angzarr_proto::Any;
 use prost_types::Timestamp;
 
@@ -693,6 +696,41 @@ pub struct Letter {
     pub latest: LetterFailure,
 }
 
+impl From<LetterFailure> for DeadLetterFailure {
+    fn from(LetterFailure { at, why }: LetterFailure) -> Self {
+        let why = match why {
+            Why::Reason(reason) => dead_letter_failure::Why::Reason(reason),
+            Why::Transport(transport) => dead_letter_failure::Why::Transport(transport),
+        };
+        DeadLetterFailure {
+            at: Some(at),
+            why: Some(why),
+        }
+    }
+}
+
+/// The letter as the wire has it.
+impl From<Letter> for AngzarrDeadLetter {
+    fn from(letter: Letter) -> Self {
+        let next_sequence = Some(Sequence::at(letter.event.plain_sequence() + 1));
+        AngzarrDeadLetter {
+            // A store numbers its letters from 1, in an int64.
+            id: i64::try_from(letter.id.0).unwrap_or(i64::MAX),
+            handler: letter.handler,
+            handler_kind: letter.handler_kind.into(),
+            rejected_events: Some(EventBook {
+                cover: Some(letter.stream),
+                snapshot: None,
+                pages: vec![letter.event],
+                next_sequence,
+            }),
+            failures: letter.failures,
+            first: Some(letter.first.into()),
+            latest: Some(letter.latest.into()),
+        }
+    }
+}
+
 /// Opt-in: dead letters kept, durably where the store is. They are written
 /// only by a step that failed ([`Write::failure`]), and removed only by what
 /// ends them ([`Letter`]).
@@ -997,3 +1035,7 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         (**self).letters(handler, stream, after, limit)
     }
 }
+
+#[cfg(test)]
+#[path = "store.test.rs"]
+mod tests;

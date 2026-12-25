@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::Processed as _;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::v1::{CallShape, Cover, EventBook};
+use angzarr_embedded::v1::{Cover, EventBook};
 use angzarr_embedded::StreamRef;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -31,8 +31,6 @@ pub(crate) struct Projected {
     pub(crate) fails_on: Option<String>,
     /// The sequence every run holding it fails on, if any.
     pub(crate) fails_at: Option<u64>,
-    /// What its descriptor declares a call hands it.
-    pub(crate) per_call: CallShape,
 }
 
 impl Projected {

@@ -1,9 +1,9 @@
-//! DefaultOrders: the scaffold of `OrdersState`'s implementation, bodies
+//! DefaultOrders: the scaffold of `Orders`'s implementation, bodies
 //! written: an order records its cents, and that it is paid.
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold: the anchor's domain type.
+/// The state the `apply_` methods fold: its domain type.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultOrders {
     pub state: OrdersState,
@@ -28,5 +28,14 @@ impl Orders for DefaultOrders {
 
     fn apply_order_paid(state: &mut Self, _event: &OrderPaid, _page: &PageContext<'_>) {
         state.state.paid = true;
+    }
+
+    fn snapshot(&self) -> Option<OrdersState> {
+        Some(self.state.clone())
+    }
+
+    fn restore(&mut self, state: OrdersState) -> Result<(), Report> {
+        self.state = state;
+        Ok(())
     }
 }

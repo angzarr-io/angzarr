@@ -15,7 +15,7 @@ pub mod adapters {
         use super::*;
         #[allow(unused_imports)]
         use crate::domain::catalog::*;
-        /// `shapes.catalog.v1.CatalogState`, delegating to `crate::domain::catalog::Catalog` on its implementation, `crate::default_catalog::DefaultCatalog` unless another is named.
+        /// `shapes.catalog.v1.Catalog`, delegating to `crate::domain::catalog::Catalog` on its implementation, `crate::default_catalog::DefaultCatalog` unless another is named.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Catalog<
             I: crate::domain::catalog::Catalog = crate::default_catalog::DefaultCatalog,
@@ -106,25 +106,11 @@ pub mod adapters {
         }
         impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::State
         for Catalog<I> {
-            type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
-            fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
-                ::angzarr_embedded::markup::snapshot_wire(self)
-            }
-            fn restore(
-                &mut self,
-                anchor: Self::Anchor,
-            ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
-                ::angzarr_embedded::markup::restore_wire(self, anchor)
-            }
+            type Anchor = ();
         }
         impl<
             I: crate::domain::catalog::Catalog,
         > ::angzarr_embedded::markup::Decides<ListItem> for Catalog<I> {}
-        /// Its state's type: it declares none to snapshot, so it takes no snapshots.
-        impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::markup::Snapshots
-        for Catalog<I> {
-            type Anchor = crate::domain::catalog::CatalogState;
-        }
     }
     pub use self::shapes_catalog_v1::*;
     /// The adapters of `shapes.order.v1`'s components, reading its layer.
@@ -133,7 +119,7 @@ pub mod adapters {
         use super::*;
         #[allow(unused_imports)]
         use crate::domain::order::*;
-        /// `shapes.order.v1.OrderState`, delegating to `crate::domain::order::Order` on its implementation, `crate::default_order::DefaultOrder` unless another is named.
+        /// `shapes.order.v1.Order`, delegating to `crate::domain::order::Order` on its implementation, `crate::default_order::DefaultOrder` unless another is named.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Order<
             I: crate::domain::order::Order = crate::default_order::DefaultOrder,

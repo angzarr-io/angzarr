@@ -14,6 +14,7 @@ use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::Edit as _;
+use crate::toys::RECORD;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
 use crate::v1::{refused_command, ComponentKind, Cover, EventBook, EventRef, Sequence};
 use crate::{Kernel, Misconfigured, Payload as _, Registry};
@@ -131,9 +132,9 @@ impl ReactorService for Booker {
     ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
         Box::pin(async move {
             let book = req.trigger.clone().unwrap_or_default();
-            for (index, page) in book.pages.iter().enumerate() {
+            for page in &book.pages {
                 let at = page.sequence.unwrap_or_default().sequence;
-                let key = req.keys.get(index).cloned();
+                let key = req.key.clone();
                 self.seen.lock().unwrap().push(Seen::Booked(at, key));
             }
             Ok(cpb::ReactorResponse {
@@ -169,11 +170,7 @@ impl ReactorService for Booker {
             let (at, key, outputs) = match &req.cause {
                 Some(Cause::Trigger(trigger)) => {
                     let book = trigger.trigger.clone().unwrap_or_default();
-                    (
-                        sequence_of(&book),
-                        trigger.keys.first().cloned(),
-                        self.outputs(&book),
-                    )
+                    (sequence_of(&book), trigger.key.clone(), self.outputs(&book))
                 }
                 Some(Cause::Refusal(refusal)) => (None, refusal.key.clone(), Vec::new()),
                 None => (None, None, Vec::new()),
@@ -224,7 +221,7 @@ impl ReactorService for Mailer {
 /// The verdict `verdict`, carrying `outputs`.
 fn verdict(verdict: cpb::ReactorVerdict, outputs: Vec<cpb::Output>) -> cpb::VerdictResponse {
     cpb::VerdictResponse {
-        verdicts: vec![verdict.into()],
+        verdict: verdict.into(),
         outputs,
         state: None,
     }
@@ -247,7 +244,6 @@ fn descriptor(name: &str, idempotent: bool) -> crate::v1::ComponentDescriptor {
                 input_aggregates: vec!["account".to_string()],
                 sends: vec![<ledger::Record as prost::Name>::full_name()],
                 idempotent,
-                per_call: 0,
                 state: None,
             },
         )),
@@ -300,14 +296,15 @@ fn ledger_records(store: &MemoryStore) -> Vec<(u64, Option<crate::v1::Uuid>)> {
     recorded.collect()
 }
 
-/// The reaction id of [`BOOKER`]'s output 0 on account 1's event at
+/// The reaction id of [`BOOKER`]'s Record on account 1's event at
 /// `sequence`.
 fn reaction(sequence: u64) -> Option<crate::v1::Uuid> {
     let trigger = EventRef {
         stream: Some(account()),
         sequence: Some(Sequence::at(sequence)),
     };
-    crate::ids::reaction_id(&trigger, BOOKER, 0).ok()
+    let to = the_ledger();
+    crate::ids::reaction_id(&trigger, BOOKER, crate::toys::placed(&to, RECORD, 0)).ok()
 }
 
 /// Every letter the store keeps: its last reason's key and the kind of the
@@ -783,7 +780,8 @@ async fn a_refusal_is_verdicted_before_its_effect() {
     let compensated = || (booker.seen().iter()).any(|seen| matches!(seen, Seen::Compensated(..)));
     served(&store, &kernel, live, compensated).await;
     let refused = reaction(0).expect("the refused command's id");
-    let refusal_key = crate::ids::refusal_key(&refused, BOOKER).ok();
+    let refusal_key =
+        crate::ids::callback_key(&refused, crate::ids::SentBack::Refused, BOOKER).ok();
     assert_eq!(
         booker.seen(),
         [
@@ -884,13 +882,12 @@ fn a_reactor_reports_back_to_the_stream_that_triggered_it() {
     }
 }
 
-// ------------------------------------------------------------ a book
+// ------------------------------------------------------------ alone
 
-/// The one request a reactor declaring a book is handed: account 1's
-/// deposits at `sequences`.
-fn book(sequences: std::ops::Range<u64>) -> cpb::ReactRequest {
-    let deposited = |at| crate::v1::EventPage {
-        sequence: Some(Sequence::at(at)),
+/// What a reactor is handed for account 1's deposit at `sequence`.
+fn handed(sequence: u64) -> cpb::ReactRequest {
+    let deposited = crate::v1::EventPage {
+        sequence: Some(Sequence::at(sequence)),
         body: Some(crate::v1::event_page::Body::Event(
             AccountEvent::Deposited(1).to_any(),
         )),
@@ -899,137 +896,35 @@ fn book(sequences: std::ops::Range<u64>) -> cpb::ReactRequest {
     cpb::ReactRequest {
         events: Some(EventBook {
             cover: Some(account()),
-            pages: sequences.map(deposited).collect(),
+            pages: vec![deposited],
             ..EventBook::default()
         }),
     }
 }
 
-/// `booker`, declaring a kept state, as a policy's step calls it.
-fn reacting(booker: &Booker) -> crate::reactor::Reacting {
-    let effects = Arc::new(booker.clone());
+/// reactors.md §3, C-1461: a state answered beside a DELIVER says that there is
+/// something to keep and nothing done. Guards the reactor's bug,
+/// REACTOR_VERDICT_INVALID, passed over: the effect run, the state lost.
+#[test]
+fn a_state_beside_a_deliver_is_the_reactors_bug() {
+    use angzarr_router::cpb::PolicyService as _;
+    let booker = Booker::new(|_| {
+        Ok(cpb::VerdictResponse {
+            state: Some(ledger::Recorded::default().to_any()),
+            ..verdict(cpb::ReactorVerdict::Deliver, Vec::new())
+        })
+    });
     let mut declared = descriptor(BOOKER, false);
     if let Some(crate::v1::component_descriptor::Kind::Reactor(reactor)) = &mut declared.kind {
         reactor.state = Some(crate::v1::StateDescriptor {
             type_name: "toy.ledger.v1.Recorded".to_string(),
         });
     }
+    let effects = Arc::new(booker.clone());
     let (reacting, _) = crate::reactor::Reacting::new(declared, effects, false).unwrap();
-    reacting
-}
-
-/// The sequences that caused `outputs`, in order.
-fn causes(outputs: &[cpb::Output]) -> Vec<u64> {
-    (outputs.iter())
-        .map(|output| output.cause.unwrap_or_default().sequence)
-        .collect()
-}
-
-/// reactors.md §3, C-1309: a book's verdicts are one per event, SKIPs
-/// first. Its effect is handed the delivered events alone, each with its
-/// own key, and the answer is both: what the verdict carried for the
-/// skipped events, then what the effect answered. Guards one event's
-/// verdict taken for the whole book: an applied effect run again, or one
-/// not applied left out.
-#[test]
-fn a_books_effect_runs_on_the_events_its_verdict_delivers() {
-    use angzarr_router::cpb::PolicyService as _;
-    use cpb::ReactorVerdict::{Deliver, Skip};
-    let booker = Booker::new(|outputs| {
-        Ok(cpb::VerdictResponse {
-            verdicts: vec![Skip.into(), Deliver.into(), Deliver.into()],
-            outputs: outputs.into_iter().take(1).collect(),
-            state: None,
-        })
-    });
-    let answered = reacting(&booker)
-        .react(&book(3..6), Deadline::NONE)
-        .ready()
-        .unwrap();
-    assert_eq!(
-        booker.seen(),
-        [
-            Seen::Asked(Some(3), key(3)),
-            Seen::Booked(4, key(4)),
-            Seen::Booked(5, key(5)),
-        ]
-    );
-    assert_eq!(causes(&answered.outputs), [3, 4, 5]);
-}
-
-/// reactors.md §3, C-1310 and C-1461: what a verdict may not answer is the
-/// reactor's bug, INTERNAL REACTOR_VERDICT_INVALID naming the values
-/// answered, and no effect is run: verdicts not one per event, a DELIVER
-/// before a SKIP, an output for an event not skipped, a state with nothing
-/// skipped. Guards an effect run, or an output sent, on a guess.
-#[test]
-fn a_verdict_a_book_may_not_have_is_the_reactors_bug() {
-    use angzarr_router::cpb::PolicyService as _;
-    use cpb::ReactorVerdict::{Deliver, Skip, Unspecified};
-    let state = || Some(ledger::Recorded::default().to_any());
-    type Case = (
-        &'static str,
-        Vec<cpb::ReactorVerdict>,
-        std::ops::Range<usize>,
-        Option<crate::Any>,
-    );
-    let cases: [Case; 6] = [
-        ("none answered", vec![], 0..0, None),
-        ("one for two events", vec![Skip], 0..0, None),
-        ("one unset", vec![Skip, Unspecified], 0..0, None),
-        ("a DELIVER before a SKIP", vec![Deliver, Skip], 0..0, None),
-        ("an output not of a SKIP", vec![Skip, Deliver], 1..2, None),
-        (
-            "a state, nothing skipped",
-            vec![Deliver, Deliver],
-            0..0,
-            state(),
-        ),
-    ];
-    for (named, verdicts, carried, state) in cases {
-        let answered = verdicts.clone();
-        let booker = Booker::new(move |outputs| {
-            Ok(cpb::VerdictResponse {
-                verdicts: answered.iter().map(|verdict| (*verdict).into()).collect(),
-                outputs: outputs[carried.clone()].to_vec(),
-                state: state.clone(),
-            })
-        });
-        let refused = reacting(&booker)
-            .react(&book(3..5), Deadline::NONE)
-            .ready()
-            .unwrap_err();
-        assert_eq!(
-            refused.key, "ANGZARR_REASON_REACTOR_VERDICT_INVALID",
-            "{named}"
-        );
-        let values: Vec<&str> = verdicts.iter().map(|v| v.as_str_name()).collect();
-        assert_eq!(
-            refused.args.get("verdict").map(String::as_str),
-            Some(values.join(", ").as_str()),
-            "{named}"
-        );
-        assert_eq!(booker.booked(), [0u64; 0], "{named}: no effect run");
-    }
-}
-
-/// reactors.md §3: a reactor declared idempotent is answered DELIVER for
-/// every event of its book, so its effect runs on the whole of it, each
-/// event with its key. Guards a book of several answered one verdict,
-/// which is the bug above.
-#[test]
-fn an_idempotent_reactors_effect_runs_on_its_whole_book() {
-    use angzarr_router::cpb::PolicyService as _;
-    let booker = Booker::new(|_| panic!("an idempotent reactor's verdict is never asked"));
-    let effects = Arc::new(Mailer(booker.clone()));
-    let (mailer, _) =
-        crate::reactor::Reacting::new(descriptor(BOOKER, true), effects, true).unwrap();
-    let answered = mailer.react(&book(3..5), Deadline::NONE).ready().unwrap();
-    assert_eq!(
-        booker.seen(),
-        [Seen::Booked(3, key(3)), Seen::Booked(4, key(4))]
-    );
-    assert_eq!(causes(&answered.outputs), [3, 4]);
+    let refused = (reacting.react(&handed(3), Deadline::NONE).ready()).unwrap_err();
+    assert_eq!(refused.key, "ANGZARR_REASON_REACTOR_VERDICT_INVALID");
+    assert_eq!(booker.booked(), [0u64; 0], "no effect run");
 }
 
 /// Why: a reactor not declared idempotent has to answer `Verdict`, and one
@@ -1045,7 +940,7 @@ fn a_reactor_without_a_verdict_is_a_fatal_bug_naming_the_call() {
         crate::reactor::Reacting::new(descriptor(BOOKER, false), effects, false).unwrap();
     let error = crate::testing::block_on_ready(cpb::PolicyService::react(
         &reacting,
-        &book(1..2),
+        &handed(1),
         Deadline::NONE,
     ))
     .expect_err("no verdict");

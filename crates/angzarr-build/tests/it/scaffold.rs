@@ -122,31 +122,14 @@ fn test_scaffold_into_never_overwrites_a_users_file_and_reports_what_it_lacks() 
             "apply_deposited",
             "apply_held",
             "apply_captured",
-            "apply_refunded"
+            "apply_refunded",
+            "snapshot",
+            "restore"
         ]
     );
     assert_eq!(
         crate::disk::read_to_string(src.join("default_wallet.rs")).unwrap(),
         mine
-    );
-}
-
-/// The interface an earlier scaffold wrote beside the implementation is
-/// the domain layer's now: reported where it is, never deleted.
-#[test]
-fn test_scaffold_into_reports_an_earlier_interface_file_as_obsolete() {
-    let src = empty_dir();
-    scaffold(&src, Existing::Keep);
-    let old = "//! The wallet's interface, as an earlier scaffold wrote it.\n";
-    crate::disk::write(src.join("wallet_state.rs"), old).unwrap();
-    let done = scaffold(&src, Existing::Keep);
-    assert!(
-        done.contains(&Scaffolded::Obsolete(src.join("wallet_state.rs"))),
-        "{done:?}"
-    );
-    assert_eq!(
-        crate::disk::read_to_string(src.join("wallet_state.rs")).unwrap(),
-        old
     );
 }
 

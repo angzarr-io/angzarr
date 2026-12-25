@@ -143,7 +143,7 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
         (
             AngzarrReason::UpcasterUnavailable.as_str_name().to_string(),
             extras(&[
-                ("aggregate", "shelf"),
+                ("component", "shelf"),
                 ("cause", "x-sidecar-down"),
                 ("cause.port", "50051")
             ]),

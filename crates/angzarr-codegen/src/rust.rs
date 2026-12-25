@@ -111,11 +111,15 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         items.extend(enumeration(e));
     }
     items.extend(id_types(package));
+    items.extend(taken_from_elsewhere(package, &at));
     for message in &package.messages {
         items.extend(structure(message, &at));
     }
     items.extend(handler_context(!package.components.is_empty()));
     items.extend(window_reexports(package));
+    for fact in &package.shared_facts {
+        items.extend(crate::decided::shared_fact(fact));
+    }
     let mut refusals: Vec<&MessageDescriptor> = Vec::new();
     for component in &package.components {
         for refusal in component.inputs.iter().flat_map(|i| &i.refuses) {
@@ -189,17 +193,41 @@ pub(crate) fn wiring_layer(items: &[String]) -> String {
     out
 }
 
-/// The `DomainMessage` impl of what every aggregate's events fold into
-/// ([`crate::model::Component::fold`]), and every input, refusal and event of
-/// the package's components this layer holds, and of each state it holds of a
-/// component of another package, each once.
+/// The facts of other packages that this one's aggregates take, each named here
+/// as its own package's layer names it; nothing where that is this layer's own
+/// path.
+fn taken_from_elsewhere(package: &Package, at: &Layer) -> TokenStream {
+    let text = |package: &str| {
+        let path = at.paths.domain.get(package);
+        path.map(|path| quote!(#path).to_string())
+    };
+    package
+        .taken_from_elsewhere()
+        .filter(|fact| text(fact.package_name()) != text(at.package))
+        .map(|fact| {
+            let path = &at.paths.domain[fact.package_name()];
+            let name = ident(fact.name());
+            let doc = format!(" `{}`, which any aggregate may take.", fact.full_name());
+            quote! {
+                #[doc = #doc]
+                pub use #path::#name;
+            }
+        })
+        .collect()
+}
+
+/// The `DomainMessage` impl of every aggregate's state, and every input,
+/// refusal and event of the package's components this layer holds, of each
+/// state it holds of a component of another package, and of each fact it
+/// declares that any aggregate may take, each once.
 fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     let mut items = TokenStream::new();
-    let mut messages: Vec<&MessageDescriptor> = package.states.iter().collect();
+    let mut messages: Vec<&MessageDescriptor> =
+        package.states.iter().chain(&package.shared_facts).collect();
     for component in &package.components {
-        let declared = (component.kind == crate::model::ComponentKind::Aggregate)
-            .then(|| component.fold())
-            .into_iter()
+        let aggregate = component.kind == crate::model::ComponentKind::Aggregate;
+        let declared = (component.state.iter())
+            .filter(|_| aggregate)
             .chain(
                 component
                     .inputs
@@ -250,23 +278,23 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
 /// The event type of an aggregate with no events (`{Component}Event`, an enum
 /// with no value) as a `DomainMessage`, which the markup's `Emit::of` takes
 /// of nothing else: the adapter's empty decision is `Emit::of(None::<..>)`
-/// of it. Its wire type is the aggregate's state message, a prost message
-/// with a type URL no event of the aggregate has; nothing decodes to it.
+/// of it. Its wire type is the aggregate's marker, a prost message with a type
+/// URL no event of the aggregate has; nothing decodes to it.
 fn no_events_message(component: &crate::model::Component, wire: &syn::Path) -> TokenStream {
     let root = root();
     let events = format_ident!("{}Event", component.name);
-    let state = ident(component.anchor.name());
-    let anchor = component.anchor.full_name();
+    let marker = ident(component.marker.name());
+    let full = component.marker.full_name();
     quote! {
         impl #root::markup::DomainMessage for #events {
-            type Wire = #wire::#state;
+            type Wire = #wire::#marker;
 
-            fn to_wire(&self) -> #wire::#state {
+            fn to_wire(&self) -> #wire::#marker {
                 match *self {}
             }
 
-            fn from_wire(_wire: #wire::#state) -> Result<Self, #root::WireError> {
-                Err(#root::WireError::Missing { message: #anchor, field: "event" })
+            fn from_wire(_wire: #wire::#marker) -> Result<Self, #root::WireError> {
+                Err(#root::WireError::Missing { message: #full, field: "event" })
             }
         }
     }
@@ -427,10 +455,12 @@ fn handler_reexports() -> TokenStream {
         pub use #root::markup::Report;
 
         /// What a policy's reaction returns, built by value: `send` for an
-        /// input naming its own stream by its `(root)` field, `send_to` with
+        /// input naming its own stream by its `(root)` field; `send_to` with
         /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-        /// `natural` from a key) for one naming none. Each compiles only for
-        /// what the policy's `sends` lists.
+        /// `natural` from a key) for one naming none; `send_to_any` with a
+        /// root of any aggregate for a fact that any may take; `delete` with
+        /// the root of the stream to delete. Each compiles only for what the
+        /// policy's `sends` lists.
         pub use #root::markup::{AggregateRoot, Outputs};
     }
 }
@@ -495,12 +525,23 @@ fn handler_context(serving: bool) -> TokenStream {
             /// The status it is retried under, when the handler marks it
             /// retryable; `None`, a bug dead-lettered at once.
             pub retryable: Option<#root::markup::RetryableStatus>,
+            /// Whether it says that the author wrote no answer
+            /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
+            unwritten: bool,
         }
 
         impl Bug {
             /// A bug keyed `key`, with no args yet, not retryable.
             pub fn new(key: &'static str) -> Bug {
-                Bug { key, args: Vec::new(), retryable: None }
+                Bug { key, args: Vec::new(), retryable: None, unwritten: false }
+            }
+
+            /// What a handler fails with on an event of type `event_type`
+            /// that its author wrote no answer to: UNIMPLEMENTED, keyed
+            /// `answer-unwritten`, dead-lettered until the answer is written.
+            pub fn unwritten(event_type: &'static str) -> Bug {
+                let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
+                Bug { unwritten: true, ..bug }
             }
 
             /// This bug with the arg `name` set to `value`.
@@ -560,6 +601,9 @@ fn handler_context(serving: bool) -> TokenStream {
         impl ::core::convert::From<Bug> for #root::markup::Bug {
             fn from(bug: Bug) -> Self {
                 let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+                if bug.unwritten {
+                    return #root::markup::Bug::unimplemented(bug.key, args);
+                }
                 match bug.retryable {
                     Some(status) => #root::markup::Bug::retryable(status, bug.key, args),
                     None => #root::markup::Bug::coded(bug.key, args),
@@ -575,7 +619,7 @@ fn handler_context(serving: bool) -> TokenStream {
 /// args the fields that are set, each by its proto name (see
 /// [`field_arg`]).
 fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
-    let name = ident(message.name());
+    let name = ident(&message_name(message));
     let code = match refusal_reason(message) {
         Some(e) => {
             let ty = ident(&enum_name(&e));
@@ -649,7 +693,11 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
 /// `result_large_err` bound.
 fn refusal_choice(input: &crate::model::Input) -> TokenStream {
     let name = format_ident!("{}", refusal_choice_name(&input.message));
-    let types: Vec<syn::Ident> = input.refuses.iter().map(|r| ident(r.name())).collect();
+    let types: Vec<syn::Ident> = input
+        .refuses
+        .iter()
+        .map(|r| ident(&message_name(r)))
+        .collect();
     let doc = format!(
         " What {} refuses with: one of its refuses types.",
         input.message.name()
@@ -770,7 +818,7 @@ fn plain_enum(name: &syn::Ident, messages: &[MessageDescriptor], doc: &str) -> T
     let variants: Vec<(syn::Ident, TokenStream)> = messages
         .iter()
         .map(|m| {
-            let v = ident(m.name());
+            let v = ident(&message_name(m));
             (v.clone(), quote!(#v))
         })
         .collect();
@@ -862,7 +910,8 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
 /// The choices of `sender`, a policy, as source for the layer `home`
 /// ([`crate::scaffold::home`]; decisions 14.126, 14.140): `<Sender>Sends`, the
 /// marker its answers' `Outputs` carry, `Sends<C>` for each command or fact its
-/// `sends` lists, of any aggregate in `pool`; and, when a command it sends can
+/// `sends` lists, of any aggregate in `pool`, a fact that any may take and a
+/// delete among them; and, when a command it sends can
 /// come back, `<Sender>Command`, exactly those commands, and `<Sender>Refusal`,
 /// exactly the ways they come back ([`refusal_choices`]). A type of another
 /// package's layer is named at that layer's path in `paths`.
@@ -889,8 +938,8 @@ pub(crate) fn sender_choices(
 }
 
 /// The marker `marker`, documented `doc`: `Sends<C>` for each command or
-/// fact `sender`'s `sends` lists, of any aggregate in `pool`, and for
-/// `Unsendable`. A type `home`, the layer this is, does not hold is named
+/// fact `sender`'s `sends` lists, of any aggregate in `pool` or for any to
+/// take, for a delete it lists, and for `Unsendable`. A type `home`, the layer this is, does not hold is named
 /// at its package's domain path, which `paths` must give.
 fn all_sends_marker(
     marker: &syn::Ident,
@@ -901,9 +950,13 @@ fn all_sends_marker(
     doc: &str,
 ) -> Result<TokenStream, crate::CodegenError> {
     let root = root();
-    let sent = (crate::common::sent(sender, pool))
-        .map(|(_, input)| at_home(&input.message, home, paths))
+    let own = crate::common::sent(sender, pool).map(|(_, input)| &input.message);
+    let mut sent = (own.chain(&sender.shared))
+        .map(|message| at_home(message, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
+    if sender.deletes() {
+        sent.push(quote!(#root::v1::DeleteStreamRequest));
+    }
     Ok(quote! {
         #[doc = #doc]
         pub enum #marker {}
@@ -921,7 +974,7 @@ pub(crate) fn at_home(
     home: Home,
     paths: &crate::Paths,
 ) -> Result<TokenStream, crate::CodegenError> {
-    layer_item(message, message.name(), home, paths)
+    layer_item(message, &message_name(message), home, paths)
 }
 
 /// The item `local` of the layer of `of`'s package as the layer `home`
@@ -976,7 +1029,10 @@ fn refusal_choices(
     let command = format_ident!("{}", crate::scaffold::sent_command_name(sender));
     let typed =
         |message: &MessageDescriptor| -> Result<(syn::Ident, TokenStream), crate::CodegenError> {
-            Ok((ident(message.name()), at_home(message, home, paths)?))
+            Ok((
+                ident(&message_name(message)),
+                at_home(message, home, paths)?,
+            ))
         };
     let commands = crate::common::returnable(sender, pool)
         .map(|i| typed(&i.message))

@@ -4,13 +4,14 @@
 use std::convert::Infallible;
 
 use angzarr_bus::event_hub::{Answer, Feed, Notice, StreamKey};
-use angzarr_ports::{Cause, StoreError};
+use angzarr_ports::StoreError;
 use angzarr_proto::v1::EventBook;
+use angzarr_proto_transport_distributed::v1::{subscribe_response, SubscribeResponse};
 use tokio::sync::Mutex;
 use tonic::service::Interceptor;
 use tonic::Streaming;
 
-use crate::remote::unavailable;
+use crate::remote::{ended, unavailable};
 use crate::RemoteStore;
 
 /// One subscription to the events of one aggregate
@@ -46,7 +47,7 @@ use crate::RemoteStore;
 /// is to read that same store, the [`RemoteStore`] this was opened on. The
 /// writer awaits no answer: a handler's positions are its own.
 pub struct SubscribeFeed {
-    books: Mutex<Streaming<EventBook>>,
+    answers: Mutex<Streaming<SubscribeResponse>>,
 }
 
 impl SubscribeFeed {
@@ -60,9 +61,9 @@ impl SubscribeFeed {
         store: &RemoteStore<I>,
         aggregate: &str,
     ) -> Result<SubscribeFeed, StoreError> {
-        let books = store.subscribe(aggregate).await?;
+        let answers = store.subscribe(aggregate).await?;
         Ok(SubscribeFeed {
-            books: Mutex::new(books),
+            answers: Mutex::new(answers),
         })
     }
 }
@@ -72,19 +73,17 @@ impl Feed for SubscribeFeed {
     type Error = StoreError;
 
     async fn next(&self) -> Result<Notice<Infallible>, StoreError> {
-        let book = self.books.lock().await.message().await;
-        let book = book.map_err(|status| unavailable(&status))?;
-        told(book.ok_or_else(ended)?)
+        let answer = self.answers.lock().await.message().await;
+        let answer = answer.map_err(|status| unavailable(&status))?;
+        match answer.and_then(|answer| answer.what) {
+            Some(subscribe_response::What::Events(book)) => told(book),
+            _ => Err(ended()),
+        }
     }
 
     async fn answer(&self, ticket: Infallible, _: Answer) -> Result<(), StoreError> {
         match ticket {}
     }
-}
-
-/// The writer ended the subscription and did not say why.
-fn ended() -> StoreError {
-    StoreError::transient(Cause::new("angzarr-store-remote-ended", []))
 }
 
 /// `book` as the hub is told of it: its stream, up to its last event, with the

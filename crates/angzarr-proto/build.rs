@@ -6,8 +6,8 @@
 //! Core's package only (decision 14.64): every `.proto` under
 //! `io/angzarr/v1/` is compiled, found by walking the directory, so a file
 //! the spec adds is generated with no edit here: the books and pages, the
-//! meta-events and dead letters of `types.proto`, the options, the reason
-//! keys and the edition summary (`meta.proto`). With them the vendored
+//! meta-events and dead letters of `types.proto`, the options and the reason
+//! keys. With them the vendored
 //! `google/rpc/code.proto` (decision 14.104), which `reasons.proto` imports
 //! for a key's status. Core imports nothing of angzarr's other packages and
 //! no sererr, and declares no service, so this crate has no tonic and no

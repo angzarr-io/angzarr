@@ -49,20 +49,20 @@ fn every_concern_displays_as_its_code_and_args() {
 /// wrapper as on its own.
 #[test]
 fn a_refusal_is_its_concerns_code_and_args() {
-    let concern = MarkupError::UnknownEmit {
-        command: text("command"),
-        event: text("event"),
+    let concern = MarkupError::Misplaced {
+        message: text("message"),
+        type_name: text("event"),
     };
     let error = CodegenError::from(concern.clone());
     assert!(matches!(
         error,
-        CodegenError::Markup(MarkupError::UnknownEmit { .. })
+        CodegenError::Markup(MarkupError::Misplaced { .. })
     ));
     assert_eq!(error.code(), concern.code());
     assert_eq!(error.to_string(), concern.to_string());
     assert_eq!(
         error.to_string(),
-        "ANGZARR_REASON_TYPE_REFERENCE_UNRESOLVED message=command type_name=event"
+        "ANGZARR_REASON_TYPE_REFERENCE_UNRESOLVED message=message type_name=event"
     );
 }
 

@@ -5,29 +5,36 @@ syntax = "proto3";
 package twin.left.v1;
 
 import "io/angzarr/v1/options.proto";
+import "twin/right/v1/right.proto";
 
-message LeftState {
+message Left {
   option (io.angzarr.v1.component) = {
     component_name: "left"
     aggregate: {aggregate: "left"}
   };
+  message Takes {
+    Lean lean = 1;
+  }
 }
 
 message Lean {
-  option (io.angzarr.v1.command) = {
-    component: "twin.left.v1.LeftState"
-    emits: ["twin.left.v1.Leaned"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Leaned leaned = 1;
+  }
 }
 
-message Leaned {
-  option (io.angzarr.v1.event) = {component: "twin.left.v1.LeftState"};
-  option (io.angzarr.v1.event) = {component: "twin.left.v1.TwinPolicy"};
-}
+message Leaned {}
 
 message TwinPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-left-right"
-    policy: {sends: ["twin.right.v1.Note"]}
+    policy: {}
   };
+  message Follows {
+    Leaned leaned = 1;
+  }
+  message Sends {
+    twin.right.v1.Note note = 1;
+  }
 }

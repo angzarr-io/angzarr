@@ -541,8 +541,7 @@ fn a_projector_named_in_a_simple_call_is_handed_each_event_once() {
 
 /// Why: a named projector behind the call's events (another writer's
 /// commit between) is handed the events between first, in stream order,
-/// as any other is; the call's projection is its answer to the call's
-/// own events, not to the catch-up.
+/// as any other is, and the call is told that it handled its events.
 #[test]
 fn a_simple_call_catches_its_named_projector_up_from_its_mark_first() {
     let seen = Sequences::default();
@@ -551,10 +550,12 @@ fn a_simple_call_catches_its_named_projector_up_from_its_mark_first() {
     assert_eq!(seen.books(), [vec![0], vec![1], vec![2]], "in order");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 3);
-    let next: Vec<_> = (answered.projections.iter())
-        .map(|projection| projection.next_sequence)
+    let answered: Vec<_> = (answered.results.into_iter())
+        .map(|result| (result.handler, result.outcome))
         .collect();
-    assert_eq!(next, [Some(crate::v1::Sequence::at(3))], "the call's own");
+    let nothing_made =
+        crate::v1::handler_result::Outcome::Answered(crate::v1::HandlerAnswer::default());
+    assert_eq!(answered, [(SEEN.to_string(), Some(nothing_made))]);
 }
 
 /// Why: when the store cannot say where a named projector is, handing it

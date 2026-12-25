@@ -31,6 +31,18 @@ pub mod adapters {
                 ctx,
             )
         }
+        fn stream_deleted(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
+            crate::domain::ApprovalsSchedulerPolicy::stream_deleted(&self.0, ctx)
+        }
+        fn stream_ended(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
+            crate::domain::ApprovalsSchedulerPolicy::stream_ended(&self.0, ctx)
+        }
         fn refused(
             &self,
             refused: &Refused,
@@ -85,7 +97,22 @@ pub mod adapters {
                     );
                 }
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_deleted(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_ended(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
             ::core::result::Result::Ok(::core::option::Option::None)
         }
     }
@@ -105,6 +132,18 @@ pub mod adapters {
             ctx: &PolicyContext,
         ) -> ::core::result::Result<Outputs<SchedulerApprovalsPolicySends>, Bug> {
             crate::domain::SchedulerApprovalsPolicy::fired(&self.0, event, ctx)
+        }
+        fn stream_deleted(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<SchedulerApprovalsPolicySends>, Bug> {
+            crate::domain::SchedulerApprovalsPolicy::stream_deleted(&self.0, ctx)
+        }
+        fn stream_ended(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<SchedulerApprovalsPolicySends>, Bug> {
+            crate::domain::SchedulerApprovalsPolicy::stream_ended(&self.0, ctx)
         }
     }
     impl<I: crate::domain::SchedulerApprovalsPolicy> ::angzarr_embedded::markup::Policy
@@ -134,7 +173,22 @@ pub mod adapters {
                     );
                 }
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_deleted(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_ended(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
             ::core::result::Result::Ok(::core::option::Option::None)
         }
     }

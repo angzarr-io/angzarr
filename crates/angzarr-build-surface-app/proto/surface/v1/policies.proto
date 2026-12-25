@@ -6,10 +6,19 @@ syntax = "proto3";
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
+import "surface/v1/buy_in.proto";
+import "surface/v1/wallet.proto";
 
 message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
-    policy: {sends: ["surface.v1.Hold", "surface.v1.HoldLost"]}
+    policy: {}
   };
+  message Follows {
+    BuyInStarted buy_in_started = 1;
+  }
+  message Sends {
+    Hold hold = 1;
+    HoldLost hold_lost = 2;
+  }
 }

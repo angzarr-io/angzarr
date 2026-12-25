@@ -1,27 +1,25 @@
-//! angzarr's declarations on the protos (`(command)`, `(event)`,
-//! `(component)`, `commutes_with` and the rest) breaking a rule of the
-//! generated domain layer, or asking for what this generator does not emit
-//! yet. Each names the declaration to change, and is refused under its spec
-//! key and args (decision 14.157; reason-keys.md section 13), its English
-//! the spec's catalog (`angzarr_proto::REASONS_EN_US`).
+//! angzarr's declarations on the protos (a component's marker, a command, a
+//! fact, and the words nested in them) breaking a rule of
+//! component-options.md. Each names the declaration to change, and is refused
+//! under its spec key and args (decision 14.157; reason-keys.md section 13),
+//! its English the spec's catalog (`angzarr_proto::REASONS_EN_US`); the two
+//! that the spec keys no reason for keep this crate's code.
 
 use std::fmt;
 
 use angzarr_proto::v1::AngzarrReason;
-use coded_diagnostic::{Arg, Diagnostic};
+use coded_diagnostic::{Arg, Diagnostic, code};
 
-use super::text;
+use super::{text, texts};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MarkupError {
-    /// A `(command)` or `(event)` names a component no message declares.
-    UnknownComponent { message: String, component: String },
-    /// An aggregate's declared `state` names a message the descriptor set lacks
-    /// (decision 14.170).
-    UnknownState { component: String, state: String },
-    /// A command's or a fact's `emits` names a message the descriptor set
-    /// lacks.
-    UnknownEmit { command: String, event: String },
+    /// The declaration of `message` holds or names a message (`type_name`)
+    /// that it does not take there: a nested message that is none of its
+    /// words, a misspelled one among them; in Takes, a message that is
+    /// neither a command nor a fact, or a command that another aggregate
+    /// takes; in Keeps, a second field.
+    Misplaced { message: String, type_name: String },
     /// A `(root)` field no root can be derived from: neither a `string`
     /// nor an `io.angzarr.v1.UUID`, or repeated, a map or a oneof member
     /// (decision 14.150).
@@ -35,72 +33,57 @@ pub enum MarkupError {
         field: String,
         other: String,
     },
-    /// A command's `refuses` names a message the descriptor set lacks.
-    UnknownRefusal { command: String, refusal: String },
-    /// A policy's `input_aggregate` names an aggregate no aggregate
-    /// component owns.
-    UnownedAggregate { policy: String, aggregate: String },
     /// A component declaring no arm of its kind (`kind` 0).
     UnsupportedKind { component: String, kind: i32 },
     /// A component's `component_name` that is not lower-case ASCII letters,
     /// digits and `-`, starting with a letter (empty: none declared).
     ComponentName { component: String, name: String },
-    /// A command's `refuses` naming a message of another package
-    /// (`package`), another aggregate's: a command refuses with its own
-    /// aggregate's types, of its package (`aggregate_package`; C-0626,
-    /// decision 14.154).
-    ForeignRefusal {
-        command: String,
-        refusal: String,
-        package: String,
-        aggregate_package: String,
-    },
-    /// A `(command)` or `(fact)` (`kind`) `message` declared in `package`,
-    /// not in `aggregate_package`, its aggregate's anchor's: an aggregate's
-    /// inputs are declared in its own package (decision 14.154).
-    ForeignInput {
-        message: String,
-        kind: String,
-        package: String,
-        aggregate_package: String,
-    },
-    /// An event handler (a policy or projector; `kind` its
-    /// `ComponentKind` name) naming no event: its sources are derived from
-    /// the events it names, so it would handle nothing (C-0855).
-    NoEvent { component: String, kind: String },
-    /// An `(event)` entry's `aggregate` override on an event whose owner is in
-    /// the set: it is for an owner outside the set only (C-0857).
-    OverrideOnOwned {
-        event: String,
+    /// An aggregate's name that is not ASCII letters, digits, `-` and `_`,
+    /// starting with a letter (empty: none declared; C-2270).
+    AggregateName {
         component: String,
         aggregate: String,
     },
-    /// An event folded by two aggregates (C-0604).
+    /// A command, a refusal, or a fact that names events, `message`, declared
+    /// in `package`, not in `aggregate_package`, its aggregate's marker's
+    /// (decision 14.154).
+    OutsidePackage {
+        message: String,
+        package: String,
+        aggregate_package: String,
+    },
+    /// An event handler (`kind` its `ComponentKind` name) that follows no
+    /// event (C-0855).
+    NoEvent { component: String, kind: String },
+    /// A policy or a reactor (`kind`) whose events come from two aggregates
+    /// (C-1730).
+    TwoInputAggregates {
+        component: String,
+        kind: String,
+        first: String,
+        second: String,
+    },
+    /// An event that the commands or facts of two aggregates emit (C-1037),
+    /// each by its marker's full name.
     EventFoldedTwice {
         event: String,
         first: String,
         second: String,
     },
-    /// A policy's or projector's event with no owner in the set and no
-    /// `aggregate` override on its entry: its source is unknown (the failure
-    /// list of component-options.md section 4).
+    /// An event that a handler generated here follows and that nothing emits:
+    /// one of a file that is generated too (C-0879), or, in a generation of
+    /// policies alone, any.
     EventWithoutSource { component: String, event: String },
     /// A message carrying both `(command)` and `(fact)` (C-0865).
     CommandAndFact { message: String },
-    /// A policy's `sends` entry that is no command or fact of an aggregate
-    /// (C-1043).
+    /// An entry of a policy's or a reactor's Sends that is no command or fact
+    /// of an aggregate, no fact that any may take and no delete (C-1043).
     SendsNotInput { component: String, sends: String },
-    /// A `(commutes_with)` entry naming no event of the same aggregate
+    /// An event's CommutesWith naming no event of the same aggregate
     /// (C-1049).
     CommutingNotOwn { event: String, other: String },
-    /// A commuting pair declared on one side only (C-1070, the owner's
-    /// ruling Q8): `other` does not name `event` back; `declaration` is the
-    /// option to add to `other`.
-    CommutingOneSided {
-        event: String,
-        other: String,
-        declaration: String,
-    },
+    /// A field marked `(id_part)` of a message that is no fact (C-2271).
+    IdPartOnNonFact { message: String, field: String },
     /// Two components of the set with one `component_name` (C-1039): the
     /// name seeds derived ids and routing.
     DuplicateName {
@@ -119,46 +102,54 @@ impl fmt::Display for MarkupError {
 impl std::error::Error for MarkupError {}
 
 impl MarkupError {
-    /// Its spec key (decision 14.157).
-    fn key(&self) -> AngzarrReason {
+    /// Its spec key (decision 14.157); `None` for what the spec keys no
+    /// reason for.
+    fn key(&self) -> Option<AngzarrReason> {
         use AngzarrReason as K;
         use MarkupError as E;
-        match self {
-            E::UnknownComponent { .. }
-            | E::UnknownState { .. }
-            | E::UnknownEmit { .. }
-            | E::UnknownRefusal { .. } => K::TypeReferenceUnresolved,
+        Some(match self {
+            E::Misplaced { .. } => K::TypeReferenceUnresolved,
             E::RootFieldType { .. } | E::RootOnNonInput { .. } | E::TwoRootFields { .. } => {
                 K::RootFieldUnusable
             }
-            E::UnownedAggregate { .. } => K::InputAggregateAbsent,
             E::UnsupportedKind { .. } => K::DescriptorNoKind,
             E::ComponentName { .. } => K::ComponentNameInvalid,
             E::NoEvent { .. } => K::EventHandlerNoEvent,
-            E::OverrideOnOwned { .. } => K::OverrideOnOwnedEvent,
+            E::TwoInputAggregates { .. } => K::TwoInputAggregates,
             E::EventFoldedTwice { .. } => K::EventFoldedTwice,
             E::EventWithoutSource { .. } => K::EventSourceUnknown,
             E::CommandAndFact { .. } => K::CommandAndFact,
-            E::ForeignRefusal { .. } | E::ForeignInput { .. } => K::OutsideAggregatePackage,
+            E::OutsidePackage { .. } => K::OutsideAggregatePackage,
             E::SendsNotInput { .. } => K::SendsNotInput,
             E::DuplicateName { .. } => K::DuplicateComponent,
             E::CommutingNotOwn { .. } => K::CommutingNotOwnEvent,
-            E::CommutingOneSided { .. } => K::CommutingOneSided,
-        }
+            E::AggregateName { .. } | E::IdPartOnNonFact { .. } => return None,
+        })
     }
 }
 
 impl Diagnostic for MarkupError {
     fn code(&self) -> &'static str {
-        self.key().as_str_name()
+        match self {
+            MarkupError::AggregateName { .. } => code!("aggregate-name"),
+            MarkupError::IdPartOnNonFact { .. } => code!("id-part-on-non-fact"),
+            _ => self.key().map_or("", |key| key.as_str_name()),
+        }
     }
 
     /// Its key's args, by the names the key declares, in their order.
     fn args(&self) -> Vec<(&'static str, Arg)> {
-        (self.key().args().iter())
-            .zip(self.values())
-            .map(|(name, value)| (*name, Arg::from(value.as_str())))
-            .collect()
+        match self {
+            MarkupError::AggregateName {
+                component,
+                aggregate,
+            } => texts![component, aggregate],
+            MarkupError::IdPartOnNonFact { message, field } => texts![message, field],
+            _ => (self.key().map_or(&[][..], |key| key.args()).iter())
+                .zip(self.values())
+                .map(|(name, value)| (*name, Arg::from(value.as_str())))
+                .collect(),
+        }
     }
 }
 
@@ -167,66 +158,44 @@ impl MarkupError {
     fn values(&self) -> Vec<&String> {
         use MarkupError as E;
         match self {
-            E::UnknownComponent {
-                message,
-                component: type_name,
-            }
-            | E::UnknownState {
-                component: message,
-                state: type_name,
-            }
-            | E::UnknownEmit {
-                command: message,
-                event: type_name,
-            }
-            | E::UnknownRefusal {
-                command: message,
-                refusal: type_name,
-            } => vec![message, type_name],
+            E::Misplaced { message, type_name } => vec![message, type_name],
             E::RootFieldType { message, field }
             | E::RootOnNonInput { message, field }
+            | E::IdPartOnNonFact { message, field }
             | E::TwoRootFields {
                 message,
                 other: field,
                 ..
             } => vec![message, field],
-            E::UnownedAggregate { policy, aggregate } => vec![policy, aggregate],
             E::UnsupportedKind { component, .. } | E::CommandAndFact { message: component } => {
                 vec![component]
             }
             E::ComponentName { component, name } => vec![component, name],
-            E::NoEvent { component, kind } => vec![component, kind],
-            E::OverrideOnOwned {
-                event,
+            E::AggregateName {
                 component,
                 aggregate,
-            } => vec![event, component, aggregate],
+            } => vec![component, aggregate],
+            E::NoEvent { component, kind } => vec![component, kind],
+            E::TwoInputAggregates {
+                component,
+                kind,
+                first,
+                second,
+            } => vec![component, kind, first, second],
             E::EventFoldedTwice {
                 event,
                 first,
                 second,
             } => vec![event, first, second],
             E::EventWithoutSource { component, event } => vec![component, event],
-            E::ForeignRefusal {
-                refusal: message,
-                package,
-                aggregate_package,
-                ..
-            }
-            | E::ForeignInput {
+            E::OutsidePackage {
                 message,
                 package,
                 aggregate_package,
-                ..
             } => vec![message, package, aggregate_package],
             E::SendsNotInput { component, sends } => vec![component, sends],
             E::DuplicateName { name, .. } => vec![name, name],
             E::CommutingNotOwn { event, other } => vec![event, other],
-            E::CommutingOneSided {
-                event,
-                other,
-                declaration,
-            } => vec![event, other, declaration],
         }
     }
 }
@@ -234,33 +203,15 @@ impl MarkupError {
 /// One value of every [`MarkupError`], each text field the name of the
 /// arg it fills.
 pub(super) fn samples() -> Vec<MarkupError> {
+    let mut samples = component_samples();
+    samples.extend(message_samples());
+    samples
+}
+
+/// One value of every [`MarkupError`] of a component.
+fn component_samples() -> Vec<MarkupError> {
     use MarkupError as E;
-    let mut samples = vec![
-        E::UnknownComponent {
-            message: text("message"),
-            component: text("type_name"),
-        },
-        E::UnknownState {
-            component: text("message"),
-            state: text("type_name"),
-        },
-        E::RootFieldType {
-            message: text("message"),
-            field: text("field"),
-        },
-        E::RootOnNonInput {
-            message: text("message"),
-            field: text("field"),
-        },
-        E::TwoRootFields {
-            message: text("message"),
-            field: text("first"),
-            other: text("field"),
-        },
-        E::UnownedAggregate {
-            policy: text("component"),
-            aggregate: text("aggregate"),
-        },
+    vec![
         E::UnsupportedKind {
             component: text("component"),
             kind: 0,
@@ -269,17 +220,17 @@ pub(super) fn samples() -> Vec<MarkupError> {
             component: text("message"),
             name: text("component_name"),
         },
+        E::AggregateName {
+            component: text("component"),
+            aggregate: text("aggregate"),
+        },
         E::NoEvent {
             component: text("component"),
             kind: text("component_kind"),
         },
-        E::OverrideOnOwned {
-            event: text("event_type"),
+        E::TwoInputAggregates {
             component: text("component"),
-            aggregate: text("aggregate"),
-        },
-        E::EventFoldedTwice {
-            event: text("event_type"),
+            kind: text("component_kind"),
             first: text("first"),
             second: text("second"),
         },
@@ -296,46 +247,50 @@ pub(super) fn samples() -> Vec<MarkupError> {
             second: text("second"),
             name: text("registered"),
         },
-        E::CommutingNotOwn {
-            event: text("event_type"),
-            other: text("other_type"),
-        },
-        E::CommutingOneSided {
-            event: text("event_type"),
-            other: text("other_type"),
-            declaration: text("declaration"),
-        },
-    ];
-    samples.extend(input_samples());
-    samples
+    ]
 }
 
-/// One value of every [`MarkupError`] of a `(command)` or `(fact)`.
-fn input_samples() -> Vec<MarkupError> {
+/// One value of every [`MarkupError`] of a message that a component names.
+fn message_samples() -> Vec<MarkupError> {
     use MarkupError as E;
     vec![
-        E::UnknownEmit {
-            command: text("message"),
-            event: text("type_name"),
+        E::Misplaced {
+            message: text("message"),
+            type_name: text("type_name"),
         },
-        E::UnknownRefusal {
-            command: text("message"),
-            refusal: text("type_name"),
+        E::RootFieldType {
+            message: text("message"),
+            field: text("field"),
+        },
+        E::RootOnNonInput {
+            message: text("message"),
+            field: text("field"),
+        },
+        E::TwoRootFields {
+            message: text("message"),
+            field: text("first"),
+            other: text("field"),
+        },
+        E::IdPartOnNonFact {
+            message: text("message"),
+            field: text("field"),
+        },
+        E::EventFoldedTwice {
+            event: text("event_type"),
+            first: text("first"),
+            second: text("second"),
         },
         E::CommandAndFact {
             message: text("message"),
         },
-        E::ForeignRefusal {
-            command: text("command"),
-            refusal: text("message"),
+        E::OutsidePackage {
+            message: text("message"),
             package: text("package"),
             aggregate_package: text("aggregate_package"),
         },
-        E::ForeignInput {
-            message: text("message"),
-            kind: text("kind"),
-            package: text("package"),
-            aggregate_package: text("aggregate_package"),
+        E::CommutingNotOwn {
+            event: text("event_type"),
+            other: text("other_type"),
         },
     ]
 }

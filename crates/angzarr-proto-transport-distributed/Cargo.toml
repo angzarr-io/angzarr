@@ -3,7 +3,7 @@ name = "angzarr-proto-transport-distributed"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "angzarr's distributed transport, io.angzarr.transport.distributed.v1: the coordinator, query, stream, edition-admin and DLQ-admin services as tonic stubs, the bus and dead-letter envelopes, CloudEvents and the distribution-only reason keys, a bearer interceptor for the clients, on angzarr-proto's messages"
+description = "angzarr's distributed transport, io.angzarr.transport.distributed.v1: the coordinator, query, stream, stream-admin and dead-letter-queue services as tonic stubs, the bus envelope and the distribution-only reason keys, a bearer interceptor for the clients, on angzarr-proto's messages"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 

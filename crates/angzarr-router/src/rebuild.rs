@@ -444,7 +444,7 @@ impl<S> Rebuilder<S> {
             self.apply_pages(state, std::slice::from_ref(page), cover, origin)?;
             return Ok(true);
         }
-        let Some(event) = crate::page_event(page) else {
+        let Some(event) = crate::stream_event(page) else {
             return Ok(false);
         };
         let Some(thunk) = self
@@ -475,16 +475,16 @@ mod rebuild_tests;
 
 /// Whether `page` is a tombstone (angzarr-ports'
 /// [`tombstone`](angzarr_ports::tombstone), what a purge leaves of a
-/// stream): its event a [`pb::StreamClosed`], its type matched as every
+/// stream): its event a [`pb::StreamDeleted`], its type matched as every
 /// incoming type is, by the fully-qualified name after the last `/`,
 /// whatever the prefix.
 pub(crate) fn is_tombstone(page: &pb::EventPage) -> bool {
     use prost::Name;
-    crate::page_event(page).is_some_and(|event| {
+    crate::stream_event(page).is_some_and(|event| {
         crate::type_name_from_url(&event.type_url)
-            .strip_prefix(pb::StreamClosed::PACKAGE)
+            .strip_prefix(pb::StreamDeleted::PACKAGE)
             .and_then(|name| name.strip_prefix('.'))
-            == Some(pb::StreamClosed::NAME)
+            == Some(pb::StreamDeleted::NAME)
     })
 }
 

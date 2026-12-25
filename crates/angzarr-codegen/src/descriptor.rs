@@ -1,8 +1,9 @@
 //! Each component's whole `ComponentDescriptor` (types.proto), generated at
 //! build time from its protos (decision 14.42): its name in an application
 //! (decision 14.87), the build's version as its rules version, and, in the arm
-//! of its kind (decision 14.78), what that kind has: an aggregate's name and
-//! state, a policy's and a projector's derived input aggregates. Types are
+//! of its kind (decision 14.78), what that kind has: an aggregate's name, state,
+//! commands, facts and events, an event handler's derived input aggregates, a
+//! policy's and a reactor's sends, a projector's and a reactor's entry. Types are
 //! named by their fully-qualified name, never a type URL (decision 14.101). The
 //! business process answers `ComponentService.Describe` with it unchanged; the
 //! coordinator validates it.
@@ -14,18 +15,18 @@
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
     AggregateDescriptor, CommandDescriptor, ComponentDescriptor, EventDescriptor, FactDescriptor,
-    PolicyDescriptor, ProjectorDescriptor, RootField, StateDescriptor,
+    PolicyDescriptor, ProjectorDescriptor, ReactorDescriptor, RootField, StateDescriptor,
 };
 use prost_reflect::prost::Message;
 use quote::quote;
 
 use crate::error::CodegenError;
-use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input};
+use crate::model::{self, Component, ComponentKind, Input};
 
 /// One component's generated descriptor.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Descriptor {
-    /// The component's anchor message, e.g. `orders.v1.OrderState`.
+    /// The component's marker message, e.g. `orders.v1.OrderAggregate`.
     pub component: String,
     /// `ComponentDescriptor.name`: the component's name in an application
     /// (its `component_name`, decision 14.87).
@@ -53,12 +54,12 @@ pub(crate) fn build(
     files: &[&str],
     rules_version: &str,
 ) -> Result<Vec<(Component, Descriptor)>, CodegenError> {
-    let components = model::components(descriptor_set, files, ALL_KINDS)?;
+    let components = model::components(descriptor_set, files)?;
     Ok(components
         .into_iter()
         .map(|component| {
             let descriptor = Descriptor {
-                component: component.anchor.full_name().to_string(),
+                component: component.marker.full_name().to_string(),
                 name: component.component_name.clone(),
                 encoded: encode(&component, rules_version),
             };
@@ -70,8 +71,8 @@ pub(crate) fn build(
 /// `component`'s `ComponentDescriptor`, encoded: its name and the build's
 /// version, and in the arm of its kind what that kind has.
 fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
-    // Its declared state, the type it is snapshotted as; none for one
-    // declaring none, which is never snapshotted (decision 14.170).
+    // What its Keeps names: an aggregate's state, the type it is snapshotted
+    // as, or a projector's or a reactor's entry (decision 14.170).
     let state = || {
         (component.state.as_ref()).map(|state| StateDescriptor {
             type_name: state.full_name().to_string(),
@@ -88,13 +89,16 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
         ComponentKind::Policy => Kind::Policy(PolicyDescriptor {
             input_aggregates: component.sources.clone(),
             sends: component.sends.clone(),
-            per_call: component.per_call.into(),
         }),
         ComponentKind::Projector => Kind::Projector(ProjectorDescriptor {
             input_aggregates: component.sources.clone(),
-            accepts_resequenced: component.accepts_resequenced,
-            keeps_position: component.keeps_position,
-            per_call: component.per_call.into(),
+            state: state(),
+        }),
+        ComponentKind::Reactor => Kind::Reactor(ReactorDescriptor {
+            input_aggregates: component.sources.clone(),
+            sends: component.sends.clone(),
+            idempotent: component.idempotent,
+            state: state(),
         }),
     };
     ComponentDescriptor {
@@ -128,8 +132,9 @@ fn commands(component: &Component) -> Vec<CommandDescriptor> {
         .collect()
 }
 
-/// An aggregate's facts, each with its emits and its root field (decisions
-/// 14.146, 14.150): what the coordinator checks a fact's answer by.
+/// An aggregate's facts, each with its emits, its root field and the fields
+/// that make its id (decisions 14.146, 14.150): what the coordinator checks a
+/// fact's answer by, and derives an id from.
 fn facts(component: &Component) -> Vec<FactDescriptor> {
     component
         .inputs
@@ -139,6 +144,7 @@ fn facts(component: &Component) -> Vec<FactDescriptor> {
             type_name: input.message.full_name().to_string(),
             emits: emits(input),
             root: root(input),
+            id_parts: input.id_parts.clone(),
         })
         .collect()
 }
@@ -158,8 +164,7 @@ fn root(input: &Input) -> Option<RootField> {
     })
 }
 
-/// An aggregate's events, each once, those it folds and those its inputs
-/// emit, each with the events it commutes with.
+/// An aggregate's events, each once, each with the events it commutes with.
 fn events(component: &Component) -> Vec<EventDescriptor> {
     component
         .events

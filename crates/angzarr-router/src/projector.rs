@@ -3,11 +3,10 @@
 //! `ProjectorService.Project` (decision 14.78): one projection instance
 //! per delivery folds every declared event page of one stream's run in
 //! order (the instance is reused across pages — spec C-0086), then an
-//! optional Finish packs it into the answer's projection, payload only
-//! (`ProjectResponse.projection`): the coordinator builds the Projection
-//! record (its cover, projector and position) and marks the run only on
+//! optional Finish packs it into the answer's entry
+//! (`ProjectResponse.state`): the coordinator marks the run only on
 //! this affirmative answer (decision 14.97). Without a Finish the answer
-//! carries no projection. Unlike the aggregate there is no prior-state
+//! carries none. Unlike the aggregate there is no prior-state
 //! rebuild, no snapshot, and no refusal path: an event with no registered
 //! handler is skipped with a warn; a run whose cover carries an undeclared
 //! aggregate never folds, though Finish still runs. There is no wildcard
@@ -16,13 +15,11 @@
 //! A TOMBSTONE ([`angzarr_ports::tombstone`], what a purge leaves of a
 //! stream) puts the projection back to its default, as it does an
 //! aggregate's state: what the run folded before it is gone and the events
-//! after it are the projection's alone. A projector that keeps state
-//! outside its projection (an external store) opts into being handed the
-//! tombstone by registering a handler for [`StreamClosed`]'s type name
-//! ([`ProjectorDispatch::on_event`]). One with no such handler skips it
-//! silently.
-//!
-//! [`StreamClosed`]: angzarr_ports::tombstone::StreamClosed
+//! after it are the projection's alone. It is then handed to the handler
+//! registered for [`StreamDeleted`](pb::StreamDeleted)'s type name
+//! ([`ProjectorDispatch::on_event`]), as the stream's end is to
+//! [`StreamEnded`](pb::StreamEnded)'s. A projector with no handler for one
+//! fails on it, UNIMPLEMENTED.
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,8 +39,8 @@ pub use crate::PageContext;
 pub type EventFn<P> =
     Box<dyn for<'a> Fn(&mut P, &Any, &PageContext<'a>) -> Result<(), HandlerError> + Send + Sync>;
 
-/// Packs the folded projection instance into the answer's projection
-/// payload. When absent, the answer carries none.
+/// Packs the folded projection instance into the answer's entry. When
+/// absent, the answer carries none.
 pub type FinishFn<P> =
     Box<dyn Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError> + Send + Sync>;
 
@@ -103,7 +100,7 @@ impl<P> ProjectorDispatch<P> {
     }
 
     /// Registers the finisher that packs the folded instance into the
-    /// answer's projection payload. Without it the answer carries none.
+    /// answer's entry. Without it the answer carries none.
     pub fn finish(
         mut self,
         thunk: impl Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError>
@@ -128,8 +125,8 @@ impl<P> ProjectorDispatch<P> {
     /// `ProjectorService.Project`: folds every page of the request's run
     /// into one projection instance, then runs the finisher, answering its
     /// payload (none without one). An undeclared aggregate folds nothing but
-    /// still finishes; an event type with no thunk, and a meta-event, are
-    /// skipped. It guards no envelope (decision 14.42): a request with no
+    /// still finishes; an event type with no thunk is skipped, but for the
+    /// stream's delete and its end, which fail UNIMPLEMENTED. It guards no envelope (decision 14.42): a request with no
     /// run is an empty one, and a run with no cover is read as one with an
     /// empty cover.
     pub fn dispatch(&self, req: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
@@ -157,8 +154,8 @@ impl<P> ProjectorDispatch<P> {
                     .handlers
                     .get(crate::type_name_from_url(&event_any.type_url))
                 else {
-                    if closes {
-                        continue;
+                    if let Some(unwritten) = crate::unwritten(event_any) {
+                        return Err(unwritten);
                     }
                     // Parity with the Go engine's projectorLogger.Warn.
                     tracing::warn!(
@@ -184,13 +181,13 @@ impl<P> ProjectorDispatch<P> {
             }
         }
 
-        let projection = match self.finish.as_ref() {
+        let state = match self.finish.as_ref() {
             Some(finish) => Some(call_handler(|| finish(&mut projection, events))?),
             None => None,
         };
         Ok(cpb::ProjectResponse {
-            projection,
-            preview: None,
+            state,
+            ..cpb::ProjectResponse::default()
         })
     }
 }

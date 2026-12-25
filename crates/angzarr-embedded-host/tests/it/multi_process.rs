@@ -261,7 +261,6 @@ impl Seating {
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: vec!["table".to_string()],
                 sends: vec![SIT_DOWN.to_string()],
-                per_call: 0,
             })),
         }
     }
@@ -454,14 +453,21 @@ async fn position(app: &App<Arc<SqliteStore>>, handler: &str) -> u64 {
     app.store().position(key).await.expect("read")
 }
 
-/// The id `component` derives for its first output to the table's event
-/// at `sequence`.
+/// The id `component` derives for the `SitDown` it sends the player for the
+/// table's event at `sequence`.
 fn derived(component: &str, sequence: u64) -> Uuid {
     let trigger = EventRef {
         stream: Some(cover("table")),
         sequence: Some(Sequence::at(sequence)),
     };
-    ids::reaction_id(&trigger, component, 0).expect("a well-formed trigger")
+    let player = cover("player");
+    let sit_down = ids::Placed {
+        aggregate: &player.aggregate,
+        root: player.root.as_ref().expect("a root"),
+        type_name: SIT_DOWN,
+        place: 0,
+    };
+    ids::reaction_id(&trigger, component, sit_down).expect("a well-formed trigger")
 }
 
 // ------------------------------------------------------- a. aggregates

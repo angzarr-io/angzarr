@@ -180,7 +180,6 @@ impl Diagnostic for Malformed {
                     UuidError::Text => "text",
                     UuidError::AggregateContainsColon => "aggregate-contains-colon",
                     UuidError::MissingCause => "missing-cause",
-                    UuidError::EmptyEdition => "empty-edition",
                     UuidError::EmptyComponent => "empty-component",
                 };
                 vec![("reason", reason.into())]
@@ -457,7 +456,7 @@ fn identity_checked(body: &Body, id: Option<&Uuid>) -> Result<(), Malformed> {
     }
     if let Some(produced) = body.produced() {
         let cause = produced.causation.clone().unwrap_or_default();
-        ids::reaction_id(&cause, &produced.component, 0).map_err(Malformed::BadCause)?;
+        ids::trigger_key(&cause, &produced.component).map_err(Malformed::BadCause)?;
         if id.is_none() {
             return Err(Malformed::ProducedWithoutId);
         }

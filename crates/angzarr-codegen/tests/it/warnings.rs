@@ -36,14 +36,12 @@ fn a_policy_missing_an_end_of_its_generation_is_named_as_skipped() {
 
 const HALFWAY: &str = "halfway/v1/halfway.proto";
 
-/// A policy of several sources (decision 14.118) is generated only where
-/// each of them is: its adapter names every source's events, so one whose
-/// second source is another crate's (`returns`) is skipped, never judged by
-/// its first alone. Judged by its first, it was registered, naming an
-/// adapter the generation never emitted, and the build skipping it named
-/// no missing source.
+/// A policy following an event of another crate's aggregate (`returns`) is
+/// skipped, never registered: registered, it named an adapter that the
+/// generation never emitted. The build is told of the event and of the
+/// aggregate it is missing.
 #[test]
-fn a_policy_missing_any_source_of_its_generation_is_skipped_and_not_registered() {
+fn a_policy_missing_the_source_of_its_generation_is_skipped_and_not_registered() {
     let set = common::descriptors(&[HALFWAY]);
     let domain = [("halfway.returns.v1", "::returns::domain")];
     let adapters = angzarr_codegen::adapters_with(&set, &[HALFWAY], &[], &domain).unwrap();
@@ -53,17 +51,22 @@ fn a_policy_missing_any_source_of_its_generation_is_skipped_and_not_registered()
     assert!(!register.contains("to_inventory"), "{register}");
     assert_eq!(
         skipped(&[HALFWAY]),
-        [Warning::PolicySkipped {
-            policy: "halfway.v1.ToInventory".to_string(),
-            aggregate: "returns".to_string(),
-        }]
+        [
+            Warning::EventElsewhere {
+                handler: "halfway.v1.ToInventory".to_string(),
+                event: "halfway.returns.v1.ReturnReceived".to_string(),
+            },
+            Warning::PolicySkipped {
+                policy: "halfway.v1.ToInventory".to_string(),
+                aggregate: "returns".to_string(),
+            }
+        ]
     );
 }
 
-/// An application listing a policy of several sources and only some of
-/// them is told of each source it lacks, the second as the first.
+/// An application listing a policy and not its source is told of it.
 #[test]
-fn an_application_lacking_any_source_of_a_policy_it_lists_is_told() {
+fn an_application_lacking_the_source_of_a_policy_it_lists_is_told() {
     let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: order\

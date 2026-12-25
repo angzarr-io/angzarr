@@ -37,7 +37,7 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
 
 /// The account's rules, as the kernel routes by them.
 fn routes() -> angzarr_coordinator_base::Routes {
-    angzarr_coordinator_base::Routes::of(account_upcaster().descriptor().rules)
+    angzarr_coordinator_base::Routes::of(account_upcaster().rules())
 }
 
 /// `pages`, lent to [`angzarr_coordinator_base::upcast_pages`] through `port`, routed
@@ -416,7 +416,7 @@ fn a_chain_is_followed_by_type_whatever_the_order_rules_are_registered_in() {
         .rule::<account::v0::Credited, account::v9::Bonus>(|c| {
             Ok(account::v9::Bonus { cents: c.euros })
         })
-        .on_event("toy.account.v9.Bonus", &["toy.account.v9.Bonus"], |any| {
+        .on_event("toy.account.v9.Bonus", "toy.account.v9.Bonus", |any| {
             Ok(any.clone())
         });
     assert_eq!(
@@ -619,7 +619,10 @@ fn described(upcaster: &Upcaster) -> crate::v1::ComponentDescriptor {
         name: "account".to_string(),
         rules_version: "v2".to_string(),
         kind: Some(crate::v1::component_descriptor::Kind::Upcaster(
-            upcaster.descriptor(),
+            crate::v1::UpcasterDescriptor {
+                component: "account".to_string(),
+                rules: upcaster.rules(),
+            },
         )),
     }
 }

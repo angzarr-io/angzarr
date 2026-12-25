@@ -66,10 +66,7 @@ fn event(n: u8) -> Event {
 /// A typed page at `sequence`, its event `event(n)`.
 fn page(sequence: u64, n: u8) -> Page {
     Page {
-        sequence: Some(Sequence {
-            sequence,
-            ..Sequence::default()
-        }),
+        sequence: Some(Sequence { sequence }),
         meta: None,
         body: Some(PageBody::Event(Message::new(Event::type_url(), event(n)))),
     }
@@ -100,10 +97,7 @@ async fn on_the_server_a_typed_page_is_the_event_pages_protobuf_encoded_once() {
         .expect("the stream");
     let raw = held.get_raw_message(1).await.expect("the message");
     let expected = EventPage {
-        sequence: Some(Sequence {
-            sequence: 0,
-            ..Sequence::default()
-        }),
+        sequence: Some(Sequence { sequence: 0 }),
         meta: None,
         body: Some(angzarr_proto::v1::event_page::Body::Event(Any {
             type_url: Event::type_url(),

@@ -10,12 +10,22 @@ package buyin.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message BuyInState {
+message BuyIn {
   option (io.angzarr.v1.component) = {
     component_name: "buyin"
     aggregate: {aggregate: "buyin"}
   };
+  message Takes {
+    RecordSeatRequested record_seat_requested = 1;
+    RecordHeld record_held = 2;
+    RecordHoldRefused record_hold_refused = 3;
+  }
+  message Keeps {
+    BuyInState buy_in_state = 1;
+  }
+}
 
+message BuyInState {
   bool started = 1;
   int64 held = 2;
   bool failed = 3;
@@ -27,10 +37,10 @@ message BuyInState {
 
 // The table was asked for a seat: starts the buy-in.
 message RecordSeatRequested {
-  option (io.angzarr.v1.fact) = {
-    component: "buyin.v1.BuyInState"
-    emits: ["buyin.v1.BuyInStarted"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    BuyInStarted buy_in_started = 1;
+  }
 
   bytes wallet = 1;
   int64 cents = 2;
@@ -39,29 +49,26 @@ message RecordSeatRequested {
 
 // The wallet holds the stake.
 message RecordHeld {
-  option (io.angzarr.v1.fact) = {
-    component: "buyin.v1.BuyInState"
-    emits: ["buyin.v1.BuyInHeld"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    BuyInHeld buy_in_held = 1;
+  }
 
   int64 cents = 1;
 }
 
 // The wallet refused to hold the stake.
 message RecordHoldRefused {
-  option (io.angzarr.v1.fact) = {
-    component: "buyin.v1.BuyInState"
-    emits: ["buyin.v1.BuyInFailed"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    BuyInFailed buy_in_failed = 1;
+  }
 
   int64 short = 1;
 }
 
 // Folded by the buy-in, and translated into a Hold by BuyInWallet.
 message BuyInStarted {
-  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
-  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInWalletPolicy"};
-
   bytes wallet = 1;
   int64 cents = 2;
   bytes table = 3;
@@ -69,37 +76,43 @@ message BuyInStarted {
 
 // Folded by the buy-in, and translated into a CaptureHeld by BuyInWallet.
 message BuyInHeld {
-  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
-  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInWalletPolicy"};
-
   bytes wallet = 1;
   int64 cents = 2;
   bytes table = 3;
 }
 
 message BuyInFailed {
-  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
-
   int64 short = 1;
 }
 
 // The table a player asks for a seat at, naming the wallet that funds it.
-message TableState {
+message Table {
   option (io.angzarr.v1.component) = {
     component_name: "table"
     aggregate: {aggregate: "table"}
   };
+  message Takes {
+    JoinTable join_table = 1;
+    SeatPlayer seat_player = 2;
+  }
+  message Keeps {
+    TableState table_state = 1;
+  }
+}
 
+message TableState {
   uint32 requests = 1;
   uint32 seated = 2;
 }
 
 message JoinTable {
-  option (io.angzarr.v1.command) = {
-    component: "buyin.v1.TableState"
-    emits: ["buyin.v1.SeatRequested"]
-    refuses: ["buyin.v1.TableFull"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    SeatRequested seat_requested = 1;
+  }
+  message Refuses {
+    TableFull table_full = 1;
+  }
 
   bytes wallet = 1;
   int64 cents = 2;
@@ -110,11 +123,13 @@ message JoinTable {
 // What WalletTable sends the table once the wallet captures the stake:
 // refused when the table is full.
 message SeatPlayer {
-  option (io.angzarr.v1.command) = {
-    component: "buyin.v1.TableState"
-    emits: ["buyin.v1.Seated"]
-    refuses: ["buyin.v1.TableFull"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Seated seated = 1;
+  }
+  message Refuses {
+    TableFull table_full = 1;
+  }
 
   int64 cents = 1;
 }
@@ -127,16 +142,11 @@ message TableFull {
 // Folded by the table, and translated into the buy-in's
 // RecordSeatRequested by TableBuyIn.
 message SeatRequested {
-  option (io.angzarr.v1.event) = {component: "buyin.v1.TableState"};
-  option (io.angzarr.v1.event) = {component: "buyin.v1.TableBuyInPolicy"};
-
   bytes wallet = 1;
   int64 cents = 2;
   bytes buy_in = 3;
 }
 
 message Seated {
-  option (io.angzarr.v1.event) = {component: "buyin.v1.TableState"};
-
   int64 cents = 1;
 }

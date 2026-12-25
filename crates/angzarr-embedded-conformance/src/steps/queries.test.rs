@@ -33,6 +33,7 @@ use tokio::runtime::Runtime;
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::{Request, Status};
 
+use crate::tests::answer::Answered;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::bare;
 use crate::tests::world::Coordinator as World;
@@ -110,12 +111,18 @@ fn query_of(w: &mut World, cover: Cover, selection: Option<query::Selection>) {
         let request = Request::new(Query {
             cover: Some(cover),
             selection,
-            correlation_id: None,
         });
         let books = edge.get_events(request).await?.into_inner();
         books.collect::<Result<Vec<EventBook>, Status>>().await
     });
     w.queried.answered = Some(answered);
+}
+
+/// What a query of all events of `cover` is refused with.
+pub(crate) fn refused_query(w: &mut World, cover: Cover) -> Answered {
+    query_of(w, cover, None);
+    let answered = w.queried.answered.take().expect("a query");
+    Answered::of_status(&answered.expect_err("the query is refused"))
 }
 
 /// The last query's books.
@@ -234,12 +241,25 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     then(
-        r"^the result carries an? (\w+) event at sequence (\d+)$",
+        r"^the result carries an? (\w+) event at sequence (\d+), and no (\w+)$",
         |w, c| {
             carries_event_at(w, c.arg(0), c.arg(1));
+            let all = pages(w);
+            let old = (all.iter())
+                .filter_map(angzarr_embedded::angzarr_router::page_event)
+                .find(|event| bare(event) == c.text(2));
+            assert_eq!(old, None);
             done()
         },
     ),
+    then(r"^the stored event is still an? (\w+)$", |w, c| {
+        let stored = w.pages(&w.order());
+        let stored = (stored.iter())
+            .filter_map(angzarr_embedded::angzarr_router::page_event)
+            .map(bare);
+        assert_eq!(stored.collect::<Vec<_>>(), [c.text(0)]);
+        done()
+    }),
     then(
         r#"^the result carries order "([\w-]+)"'s events as stored$"#,
         |w, c| {
@@ -291,6 +311,8 @@ fn holds_no_registration(w: &mut World, aggregate: String) {
 
 /// The events are written when the times they were recorded at are given.
 fn order_with_events(w: &mut World, last: u64) {
+    // A stream of its own: a scenario may name another.
+    w.speak_of("the aggregate");
     w.queried.untimed = Some((w.order(), last));
 }
 

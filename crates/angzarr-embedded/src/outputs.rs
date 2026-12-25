@@ -14,10 +14,9 @@
 use std::marker::PhantomData;
 
 use angzarr_proto::ids::{compute_root, UuidError};
-use angzarr_proto::v1::{Sequence, Uuid};
-use coded_diagnostic::Report;
+use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, DeleteStreamRequest, Sequence, Uuid};
 
-use super::markup::{pack_message, Context, DomainMessage, Failed};
+use super::markup::{pack_message, Bug, Context, DomainMessage, Failed, IntoBug};
 
 /// What a policy declares it sends: its generated marker `M` implements
 /// `Sends<C>` for each command or fact its `sends` lists, so a reaction
@@ -57,7 +56,7 @@ pub trait SentCommand: Sendable {}
 pub trait Rooted: Sendable {
     /// The root its field names: a natural key's
     /// `compute_root(the type's aggregate, the key)`, or a UUID field's value.
-    fn root(&self) -> Result<Uuid, UuidError>;
+    fn root(&self) -> Result<Uuid, RootError>;
 }
 
 /// A command or fact type marking no root field: its sender names the
@@ -66,6 +65,14 @@ pub trait Unrooted: Sendable {
     /// Its aggregate's root type: one per aggregate.
     type Root: AggregateRoot;
 }
+
+/// A fact type that any aggregate may take: its sender names the aggregate and
+/// the stream, by a root of that aggregate ([`Outputs::send_to_any`]).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a fact that any aggregate may take",
+    label = "taken by its own aggregate alone"
+)]
+pub trait SharedFact: DomainMessage {}
 
 /// A root of one aggregate's streams, built from a UUID or from a natural
 /// key under that aggregate: generated, one type per aggregate, so another
@@ -86,39 +93,118 @@ pub trait AggregateRoot: Sized {
     }
 }
 
-/// The natural key `key`'s root under `aggregate`: what a generated
-/// [`Rooted::root`] of a `string` root field answers.
-pub fn natural_root(aggregate: &str, key: &str) -> Result<Uuid, UuidError> {
-    compute_root(aggregate, key)
+/// What a generated [`Rooted::root`] of a `string` root field answers: `key`'s
+/// root under `aggregate`.
+///
+/// # Errors
+///
+/// [`RootError::Empty`] for an empty `key`, `C`'s field `field`; and
+/// [`RootError::Underived`].
+pub fn natural_root<C: DomainMessage>(
+    aggregate: &str,
+    field: &str,
+    key: &str,
+) -> Result<Uuid, RootError> {
+    if key.is_empty() {
+        return Err(RootError::empty::<C>(field));
+    }
+    compute_root(aggregate, key).map_err(|error| RootError::Underived {
+        input_type: <C::Wire as prost::Name>::full_name(),
+        ext_err_txt: error.to_string(),
+    })
 }
 
-/// An output whose root could not be derived from its `(root)` field: a
-/// bug of the reaction (a natural key under an aggregate name holding
-/// `':'`, which no registered aggregate has).
+/// What a generated [`Rooted::root`] of a UUID root field answers: `uuid`.
+///
+/// # Errors
+///
+/// [`RootError::Empty`] for an empty `uuid`, `C`'s field `field`.
+pub fn uuid_root<C: DomainMessage>(field: &str, uuid: &Uuid) -> Result<Uuid, RootError> {
+    match uuid.value.is_empty() {
+        true => Err(RootError::empty::<C>(field)),
+        false => Ok(uuid.clone()),
+    }
+}
+
+/// Why a `(root)` field names no stream: the reaction's bug, and nothing is
+/// sent.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct UnderivedRoot {
-    /// The output's type, by full name.
-    pub input_type: String,
-    /// Why, as angzarr-proto's `ids` says it.
-    pub ext_err_txt: String,
+pub enum RootError {
+    /// It is empty, and every empty key would name one and the same stream:
+    /// `ANGZARR_REASON_ROOT_FIELD_EMPTY`.
+    Empty {
+        /// The message, by full name.
+        message: String,
+        /// Its field.
+        field: String,
+    },
+    /// A natural key under an aggregate name holding `':'`, which no
+    /// registered aggregate has.
+    Underived {
+        /// The message, by full name.
+        input_type: String,
+        /// Why, as angzarr-proto's `ids` says it.
+        ext_err_txt: String,
+    },
 }
 
-impl std::fmt::Display for UnderivedRoot {
+impl RootError {
+    /// `C`'s field `field` is empty.
+    fn empty<C: DomainMessage>(field: &str) -> RootError {
+        RootError::Empty {
+            message: <C::Wire as prost::Name>::full_name(),
+            field: field.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for RootError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         coded_diagnostic::display(self, f)
     }
 }
 
-impl coded_diagnostic::Diagnostic for UnderivedRoot {
+impl std::error::Error for RootError {}
+
+impl coded_diagnostic::Diagnostic for RootError {
     fn code(&self) -> &str {
-        coded_diagnostic::code!("underived-root")
+        match self {
+            RootError::Empty { .. } => AngzarrReason::RootFieldEmpty.as_str_name(),
+            RootError::Underived { .. } => coded_diagnostic::code!("underived-root"),
+        }
     }
 
     fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
-        vec![
-            ("input_type", self.input_type.as_str().into()),
-            ("ext_err_txt", self.ext_err_txt.as_str().into()),
-        ]
+        match self {
+            RootError::Empty { message, field } => vec![
+                (reason_args::MESSAGE, message.as_str().into()),
+                (reason_args::FIELD, field.as_str().into()),
+            ],
+            RootError::Underived {
+                input_type,
+                ext_err_txt,
+            } => vec![
+                ("input_type", input_type.as_str().into()),
+                ("ext_err_txt", ext_err_txt.as_str().into()),
+            ],
+        }
+    }
+}
+
+/// An empty field keeps its reason as the bug's own; the other is a bug under
+/// its code.
+impl IntoBug for RootError {
+    fn into_bug(self) -> Bug {
+        let args = angzarr_coordinator_base::flat_args(&self);
+        match self {
+            RootError::Empty { .. } => Bug::from_error(super::route::spec_coded(
+                AngzarrReason::RootFieldEmpty,
+                args,
+            )),
+            RootError::Underived { .. } => {
+                Bug::coded(coded_diagnostic::Diagnostic::code(&self), args)
+            }
+        }
     }
 }
 
@@ -128,7 +214,7 @@ impl coded_diagnostic::Diagnostic for UnderivedRoot {
 pub struct Outputs<M> {
     sent: Vec<Sent>,
     /// The first root that could not be derived, if any.
-    failed: Option<UnderivedRoot>,
+    failed: Option<RootError>,
     declared: PhantomData<fn() -> M>,
 }
 
@@ -218,6 +304,48 @@ impl<M> Outputs<M> {
         self.push(root.uuid().clone(), &command, Some(expected))
     }
 
+    /// These outputs and `fact`, of a type that any aggregate may take, sent
+    /// to `root`, a root of the aggregate it is for.
+    pub fn send_to_any<R, C>(mut self, root: R, fact: C) -> Self
+    where
+        R: AggregateRoot,
+        M: Sends<C>,
+        C: SharedFact,
+    {
+        self.sent.push(Sent {
+            aggregate: R::AGGREGATE,
+            root: root.uuid().clone(),
+            payload: pack_message(&fact),
+            fact: true,
+            expected: None,
+        });
+        self
+    }
+
+    /// These outputs and the delete of the stream at `root`.
+    pub fn delete<R>(mut self, root: R) -> Self
+    where
+        R: AggregateRoot,
+        M: Sends<DeleteStreamRequest>,
+    {
+        let request = DeleteStreamRequest {
+            stream: Some(Cover {
+                aggregate: R::AGGREGATE.to_string(),
+                root: Some(root.uuid().clone()),
+                edition: None,
+            }),
+            ..DeleteStreamRequest::default()
+        };
+        self.sent.push(Sent {
+            aggregate: R::AGGREGATE,
+            root: root.uuid().clone(),
+            payload: super::pack(&request),
+            fact: false,
+            expected: None,
+        });
+        self
+    }
+
     /// Whether nothing is sent.
     pub fn is_empty(&self) -> bool {
         self.sent.is_empty()
@@ -228,9 +356,9 @@ impl<M> Outputs<M> {
     /// its type declares, in order: a reaction's answer, and a refusal
     /// callback's (decision 14.140). Or why a root could not be derived: a
     /// bug of the reaction.
-    pub fn into_outputs(self) -> Result<Vec<angzarr_router::cpb::Output>, Report> {
+    pub fn into_outputs(self) -> Result<Vec<angzarr_router::cpb::Output>, RootError> {
         if let Some(error) = self.failed {
-            return Err(Report::of(&error));
+            return Err(error);
         }
         Ok((self.sent.into_iter())
             .map(|sent| angzarr_router::cpb::Output {
@@ -245,10 +373,7 @@ impl<M> Outputs<M> {
     fn rooted<C: Rooted>(self, input: &C, expected: Option<Sequence>) -> Self {
         match input.root() {
             Ok(root) => self.push(root, input, expected),
-            Err(error) => self.fail(UnderivedRoot {
-                input_type: <C::Wire as prost::Name>::full_name(),
-                ext_err_txt: error.to_string(),
-            }),
+            Err(error) => self.fail(error),
         }
     }
 
@@ -263,7 +388,7 @@ impl<M> Outputs<M> {
         self
     }
 
-    fn fail(mut self, error: UnderivedRoot) -> Self {
+    fn fail(mut self, error: RootError) -> Self {
         self.failed.get_or_insert(error);
         self
     }

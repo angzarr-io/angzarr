@@ -175,9 +175,7 @@ async fn catch_up_once(path: &Path) -> (Duration, u64, u64) {
                 rules_version: "1".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: vec![aggregate::AGGREGATE.to_string()],
-                    accepts_resequenced: false,
-                    keeps_position: false,
-                    per_call: 0,
+                    state: None,
                 })),
             },
             counting.clone(),

@@ -274,7 +274,17 @@ async fn a_policys_produced_command_is_handled_by_handle() {
         sequence: Some(Sequence::at(0)),
     };
     let component = "saga-hall-table";
-    let id = ids::reaction_id(&cause, component, 0).expect("a well-formed cause");
+    let id = ids::reaction_id(
+        &cause,
+        component,
+        ids::Placed {
+            aggregate: &cover(7).aggregate,
+            root: cover(7).root.as_ref().expect("a root"),
+            type_name: angzarr_embedded::type_name(SEAT),
+            place: 0,
+        },
+    )
+    .expect("a well-formed cause");
     let book = CommandBook {
         cover: Some(cover(7)),
         page: Some(CommandPage {

@@ -5,11 +5,8 @@
 
 use crate::domain::*;
 
-/// The projection the methods update.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultLedgerView {
-    pub state: crate::wire::LedgerView,
-}
+pub struct DefaultLedgerView;
 
 impl LedgerView for DefaultLedgerView {
     async fn posted(&mut self, _event: &Posted, _ctx: &ProjectionContext) -> Result<(), Bug> {

@@ -110,7 +110,7 @@ fn test_a_policy_only_adapter_names_its_source_by_its_domain_layer() {
     assert!(adapters.contains("usecrate::domain::*;"), "{adapters}");
 }
 
-/// A policy whose source no aggregate of the descriptor set owns fails the
+/// A policy whose event no aggregate of the descriptor set emits fails the
 /// generation: skipped, the wiring crate would compile and register less
 /// than it says.
 #[test]
@@ -122,9 +122,9 @@ fn test_a_policy_only_generation_refuses_an_end_no_component_owns() {
     let refused = policies(&descriptors(ORPHAN), ORPHAN, DOMAIN, "1.0.0").unwrap_err();
     assert_eq!(
         refused,
-        CodegenError::Markup(MarkupError::UnownedAggregate {
-            policy: "wiring.orphan.v1.ElsewherePolicy".to_string(),
-            aggregate: "elsewhere".to_string(),
+        CodegenError::Markup(MarkupError::EventWithoutSource {
+            component: "wiring.orphan.v1.ElsewherePolicy".to_string(),
+            event: "wiring.orphan.v1.SomethingHappened".to_string(),
         })
     );
 }

@@ -28,20 +28,17 @@ fn an_aggregate_declaring_no_state_takes_no_snapshot() {
     assert_eq!(registry.catalog().state("lamp"), None);
 }
 
-/// The default restore refuses a snapshot, naming the anchor, so a stream
-/// holding one (an earlier build offered it) does not resume from it: the
-/// snapshot is unreadable.
+/// The default restore refuses a snapshot, naming the anchor (a lamp's holds
+/// nothing), so a stream holding one (an earlier build offered it) does not
+/// resume from it: the snapshot is unreadable.
 #[test]
 fn the_default_restore_refuses_a_snapshot() {
     let registry = registry();
-    let refused = State::restore(
-        &mut <adapters::Lamp>::default(),
-        wire::LampState { on: true },
-    );
+    let refused = State::restore(&mut <adapters::Lamp>::default(), ());
     assert_eq!(
         refused,
         Err(Report::of(&NotSnapshotted {
-            anchor: "surface.v1.LampState".to_string()
+            anchor: "google.protobuf.Empty".to_string()
         }))
     );
     assert_eq!(
@@ -51,7 +48,7 @@ fn the_default_restore_refuses_a_snapshot() {
 
     let snapshot = Snapshot {
         sequence: Some(Sequence::at(0)),
-        state: Some(pack(&wire::LampState { on: true })),
+        state: Some(pack(&wire::LegacySwitchedOn { lit: true })),
         rules_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     let cover = stream::<adapters::Lamp>().cover().clone();
@@ -87,7 +84,7 @@ impl Lamp for Flickering {
 }
 
 /// The generated adapter is generic over its implementation, its first
-/// (`DefaultLamp`) by default (Scheme A): another implementation of the
+/// (`DefaultLamp`) by default: another implementation of the
 /// interface registers by the generated `register_lamp`, under the same
 /// generated descriptor and through the same adapter, and decides in its
 /// place, with no generated code edited.
@@ -303,8 +300,8 @@ mod upcast {
     fn the_upcaster_registered_is_checked() {
         let mut registry = registry();
         let dead_end = Upcaster::new("lamp-upcaster", "lamp").rule(
-            |_old: wire::LegacySwitchedOn| -> Result<wire::LampState, Report> {
-                Ok(wire::LampState::default())
+            |_old: wire::LegacySwitchedOn| -> Result<wire::BuyInFailed, Report> {
+                Ok(wire::BuyInFailed::default())
             },
         );
         assert!(
@@ -326,15 +323,16 @@ mod upcast {
     fn sidecar_registry() -> angzarr_embedded::Registry {
         let mut registry = registry();
         let component = registry.catalog().component_name("lamp").unwrap();
+        let rules = upcaster().rules();
         let description = registry
             .upcast_sidecar("lamp", "lamp-sidecar", upcaster())
             .unwrap();
         description
             .replace(angzarr_embedded::v1::ComponentDescriptor {
-                name: component,
+                name: component.clone(),
                 rules_version: "s1".to_string(),
                 kind: Some(angzarr_embedded::v1::component_descriptor::Kind::Upcaster(
-                    upcaster().descriptor(),
+                    angzarr_embedded::v1::UpcasterDescriptor { component, rules },
                 )),
             })
             .unwrap();

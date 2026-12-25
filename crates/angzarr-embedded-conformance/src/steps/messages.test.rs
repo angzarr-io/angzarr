@@ -30,6 +30,8 @@ pub(crate) struct Said {
     message: Option<Input>,
     /// The copies being decided at one moment.
     copies: Vec<Input>,
+    /// What the message, the query or the subscription was refused with.
+    told: Option<Answered>,
     /// How often the order's business logic had been asked.
     asked: usize,
     /// How many events its stream held.
@@ -47,6 +49,46 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         }
         done()
     }),
+    given(r#"^order "([\w-]+)" holds events$"#, |w, c| {
+        let cover = w.cover("order", c.text(0));
+        w.write(&cover, &["OrderCreated", "ItemAdded"]);
+        done()
+    }),
+    when(
+        r#"^a client sends (an? .+) whose stream is order "([\w-]+)" in the edition "([^"]+)"$"#,
+        |w, c| {
+            let cover = Cover {
+                edition: Some(c.arg(2)),
+                ..w.cover("order", c.text(1))
+            };
+            Box::pin(async move { sends_in_an_edition(w, c.text(0), cover).await })
+        },
+    ),
+    then(
+        r"^the call fails INVALID_ARGUMENT, naming the edition field, and saying that the edition is unknown$",
+        |w, _| {
+            let answer = w.said.told.take().expect("a refusal");
+            assert_eq!(
+                answer.status(),
+                Some(status("INVALID_ARGUMENT")),
+                "{answer:?}"
+            );
+            let reason = answer.reason().expect("a reason");
+            assert!(reason.ends_with("unknown-edition"), "{answer:?}");
+            assert_eq!(answer.arg("edition"), Some("what-if"), "{answer:?}");
+            done()
+        },
+    ),
+    // The query and the subscription were refused before either opened, so
+    // neither was answered an event.
+    then(
+        r"^nothing is recorded, and no event is answered$",
+        |w, _| {
+            assert_eq!(w.store_covers("order"), [w.order()]);
+            assert_eq!(w.pages(&w.order()).len(), 2);
+            done()
+        },
+    ),
     given(r"^its next event will be at sequence (\d+)$", |w, c| {
         assert_eq!(w.pages(&w.order()).len(), c.arg::<usize>(0));
         done()
@@ -228,6 +270,77 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r"^AddItem's type is declared COMMUTATIVE, and ItemAdded is declared to commute with itself$",
+        |w, _| {
+            declares(w, "AddItem", "COMMUTATIVE");
+            w.business("order").commutes("ItemAdded", &["ItemAdded"]);
+            done()
+        },
+    ),
+    given(
+        r#"^three clients have each read order "([\w-]+)" as it is, its next event to be at sequence (\d+)$"#,
+        |w, c| {
+            assert_eq!(
+                w.pages(&w.cover("order", c.text(0))).len(),
+                c.arg::<usize>(1)
+            );
+            done()
+        },
+    ),
+    when(
+        r"^each of the three sends it an AddItem command that states sequence (\d+)$",
+        |w, c| {
+            Box::pin(async move {
+                let cover = w.order();
+                for _ in 0..3 {
+                    let message = message(w, "a client's AddItem command", &cover, Some(c.arg(0)));
+                    w.handle(message).await;
+                }
+            })
+        },
+    ),
+    then(
+        r"^all three are accepted, their ItemAdded events recorded at sequences (\d+), (\d+) and (\d+)$",
+        |w, c| {
+            let recorded: Vec<u64> = (w.handled.iter())
+                .flat_map(|(_, one)| sequences(one))
+                .collect();
+            assert_eq!(recorded, [c.arg::<u64>(0), c.arg(1), c.arg(2)]);
+            done()
+        },
+    ),
+    given(
+        r#"^a client's AddItem command "([^"]+)" for order "([\w-]+)" that carries no correlation$"#,
+        |w, c| {
+            let cover = w.cover("order", c.text(1));
+            let mut message = message(w, "a client's AddItem command", &cover, None);
+            if let Some(page) = command_page_of(&mut message) {
+                page.command_id = c.text(0).parse().ok();
+                page.correlation_id = None;
+            }
+            w.said.message = Some(message);
+            done()
+        },
+    ),
+    when(
+        r#"^it is given to the business logic of the aggregate "order"$"#,
+        |w, _| {
+            Box::pin(async move {
+                let message = w.said.message.clone().expect("a message");
+                sends(w, message).await;
+            })
+        },
+    ),
+    then(
+        r#"^the correlation that it is told is "([^"]+)", the command's own id$"#,
+        |w, c| {
+            let mut told = last(w).input().expect("a message");
+            let page = command_page_of(&mut told).expect("a command");
+            assert_eq!(page.correlation_id, c.text(0).parse().ok());
+            done()
+        },
+    ),
     when(
         r#"^(a client|a reactor) sends order "([\w-]+)" an AddItem command that states sequence (\d+), (?:and|though) (.+)$"#,
         |w, c| {
@@ -368,7 +481,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^nothing of the message is recorded, and no letter is kept$",
+        r"^nothing of the message is recorded, and no dead letter is kept$",
         |w, _| {
             nothing_of_it(w);
             assert_eq!(w.letters(), []);
@@ -482,7 +595,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^(one alert is|two alerts are) raised naming "([\w-]+)", and nothing is recorded, and no letter is kept$"#,
+        r#"^(one alert is|two alerts are) raised naming "([\w-]+)", and nothing is recorded, and no dead letter is kept$"#,
         |w, c| {
             let raised = w.logged.of(angzarr_embedded::log::HANDLER);
             let named = (raised.iter())
@@ -495,11 +608,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r"^no alert is raised, and no letter is kept$", |w, _| {
-        assert_eq!(w.letters(), []);
-        assert_eq!(w.alerts(), [] as [String; 0]);
-        done()
-    }),
+    then(
+        r"^no alert is raised, and no dead letter is kept$",
+        |w, _| {
+            assert_eq!(w.letters(), []);
+            assert_eq!(w.alerts(), [] as [String; 0]);
+            done()
+        },
+    ),
     given(
         r#"^the "order" upcaster turns (\w+) into (\w+), which "order" does not take$"#,
         |w, c| {
@@ -581,11 +697,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         troubled(w, Some(c.text(1)));
         done()
     }),
-    then(r"^nothing is recorded, and no letter is kept$", |w, _| {
-        nothing_recorded(w);
-        assert_eq!(w.letters(), []);
-        done()
-    }),
+    then(
+        r"^nothing is recorded, and no dead letter is kept$",
+        |w, _| {
+            nothing_recorded(w);
+            assert_eq!(w.letters(), []);
+            done()
+        },
+    ),
     then(
         r"^once that has passed, the client sends the same again, and it is accepted, its events recorded once, from sequence 3$",
         |w, _| {
@@ -843,9 +962,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^it holds no event and no projection, and nothing is recorded$",
+        r"^it holds no event and no handler's result, and nothing is recorded$",
         |w, _| {
-            assert_eq!(w.projections, []);
+            assert_eq!(w.results, []);
             nothing_recorded(w);
             done()
         },
@@ -928,6 +1047,14 @@ fn message(w: &mut Coordinator, words: &str, cover: &Cover, stated: Option<u64>)
     message
 }
 
+/// The page of `message`, a command.
+fn command_page_of(message: &mut Input) -> Option<&mut angzarr_embedded::v1::CommandPage> {
+    match message {
+        Input::Command(book) => book.page.as_mut(),
+        Input::Fact(_) => None,
+    }
+}
+
 /// `message`, a command, stating the sequence `stated`: a client's in how
 /// it asks to be handled, a handler's on its page.
 fn expecting(message: &mut Input, stated: Option<u64>) {
@@ -995,6 +1122,20 @@ fn marked(w: &mut Coordinator, message: &Input) {
         w.said.held = w.pages(&cover).len();
         w.speak_of_stream(cover);
     }
+}
+
+/// What `words` says a client sends, to the stream `cover`, which names an
+/// edition.
+async fn sends_in_an_edition(w: &mut Coordinator, words: &str, cover: Cover) {
+    w.said.told = Some(match words {
+        "a query for events" => crate::tests::queries::refused_query(w, cover),
+        "a subscription" => crate::tests::subscriptions::refused_stream(w, cover),
+        _ => {
+            let message = message(w, &format!("a client's {words}"), &cover, None);
+            w.handle(message).await;
+            w.answer()
+        }
+    });
 }
 
 /// `message`, sent and answered.

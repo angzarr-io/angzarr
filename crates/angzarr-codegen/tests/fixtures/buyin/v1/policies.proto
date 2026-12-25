@@ -1,26 +1,40 @@
 syntax = "proto3";
 
 // The policies (stateless event-to-input mappers): one per (source
-// aggregate, target aggregate) pair, each on an empty marker message. Their
-// events are wired by the (event) entries on the events they consume.
+// aggregate, target aggregate) pair, each a marker in this file
+// alone, which imports both aggregates' files.
 package buyin.v1;
 
 import "io/angzarr/v1/options.proto";
+import "buyin/v1/buy_in.proto";
+import "buyin/v1/wallet.proto";
 
 // Feeds the buy-in from the table: a fact, so it has no refusal callback.
 message TableBuyInPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-table-buyin"
-    policy: {sends: ["buyin.v1.RecordSeatRequested"]}
+    policy: {}
   };
+  message Follows {
+    SeatRequested seat_requested = 1;
+  }
+  message Sends {
+    RecordSeatRequested record_seat_requested = 1;
+  }
 }
 
 // Feeds the buy-in from the wallet: a fact, so it has no refusal callback.
 message WalletBuyInPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-wallet-buyin"
-    policy: {sends: ["buyin.v1.RecordHeld"]}
+    policy: {}
   };
+  message Follows {
+    Held held = 1;
+  }
+  message Sends {
+    RecordHeld record_held = 1;
+  }
 }
 
 // A started buy-in has the wallet it names hold its stake; one holding it
@@ -29,14 +43,17 @@ message WalletBuyInPolicy {
 message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
-    policy: {
-      sends: [
-        "buyin.v1.Hold",
-        "buyin.v1.CaptureHeld",
-        "buyin.v1.RecordHoldRefused"
-      ]
-    }
+    policy: {}
   };
+  message Follows {
+    BuyInStarted buy_in_started = 1;
+    BuyInHeld buy_in_held = 2;
+  }
+  message Sends {
+    Hold hold = 1;
+    CaptureHeld capture_held = 2;
+    RecordHoldRefused record_hold_refused = 3;
+  }
 }
 
 // A captured stake seats the player at the table it names; a refused seat
@@ -44,8 +61,13 @@ message BuyInWalletPolicy {
 message WalletTablePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-wallet-table"
-    policy: {
-      sends: ["buyin.v1.SeatPlayer", "buyin.v1.RefundCaptured"]
-    }
+    policy: {}
   };
+  message Follows {
+    Captured captured = 1;
+  }
+  message Sends {
+    SeatPlayer seat_player = 1;
+    RefundCaptured refund_captured = 2;
+  }
 }

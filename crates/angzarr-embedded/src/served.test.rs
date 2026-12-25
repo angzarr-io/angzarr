@@ -203,11 +203,12 @@ fn ledger() -> Cover {
     }
 }
 
-/// A tombstone written to a stream (whatever wrote it) is no event a policy
-/// is called for: its position moves past it, alone, and nothing is
-/// recorded for it. This holds in every build, purge or not.
+/// Why (C-2144, ruling 421): a policy whose author wrote nothing for a
+/// stream's delete fails on it, and its dead letter names the event that no
+/// answer was written to. Passed over, what the stream led to would stay for
+/// ever. This holds in every build, purge or not.
 #[tokio::test]
-async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
+async fn a_delete_a_policy_says_nothing_of_is_its_dead_letter() {
     let store = MemoryStore::new();
     let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
@@ -227,9 +228,10 @@ async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
         .ready()
         .unwrap();
     let failed = handed(&store, &kernel).await;
-    assert!(failed.is_empty());
-    assert_eq!(position(&store, "bookkeeping", &stream), 3);
-    assert_eq!(ledger_records(&store), [0, 1], "no record for it");
+    assert_eq!(failed.len(), 1, "told once: {failed:?}");
+    assert_eq!(position(&store, "bookkeeping", &stream), 2, "not handled");
+    assert_eq!(stored_letters(&store), ["angzarr-router-answer-unwritten"]);
+    assert_eq!(ledger_records(&store), [0, 1], "it sent nothing");
 }
 
 /// Account deposits to the ledger, translating each refusal into a payment
@@ -403,17 +405,26 @@ impl crate::toys::Named for Watching {
     }
 }
 
-/// A served policy handed a framework meta-event or a
-/// tombstone never reacts to it, and its step is done. A policy handed one as
-/// a trigger would answer what is no business event (a tombstone carries an
-/// event: only its being one keeps it from the policy).
+/// A framework's meta event is no trigger: a policy is never asked for one,
+/// and its step is done. A stream's delete and its end are events of it, and a
+/// policy that follows the stream is handed both (rulings 415, 421). Guards one
+/// that has to undo what a stream led to never being told that it is gone.
 #[tokio::test]
-async fn a_served_policy_is_not_asked_for_a_meta_event_or_tombstone() {
+async fn a_served_policy_is_handed_a_delete_and_an_end_and_no_meta_event() {
+    let ended = EventPage {
+        body: Some(crate::v1::event_page::Body::MetaEvent(
+            crate::v1::MetaEvent {
+                kind: Some(crate::v1::meta_event::Kind::Ended(Default::default())),
+            },
+        )),
+        ..angzarr_ports::tombstone::page(1)
+    };
     let pages = [
-        crate::toys::meta_event_page(1),
-        angzarr_ports::tombstone::page(1),
+        (crate::toys::meta_event_page(1), 0),
+        (angzarr_ports::tombstone::page(1), 1),
+        (ended, 1),
     ];
-    for page in pages {
+    for (page, times) in pages {
         let store = MemoryStore::new();
         let kernel = kernel(&Arc::new(registry()));
         let watching = Watching::default();
@@ -421,7 +432,7 @@ async fn a_served_policy_is_not_asked_for_a_meta_event_or_tombstone() {
         let stepped = stepped(&store, &kernel, &served, &page).await;
         assert!(stepped.is_ok(), "{:?}", stepped.err());
         let handed = watching.0.lock().unwrap().clone();
-        assert!(handed.is_empty(), "never a trigger: {handed:?}");
+        assert_eq!(handed, vec![page; times]);
     }
 }
 

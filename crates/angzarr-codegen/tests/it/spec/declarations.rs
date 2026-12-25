@@ -1,133 +1,103 @@
-//! Givens declaring the protos: components and their `ComponentOptions`,
-//! and the `(command)`, `(fact)` and `(event)` entries naming them.
+//! Givens declaring the protos: components by their markers, and the
+//! commands, facts and events that their words name.
 
 use cucumber::given;
 
-use crate::spec::protos::full;
-use crate::spec::world::Generator;
+use crate::spec::protos::{Field, full, package_of};
+use crate::spec::world::{Generator, component_name_of, marker_of};
 
 /// The scenarios' kinds of component, as they name them.
 fn kind_of(words: &str) -> &'static str {
     match words {
-        "an aggregate" | "an aggregate component" => "AGGREGATE",
+        "an aggregate" => "AGGREGATE",
         "a policy" => "POLICY",
         "a projector" => "PROJECTOR",
+        "a reactor" => "REACTOR",
         other => panic!("no kind {other}"),
     }
 }
 
-/// An aggregate component `name` owning `aggregate`, and what the scenario says
-/// of it after: an input (or two, `commands "a" and "b"`) with the events it
-/// emits, an event it folds, or that it names nothing.
+/// The quoted names of `text`, in order.
+pub(crate) fn quoted(text: &str) -> Vec<String> {
+    (text.split('"').skip(1).step_by(2))
+        .map(str::to_string)
+        .collect()
+}
+
+// ---- aggregates
+
+/// An aggregate component `name` owning `aggregate`, and what the scenario
+/// says of it after: the commands and facts it takes (`commands "a" and
+/// "b"`), or the events it emits.
 #[given(
-    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)"(?: with (?:the )?(?:(command|fact|message|input)s? )?"([^"]+)"(?: and "([^"]+)")?(?: whose emits lists "([^"]+)")?| that folds "([^"]+)"(?: and takes no fact)?| that takes no fact| that no \(command\), \(fact\) or \(event\) entry names)?$"#
+    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)"((?: with | that emits | that takes ).*)?$"#
 )]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn stateful(
-    w: &mut Generator,
-    name: String,
-    aggregate: String,
-    kind: String,
-    input: String,
-    second: String,
-    emits: String,
-    folded: String,
-) {
-    w.component(&name, "AGGREGATE", &aggregate).aggregate = Some(aggregate.clone());
-    let component = w.named(&name);
-    match kind.as_str() {
-        "message" => {
-            w.protos.message(&full(&input));
-        }
-        _ if !input.is_empty() => {
-            for input in [input, second].iter().filter(|i| !i.is_empty()) {
-                let declared = w.input(input, &name);
-                declared.fact = kind == "fact";
-            }
-            if !emits.is_empty() {
-                // An emitted event is one of the component's: it folds it.
-                let input = w.last_input.clone().expect("an input");
-                let event = full(&emits);
-                w.protos
-                    .message(&input)
-                    .input
-                    .as_mut()
-                    .expect("an input")
-                    .emits
-                    .push(event.clone());
-                w.protos
-                    .message(&event)
-                    .events
-                    .push((component.clone(), None));
+fn aggregate_component(w: &mut Generator, name: String, aggregate: String, says: String) {
+    w.aggregate(&name, &aggregate);
+    match says.trim() {
+        "" | "that takes nothing" | "that takes no fact" => {}
+        emits if emits.starts_with("that emits ") => {
+            for event in quoted(emits) {
+                w.emits(&name, &event);
             }
         }
-        _ => {}
-    }
-    if !folded.is_empty() {
-        w.protos
-            .message(&full(&folded))
-            .events
-            .push((component, None));
+        with => aggregate_with(w, &name, with),
     }
 }
 
-/// An aggregate component with an input, and the option the input carries.
-#[given(
-    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" with input "([^"]+)" carrying \((command|fact)\)$"#
-)]
-fn carrying(w: &mut Generator, name: String, aggregate: String, input: String, option: String) {
-    w.component(&name, "AGGREGATE", &aggregate).aggregate = Some(aggregate.clone());
-    w.input(&input, &name).fact = option == "fact";
+/// What `with` says the aggregate `name` has: a message alone, or a command
+/// or a fact (or two) it takes, with its mode, the event it emits or its
+/// option.
+fn aggregate_with(w: &mut Generator, name: &str, with: &str) {
+    if let Some(message) = with.strip_prefix("with message ") {
+        w.protos.message(&full(&quoted(message)[0]));
+        return;
+    }
+    if let Some(input) = with.strip_suffix(" marking no root field") {
+        let kind = input.split(' ').nth(1).expect("a kind");
+        crate::spec::roots::unrooted(w, kind, &quoted(input)[0]);
+        return;
+    }
+    if let Some((_, both)) = with.split_once(" and fact ") {
+        w.input(&quoted(with)[0], name);
+        w.input(&quoted(both)[0], name).fact = true;
+        return;
+    }
+    let fact = with.starts_with("with fact") || with.starts_with("with the fact");
+    let (inputs, emits) = match with.find("emits") {
+        Some(at) => (quoted(&with[..at]), quoted(&with[at..])),
+        None => (quoted(with), Vec::new()),
+    };
+    for named in &inputs {
+        let input = w.input(named, name);
+        input.fact = fact;
+        input.emits.extend(emits.iter().map(|e| full(e)));
+    }
+    if let Some((_, mode)) = with.split_once("naming conflict mode ") {
+        w.input(&inputs[0], name).conflict = Some(mode.to_string());
+    }
 }
 
+/// An aggregate whose state is a message of another package (C-0535).
 #[given(
-    regex = r#"^an aggregate component "(\w+)" owning aggregate "([\w-]+)" whose state message is "([^"]+)"(?: with input "([^"]+)")?$"#
+    regex = r#"^an aggregate component "(\w+)" owning aggregate "([\w-]+)" whose state message is "([^"]+)"$"#
 )]
-fn with_state(w: &mut Generator, name: String, aggregate: String, state: String, input: String) {
-    // The anchor is the state the component declares (decision 14.170).
-    let component = w.declare(&name, &full(&state), "AGGREGATE");
+fn with_state(w: &mut Generator, name: String, aggregate: String, state: String) {
+    w.aggregate(&name, &aggregate).keeps = vec![full(&state)];
+}
+
+/// An aggregate component `name` owning `aggregate`, its marker in `package`
+/// (C-1111), its state perhaps in another (C-1257, C-1259; decision 14.170).
+#[given(
+    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" in package "([\w.]+)"(?: whose state is "([^"]+)")?$"#
+)]
+fn in_package(w: &mut Generator, name: String, aggregate: String, package: String, state: String) {
+    let marker = format!("{package}.{}", marker_of(&name));
+    let component = w.declare(&name, &marker, "AGGREGATE");
     component.aggregate = Some(aggregate);
-    component.state = Some(full(&state));
-    if !input.is_empty() {
-        w.input(&input, &name);
-    }
-}
-
-/// An aggregate component `name` owning `aggregate`, anchored in `package`
-/// (C-1111).
-#[given(
-    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" in package "(\w+)"$"#
-)]
-fn in_package(w: &mut Generator, name: String, aggregate: String, package: String) {
-    let anchor = format!("{package}.{}", crate::spec::world::anchor_of(&name));
-    w.declare(&name, &anchor, "AGGREGATE").aggregate = Some(aggregate);
-}
-
-/// An aggregate component `name` owning `aggregate`, anchored on a marker
-/// in `package`, declaring its state `state`, a message of its own package
-/// (C-1257 to C-1259, decision 14.170).
-#[given(
-    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" in package "([\w.]+)" whose state is "([^"]+)"$"#
-)]
-fn marker_with_state(
-    w: &mut Generator,
-    name: String,
-    aggregate: String,
-    package: String,
-    state: String,
-) {
-    let anchor = format!("{package}.{}", crate::spec::world::anchor_of(&name));
-    let component = w.declare(&name, &anchor, "AGGREGATE");
-    component.aggregate = Some(aggregate);
-    component.state = Some(full(&state));
-    w.protos.message(&full(&state));
-}
-
-/// The message `name` absent from the protos: a declaration naming it
-/// names no message (C-1258).
-#[given(regex = r#"^no message "([^"]+)" is declared$"#)]
-fn undeclared(w: &mut Generator, name: String) {
-    w.protos.messages.remove(&full(&name));
+    component
+        .keeps
+        .extend(Some(state).filter(|s| !s.is_empty()));
 }
 
 /// An aggregate component declaring no state (C-1261, decision 14.170).
@@ -135,404 +105,275 @@ fn undeclared(w: &mut Generator, name: String) {
     regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" that declares no state$"#
 )]
 fn no_state(w: &mut Generator, name: String, aggregate: String) {
-    w.component(&name, "AGGREGATE", &aggregate).aggregate = Some(aggregate.clone());
-}
-
-/// The command, fact or refusal `message` of `component`, in `package`, the
-/// package its name gives. A refusal is refused by a command of the
-/// component's own package (C-1111, C-1259).
-#[given(
-    regex = r#"^the (command|fact|refusal) "([^"]+)" of "([\w-]+)" is declared in package "([\w.]+)"$"#
-)]
-fn declared_in(
-    w: &mut Generator,
-    kind: String,
-    message: String,
-    component: String,
-    package: String,
-) {
-    let message = full(&message);
-    assert_eq!(
-        message.rsplit_once('.').map(|(p, _)| p),
-        Some(package.as_str())
-    );
-    if kind != "refusal" {
-        w.input(&message, &component).fact = kind == "fact";
-        return;
-    }
-    let anchor = w.named(&component);
-    let own = anchor.rsplit_once('.').map(|(p, _)| p).unwrap_or_default();
-    let command = format!("{own}.RefusingCommand");
-    w.input(&command, &component).refuses.push(message.clone());
-    w.protos.message(&message);
+    assert!(w.aggregate(&name, &aggregate).keeps.is_empty());
 }
 
 /// An aggregate component, named by its aggregate (the outline of C-0716 leaves
 /// a trailing space where its row names no events).
 #[given(regex = r#"^an aggregate component "([\w-]+)"\s*$"#)]
 fn component_of_kind(w: &mut Generator, name: String) {
-    w.component(&name, "AGGREGATE", &name).aggregate = Some(name.clone());
+    w.aggregate(&name, &name);
 }
 
-/// A projector; the events it names, as the scenario says.
-#[given(regex = r#"^a projector "([\w-]+)"$"#)]
-fn bare_projector(w: &mut Generator, name: String) {
-    w.component(&name, "PROJECTOR", "views");
-}
-
-/// The projector row of C-0716: the projector names its event. The row
-/// declares no aggregate, though its comment says the event's aggregate has
-/// one folding it: the entry carries the aggregate, as for an owner outside
-/// the set.
-#[given(regex = r#"^a projector component "([\w-]+)" whose \(event\) entries name "([^"]+)"$"#)]
-fn projector_component_with_event(w: &mut Generator, name: String, event: String) {
-    w.component(&name, "PROJECTOR", &name);
-    let component = w.named(&name);
-    let aggregate = event.split('.').next().unwrap_or_default().to_string();
-    w.protos
-        .message(&full(&event))
-        .events
-        .push((component, Some(aggregate)));
-}
-
-/// A component anchored on a message named outright, its aggregate (an
+/// A component declared by the marker named outright, its aggregate (an
 /// aggregate's) its package's, and its component_name the one given.
 #[given(
-    regex = r#"^(an aggregate|a projector) anchored on "([^"]+)" whose component_name is "([^"]*)"$"#
+    regex = r#"^(an aggregate|a projector) declared by "([^"]+)"(?: owning aggregate "[\w-]+")? whose component_name is (empty|"[^"]*")$"#
 )]
-fn anchored_named(w: &mut Generator, words: String, anchor: String, name: String) {
+fn declared_by(w: &mut Generator, words: String, marker: String, name: String) {
     let kind = kind_of(&words);
-    let aggregate = anchor.split('.').next().unwrap_or_default().to_string();
-    let component = w.declare(&anchor, &full(&anchor), kind);
-    component.component_name = Some(name);
+    let component = w.declare(&marker, &full(&marker), kind);
+    component.component_name = name.trim_matches('"').replace("empty", "");
     if kind == "AGGREGATE" {
-        component.aggregate = Some(aggregate);
+        component.aggregate = Some(package_of(&marker).to_string());
+    } else {
+        component.follows = vec!["order.OrderPlaced".to_string()];
     }
 }
 
-#[given(
-    regex = r#"^an aggregate anchored on "([^"]+)" owning aggregate "([\w-]+)" whose component_name is (empty|"[^"]*")$"#
-)]
-fn anchored(w: &mut Generator, anchor: String, aggregate: String, name: String) {
-    let component = w.declare(&anchor, &full(&anchor), "AGGREGATE");
-    component.aggregate = Some(aggregate);
-    component.component_name = Some(name.trim_matches('"').replace("empty", ""));
+#[given(regex = r#"^an aggregate declared by "([^"]+)" owning the aggregate "([^"]*)"$"#)]
+fn declared_owning(w: &mut Generator, marker: String, aggregate: String) {
+    w.declare(&marker, &full(&marker), "AGGREGATE").aggregate = Some(aggregate);
 }
 
-/// A policy, in a package of its own: it owns no aggregate; the events it
-/// names, and what it sends, as the scenario says.
+// ---- commands, facts and refusals
+
+/// A command or a fact taken from outside its aggregate's package, or a
+/// refusal declared there (C-1111), and a command in the marker's package or
+/// its state's (C-1257, C-1259).
+#[given(regex = r#"^"(\w+)" takes the command "([^"]+)", in package "\w+"$"#)]
+#[given(regex = r#"^the command "([^"]+)" of "([\w-]+)" is declared in package "[\w.]+"$"#)]
+fn command_declared(w: &mut Generator, first: String, second: String) {
+    // The two texts name the command and its aggregate in either order.
+    let (component, command) = match w.names.contains_key(&first) {
+        true => (first, second),
+        false => (second, first),
+    };
+    w.input(&command, &component);
+}
+
 #[given(
-    regex = r#"^a policy "([\w-]+)"(?: whose \(event\) entries name "([^"]+)"(?: and "([^"]+)")?(?: and whose sends lists "([^"]+)"(?: and "([^"]+)")?)?)?$"#
+    regex = r#"^"(\w+)" takes the fact "([^"]+)", which emits an event of "(\w+)", in package "\w+"$"#
 )]
-fn policy(
+fn fact_declared(w: &mut Generator, component: String, fact: String, package: String) {
+    let input = w.input(&fact, &component);
+    input.fact = true;
+    input.emits = vec![format!("{package}.FundsDeposited")];
+}
+
+#[given(regex = r#"^a command that "(\w+)" takes is refused with "([^"]+)", in package "\w+"$"#)]
+fn refused_with(w: &mut Generator, component: String, refusal: String) {
+    let command = format!("{}.RefusingCommand", package_of(&w.named(&component)));
+    w.input(&command, &component).refuses = vec![full(&refusal)];
+}
+
+/// A command or a fact of an aggregate, the events it emits, and a command's
+/// mode and refusals.
+#[given(
+    regex = r#"^a (command|fact) "([^"]+)" of "(\w+)"(?: emitting ([^,]+?))?(?:, naming (?:conflict mode (\w+)|no conflict mode))?((?: whose| and) refuses .+)?$"#
+)]
+fn input_of(
     w: &mut Generator,
+    kind: String,
     name: String,
-    event: String,
-    second: String,
-    sends: String,
-    more: String,
-) {
-    w.component(&name, "POLICY", "policies");
-    for event in [event, second].iter().filter(|e| !e.is_empty()) {
-        w.sourced(event);
-        w.consumed(event, &name);
-    }
-    for sent in [sends, more].iter().filter(|s| !s.is_empty()) {
-        w.sends(&name, sent);
-    }
-}
-
-/// The component declared last sends `sends` (and, said `only`, nothing
-/// else: the step adds only it).
-#[given(regex = r#"^its sends lists "([^"]+)"(?: only)?$"#)]
-fn its_sends(w: &mut Generator, sends: String) {
-    let name = w.last_component.clone().expect("a component");
-    w.sends(&name, &sends);
-}
-
-/// An aggregate component folding the two events named.
-#[given(
-    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" that folds "([^"]+)" and "([^"]+)"$"#
-)]
-fn folds_two(w: &mut Generator, name: String, aggregate: String, first: String, second: String) {
-    w.component(&name, "AGGREGATE", &aggregate).aggregate = Some(aggregate.clone());
-    let component = w.named(&name);
-    for event in [first, second] {
-        w.protos
-            .message(&full(&event))
-            .events
-            .push((component.clone(), None));
-    }
-}
-
-/// An aggregate whose one command names its conflict mode (decision
-/// 14.122).
-#[given(
-    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" with command "([^"]+)" naming conflict mode (\w+)$"#
-)]
-fn command_in_mode(
-    w: &mut Generator,
-    name: String,
-    aggregate: String,
-    command: String,
-    mode: String,
-) {
-    w.component(&name, "AGGREGATE", &aggregate).aggregate = Some(aggregate.clone());
-    w.input(&command, &name).conflict = Some(mode);
-}
-
-/// An aggregate whose one command returns the one event it folds.
-#[given(
-    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" with command "([^"]+)" that emits "([^"]+)"$"#
-)]
-fn command_emitting(
-    w: &mut Generator,
-    name: String,
-    aggregate: String,
-    command: String,
-    event: String,
-) {
-    w.component(&name, "AGGREGATE", &aggregate).aggregate = Some(aggregate.clone());
-    let component = w.named(&name);
-    w.input(&command, &name).emits.push(full(&event));
-    w.protos
-        .message(&full(&event))
-        .events
-        .push((component, None));
-}
-
-/// An aggregate taking one command and one fact.
-#[given(
-    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" with command "([^"]+)" and fact "([^"]+)"$"#
-)]
-fn command_and_fact(
-    w: &mut Generator,
-    name: String,
-    aggregate: String,
-    command: String,
-    fact: String,
-) {
-    w.component(&name, "AGGREGATE", &aggregate).aggregate = Some(aggregate.clone());
-    w.input(&command, &name);
-    w.input(&fact, &name).fact = true;
-}
-
-/// A command naming its conflict mode (or none, STRICT), and what it
-/// refuses with.
-#[given(
-    regex = r#"^a command "([^"]+)" for "(\w+)"(?: emitting "([^"]+)",)? naming (?:conflict mode (\w+)|no conflict mode)(?: and refuses "([^"]+)")?$"#
-)]
-fn command_with_mode(
-    w: &mut Generator,
-    command: String,
     component: String,
     emits: String,
     mode: String,
-    refusal: String,
+    refuses: String,
 ) {
-    if !emits.is_empty() {
-        w.protos.message(&full(&emits));
-        w.input(&command, &component).emits.push(full(&emits));
-    }
-    let input = w.input(&command, &component);
+    let input = w.input(&name, &component);
+    input.fact = kind == "fact";
+    input.emits.extend(quoted(&emits).iter().map(|e| full(e)));
+    input
+        .refuses
+        .extend(quoted(&refuses).iter().map(|r| full(r)));
     input.conflict = Some(mode).filter(|m| !m.is_empty());
-    if !refusal.is_empty() {
-        input.refuses.push(full(&refusal));
-        w.protos.message(&full(&refusal));
-    }
 }
 
-/// An event its aggregate folds, commuting with another it folds. Both
-/// sides declare the pair (the owner's ruling Q8): the scenario names one
-/// side, and a one-sided pair fails generation (C-1070), so the other
-/// side is declared too.
-#[given(
-    regex = r#"^the event "([^"]+)", folded by "(\w+)", declaring it commutes with "([^"]+)"$"#
-)]
-fn event_commuting(w: &mut Generator, event: String, component: String, other: String) {
-    let component = w.named(&component);
-    let (event, other) = (full(&event), full(&other));
-    for (this, that) in [(&event, &other), (&other, &event)] {
-        let message = w.protos.message(this);
-        message.events.push((component.clone(), None));
-        message.commutes_with.push(that.clone());
-    }
+#[given(regex = r#"^"([^"]+)" refuses with (.+)$"#)]
+fn refuses_with(w: &mut Generator, command: String, refusals: String) {
+    let input = w.untaken(&command);
+    input
+        .refuses
+        .extend(quoted(&refusals).iter().map(|r| full(r)));
 }
 
-#[given(regex = r#"^the event "([^"]+)" declares it commutes with "([^"]+)"$"#)]
-fn declares_commuting(w: &mut Generator, event: String, other: String) {
-    w.protos
-        .message(&full(&event))
-        .commutes_with
-        .push(full(&other));
+#[given(regex = r#"^"([^"]+)" declares no refuses$"#)]
+fn declares_no_refuses(w: &mut Generator, command: String) {
+    assert!(w.untaken(&command).refuses.is_empty(), "{command} refuses");
 }
 
-#[given(regex = r#"^the event "([^"]+)" declares no commuting event$"#)]
-fn declares_no_commuting(w: &mut Generator, event: String) {
-    assert!(w.protos.message(&full(&event)).commutes_with.is_empty());
+#[given(regex = r#"^the message "([^"]+)" carries \(command\) and \(fact\)$"#)]
+fn carries_both(w: &mut Generator, message: String) {
+    w.untaken(&message).both = true;
 }
 
-#[given(regex = r#"^a projector "([\w-]+)" whose \(event\) entries name "([^"]+)" and "([^"]+)"$"#)]
-fn projector(w: &mut Generator, name: String, first: String, second: String) {
-    w.component(&name, "PROJECTOR", "projectors");
-    w.consumed(&first, &name);
-    w.consumed(&second, &name);
-}
-
-#[given(regex = r#"^the message "([^"]+)" carries \((command|fact)\) naming "(\w+)"$"#)]
+#[given(regex = r#"^the message "([^"]+)" carries \((command|fact)\), and "(\w+)" takes it$"#)]
 fn carries(w: &mut Generator, message: String, option: String, component: String) {
     w.input(&message, &component).fact = option == "fact";
 }
 
+// ---- event handlers
+
+/// A handler in a package of its own, the events it follows, and what it
+/// sends.
 #[given(
-    regex = r#"^an \(event\) entry for "([^"]+)" naming "([\w-]+)" with the aggregate override "([\w-]+)"$"#
+    regex = r#"^(a policy|a projector|a reactor) "([\w-]+)" that follows (no event|"[^"]+"(?: and "[^"]+")?)(?: and whose sends lists (.+))?$"#
 )]
-fn event_override(w: &mut Generator, event: String, component: String, aggregate: String) {
-    let component = w.named(&component);
-    w.protos
-        .message(&full(&event))
-        .events
-        .push((component, Some(aggregate)));
+fn handler(w: &mut Generator, words: String, name: String, follows: String, sends: String) {
+    let kind = kind_of(&words);
+    let component = w.component(&name, kind, &format!("{}s", kind.to_lowercase()));
+    component.follows = quoted(&follows).iter().map(|e| full(e)).collect();
+    component.sends = sent(&sends);
 }
 
-#[given(regex = r#"^no \(event\) entry for "([^"]+)" names "(\w+)"$"#)]
-fn no_event_entry(w: &mut Generator, event: String, component: String) {
-    let component = w.named(&component);
-    let message = w.protos.message(&full(&event));
-    message.events.retain(|(named, _)| *named != component);
+/// What a scenario's list of a handler's sends names: each quoted message,
+/// and the delete, quoted or in words.
+fn sent(sends: &str) -> Vec<String> {
+    let mut sent: Vec<String> = quoted(sends).iter().map(|s| full(s)).collect();
+    if sends.ends_with(" and a delete") {
+        sent.push(crate::spec::protos::DELETE.to_string());
+    }
+    sent
 }
 
-#[given(regex = r#"^the entry for "([\w-]+)" has no aggregate override$"#)]
-fn no_override(w: &mut Generator, component: String) {
-    let component = w.named(&component);
-    let overridden = w.protos.messages.values().any(|m| {
-        m.events
-            .iter()
-            .any(|(named, aggregate)| *named == component && aggregate.is_some())
-    });
-    assert!(!overridden, "{component} has an override");
+/// The component declared last sends what `sends` lists (and, said `only`,
+/// nothing else: the step adds only it).
+#[given(regex = r#"^its sends lists ("[^"]+"(?: only| and a delete| and the delete "[^"]+")?)$"#)]
+fn its_sends(w: &mut Generator, sends: String) {
+    let name = w.last();
+    w.component_named(&name).sends.extend(sent(&sends));
 }
 
-#[given(regex = r#"^no (?:component in the descriptor set|aggregate) folds "([^"]+)"$"#)]
-fn no_folder(w: &mut Generator, event: String) {
+/// C-1043: beside `sends`, a fact that no aggregate here takes and that names
+/// no event. The fact goes first: the resolver stops at the first fault, so
+/// one it found in the fact would hide the other.
+#[given(
+    regex = r#"^its sends lists "([^"]+)", and "([^"]+)", a fact that any aggregate may take and that none here does$"#
+)]
+fn its_sends_with_shared(w: &mut Generator, sends: String, fact: String) {
+    w.untaken(&fact).fact = true;
+    let name = w.last();
+    let component = w.component_named(&name);
+    component.sends = vec![full(&fact), full(&sends)];
+}
+
+#[given(
+    regex = r#"^"([^"]+)" is declared in a file that is generated elsewhere, and nothing in the descriptor set emits it$"#
+)]
+fn declared_elsewhere(w: &mut Generator, event: String) {
     let event = full(&event);
-    let entries = w.protos.message(&event).events.clone();
-    for (component, _) in entries {
-        let kind = w
-            .protos
-            .messages
-            .get(&component)
-            .and_then(|m| m.component.as_ref())
-            .map(|c| c.kind.clone());
-        assert!(
-            kind.as_deref() != Some("AGGREGATE"),
-            "{component} folds {event}"
-        );
-    }
+    w.protos.elsewhere.insert(package_of(&event).to_string());
+    w.unemitted.push(event);
 }
 
 #[given(
-    regex = r#"^a command "([^"]+)" for "(\w+)" whose \(command\)\.(emits|refuses) lists "([^"]+)"(?: and "([^"]+)")?$"#
+    regex = r#"^"([^"]+)" is among the messages that are generated, and no command or fact emits it$"#
 )]
-fn command_listing(
-    w: &mut Generator,
-    command: String,
-    component: String,
-    list: String,
-    listed: String,
-    second: String,
-) {
-    for listed in [listed, second].into_iter().filter(|l| !l.is_empty()) {
-        let input = w.input(&command, &component);
-        match list.as_str() {
-            "emits" => input.emits.push(full(&listed)),
-            _ => input.refuses.push(full(&listed)),
+fn nothing_emits(w: &mut Generator, event: String) {
+    w.unemitted.push(full(&event));
+}
+
+/// The kinds' rows of C-0716 that follow an event.
+#[given(regex = r#"^a (projector|reactor) component "([\w-]+)" that follows "([^"]+)"(.*)$"#)]
+fn component_following(w: &mut Generator, kind: String, name: String, event: String, says: String) {
+    let component = w.component(&name, &kind.to_uppercase(), "shipping");
+    component.follows = vec![full(&event)];
+    component.idempotent = says.contains("declared idempotent");
+    if let [sends, state] = quoted(&says).as_slice() {
+        component.sends = vec![full(sends)];
+        component.keeps = vec![full(state)];
+    }
+}
+
+// ---- events that commute
+
+/// An event declaring that it commutes with another of its aggregate, which
+/// declares nothing of the kind (C-1035).
+#[given(
+    regex = r#"^the event "([^"]+)" declaring it commutes with "([^"]+)", which declares nothing of the kind$"#
+)]
+fn commuting(w: &mut Generator, event: String, other: String) {
+    let component = w.last();
+    w.emits(&component, &other);
+    declares_commuting(w, event, other);
+}
+
+#[given(regex = r#"^the event "([^"]+)" declares it commutes with "([^"]+)"$"#)]
+fn declares_commuting(w: &mut Generator, event: String, other: String) {
+    let commutes = &mut w.protos.message(&full(&event)).commutes_with;
+    commutes.push(full(&other));
+}
+
+// ---- parts of a declaration misspelled, misplaced or the author's own
+
+/// C-2284: a word misspelled in a policy, a command or an event. The rest of
+/// the declaration stands.
+#[given(
+    regex = r#"^the (policy|command|event) "([^"]+)", whose nested message "(\w+)" is meant as "\w+"$"#
+)]
+fn misspelled(w: &mut Generator, kind: String, name: String, word: String) {
+    match kind.as_str() {
+        "policy" => {
+            w.component(&name, "POLICY", "policies");
         }
-        // A refusal type is a message of its own, unless the scenario
-        // names one that does not resolve (`wallet.NoSuchRefusal`).
-        if list == "refuses" && !listed.contains("NoSuch") {
-            w.protos.message(&full(&listed));
+        "command" => {
+            w.aggregate("OrderAggregate", "order");
+            w.input(&name, "OrderAggregate");
+        }
+        _ => {
+            w.aggregate("OrderAggregate", "order");
+            w.emits("OrderAggregate", &name);
         }
     }
+    let named = w.named(&name);
+    w.protos.message(&named).nested.push(word);
+}
+
+#[given(regex = r#"^"([^"]+)" has a field "(\w+)" whose type is its nested message "(\w+)"$"#)]
+fn nested_field(w: &mut Generator, message: String, field: String, nested: String) {
+    let message = w.protos.message(&full(&message));
+    message.nested.push(nested.clone());
+    message.fields.push(Field {
+        name: field,
+        ty: nested,
+        number: 1,
+        ..Field::default()
+    });
+}
+
+/// The rows of C-2286: a declaration by its marker's full name, with a part
+/// it cannot have, or one that names what it does not take.
+#[given(regex = r#"^a policy "([^"]+)" that has a Keeps$"#)]
+fn policy_keeping(w: &mut Generator, policy: String) {
+    w.declare(&policy, &policy, "POLICY").keeps = vec!["order.OrderRow".to_string()];
+}
+
+#[given(regex = r#"^an aggregate "([^"]+)" whose Takes names the event "([^"]+)"$"#)]
+fn taking_an_event(w: &mut Generator, marker: String, event: String) {
+    let component = w.declare(&marker, &marker, "AGGREGATE");
+    component.aggregate = Some(package_of(&marker).to_string());
+    component.takes = vec![event];
+}
+
+#[given(regex = r#"^an aggregate "([^"]+)" that takes "([^"]+)", which "([^"]+)" takes$"#)]
+fn taking_anothers(w: &mut Generator, marker: String, command: String, first: String) {
+    for marker in [first, marker] {
+        let name = marker.rsplit_once('.').expect("a full name").1;
+        let aggregate = component_name_of(name);
+        w.declare(&marker, &marker, "AGGREGATE").aggregate = Some(aggregate);
+        w.input(&command, &marker);
+    }
+}
+
+#[given(regex = r#"^a projector "([^"]+)" whose Keeps names "([^"]+)", and "([^"]+)" besides$"#)]
+fn keeping_two(w: &mut Generator, marker: String, first: String, second: String) {
+    let component = w.declare(&marker, &marker, "PROJECTOR");
+    component.follows = vec!["order.OrderPlaced".to_string()];
+    component.keeps = vec![first, second];
 }
 
 #[given(regex = r#"^the business binary is built as version "([^"]+)"$"#)]
 fn built_as(w: &mut Generator, version: String) {
     w.version = Some(version);
-}
-
-/// A policy or projector, in a package of its own, that no `(event)` entry names.
-#[given(regex = r#"^(a policy|a projector) "([\w-]+)" that no \(event\) entry names$"#)]
-fn names_no_event(w: &mut Generator, words: String, name: String) {
-    let (kind, package) = match words.as_str() {
-        "a policy" => ("POLICY", "policies"),
-        _ => ("PROJECTOR", "projectors"),
-    };
-    w.component(&name, kind, package);
-}
-
-/// `component` names each of `events`, whose owners are the aggregates of
-/// their packages' aggregates.
-#[given(regex = r#"^\(event\) entries naming "([\w-]+)" for "([^"]+)" and "([^"]+)"$"#)]
-fn event_entries(w: &mut Generator, component: String, first: String, second: String) {
-    w.consumed(&first, &component);
-    w.consumed(&second, &component);
-}
-
-/// An `(event)` entry with no override, folding or not as the component
-/// is.
-#[given(regex = r#"^an \(event\) entry for "([^"]+)" naming "([\w-]+)"$"#)]
-fn event_entry(w: &mut Generator, event: String, component: String) {
-    let component = w.named(&component);
-    w.protos
-        .message(&full(&event))
-        .events
-        .push((component, None));
-}
-
-/// An `(event)` entry naming a component by its anchor message's full
-/// name, whatever the set holds.
-#[given(regex = r#"^an \(event\) entry for "([^"]+)" naming the component "([^"]+)"$"#)]
-fn event_entry_for_component(w: &mut Generator, event: String, component: String) {
-    w.protos
-        .message(&full(&event))
-        .events
-        .push((component, None));
-}
-
-#[given(regex = r#"^no message "([^"]+)" is in the descriptor set being generated$"#)]
-fn no_message(w: &mut Generator, message: String) {
-    assert!(!w.protos.messages.contains_key(&message), "{message}");
-}
-
-#[given(regex = r#"^"([^"]+)" refuses with "([^"]+)"(?: and "([^"]+)")?$"#)]
-fn refuses_with(w: &mut Generator, command: String, refusal: String, second: String) {
-    for refusal in [refusal, second].iter().filter(|r| !r.is_empty()) {
-        let input = w
-            .protos
-            .message(&full(&command))
-            .input
-            .as_mut()
-            .expect("a command");
-        input.refuses.push(full(refusal));
-        w.protos.message(&full(refusal));
-    }
-}
-
-#[given(regex = r#"^"([^"]+)" declares no refuses$"#)]
-fn declares_no_refuses(w: &mut Generator, command: String) {
-    let input = w
-        .protos
-        .message(&full(&command))
-        .input
-        .as_ref()
-        .expect("a command");
-    assert!(input.refuses.is_empty(), "{command} refuses");
-}
-
-#[given(regex = r#"^the message "([^"]+)" carries \(command\) and \(fact\) naming "(\w+)"$"#)]
-fn carries_both(w: &mut Generator, message: String, component: String) {
-    let input = w.input(&message, &component);
-    input.fact = true;
-    input.both = true;
 }

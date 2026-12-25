@@ -42,19 +42,17 @@ fn policy() -> PolicyDescriptor {
 fn projector() -> ProjectorDescriptor {
     ProjectorDescriptor {
         input_aggregates: vec!["cart".to_string()],
-        accepts_resequenced: false,
-        keeps_position: false,
-        per_call: 0,
+        state: None,
     }
 }
 
 /// A well-formed upcaster sidecar's description (decision 14.155).
 fn upcaster() -> UpcasterDescriptor {
     UpcasterDescriptor {
-        aggregate: "toy".to_string(),
+        component: "toy".to_string(),
         rules: vec![UpcastRule {
             from_type: "toy.ThingV1".to_string(),
-            to_types: vec!["toy.Thing".to_string()],
+            to_type: "toy.Thing".to_string(),
         }],
     }
 }
@@ -139,9 +137,7 @@ fn each_rule_refuses_under_its_key() {
         (
             named(Kind::Projector(ProjectorDescriptor {
                 input_aggregates: Vec::new(),
-                accepts_resequenced: false,
-                keeps_position: false,
-                per_call: 0,
+                state: None,
             })),
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
@@ -154,9 +150,7 @@ fn each_rule_refuses_under_its_key() {
 fn a_refusal_names_the_component_and_its_kind() {
     let refusal = validate_descriptor(&named(Kind::Projector(ProjectorDescriptor {
         input_aggregates: Vec::new(),
-        accepts_resequenced: false,
-        keeps_position: false,
-        per_call: 0,
+        state: None,
     })))
     .unwrap_err();
     assert_eq!(

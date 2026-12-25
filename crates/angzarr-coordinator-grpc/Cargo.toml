@@ -15,8 +15,7 @@ publish = false
 [features]
 default = ["commands", "reads"]
 # The CommandHandlerCoordinatorService (`Handle`, `Record` and their
-# variants) and the EditionAdminService (UNIMPLEMENTED). A read-only
-# container builds without it.
+# variants). A read-only container builds without it.
 commands = ["angzarr-coordinator/commands"]
 # The EventQueryService (`GetEvents`, `ListStreams`).
 reads = ["angzarr-coordinator/reads", "dep:angzarr-reads"]

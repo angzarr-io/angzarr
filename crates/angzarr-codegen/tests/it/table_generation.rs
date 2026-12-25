@@ -1,5 +1,5 @@
 //! What generating the blackjack table (the spec's table.proto and the
-//! LedgerProjection beside it) needs, decision 14.50 and the owner's
+//! LedgerProjector beside it) needs, decision 14.50 and the owner's
 //! generator rulings: table.proto generating alone, the projector of two
 //! aggregates, typed refusals' args and Reason codes, the trigger root from the
 //! policy context, the spec's policy names, and the generated register
@@ -49,18 +49,13 @@ fn impl_text(source: &str, trait_: &str, ty: &str) -> String {
 
 // ------------------------------------------------- external components
 
-/// table.proto alone (protoc with its own imports only) names three
-/// consumers it does not declare (LedgerProjection, TableBuyInPolicy,
-/// TableWalletPolicy): an `(event)` entry naming a component outside the
-/// set is a reference to a consumer generated elsewhere, not a refusal
-/// (decision 14.50). A `(command)` naming one
-/// stays refused (`bad/v1/unknown_component.proto`): its owner is the
-/// component generated here.
+/// table.proto alone (protoc with its own imports only) names none of its
+/// events' followers, which other files declare: it generates by itself.
 #[test]
-fn test_markup_domain_of_table_proto_alone_takes_unknown_consumers_as_references() {
-    let generated = markup_domain(&descriptors(&[TABLE]), &[TABLE], WIRE)
-        .expect("an event's consumer outside the set is a reference");
-    assert!(one(generated).contains("pub enum TableEvent"));
+fn test_markup_domain_of_table_proto_alone_generates() {
+    let generated =
+        markup_domain(&descriptors(&[TABLE]), &[TABLE], WIRE).expect("an event names no follower");
+    assert!(one(generated).contains("pub enum TableAggregateEvent"));
 }
 
 // ------------------------------------------------------------ projectors
@@ -91,28 +86,28 @@ fn test_markup_domain_generates_the_ledger_projectors_events_and_context() {
 
 /// A projector's interface, as every other kind's, is the domain layer's:
 /// one async method per projected event (decision 14.50's ruling: an async
-/// user interface); its implementation, the user's, holds the projection.
+/// user interface); its implementation, the user's, holds what it will.
 /// The ledger is two projectors, each of one source aggregate (decision 14.96).
 #[test]
 fn test_scaffold_writes_the_ledger_projectors_interface_and_implementation() {
     let files = scaffold(&descriptors(BLACKJACK), &[LEDGER]).unwrap();
     let interface = one(markup_domain(&descriptors(BLACKJACK), &[LEDGER], WIRE).unwrap());
     for expected in [
-        "pub trait TableLedgerProjection: ::core::marker::Send + 'static {",
+        "pub trait TableLedgerProjector: ::core::marker::Send + 'static {",
         "    fn round_settled(\n        &mut self,\n        event: &RoundSettled,\n        ctx: &ProjectionContext,\n    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;",
-        "pub trait WalletLedgerProjection: ::core::marker::Send + 'static {",
+        "pub trait WalletLedgerProjector: ::core::marker::Send + 'static {",
         "    fn funds_held(\n        &mut self,\n        event: &FundsHeld,\n        ctx: &ProjectionContext,\n    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;",
     ] {
         assert!(interface.contains(expected), "{expected}:\n{interface}");
     }
     for (path, state) in [
         (
-            "default_table_ledger_projection.rs",
-            "pub state: crate::wire::TableLedgerProjection,",
+            "default_table_ledger_projector.rs",
+            "pub struct DefaultTableLedgerProjector;",
         ),
         (
-            "default_wallet_ledger_projection.rs",
-            "pub state: crate::wire::WalletLedgerProjection,",
+            "default_wallet_ledger_projector.rs",
+            "pub struct DefaultWalletLedgerProjector;",
         ),
     ] {
         let implementation = files

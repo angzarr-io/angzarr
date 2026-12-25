@@ -42,17 +42,17 @@ fn unsequenced(name: &str) -> Upcasted {
 }
 
 /// The rules these tests' upcaster is described by: each old type `X1` to
-/// `X2`, `B1` to one of two.
+/// `X2`.
 fn routes() -> Routes {
-    let rule = |from: &str, to: &[&str]| UpcastRule {
+    let rule = |from: &str, to: &str| UpcastRule {
         from_type: format!("test.{from}"),
-        to_types: to.iter().map(|to| format!("test.{to}")).collect(),
+        to_type: format!("test.{to}"),
     };
     Routes::of(vec![
-        rule("A1", &["A2"]),
-        rule("B1", &["B2", "B3"]),
-        rule("C1", &["C2"]),
-        rule("Cmd1", &["Cmd2"]),
+        rule("A1", "A2"),
+        rule("B1", "B2"),
+        rule("C1", "C2"),
+        rule("Cmd1", "Cmd2"),
     ])
 }
 
@@ -102,25 +102,27 @@ fn input_through(port: &Scripted, payload: &Any) -> Result<Any, UpcastError> {
     block_on(upcast_input(port, &routes(), "player", payload))
 }
 
-/// What an answer is held to: the types no rule takes, reached from the
-/// type sent, through every type a rule may produce; a type no rule takes has no
-/// chain, and is never sent.
+/// What an answer is held to: the type no rule takes, reached from the type
+/// sent; a type no rule takes has no chain, and is never sent; a chain that
+/// goes round has no end, so nothing is answered to it.
 #[test]
-fn a_types_chain_ends_in_the_types_no_rule_takes() {
-    let rule = |from: &str, to: &[&str]| UpcastRule {
+fn a_types_chain_ends_in_the_type_no_rule_takes() {
+    let rule = |from: &str, to: &str| UpcastRule {
         from_type: from.to_string(),
-        to_types: to.iter().map(ToString::to_string).collect(),
+        to_type: to.to_string(),
     };
     let routes = Routes::of(vec![
-        rule("v0.Placed", &["v1.PlacedV1", "v1.Noted"]),
-        rule("v1.PlacedV1", &["v1.Placed"]),
+        rule("v0.Placed", "v1.PlacedV1"),
+        rule("v1.PlacedV1", "v1.Placed"),
+        rule("v0.Round", "v1.Round"),
+        rule("v1.Round", "v0.Round"),
     ]);
     assert!(routes.takes("v0.Placed"));
-    assert!(!routes.takes("v1.Noted"));
-    let ends = |from: &str| Vec::from_iter(routes.ends(from));
-    assert_eq!(ends("v0.Placed"), ["v1.Noted", "v1.Placed"]);
-    assert_eq!(ends("v1.PlacedV1"), ["v1.Placed"]);
-    assert_eq!(ends("v1.Noted"), Vec::<String>::new());
+    assert!(!routes.takes("v1.Placed"));
+    assert_eq!(routes.end("v0.Placed"), Some("v1.Placed"));
+    assert_eq!(routes.end("v1.PlacedV1"), Some("v1.Placed"));
+    assert_eq!(routes.end("v1.Placed"), None);
+    assert_eq!(routes.end("v0.Round"), None);
 }
 
 /// A stream's pages go to the port as one request, and what comes back,

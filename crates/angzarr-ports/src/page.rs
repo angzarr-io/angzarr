@@ -16,7 +16,7 @@ use angzarr_proto::Any;
 use prost::Name as _;
 
 use crate::message::{Codec, CodecError, Message};
-use crate::tombstone::StreamClosed;
+use crate::tombstone::StreamDeleted;
 
 /// An event page in memory: an [`EventPage`] whose event is a
 /// [`Message`]. See the module.
@@ -86,7 +86,7 @@ impl Page {
     pub fn encoded(&self, codec: &dyn Codec) -> Result<EventPage, CodecError> {
         let body = match &self.body {
             None => None,
-            Some(PageBody::MetaEvent(meta)) => Some(event_page::Body::MetaEvent(meta.clone())),
+            Some(PageBody::MetaEvent(meta)) => Some(event_page::Body::MetaEvent(*meta)),
             Some(PageBody::Event(message)) => Some(event_page::Body::Event(
                 match message.as_opaque().or(message.bytes()) {
                     Some(any) => any.clone(),
@@ -118,7 +118,7 @@ impl Page {
     /// Whether it is a purge's tombstone ([`crate::tombstone`]).
     pub fn is_tombstone(&self) -> bool {
         self.event()
-            .is_some_and(|event| event.type_url() == StreamClosed::type_url())
+            .is_some_and(|event| event.type_url() == StreamDeleted::type_url())
     }
 }
 

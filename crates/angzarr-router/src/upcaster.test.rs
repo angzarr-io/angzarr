@@ -20,10 +20,10 @@ fn typed(fq: &str, value: u8) -> Any {
 /// v1 to v2, then v2 to v3, each keeping the payload's bytes; v3 is current.
 fn order_upcaster() -> UpcasterDispatch {
     UpcasterDispatch::new("order-upcaster", "order")
-        .rule("orders.v1.ItemAdded", &["orders.v2.ItemAdded"], |any| {
+        .rule("orders.v1.ItemAdded", "orders.v2.ItemAdded", |any| {
             Ok(typed("orders.v2.ItemAdded", any.value[0]))
         })
-        .rule("orders.v2.ItemAdded", &["orders.v3.ItemAdded"], |any| {
+        .rule("orders.v2.ItemAdded", "orders.v3.ItemAdded", |any| {
             Ok(typed("orders.v3.ItemAdded", any.value[0]))
         })
 }
@@ -69,7 +69,7 @@ fn a_payload_is_brought_through_every_rule_its_type_reaches() {
 #[test]
 fn each_rule_runs_at_most_once() {
     let reencoding =
-        UpcasterDispatch::new("u", "order").rule("orders.v1.Note", &["orders.v1.Note"], |any| {
+        UpcasterDispatch::new("u", "order").rule("orders.v1.Note", "orders.v1.Note", |any| {
             Ok(typed("orders.v1.Note", any.value[0] + 1))
         });
     assert_eq!(
@@ -77,8 +77,8 @@ fn each_rule_runs_at_most_once() {
         Ok(typed("orders.v1.Note", 2))
     );
     let cycling = UpcasterDispatch::new("u", "order")
-        .rule("a.A", &["a.B"], |any| Ok(typed("a.B", any.value[0] + 1)))
-        .rule("a.B", &["a.A"], |any| Ok(typed("a.A", any.value[0] + 1)));
+        .rule("a.A", "a.B", |any| Ok(typed("a.B", any.value[0] + 1)))
+        .rule("a.B", "a.A", |any| Ok(typed("a.A", any.value[0] + 1)));
     assert_eq!(cycling.upcast(&typed("a.A", 0)), Ok(typed("a.A", 2)));
 }
 
@@ -131,10 +131,10 @@ fn a_page_with_no_event_is_not_answered() {
 #[test]
 fn two_rules_taking_one_type_are_both_described_and_the_first_runs() {
     let twice = UpcasterDispatch::new("u", "order")
-        .rule("orders.v1.Note", &["orders.v2.Note"], |any| {
+        .rule("orders.v1.Note", "orders.v2.Note", |any| {
             Ok(typed("orders.v2.Note", any.value[0]))
         })
-        .rule("orders.v1.Note", &["orders.v3.Note"], |any| {
+        .rule("orders.v1.Note", "orders.v3.Note", |any| {
             Ok(typed("orders.v3.Note", any.value[0]))
         });
     let Some(pb::component_descriptor::Kind::Upcaster(described)) =
@@ -187,7 +187,7 @@ fn a_request_with_no_input_answers_none() {
 fn a_failing_rule_fails_the_request_as_a_bug() {
     let failing = UpcasterDispatch::new("u", "order").rule(
         "orders.v1.ItemAdded",
-        &["orders.v3.ItemAdded"],
+        "orders.v3.ItemAdded",
         |_any| Err(HandlerError::Other("boom".to_string())),
     );
     let err = failing
@@ -226,14 +226,14 @@ fn accessors_report_name_aggregate_and_the_types_taken() {
 // coordinator can check them and route only the payloads they take. The
 // description names the component the upcaster is part of (never the
 // upcaster's own name, which would be refused
-// ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT), its aggregate, and each
+// ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT), and each
 // rule, in the order they were registered: the order the coordinator names each problem it finds in.
 #[test]
 fn the_upcaster_describes_its_rules() {
     let described = order_upcaster().descriptor("Order", "order-7");
-    let rule = |from: &str, to: &[&str]| pb::UpcastRule {
+    let rule = |from: &str, to: &str| pb::UpcastRule {
         from_type: from.to_string(),
-        to_types: to.iter().map(|t| t.to_string()).collect(),
+        to_type: to.to_string(),
     };
     assert_eq!(
         described,
@@ -242,10 +242,10 @@ fn the_upcaster_describes_its_rules() {
             rules_version: "order-7".to_string(),
             kind: Some(pb::component_descriptor::Kind::Upcaster(
                 pb::UpcasterDescriptor {
-                    aggregate: "order".to_string(),
+                    component: "Order".to_string(),
                     rules: vec![
-                        rule("orders.v1.ItemAdded", &["orders.v2.ItemAdded"]),
-                        rule("orders.v2.ItemAdded", &["orders.v3.ItemAdded"]),
+                        rule("orders.v1.ItemAdded", "orders.v2.ItemAdded"),
+                        rule("orders.v2.ItemAdded", "orders.v3.ItemAdded"),
                     ],
                 }
             )),

@@ -17,16 +17,16 @@ pub mod domain {
 include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
 include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 
-pub mod default_buy_in;
+pub mod default_buy_in_aggregate;
 pub mod default_buy_in_table_policy;
 pub mod default_buy_in_wallet_policy;
-pub mod default_player;
+pub mod default_player_aggregate;
 pub mod default_player_table_policy;
-pub mod default_table;
+pub mod default_table_aggregate;
 pub mod default_table_buy_in_policy;
-pub mod default_table_ledger_projection;
+pub mod default_table_ledger_projector;
 pub mod default_table_player_policy;
 pub mod default_table_wallet_policy;
-pub mod default_wallet;
+pub mod default_wallet_aggregate;
 pub mod default_wallet_buy_in_policy;
-pub mod default_wallet_ledger_projection;
+pub mod default_wallet_ledger_projector;

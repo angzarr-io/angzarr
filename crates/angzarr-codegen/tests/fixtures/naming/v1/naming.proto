@@ -7,12 +7,21 @@ package naming.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message OrderBookState {
+message OrderBook {
   option (io.angzarr.v1.component) = {
     component_name: "books"
     aggregate: {aggregate: "books"}
   };
+  message Takes {
+    AssignTrackingID assign_tracking_id = 1;
+    ShipmentNoted shipment_noted = 2;
+  }
+  message Keeps {
+    OrderBookState order_book_state = 1;
+  }
+}
 
+message OrderBookState {
   DeliveryStatus status = 1;
 }
 
@@ -22,26 +31,23 @@ enum DeliveryStatus {
 }
 
 message AssignTrackingID {
-  option (io.angzarr.v1.command) = {
-    component: "naming.v1.OrderBookState"
-    emits: ["naming.v1.TrackingIDAssigned", "naming.v1.Level2Reached"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    TrackingIDAssigned tracking_id_assigned = 1;
+    Level2Reached level2_reached = 2;
+  }
 }
 
 message ShipmentNoted {
-  option (io.angzarr.v1.fact) = {
-    component: "naming.v1.OrderBookState"
-    emits: ["naming.v1.TrackingIDAssigned", "naming.v1.Level2Reached"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    TrackingIDAssigned tracking_id_assigned = 1;
+    Level2Reached level2_reached = 2;
+  }
 }
 
-message TrackingIDAssigned {
-  option (io.angzarr.v1.event) = {component: "naming.v1.OrderBookState"};
-  option (io.angzarr.v1.event) = {component: "naming.v1.BooksNowherePolicy"};
-}
+message TrackingIDAssigned {}
 
 message Level2Reached {
-  option (io.angzarr.v1.event) = {component: "naming.v1.OrderBookState"};
-
   DeliveryStatus status = 1;
 }

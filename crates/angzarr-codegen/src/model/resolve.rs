@@ -1,174 +1,408 @@
-//! The resolver: the rules the declarations as a whole must keep
-//! (component-options.md section 4 and the failure list), held once, for
-//! the lint, the descriptors and every generator alike. A rule that finds
-//! a fault refuses at the first, in the order they are written here; the
-//! spec fixes no order between rules, so a declaration breaking two is
-//! refused for the earlier.
+//! The resolver: what the declarations of a descriptor set say together, and
+//! the rules they must keep (component-options.md, its failure list in
+//! section 14), held once, for the lint, the descriptors and every generator
+//! alike. It refuses at the first fault it finds; the spec fixes no order
+//! between rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{ComponentKind, Declared, Markup, MarkupError, MessageDescriptor, values};
+use prost_reflect::MessageDescriptor;
 
-/// A message carrying both `(command)` and `(fact)`, refused: a message is
-/// one or the other (decision 14.91).
-pub(super) fn one_option(
-    markup: &Markup<'_>,
-    declaring: &[MessageDescriptor],
-) -> Result<(), MarkupError> {
-    for message in declaring {
-        let command = !values(message, markup.command.as_ref()).is_empty();
-        let fact = !values(message, markup.fact.as_ref()).is_empty();
-        if command && fact {
-            return Err(MarkupError::CommandAndFact {
-                message: message.full_name().to_string(),
-            });
-        }
-    }
-    Ok(())
+use super::declared::{
+    COMMUTES_WITH, EMITS, Marker, Markup, REFUSES, only_words, unresolved, used, word,
+};
+use super::{Component, ComponentKind, DELETE_STREAM, ENDS, Input};
+use crate::error::MarkupError;
+
+/// The declarations of a whole descriptor set.
+pub(super) struct Declarations<'a> {
+    markup: &'a Markup,
+    markers: Vec<Marker>,
+    /// Each marker's commands and facts, beside it in `markers`.
+    inputs: Vec<Vec<Input>>,
+    /// The marker of the aggregate each event belongs to, by the event's
+    /// full name (section 4).
+    owners: BTreeMap<String, usize>,
 }
 
-/// Every rule over the declared components, `declaring` the messages of the
-/// whole set.
-pub(super) fn check(
-    markup: &Markup<'_>,
-    declaring: &[MessageDescriptor],
-    declared: &[Declared],
-) -> Result<(), MarkupError> {
-    folding(markup, declaring)?;
-    one_name_each(declared)?;
-    let owners = markup.owners(declaring);
-    for d in declared {
-        names_an_event(d)?;
-        has_a_source(&owners, d)?;
-        sends_inputs(markup, d)?;
-        commuting(d)?;
-    }
-    Ok(())
-}
-
-/// An event folded by two aggregates ([`Markup::folders`]), and an aggregate
-/// override on an event whose owner is in the set.
-fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), MarkupError> {
-    let aggregates = markup.aggregates();
-    for message in declaring {
-        let consumers: Vec<(String, String)> = markup
-            .consumers(message)
-            .iter()
-            .map(|c| {
-                (
-                    super::string_field(c, "component"),
-                    super::string_field(c, "aggregate"),
-                )
-            })
-            .collect();
-        let folders = markup.folders(&aggregates, message);
-        if let [first, second, ..] = &folders[..] {
-            return Err(MarkupError::EventFoldedTwice {
-                event: message.full_name().to_string(),
-                first: first.to_string(),
-                second: second.to_string(),
-            });
-        }
-        if !folders.is_empty()
-            && let Some((component, aggregate)) = consumers.iter().find(|(_, d)| !d.is_empty())
-        {
-            return Err(MarkupError::OverrideOnOwned {
-                event: message.full_name().to_string(),
-                component: component.clone(),
-                aggregate: aggregate.clone(),
-            });
+/// `messages`, the set's, read whole: every marker, what each aggregate
+/// takes, and which aggregate each event belongs to. `files` are those
+/// generated here, `None` for a reading of the whole set, whose components
+/// are references.
+pub(super) fn read<'a>(
+    markup: &'a Markup,
+    messages: &[MessageDescriptor],
+    files: Option<&[&str]>,
+) -> Result<Declarations<'a>, MarkupError> {
+    let used = used(messages);
+    for message in messages {
+        one_option(markup, message)?;
+        if markup.is_command(message) {
+            only_words(message, &[EMITS, REFUSES], &used)?;
+        } else if markup.is_fact(message) {
+            only_words(message, &[EMITS], &used)?;
         }
     }
-    Ok(())
-}
-
-/// Two components of the set never share a `component_name`.
-fn one_name_each(declared: &[Declared]) -> Result<(), MarkupError> {
-    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
-    for c in declared.iter().map(|d| &d.component) {
-        if let Some(first) = seen.insert(&c.component_name, c.anchor.full_name()) {
-            return Err(MarkupError::DuplicateName {
-                first: first.to_string(),
-                second: c.anchor.full_name().to_string(),
-                name: c.component_name.clone(),
-            });
+    let mut markers = Vec::new();
+    for message in messages {
+        let file = message.parent_file();
+        let generated = files.is_some_and(|files| files.contains(&file.name()));
+        markers.extend(markup.marker(message, generated)?);
+    }
+    one_name_each(&markers)?;
+    let inputs = taken(markup, &markers)?;
+    let owners = owners(&markers, &inputs)?;
+    let mut declarations = Declarations {
+        markup,
+        markers,
+        inputs,
+        owners,
+    };
+    declarations.shared_facts();
+    for message in messages {
+        if declarations.owners.contains_key(message.full_name()) {
+            only_words(message, &[COMMUTES_WITH], &used)?;
         }
     }
-    Ok(())
+    Ok(declarations)
 }
 
-/// An event handler (a policy or projector) handles the events it names: naming
-/// none, it would do nothing (C-0855).
-fn names_an_event(d: &Declared) -> Result<(), MarkupError> {
-    let c = &d.component;
-    if c.kind != ComponentKind::Aggregate && c.events.is_empty() {
-        return Err(MarkupError::NoEvent {
-            component: c.anchor.full_name().to_string(),
-            kind: c.kind.component_kind().to_string(),
+/// A message is a command or a fact, never both (decision 14.91).
+fn one_option(markup: &Markup, message: &MessageDescriptor) -> Result<(), MarkupError> {
+    if markup.is_command(message) && markup.is_fact(message) {
+        return Err(MarkupError::CommandAndFact {
+            message: message.full_name().to_string(),
         });
     }
     Ok(())
 }
 
-/// Each event an event handler handles has a source: an owner in the set,
-/// else the aggregate its entry gives.
-fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), MarkupError> {
-    if d.component.kind == ComponentKind::Aggregate {
+/// Two components of the set never share a `component_name`.
+fn one_name_each(markers: &[Marker]) -> Result<(), MarkupError> {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for marker in markers {
+        if let Some(first) = seen.insert(&marker.component_name, marker.message.full_name()) {
+            return Err(MarkupError::DuplicateName {
+                first: first.to_string(),
+                second: marker.message.full_name().to_string(),
+                name: marker.component_name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// What each of `markers` takes: a command one of them alone, a fact any
+/// number.
+fn taken(markup: &Markup, markers: &[Marker]) -> Result<Vec<Vec<Input>>, MarkupError> {
+    let mut commands: BTreeSet<String> = BTreeSet::new();
+    let mut taken = Vec::with_capacity(markers.len());
+    for marker in markers {
+        let mut inputs = Vec::with_capacity(marker.takes.len());
+        for message in &marker.takes {
+            let command = markup.is_command(message);
+            let twice = command && !commands.insert(message.full_name().to_string());
+            if twice || (!command && !markup.is_fact(message)) {
+                return Err(unresolved(&marker.message, message.full_name()));
+            }
+            inputs.push(input(markup, marker, message)?);
+        }
+        taken.push(inputs);
+    }
+    Ok(taken)
+}
+
+/// The input `message` is to the aggregate `marker`: declared in its package,
+/// but for a fact that names no events; its refusals too.
+fn input(
+    markup: &Markup,
+    marker: &Marker,
+    message: &MessageDescriptor,
+) -> Result<Input, MarkupError> {
+    let fact = markup.is_fact(message);
+    let emits = word(message, EMITS)?;
+    if !fact || !emits.is_empty() {
+        in_package(message, marker)?;
+    }
+    let refuses = match fact {
+        true => Vec::new(),
+        false => word(message, REFUSES)?,
+    };
+    for refusal in &refuses {
+        in_package(refusal, marker)?;
+    }
+    Ok(Input {
+        message: message.clone(),
+        emits,
+        refuses,
+        fact,
+        conflict: markup.conflict(message),
+        root: markup.root(message)?,
+        id_parts: (markup.id_parts(message).iter())
+            .map(prost_reflect::FieldDescriptor::number)
+            .collect(),
+    })
+}
+
+/// `message`, a command, a fact or a refusal, declared in the package of
+/// `marker`, its aggregate's (decision 14.154).
+fn in_package(message: &MessageDescriptor, marker: &Marker) -> Result<(), MarkupError> {
+    let aggregate_package = marker.message.package_name();
+    if message.package_name() == aggregate_package {
         return Ok(());
     }
-    for (event, aggregate) in &d.entries {
-        if aggregate.is_empty() && !owners.contains_key(event.full_name()) {
-            return Err(MarkupError::EventWithoutSource {
-                component: d.component.anchor.full_name().to_string(),
-                event: event.full_name().to_string(),
-            });
-        }
-    }
-    Ok(())
+    Err(MarkupError::OutsidePackage {
+        message: message.full_name().to_string(),
+        package: message.package_name().to_string(),
+        aggregate_package: aggregate_package.to_string(),
+    })
 }
 
-/// Each `sends` entry of a policy is a command or fact of an aggregate, the one
-/// kind taking inputs (component-options.md section 10).
-fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
-    let c = &d.component;
-    for sends in &c.sends {
-        let fits = matches!(
-            markup.input_owner(sends),
-            Some((ComponentKind::Aggregate, _))
-        );
-        if !fits {
-            return Err(MarkupError::SendsNotInput {
-                component: c.anchor.full_name().to_string(),
-                sends: sends.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// The commuting events an aggregate's events declare are its own events, each
-/// pair declared on both sides (component-options.md section 13).
-fn commuting(d: &Declared) -> Result<(), MarkupError> {
-    let c = &d.component;
-    for (event, others) in &c.commutes {
-        for other in others {
-            if !c.events.iter().any(|e| e.full_name() == other) {
-                return Err(MarkupError::CommutingNotOwn {
-                    event: event.clone(),
-                    other: other.clone(),
+/// The aggregate of each event that `inputs`, beside `markers`, emit: one
+/// alone (section 4).
+fn owners(
+    markers: &[Marker],
+    inputs: &[Vec<Input>],
+) -> Result<BTreeMap<String, usize>, MarkupError> {
+    let mut owners: BTreeMap<String, usize> = BTreeMap::new();
+    for (at, taken) in inputs.iter().enumerate() {
+        for event in taken.iter().flat_map(|input| &input.emits) {
+            let first = *owners.entry(event.full_name().to_string()).or_insert(at);
+            if first != at {
+                return Err(MarkupError::EventFoldedTwice {
+                    event: event.full_name().to_string(),
+                    first: markers[first].message.full_name().to_string(),
+                    second: markers[at].message.full_name().to_string(),
                 });
             }
-            if !c
-                .commutes
-                .get(other)
-                .is_some_and(|back| back.contains(event))
+        }
+    }
+    Ok(owners)
+}
+
+impl Declarations<'_> {
+    /// A fact that any aggregate may take is answered with any event of the
+    /// one that takes it (section 7).
+    fn shared_facts(&mut self) {
+        let mut inputs = std::mem::take(&mut self.inputs);
+        for taken in &mut inputs {
+            let events = events(taken);
+            for input in (taken.iter_mut()).filter(|input| self.any_may_take(&input.message)) {
+                input.emits.clone_from(&events);
+            }
+        }
+        self.inputs = inputs;
+    }
+
+    /// The component each marker of `files` declares, in the order of the
+    /// set, with the rules that bind a component generated here. `files` is
+    /// `None` for a reading of the whole set, whose handlers are references:
+    /// what they follow is judged where they are generated.
+    pub fn components(mut self, files: Option<&[&str]>) -> Result<Vec<Component>, MarkupError> {
+        let mut components = Vec::with_capacity(self.markers.len());
+        for at in 0..self.markers.len() {
+            let file = self.markers[at].message.parent_file();
+            if files.is_some_and(|files| !files.contains(&file.name())) {
+                continue;
+            }
+            let inputs = std::mem::take(&mut self.inputs[at]);
+            let mut component = self.component(&self.markers[at], inputs);
+            if component.kind == ComponentKind::Aggregate {
+                component.commutes = self.commuting(&component.events)?;
+            }
+            if let Some(files) = files {
+                self.follows(&mut component, files)?;
+                self.sends(&component)?;
+            } else {
+                self.sources(&mut component);
+            }
+            components.push(component);
+        }
+        Ok(components)
+    }
+
+    /// The component `marker` declares, taking `inputs`, its sources yet to
+    /// be worked out.
+    fn component(&self, marker: &Marker, inputs: Vec<Input>) -> Component {
+        let events = match marker.kind {
+            ComponentKind::Aggregate => events(&inputs),
+            // An event of the meta-event list has a function of its own,
+            // named or not (section 4).
+            _ => (marker.follows.iter())
+                .filter(|event| !ENDS.iter().any(|(end, _)| *end == event.full_name()))
+                .cloned()
+                .collect(),
+        };
+        Component {
+            marker: marker.message.clone(),
+            state: marker.keeps.clone(),
+            kind: marker.kind,
+            name: marker.message.name().to_string(),
+            component_name: marker.component_name.clone(),
+            aggregate: marker.aggregate.clone(),
+            idempotent: marker.idempotent,
+            inputs,
+            events,
+            sources: Vec::new(),
+            elsewhere: Vec::new(),
+            sends: (marker.sends.iter())
+                .map(|sent| sent.full_name().to_string())
+                .collect(),
+            shared: (marker.sends.iter())
+                .filter(|sent| self.any_may_take(sent))
+                .cloned()
+                .collect(),
+            commutes: BTreeMap::new(),
+        }
+    }
+
+    /// Whether `message` is a fact that any aggregate may take: one with no
+    /// Emits, that no aggregate of its own package takes (section 7).
+    pub fn any_may_take(&self, message: &MessageDescriptor) -> bool {
+        let at_home = (self.markers.iter()).any(|marker| {
+            marker.message.package_name() == message.package_name()
+                && marker.takes.contains(message)
+        });
+        self.markup.is_fact(message)
+            && !at_home
+            && word(message, EMITS).is_ok_and(|emits| emits.is_empty())
+    }
+
+    /// What `component`'s handler follows, held to section 4: an event at
+    /// least, each emitted here or declared in a file outside `files`, and
+    /// one aggregate for a policy or a reactor.
+    fn follows(&self, component: &mut Component, files: &[&str]) -> Result<(), MarkupError> {
+        if component.kind == ComponentKind::Aggregate {
+            return Ok(());
+        }
+        let name = || component.marker.full_name().to_string();
+        let kind = component.kind.component_kind().to_string();
+        if component.events.is_empty() {
+            return Err(MarkupError::NoEvent {
+                component: name(),
+                kind,
+            });
+        }
+        for event in &component.events {
+            if !self.owners.contains_key(event.full_name())
+                && files.contains(&event.parent_file().name())
             {
-                return Err(MarkupError::CommutingOneSided {
-                    event: event.clone(),
-                    other: other.clone(),
-                    declaration: format!("option (io.angzarr.v1.commutes_with) = \"{event}\";"),
+                return Err(MarkupError::EventWithoutSource {
+                    component: name(),
+                    event: event.full_name().to_string(),
                 });
             }
+        }
+        self.sources(component);
+        match component.sources.as_slice() {
+            [first, second, ..] if component.kind != ComponentKind::Projector => {
+                Err(MarkupError::TwoInputAggregates {
+                    component: component.marker.full_name().to_string(),
+                    kind,
+                    first: first.clone(),
+                    second: second.clone(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The aggregates whose events `component`'s handler follows, each once,
+    /// in the order of its events, and the events of none in the set.
+    fn sources(&self, component: &mut Component) {
+        if component.kind == ComponentKind::Aggregate {
+            return;
+        }
+        for event in &component.events {
+            let Some(owner) = self.owners.get(event.full_name()) else {
+                component.elsewhere.push(event.clone());
+                continue;
+            };
+            let aggregate = &self.markers[*owner].aggregate;
+            if !component.sources.contains(aggregate) {
+                component.sources.push(aggregate.clone());
+            }
+        }
+    }
+
+    /// Each entry of `component`'s Sends is a command or a fact that an
+    /// aggregate takes, a fact that any may take, or a delete (section 10).
+    fn sends(&self, component: &Component) -> Result<(), MarkupError> {
+        let taken = |sent: &String| {
+            (self.markers.iter())
+                .flat_map(|marker| &marker.takes)
+                .any(|input| input.full_name() == sent)
+        };
+        let shared = |sent: &String| component.shared.iter().any(|m| m.full_name() == sent);
+        match (component.sends.iter())
+            .find(|sent| !(*sent == DELETE_STREAM || shared(sent) || taken(sent)))
+        {
+            Some(sends) => Err(MarkupError::SendsNotInput {
+                component: component.marker.full_name().to_string(),
+                sends: sends.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The events each of `events`, an aggregate's, commutes with, by its
+    /// full name: one of a pair declares it for both, and both are the
+    /// aggregate's (section 13).
+    fn commuting(
+        &self,
+        events: &[MessageDescriptor],
+    ) -> Result<BTreeMap<String, Vec<String>>, MarkupError> {
+        let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
+        for event in events {
+            for other in word(event, COMMUTES_WITH)? {
+                let (event, other) = (event.full_name().to_string(), other.full_name().to_string());
+                if self.owners.get(&event) != self.owners.get(&other) {
+                    return Err(MarkupError::CommutingNotOwn { event, other });
+                }
+                pairs.insert((event.clone(), other.clone()));
+                pairs.insert((other, event));
+            }
+        }
+        let mut commutes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (event, other) in pairs {
+            commutes.entry(event).or_default().push(other);
+        }
+        Ok(commutes)
+    }
+}
+
+/// The events `inputs` name in their Emits, each once, in order.
+fn events(inputs: &[Input]) -> Vec<MessageDescriptor> {
+    let mut events: Vec<MessageDescriptor> = Vec::new();
+    for event in inputs.iter().flat_map(|input| &input.emits) {
+        if !events.contains(event) {
+            events.push(event.clone());
+        }
+    }
+    events
+}
+
+/// The marks on the fields of `messages`, the generated files', that mean
+/// nothing where they stand: a (root) on a message that is neither a command
+/// nor a fact, an (id_part) on one that is no fact (section 15).
+pub(super) fn field_marks(
+    markup: &Markup,
+    messages: &[MessageDescriptor],
+) -> Result<(), MarkupError> {
+    for message in messages.iter().filter(|m| !markup.is_fact(m)) {
+        if let Some(field) = markup.id_parts(message).first() {
+            return Err(MarkupError::IdPartOnNonFact {
+                message: message.full_name().to_string(),
+                field: field.name().to_string(),
+            });
+        }
+        if let Some(field) = markup.marked_roots(message).first()
+            && !markup.is_command(message)
+        {
+            return Err(MarkupError::RootOnNonInput {
+                message: message.full_name().to_string(),
+                field: field.name().to_string(),
+            });
         }
     }
     Ok(())

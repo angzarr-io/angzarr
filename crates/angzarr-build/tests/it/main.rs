@@ -14,6 +14,7 @@ mod lock_python;
 mod out_dir;
 mod policies_out_dir;
 mod proto_gen_python;
+mod refused;
 mod relative_out_dir;
 mod rooted;
 mod scaffold;

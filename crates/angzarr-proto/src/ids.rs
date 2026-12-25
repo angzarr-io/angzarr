@@ -9,9 +9,10 @@
 //!
 //! Framework-derived values are UUIDv5 under three fixed namespaces:
 //! [`compute_root`] (`"{aggregate}:{key}"` under [`ROOT_NAMESPACE`]),
-//! [`reaction_id`] (the cause, component and index as netstrings under
-//! [`COMMAND_NAMESPACE`]), [`refusal_output_id`] (the refused command's id,
-//! component and index, under the same namespace), and [`external_fact_id`] /
+//! [`reaction_id`] (the cause, component, target, type and place as
+//! netstrings under [`COMMAND_NAMESPACE`]), [`callback_output_id`] (the same
+//! with the id of the command that came back for the cause), and
+//! [`external_fact_id`] /
 //! [`external_fact_correlation`] (one value: `external_id` under
 //! [`FACT_CORRELATION_NAMESPACE`]).
 
@@ -51,9 +52,7 @@ pub enum UuidError {
     /// A cause passed to [`reaction_id`] has no stream or no sequence, or
     /// its stream has no root.
     MissingCause,
-    /// A trigger stream's edition is set but empty (main is unset).
-    EmptyEdition,
-    /// A component name passed to [`reaction_id`] or [`refusal_output_id`]
+    /// A component name passed to [`reaction_id`] or [`callback_output_id`]
     /// is empty.
     EmptyComponent,
 }
@@ -67,7 +66,6 @@ impl fmt::Display for UuidError {
             UuidError::MissingCause => {
                 f.write_str("the cause needs a stream with a root, and a sequence")
             }
-            UuidError::EmptyEdition => f.write_str("a set edition is never empty"),
             UuidError::EmptyComponent => f.write_str("a reacting component has a name"),
         }
     }
@@ -93,6 +91,18 @@ impl v1::Uuid {
     /// makes on a client-supplied UUID.
     pub fn is_well_formed(&self) -> bool {
         self.value.len() == 16
+    }
+}
+
+impl v1::event_meta::Causation {
+    /// The id of the input that produced the event, whichever kind it is: what
+    /// deduplication finds.
+    pub fn input_id(&self) -> Option<&v1::Uuid> {
+        match self {
+            Self::Command(cause) => cause.command_id.as_ref(),
+            Self::Fact(cause) => cause.fact_id.as_ref(),
+            Self::Request(cause) => cause.request_id.as_ref(),
+        }
     }
 }
 
@@ -187,31 +197,63 @@ fn netstring(name: &mut Vec<u8>, s: &[u8]) {
     name.push(b',');
 }
 
-/// The id of the `index`-th output (0-based, in the order the handler answered
-/// them, commands and facts counted together) the event handler named
-/// `component` (a policy or a reactor) sends for the event `cause`
-/// (`types.proto`, `derived_ids` region; identity-and-streams.md §3.2):
-/// UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings of the
-/// cause's aggregate, edition (`""` for main), root (canonical lowercase text),
-/// sequence (decimal), its part (decimal) only when the part is not 0, then
-/// `component` and `index` (decimal). An unsplit event's ids are those of its
-/// part 0.
+/// Which message of one answer an id is of: where it goes, its type, and its
+/// place among the answer's messages of that type to that stream, from 0.
+/// Not its place in the whole answer: a corrected handler that put a message
+/// before the others would have one of them dropped and another recorded
+/// twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed<'a> {
+    /// The target stream's aggregate.
+    pub aggregate: &'a str,
+    /// The target stream's root.
+    pub root: &'a v1::Uuid,
+    /// The payload's fully-qualified type name.
+    pub type_name: &'a str,
+    /// Its place, from 0.
+    pub place: u32,
+}
+
+impl Placed<'_> {
+    /// Its four netstrings, appended to `name`.
+    fn named(self, name: &mut Vec<u8>) -> Result<(), UuidError> {
+        netstring(name, self.aggregate.as_bytes());
+        netstring(name, canonical(self.root)?.as_bytes());
+        netstring(name, self.type_name.as_bytes());
+        netstring(name, self.place.to_string().as_bytes());
+        Ok(())
+    }
+}
+
+/// `id` as canonical lowercase text.
+fn canonical(id: &v1::Uuid) -> Result<String, UuidError> {
+    Ok(uuid::Uuid::from_bytes(id.to_bytes()?)
+        .hyphenated()
+        .to_string())
+}
+
+/// The id of the message `output` that the event handler named `component` (a
+/// policy or a reactor) sends for the event `cause` (`types.proto`,
+/// `derived_ids` region; identity-and-streams.md §3.2):
+/// UUIDv5([`COMMAND_NAMESPACE`], name), where name is eight netstrings: the
+/// cause's aggregate, root (canonical lowercase text) and sequence (decimal),
+/// `component`, and `output`'s four.
 ///
 /// Refuses a cause without a stream, root or sequence, a malformed root
-/// ([`UuidError::Length`]), a set empty edition and an empty component.
+/// ([`UuidError::Length`]) and an empty component.
 pub fn reaction_id(
     cause: &v1::EventRef,
     component: &str,
-    index: u32,
+    output: Placed<'_>,
 ) -> Result<v1::Uuid, UuidError> {
     let mut name = reaction_name(cause, component)?;
-    netstring(&mut name, index.to_string().as_bytes());
+    output.named(&mut name)?;
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
 
 /// The stable key of the event `cause` for the reactor named `component`
-/// (`ReactorTrigger.keys`): [`reaction_id`]'s name with no index netstring,
-/// so it never equals the id of anything the reactor sends.
+/// (`ReactorTrigger.key`): [`reaction_id`]'s name with no output, so it never
+/// equals the id of anything the reactor sends.
 ///
 /// Refuses what [`reaction_id`] refuses.
 pub fn trigger_key(cause: &v1::EventRef, component: &str) -> Result<v1::Uuid, UuidError> {
@@ -219,72 +261,89 @@ pub fn trigger_key(cause: &v1::EventRef, component: &str) -> Result<v1::Uuid, Uu
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
 
-/// [`reaction_id`]'s name, its index netstring not yet appended.
+/// [`reaction_id`]'s name, its output not yet appended.
 fn reaction_name(cause: &v1::EventRef, component: &str) -> Result<Vec<u8>, UuidError> {
     let stream = cause.stream.as_ref().ok_or(UuidError::MissingCause)?;
     let root = stream.root.as_ref().ok_or(UuidError::MissingCause)?;
     let at = cause.sequence.as_ref().ok_or(UuidError::MissingCause)?;
-    let root = uuid::Uuid::from_bytes(root.to_bytes()?);
-    let edition = match stream.edition.as_deref() {
-        Some("") => return Err(UuidError::EmptyEdition),
-        Some(e) => e,
-        None => "",
-    };
     if component.is_empty() {
         return Err(UuidError::EmptyComponent);
     }
-    let mut name = Vec::with_capacity(112 + edition.len() + component.len());
+    let mut name = Vec::new();
     netstring(&mut name, stream.aggregate.as_bytes());
-    netstring(&mut name, edition.as_bytes());
-    netstring(&mut name, root.hyphenated().to_string().as_bytes());
+    netstring(&mut name, canonical(root)?.as_bytes());
     netstring(&mut name, at.sequence.to_string().as_bytes());
-    if at.sub > 0 {
-        netstring(&mut name, at.sub.to_string().as_bytes());
-    }
     netstring(&mut name, component.as_bytes());
     Ok(name)
 }
 
-/// The id of the `index`-th output (0-based, commands and facts counted
-/// together) the refusal callback (HandleRefusal) of the event handler named
-/// `component` answers for the refusal of the command `refused` (decision
-/// 14.145; identity-and-streams.md §3.3): UUIDv5([`COMMAND_NAMESPACE`], name),
-/// where name is the netstrings of the refused command's id (canonical
-/// lowercase text), `component` and `index` (decimal). Three netstrings where a
-/// [`reaction_id`]'s name has six or seven, so the two never coincide; not the
-/// trigger's, so a compensation never shares an id with the trigger's own
-/// reaction.
+/// What came of a command a handler sent, that its refusal callback
+/// (HandleRefusal) answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentBack {
+    /// Its target refused it.
+    Refused,
+    /// Its target had moved past the sequence it expected.
+    Moved,
+}
+
+/// The id of the message `output` that the refusal callback of the event
+/// handler named `component` answers for a command that came back as `back`
+/// says (decision 14.145; identity-and-streams.md §3.3). `command` is the
+/// refused command, or, for a target that moved, the first command of the
+/// chain: the one that was not itself an answer to a move. How often a target
+/// moves differs each time an event is handed, so a message answered in every
+/// round keeps one id through them all (C-1495). It is
+/// UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings of the
+/// command's id (canonical lowercase text), `component` and `output`'s four,
+/// and, for a target that moved, `moved`. Six or seven netstrings where a
+/// [`reaction_id`]'s name has eight, so no two coincide: a compensation never
+/// shares an id with the trigger's own reaction, nor what follows a refusal
+/// with what followed a move of the same command.
 ///
-/// Refuses a malformed command id ([`UuidError::Length`]) and an empty
-/// component.
-pub fn refusal_output_id(
-    refused: &v1::Uuid,
+/// Refuses a malformed command id or root ([`UuidError::Length`]) and an
+/// empty component.
+pub fn callback_output_id(
+    command: &v1::Uuid,
+    back: SentBack,
     component: &str,
-    index: u32,
+    output: Placed<'_>,
 ) -> Result<v1::Uuid, UuidError> {
-    let mut name = refusal_name(refused, component)?;
-    netstring(&mut name, index.to_string().as_bytes());
-    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+    callback_id(command, back, component, Some(output))
 }
 
-/// The stable key of the refusal of the command `refused` for the reactor
-/// named `component` (`ReactorRefusal.key`): [`refusal_output_id`]'s name
-/// with no index netstring, so it never equals the id of anything it sends.
+/// The stable key of the command `command`'s coming back, as `back` says, for
+/// the reactor named `component` (`ReactorRefusal.key`):
+/// [`callback_output_id`]'s name with no output, so it never equals the id of
+/// anything it sends.
 ///
-/// Refuses what [`refusal_output_id`] refuses.
-pub fn refusal_key(refused: &v1::Uuid, component: &str) -> Result<v1::Uuid, UuidError> {
-    let name = refusal_name(refused, component)?;
-    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+/// Refuses what [`callback_output_id`] refuses.
+pub fn callback_key(
+    command: &v1::Uuid,
+    back: SentBack,
+    component: &str,
+) -> Result<v1::Uuid, UuidError> {
+    callback_id(command, back, component, None)
 }
 
-/// [`refusal_output_id`]'s name, its index netstring not yet appended.
-fn refusal_name(refused: &v1::Uuid, component: &str) -> Result<Vec<u8>, UuidError> {
-    let refused = uuid::Uuid::from_bytes(refused.to_bytes()?);
+/// [`callback_output_id`], or [`callback_key`] with no `output`.
+fn callback_id(
+    command: &v1::Uuid,
+    back: SentBack,
+    component: &str,
+    output: Option<Placed<'_>>,
+) -> Result<v1::Uuid, UuidError> {
     if component.is_empty() {
         return Err(UuidError::EmptyComponent);
     }
-    let mut name = Vec::with_capacity(56 + component.len());
-    netstring(&mut name, refused.hyphenated().to_string().as_bytes());
+    let mut name = Vec::new();
+    netstring(&mut name, canonical(command)?.as_bytes());
     netstring(&mut name, component.as_bytes());
-    Ok(name)
+    if let Some(output) = output {
+        output.named(&mut name)?;
+    }
+    if back == SentBack::Moved {
+        netstring(&mut name, b"moved");
+    }
+    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }

@@ -497,6 +497,19 @@ fn an_unclassified_bug_lowers_to_other_and_a_classified_one_to_its_bug_error() {
     ));
 }
 
+/// Why (ruling 421): the answer to an event that nobody has written yet is told
+/// apart from a handler's failure by its status, under the handler's own key.
+#[test]
+fn an_unwritten_answer_is_unimplemented_under_its_own_key() {
+    let bug = Bug::unimplemented("answer-unwritten", [arg("event_type", "x.v1.Gone")]);
+    let HandlerError::Coded(coded) = HandlerError::from(bug) else {
+        panic!("coded");
+    };
+    assert_eq!(coded.code, Code::Unimplemented);
+    assert_eq!(coded.key, "answer-unwritten");
+    assert_eq!(coded.args["event_type"], "x.v1.Gone");
+}
+
 #[test]
 fn a_bug_shows_its_text_or_its_code() {
     assert_eq!(Bug::new("log text").to_string(), "log text");

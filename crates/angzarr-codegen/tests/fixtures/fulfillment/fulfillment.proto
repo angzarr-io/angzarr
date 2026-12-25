@@ -7,18 +7,30 @@ package fulfillment;
 
 import "io/angzarr/v1/options.proto";
 
-message FulfillmentState {
+message Fulfillment {
   option (io.angzarr.v1.component) = {
     component_name: "fulfillment"
-    aggregate: {aggregate: "fulfillment" state: "fulfillment.FulfillmentState"}
+    aggregate: {aggregate: "fulfillment"}
   };
+  message Takes {
+    RecordFulfillmentStarted record_fulfillment_started = 1;
+  }
+  message Keeps {
+    FulfillmentState fulfillment_state = 1;
+  }
+}
 
+message FulfillmentState {
   bool started = 1;
 }
 
-message FulfillmentStarted {
-  option (io.angzarr.v1.event) = {component: "fulfillment.FulfillmentState"};
-  option (io.angzarr.v1.event) = {component: "orders.v1.ShippingBoard"};
+message RecordFulfillmentStarted {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    FulfillmentStarted fulfillment_started = 1;
+  }
+}
 
+message FulfillmentStarted {
   string order = 1;
 }

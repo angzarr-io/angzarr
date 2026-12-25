@@ -243,8 +243,6 @@ pub(crate) struct Business {
     seen: Mutex<Vec<Delivered>>,
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
-    /// The state returned with each answer, in order.
-    returned: Mutex<Vec<(usize, Any)>>,
     rules: Mutex<Vec<Rule>>,
 }
 
@@ -272,7 +270,6 @@ impl Business {
             roots: Mutex::default(),
             seen: Mutex::default(),
             before: Mutex::default(),
-            returned: Mutex::default(),
             rules: Mutex::default(),
         }
     }
@@ -345,6 +342,7 @@ impl Business {
                 type_name: format!("{}{name}", self.package),
                 emits: self.emits_of(&name),
                 root: locked(&self.roots).get(&name).copied(),
+                id_parts: Vec::new(),
             })
             .collect()
     }
@@ -497,17 +495,6 @@ impl Business {
     pub(crate) fn delivered(&self) -> Vec<Delivered> {
         let before = *locked(&self.before);
         locked(&self.seen)[before..].to_vec()
-    }
-
-    /// The state returned with each answer since the first when, in order.
-    pub(crate) fn returned(&self) -> Vec<Any> {
-        let before = *locked(&self.before);
-        let returned = locked(&self.returned);
-        returned
-            .iter()
-            .filter(|(n, _)| *n > before)
-            .map(|(_, s)| s.clone())
-            .collect()
     }
 
     /// The answer for the delivery just kept as the `n`th.
@@ -688,7 +675,6 @@ impl Process {
                 .unwrap_or_else(|| business.state_type.clone()),
             value: n.to_be_bytes().to_vec().into(),
         };
-        locked(&business.returned).push((n, state.clone()));
         Ok(Decided {
             events,
             state,

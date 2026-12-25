@@ -3,9 +3,9 @@
 //!
 //! - [`ProtoError`]: the descriptor set as protobuf, which this generator
 //!   cannot read, or whose types or names the domain layer cannot map;
-//! - [`MarkupError`]: angzarr's declarations on the protos (`(command)`,
-//!   `(event)`, `(component)` and the rest) breaking a rule of the
-//!   generated domain layer;
+//! - [`MarkupError`]: angzarr's declarations on the protos (a component's
+//!   marker, a command, a fact, and their words) breaking a rule of
+//!   component-options.md;
 //! - [`UseError`]: a use of the protos they cannot serve: a file, wire
 //!   path or Python aggregate asked for, or a user's file read back that does
 //!   not match them;

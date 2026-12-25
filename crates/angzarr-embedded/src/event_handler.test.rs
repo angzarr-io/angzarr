@@ -77,7 +77,7 @@ impl cpb::ProjectorService for View {
         self.0 .0.lock().unwrap().given.push(deadline.span());
         let ran = self.0.ran(request.events.as_ref());
         let answered = ran.map(|page| cpb::ProjectResponse {
-            projection: Some(crate::pack(&ledger::Record {
+            state: Some(crate::pack(&ledger::Record {
                 source_sequence: page.plain_sequence(),
                 cents: 0,
             })),

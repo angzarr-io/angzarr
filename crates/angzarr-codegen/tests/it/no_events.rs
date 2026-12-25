@@ -41,11 +41,8 @@ fn the_event_type_of_an_aggregate_without_events_is_an_aggregate_message_nothing
             || flat.contains("impl::angzarr_embedded::markup::DomainMessageforBareEvent"),
         "{source}"
     );
-    // Its wire type is the aggregate's state message: a prost message, and a
+    // Its wire type is the aggregate's marker: a prost message, and a
     // type URL no event of the aggregate has.
-    assert!(
-        flat.contains("typeWire=crate::wire::BareState;"),
-        "{source}"
-    );
+    assert!(flat.contains("typeWire=crate::wire::Bare;"), "{source}");
     assert!(flat.contains("match*self{}"), "{source}");
 }

@@ -8,10 +8,10 @@
 //!
 //! **Described, and routed by its description** (decision 14.155;
 //! docs/design/upcasting.md §8). Each rule states the type it casts from
-//! and the types it casts to, and the kernel sends the upcaster only the
+//! and the type it casts to, and the kernel sends the upcaster only the
 //! payloads a rule takes: a page or input of any other type passes as
 //! stored or sent, with no call, and a read whose pages are all current
-//! calls nothing. Each answer is held to the types the rules produce from
+//! calls nothing. Each answer is held to the type the rules produce from
 //! the type sent ([`UpcastError::AnswerType`]). An in-process upcaster is
 //! described by the rules registered with it; a sidecar by its answer to
 //! `Describe` ([`super::upcast_rules`]).
@@ -50,7 +50,7 @@
 //! they are then.
 
 use angzarr_coordinator_base::DiagnosticToWire as _;
-use angzarr_proto::v1::UpcasterDescriptor;
+use angzarr_proto::v1::UpcastRule;
 use angzarr_proto::Any;
 use angzarr_router::cpb::{UpcastRequest, UpcastResponse, UpcasterService};
 use angzarr_router::error::{Code, CodedError};
@@ -123,24 +123,24 @@ impl Upcaster {
         }
     }
 
-    /// `rule` registered for `source_type`, producing `to_types`.
-    fn declare(self, source_type: &str, to_types: &[&str], rule: UpcastFn) -> Self {
+    /// `rule` registered for `source_type`, producing `to_type`.
+    fn declare(self, source_type: &str, to_type: &str, rule: UpcastFn) -> Self {
         Upcaster {
-            rules: self.rules.declare(source_type, to_types, rule),
+            rules: self.rules.declare(source_type, to_type, rule),
         }
     }
 
     /// Registers a rule transforming payloads of the fully-qualified
-    /// `source_type` into one of the fully-qualified `to_types`: what it
+    /// `source_type` into the fully-qualified `to_type`: what it
     /// is described as casting to (decision 14.155), which its every answer
     /// is held to.
     pub fn on_event(
         self,
         source_type: &str,
-        to_types: &[&str],
+        to_type: &str,
         thunk: impl Fn(&Any) -> Result<Any, UpcastError> + Send + Sync + 'static,
     ) -> Self {
-        self.declare(source_type, to_types, Box::new(thunk))
+        self.declare(source_type, to_type, Box::new(thunk))
     }
 
     /// Registers a typed rule from `From` to `To`: unpack `From`, run
@@ -164,7 +164,7 @@ impl Upcaster {
             }
         };
         let to = To::full_name();
-        self.declare(&source, &[&to], Box::new(transform))
+        self.declare(&source, &to, Box::new(transform))
     }
 
     /// The component name.
@@ -188,11 +188,10 @@ impl Upcaster {
         self.rules.upcast(event)
     }
 
-    /// Its description (decision 14.155): the aggregate it upcasts for and
-    /// each rule, the type it casts from and the types it casts to, in
-    /// registration order. What the kernel routes by and checks.
-    pub fn descriptor(&self) -> UpcasterDescriptor {
-        self.rules.described()
+    /// Its rules (decision 14.155): the type each casts from and the type it
+    /// casts to, in registration order. What the kernel routes by and checks.
+    pub fn rules(&self) -> Vec<UpcastRule> {
+        self.rules.rules()
     }
 
     /// `UpcasterService.Upcast`'s body ([`UpcasterDispatch::dispatch`]):

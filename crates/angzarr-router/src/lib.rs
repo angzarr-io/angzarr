@@ -59,6 +59,8 @@ pub use angzarr_proto_component;
 /// takes beside its message.
 pub use angzarr_proto::Deadline;
 
+use std::sync::LazyLock;
+
 use angzarr_proto::Any;
 
 /// angzarr's canonical type-URL prefix: a bare `/` (the empty type-domain
@@ -87,14 +89,49 @@ pub fn next_sequence(book: Option<&pb::EventBook>) -> u64 {
         .map_or(0, |at| at.sequence)
 }
 
-/// The aggregate event of a page: its body's `event` arm. A framework
-/// meta-event (the `meta_event` arm, decision 14.106) is never business
-/// code's, so it has none.
+/// The event of a page as an event handler is handed it (event-receivers.md
+/// §2.2): an event of its stream, the stream's delete
+/// ([`StreamDeleted`](pb::StreamDeleted)) among them, or its end
+/// ([`StreamEnded`](pb::StreamEnded)), which the `meta_event` arm carries. An
+/// aggregate's own reader takes [`stream_event`].
 pub fn page_event(page: &pb::EventPage) -> Option<&Any> {
+    static ENDED: LazyLock<Any> =
+        LazyLock::new(|| Any::from_msg(&pb::StreamEnded {}).unwrap_or_default());
+    match &page.body {
+        Some(pb::event_page::Body::MetaEvent(meta)) => match &meta.kind {
+            Some(pb::meta_event::Kind::Ended(_)) => Some(&ENDED),
+            None => None,
+        },
+        _ => stream_event(page),
+    }
+}
+
+/// The event of a page as its aggregate reads it: its body's `event` arm. A
+/// framework meta-event (the `meta_event` arm, decision 14.106) is never an
+/// aggregate's business code's, so it has none.
+pub fn stream_event(page: &pb::EventPage) -> Option<&Any> {
     match &page.body {
         Some(pb::event_page::Body::Event(event)) => Some(event),
         _ => None,
     }
+}
+
+/// How a handler with no function for the delete or the end of a stream
+/// answers `event`, when it is one: UNIMPLEMENTED,
+/// `angzarr-router-answer-unwritten` naming its type (event-receivers.md §2.2:
+/// it is never passed over in silence). `None` for any other event, which a
+/// handler that does not name it has nothing to do for.
+pub(crate) fn unwritten(event: &Any) -> Option<error::CodedError> {
+    use prost::Name;
+    let name = type_name_from_url(&event.type_url);
+    let ends = [pb::StreamDeleted::full_name(), pb::StreamEnded::full_name()];
+    ends.iter().any(|end| end == name).then(|| {
+        error::CodedError::new(
+            error::Code::Unimplemented,
+            concat!(env!("CARGO_PKG_NAME"), "-answer-unwritten"),
+            [("event_type".to_string(), name.to_string())],
+        )
+    })
 }
 
 /// Decodes the payload `any`, a `kind`, as the message `M`: bytes that do
@@ -197,7 +234,7 @@ impl EventMetaExt for pb::EventMeta {
                 Some(pb::fact_cause::Provenance::Produced(produced)) => Some(produced),
                 _ => None,
             },
-            None => None,
+            Some(Causation::Request(_)) | None => None,
         };
         produced.map_or(0, |produced| produced.depth)
     }

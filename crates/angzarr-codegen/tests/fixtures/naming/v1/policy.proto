@@ -5,11 +5,18 @@ package naming.v1;
 
 import "io/angzarr/v1/options.proto";
 import "naming/elsewhere/v1/elsewhere.proto";
+import "naming/v1/naming.proto";
 
 // What it sends is taken by an aggregate generated elsewhere.
 message BooksNowherePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-books-nowhere"
-    policy: {sends: "naming.elsewhere.v1.ShelveBook"}
+    policy: {}
   };
+  message Follows {
+    TrackingIDAssigned tracking_id_assigned = 1;
+  }
+  message Sends {
+    naming.elsewhere.v1.ShelveBook shelve_book = 1;
+  }
 }
