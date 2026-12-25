@@ -32,14 +32,14 @@ use crate::{
     Any, CommandBookExt as _, EventHandlers, Kernel, OnRetryable, OnTasks, Registry, Settings,
 };
 
-const HOUR: Duration = Duration::from_secs(3600);
+pub(super) const HOUR: Duration = Duration::from_secs(3600);
 
-type Shared<T> = Arc<Mutex<T>>;
+pub(super) type Shared<T> = Arc<Mutex<T>>;
 
 // ----------------------------------------------------------- the aggregates
 
 /// `kind` of `aggregate`'s messages, holding `value`.
-fn message(aggregate: &str, kind: &str, value: u64) -> Any {
+pub(super) fn message(aggregate: &str, kind: &str, value: u64) -> Any {
     Any {
         type_url: format!("/{}", name_of(aggregate, kind)),
         value: value.to_be_bytes().to_vec().into(),
@@ -56,7 +56,7 @@ fn value_of(any: &Any) -> u64 {
 
 /// What an aggregate makes of the next message to a stream of its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Does {
+pub(super) enum Does {
     Takes,
     Refuses,
     /// It cannot be reached.
@@ -71,16 +71,16 @@ enum Does {
 
 /// A message as it reached its aggregate's business code.
 #[derive(Clone, Debug, PartialEq)]
-struct Reached {
-    stream: Cover,
-    value: u64,
-    id: Uuid,
+pub(super) struct Reached {
+    pub(super) stream: Cover,
+    pub(super) value: u64,
+    pub(super) id: Uuid,
 }
 
 /// The aggregates' business code: each message recorded as one event of its
 /// value, unless the script of its stream says otherwise.
 #[derive(Default)]
-struct Desk {
+pub(super) struct Desk {
     script: Mutex<HashMap<String, VecDeque<Does>>>,
     reached: Mutex<Vec<Reached>>,
     /// Where two targets meet ([`Does::Meets`]).
@@ -98,13 +98,13 @@ impl Default for Meeting {
 
 impl Desk {
     /// The next messages to `stream` are answered so, one after the other.
-    fn answers(&self, stream: &Cover, does: impl IntoIterator<Item = Does>) {
+    pub(super) fn answers(&self, stream: &Cover, does: impl IntoIterator<Item = Does>) {
         let script = does.into_iter().collect();
         (self.script.lock().unwrap()).insert(format!("{stream:?}"), script);
     }
 
     /// What reached `stream`, each time it did.
-    fn reached(&self, stream: &Cover) -> Vec<Reached> {
+    pub(super) fn reached(&self, stream: &Cover) -> Vec<Reached> {
         let reached = self.reached.lock().unwrap();
         let to = reached.iter().filter(|one| &one.stream == stream);
         to.cloned().collect()
@@ -224,17 +224,32 @@ type Refused = Box<dyn Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync>;
 
 /// A policy that answers as a test says, and keeps the value of each event it
 /// was asked for.
-struct Rule {
+pub(super) struct Rule {
     name: &'static str,
     of: Vec<String>,
     sends: Vec<String>,
     reacts: Reacts,
     refused: Refused,
     asked: Shared<Vec<u64>>,
+    /// How it fails, one call after the other, before it answers again.
+    fails: Shared<VecDeque<Fails>>,
+    /// Registered as a reactor, a verdict before each effect.
+    reactor: bool,
+    /// How often its verdict was asked.
+    pub(super) verdicts: Shared<u32>,
+}
+
+/// How a handler's own code fails on an event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Fails {
+    /// It answers this status and key of its own.
+    With(Code, &'static str),
+    /// It panics.
+    Panics,
 }
 
 impl Rule {
-    fn new(
+    pub(super) fn new(
         (name, of): (&'static str, &str),
         reacts: impl Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync + 'static,
     ) -> Rule {
@@ -246,10 +261,45 @@ impl Rule {
             reacts: Box::new(reacts),
             refused: Box::new(|_| Vec::new()),
             asked: Shared::default(),
+            fails: Shared::default(),
+            reactor: false,
+            verdicts: Shared::default(),
         }
     }
 
-    fn refused(
+    /// It, failing on its next calls so.
+    pub(super) fn failing(self, fails: impl IntoIterator<Item = Fails>) -> Rule {
+        self.fails.lock().unwrap().extend(fails);
+        self
+    }
+
+    /// It, as a reactor whose verdict is always to deliver.
+    pub(super) fn reactor(self) -> Rule {
+        Rule {
+            reactor: true,
+            ..self
+        }
+    }
+
+    /// What it makes of the one event of `events`.
+    fn reacts_to(
+        &self,
+        events: Option<&crate::v1::EventBook>,
+    ) -> Result<Vec<cpb::Output>, CodedError> {
+        let (stream, page) = page_of(events);
+        let value = event_value(page);
+        self.asked.lock().unwrap().push(value);
+        let fails = self.fails.lock().unwrap().pop_front();
+        match fails {
+            Some(Fails::With(status, key)) => return Err(CodedError::new(status, key, [])),
+            Some(Fails::Panics) => panic!("the handler's code panics"),
+            None => {}
+        }
+        let outputs = (self.reacts)(value, stream);
+        Ok(caused_by(outputs, page.sequence.unwrap_or_default()))
+    }
+
+    pub(super) fn refused(
         self,
         refused: impl Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync + 'static,
     ) -> Rule {
@@ -275,12 +325,10 @@ impl PolicyService for Rule {
         req: &'a cpb::ReactRequest,
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        let (stream, page) = page_of(req.events.as_ref());
-        let value = event_value(page);
-        self.asked.lock().unwrap().push(value);
-        let outputs = (self.reacts)(value, stream);
-        let outputs = caused_by(outputs, page.sequence.unwrap_or_default());
-        Box::pin(std::future::ready(Ok(cpb::ReactResponse { outputs })))
+        Box::pin(async move {
+            let outputs = self.reacts_to(req.events.as_ref())?;
+            Ok(cpb::ReactResponse { outputs })
+        })
     }
 
     fn handle_refusal<'a>(
@@ -299,6 +347,32 @@ impl PolicyService for Rule {
     }
 }
 
+impl cpb::ReactorService for Rule {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move {
+            let outputs = self.reacts_to(req.trigger.as_ref())?;
+            let state = None;
+            Ok(cpb::ReactorResponse { outputs, state })
+        })
+    }
+
+    fn verdict<'a>(
+        &'a self,
+        _: &'a cpb::VerdictRequest,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        *self.verdicts.lock().unwrap() += 1;
+        Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
+            verdicts: vec![cpb::ReactorVerdict::Deliver.into()],
+            ..Default::default()
+        })))
+    }
+}
+
 impl Named for Rule {
     fn name(&self) -> &str {
         self.name
@@ -313,22 +387,35 @@ impl Named for Rule {
     }
 }
 
+fn reactor_descriptor(rule: &Rule) -> ComponentDescriptor {
+    let kind = component_descriptor::Kind::Reactor(crate::v1::ReactorDescriptor {
+        input_aggregates: rule.of.clone(),
+        sends: rule.sends.clone(),
+        ..Default::default()
+    });
+    ComponentDescriptor {
+        name: rule.name.to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(kind),
+    }
+}
+
 /// The command `Do` of `value` to `aggregate`'s stream `n`.
-fn does(aggregate: &str, n: u128, value: u64) -> cpb::Output {
+pub(super) fn does(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     command(Some(root(n)), message(aggregate, "Do", value))
 }
 
 /// The fact `Note` of `value` to `aggregate`'s stream `n`.
-fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
+pub(super) fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     fact(Some(root(n)), message(aggregate, "Note", value))
 }
 
 /// A policy of the order that notes each of its events in stock 7.
-fn noting() -> Rule {
+pub(super) fn noting() -> Rule {
     Rule::new((POLICY, "order"), |value, _| vec![notes("stock", 7, value)])
 }
 
-const POLICY: &str = "OrderToStock";
+pub(super) const POLICY: &str = "OrderToStock";
 
 // ---------------------------------------------------------------- the world
 
@@ -344,8 +431,8 @@ impl angzarr_ports::Spawn for Process {
 
 /// An order and a stock, policies between them, and a store that outlives the
 /// process.
-struct World {
-    desk: Arc<Desk>,
+pub(super) struct World {
+    pub(super) desk: Arc<Desk>,
     store: Arc<FaultyStore<MemoryStore>>,
     kernel: Kernel,
     /// What each policy was asked for, by name.
@@ -353,7 +440,7 @@ struct World {
 }
 
 /// The handlers of a [`World`], running in a process of their own.
-struct Live {
+pub(super) struct Live {
     handlers: EventHandlers,
     process: Process,
 }
@@ -361,7 +448,7 @@ struct Live {
 impl Live {
     /// The process ends where it stands: nothing it was doing goes on, and
     /// nothing is saved at its end.
-    async fn crash(self) {
+    pub(super) async fn crash(self) {
         let tasks = std::mem::take(&mut *self.process.0.lock().unwrap());
         // All at once, or a task still up goes on with another's stream.
         tasks.iter().for_each(|task| task.abort());
@@ -372,20 +459,25 @@ impl Live {
 
     /// Everything the events led to is done, or is held for good: a wait that
     /// nothing ends fails the test.
-    async fn quiet(&self) {
+    pub(super) async fn quiet(&self) {
         let quiet = tokio::time::timeout(HOUR, self.handlers.quiet()).await;
         quiet.expect("everything is handled");
     }
 }
 
 impl World {
-    fn of(rules: impl IntoIterator<Item = Rule>) -> World {
+    pub(super) fn of(rules: impl IntoIterator<Item = Rule>) -> World {
         World::over(Registry::new(), 0, rules)
     }
 
     /// Each message sent again up to `retries` times within its event's step.
     fn trying(retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
         World::over(Registry::new(), retries, rules)
+    }
+
+    /// Tried as often as a platform that says nothing of it has it.
+    pub(super) fn usual(rules: impl IntoIterator<Item = Rule>) -> World {
+        World::over(Registry::new(), OnRetryable::default().max_retries, rules)
     }
 
     fn over(mut registry: Registry, retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
@@ -398,8 +490,13 @@ impl World {
         let mut asked = HashMap::new();
         for rule in rules {
             asked.insert(rule.name, Arc::clone(&rule.asked));
-            let described = policy_descriptor(rule.name, &rule.of, &rule.sends);
-            let added = registry.described_policy(described, rule);
+            let added = match rule.reactor {
+                true => registry.reactor(reactor_descriptor(&rule), rule),
+                false => {
+                    let described = policy_descriptor(rule.name, &rule.of, &rule.sends);
+                    registry.described_policy(described, rule)
+                }
+            };
             added.expect("registered");
         }
         let burst = OnRetryable {
@@ -419,7 +516,7 @@ impl World {
     }
 
     /// A process started over the store, as a host starts one.
-    async fn started(&self) -> Live {
+    pub(super) async fn started(&self) -> Live {
         self.started_over(&self.store).await
     }
 
@@ -441,7 +538,7 @@ impl World {
     }
 
     /// A client's `Do` of `value` to `aggregate`'s stream `n`, accepted.
-    async fn records(&self, aggregate: &str, n: u128, value: u64) {
+    pub(super) async fn records(&self, aggregate: &str, n: u128, value: u64) {
         self.records_in(&*self.store, (aggregate, n), value).await;
     }
 
@@ -470,13 +567,13 @@ impl World {
     }
 
     /// The value of each event of `aggregate`'s stream `n`.
-    fn recorded(&self, aggregate: &str, n: u128) -> Vec<u64> {
+    pub(super) fn recorded(&self, aggregate: &str, n: u128) -> Vec<u64> {
         let events = pages(self.store.inner(), &cover(aggregate, n));
         events.iter().map(event_value).collect()
     }
 
     /// What the policy `name` was asked for, each time.
-    fn asked(&self, name: &str) -> Vec<u64> {
+    pub(super) fn asked(&self, name: &str) -> Vec<u64> {
         self.asked[name].lock().unwrap().clone()
     }
 
@@ -486,6 +583,11 @@ impl World {
         let (handler, stream) = (POLICY, sref(&stream));
         let at = self.store.inner().position(PositionKey { handler, stream });
         at.ready().expect("read")
+    }
+
+    /// The next sequence of the order `n` that [`POLICY`] has yet to handle.
+    pub(super) fn stands_at(&self, n: u128) -> u64 {
+        self.stands(n).next
     }
 
     /// [`POLICY`] brought up to date on the order `n`, by a caller who waits.
@@ -634,7 +736,7 @@ async fn after_a_crash_before_the_position_is_saved_nothing_is_recorded_twice() 
 // ------------------------------------------------------- one message fails
 
 /// A policy that notes each event in three stocks.
-fn three() -> Rule {
+pub(super) fn three() -> Rule {
     let to = |value, _: &Cover| [7, 8, 9].map(|n| notes("stock", n, value)).to_vec();
     Rule::new((POLICY, "order"), to)
 }

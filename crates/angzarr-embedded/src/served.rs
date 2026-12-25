@@ -134,3 +134,8 @@ mod tests;
 #[cfg(test)]
 #[path = "direct.test.rs"]
 mod direct_tests;
+
+// A few tries, and then the event is left until its stream is looked at again.
+#[cfg(test)]
+#[path = "tries.test.rs"]
+mod tries_tests;
