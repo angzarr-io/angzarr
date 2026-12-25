@@ -26,6 +26,7 @@
 //! waits here too, and hears how each turn ended.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::sync::Arc;
 
 use angzarr_ports::{Page, Touched};
@@ -55,8 +56,9 @@ struct Root<T> {
     tickets: BTreeMap<u64, T>,
     /// Those that first came while an instance has the stream.
     since: BTreeMap<u64, T>,
-    /// Each caller waiting to hear of the events below a head.
-    callers: Vec<(u64, Caller)>,
+    /// Each caller waiting to hear of the events below a head, and whether it came
+    /// while an instance has the stream: its own notice brings another turn.
+    callers: Vec<(u64, Caller, bool)>,
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
     pages: BTreeMap<u64, Arc<Page>>,
@@ -118,9 +120,10 @@ impl<T> Roots<T> {
         }
     }
 
-    /// The handler is past the events of `stream` below `position`: they are
-    /// dropped.
-    fn passed(&mut self, stream: &StreamKey, position: u64) {
+    /// The events of `stream` below `position` are not to be given from here any
+    /// more: the handler is past them, or nobody is told of them again, or the
+    /// store has to say whether they are there.
+    pub(super) fn passed(&mut self, stream: &StreamKey, position: u64) {
         let root = self.root(stream);
         let ahead = root.pages.split_off(&position);
         let passed = std::mem::replace(&mut root.pages, ahead);
@@ -154,9 +157,8 @@ impl<T> Roots<T> {
         run.collect()
     }
 
-    /// Nothing that waits for `stream` is needed soon, or it may not be what the
-    /// store has: its events are dropped, and are read if they are given after
-    /// all. The highest head told of before the step's write began: one told of
+    /// Nothing that waits for `stream` is needed soon: its events are dropped, and
+    /// are read if they are given after all. The highest head told of before the step's write began: one told of
     /// since is nobody's to let go.
     pub(super) fn let_go(&mut self, stream: &StreamKey) -> u64 {
         self.passed(stream, u64::MAX);
@@ -184,14 +186,18 @@ impl<T> Roots<T> {
     /// `caller` waits to hear of the events of `stream` below `head`.
     pub(super) fn called(&mut self, stream: &StreamKey, head: u64, caller: Caller) {
         let root = self.root(stream);
-        root.callers.retain(|(_, caller)| !caller.is_canceled());
-        root.callers.push((head, caller));
+        root.callers.retain(|(_, caller, _)| !caller.is_canceled());
+        root.callers.push((head, caller, root.running));
     }
 
     /// An instance has `stream` from now on.
     pub(super) fn begin(&mut self, stream: &StreamKey) {
         let root = self.root(stream);
         root.running = true;
+        // Its own notice brings those that wait now this turn, and no other.
+        root.callers
+            .iter_mut()
+            .for_each(|(.., since)| *since = false);
         let since = std::mem::take(&mut root.since);
         root.tickets.extend(since);
     }
@@ -209,13 +215,8 @@ impl<T> Roots<T> {
     /// The turn on `stream` ended so. The tickets to answer now. What no later
     /// turn is to give is dropped: a stream at rest may never have another.
     pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
-        match how {
-            Ended::At { next, .. } => self.passed(stream, *next),
-            // Told of late, it is below those let go: nobody owes it a turn.
-            Ended::Stopped { let_go, .. } if self.root(stream).told <= let_go.end => {
-                self.passed(stream, u64::MAX);
-            }
-            Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => {}
+        if let Ended::At { next, .. } = how {
+            self.passed(stream, *next);
         }
         let root = self.root(stream);
         let waiting = match how {
@@ -250,13 +251,21 @@ impl<T> Roots<T> {
     }
 
     /// The callers of `stream` that a turn which ended so answers, and what
-    /// with. One whose events are not all handled waits for the next.
+    /// with. One whose events are not all handled waits for the next, and so does
+    /// one that told, during the turn, of more than was let go with a failure.
     pub(super) fn heard(&mut self, stream: &StreamKey, how: &Ended) -> Vec<(Caller, Turned)> {
+        let let_go = match how {
+            Ended::Stopped { let_go, .. } => let_go.end,
+            Ended::At { .. } | Ended::Paused { .. } | Ended::Away { .. } => u64::MAX,
+        };
         let root = self.root(stream);
         let mut heard = Vec::new();
-        for (head, caller) in std::mem::take(&mut root.callers) {
+        for (head, caller, since) in std::mem::take(&mut root.callers) {
             match how.turned(head) {
-                Turned::To { next } if next < head => root.callers.push((head, caller)),
+                Turned::To { next } if next < head => root.callers.push((head, caller, false)),
+                Turned::Stopped(_) if since && head > let_go => {
+                    root.callers.push((head, caller, false));
+                }
                 turned => heard.push((caller, turned)),
             }
         }
@@ -264,8 +273,12 @@ impl<T> Roots<T> {
         heard
     }
 
-    /// Whether a message or a caller of `stream` waits for a turn.
-    pub(super) fn awaited(&self, stream: &StreamKey) -> bool {
+    /// A turn of `stream` stopped and let go of `let_go`, and nobody is told of
+    /// those events again: any that came since go too, or they would stay for as
+    /// long as the letter does. Whether a message or a caller waits for a turn.
+    pub(super) fn stopped(&mut self, stream: &StreamKey, let_go: &Range<u64>) -> bool {
+        self.passed(stream, let_go.end);
+        self.settle(stream);
         self.roots.get(stream).is_some_and(Root::awaited)
     }
 

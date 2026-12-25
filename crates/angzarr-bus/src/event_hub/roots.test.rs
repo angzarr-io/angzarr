@@ -292,6 +292,23 @@ fn an_event_told_of_late_below_what_was_let_go_goes_with_it() {
     let let_go = 0..roots.let_go(&key(1));
     roots.told(&key(1), &wrote(1, 1..2));
     let error = CodedError::unhandled();
+    let ended = let_go.clone();
     roots.end(&key(1), &Ended::Stopped { let_go, error });
+    assert!(!roots.stopped(&key(1), &ended));
     assert_eq!(roots.holds(), (0, 0));
+}
+
+/// Why: one that told during a turn is brought another by its own notice. Where
+/// the first is dropped, the next is that one, and there is none after it: were
+/// its failure not told, a caller who named a head past the stream's would wait
+/// for ever.
+#[test]
+fn who_told_during_a_dropped_turn_hears_how_the_next_ends() {
+    let mut roots: Roots<char> = Roots::new();
+    roots.begin(&key(1));
+    let (caller, _turned) = futures_channel::oneshot::channel();
+    roots.called(&key(1), u64::MAX, caller);
+    roots.dropped(&key(1));
+    roots.begin(&key(1));
+    assert_eq!(roots.heard(&key(1), &stopped()).len(), 1);
 }

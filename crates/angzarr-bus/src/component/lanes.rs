@@ -33,6 +33,9 @@ struct Owed {
     head: u64,
     /// As of [`Behind::look`].
     look: bool,
+    /// Somebody told of the stream with no head: how far it goes, only the store
+    /// says.
+    headless: bool,
     /// The failure its next attempt follows.
     hold: Option<Hold>,
     /// It does not run before the hold is over.
@@ -45,6 +48,7 @@ impl Owed {
         Owed {
             head,
             look: false,
+            headless: false,
             hold: None,
             held: false,
         }
@@ -68,6 +72,7 @@ fn merged(before: Option<Owed>, since: Option<Owed>) -> Option<Owed> {
         (Some(before), Some(since)) => Some(Owed {
             head: before.head.max(since.head),
             look: before.look || since.look,
+            headless: before.headless || since.headless,
             ..before
         }),
         (before, since) => before.or(since),
@@ -182,6 +187,7 @@ impl<C> Lanes<C> {
         let lane = self.lanes.entry(stream.clone()).or_default();
         let told = Owed {
             look: from == head,
+            headless: head == 0,
             ..Owed::to(head)
         };
         lane.owed = merged(lane.owed.take(), Some(told));
@@ -278,7 +284,9 @@ impl<C> Lanes<C> {
         let owed = match how {
             Outcome::At { next, end } if next < end => merged(Some(Owed::to(end)), since),
             Outcome::At { .. } | Outcome::Parked => since,
-            Outcome::Stopped { let_go, .. } => since.filter(|owed| owed.head > let_go.end),
+            Outcome::Stopped { let_go, .. } => {
+                since.filter(|owed| owed.headless || owed.head > let_go.end)
+            }
             Outcome::Held { error, .. } => {
                 let failures = failures(before.as_ref()).saturating_add(1);
                 merged(before, since).map(|owed| Owed {

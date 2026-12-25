@@ -663,16 +663,31 @@ fn each_try_has_a_cause(seen: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a book came to an end so.
+fn is_end(seen: &Seen) -> bool {
+    use Seen::{Away, GaveUp, Handled, Refused};
+    matches!(seen, Handled(_) | Refused | Away | GaveUp)
+}
+
+/// Where the tries began of which the one at `at` is the last, each following the
+/// one before at once. A call can wait for its turn through all of them.
+fn first_of_a_run(seen: &[Seen], at: usize) -> usize {
+    let before = seen[..at].iter().rposition(is_end);
+    let Some(ended) = before.filter(|ended| !seen[*ended..at].contains(&Seen::Heard)) else {
+        return at;
+    };
+    let tries = |one: &Seen| matches!(one, Seen::Tries(_));
+    let tried = seen[..ended].iter().rposition(tries);
+    first_of_a_run(seen, tried.expect("an end has a try"))
+}
+
 fn may_be_tried_again(seen: &[Seen], before: usize, again: usize) -> bool {
     let (Seen::Tries(first), Seen::Tries(then)) = (seen[before], seen[again]) else {
         panic!("two tries");
     };
     let between = &seen[before..again];
     let told = |of: &[Seen]| of.iter().any(|one| matches!(one, Seen::Told { .. }));
-    let came_to = between.iter().find(|one| {
-        use Seen::{Away, GaveUp, Handled, Refused};
-        matches!(one, Handled(_) | Refused | Away | GaveUp)
-    });
+    let came_to = between.iter().find(|one| is_end(one));
     let moved = between.contains(&Seen::Moved);
     match came_to {
         Some(Seen::Handled(next)) => moved || then >= *next,
@@ -687,11 +702,13 @@ fn may_be_tried_again(seen: &[Seen], before: usize, again: usize) -> bool {
                 .iter()
                 .position(|one| matches!(one, Seen::Writes(_)));
             let writes = before + writes.expect("a letter was written");
-            // What the hub had heard when the write began is let go; it knows not
-            // how much that is where it was not told.
+            // What the hub had heard when the write began is let go. Somebody who
+            // told of more than it knew of has a turn of his own.
             let any = |one: &Seen| *one == Seen::Told { any: true };
             told(&seen[heard_before(writes)..again])
-                || seen[heard_before(before)..again].iter().any(any)
+                || seen[heard_before(first_of_a_run(seen, before))..again]
+                    .iter()
+                    .any(any)
         }
         _ => true,
     }

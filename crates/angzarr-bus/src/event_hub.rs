@@ -360,9 +360,10 @@ impl Drop for LetGo {
 impl<H: Handler> Hub<H> {
     /// Tell the handler of `stream`, whose head is `head`, whoever else did,
     /// and answer how its turns ended: once every event below `head` is
-    /// handled, or at the first turn after this that fails or finds the
-    /// handler paused before one of them. What the store has past `head` is owed as well, and is
-    /// handled after the answer.
+    /// handled, or at the first turn that fails or finds the handler paused
+    /// before one of them. An event told of once the letter of one before it is
+    /// being written is not of that turn, and is answered by the next. What the
+    /// store has past `head` is owed as well, and is handled after the answer.
     ///
     /// The stream is told of now, and is handled whether or not the future is
     /// kept. One that is held keeps its delay, and is answered at the end of
@@ -396,8 +397,8 @@ impl<H: Handler> Hub<H> {
     ///
     /// A stream that is held is tried at once, as is one whose event was given
     /// up, and that attempt's failure is the call's answer. A call that waits
-    /// while a turn gives up an event of a stream that turn read as far as
-    /// `head` is answered by that turn: the event has one round of tries. One a
+    /// while a turn gives up an event is answered by that turn, if the events it
+    /// asks for were there by then: the event has one round of tries. One a
     /// suspension keeps the handler from is answered [`Turned::Paused`] at once. A caller that
     /// leaves, or whose `deadline` passes, cuts the step short unless its
     /// write has begun; the events stay owed, and so does what the store has

@@ -298,10 +298,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             }
             // It names no event of its book, or one past it.
             Handled::To { .. } => Err(CodedError::unhandled()),
-            // Again, at once, and from the store: what it was given may be gone
-            // from there, and given again it would be refused again.
+            // Again, at once, and the event from the store: it may be gone from
+            // there, and given again from memory it would be refused again.
             Handled::Moved => {
-                locked(&self.mail).let_go(stream);
+                locked(&self.mail).passed(stream, position + 1);
                 let next = position;
                 Ok((Ended::At { next, end }, None))
             }
@@ -485,8 +485,8 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
 
     /// A message is kept before the stream is told of for it, so one that this
     /// does not find is told of after.
-    fn awaited(&self, stream: &Cover) -> bool {
+    fn awaited(&self, stream: &Cover, let_go: &Range<u64>) -> bool {
         let stream = StreamKey::try_from(stream);
-        stream.is_ok_and(|stream| locked(&self.mail).awaited(&stream))
+        stream.is_ok_and(|stream| locked(&self.mail).stopped(&stream, let_go))
     }
 }

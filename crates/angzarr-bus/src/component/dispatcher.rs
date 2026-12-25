@@ -40,6 +40,8 @@ pub(super) struct Dispatcher<S: Step> {
     /// No more calls come: the component stops.
     closed: bool,
     notes: UnboundedReceiver<Note>,
+    /// The notes taken from there, not yet acted on.
+    noted: Vec<Note>,
     events: Follower,
     /// Where each instance is given its work, by place; emptied to end them.
     instances: Vec<UnboundedSender<GivenOf<S>>>,
@@ -116,6 +118,7 @@ impl<S: Step> Dispatcher<S> {
             inbox,
             closed: false,
             notes,
+            noted: Vec::new(),
             events: parts.events,
             instances,
             has: vec![None; count],
@@ -192,13 +195,14 @@ impl<S: Step> Dispatcher<S> {
         let _ = self.instances[place].unbounded_send(given);
     }
 
-    /// Take in everything there is to hear; ready once there was something.
+    /// Take in everything there is to hear; ready once there was something. The
+    /// instances' notes are taken first and acted on last: whatever was asked or
+    /// told while a step ran is then known when the step's end is.
     fn heard(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        let mut heard = false;
         while let Some(Some(note)) = received(&mut self.notes, cx) {
-            self.noted(note);
-            heard = true;
+            self.noted.push(note);
         }
+        let mut heard = !self.noted.is_empty();
         while !self.closed {
             let Some(message) = received(&mut self.inbox, cx) else {
                 break;
@@ -210,6 +214,9 @@ impl<S: Step> Dispatcher<S> {
             heard = true;
         }
         heard |= self.told(cx);
+        for note in std::mem::take(&mut self.noted) {
+            self.ended(note);
+        }
         for stream in self.holds.over(cx) {
             self.lanes.over(&stream);
             heard = true;
@@ -240,7 +247,7 @@ impl<S: Step> Dispatcher<S> {
         }
     }
 
-    fn noted(&mut self, note: Note) {
+    fn ended(&mut self, note: Note) {
         match note {
             Note::Free { place, how } => {
                 self.free.push(place);
@@ -267,7 +274,7 @@ impl<S: Step> Dispatcher<S> {
                 let _ = call.reply.send(Ok(answer));
                 None
             });
-            if step.awaited(&stream) {
+            if step.awaited(&stream, let_go) {
                 how = Outcome::Parked;
             }
         }
@@ -301,7 +308,8 @@ impl<S: Step> Dispatcher<S> {
     }
 
     /// Take `call` if it can start at once or there is room for it to wait;
-    /// else answer it busy. What came before it is given out first, so an
+    /// else answer it busy. An instance that is free by a note not acted on yet
+    /// makes room for one. What came before it is given out first, so an
     /// instance still free then has nothing else to do. The commits of the
     /// moment are taken in after that and before the call: one that committed
     /// and then calls has its call find the events, and no book of them before
@@ -310,7 +318,9 @@ impl<S: Step> Dispatcher<S> {
         self.give();
         self.told(cx);
         let starts = !self.free.is_empty() && !self.lanes.is_taken(&stream);
-        if starts || self.lanes.waiting() < self.waiting {
+        let freed = |note: &&Note| matches!(note, Note::Free { .. });
+        let freed = self.noted.iter().filter(freed).count();
+        if starts || self.lanes.waiting() < self.waiting.saturating_add(freed) {
             let owes = self.step.owes(&call.request);
             self.lanes.call(stream, owes, call);
             self.give();
