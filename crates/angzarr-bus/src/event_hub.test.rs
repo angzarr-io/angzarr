@@ -604,6 +604,53 @@ fn a_stream_told_of_by_the_host_answers_once_it_is_handled() {
     assert_eq!(world.ledger.books_of(1).concat().len(), 200);
 }
 
+/// Why (C-2293): a person has a long stream caught up an event at a time, and
+/// leaves. The hub was told of the event in hand and no further: read on to the
+/// store's end, a handler that sends would do so for a thousand events after
+/// nobody wants it. What the store has past it is handed when it is told of.
+#[test]
+fn a_stream_is_handed_no_further_than_it_was_told_of() {
+    let mut world = World::one_a_call();
+    let hub = world.start_fed(1);
+    world.disk.commit(1, 4);
+    let open = world.ledger.waits_on(1);
+    drop(hub.tell(&key(1), 1));
+    world.run();
+    // Another who asks for the same event while it is handled.
+    let same = world.pool.spawn_watched(hub.tell(&key(1), 1));
+    world.run();
+    drop(open);
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [vec![0]]);
+    assert_eq!(same.take(), Some(Turned::To { next: 1 }));
+
+    let told = hub.tell(&key(1), 3);
+    assert_eq!(world.finish(told), Turned::To { next: 3 });
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![1], vec![2]]);
+}
+
+/// Why: a synchronous call for the first event of a stream beside a commit's
+/// notice of all of them. The call ends at its own event; the notice's others
+/// are still owed, or they would wait for the stream's next event.
+#[test]
+fn a_call_that_stops_short_leaves_the_rest_of_the_notice_owed() {
+    let mut world = World::one_a_call();
+    let hub = world.start(1);
+    let open = world.ledger.waits_on(2);
+    world.disk.commit(2, 1);
+    world.run();
+    world.disk.commit(1, 3);
+    world.run();
+    let called = world
+        .pool
+        .spawn_watched(hub.call(&key(1), 1, crate::component::Deadline::NONE));
+    world.run();
+    drop(open);
+    world.run();
+    assert!(called.take().is_some_and(|called| called.is_ok()));
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![1], vec![2]]);
+}
+
 /// Why: a turn that began before the event was there says nothing of it. The
 /// answer is the next one's.
 #[test]

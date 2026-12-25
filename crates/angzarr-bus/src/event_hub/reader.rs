@@ -89,6 +89,15 @@ struct Task {
     cancellation: Cancellation,
 }
 
+impl Task {
+    /// Whether a handler at `position` has all that was told of: it is handed
+    /// nothing past it, which whoever commits it tells of. No head was told of
+    /// a stream that a call held: that one is read to its end.
+    fn reached(&self, position: u64) -> bool {
+        self.head > 0 && position >= self.head
+    }
+}
+
 /// How a turn ended, in the store and for what runs next.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Ended {
@@ -171,6 +180,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let coded = |error| self.handler.coded(&error);
         if self.handler.paused(stream).await.map_err(coded)? {
             return Ok((Ended::Paused, None));
+        }
+        if task.reached(position) {
+            let (next, more) = (position, false);
+            return Ok((Ended::At { next, more }, None));
         }
         // A purge may have deleted the event since the message was sent.
         let carried =
