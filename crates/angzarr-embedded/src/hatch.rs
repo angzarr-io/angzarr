@@ -134,8 +134,7 @@ pub(crate) fn policy_of(
     Ok(declared.clone())
 }
 
-/// What `descriptor`, a projector's, declares, as [`policy_of`]: its
-/// sources and whether it accepts resequenced events.
+/// What `descriptor`, a projector's, declares, as [`policy_of`].
 pub(crate) fn projector_of(
     descriptor: &ComponentDescriptor,
 ) -> Result<ProjectorDescriptor, Misconfigured> {

@@ -8,16 +8,13 @@
 //! stays, decision 14.165) is released by its delete, which moves the
 //! position past its events without handing them, and by a replay that
 //! lands (APPLIED or DUPLICATE), which hands them; a replay that fails
-//! again, or is still pending, releases nothing. A letter a replay of
+//! again releases nothing. A letter a replay of
 //! which landed is handled: a second replay is recorded DUPLICATE and
-//! delivers nothing (decision 14.168). A letter whose events are below
-//! its handler's position (a failure found after an outbox write) is resequenced: validated against the handler's state as it is
-//! now and reattempted on it, the handler alone, its position left past
-//! it, the replay warned that it ran out of order; a projector is handed
-//! it only when it declares accepts_resequenced. One of a stream another
-//! letter parks is held PENDING, and runs once the stream is released and
-//! caught up, the held replays in the order they were asked for. A
-//! refusal callback's letter runs that callback
+//! delivers nothing (decision 14.168). A replay is always in order (ruling
+//! 239): a letter whose events its handler moved past, or has not reached,
+//! is refused one ([`DlqAdminError::NotReplayable`]). A refusal callback's
+//! letter parks its trigger's stream, the position past the trigger with
+//! the step's outbox write, so its replay runs that callback
 //! again, handed the refused command as it was. A halt is read from the
 //! park marks (decision 14.176): once a letter is released the handler is
 //! caught up on the released letter's stream, or, when the release lifted
@@ -34,19 +31,17 @@ use std::fmt;
 
 use crate::driver::Driver;
 use crate::Outbox;
-use angzarr_bus::event_hub::{StreamKey, Turned};
+use angzarr_bus::event_hub::StreamKey;
 
 use angzarr_ports::{
     Against, CountsAgainst, DeadLetterAt, DeadLetterStore, FeedParkMark, KeptLetter, LetterId,
-    ListStreams, Mark, Processed, Replay, ReplayOutcome, ReplayWarning, Unlanded, Waiting, Write,
+    ListStreams, Mark, Processed, Replay, ReplayOutcome, Unlanded, Waiting, Write,
 };
 use angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, ComponentKind};
-use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 use super::*;
-use crate::error::cover_text;
 use angzarr_coordinator_base::DiagnosticToWire;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
@@ -66,9 +61,9 @@ pub enum DlqAdminError {
     /// A get or a replay of an id with no letter: NOT_FOUND
     /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND`.
     NotFound { id: LetterId },
-    /// A replay that would hand its handler what it has not reached yet:
-    /// a letter ahead of its handler's position, neither holding it nor
-    /// passed, so its handler would be handed it twice. `payload` names
+    /// A replay that would hand its handler events out of order: a letter
+    /// ahead of its handler's position, or one the handler moved past and
+    /// which is not the first to park its stream. `payload` names
     /// the letter's arm. Nothing is replayed and no replay is recorded.
     NotReplayable { id: LetterId, payload: String },
 }
@@ -221,14 +216,9 @@ impl Kernel {
     /// replay recorded beside it (decision 14.162, keep-first: the letter
     /// itself never changes, a failure again is the replay's why). Events that
     /// hold their handler are handed to it once more at its position, past its
-    /// park and its halt for that step alone; events below its position (it was
-    /// moved past them) are RESEQUENCED (decision 14.168, event-receivers.md
-    /// §4.1): validated against its state as it is now, reattempted on it, its
-    /// position left where it is, the replay warned
-    /// [`ReplayWarning::Resequenced`] and a projector's handed only if it
-    /// declares accepts_resequenced, and one of a stream another letter parks
-    /// held PENDING until the stream is released, asked again answering that
-    /// record; a command or a fact is sent to its stream again (DUPLICATE when
+    /// park and its halt for that step alone; a refusal callback's letter runs
+    /// its step again ([`Kernel::run_again`]); any other events are refused
+    /// ([`DlqAdminError::NotReplayable`]); a command or a fact is sent to its stream again (DUPLICATE when
     /// its id is there already). A component that is not running is no
     /// receiver, nor, for events, one running as another kind than the letter
     /// records ([`receiver`]): the replay is recorded FAILED,
@@ -319,10 +309,6 @@ impl Kernel {
         sampled: &Sampled,
     ) -> Result<Replay, DlqAdminError> {
         let letter = &kept.letter.letter;
-        let not_replayable = |payload: &str| DlqAdminError::NotReplayable {
-            id: kept.id,
-            payload: payload.to_string(),
-        };
         match &letter.payload {
             Some(Payload::RejectedEvents(book)) => {
                 let Some(receiver) = receiver(self.registry(), letter) else {
@@ -330,18 +316,7 @@ impl Kernel {
                 };
                 match self.held_at(store, kept).await.map_err(unavailable)? {
                     Some(held) => self.rehand(store, kept, &held, sampled).await,
-                    None => {
-                        // A held replay keeps the instant it was asked
-                        // for, the order held replays run in (§4.2).
-                        let held = (kept.replays.last())
-                            .filter(|replay| replay.outcome == ReplayOutcome::Pending);
-                        let replay = self.resequence(store, kept, (book, receiver), sampled);
-                        Ok(Replay {
-                            warnings: vec![ReplayWarning::Resequenced],
-                            replayed_at: held.map_or(sampled.now, |held| held.replayed_at),
-                            ..replay.await?
-                        })
-                    }
+                    None => self.run_again(store, kept, (book, receiver), sampled).await,
                 }
             }
             Some(Payload::RejectedCommand(book)) => {
@@ -352,8 +327,8 @@ impl Kernel {
                 let resent = self.any(store, book.clone().into(), sampled).await;
                 Ok(resent_as(resent, sampled))
             }
-            Some(Payload::RejectedDelete(_)) => Err(not_replayable("rejected_delete")),
-            None => Err(not_replayable("none")),
+            Some(Payload::RejectedDelete(_)) => Err(not_replayable(kept, "rejected_delete")),
+            None => Err(not_replayable(kept, "none")),
         }
     }
 
@@ -398,20 +373,15 @@ impl Kernel {
         })
     }
 
-    /// `kept`'s events, `book`, below its handler's position (it was moved
-    /// past them: a failure found after an outbox write),
-    /// RESEQUENCED (decision 14.168, event-receivers.md §4.1): validated
-    /// against `receiver`'s current state ([`Kernel::resequence_refused`]),
-    /// then reattempted on it as a new input, its position left where it
-    /// is. Refused [`DlqAdminError::NotReplayable`] for events its handler
-    /// has not reached yet. APPLIED once it ran, what it sent settled, with
-    /// a projector's preview; else FAILED, the check that refused it or
-    /// the failure it raised again its why ([`why_again`]). A failed
-    /// reattempt parks nothing: its run writes no position. A stream
-    /// another letter parks HOLDS it (event-receivers.md §4.2): PENDING,
-    /// held_by the oldest letter in the park mark, nothing handed, until
-    /// the stream is released ([`Kernel::run_held`]).
-    async fn resequence<S: Store + DeadLetterStore>(
+    /// The step of `kept`'s trigger, `book`, run again on `receiver`, a
+    /// policy or a reactor whose refusal callback failed: the letter parks
+    /// the trigger's stream, the position past the trigger already, so it is
+    /// the next the handler is owed. The position is left where it is.
+    /// APPLIED once it ran, what it sent settled; else FAILED, with the
+    /// failure it raised again ([`why_again`]), which parks nothing more.
+    /// Refused [`DlqAdminError::NotReplayable`] for any other events, which
+    /// it would hand out of order.
+    async fn run_again<S: Store + DeadLetterStore>(
         &self,
         store: &S,
         kept: &KeptLetter,
@@ -420,45 +390,30 @@ impl Kernel {
     ) -> Result<Replay, DlqAdminError> {
         let handler = kept.letter.letter.source_component.as_str();
         let stream = &kept.letter.stream;
-        let (first, past) = span(book);
-        if self.position_of(store, handler, stream).await? < past {
-            return Err(DlqAdminError::NotReplayable {
-                id: kept.id,
-                payload: "rejected_events".to_string(),
-            });
+        let at = StreamRef::try_from(stream).map_err(unavailable)?;
+        let mark = store.park_mark(handler, at).await.map_err(unavailable)?;
+        let first = mark.iter().min() == Some(&kept.id);
+        let (trigger, past) = span(book);
+        let passed = self.position_of(store, handler, stream).await? >= past;
+        let Receiver::Policy(policy) = receiver else {
+            return Err(not_replayable(kept, "rejected_events"));
+        };
+        if !(first && passed) {
+            return Err(not_replayable(kept, "rejected_events"));
         }
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
-        let refused = |report: Report| Replay {
-            why: Some(Why::Reason(report.to_wire())),
-            ..landed(ReplayOutcome::Failed, sampled)
-        };
-        let at = StreamRef::try_from(stream).map_err(unavailable)?;
-        let mark = store.park_mark(handler, at).await.map_err(unavailable)?;
-        // The oldest letter of the mark runs; the later ones wait for it.
-        let parked_by = mark.iter().min().copied().filter(|by| *by != kept.id);
-        let checked =
-            self.resequence_refused(&mut port, (handler, stream, parked_by), (book, receiver));
-        let book = match checked.await.map_err(unavailable)? {
-            Checked::Ready(book) => book,
-            Checked::Refused(report) => return Ok(refused(report)),
-            Checked::Held(by) => {
-                return Ok(Replay {
-                    outcome_at: None,
-                    held_by: Some(by),
-                    ..landed(ReplayOutcome::Pending, sampled)
-                })
+        let ran = match self.upcast_now(stream, book).await {
+            Ok(book) => {
+                let mut run = Run::new(self, sampled, &letters);
+                let ran = run.react_at(&mut port, policy, &book).await;
+                ran.map_err(|(_, error)| Report::of(&error))
             }
+            Err(refused) => Err(refused),
         };
-        let mut run = Run::new(self, sampled, &letters);
-        let ran = (self.events_again(&mut port, (&mut run, &letters), receiver, &book)).await;
-        let written = port.write_letters(Some((stream, first))).await;
-        let ran = written.map_err(|e| Report::of(&e)).and(ran);
-        Ok(match ran {
-            Ok(preview) => Replay {
-                preview,
-                ..landed(ReplayOutcome::Applied, sampled)
-            },
+        let written = port.write_letters(Some((stream, trigger))).await;
+        Ok(match written.map_err(|e| Report::of(&e)).and(ran) {
+            Ok(()) => landed(ReplayOutcome::Applied, sampled),
             Err(failure) => Replay {
                 why: why_again(&letters, kept, Some(failure)),
                 ..landed(ReplayOutcome::Failed, sampled)
@@ -466,125 +421,19 @@ impl Kernel {
         })
     }
 
-    /// Why `book`, events of `stream` below `handler`'s position, may not be
-    /// resequenced to `receiver` now, in the order event-receivers.md §4.1
-    /// checks: a projector that does not declare accepts_resequenced
-    /// (`ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE`, check "projector"); a
-    /// stream purged past the events (the same key, check "purged") or whose
-    /// edition has ended (`ANGZARR_REASON_EDITION_ENDED`), or parked by another
-    /// letter (`parked_by`), which holds it; events its aggregate's upcaster
-    /// refuses now. Else the book as the receiver is handed it: upcast now.
-    async fn resequence_refused<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        (handler, stream, parked_by): (&str, &Cover, Option<LetterId>),
-        (book, receiver): (&EventBook, Receiver<'_>),
-    ) -> Result<Checked, StoreError> {
-        let not_resequenceable = |check: &str| {
-            Report::new(
-                AngzarrReason::ReplayNotResequenceable
-                    .as_str_name()
-                    .to_string(),
-            )
-            .arg(args::COMPONENT, handler)
-            .arg(args::STREAM, cover_text(stream).as_str())
-            .arg(args::CHECK, check)
-        };
-        if matches!(receiver, Receiver::Projector(entry) if !entry.accepts_resequenced) {
-            return Ok(Checked::Refused(not_resequenceable("projector")));
-        }
-        let (first, _) = span(book);
-        let slice = port.read_from(stream, first).await?;
-        if slice.pages.first().map(EventPage::plain_sequence) != Some(first) {
-            return Ok(Checked::Refused(not_resequenceable("purged")));
-        }
-        if slice.pages.iter().any(angzarr_ports::is_ended) {
-            return Ok(Checked::Refused(edition_ended(stream)));
-        }
-        if let Some(by) = parked_by {
-            return Ok(Checked::Held(by));
-        }
+    /// `book`, events of `stream`, as its aggregate's upcaster has them now.
+    async fn upcast_now(&self, stream: &Cover, book: &EventBook) -> Result<EventBook, Report> {
         let pages = (self.registry().catalog())
             .upcast_pages(&stream.aggregate, book.pages.clone())
             .await;
-        let pages = match pages {
-            Ok(pages) => pages,
-            Err(error) => {
-                let stream = Box::new(stream.clone());
-                let upcast = KernelError::Upcast { stream, error };
-                return Ok(Checked::Refused(Report::of(&upcast)));
-            }
-        };
-        let book = EventBook {
+        let pages = pages.map_err(|error| {
+            let stream = Box::new(stream.clone());
+            Report::of(&KernelError::Upcast { stream, error })
+        })?;
+        Ok(EventBook {
             pages,
             ..book.clone()
-        };
-        Ok(Checked::Ready(book))
-    }
-
-    /// The replays of `handler`'s letters on `stream` the stream's park
-    /// held (event-receivers.md §4.2), run once it is released and caught
-    /// up: oldest request first (replayed_at, then letter id), each
-    /// validated again on the state the catch-up left and recorded in
-    /// place of its PENDING record. One the stream holds still (a catch-up
-    /// parked it again) is held again, held_by naming the letter parking
-    /// it now.
-    async fn run_held<S: Store + Outbox + DeadLetterStore>(
-        &self,
-        store: &S,
-        handler: &str,
-        stream: &Cover,
-        sampled: &Sampled,
-    ) -> Result<(), StoreError> {
-        let mut held = held_on(store, handler, stream).await?;
-        held.sort_by_key(|kept| {
-            let at = kept.replays.last().map(|replay| replay.replayed_at);
-            (at.map(|at| (at.seconds, at.nanos)), kept.id)
-        });
-        for kept in held {
-            let replay = match self.redeliver(store, &kept, sampled).await {
-                Ok(replay) => replay,
-                Err(DlqAdminError::StoreUnavailable { cause }) => return Err(cause),
-                // Its letter's events not reached yet: never held.
-                Err(_) => continue,
-            };
-            // Recorded once: a replay of it landing meanwhile (another
-            // release's run of it) leaves this one DUPLICATE, and a letter
-            // removed meanwhile has nothing to record.
-            let recorded = recorded_once(store, kept.id, (replay, false), sampled).await;
-            if let Err(DlqAdminError::StoreUnavailable { cause }) = recorded {
-                return Err(cause);
-            }
-        }
-        Ok(())
-    }
-
-    /// `book` handed once more to `receiver`, its position not moved: a
-    /// projector's projection, resequenced ([`Kernel::project_book`]; its
-    /// preview the answer), a policy's reaction ([`Run::react_at`]). Its
-    /// failure, as a report.
-    async fn events_again<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        (run, letters): (&mut Run<'_>, &CallLetters<'_>),
-        receiver: Receiver<'_>,
-        book: &EventBook,
-    ) -> Result<Option<Any>, Report> {
-        let failed = |(_, error): Failed| Report::of(&error);
-        match receiver {
-            Receiver::Projector(entry) => {
-                let typed = book
-                    .cover
-                    .as_ref()
-                    .map(|cover| port.handed(cover, &book.pages));
-                let projected = (book, &typed.unwrap_or_default(), true);
-                (self.project_book(&entry.name, entry.handler.service(), projected, letters)).await
-            }
-            Receiver::Policy(policy) => {
-                let reacted = run.react_at(port, policy, book).await;
-                reacted.map(|()| None).map_err(failed)
-            }
-        }
+        })
     }
 
     /// This kernel, its run re-delivering `replaying`'s letter.
@@ -621,7 +470,7 @@ impl Kernel {
         let book = (request.await.map_err(|e| Report::of(&e))?.events).unwrap_or_default();
         if !book.pages.is_empty() {
             let typed = port.handed(stream, &book.pages);
-            let handed = (&book, &typed, false);
+            let handed = (&book, &typed);
             let service = entry.handler.service();
             (self.project_book(handler, service, handed, letters)).await?;
         }
@@ -683,8 +532,7 @@ impl Kernel {
     /// (none while another letter still parks it), or, when the release
     /// lifted its halt (one more parked stream would halt it), on every
     /// stream it is behind on, the events of each dropped while it was
-    /// halted; then the resequenced replays the park held run
-    /// ([`Kernel::run_held`]). A handler the registry does not run is left alone. A catch-up that fails leaves what it
+    /// halted. A handler the registry does not run is left alone. A catch-up that fails leaves what it
     /// did not hand owed, as any failed catch-up does: handed by the
     /// stream's next event or the next catch-up, never part of the admin
     /// call's answer.
@@ -705,37 +553,32 @@ impl Kernel {
             return;
         }
         if let Some(runs) = self.memory.on_tasks(handler) {
-            if self.gone_on(&mut port, &*runs, stream).await {
-                let _held_ran = self.run_held(store, handler, stream, sampled).await;
-            }
+            self.go_on(&mut port, &*runs, stream).await;
             return;
         }
         let scope = match setting.halts_at(held.len() + 1) {
             true => Scope::Behind(CatchUpBehind { aggregate: None }),
             false => Scope::Stream(stream.clone()),
         };
-        if self.catch_up(store, handler, scope, sampled).await.is_ok() {
-            let _held_ran = self.run_held(store, handler, stream, sampled).await;
-        }
+        let _left_owed = self.catch_up(store, handler, scope, sampled).await;
     }
 
     /// A handler that runs on tasks of its own, `runs`, going on with every
-    /// stream its marks name, and waited for on `stream`: whether it handled
-    /// that to its end.
-    async fn gone_on<S: Store>(
+    /// stream its marks name, and waited for on `stream`.
+    async fn go_on<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         runs: &dyn crate::event_handlers::Runs,
         stream: &Cover,
-    ) -> bool {
+    ) {
         let (Ok(()), Ok(head), Ok(stream)) = (
             runs.take_up().await,
             port.head(stream).await,
             StreamKey::try_from(stream),
         ) else {
-            return false;
+            return;
         };
-        matches!(runs.tell(&stream, head).await, Turned::To { .. })
+        runs.tell(&stream, head).await;
     }
 }
 
@@ -744,7 +587,7 @@ impl Kernel {
 /// decision 14.162).
 #[derive(Clone, Copy)]
 enum Receiver<'r> {
-    Projector(&'r ProjectorEntry),
+    Projector,
     Policy(&'r PolicyEntry),
 }
 
@@ -756,47 +599,12 @@ fn receiver<'r>(registry: &'r Registry, letter: &AngzarrDeadLetter) -> Option<Re
     let name = letter.source_component.as_str();
     match ComponentKind::try_from(letter.source_component_kind).ok()? {
         ComponentKind::Projector => (registry.projectors().iter())
-            .find(|entry| entry.name == name)
-            .map(Receiver::Projector),
+            .any(|entry| entry.name == name)
+            .then_some(Receiver::Projector),
         kind @ (ComponentKind::Policy | ComponentKind::Reactor) => (registry.all_policies())
             .find(|policy| policy.name() == name && policy.kind == kind)
             .map(Receiver::Policy),
         _ => None,
-    }
-}
-
-/// What a resequenced replay's validation came to (event-receivers.md
-/// §4.1).
-enum Checked {
-    /// The book to hand, upcast now.
-    Ready(EventBook),
-    /// Refused, by the check's key: the replay recorded FAILED.
-    Refused(Report),
-    /// Held by the letter that parks the stream: the replay PENDING.
-    Held(LetterId),
-}
-
-/// `handler`'s letters on `stream` whose latest replay is held, PENDING.
-async fn held_on<S: DeadLetterStore>(
-    store: &S,
-    handler: &str,
-    stream: &Cover,
-) -> Result<Vec<KeptLetter>, StoreError> {
-    const PAGE: usize = 256;
-    let mut held = Vec::new();
-    let mut after = None;
-    loop {
-        let page = store.kept_letters(after, PAGE).await?;
-        after = page.last().map(|kept| kept.id);
-        let ended = page.len() < PAGE;
-        held.extend(page.into_iter().filter(|kept| {
-            kept.letter.letter.source_component == handler
-                && kept.letter.stream == *stream
-                && (kept.replays.last()).is_some_and(|r| r.outcome == ReplayOutcome::Pending)
-        }));
-        if ended {
-            return Ok(held);
-        }
     }
 }
 
@@ -853,13 +661,13 @@ impl Kernel {
     }
 }
 
-/// `stream`'s edition has ended: `ANGZARR_REASON_EDITION_ENDED`, naming
-/// the stream and its edition.
-fn edition_ended(stream: &Cover) -> Report {
-    route::report(&angzarr_coordinator_base::store::edition_refused(
-        AngzarrReason::EditionEnded,
-        stream,
-    ))
+/// `kept`, holding `payload`, may not be replayed
+/// ([`DlqAdminError::NotReplayable`]).
+fn not_replayable(kept: &KeptLetter, payload: &str) -> DlqAdminError {
+    DlqAdminError::NotReplayable {
+        id: kept.id,
+        payload: payload.to_string(),
+    }
 }
 
 /// The first sequence of `book` and the one past its last: an empty span

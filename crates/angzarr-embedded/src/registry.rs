@@ -72,10 +72,6 @@ pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
     pub(crate) sources: Vec<String>,
     pub(crate) handler: Projector,
-    /// Its descriptor's `accepts_resequenced` (decision 14.168): it takes
-    /// an event older than those it has projected, so a replay of its
-    /// letter below its position is handed to it, resequenced.
-    pub(crate) accepts_resequenced: bool,
 }
 
 /// A registered ingester (decision 14.173), as its descriptor declares
@@ -666,7 +662,6 @@ impl Registry {
             handler: Projector::new(name.clone(), projector),
             name,
             sources: declared.input_aggregates,
-            accepts_resequenced: declared.accepts_resequenced,
         });
         Ok(self)
     }
