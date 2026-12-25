@@ -894,12 +894,13 @@ runs three ways:
   running handler is asked for a turn of the stream, so what a commit hands
   it and what a catch-up does never cross. Each stream's end is told as it
   comes (`CatchUp::next`); it is asked for one event at a time, so a caller who
-  leaves ends the call after the event in hand. A stream it has a dead letter
-  on is handled to its end all the same, as when the letter is put back: whoever
-  told of the events behind the letter was answered under it. Where it is on a stream is its
-  own record in the store (`Processed`),
-  which a purge never touches: a purged stream keeps its sequences, so the
-  projector is handed the stream's tombstone, then what follows it.
+  leaves ends the call after the event in hand, and what is behind that one
+  comes with the stream's next event or the next catch-up. A dead letter on the
+  stream is no end of it: its event is given first, and the letter goes once that
+  is handled. Where it is on a stream is its own record in the store
+  (`Processed`), which a purge never touches: a purged stream keeps its
+  sequences, so the projector is handed the stream's tombstone, then what follows
+  it.
 
 What a projector is handed, either way: a stream's events after the last
 it was handed of it, a purged stream's TOMBSTONE among them (an ordinary
@@ -1170,14 +1171,14 @@ the handler's event.
   that removes the event.
 - An operator lists them by pages (`list_dead_letters`), and has one, or every
   one of a handler or of a stream, put back (`Kernel::put_back`): the running
-  handler is given what it missed on that stream, to its end, and he is told of
-  each letter as its event ends (`PutBack::next`). If he leaves, no further one
-  is put back, and that stream is handled to its end all the same. It is judged
-  by the store, the handler's position or the letter itself, and nothing but the
-  handler's own step moves the one or removes the other.
-  One whose event was deleted meanwhile is told as failed again, with
-  `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` [proposed]: it was not handled, and the
-  spec has no outcome of its own for it.
+  handler is given the letter's event, and no later one, and he is told of each
+  letter as its event ends (`PutBack::next`). What is behind that event comes with
+  the stream's next event or a catch-up. If he leaves, no further letter is put
+  back, and the event in hand is finished. It is judged by the store, the
+  handler's position or the letter itself, and nothing but the handler's own step
+  moves the one or removes the other. One whose event was deleted meanwhile is
+  told as failed again, with `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` [proposed]: it
+  was not handled, and the spec has no outcome of its own for it.
 - Its why (`Why`) is a `reason`, the key the spec spells and its args as they
   were answered (decisions 14.37 and 14.48), never English; or a `transport`'s
   own, which the kernel never sets.
