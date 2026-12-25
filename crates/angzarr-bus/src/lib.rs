@@ -33,7 +33,7 @@ mod stop;
 pub use decode::DecodeOnce;
 pub use lost::Lost;
 pub use publish::Publish;
-pub use report::{Anomaly, Failed, Fault, Outcome, Report};
+pub use report::{Failed, Fault, Outcome, Report};
 pub(crate) use retry::RetryPolicy;
 pub use scope::Scope;
 pub use stop::{stop, Fired, Stop, StopHandle};

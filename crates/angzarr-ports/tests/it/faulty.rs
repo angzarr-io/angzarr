@@ -871,8 +871,8 @@ async fn a_park_marks_read_answers_what_it_read_before_its_meantime() {
 }
 
 /// The nth replay record fails, recording nothing, and no other: what a
-/// crash between a replay's delivery and its record leaves (a
-/// self-positioned projector applied the event, the letter is unreplayed).
+/// crash between a replay's delivery and its record leaves (the event
+/// handled, the letter unreplayed).
 /// Guards the window being untestable: a caller's reconciliation of it
 /// needs the record lost while the delivery landed.
 #[tokio::test]

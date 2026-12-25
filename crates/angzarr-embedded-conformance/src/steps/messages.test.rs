@@ -17,7 +17,7 @@ use cucumber::codegen::Regex;
 use crate::tests::answer::{status, Answered};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Delivered, Race};
-use crate::tests::catch_up::Counted;
+use crate::tests::catch_up::Yielding;
 use crate::tests::policies::quoted;
 use crate::tests::policy::bare;
 use crate::tests::world::{package, Coordinator};
@@ -1127,7 +1127,7 @@ async fn both_answered(w: &mut Coordinator) {
     marked(w, &copies[0]);
     let registry = Arc::new(w.registry());
     let samples = [w.next_sample(), w.next_sample()];
-    let store = Counted::yielding(w.store.clone());
+    let store = Yielding(w.store.clone());
     let kernel = w.kernel(&registry);
     let [one, two] = [0, 1].map(|n| {
         let Input::Command(book) = copies[n].clone() else {

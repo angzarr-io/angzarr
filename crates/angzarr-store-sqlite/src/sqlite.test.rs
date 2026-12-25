@@ -719,13 +719,13 @@ async fn what_was_written_survives_reopening_the_file() {
     drop(store);
 }
 
-/// A store's identity (decision 14.172, for owner review) is made once,
+/// A store's identity is made once,
 /// when it is created, and read back the same across a reopen; another
 /// store's is another, and an import makes the importing store's again.
-/// A projector keeping its own position tells one history from another by
-/// it: an identity made per open would clear such a projector at every
-/// restart, and one an import kept would let it hold positions of a
-/// history the store no longer has.
+/// An ingester, which keeps its own position in its feed, tells one history
+/// from another by it: an identity made per open would have it read its
+/// feed over at every restart, and one an import kept would let it go on
+/// from the position of a history the store no longer has.
 #[tokio::test]
 async fn a_store_keeps_its_identity_and_an_import_makes_another() {
     use angzarr_ports::{Import, ImportRow};
@@ -755,7 +755,7 @@ async fn a_store_keeps_its_identity_and_an_import_makes_another() {
 /// Why (silent-error audit F2): an identity row that is not a UUID's
 /// sixteen bytes (its CHECK bypassed: damage) is the store's damage, never
 /// "no identity". A store answering none for it would have its
-/// self-positioned projectors asked under none, so they could no longer
+/// ingesters asked under none, so they could no longer
 /// tell this history from another's, and the damage would go unreported.
 #[tokio::test]
 async fn an_identity_row_not_sixteen_bytes_is_damage_not_no_identity() {

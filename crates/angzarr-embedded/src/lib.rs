@@ -122,7 +122,6 @@ mod halts;
 mod handle;
 mod hatch;
 mod ingester;
-mod kept;
 pub mod local;
 pub mod log;
 pub mod markup;
@@ -217,8 +216,8 @@ pub use angzarr_proto;
 /// it, which every call of a service is given.
 pub use angzarr_proto::{CodedError, Deadline};
 /// angzarr's distributed transport's messages (`io.angzarr.transport.distributed.v1`),
-/// re-exported: the in-process admin calls ([`Kernel::behind_streams`],
-/// [`Kernel::catch_up`], [`Kernel::delete_dead_letter`]) take and answer
+/// re-exported: the in-process admin calls ([`Kernel::catch_up`],
+/// [`Kernel::delete_dead_letter`]) take and answer
 /// its services' messages, so an application names the copy the kernel is
 /// built on.
 pub use angzarr_proto_transport_distributed;
@@ -371,11 +370,8 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(policy::FactExpectsSequence {
         output_type: "app.v1.Seated".into(),
     }));
-    samples.push(Box::new(kept::PositionsUnlisted {
-        code: "balances-db-closed".to_string(),
-    }));
-    samples.push(Box::new(kept::PositionCallMissing {
-        call: angzarr_router::cpb::projector_service_calls::LIST_POSITIONS.to_string(),
+    samples.push(Box::new(ingester::PositionsUnlisted {
+        code: "payments-db-closed".to_string(),
     }));
     samples.push(Box::new(sync::Stopped::of("bookkeeping", &sample_stream())));
     // The escape hatch's refusals, under their spec keys (decision
@@ -534,9 +530,9 @@ fn kernel_samples() -> Vec<KernelError> {
             }),
         },
         KernelError::PositionUnanswered {
-            projector: "balances".to_string(),
-            cause: Report::of(&kept::PositionsUnlisted {
-                code: "balances-db-closed".to_string(),
+            ingester: "payments".to_string(),
+            cause: Report::of(&ingester::PositionsUnlisted {
+                code: "payments-db-closed".to_string(),
             }),
         },
     ]

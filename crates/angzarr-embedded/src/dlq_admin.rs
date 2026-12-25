@@ -27,16 +27,12 @@
 //! (decision 14.168). An ingester's letter that parks its feed (decision
 //! 14.173) moves the ingester past its record first, by its delete or by a
 //! replay that lands, so the record is never read again; then the feed's
-//! mark goes with it, and a serve holding the feed reads it again. A
-//! letter a self-positioned projector applied before a crash lost its
-//! replay's record is settled from the projector's position
-//! (`Kernel::settle_replays`). Each call answers DlqAdminService's
+//! mark goes with it, and a serve holding the feed reads it again. Each call answers DlqAdminService's
 //! message of its name (`dlq_answer.rs`).
 
 use std::fmt;
 
 use crate::driver::Driver;
-use crate::kept::KeptPositions;
 use crate::Outbox;
 use angzarr_bus::event_hub::{StreamKey, Turned};
 
@@ -169,9 +165,7 @@ impl Kernel {
     /// (`Write::removed_letters`); a letter that holds its handler's
     /// position moves the position past its events in the same write,
     /// never handing them (dlq-admin.md: the parked stream moves past
-    /// without the event), or, for a projector keeping its own position,
-    /// tells it to move past them (`ProjectorService.Advance`) before the
-    /// write. Then what it held is released (`Kernel::released`). Its
+    /// without the event). Then what it held is released (`Kernel::released`). Its
     /// answer is DeleteDeadLetterResponse: `removed`, or, idempotent,
     /// `no_entry` for an id with no letter, never a failure.
     pub async fn delete_dead_letter<
@@ -188,13 +182,6 @@ impl Kernel {
         let handler = kept.letter.letter.source_component.as_str();
         let held = self.held_at(store, &kept).await.map_err(unavailable)?;
         let ids = [id];
-        // A projector keeping its own position (decision 14.172) has none
-        // in the store to move: it is told to move past the letter's events
-        // itself, before the letter goes (a failure between the two leaves
-        // the letter; the delete asked again finds the projector past it,
-        // which its advance answers as done), and the letter is removed
-        // alone.
-        let tracked = self.kept(handler).is_none();
         // An ingester's parked feed (decision 14.173): the ingester moved
         // past the letter's record before the letter, and the feed's mark
         // with it, goes, so the record is never read again.
@@ -202,14 +189,7 @@ impl Kernel {
         if let Some(mark) = &feed {
             self.pass_feed(store, handler, mark).await?;
         }
-        if let (Some(kept_by), Some(held)) = (self.kept(handler), &held) {
-            let identity = store.identity().await.map_err(unavailable)?;
-            let moved = (held.position, held.past);
-            let kept_by = kept_by.under(identity);
-            let advanced = kept_by.advanced(&kept.letter.stream, moved);
-            advanced.await.map_err(unavailable)?;
-        }
-        let marks: Vec<Mark<'_>> = (held.iter().filter(|_| tracked))
+        let marks: Vec<Mark<'_>> = (held.iter())
             .map(|held| Mark {
                 stream: held.stream,
                 expected: held.position,
@@ -268,18 +248,12 @@ impl Kernel {
         let letter = &kept.letter.letter;
         let handler = letter.source_component.as_str();
         let handled = kept.replayed();
-        // A self-positioned projector holding the letter's events already
-        // applied a replay of it whose record a crash lost (decision
-        // 14.172; `reconcile.rs`): it is settled APPLIED, nothing handed.
-        let applied = self.applied_before(store, &kept).await;
-        let applied = applied.map_err(unavailable)?;
         let replay = match self.registry().kind_of(handler) {
             None => receiver_unknown(letter, sampled),
             // A letter a replay of which landed is handled: the new replay
             // is recorded DUPLICATE and nothing is delivered (decision
             // 14.168; event-receivers.md §4).
             Some(_) if handled => landed(ReplayOutcome::Duplicate, sampled),
-            Some(_) if applied => landed(ReplayOutcome::Applied, sampled),
             Some(_) => self.redeliver(store, &kept, sampled).await?,
         };
         // A landed replay of an ingester's parked feed's letter: the
@@ -651,9 +625,6 @@ impl Kernel {
             let service = entry.handler.service();
             (self.project_book(handler, service, handed, letters)).await?;
         }
-        if entry.handler.keeper().is_some() {
-            return Ok(());
-        }
         let advance = Advance {
             handler,
             stream,
@@ -830,35 +801,16 @@ async fn held_on<S: DeadLetterStore>(
 }
 
 impl Kernel {
-    /// The positions projector `handler` keeps itself (decision 14.172),
-    /// its own tracker ([`KeptPositions`]); `None` for any other handler,
-    /// whose positions the store keeps.
-    fn kept(&self, handler: &str) -> Option<KeptPositions> {
-        let projector = (self.registry().projectors().iter()).find(|entry| entry.name == handler);
-        KeptPositions::of(projector?.handler.clone())
-    }
-
-    /// `handler`'s next sequence on `stream`: what its own tracker
-    /// answers, asked under `store`'s identity, for a projector keeping
-    /// its own position, the store never asked for one it holds none of;
-    /// else its position in `store`.
+    /// `handler`'s next sequence on `stream`.
     async fn position_in<S: Store>(
         &self,
         store: &S,
         handler: &str,
         stream: &Cover,
     ) -> Result<u64, StoreError> {
-        match self.kept(handler) {
-            Some(kept) => {
-                let identity = store.identity().await?;
-                kept.under(identity).one(stream).await
-            }
-            None => {
-                let stream = StreamRef::try_from(stream)?;
-                let key = angzarr_ports::PositionKey { handler, stream };
-                store.position(key).await.map(|at| at.next)
-            }
-        }
+        let stream = StreamRef::try_from(stream)?;
+        let key = angzarr_ports::PositionKey { handler, stream };
+        store.position(key).await.map(|at| at.next)
     }
 
     /// [`Kernel::position_in`], its failure the admin's.
@@ -995,8 +947,7 @@ fn resent_as(resent: Result<Handled, Failure<Rejected>>, sampled: &Sampled) -> R
 }
 
 /// `replay` recorded as letter `id`'s, unless a replay of it landed since
-/// it was read (another writer's, a replay asked or a readiness read
-/// settling it, decision 14.172): then it is recorded DUPLICATE, as a
+/// it was read (another writer's): then it is recorded DUPLICATE, as a
 /// second replay is (decision 14.168), and releases nothing. One of a
 /// letter read as `handled` (a replay of it landed) is recorded as it is.
 /// The replay as recorded, and whether it is the letter's first to land
@@ -1058,9 +1009,6 @@ fn correlation_of(letter: &AngzarrDeadLetter) -> Option<angzarr_proto::v1::Uuid>
         Payload::RejectedDelete(_) => None,
     }
 }
-
-#[path = "reconcile.rs"]
-mod reconcile;
 
 #[path = "dlq_answer.rs"]
 mod answer;

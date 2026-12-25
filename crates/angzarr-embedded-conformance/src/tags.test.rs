@@ -237,16 +237,6 @@ const UNBOUND_SUSPENSION: Tag = Tag {
     why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
 };
 
-/// The runtime asks a projector keeping its own position where it is
-/// before it hands a stream (each stream's, as
-/// the stream's turn comes), so after the coordinator's crash a run the
-/// projector committed is never handed again: the redelivery the
-/// projector would deduplicate does not happen.
-const DIVERGENCE_OWN_POSITION_REDELIVERY: Tag = Tag {
-    name: "divergence_own_position_redelivery",
-    why: "the runtime asks a projector keeping its own position where it is before handing a stream, so a run it committed before the coordinator crashed is never handed again",
-};
-
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. Readiness itself is read through
 /// the host, `App::readiness` (readiness.feature).
@@ -333,13 +323,6 @@ const PENDING_PUBLISH_OUTBOX: Tag = Tag {
     why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
 };
 
-/// A projector keeping its own position: its letters' replays settled by the
-/// next operation on them, and the change to and from keeping its own.
-const PENDING_OWN_POSITION: Tag = Tag {
-    name: "pending_own_position",
-    why: "piece C3 (projectors keeping their own position): a replay it applied before a crash is settled only when its position is next asked for, and a change of who keeps the position is not told to the record",
-};
-
 /// Purge as the spec has it: the stream erased but for one StreamClosed, the
 /// purge event told to every handler, its unsent messages dropped, one
 /// stream ended by EditionEnded, and what a purge reached read back. The
@@ -418,6 +401,13 @@ const PENDING_CLIENT_ALERT: Tag = Tag {
     why: "a client's command that fails for good leaves a dead letter, whose line is the alert, and a client's fact leaves neither; an alert with no letter is not built for either",
 };
 
+/// Ruling 419: an operator catches a handler up, and has no call that says
+/// which streams it is behind on.
+const NO_BEHIND_LIST: Tag = Tag {
+    name: "divergence_no_behind_list",
+    why: "nobody can ask which streams a handler is behind on (ruling 419); catching it up stays",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -435,6 +425,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1089#5", NO_NAMED_CAUSE),
     ("C-1089#8", PENDING_CLIENT_ALERT),
     // catch_up.feature
+    ("C-1214", NO_BEHIND_LIST),
+    ("C-1219#1", NO_BEHIND_LIST),
+    ("C-1219#3", NO_BEHIND_LIST),
     ("C-1520", UNBOUND),
     ("C-0994", UNBOUND),
     ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
@@ -601,7 +594,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1443", PENDING_PURGE),
     ("C-1445", PENDING_PURGE),
     // projector_delivery.feature
-    ("C-1276", DIVERGENCE_OWN_POSITION_REDELIVERY),
+    ("C-1276", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
     ("C-1701", PENDING_ENTRIES),
     ("C-1702", PENDING_ENTRIES),
@@ -629,7 +622,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138", PENDING_HOLDS),
     ("C-1184", UNBOUND_SUSPENSION),
     ("C-1500", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1501", PENDING_OWN_POSITION),
+    ("C-1501", UNBOUND_SUSPENSION),
     ("C-1523", PENDING_HOLDS),
     ("C-1540", PENDING_HOLDS),
     ("C-1544", PENDING_SHRED),

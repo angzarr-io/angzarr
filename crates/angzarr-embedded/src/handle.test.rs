@@ -350,9 +350,9 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
     assert_eq!(metrics.measures().len(), 3, "{:?}", metrics.measures());
     kernel
         .measured_by()
-        .serve_failed("projector-account", "x-down");
+        .relaunch_failed("projector-account", "x-down");
     assert_eq!(
-        metrics.serve_failures("projector-account", "x-down"),
+        metrics.relaunch_failures("projector-account", "x-down"),
         1,
         "what a host measures through is the kernel's"
     );

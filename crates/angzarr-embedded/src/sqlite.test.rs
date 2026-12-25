@@ -727,25 +727,29 @@ async fn a_starts_round_trips_do_not_grow_with_the_store() {
     assert_eq!((none, none), (twenty, forty), "{spent:?}");
 }
 
-/// The behind diagnostic's cost is per stream, never per event (decision
-/// 14.166): over 20 and 40 streams of the same length its round trips
-/// grow with the streams alone, and doubling every stream's events
-/// changes nothing.
+/// Finding the streams behind costs per stream, never per event (decision
+/// 14.166): a catch-up of everything over 20 and 40 streams the handler is
+/// level with asks the store more for more streams, and no more once every
+/// stream's events are doubled.
 #[tokio::test]
-async fn the_behind_diagnostics_round_trips_grow_with_its_streams_not_their_events() {
+async fn finding_what_is_behind_costs_per_stream_never_per_event() {
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let registry = Arc::new(registry);
     let plain = Arc::new(toys::registry());
     let store = open_in_memory().await.unwrap();
-    let log = Arc::new(MemoryDeadLetters::new());
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
-    let behind = async |store: &SqliteStore| {
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
+    let caught_up = async |seconds: i64| {
+        let when = sampled(seconds);
+        let caught = kernel.catch_up(&store, "bookkeeping", toys::every_behind(), &when);
+        caught.await.unwrap().len()
+    };
+    // Every stream caught up, then the cost of finding none behind.
+    let level = async |seconds: i64| {
+        let handed = caught_up(seconds).await;
         let before = store.round_trips();
-        let answered = kernel.behind_streams(store, "bookkeeping", None).await;
-        (answered.unwrap().len(), store.round_trips() - before)
+        assert_eq!(caught_up(seconds + 1).await, 0, "level with every stream");
+        (handed, store.round_trips() - before)
     };
     let opened = async |from: u128, to: u128| {
         for n in from..to {
@@ -754,15 +758,15 @@ async fn the_behind_diagnostics_round_trips_grow_with_its_streams_not_their_even
         }
     };
     opened(0, 20).await;
-    let (twenty, at_twenty) = behind(&store).await;
+    let (twenty, at_twenty) = level(20).await;
     opened(20, 40).await;
-    let (forty, at_forty) = behind(&store).await;
+    let (forty, at_forty) = level(30).await;
     for n in 0..40u128 {
         let book = toys::command(cover("account", n + 1), AccountCmd::Deposit(1).to_any()).id(2);
         handle::<toys::Account>(&store, &plain, book).await.unwrap();
     }
-    let (longer, at_longer) = behind(&store).await;
-    assert_eq!((twenty, forty, longer), (20, 40, 40));
+    let (longer, at_longer) = level(40).await;
+    assert_eq!((twenty, forty, longer), (20, 20, 40));
     assert!(at_forty > at_twenty, "per stream: {at_twenty}, {at_forty}");
     assert_eq!(at_longer, at_forty, "never per event");
 }

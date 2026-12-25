@@ -99,7 +99,7 @@ pub enum At {
     Position,
     /// A dead letter's replay recorded ([`DeadLetterStore::record_replay`],
     /// [`DeadLetterStore::record_unlanded_replay`]):
-    /// what a replay or a settle writes once it has read the letter and
+    /// what a replay writes once it has read the letter and
     /// decided, so another writer's replay can land between the two.
     ReplayRecord,
     /// Whichever comes first of a write, a purge and a stream read.

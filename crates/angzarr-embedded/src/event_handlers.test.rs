@@ -13,9 +13,8 @@ use crate::event_handler::tests::{
     account, at_rest, away, bug, failed, key, Books, Scripted, Tasks, View, World, POLICY,
     PROJECTOR, RETRY,
 };
-use crate::kept::tests::nth;
 use crate::toys::prelude::*;
-use crate::toys::{at, ledger_root, registry};
+use crate::toys::{at, ledger_root, nth, registry};
 use crate::v1::Cover;
 use crate::{KernelError, OnHandlerFailure};
 

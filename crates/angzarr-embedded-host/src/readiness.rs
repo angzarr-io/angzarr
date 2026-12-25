@@ -6,7 +6,7 @@ use std::future::Future;
 use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, LetterCount, Waiting};
 use angzarr_embedded::v1::{ComponentKind, ComponentReadiness, Cover};
 use angzarr_embedded::{
-    CommitNotify, DeadLetterStore, ListStreams, Outbox, Processed, Sampled, Store, StoreError,
+    CommitNotify, DeadLetterStore, ListStreams, Outbox, Processed, Store, StoreError,
 };
 
 use crate::app::App;
@@ -26,12 +26,6 @@ where
         let Some(kind) = self.kernel.registry().kind_of(component) else {
             return Ok(None);
         };
-        // A replay a self-positioned projector applied before a crash lost
-        // its record is settled from its position before its letters are
-        // read (decision 14.172; `Kernel::settle_replays`). A failure to
-        // settle is the kernel's to log: the letters are read as they are.
-        let (store, sampled) = (self.store.inner(), Sampled::at(self.kernel.time()));
-        let _unsettled = self.kernel.settle_replays(store, component, &sampled).await;
         let marks = self.marks(component).await?;
         Ok(Some(marks.readiness(component, kind)))
     }
@@ -109,10 +103,7 @@ where
     /// DEGRADED (decision 14.161); it is HALTED while the streams its park
     /// marks hold call for its failure setting's halt
     /// ([`Kernel::halted`](angzarr_embedded::Kernel::halted); decisions 14.163
-    /// and 14.176); an aggregate's is empty. A projector keeping its own
-    /// position first has the letters a crash left unsettled settled
-    /// from its position (`Kernel::settle_replays`; decision 14.172), so a
-    /// replay it applied keeps it DEGRADED no longer. `None` for a name no
+    /// and 14.176); an aggregate's is empty. `None` for a name no
     /// component of the App has.
     pub async fn readiness_in(
         &self,

@@ -94,7 +94,7 @@ use angzarr_embedded::{
 };
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
+use angzarr_proto_transport_distributed::v1::StreamCatchUp;
 use angzarr_store_sqlite::SqliteStore;
 use tokio::sync::OnceCell;
 
@@ -263,26 +263,6 @@ impl<R: Stores> App<R> {
         }
     }
 
-    /// ListBehindStreams, in process (decision 14.167): each stream of
-    /// event handler `component`'s sources in the store of `key` (only
-    /// `aggregate`'s, when named) whose head is past its position
-    /// ([`Kernel::behind_streams`]). Only when asked: no start or
-    /// readiness runs it.
-    pub async fn behind_streams(
-        &self,
-        key: &R::Key,
-        component: &str,
-        aggregate: Option<&str>,
-    ) -> Result<Vec<BehindStream>, CatchUpError> {
-        let open = self.open_in(key).await;
-        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-
-        let behind = open
-            .kernel
-            .behind_streams(&*open.store, component, aggregate);
-        off_worker(self.may_block, behind).await
-    }
-
     /// CatchUp, in process (decision 14.167): event handler `component`
     /// handed `scope`'s streams in the store of `key` from its positions,
     /// at `sampled` ([`Kernel::catch_up`]). Only when asked.
@@ -299,28 +279,6 @@ impl<R: Stores> App<R> {
         let caught = open
             .kernel
             .catch_up(&*open.store, component, scope, sampled);
-        off_worker(self.may_block, caught).await
-    }
-
-    /// CatchUp from the start, in process (`CatchUpRequest.from_start`;
-    /// decision 14.172, for owner review): a projector that keeps its own
-    /// position, in the store of `key`, told to clear `scope` and caught up
-    /// from sequence 0 ([`Kernel::catch_up_from_start`]); refused for any
-    /// other handler. Only when asked: the host's rebuild of such a
-    /// projector.
-    pub async fn catch_up_from_start(
-        &self,
-        key: &R::Key,
-        component: &str,
-        scope: Scope,
-        sampled: &Sampled,
-    ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
-        let open = self.open_in(key).await;
-        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-
-        let caught = open
-            .kernel
-            .catch_up_from_start(&*open.store, component, scope, sampled);
         off_worker(self.may_block, caught).await
     }
 

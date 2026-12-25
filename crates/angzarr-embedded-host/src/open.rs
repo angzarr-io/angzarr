@@ -100,7 +100,7 @@ impl Opening {
             spawn: &spawn,
             retry: self.backoff,
             conditions: &self.conditions,
-            told: crate::report::telling(&self.report, self.settings.measured_by()),
+            told: crate::report::telling(&self.report),
         };
         let handlers = EventHandlers::start(&kernel, &store, &on);
         Open {

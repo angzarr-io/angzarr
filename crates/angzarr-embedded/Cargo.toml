@@ -19,9 +19,9 @@ angzarr-proto = { path = "../angzarr-proto" }
 prost = "0.14"
 prost-types = "0.14"
 # The admin services' messages (io.angzarr.transport.distributed.v1):
-# the in-process readiness and DLQ admin calls (`Kernel::behind_streams`,
-# `Kernel::catch_up`, `Kernel::delete_dead_letter`) take and answer the
-# spec's own messages (CatchUpRequest's scope, BehindStream,
+# the in-process readiness and DLQ admin calls (`Kernel::catch_up`,
+# `Kernel::delete_dead_letter`) take and answer the
+# spec's own messages (CatchUpRequest's scope,
 # StreamCatchUp, DeleteDeadLetterResponse), the local fast path standing in
 # for the RPC, so the day a service is served its answer needs no
 # conversion. Its tonic stubs are codegen only, no

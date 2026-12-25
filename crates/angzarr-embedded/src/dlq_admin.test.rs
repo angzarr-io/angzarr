@@ -22,7 +22,7 @@ use crate::{
     Registry, RuntimeMemory,
 };
 use angzarr_coordinator_base::WireDiagnosticExt as _;
-use angzarr_ports::faulty::{Fault, FaultyStore};
+use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::{DeadLetter, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome};
 use angzarr_proto_transport_distributed::v1::dead_letter_replay::Why as ReplayWhy;
 use angzarr_proto_transport_distributed::v1::{
@@ -715,6 +715,32 @@ fn command_letter(store: &MemoryStore, book: CommandBook) -> LetterId {
         .ready()
         .unwrap();
     kept.last().unwrap().id
+}
+
+/// Why (decision 14.168): two replays asked of one letter are two writers,
+/// each of which read it unreplayed. One lands between the other's read and
+/// its record, forced by the store's interleaving at the replay record: the
+/// other finds it landed and is recorded DUPLICATE, though its own delivery
+/// was the one that applied, so the letter lands once.
+#[test]
+fn a_replay_landing_while_another_is_asked_leaves_the_other_a_duplicate() {
+    let parked = Parked::new(OnHandlerFailure::Park);
+    let id = command_letter(&parked.store, deposit(2, 7, 9));
+    let faulty = FaultyStore::new(parked.store.clone());
+    let other = parked.kernel();
+    faulty.before(At::ReplayRecord, move |store: &MemoryStore| {
+        let replayed = (other.replay_dead_letter(store, id, &at(30))).ready();
+        assert!(replayed.is_ok(), "the other replay: {replayed:?}");
+    });
+    let replayed = (parked.kernel().replay_dead_letter(&faulty, id, &at(31))).ready();
+    assert!(faulty.ran(At::ReplayRecord), "the other landed meanwhile");
+    let replay = replayed.expect("replayed").replay.expect("recorded");
+    assert_eq!(replay.outcome(), WireOutcome::Duplicate);
+    assert_eq!(
+        pages(&parked.store, &cover("account", 2)).len(),
+        4,
+        "recorded once"
+    );
 }
 
 /// dlq-admin.md, a command's replay (C-1097's redrive): the command is

@@ -2,15 +2,12 @@
 //! handlers report of each event, and what a stop left undone ([`Report`]),
 //! to the callback the host gave
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)).
-//! Each failure and each sequencing anomaly is logged too, whatever the
-//! callback ([`logged`]), and an anomaly is counted ([`counted`]).
+//! Each failure is logged too, whatever the callback ([`logged`]).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{self, Backoff};
-use angzarr_embedded::angzarr_ports::metrics::Metrics;
-use coded_diagnostic::Diagnostic;
 
 /// gRPC's connection backoff, what a store whose medium refused a write is
 /// tested on, and an event handler's held stream tried again on, until the
@@ -45,18 +42,13 @@ pub(crate) fn unheard() -> OnReport {
 }
 
 /// `host`, the host's report callback, each event it is told a handler failed
-/// and each sequencing anomaly logged first
-/// (`angzarr_embedded::log::item_failed`, `angzarr_embedded::log::anomaly`),
-/// so none rests on the callback: a host that gave none is told nothing. An
-/// anomaly is counted where the handler reports it ([`counted`]).
+/// logged first (`angzarr_embedded::log::item_failed`), so none rests on the
+/// callback: a host that gave none is told nothing.
 pub(crate) fn logged(host: OnReport) -> OnReport {
     Arc::new(move |report: &Report<'_>| {
         match report {
             Report::Served(angzarr_bus::Report::Failed(failed)) => {
                 angzarr_embedded::log::item_failed(failed);
-            }
-            Report::Served(angzarr_bus::Report::Anomaly(anomaly)) => {
-                angzarr_embedded::log::anomaly(anomaly);
             }
             Report::Unfinished(_) => {}
         }
@@ -64,23 +56,11 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
     })
 }
 
-/// `report`, what a handler reported, counted on `metrics` if it is a
-/// sequencing anomaly (`angzarr.serve_failed`), under its subscription and its
-/// code, so an operator's alert on the count fires on it.
-pub(crate) fn counted(report: &angzarr_bus::Report<'_>, metrics: &dyn Metrics) {
-    if let angzarr_bus::Report::Anomaly(anomaly) = report {
-        metrics.serve_failed(&anomaly.subscription, anomaly.code());
-    }
-}
-
-/// What an event handler that runs beside its store tells, counted on
-/// `metrics` and told to `host`, the host's report callback.
-pub(crate) fn telling(host: &OnReport, metrics: &Arc<dyn Metrics>) -> angzarr_embedded::Telling {
-    let (host, metrics) = (Arc::clone(host), Arc::clone(metrics));
-    Arc::new(move |report: &angzarr_bus::Report<'_>| {
-        counted(report, &*metrics);
-        host(&Report::Served(report));
-    })
+/// What an event handler that runs beside its store tells, told to `host`,
+/// the host's report callback.
+pub(crate) fn telling(host: &OnReport) -> angzarr_embedded::Telling {
+    let host = Arc::clone(host);
+    Arc::new(move |report: &angzarr_bus::Report<'_>| host(&Report::Served(report)))
 }
 
 #[cfg(test)]

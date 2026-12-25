@@ -376,12 +376,11 @@ impl Coordinator {
             row: BTreeMap::new(),
             failed: failed.clone(),
             told: Arc::new(move |report| {
-                if let angzarr_embedded::angzarr_bus::Report::Failed(one) = report {
-                    let one = angzarr_embedded::angzarr_bus::Failed::clone(one);
-                    told.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(one);
-                }
+                let angzarr_embedded::angzarr_bus::Report::Failed(one) = report;
+                let one = angzarr_embedded::angzarr_bus::Failed::clone(one);
+                told.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(one);
             }),
             policies: Vec::new(),
             absent: BTreeSet::new(),

@@ -386,7 +386,7 @@ fn a_held_component_answers_as_itself() {
     );
 }
 
-// Why: a projector the runtime tracks keeps no position (decision 14.172).
+// Why: a projector keeps no position of its own (ruling 194).
 // Asked for one, it says so: an empty answer would be taken as a projector
 // that has seen nothing.
 #[test]

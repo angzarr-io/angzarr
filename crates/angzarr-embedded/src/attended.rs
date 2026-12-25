@@ -290,20 +290,6 @@ impl Attended {
         self.during(store, call).await
     }
 
-    /// [`Kernel::catch_up_from_start`], and what it leads to.
-    pub async fn catch_up_from_start<S: Managed>(
-        &self,
-        store: &S,
-        component: &str,
-        scope: Scope,
-        sampled: &Sampled,
-    ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
-        let call = self
-            .kernel
-            .catch_up_from_start(store, component, scope, sampled);
-        self.during(store, call).await
-    }
-
     /// [`Kernel::delete_dead_letter`], and what it leads to.
     pub async fn delete_dead_letter<S: Managed + DeadLetterStore>(
         &self,
@@ -362,10 +348,9 @@ impl Holds {
     fn heard(holds: &Arc<Holds>, told: Telling) -> Telling {
         let holds = Arc::clone(holds);
         Arc::new(move |report| {
-            if let Report::Failed(failed) = report {
-                if failed.outcome == Outcome::Held {
-                    holds.add(&failed.subscription, &failed.stream);
-                }
+            let Report::Failed(failed) = report;
+            if failed.outcome == Outcome::Held {
+                holds.add(&failed.subscription, &failed.stream);
             }
             told(report);
         })

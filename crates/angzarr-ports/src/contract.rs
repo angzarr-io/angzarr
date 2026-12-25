@@ -5298,9 +5298,8 @@ where
     );
 }
 
-/// Why (decisions 14.168 and 14.172): a replay asked and a readiness read
-/// settling the letter each read it unreplayed, then record their
-/// replay. Recorded unless a replay of it landed, one commit, the second
+/// Why (decision 14.168): two replays asked of one letter each read it
+/// unreplayed, then record their replay. Recorded unless a replay of it landed, one commit, the second
 /// writer is told it landed and records nothing, so a letter lands once.
 /// A replay that did not land (FAILED) leaves the letter open to the
 /// next; a letter not kept is answered as such.

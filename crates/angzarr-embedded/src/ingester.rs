@@ -14,7 +14,7 @@
 //!
 //! 1. **position**: where the ingester is, asked of it
 //!    (`IngesterService.Positions`) before anything is read; the runtime
-//!    keeps none (decision 14.172's contract, a feed in a stream's place);
+//!    keeps none;
 //! 2. **read**: `IngesterService.Read` from that position, answered once
 //!    the feed has records;
 //! 3. **record**: each fact, in order, through the kernel, as an external
@@ -30,8 +30,8 @@
 //! - **a Read or a Positions that fails** holds the feed, read again
 //!   after the retry delay, reported; never dead-lettered, since no record
 //!   failed. An advance refused with a sequencing fault
-//!   (`ANGZARR_REASON_POSITION_MOVED`, `_DISCONTINUOUS`, `_CONFLICT`, as a
-//!   self-positioned projector's) asks the ingester where it is, and the
+//!   (`ANGZARR_REASON_POSITION_MOVED`, `_DISCONTINUOUS`, `_CONFLICT`)
+//!   asks the ingester where it is, and the
 //!   feed is read again from its answer;
 //! - **a fact its destination fails to record** (retryable) is retried
 //!   under the kernel's retry policy, then dead-lettered (rejected_fact,
@@ -64,11 +64,12 @@ use std::task::Poll;
 
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_coordinator_base::rules;
-use angzarr_ports::{BoxFuture, FeedPark, FeedParkMark, MaybeSync, Store, StoreError};
-use angzarr_proto::v1::{Cover, FactOrigin, ReferenceBook};
+use angzarr_ports::{Arg, BoxFuture, Cause, FeedPark, FeedParkMark, MaybeSync, Store, StoreError};
+use angzarr_proto::v1::{AngzarrReason, Cover, FactOrigin, ReferenceBook};
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
+use coded_diagnostic::Report;
 
 use super::answer::Handled;
 use super::book::ReferenceBookExt;
@@ -230,7 +231,7 @@ impl<'h, S: Store> Ingest<'h, S> {
     /// ([`EventStore::identity`](angzarr_ports::EventStore::identity), read
     /// by the host): every position the ingester is asked for, and every
     /// advance, carries it, so one holding positions of another store's
-    /// facts clears them first (decision 14.172's contract).
+    /// facts clears them first.
     pub fn identified(self, identity: Option<angzarr_proto::uuid::Uuid>) -> Ingest<'h, S> {
         Ingest { identity, ..self }
     }
@@ -360,7 +361,7 @@ impl<'h, S: Store> Ingest<'h, S> {
 
     /// The store's identity as an ask carries it.
     fn stamp(&self) -> Option<angzarr_proto::v1::Uuid> {
-        self.identity.as_ref().map(super::kept::stamp)
+        self.identity.as_ref().map(stamp)
     }
 
     /// Every feed the ingester reads, with its position, as it answers
@@ -383,7 +384,7 @@ impl<'h, S: Store> Ingest<'h, S> {
             {
                 Ok(answered) => return Some(answered.positions),
                 Err(error) => {
-                    let error = super::kept::unanswered(&on.entry.name, &error);
+                    let error = unanswered(&on.entry.name, &error);
                     (on.report)(&Ingesting::Unanswered { error: &error });
                 }
             }
@@ -625,7 +626,7 @@ impl<'h, S: Store> Ingest<'h, S> {
                 *held = Some(past);
                 true
             }
-            Some(Err(error)) if super::kept::is_sequencing(&error) => {
+            Some(Err(error)) if is_sequencing(&error) => {
                 let answered = self.positions(on).await.unwrap_or_default();
                 if let Some(at) = answered.into_iter().find(|at| at.feed == feed) {
                     *held = at.cursor;
@@ -718,7 +719,7 @@ impl<'h, S: Store> Ingest<'h, S> {
 /// What a delete of the letter does first, so the record is never read
 /// again; an ingester at or past it already changes nothing. Nothing is
 /// asked for a mark with no position past its record. Its failure, as the
-/// store's ([`kept`](super::kept)'s: a sequencing fault, or unlisted).
+/// store's ([`faulted`]).
 pub(crate) async fn pass_parked(
     entry: &IngesterEntry,
     mark: &FeedParkMark,
@@ -734,11 +735,73 @@ pub(crate) async fn pass_parked(
         feed: mark.feed.clone(),
         past: Some(cursor(past)),
         held: mark.held.as_ref().map(cursor),
-        store: store.as_ref().map(super::kept::stamp),
+        store: store.as_ref().map(stamp),
     };
     match entry.handler.advance(&request, Deadline::NONE).await {
         Ok(_) => Ok(()),
-        Err(error) => Err(super::kept::faulted(&entry.name, None, &error)),
+        Err(error) => Err(faulted(&error)),
+    }
+}
+
+/// The store's identity as a position ask carries it.
+fn stamp(id: &angzarr_proto::uuid::Uuid) -> angzarr_proto::v1::Uuid {
+    angzarr_proto::v1::Uuid::from_bytes(*id.as_bytes())
+}
+
+/// Ingester `name`'s failure to say where it is, `error` its own.
+fn unanswered(name: &str, error: &CodedError) -> KernelError {
+    KernelError::PositionUnanswered {
+        ingester: name.to_string(),
+        cause: Report::of(&KernelError::Router(error.clone())),
+    }
+}
+
+/// `error`, an ingester's answer to an advance, as the store reports it: a
+/// transient failure, so that it is asked again, its cause
+/// [`PositionsUnlisted`].
+fn faulted(error: &CodedError) -> StoreError {
+    let code = ("code", Arg::Str(error.key.clone()));
+    StoreError::transient(Cause::new(UNLISTED, [code]))
+}
+
+/// Whether `error` is one of the sequencing faults an ingester answers: its
+/// position is not where the runtime read it.
+fn is_sequencing(error: &CodedError) -> bool {
+    matches!(
+        AngzarrReason::from_str_name(&error.key),
+        Some(
+            AngzarrReason::PositionMoved
+                | AngzarrReason::PositionDiscontinuous
+                | AngzarrReason::PositionConflict
+        )
+    )
+}
+
+/// The code of [`PositionsUnlisted`].
+const UNLISTED: &str = coded_diagnostic::code!("positions-unlisted");
+
+/// An ingester could not move its own position: `code` its own failure's
+/// code. What [`faulted`] reports as its store failure's cause.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct PositionsUnlisted {
+    pub(crate) code: String,
+}
+
+impl std::fmt::Display for PositionsUnlisted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for PositionsUnlisted {}
+
+impl coded_diagnostic::Diagnostic for PositionsUnlisted {
+    fn code(&self) -> &str {
+        UNLISTED
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![("code", self.code.as_str().into())]
     }
 }
 

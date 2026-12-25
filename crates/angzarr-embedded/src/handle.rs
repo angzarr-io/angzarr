@@ -2473,7 +2473,7 @@ fn edition_ended(failure: &Failure<Rejected>) -> bool {
 #[path = "served.rs"]
 pub(crate) mod served;
 
-// The behind diagnostic and the triggered catch-up (decision 14.166).
+// The triggered catch-up (decision 14.166).
 #[path = "catch_up.rs"]
 pub(crate) mod catch_up;
 
