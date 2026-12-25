@@ -153,9 +153,8 @@ pub(crate) struct Declared<'a> {
 ///   naming the destination aggregate and the output's type; decision
 ///   14.36, as amended);
 /// - **declared**: its type one the handler lists in its `sends`
-///   (`ANGZARR_REASON_UNDECLARED_OUTPUT`; decision 14.126). A payload
-///   naming no type is not the declaration's to judge: its destination
-///   refuses it as one no handler takes (C-1076);
+///   (`ANGZARR_REASON_UNDECLARED_OUTPUT`; decision 14.126), so never one
+///   whose payload names no type (C-0992);
 /// - **aggregate**: one is known
 ///   (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`).
 ///
@@ -212,10 +211,8 @@ fn address(
         let aggregate = (args::AGGREGATE, aggregate);
         return Err(refused(AngzarrReason::PolicyCommandNoRoot, aggregate));
     };
-    if !output_type.is_empty() {
-        angzarr_coordinator_base::rules::output(declared.name, declared.sends, &output_type)
-            .map_err(super::route::verdict)?;
-    }
+    angzarr_coordinator_base::rules::output(declared.name, declared.sends, &output_type)
+        .map_err(super::route::verdict)?;
     if aggregate.is_empty() {
         let reason = AngzarrReason::PolicyCommandUnknownAggregate;
         return Err(refused(reason, (args::AGGREGATE, aggregate)));

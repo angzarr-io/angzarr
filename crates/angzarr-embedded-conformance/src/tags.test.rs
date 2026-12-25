@@ -300,12 +300,6 @@ const PENDING_SYNC_HANDLERS: Tag = Tag {
     why: "not built: a synchronous call names projectors alone and runs its whole chain first, and a projector that fails fails the call, not its own result",
 };
 
-/// An output with no payload, refused with the whole answer it is in.
-const PENDING_UNTYPED_OUTPUT: Tag = Tag {
-    name: "pending_untyped_output",
-    why: "an output whose payload names no type is sent, for its destination to refuse; it does not yet refuse the answer it is in before anything is sent",
-};
-
 /// What the spec parks (`@parked`): nothing is built for it until it is needed.
 const PARKED: Tag = Tag {
     name: "unsupported_parked",
@@ -548,7 +542,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0992#2", UNBOUND),
     ("C-0992#3", UNBOUND),
     ("C-0992#4", PENDING_PURGE),
-    ("C-0992#5", PENDING_UNTYPED_OUTPUT),
     ("C-0992#7", PENDING_PURGE),
     ("C-0992#8", PENDING_PURGE),
     ("C-2264", PENDING_SCHEDULER),
