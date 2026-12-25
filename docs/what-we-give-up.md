@@ -12,7 +12,7 @@ Every choice in the [high-level design](high-level-design.md) costs something. T
 | Distributed *(planned)* | Also the network between the caller, the coordinator, its logic and the database; then a broker, and the same again for each handler. |
 
 - **A call carries the state.** Business logic remembers nothing between calls, so each call brings the last snapshot and every event since, and the answer brings the state back. A large state, or a long run of events without a snapshot, is costly in every call. Logic that remembers nothing can be restarted or replaced at any moment.
-- **Each accepted command waits for the disk**, or for the database to say that it is safe. Its write also notes, for each handler, that the stream is to be looked at, unless the platform turns that off.
+- **Each accepted command waits for the disk**, or for the database to say that it is safe.
 - **One stream does one thing at a time.** Many streams run side by side, but one busy stream is as fast as its commands one after another. A stream that everybody writes to is a design to avoid.
 - **The first read after a release is slow**, since snapshots of another version are not used: each stream is read whole, once (Aggregates).
 - **A sensitive value** *(planned)* costs a call to fetch it wherever it is not already at hand, and one to the key store (Sealing).
@@ -21,7 +21,7 @@ What helps: Rust logic in the program, small states, short streams, and few hops
 
 ## Freshness
 - **A read model runs behind.** Whoever needs to see their own change at once names the handler to wait for, and pays with a slower answer (Bus).
-- **A handler that was never offered an event catches up late**: at the stream's next event, or when a person asks. What a stop or a crash cut off goes on at the next start. In return no start and no connection reads through history.
+- **A handler that missed an event catches up late**: at the stream's next event, or when a person asks. That holds for what a crash cut off too: the event is safe in the store, but nothing shows that it waits. A stream that has ended or was deleted has no next event, so there only a person's asking helps. In return no start, connection or resume reads through history (Bus).
 
 ## Certainty
 - **An event may be given twice** after an interruption, and an outside effect repeated. Nobody can offer "exactly once" across systems that they do not control (Handlers).

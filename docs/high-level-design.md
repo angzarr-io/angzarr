@@ -28,7 +28,7 @@ The application writes small pieces of business logic: what to decide, and how t
 - **Aggregates decide, and stay pure.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events. An aggregate never looks outside. It is fed facts and data from the outside world, and decides on what it knows, so the same question always gets the same answer.
 - **Components pass messages.** Whatever reacts to events is a **handler**. It is told of events, and reacts with commands and facts.
 - **"What if" is a question you can ask.** An **edition** is a named what-if beside the real history. Someone changes or invents data in it, and the same business logic works out all that follows, without touching what really happened. It is planned, and built after the rest.
-- **The system is eventually consistent.** What a stop or a crash cut off goes on at the next start. A handler that missed something else catches up on one stream when that stream's next event arrives, or when a person asks for it.
+- **The system is eventually consistent.** A handler that missed something on a stream, because of a stop, a crash or anything else, takes it up when that stream's next event arrives, or when a person asks for it.
 
 ## Target Users
 
@@ -53,7 +53,7 @@ What angzarr promises those who build on it:
 - **A whole stream** that is no longer needed or wanted can be deleted, but only in a **delete build**, a build with the feature `delete`: by a person, or by a handler that declares that it sends deletes. In any other build its coordinator sends none.
 - **An edition**, a what-if, is not a record of what happened, and can be deleted in every build.
 
-\*\* angzarr saves its unfinished work with every write, so what a crash cut off is tried at the next start. A platform can turn that off; then what a stop or a crash cut off waits, and each start warns that streams may have been left behind, but not which; an operator can ask. What angzarr was never told of, such as an event that a broker had dropped, is not a failure that it has seen.
+\*\* What a stop or a crash cuts off is still in the store, and is taken up as said above; nothing shows that it waits. What angzarr was never told of, such as an event that a broker had dropped, is not a failure that it has seen.
 
 ## Non-Goals
 
@@ -87,7 +87,7 @@ A message travels with its **cover**, which says which stream it belongs to: the
 
 An event is known by its cover and its number in the stream, its **sequence**. A command or fact has no sequence yet, so it carries an **id**: the same id is the same message again, and is not applied twice. How far a handler has got in a stream is its **position**. A sender may give its command a **correlation** id, and every message and event that follows from it carries the same one. It shows what belongs together.
 
-What a handler failed on goes on the **DLQ**, short for dead letter queue. Each entry is a **dead letter**: the event itself, or a handler's delete that could not be done, with the cause.
+What a handler failed on goes on the **DLQ**, short for dead letter queue. Each entry is a **dead letter**: the event itself, with the cause.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
@@ -105,7 +105,7 @@ What a handler failed on goes on the **DLQ**, short for dead letter queue. Each 
 
 **Nothing outside ever writes to a projector.** The outside world gives commands and facts to an aggregate. The aggregate records them as events, and the projector writes its read model from those events. There is no other way in.
 
-An **upcaster** is a helper, not a component. It is business logic that turns an old event, command, fact or kept entry into its current form, always one for one, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
+An **upcaster** is a helper, not a component. It is business logic that turns an old event, command, fact or kept entry into its current form, one for one, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
 
 ### Components and coordinators
 
@@ -191,7 +191,7 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 ## Key Design Decisions
 
 ### Nothing sweeps the store
-No start, connection or read lists or replays the store. A start goes on only with the streams that were saved as unfinished. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: an event that a handler was never offered, for instance because a broker had dropped it, may wait for its stream's next event or for a person.
+No start, connection, resume or read lists or replays the store, and no list of waiting work is saved. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: an event that a handler did not get, for instance because a crash cut it off, waits for its stream's next event or for a person.
 
 ### A reader reads what is there
 A reader never asks for a read model to be brought up to date. There are two kinds of read model, by who keeps it:
@@ -216,7 +216,7 @@ After an interruption angzarr cannot know whether a reactor's last action took p
 The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference. Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
 
 ### Shredding destroys a key, and is recorded *(planned)*
-The shred is recorded in a small aggregate that angzarr adds to an application with sensitive fields, and the key is destroyed at once after. Then nothing can read the subject's values again; they read as erased, and never as a failure. The caller is answered, and waits for nobody else. Being recorded, a shred that a crash cut short goes on by itself. Each coordinator, as it hears of the shred, records a shred event in every stream of its own that held such a value, and deletes the value. So every handler hears of it as of any event, and erases its own copies. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether everybody has done its part; one that was away may hear only at the next shred, or when an operator has it caught up.
+The shred is recorded in a small aggregate that angzarr adds to an application with sensitive fields, and the key is destroyed at once after. Then nothing can read the subject's values again; they read as erased, and never as a failure. The caller is answered, and waits for nobody else. A shred that a crash cut short goes on at the next shred, or when a person asks again. Each coordinator, as it hears of the shred, records a shred event in every stream of its own that held such a value, and deletes the value. So every handler hears of it as of any event, and erases its own copies. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether everybody has done its part; one that was away may hear only at the next shred, or when an operator has it caught up.
 
 ### A stream can be ended
 A person, or the aggregate itself, can end a stream. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; angzarr and the handlers could then not tell that a stream is finished.

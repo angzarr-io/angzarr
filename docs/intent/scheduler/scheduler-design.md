@@ -40,7 +40,7 @@ flowchart LR
   pol[Author's policy] -->|"set, cancel"| agg[Scheduler aggregate]
   agg -->|events| list[(The list)]
   time[Platform's time] --> clock[Clock]
-  list <--> clock
+  list --> clock
   clock -->|"fact: due"| agg
   agg -->|"AlarmFired"| del[Delivery]
   del -->|"fact: RecordAlarm"| target[Target]
@@ -59,23 +59,25 @@ flowchart LR
 | `CancelAlarm {target, alarm_id}` | `AlarmCancelled`; if it is not set, no event is recorded |
 | `RecordAlarmDue {alarm_id, armed_at_sequence}`, the clock's fact | `AlarmFired {target, alarm_id, at}`, if the alarm is still as that event set it; else no event is recorded |
 
-**Setting and cancelling are never refused** `[proposed]`. A missing instant or name, or a target that names no stream, is a
+**Setting and cancelling are never refused**. A missing instant or name, or a target that names no stream, is a
 permanent failure of the sender: the event that led to it goes on the DLQ, with an alert. The target is a cover.
 
 **Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It never reads
 an event stream. Then it waits on the platform's timer until the next instant, but no longer than a pause that the platform may
-set, a minute if it does not `[proposed]`. The pause covers a computer that slept, or a time that was changed. A new row
+set, a minute if it does not. The pause covers a computer that slept, or a time that was changed. A new row
 wakes the clock at once.
 
 **Firing.** The clock's fact has a fixed id: the sequence of the event that set the alarm. Sent twice, by two copies of
-the clock for instance, it is recorded once. Once the scheduler has answered, or says that its stream is over, the clock
-deletes the row, if the row still holds the same sequence `[proposed]`. Without an answer it alerts, goes on with the
+the clock for instance, it is recorded once. Without an answer the clock alerts, goes on with the
 other rows, and tries that one again after the pause. `RecordAlarm` has the id of any handler's message, so the target
 records it once. The correlation goes with the row, through to the target.
 
+**A row leaves the list** by the scheduler's own events: `AlarmFired`, a cancel, or the end or delete of its stream. The clock only
+reads. The cost: while the list is behind, the clock reports a finished alarm again at each look, and nothing is recorded.
+
 **Late, or again.** An alarm that comes due while nothing runs fires once at the next start. One that is set for a past
-instant fires at the next look `[proposed]`: refusing it would lose the deadline whenever a policy was behind. One that
-is set again after it fired is new, and fires again, even for the same instant `[proposed]`; the comparison makes that
+instant fires at the next look: refusing it would lose the deadline whenever a policy was behind. One that
+is set again after it fired is new, and fires again, even for the same instant; the comparison makes that
 harmless.
 
 **When the target is over**, ended or deleted, nobody has to cancel its alarms: the late fact is logged and passed over
@@ -91,24 +93,21 @@ as it does any handler, and no alarm reaches anybody until an operator resumes i
 **Sensitive data.** An alarm carries none, since a shred does not reach it. An alarm's name is not a person's name.
 
 **Lyrics.** The clock may log a cheerful line at each firing, from a collection of lyrics that angzarr has permission to
-use `[proposed]`.
+use.
 
 ## What the platform does for alarms
-**A start time.** A policy that sets alarms, when it is renamed or added to an application with history, gets a start
-time: a fixed date, the same at every start. It lies before the day the policy is added, by more than the longest
-deadline. Without one the policy goes through the old events, and each old deadline fires at once, often before the
-cancel that follows it.
+**History.** A policy that sets alarms and is new to an application with history goes through the old events, and each old
+deadline fires at once, often before the cancel that follows it. The comparison makes that harmless. A platform that does not want it
+can set a start time (Bus), before the day the policy is added by more than the longest deadline.
 
-**Two options of the bus.** A handler that was cut off and is not on a saved list hears nothing more until its stream's
-next event. An order that nobody pays has none: the alarm was to cause it. So whoever uses alarms leaves the first
-option on, and turns on the second. The scheduler runs without them too, at the platform's risk.
+**After a crash.** An order that nobody pays has no next event: the alarm was to cause it. So where a stop or a crash cut
+off an alarm on its way, from the policy that sets it to Delivery, nothing brings it but an operator, who has these handlers and the
+list brought up to date (Bus, *Stops and crashes*).
 
-| Option | Where | Without it |
-|---|---|---|
-| **The unfinished list is saved**, as it is unless turned off | in the scheduler's program, and wherever the setting policies run or their events are recorded | A stop or a crash can lose an alarm at any step, with only a general warning at the next start |
-| **Dead letters of transients put back by age** | where the setting policies run, and where Delivery runs | If the scheduler or a target is away for longer than a few tries, the event that led to the message waits for an operator |
+**Dead letters of transients** wait for an operator in the same way, if the scheduler or a target is away for longer than a few
+tries. So whoever uses alarms has the platform put them back by age, where the setting policies run and where Delivery runs.
 
-**The list's storage.** The list has a file or connection of its own, never the event store's file (the store). Its
+**The list's storage.** The list has tables of its own, in the event store's file or database or in another (Store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved
 together: an empty table whose positions are at the end looks complete, and no alarm in it would ever fire. An export
 does not hold the table. After a move, a loss, or a release that changes its columns, the platform gives the list **a new
@@ -137,7 +136,7 @@ An alarm does not start a program that is closed.
 |---|---|---|
 | The clock is a small loop of our own | A library such as apalis or tokio-cron-scheduler; an outside cron | A library's own store would be a second record of the alarms. On our store, the query and the waiting would still be ours to write. The cost: the loop is ours to keep right |
 | The list is kept | Rebuild it at each start | No start reads the history. The cost: its table needs care |
-| A firing is known by the event that set the alarm `[proposed]` | By name and instant | The state would keep every instant ever reached. The cost: a policy that goes through old events fires old alarms again |
+| A firing is known by the event that set the alarm | By name and instant | The state would keep every instant ever reached. The cost: a policy that goes through old events fires old alarms again |
 
 ## Relies on
 - **Bus**: *A failure*, *Put back by age*, *Stops and crashes*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,

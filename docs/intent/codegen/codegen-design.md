@@ -42,7 +42,7 @@ message PlayerTablePolicy {
 ```
 
 The other fixed words are `Takes` for an aggregate, `Emits` for a command or fact, `Refuses` for a command, and `Keeps` for
-a state and `CommutesWith` for an event `[proposed]`. A component's declaration stands in a file of its own, in the same package, since
+a state and `CommutesWith` for an event. A component's declaration stands in a file of its own, in the same package, since
 files may not import each other in a circle.
 
 An event says neither who records it nor who follows it, so a reaction is added without touching the aggregate. Everything
@@ -53,9 +53,10 @@ its events. A policy or a reactor with events of two is refused.
 A command, a fact and a refusal stand in the package of their aggregate: together they are its contract. Its state may
 stand elsewhere, so that it can change without a new version of the commands. A fact that any aggregate may take, such
 as the scheduler's, names no aggregate. It stands in its sender's package, and each aggregate that takes it lists it
-among its facts `[proposed]`.
+among its facts. It says nothing of what an aggregate records, so it is answered only with events that a command or fact of
+that aggregate's own emits.
 
-An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter `[proposed]`.
+An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter.
 
 A projector that declares a state answers that state. One that declares none may answer messages to publish instead, so
 nobody has to declare what it publishes. An ingester is not designed yet.
@@ -70,7 +71,7 @@ component answers with it unchanged, and its business logic is not involved.
 
 **The version** must differ whenever the logic does. A snapshot of any other version is dropped, so an unchanged number
 would keep a state that a mended release works out differently. So the application's build injects its version, and
-angzarr uses it as it is. A build that adds the commit to the number cannot forget to raise it `[proposed]`.
+angzarr uses it as it is. A build that adds the commit to the number cannot forget to raise it.
 
 **Functions to fill in.** There is one for each message a component takes, with that message's own type, and one for
 each further question its kind is asked, such as what follows a refusal, or whether an outside effect already happened.
@@ -84,26 +85,25 @@ declared for that handler. A fact's function has no way to refuse.
   ends without an answer has failed; it has not answered "nothing". A wrong answer is caught by the coordinator, which
   checks every answer in any case.
 
-**A shred, a delete and an end** reach every handler of the stream. Where an event that a handler follows holds a marked
-field, its generated interface has a function for the shred *(planned)*, which fails with "unimplemented" until the author writes
-it. The project builds, and the first shred leaves a dead letter and an alert. This default is generated code, not a starter
-file, so it is there too when a marked field comes later. A delete, an end, and a shred where no followed event holds a
-marked field are passed over if nothing is written for them `[proposed]`.
+**A shred, a delete and an end** reach every handler of the stream. Its generated interface has a function for a delete and one
+for an end, and, where an event that it follows holds a marked field, one for the shred *(planned)*. Each fails with
+"unimplemented" until the author writes it. So the project builds, and the first one leaves a dead letter and an alert. This
+default is generated code, not a starter file, so it is there too when a marked field comes later. A shred where no followed
+event holds a marked field is passed over `[proposed]`.
 
-**Order matters in an answer.** Messages of one type to one stream must come in the same order each time the logic is
-asked, so never straight from a set or a hash map. After a crash the logic is asked again, and a message is known by its
-rank among them: in another order, one is done twice and another is lost. No language can check this, so the text beside
+**The same list each time.** The messages of one answer are sent in no fixed order. But those of one type to one stream must be
+listed alike each time the logic is asked, so never straight from a set or a hash map. After a crash the logic is asked again, and a message is known by its
+rank among them: listed otherwise, one is done twice and another is lost. No language can check this, so the text beside
 each generated function says it.
 
 **The wiring** is one generated adapter for each component, between its gRPC service and these functions. It picks the
 function by the message's type, and folds the events into the state. Between two Rust components in one program it
-passes the message as the object it is; for that, an application's message types are generated once and shared
-`[inferred]`. The list of a project's components is generated too, and asks for the logic of each. So one that was added
+passes the message as the object it is; for that, an application's message types are generated once and shared. The list of a project's components is generated too, and asks for the logic of each. So one that was added
 and not connected does not build, or does not start.
 
 **Addressing.** Where an author marked the field that names a message's stream, the generated code takes the root from
 it. If that field is empty, the message is refused. Where none is marked, it asks for a root of the target's aggregate,
-or, for a fact that any aggregate may take, for the aggregate too `[proposed]`. A root of another aggregate does not
+or, for a fact that any aggregate may take, for the aggregate too. A root of another aggregate does not
 build, or, in a language not checked before it runs, is refused when it is given.
 
 The marked field holds either the root itself or, if it is text, a **business key** from which the root is computed. It
@@ -112,7 +112,7 @@ key must not be sensitive data: a root made from an email address points to its 
 shred reaches it.
 
 **The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
-stream is marked `[proposed]`. A fact sent without an id is then known by those fields (Aggregates). A command's fields
+stream is marked. A fact sent without an id is then known by those fields (Aggregates). A command's fields
 cannot be marked so: its caller gives the id. A sensitive field cannot be a part, since its value could be guessed from
 the hash. Changing the marks of a released type is a break: a copy sent before and one sent after would count as two.
 
@@ -147,7 +147,7 @@ The check looks at all the definitions of one generation, before anything is wri
 the mistake, by the same stable name that a platform uses when it meets that mistake at a start. What only the whole
 application shows, such as one name used by two separately built components, is the platform's to find.
 
-Refused are, among others `[proposed]`: a nested message in a component's declaration that is none of the fixed words; in a
+Refused are, among others: a nested message in a component's declaration that is none of the fixed words; in a
 command, fact or event, one that is none of them and that no field uses; an event that commands of two aggregates emit; and
 a handler that follows an event that nobody emits. If that event's aggregate is generated elsewhere, there is only a warning.
 
@@ -169,7 +169,7 @@ makes none, reads no settings, and never sends again by itself; gRPC can do that
 
 **An id is never random**, and the library makes none. For a command it is a required argument. So it is for a fact,
 unless its type marks the parts of its id: then a caller may leave the id out, and the target's coordinator makes it
-from them `[proposed]`. So a message can always be sent again, by the caller or by gRPC, and is not done twice. The text
+from them. So a message can always be sent again, by the caller or by gRPC, and is not done twice. The text
 beside each generated function says: use the outside system's id if there is one. A sequence that the caller left out is
 not added either, since it would be judged as if chosen.
 
@@ -190,7 +190,7 @@ hands over the description that the generator made.
 
 **One repository** holds the specification, the runtime, the generator, the client libraries and the examples, laid out
 by kind and then language, as in `src/client/python`. Each such directory is an ordinary project of its language. **One
-version** covers it all, so one number means one contract in every language `[proposed]`.
+version** covers it all, so one number means one contract in every language.
 
 `[open]`: how the generator reaches an author without Rust, and under which name Python imports angzarr's own messages,
 whose first folder, `io`, is Python's own.
@@ -217,9 +217,8 @@ or the start, says is missing.
 | A sensitive field keeps its own type, and is marked *(planned)* | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
 | A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
-| One version for all `[proposed]` | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
-| An unwritten shred fails when it is first needed *(planned)* | A build error; silence | A copy that was not erased is never overlooked. The cost: its author learns so only then. |
-| An unwritten delete or end is passed over `[proposed]` | It fails too | Most handlers have nothing to do then. The cost: one that should have acted says nothing. |
+| One version for all | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |
+| An unwritten delete, end or shred *(planned)* fails when it is first needed | A build error; pass it over | A copy that was not erased is never overlooked. The cost: its author learns so only then, and one that has nothing to do must say so. |
 | Another language's project gets a file for the supplied program *(planned)* | A small Rust program | Its author needs no Rust. The cost: a component missing from that file is not run, and nothing says so. |
 | Starter files are written once, by a command *(planned)* | The build adds missing files or functions | A file that its author deleted cannot be told from a new one. The cost: one command for each new component. |
 | The application's build injects its version | angzarr works one out as a hash of the source code | It is the version that people know, and says which build ran. The cost: a build that does not raise it keeps snapshots that may be wrong. |

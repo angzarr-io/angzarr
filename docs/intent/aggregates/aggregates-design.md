@@ -79,12 +79,12 @@ expected sequence.
 | **A handler's command or fact** | Made from the event it answers, or the refused command, the handler's name, the target stream, the message's type, and its rank among those of that type to that stream. |
 
 **The outside id** must name what happened, not what it happened to: the capture, not the payment. The sender keeps the
-ids of several outside systems apart, since an id counts within one stream `[proposed]`.
+ids of several outside systems apart, since an id counts within one stream.
 
 **The hash of a fact's parts** is a name-based UUID (version 5), as a stream's root is when it is made from a business
-key. It covers the stream, the fact's type, and the fields that the author marked as the parts of the id `[proposed]`:
+key. It covers the stream, the fact's type, and the fields that the author marked as the parts of the id:
 the payment's number and the attempt, say. Nothing else counts, so the time of sending may differ. The target's
-coordinator makes it, so all languages agree `[proposed]`. The parts must tell apart what may rightly be reported twice:
+coordinator makes it, so all languages agree. The parts must tell apart what may rightly be reported twice:
 if a price change is known by the new price alone, a later return to an earlier price is taken for a repeat, and lost.
 
 **A client's command without an id** is refused as malformed, before anything is stored, with an error that says why. So
@@ -117,7 +117,8 @@ a limit that the platform sets; then its sender is told to try later.
 it need not know old ones.
 
 **An upcaster** turns an old event, command or fact into its current form when it is met. What is stored never changes.
-It makes one event of each event, and one new type of each old type `[proposed]`; anything else is its error.
+It makes one event of each event, and one new type of each old type; anything else is its error. Splitting an event into several,
+the first at the old sequence and the others at the end of the stream, is *(planned)*.
 
 **An event that must be read and cannot be** stops the decision, since a state that left it out would be wrong and
 nobody would know. An unknown type is a transient, because a newer copy of the application may have recorded it.
@@ -143,9 +144,9 @@ behalf.
   safe.
 - **Cut short**, a call records nothing if its write had not begun; a write that has begun is finished.
 - **Logic that crashes or hangs** is a transient. While a hanging call still runs in the application's own process, no
-  second call is started for its stream, and the sender is told to try again `[proposed]`.
+  second call is started for its stream, and the sender is told to try again.
 - **A shredded subject** *(planned)*. A command whose events need a new value encrypted for one, or a fact that does, gets
-  angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal `[proposed]`.
+  angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal.
   For a handler's fact it is a failure of the event that led to it (Sealing).
 - **A handler's message** has nobody waiting. The event that led to it goes on the DLQ of its sender: at a permanent failure at once, at a
   transient after a few tries (Bus). Sensitive values that cannot be fetched are a transient.
@@ -157,7 +158,7 @@ still recorded in it, but it takes no new command or fact.
 **A stream is deleted**, ended or not, by one call to its coordinator, from an operator, a program, or a handler that
 declares it. Its events are removed, in a delete build only. The business logic is not asked. The call may name handlers
 to wait for, as for an end, and state the expected sequence, since a program that prunes chose the stream
-by what it saw. The answer `[proposed]` is one of these: *deleted*, by this call or an earlier one, with what each named
+by what it saw. The answer is one of these: *deleted*, by this call or an earlier one, with what each named
 handler answered (what may be left elsewhere, or for a while in the file: Store); or *no such stream* or *moved on*, and nothing was changed.
 A build that cannot delete answers with an error.
 
@@ -184,9 +185,9 @@ sequence  = a decimal number, with no leading zero
 ```
 
 - **An edition** is a named what-if beside the real history ([Editions](../editions/editions-design.md)). Until that
-  feature is built, a message that names one is refused as "unknown edition", and nothing is recorded `[proposed]`.
+  feature is built, a message that names one is refused as "unknown edition", and nothing is recorded.
   Other characters in its name are escaped as in any URI.
-- **An aggregate's name** is limited to these characters, so it is never escaped `[proposed]`. Another name is refused
+- **An aggregate's name** is limited to these characters, so it is never escaped. Another name is refused
   when code is generated, and at a start.
 - **As a complete URI** it has `angzarr:` in front. A reader takes both, and they mean the same.
 - **One spelling.** Apart from `angzarr:`, two texts are equal exactly when they name the same thing. A reader refuses
@@ -210,8 +211,8 @@ what could be read of it, never with a sensitive value.
 | A client's command brings its own id | A random id; a hash of its content or of marked fields | A random id records each repeat: a second click, or a command built anew after a crash. A hash takes a command that is rightly sent twice for a repeat, and loses it for good. The cost: each caller must have an id to give. |
 | A fact without an id is known by a hash of the fields marked for it | A hash of the whole fact | It has already happened, so its own fields can say which one it is. The whole holds the time of sending too. The cost: the wrong parts lose a fact. |
 | Stop at an unknown event, as a transient | Pass over it; call it permanent | The cost: during a release old copies stop at such streams, and a type removed by mistake looks the same. |
-| One event for one in an upcaster | Split, merge or drop events | A sequence names one event. The cost: an old event that held two things stays one, and the logic goes on handling it. |
-| One new type for each old one `[proposed]` | Choose by the content | The declarations alone say which old types reach a handler. |
+| One event for one in an upcaster | Merge or drop events | A sequence names one event. The cost: until splitting is built, an old event that held two things stays one, and the logic goes on handling it. |
+| One new type for each old one | Choose by the content | The declarations alone say which old types reach a handler. |
 | A snapshot every 100 events, unless the platform says otherwise | At every write | A large state is not written again each time. The cost: a command reads up to 99 events besides, and they travel to the business logic. |
 | Drop a snapshot at any other version | Only at a new minor version | An author who forgot to raise it would get a wrong state in silence. The cost: each stream is read whole once after every release. |
 | A snapshot's own failure is only logged | Fail the command | The cost: a stream whose snapshot always fails is read ever longer. |

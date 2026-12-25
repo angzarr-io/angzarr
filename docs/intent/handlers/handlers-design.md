@@ -30,7 +30,8 @@ and *(planned)* mean stands there too.
 or a reactor that follows two is refused. A projector may follow several, since it decides nothing. No order is promised
 between them.
 
-**Sending.** The business logic answers with messages, each with a payload and a root. Any aggregate may be the target. It
+**Sending.** The business logic answers with messages, each with a payload and a root. They have no order among them, but that
+a delete goes last; what depends on something having happened follows the event that records it. Any aggregate may be the target. It
 follows from the message's type; if several aggregates take the type, or it is unknown here, the cover names which one. The
 coordinator adds the rest: the id (Aggregates), the correlation, the cause, and how many reactions led to this message.
 angzarr counts them, so that an endless ring can be seen, but never stops one. A command may state the sequence that its
@@ -38,7 +39,7 @@ handler expects, and should when the handler knows it.
 
 **A wrong message is a permanent failure.** A handler declares the types it sends. A type not declared, a missing root, or a fact that
 states a sequence is found before any of the answer is sent. A message that its target cannot read or does not know is the
-handler's error too, not a refusal; what other targets took before it stands. A policy may send
+handler's error too, not a refusal; what other targets took stands. A policy may send
 to any stream, the one whose event it answers included. angzarr does not look for messages that go round in circles; the author
 sees to that.
 
@@ -48,7 +49,8 @@ is an alert, no dead letter, and the event counts as handled. One such target mu
 **A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
 with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence
 error, because angzarr never corrects the number, and for a command that its target cannot record because the subject of a
-value was shredded (Sealing). If this call fails, the whole event is handled again later. The refusal may then be told
+value was shredded (Sealing). It has no limit: a handler that sends again and again to a stream that keeps moving
+holds its own stream, and no dead letter or alert shows it. If this call fails, the whole event is handled again later. The refusal may then be told
 twice, or the command be accepted the second time and stand beside what was sent to undo it. The logic is not told that the
 target stream has ended or was deleted; that raises an alert, and the event counts as handled (Bus). Nor is it told of a
 rejected fact, one that needs a new value for a shredded subject; the event that led to it goes on the DLQ (Sealing).
@@ -100,7 +102,7 @@ aggregate, wraps each such event as a fact, and gives it to its own aggregate.
   Order, tries, dead letters and the position are a policy's.
 - Nothing is declared: it follows from the handler. The aggregate's generated page lists the foreign events it takes,
   since a change of such an event reaches this aggregate too.
-- The fact's id comes from the event `[proposed]`. The root is the event's correlation id `[proposed]`.
+- The fact's id comes from the event. The root is the event's correlation id.
 - Only what the aggregate decides is recorded, with the event as its cause.
 - A fact that led to no event is judged again, on a newer state, if a crash comes before the position is saved.
 
@@ -114,7 +116,7 @@ there the platform chooses, and the logic is the same:
 
 | | In memory | Durable, in the store |
 |---|---|---|
-| May be lost | at any time: at a restart, or for want of room `[proposed]`; it is loaded again when needed | no |
+| May be lost | at any time: at a restart, or for want of room; it is loaded again when needed | no |
 | Suits | early work, short streams, low traffic | long streams, many lookups |
 
 **The position is not part of the entry.** It is always saved in the store, also for a projector whose entries are only in
@@ -122,9 +124,9 @@ memory, and for a reactor that has none. So a reactor always knows which sequenc
 catch-up makes it act on them again. Only an event whose handling a crash cut off comes back, and then *is this already
 done?* is asked first. A reactor without an entry has to ask the outside, or be idempotent.
 
-**Loading.** A projector's missing entry is made by giving it the stream again from where it began. Its position does not go back. If it fails on the way, nothing of the load is kept `[proposed]`. The
+**Loading.** A projector's missing entry is made by giving it the stream again from where it began. Its position does not go back. If it fails on the way, nothing of the load is kept. The
 lookup that asked for it gets the error, with an alert. An event that needed it has failed, like any other: its dead letter's
-cause names the event on which the load failed `[proposed]`. The next event or
+cause names the event on which the load failed. The next event or
 lookup begins the load again.
 
 **After a new release** the upcaster brings an old entry into its current form. A projector's entry that still does not fit
@@ -137,7 +139,7 @@ difference. "Does not exist" is said only after the event store was asked. It ca
 reason, "deleted", or "older than this projector's start time".
 
 **Own storage** (a database, files) is for a model that lists, searches or joins streams, which an entry never does. Such a
-projector answers its own readers and has no entry. A caller who waits for it is told only that it is done `[proposed]`. The
+projector answers its own readers and has no entry. A caller who waits for it is told only that it is done. The
 position is saved after its answer, so an event can come twice, but never go missing. The projector saves each event's
 sequence with its rows, and so an event given twice changes nothing.
 
@@ -150,25 +152,25 @@ old news. A crash can publish an event twice, under the same id. Whether sensiti
 ## A new name, and the alias
 A corrected projector gets a new name and is backfilled beside the old one, so readers have the old model until the new one
 is whole. They use an **alias**: one saved record that says which projector a name stands for, in lookups and in calls that
-wait. A person is told on how many streams the new projector is still behind, and moves the alias with one management call.
-All readers move together, while everything runs. Both projectors run in one process, for now `[proposed]`. The application
+wait. The answer to the backfill tells how each stream ended; then a person moves the alias with one management call.
+All readers move together, while everything runs. Both projectors run in one process, for now. The application
 itself moves the readers of a projector's own storage.
 
-A handler of any kind that sends, acts or publishes gets a start time (Bus) when its name is new to an application with
-history. Otherwise it would act on every old event.
+A handler whose name is new is given the whole history, also if it sends or acts. For the exceptions, mostly reactors, the platform can
+set a start time (Bus).
 
 ## Deletes, ends and shreds
 **Told of a delete.** A handler has copies of its own to erase. So a delete is given to every handler of the stream, as its
 last event, in place of the events it had not reached. What angzarr kept for the handler goes with the stream, in the same
-write (Store). If it is kept in another store, it goes when the handler is told. Until then an older event may still be
-given, a saved delete sent, and a lookup answered; afterwards nothing. An answer that is still being made is dropped, but
+write (Store). If it is kept in another store, it goes when the handler's coordinator hears of the delete. Until then an older event
+may still be given, and a lookup answered; afterwards nothing. An answer that is still being made is dropped, but
 for messages already taken.
 
-**Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It goes
-last: it is saved together with the position, and sent when every other message of the answer has been dealt with, after a
-crash too. It has its id and correlation like any message. It states no sequence, and the logic is not told what became of it. *No such stream* and *deleted
-before* count as done. A build that cannot delete does not send it, and logs that; if only the target's build cannot, that
-leaves a dead letter `[proposed]`, which stays until a build that can delete has done it (Bus, *The DLQ*).
+**Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It is sent
+last, once every other message of the answer has been answered, and has its id and correlation like any message. A delete that
+states a sequence, or names handlers to wait for, is the handler's error. The logic is not told what became of it. *No such
+stream* and *deleted before* count as done. A build that cannot delete does not send it, and only logs that, which is easily
+overlooked. If only the target's build cannot, or the target cannot be reached, the event goes on the DLQ, and its stream waits (Bus).
 
 **Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.
 Nothing is cleared.
@@ -180,8 +182,8 @@ as erased. If the events it follows hold sensitive fields and its author wrote n
 "unimplemented", which is a permanent failure.
 
 **Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
-A call that shreds waits for none (Sealing). A handler that was suspended hears when it is resumed; one that was away, when it
-connects again, if the saved list or a broker holds the stream for it, or else when an operator has it catch up.
+A call that shreds waits for none (Sealing). One that was suspended or away, or that a crash
+cut off, hears only when an operator has it brought up to date, since the stream has no next event (Bus).
 
 ## Decisions
 | Decision | Refused | Why |
@@ -192,7 +194,7 @@ connects again, if the saved list or a broker holds the stream for it, or else w
 | What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a process manager, a saga) | Such a kind sends on a decision that is not saved yet; after a crash or a failure it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
 | Wrapped events are a policy, run by the coordinator of the aggregate that is fed *(planned)* | A way into the aggregate of their own | Order, tries, dead letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
-| A handler's delete goes last, a policy's of its own stream too | Send it with the other messages | The delete would take the rest of the answer with it. The cost: it is the one message that is saved before it is sent |
+| A handler's delete goes last, a policy's of its own stream too | Send it with the other messages | The delete would take the rest of the answer with it. The cost: while the target cannot be reached, or cannot delete, the handler waits on that stream |
 | A reactor's entry is always durable | The platform chooses, as for a projector | It cannot be made again without acting on old events, and only the author knows whether losing it does harm |
 
 ## Relies on

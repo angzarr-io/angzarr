@@ -57,7 +57,7 @@ anew.
 
 ## Built now
 The name of an edition has its place in every address, and until the
-feature exists it is always empty `[proposed]`.
+feature exists it is always empty.
 
 | What | Where |
 |---|---|

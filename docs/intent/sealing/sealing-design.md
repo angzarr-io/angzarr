@@ -145,12 +145,13 @@ program or a reactor. No handler can send it in an answer.
 **The event first, then the key.** *Shreds'* coordinator records *ShredRequested*, with the subject's id, has the key
 destroyed at once, and then answers. **"Done" means that the key is destroyed**: nobody can read the values again. The
 call waits for no stream or handler. If the key store is away, the answer is "recorded, not yet done": the values can
-still be read, and angzarr goes on by itself, as it does after a crash. The answer also says if the subject never had a key, since the id may then be mistyped `[proposed]`; asking *IsDeleted* before the shred shows
+still be read, and angzarr goes on by itself when it is back. After a crash it goes on at the next shred, at an
+operator's backfill, or when the shred is asked for again. The answer also says if the subject never had a key, since the id may then be mistyped `[proposed]`; asking *IsDeleted* before the shred shows
 the same.
 
 **Telling the streams.** Every component's coordinator follows *Shreds* as a handler follows a stream, with a position,
 a few tries and a dead letter. The logic is not asked, for nothing is left to refuse. For its own component the coordinator
-1. has the key destroyed, if it still lives `[proposed]`. So a crash or an absent key store cannot lose a shred, and no
+1. has the key destroyed, if it still lives `[proposed]`. So no
    value is deleted while its key lives. While the key store is away the coordinator
    waits, without a dead letter, and goes on by itself (Bus);
 2. records the shred event in each stream whose events held a value of the subject, ended ones included. The event's id is made from the request, so a try after a crash adds none twice. The same write deletes
@@ -163,13 +164,13 @@ dead letter (Code generation). Where they hold none, unwritten code does nothing
 
 **How to see how far it is.** Look first at the coordinator's position in *Shreds*: once it is past the request, all
 streams of that component have been told. Only then does a handler's position in those streams say that it has handled
-the shred. A coordinator that missed the event hears of it when a broker or the saved unfinished list brings it (Bus);
-else at the next shred, or when an operator has it catch up. Until then its streams are not told, and the bytes stay,
+the shred. A coordinator that missed the event hears of it at the next shred, or when an operator has it brought
+up to date (Bus). Until then its streams are not told, and the bytes stay,
 unreadable.
 
 **Afterwards** nothing new can be encrypted for that subject; the application gives a new id to whatever comes back.
 If a command's events need a new value for that subject, the command gets angzarr's own error, which is final and says
-why; a handler that sent the command is told as of a refusal `[proposed]`. If a handler's own answer holds a new value
+why; a handler that sent the command is told as of a refusal. If a handler's own answer holds a new value
 for that subject, that is the handler's error, in a fact too (below). A command that was on its
 way is given to the logic with the value erased. So is an old event that its upcaster turns into one with a sensitive
 value.
@@ -214,7 +215,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 | Encrypt for one subject, chosen by the application | Always for a person; a key for each stream; several subjects, any of which erases the value | Not only personal data must be erasable, and each value has one answer to "is it erased?". The cost: a value that concerns two goes with only one of them. |
 | An erased value is a value | A blank, as in Axon; a failure | A blank passes for "never set"; a failure would stop every stream that holds the value. |
 | A shred deletes the values too, in every build | Destroy the key alone; delete them only in a delete build | An erasure does not rest on the key alone: neither an old key store nor a broken cipher brings a value back from the store. No event is removed, so no special build is needed. |
-| The event first, then the key at once | The key first; the key last, once every handler has erased its copies | With the key first, a crash between the two would leave streams untold, and nothing would say so. With the key last, a slow handler would keep the data readable. The cost: it stays readable for the moment between the two, or while the key store is away. |
+| The event first, then the key at once | The key first; the key last, once every handler has erased its copies | With the key first, a crash between the two would leave streams untold, and nothing would say so. With the key last, a slow handler would keep the data readable. The cost: it stays readable for the moment between the two, while the key store is away, or after a crash in between until the shred is taken up again. |
 | Every coordinator follows one stream of shreds | A register of components, and a reactor that calls them all | It needs nothing of its own to go on after a failure. The cost: angzarr cannot say whether all have done it. |
 | The shred event stands in every stream concerned | In one place, each handler working out what it concerns | It arrives in order, like any event. The cost: a write for each stream. |
 | A shred only by the management call | A message that a handler declares, as for a delete | One handler's mistake could erase many subjects for good. |
@@ -226,7 +227,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 - **Bus**: positions, tries, the DLQ and waiting (BUS-ORDER-003, BUS-STUCK-001, -002).
 - **Handlers**: the shred event (HANDLER-SHRED-001); a lookup opens values (HANDLER-READ-002).
 - **Store**: values and index are saved, moved and overwritten (STORE-KEEP-002, STORE-MOVE-001, STORE-DELETE-002).
-- **Management**: the call that shreds, *What is behind* (MANAGE-SEE-003).
+- **Management**: the call that shreds, *Backfill* (MANAGE-BACKFILL-001).
 - **Code generation**: the mark, and `Sealed` (GEN-SEALED-001).
 - **Platform and transports**: the key store, connections and TLS, who may shred, look or fetch, where *Shreds* runs
   (PLATFORM-CALL-001, PLATFORM-READ-001).
