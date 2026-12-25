@@ -152,15 +152,7 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Retry,
         ),
         (
-            StoreError::NotPending {
-                owner: "order-ledger".into(),
-                id: Uuid::from_bytes([3; 16]),
-            },
-            code!("store-not-pending"),
-            Retry,
-        ),
-        (
-            StoreError::foreign_row("order-ledger", "outbox", "order-wallet"),
+            StoreError::foreign_row("order-ledger", "dead-letter", "order-wallet"),
             code!("store-foreign-row"),
             Bug,
         ),
@@ -312,10 +304,7 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Bug,
         ),
         (
-            StoreError::WireLegacyTransient {
-                outbox: 2,
-                dead_letters: 1,
-            },
+            StoreError::WireLegacyTransient { dead_letters: 1 },
             code!("store-wire-legacy-transient"),
             Invalid,
         ),

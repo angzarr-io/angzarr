@@ -2,12 +2,10 @@
 //! `AngzarrDeadLetter`.
 //!
 //! angzarr dead-letters what it cannot deliver and has no caller to answer: a
-//! policy's command given up on, a reactor's malformed output, a projector's or
-//! a policy's own failure, a policy's refusal callback that fails or answers
-//! what its checks refuse (the trigger's book, as `rejected_events`: a replay
-//! runs the whole step again), and a policy's fact its destination's own bug
-//! keeps from being recorded, parked at the retry cap (decision 14.147). Any
-//! other fact is not: its sender is answered, and retries (decision 14.120).
+//! command its handler's bug fails, a reactor's malformed output, a projector's
+//! or a policy's own failure, a policy's refusal callback that fails or answers
+//! what its checks refuse (the trigger's book, as `rejected_events`). A fact is
+//! not: its sender is answered, and retries (decision 14.120).
 //! angzarr-embedded is in process, so there is no queue and no relay. Every
 //! letter goes three ways:
 //!
@@ -53,14 +51,7 @@
 //!     the kernel's refusal of a policy's output
 //!     (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
 //!     `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`,
-//!     `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`); a projector's failure;
-//!   - a step whose retryable failure outlasted its retries
-//!     ([`OnRetryable`](super::OnRetryable)): the failure's own key as last
-//!     answered (`ANGZARR_REASON_HANDLER_UNAVAILABLE`,
-//!     `ANGZARR_REASON_STORE_UNAVAILABLE`,
-//!     `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, a handler's retryable bug;
-//!     every retryable failure carries a key,
-//!     decision 14.51), `retry_count` its retries.
+//!     `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`); a projector's failure.
 //!
 //! Every letter names the component that could not take its payload and
 //! its kind ([`Component`]: `source_component`, `source_component_kind`):
@@ -216,8 +207,7 @@ pub(crate) fn write(log: &dyn DeadLetterLog, payload: Payload, component: Compon
 }
 
 /// Write the dead letter for `command`, which its aggregate could not take
-/// for the kernel's `error`: none for a fact, which is parked only at its
-/// retry cap ([`write_at_cap`]; decisions 14.120 and 14.147).
+/// for the kernel's `error`: none for a fact (decision 14.120).
 pub(crate) fn write_command(
     log: &dyn DeadLetterLog,
     catalog: &Catalog,
@@ -242,19 +232,6 @@ pub(crate) fn rejected(command: &Identified) -> Option<Payload> {
     command.to_command().map(Payload::RejectedCommand)
 }
 
-/// Write the dead letter for `payload` (a command, a projector's events,
-/// or a parked fact), whose step at `component` failed for the retried
-/// `cause` after `retries` retries ([`at_cap`]).
-pub(crate) fn write_at_cap(
-    log: &dyn DeadLetterLog,
-    payload: Payload,
-    component: Component,
-    cause: Cause,
-    retries: u32,
-) {
-    log.letter(&at_cap(payload, component, cause, retries));
-}
-
 /// The dead letter for `payload`, which `component` could not take for
 /// `cause`: its one why ([`why`]), and, for a command given up at the race
 /// re-run cap, its retries (the runs after the first). It names
@@ -266,20 +243,6 @@ pub(crate) fn letter(payload: Payload, component: Component, cause: Cause) -> An
         }
         _ => 0,
     };
-    at_cap(payload, component, cause, retries)
-}
-
-/// The dead letter for `payload` (a command, a projector's events, or a
-/// parked fact), whose step at `component` failed for the retried `cause`
-/// after `retries` retries: its reason the failure's own key and args as last
-/// answered, never the retry cap's (decision 14.48, as amended), with its
-/// retry count. It names `component` and its kind.
-pub(crate) fn at_cap(
-    payload: Payload,
-    component: Component,
-    cause: Cause,
-    retries: u32,
-) -> AngzarrDeadLetter {
     AngzarrDeadLetter {
         why: Some(why(&cause, &payload)),
         payload: Some(payload),

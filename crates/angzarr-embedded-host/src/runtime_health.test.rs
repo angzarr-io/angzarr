@@ -196,7 +196,7 @@ fn conditions_of(app: &App<Faulty>) -> Vec<i32> {
 
 /// C-1185, C-1186, C-1199 (`health.md` §2): the host hands the builder's
 /// conditions to its server before it binds, so the runtime reports
-/// STARTING (alive, not ready) through its start and resume, then ready,
+/// STARTING (alive, not ready) through its start, then ready,
 /// and STOPPING (drained, still alive) from the moment its shutdown
 /// begins.
 #[tokio::test(flavor = "multi_thread")]
@@ -246,7 +246,7 @@ async fn an_app_refused_at_start_never_reports_ready() {
     assert!(!conditions.statuses().readiness);
 }
 
-/// A resolver whose one store, resumed at start, refuses its open with
+/// A resolver whose one store, opened at start, refuses its open with
 /// `refusal`, as a store that cannot be had answers [`Stores::store`].
 struct Refusing(StoreError);
 

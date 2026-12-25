@@ -1,14 +1,10 @@
-//! What one step of a policy comes to ([`Kernel::react_served`]), and what sending
-//! its outputs again does ([`Kernel::relay_served`],
-//! [`Kernel::resend_owed`]):
+//! What one step of a policy comes to ([`Kernel::react_served`]):
 //!
 //! - its position never moves back, and a step another instance did already
-//!   is done, with nothing written or sent;
-//! - an output left owed holds its own target alone, in order, and is sent
-//!   again at the next step, the next start, or when the host says;
-//! - a refusal is answered once, whoever else relays it;
-//! - what gets no answer from the step itself is kept in the store: a letter,
-//!   or the output still owed; and a store's failure is told over any other.
+//!   is done, with nothing recorded twice;
+//! - a message its target does not answer holds the event;
+//! - what gets no answer from the step itself is kept in the store, a letter;
+//!   and a store's failure is told over any other.
 //!
 //! Where only the step can be interleaved, a test calls it; elsewhere the
 //! handlers run beside it, on the test's own task
@@ -31,28 +27,19 @@ use crate::toys::{
 };
 use crate::v1::{Cover, EventBook, EventPage};
 use crate::Settings;
-use crate::{DeadLetterStore, Kernel, Payload as _, Registry, StoreError, StreamRef, Time};
+use crate::{DeadLetterStore, Kernel, Payload as _, Registry, StreamRef, Time};
 
 /// The handlers of `kernel`'s registry handed what `store` holds of the
 /// account's streams: every failure they told of.
 async fn handed<S>(store: &S, kernel: &Kernel) -> Vec<angzarr_bus::Failed>
 where
-    S: crate::Store + crate::Outbox + angzarr_ports::CommitNotify + Clone + 'static,
+    S: crate::Store + angzarr_ports::CommitNotify + Clone + 'static,
 {
     let reports = Reports::new();
     let accounts = store.covers("account").await.unwrap();
     let attended = Attended::new(kernel.clone()).told(reports.told());
     attended.told_of(store, &accounts).await.unwrap();
     reports.failed()
-}
-
-/// They start again over `store`, as at a restart.
-async fn restarted<S>(store: &S, kernel: &Kernel)
-where
-    S: crate::Store + crate::Outbox + angzarr_ports::CommitNotify + Clone + 'static,
-{
-    let attended = Attended::new(kernel.clone());
-    attended.take_up(store).await.unwrap();
 }
 
 /// A projector that keeps each book it is handed.
@@ -224,498 +211,6 @@ async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
     assert_eq!(ledger_records(&store), [0, 1], "no record for it");
 }
 
-/// A served policy's outputs go through the outbox: written with its
-/// position, then relayed. One whose relay failed stays pending, the
-/// position past its trigger all the same, and is relayed first at the
-/// policy's next step, before that step's own output to the same ledger,
-/// so the ledger records them in order; the policy is not run again for
-/// it. Guards a later output overtaking an owed one to its target, and an
-/// owed output waiting for the next start while its policy goes on.
-#[tokio::test]
-async fn a_pending_outbox_entry_is_relayed_first_at_the_policys_next_step() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    let registry = Arc::new(registry());
-    opened(store.inner(), &registry, 1, 5);
-    let booked = Arc::new(crate::toys::serving(crate::toys::Bookkeeping));
-    let kernel = kernel(&booked);
-    // The first event's outbox write lands, its relay's step does not.
-    store.fail([Fault::Sound, Fault::Unavailable]);
-    let failed = handed(&store, &kernel).await;
-    assert_eq!(failed.len(), 1, "the relay's failure reported");
-    assert_eq!(ledger_records(store.inner()), [0, 1], "in order");
-    assert_eq!(
-        position(store.inner(), "bookkeeping", &cover("account", 1)),
-        2
-    );
-    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
-    assert!(pending.is_empty(), "relayed, and cleared: {pending:?}");
-}
-
-/// A policy of account 1's events sending, for each, a payment fact of
-/// the trigger's sequence in cents to each account its routes name for
-/// that sequence: outputs that are facts, never dead-lettered when not
-/// recorded but owed and sent again (decision 14.120), each to a target
-/// of its own.
-struct Routed(fn(u64) -> Vec<u128>);
-
-impl angzarr_router::cpb::PolicyService for Routed {
-    fn react<'a>(
-        &'a self,
-        request: &'a crate::angzarr_router::cpb::ReactRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ReactResponse, CodedError>> {
-        Box::pin(async move {
-            let source = request.events.clone().unwrap_or_default();
-            let first = source.pages.first().and_then(|page| page.sequence);
-            let at = first.unwrap_or_default().sequence;
-            let routes = match source.cover == Some(cover("account", 1)) {
-                true => (self.0)(at),
-                false => Vec::new(),
-            };
-            let fact = |n: u128| {
-                let payment = crate::toys::AccountFact::PaymentReceived(at as i64).to_any();
-                crate::angzarr_router::policy::fact(cover("account", n).root, payment)
-            };
-            let outputs = routes.into_iter().map(fact).collect();
-            let outputs =
-                crate::angzarr_router::policy::caused_by(outputs, first.unwrap_or_default());
-            Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
-        })
-    }
-
-    fn handle_refusal<'a>(
-        &'a self,
-        _: &'a crate::angzarr_router::pb::RefusedCommand,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleRefusalResponse, CodedError>> {
-        Box::pin(async move { Ok(Default::default()) })
-    }
-}
-
-impl crate::toys::Named for Routed {
-    fn name(&self) -> &str {
-        "routed"
-    }
-
-    fn input_aggregates(&self) -> &[String] {
-        crate::toys::sources!("account")
-    }
-    fn sends(&self) -> &[String] {
-        crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
-    }
-}
-
-/// The payments account `n` recorded, in order: each its fact's cents,
-/// the sequence of the trigger that sent it.
-fn received_cents(store: &MemoryStore, n: u128) -> Vec<i64> {
-    let received = |page: &EventPage| {
-        let any = angzarr_router::page_event(page)?;
-        match crate::toys::AccountEvent::from_any(any) {
-            Ok(crate::toys::AccountEvent::Received(received)) => Some(received.cents),
-            _ => None,
-        }
-    };
-    let account = pages(store, &cover("account", n));
-    account.iter().filter_map(received).collect()
-}
-
-/// A kernel retrying a failed step once.
-fn retrying_once(registry: &Arc<Registry>) -> Kernel {
-    let retry = crate::OnRetryable {
-        max_retries: 1,
-        ..crate::OnRetryable::default()
-    };
-    Kernel::new(Settings::new(registry.clone()).on_retryable(retry))
-}
-
-/// The owner's ruling: an output its relay leaves owed holds only its own
-/// target, never its trigger's source stream. A served policy whose
-/// output to account 2 is owed (a fact whose step failed past the
-/// kernel's retries) goes on with its source stream: the next event is
-/// handled while that output is still owed, and its trigger is passed,
-/// never held. Guards a source stream held behind one owed output.
-#[tokio::test]
-async fn a_served_policys_source_stream_goes_on_while_an_output_is_owed() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    let registry = Arc::new(registry());
-    // Opened (0), then a deposit (1).
-    opened(store.inner(), &registry, 1, 5);
-    // The opening's outbox write lands; its fact to account 2 fails, and
-    // its retry, and both again when it is next tried.
-    let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(4);
-    store.fail(std::iter::once(Fault::Sound).chain(unavailable));
-    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
-        0 => vec![2],
-        _ => vec![],
-    })));
-    let kernel = retrying_once(&routed);
-    let failed = handed(&store, &kernel).await;
-    let inner = store.inner();
-    let source = cover("account", 1);
-    assert_eq!(position(inner, "routed", &source), 2, "gone on past both");
-    let outcomes: Vec<_> = (failed.iter()).map(|f| (f.sequence, f.outcome)).collect();
-    assert_eq!(
-        outcomes,
-        [(Some(0), angzarr_bus::Outcome::Passed)],
-        "its trigger passed, never held"
-    );
-    assert_eq!(received_cents(inner, 2), [0i64; 0], "not recorded yet");
-    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
-    assert_eq!(pending.len(), 1, "the output still owed: {pending:?}");
-}
-
-/// The owner's ruling: an owed output holds its own target alone. A
-/// later output to the same target waits behind it, unsent, so each
-/// target records a policy's outputs in their order; an output to another
-/// target lands meanwhile. Guards a later output overtaking an owed one
-/// to its target, and an owed output holding back one to another target.
-#[tokio::test]
-async fn a_later_output_to_an_owed_target_waits_behind_it_while_another_target_lands() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    let registry = Arc::new(registry());
-    opened(store.inner(), &registry, 1, 5);
-    let kernel = retrying_once(&registry);
-    let routed = crate::toys::serving_component(Routed(|at| match at {
-        0 => vec![2],
-        _ => vec![2, 3],
-    }));
-    // The opening's outbox write lands; its fact to account 2 fails, and
-    // its retry, and both again when it is next tried; every later write
-    // lands.
-    let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(4);
-    store.fail(std::iter::once(Fault::Sound).chain(unavailable));
-    let account = cover("account", 1);
-    for at in [0, 1] {
-        let page = account_page(store.inner(), at);
-        let _reacted = kernel
-            .react_served(
-                &store,
-                entry_of(&routed),
-                (&account, at),
-                (&page, None),
-                at_clock(),
-            )
-            .await;
-    }
-    let inner = store.inner();
-    assert_eq!(received_cents(inner, 3), [1], "the other target's landed");
-    assert_eq!(received_cents(inner, 2), [0i64; 0], "nothing overtook");
-    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
-    assert_eq!(pending.len(), 2, "both to account 2 owed: {pending:?}");
-    let relayed = kernel.relay_served(&store, entry_of(&routed), at_clock());
-    relayed.await.unwrap();
-    assert_eq!(received_cents(inner, 2), [0, 1], "recorded in order");
-}
-
-/// The owner's ruling: a served policy's output left owed after the
-/// kernel's retries is never reported as dead-lettered: it is logged
-/// under the relay's target as owed until it is resent, naming the
-/// policy, its target and its failure; a later output to that target,
-/// owed behind it unsent, is logged too. Guards an owed output reported
-/// only as an item passed, which reads as dead-lettered.
-#[tokio::test]
-async fn an_owed_output_is_logged_as_owed_until_it_is_resent() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    let registry = Arc::new(registry());
-    opened(store.inner(), &registry, 1, 5);
-    let kernel = retrying_once(&registry);
-    let routed = crate::toys::serving_component(Routed(|at| match at {
-        0 => vec![2, 2],
-        _ => vec![],
-    }));
-    // The outbox write lands; the first fact to account 2 fails, and its
-    // retry.
-    let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(2);
-    store.fail(std::iter::once(Fault::Sound).chain(unavailable));
-    let account = cover("account", 1);
-    let page = account_page(store.inner(), 0);
-    let logged = crate::testing::Logged::new();
-    let reacted = kernel.react_served(
-        &store,
-        entry_of(&routed),
-        (&account, 0),
-        (&page, None),
-        at_clock(),
-    );
-    let _reacted = logged.during(reacted).await;
-    let owed = logged.of(crate::log::RELAY);
-    let target = crate::error::cover_text(&cover("account", 2));
-    let said: Vec<_> = (owed.iter())
-        .map(|event| (event.field("message"), event.field("stream")))
-        .collect();
-    let target = Some(target.as_str());
-    assert_eq!(
-        said,
-        [
-            (Some("an output owed until it is resent"), target),
-            (
-                Some("an output owed behind an earlier owed output to its target"),
-                target
-            ),
-        ],
-        "{owed:?}"
-    );
-    assert_eq!(owed[0].field("component"), Some("routed"));
-    assert!(owed[0].field("reason").is_some(), "{owed:?}");
-    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
-    assert_eq!(pending.len(), 2, "both owed: {pending:?}");
-}
-
-/// The routed policy's outputs to the accounts `routes` names for each
-/// trigger, served on account 1's events `at`, in order: the store's first write (the first step's outbox write) lands,
-/// and the next `failing` writes fail (each a send of an output, or its
-/// retry: [`retrying_once`]); every later write lands.
-async fn routed_owing(
-    kernel: &Kernel,
-    store: &angzarr_ports::faulty::FaultyStore<MemoryStore>,
-    routed: &Registry,
-    (at, failing): (&[u64], usize),
-) {
-    use angzarr_ports::faulty::Fault;
-    let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(failing);
-    store.fail(std::iter::once(Fault::Sound).chain(unavailable));
-    let account = cover("account", 1);
-    for &at in at {
-        let page = account_page(store.inner(), at);
-        let _reacted = kernel
-            .react_served(
-                store,
-                entry_of(routed),
-                (&account, at),
-                (&page, None),
-                at_clock(),
-            )
-            .await;
-    }
-}
-
-/// The owner's ruling (the host-clock resend): an owner with no further
-/// traffic still delivers what it owes. A served policy's output to
-/// account 2, left owed past the kernel's retries, with no event of its
-/// source after its trigger and no start since, is sent when the
-/// host drives the resend ([`Kernel::resend_owed`]), and nothing is owed
-/// after. Guards an owed output stranded until its owner's next event or
-/// the next start, which a quiet owner may never see.
-#[tokio::test]
-async fn a_quiet_owners_owed_output_is_sent_when_the_host_resends() {
-    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    let registry = Arc::new(registry());
-    opened(store.inner(), &registry, 1, 5);
-    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
-        0 => vec![2],
-        _ => vec![],
-    })));
-    let kernel = retrying_once(&routed);
-    routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
-    let inner = store.inner();
-    assert_eq!(received_cents(inner, 2), [0i64; 0], "owed, not recorded");
-    assert!(kernel.memory().owes("routed"), "the runtime knows it owes");
-
-    kernel.resend_owed(&store).await.unwrap();
-    assert_eq!(received_cents(inner, 2), [0], "resent, with no traffic");
-    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
-    assert!(pending.is_empty(), "cleared once sent: {pending:?}");
-    assert!(!kernel.memory().owes("routed"), "nothing owed after");
-}
-
-/// `future` run to its end at once: what an in-memory store's work comes
-/// to with no runtime under it.
-fn at_once<F: Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match future.as_mut().poll(&mut cx) {
-        std::task::Poll::Ready(output) => output,
-        std::task::Poll::Pending => panic!("the in-memory store answers at once"),
-    }
-}
-
-/// The owner's ruling (the host-clock resend): two resends of one
-/// runtime may run at once (the host's on its clock, and another the host
-/// drives beside it, over one runtime memory), and an owed output is
-/// still recorded once. Forced: the first resend has read the owed entry
-/// and is about to write it to account 2 when the second runs whole,
-/// reading the same entry still pending, recording it and clearing it;
-/// then the first writes. Guards a resend that records an owed fact twice
-/// when another resend delivered it first.
-#[tokio::test]
-async fn two_resends_at_once_record_an_owed_output_once() {
-    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    opened(store.inner(), &Arc::new(registry()), 1, 5);
-    let memory = Arc::new(crate::RuntimeMemory::new());
-    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
-        0 => vec![2],
-        _ => vec![],
-    })));
-    let kernel = retrying_once(&routed).remember_in(Arc::clone(&memory));
-    routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
-    let inner = store.inner();
-    assert_eq!(received_cents(inner, 2), [0i64; 0], "owed, not recorded");
-
-    let beside = Arc::clone(&memory);
-    store.before(angzarr_ports::faulty::At::Write, move |inner| {
-        let other = retrying_once(&routed).remember_in(beside);
-        at_once(other.resend_owed(inner)).expect("the other resend sends it");
-        assert_eq!(
-            received_cents(inner, 2),
-            [0],
-            "the other resend recorded it"
-        );
-    });
-    let resent = kernel.resend_owed(&store).await;
-    assert!(store.ran(angzarr_ports::faulty::At::Write), "interleaved");
-    resent.expect("the first resend answers");
-    assert_eq!(received_cents(inner, 2), [0], "recorded once, not twice");
-    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
-    assert!(pending.is_empty(), "cleared once sent: {pending:?}");
-    assert!(!kernel.memory().owes("routed"), "nothing owed after");
-}
-
-/// The owner's ruling: per-target order holds across a host-driven
-/// resend. An owed output to account 2 and a later one to account 2 owed
-/// behind it: a resend that fails the first again sends neither (the
-/// later never overtakes it), and the next resend sends both, in their
-/// order. Guards the resend relaying an owed target's later output past
-/// the one it waits behind.
-#[tokio::test]
-async fn a_host_driven_resend_keeps_each_targets_order() {
-    use angzarr_ports::faulty::Fault;
-    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    let registry = Arc::new(registry());
-    opened(store.inner(), &registry, 1, 5);
-    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
-        0 => vec![2],
-        _ => vec![2, 3],
-    })));
-    let kernel = retrying_once(&routed);
-    // The first output fails at its step and its retry, and both again at
-    // the next step's resend of it, first.
-    routed_owing(&kernel, &store, &routed, (&[0, 1], 4)).await;
-    let inner = store.inner();
-    assert_eq!(received_cents(inner, 3), [1], "the other target's landed");
-    assert_eq!(
-        received_cents(inner, 2),
-        [0i64; 0],
-        "both to account 2 owed"
-    );
-
-    store.fail([Fault::Unavailable, Fault::Unavailable]);
-    let resent = kernel.resend_owed(&store).await;
-    assert!(
-        resent.is_err(),
-        "the store's failure is answered: {resent:?}"
-    );
-    assert_eq!(
-        received_cents(inner, 2),
-        [0i64; 0],
-        "the later output never overtakes the one it waits behind"
-    );
-    kernel.resend_owed(&store).await.unwrap();
-    assert_eq!(received_cents(inner, 2), [0, 1], "recorded in order");
-    assert!(!kernel.memory().owes("routed"), "nothing owed after");
-}
-
-/// The owner's ruling: a host-driven resend that fails again is never
-/// silent and never drops what is owed. The output stays owed (in the
-/// outbox, and in the runtime's memory, so the host's next resend sends
-/// it), and is logged under the relay's target as owed until it is
-/// resent, naming the policy, its target and its failure. Guards a failed
-/// resend that forgets the output or says nothing.
-#[tokio::test]
-async fn a_resend_that_fails_again_stays_owed_and_is_logged() {
-    use angzarr_ports::faulty::Fault;
-    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    let registry = Arc::new(registry());
-    opened(store.inner(), &registry, 1, 5);
-    let routed = Arc::new(crate::toys::serving_component(Routed(|at| match at {
-        0 => vec![2],
-        _ => vec![],
-    })));
-    let kernel = retrying_once(&routed);
-    routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
-
-    store.fail([Fault::Unavailable, Fault::Unavailable]);
-    let logged = crate::testing::Logged::new();
-    let resent = logged.during(kernel.resend_owed(&store)).await;
-    // The target's write failed: a store's failure, answered whatever
-    // else failed (the owner's rulings, 2026-12-12, "store wins
-    // everywhere").
-    assert!(
-        matches!(
-            resent,
-            Err(crate::KernelError::Store(StoreError::Unavailable { .. }))
-        ),
-        "{resent:?}"
-    );
-    let owed = logged.of(crate::log::RELAY);
-    let target = crate::error::cover_text(&cover("account", 2));
-    let said = (owed.iter()).find(|event| {
-        event.field("message") == Some("an output owed until it is resent")
-            && event.field("stream") == Some(target.as_str())
-    });
-    let said = said.unwrap_or_else(|| panic!("not logged as owed: {owed:?}"));
-    assert_eq!(said.field("component"), Some("routed"));
-    assert!(said.field("reason").is_some(), "{said:?}");
-    let inner = store.inner();
-    assert_eq!(received_cents(inner, 2), [0i64; 0], "not recorded");
-    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
-    assert_eq!(pending.len(), 1, "still owed: {pending:?}");
-    assert!(kernel.memory().owes("routed"), "the next resend sends it");
-}
-
-/// A served step and the host's resend may relay one owner at once. A
-/// relay that began when the owner owed, and found nothing owed, clears it
-/// only when no relay beside it has left an output owed since: else the
-/// runtime would forget an owed output, which no resend would then send.
-/// Guards the resend's clear racing a step's new owed output.
-#[test]
-fn a_relay_finding_nothing_owed_never_forgets_one_left_owed_beside_it() {
-    let routed = crate::toys::serving_component(Routed(|_| Vec::new()));
-    let owner = entry_of(&routed);
-    let memory = crate::RuntimeMemory::new();
-    assert_eq!(memory.owed_mark("routed"), None);
-    memory.owe(owner);
-    let since = memory.owed_mark("routed");
-    // A step beside the relay leaves an output owed again.
-    memory.owe(owner);
-    memory.paid("routed", since);
-    assert!(memory.owes("routed"), "owed since the relay began");
-    let since = memory.owed_mark("routed");
-    memory.paid("routed", since);
-    assert!(!memory.owes("routed"), "nothing owed since: cleared");
-    // A relay that began owing nothing never clears one owed meanwhile.
-    memory.owe(owner);
-    memory.paid("routed", None);
-    assert!(memory.owes("routed"));
-}
-
-/// The host keeps one resend of what is owed running: it starts one only
-/// when something is owed and none runs, and a resend ends only when,
-/// under one look, nothing is owed, so an output left owed as it ends is
-/// never left with no resend to send it; one abandoned (the host stopping)
-/// lets the next start. Guards two resends racing, and one ending with an
-/// output owed and none started for it.
-#[test]
-fn the_host_runs_one_resend_until_nothing_is_owed() {
-    let routed = crate::toys::serving_component(Routed(|_| Vec::new()));
-    let owner = entry_of(&routed);
-    let memory = crate::RuntimeMemory::new();
-    assert!(!memory.start_resend(), "nothing owed, nothing to start");
-    memory.owe(owner);
-    assert!(memory.start_resend());
-    assert!(!memory.start_resend(), "one at a time");
-    assert!(!memory.resend_done(), "owed: it runs on");
-    memory.paid("routed", memory.owed_mark("routed"));
-    assert!(memory.resend_done(), "nothing owed: done");
-    memory.owe(owner);
-    assert!(memory.start_resend(), "done, the next starts");
-    memory.resend_abandoned();
-    assert!(memory.start_resend(), "abandoned, the next starts");
-}
-
 /// Account deposits to the ledger, translating each refusal into a payment
 /// of 0 cents, a fact of the account.
 struct Answering;
@@ -750,11 +245,10 @@ impl crate::toys::DeclaredPolicy for Answering {
     ];
 }
 
-/// A refused output's refusal fact replaces its command in the outbox, in
-/// one write, carrying the refused command's id, and is relayed to the
-/// trigger's stream: the outbox is empty after.
+/// A refused command's refusal fact is recorded on the trigger's stream, once,
+/// and the command is not: the answer is the last word on it.
 #[tokio::test]
-async fn a_refusal_fact_replaces_its_command_in_the_outbox() {
+async fn a_refusal_is_answered_on_the_triggers_stream() {
     let store = MemoryStore::new();
     let registry = Arc::new(registry());
     opened(&store, &registry, 1, 5);
@@ -762,34 +256,18 @@ async fn a_refusal_fact_replaces_its_command_in_the_outbox() {
     let answering = Arc::new(crate::toys::serving(Answering));
     let kernel = Kernel::new(Settings::new(answering));
     handed(&store, &kernel).await;
-    let account = pages(&store, &cover("account", 1));
-    let received = account.iter().filter(|page| {
-        let Some(crate::v1::event_page::Body::Event(any)) = &page.body else {
-            return false;
-        };
-        any.type_url.ends_with("Received")
-    });
-    assert_eq!(
-        received.count(),
-        1,
-        "the refusal's fact recorded on the account"
-    );
-    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
-    assert!(pending.is_empty(), "the outbox is empty");
-    assert!(
-        !ledger_records(&store).contains(&2),
-        "the refused record never landed"
-    );
+    assert_eq!(received(&store), 1, "the refusal's fact");
+    let recorded = ledger_records(&store);
+    assert!(!recorded.contains(&2), "the refused record never landed");
 }
 
 /// A served policy's malformed answer (here a command for an aggregate
-/// the kernel cannot route, C-0736) is refused whole before its outbox
-/// write (policies.md §2: "Any failed check refuses the whole answer
+/// the kernel cannot route, C-0736) is refused whole before anything is
+/// sent (policies.md §2: "Any failed check refuses the whole answer
 /// INTERNAL: nothing is sent, and the book is dead-lettered"), so its
 /// position stays at the
-/// trigger (bus-interface.md §6), the letter kept in the store and no entry owed. Guards the
-/// malformed output written to the outbox with the position past its
-/// trigger.
+/// trigger (bus-interface.md §6), the letter kept in the store. Guards the
+/// position moved past the malformed answer.
 #[tokio::test]
 async fn a_served_policys_malformed_answer_parks_its_stream() {
     let store = MemoryStore::new();
@@ -810,8 +288,6 @@ async fn a_served_policys_malformed_answer_parks_its_stream() {
         ["ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE"],
         "the trigger dead-lettered, kept in the store"
     );
-    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
-    assert!(pending.is_empty(), "nothing owed: {pending:?}");
 }
 
 /// A store failure keeping a served policy step's dead letters is the
@@ -955,14 +431,14 @@ fn past_by_another(
     (store, registry)
 }
 
-/// A served policy's step writes its outputs to the outbox with its
-/// position past the trigger, conditional on the position read.
+/// A served policy's position moves past the trigger conditional on the
+/// position read.
 /// Another instance that served the stream further meanwhile has covered
-/// that write (it wrote the trigger's outputs itself): the step is done,
-/// not failed, nothing of this instance's lands in the outbox to be
-/// relayed twice, and the position stays past what the other settled.
+/// that write (it sent the same message, under the same id): the step is done,
+/// not failed, the message is recorded once,
+/// and the position stays past what the other settled.
 #[tokio::test]
-async fn a_served_step_another_instance_covered_is_done_and_writes_nothing() {
+async fn a_served_step_another_instance_covered_is_done_and_recorded_once() {
     use angzarr_ports::faulty::At;
     let (store, registry) = served_past_by_another("bookkeeping");
     let kernel = kernel(&registry);
@@ -987,9 +463,7 @@ async fn a_served_step_another_instance_covered_is_done_and_writes_nothing() {
         panic!("a covered step failed: {failure:?}");
     }
     assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
-    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
-    assert!(pending.is_empty(), "nothing of this instance's to relay");
-    assert!(ledger_records(store.inner()).is_empty(), "nothing relayed");
+    assert_eq!(ledger_records(store.inner()), [1], "recorded once");
 }
 
 /// A served policy is never called for a tombstone: its position moves
@@ -1030,8 +504,7 @@ fn account_page(store: &MemoryStore, sequence: u64) -> EventPage {
 
 /// The step `served` answered, covered by the other instance
 /// [`past_by_another`] armed: done, not failed; the position where the other
-/// left it (3), never moved back; nothing of this instance's in the outbox
-/// to be relayed a second time, and nothing relayed to the ledger.
+/// left it (3), never moved back; and nothing sent to the ledger.
 fn assert_covered(
     store: &angzarr_ports::faulty::FaultyStore<MemoryStore>,
     name: &str,
@@ -1046,16 +519,14 @@ fn assert_covered(
         panic!("a covered step failed: {failure:?}");
     }
     assert_eq!(position(store.inner(), name, &cover("account", 1)), 3);
-    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
-    assert!(pending.is_empty(), "nothing of this instance's to relay");
-    assert!(ledger_records(store.inner()).is_empty(), "nothing relayed");
+    assert!(ledger_records(store.inner()).is_empty(), "nothing sent");
 }
 
 /// Several instances of one reader share one store, so a step's mark can be
 /// refused because another instance already moved the position to the
 /// step's next or past: that instance did the step. Guards the failure
-/// modes of such a covered write: the step failing (and the handler holding a
-/// stream another instance settled), or its outputs relayed a second time.
+/// mode of such a covered write: the step failing, and the handler holding a
+/// stream another instance settled.
 /// Here: a served policy's framework meta-event,
 /// whose position moves past it alone.
 #[tokio::test]
@@ -1178,12 +649,10 @@ async fn a_served_policy_moves_past_a_meta_event_or_tombstone_alone() {
 }
 
 /// A served policy's output whose destination's write keeps failing (the
-/// store unavailable) is run again to the retry cap, then given up: its
-/// outbox entry done, cleared with its letter. An entry left owed after
-/// its letter would be relayed again by every resume, each time
-/// dead-lettered again.
+/// store unavailable) is run again to the retry cap, and then holds its
+/// event, with no letter: not handled before it is answered.
 #[tokio::test]
-async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() {
+async fn a_served_output_that_fails_to_the_retry_cap_holds_its_event() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
     let registry = Arc::new(registry());
@@ -1200,10 +669,8 @@ async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() 
     let bookkeeping = crate::toys::serving(crate::toys::Bookkeeping);
     let account = cover("account", 1);
     let page = account_page(store.inner(), 0);
-    let mut faults = vec![Fault::Sound];
-    faults.extend(std::iter::repeat_with(|| Fault::Unavailable).take(3));
-    store.fail(faults);
-    let _served = kernel
+    store.fail(std::iter::repeat_n(Fault::Unavailable, 3));
+    let served = kernel
         .react_served(
             &store,
             entry_of(&bookkeeping),
@@ -1221,9 +688,9 @@ async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() 
         })
         .count();
     assert_eq!(tried, 3, "run to the cap: {wrote:?}");
-    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
-    assert!(pending.is_empty(), "its entry is done: {pending:?}");
-    assert!(ledger_records(store.inner()).is_empty(), "never recorded");
+    assert!(served.is_err(), "not handled");
+    assert_eq!(position(store.inner(), "bookkeeping", &account), 0);
+    assert!(stored_letters(store.inner()).is_empty(), "no letter");
 }
 
 /// A failure, made anew each time.
@@ -1297,91 +764,16 @@ async fn a_projector_is_handed_the_next_sequence_after_the_event() {
     assert_eq!(nexts, [1, 2, 3, 4], "each event's next");
 }
 
-/// The ledger's refusal of a deposit, the policy answering it with a
-/// fact, the store's first writes failing as told.
-mod refused {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-
-    use super::*;
-
-    /// The writes of the opening trigger's step, then the refused one's
-    /// HandleRefusal swap failing.
-    pub const SWAP_FAILS: [Fault; 4] =
-        [Fault::Sound, Fault::Sound, Fault::Sound, Fault::Unavailable];
-
-    /// As [`SWAP_FAILS`], the swap landing and the fact's relay failing.
-    pub const FACT_RELAY_FAILS: [Fault; 5] = [
-        Fault::Sound,
-        Fault::Sound,
-        Fault::Sound,
-        Fault::Sound,
-        Fault::Unavailable,
-    ];
-
-    pub fn crashed(
-        faults: impl IntoIterator<Item = Fault>,
-    ) -> (FaultyStore<MemoryStore>, Arc<Registry>) {
-        let store = FaultyStore::new(MemoryStore::new());
-        opened(
-            store.inner(),
-            &Arc::new(registry()),
-            1,
-            crate::toys::LEDGER_LIMIT + 1,
-        );
-        store.fail(faults);
-        (store, Arc::new(crate::toys::serving(Answering)))
-    }
-
-    pub fn received(store: &MemoryStore) -> usize {
-        let account = pages(store, &cover("account", 1));
-        let facts = account.iter().filter(|page| {
-            let Some(crate::v1::event_page::Body::Event(any)) = &page.body else {
-                return false;
-            };
-            any.type_url.ends_with("Received")
-        });
-        facts.count()
-    }
-
-    /// The full type names of the pending outbox entries' messages: each
-    /// a stamped `CommandBook` or `ReferenceBook`, packed.
-    pub fn pending(store: &MemoryStore) -> Vec<String> {
-        let pending = crate::Outbox::pending(store, 10).ready().unwrap();
-        let name = |e: &crate::OutboxEntry| crate::type_name(&e.message.type_url).to_string();
-        pending.iter().map(name).collect()
-    }
-
-    /// A command's book, as an outbox entry's message names it.
-    pub fn command_book() -> String {
-        <crate::v1::CommandBook as prost::Name>::full_name()
-    }
-
-    /// A fact's book, as an outbox entry's message names it.
-    pub fn fact_book() -> String {
-        <crate::v1::ReferenceBook as prost::Name>::full_name()
-    }
-}
-
-/// A refused command whose HandleRefusal swap did not land stays pending as it
-/// was, and is translated when its owner next starts; the fact lands
-/// once, the outbox ends empty.
-#[tokio::test]
-async fn a_pending_refused_command_is_translated_when_the_policy_is_next_served() {
-    let (store, registry) = refused::crashed(refused::SWAP_FAILS);
-    let kernel = kernel(&registry);
-    let failed = handed(&store, &kernel).await;
-    assert_eq!(failed.len(), 1, "the swap's failure reported");
-    let pending = refused::pending(store.inner());
-    assert_eq!(pending.len(), 1);
-    assert_eq!(
-        pending[0],
-        refused::command_book(),
-        "the command, as it was"
-    );
-    assert_eq!(refused::received(store.inner()), 0);
-    restarted(&store, &kernel).await;
-    assert_eq!(refused::received(store.inner()), 1, "translated once");
-    assert!(refused::pending(store.inner()).is_empty());
+/// The payments account 1 recorded: what a refusal is answered with here.
+fn received(store: &MemoryStore) -> usize {
+    let account = pages(store, &cover("account", 1));
+    let facts = account.iter().filter(|page| {
+        let Some(crate::v1::event_page::Body::Event(any)) = &page.body else {
+            return false;
+        };
+        any.type_url.ends_with("Received")
+    });
+    facts.count()
 }
 
 /// `Answering`, but its HandleRefusal needs the trigger it is handed: the
@@ -1423,17 +815,21 @@ impl crate::toys::DeclaredPolicy for Echoing {
     ];
 }
 
-/// A pending refused command is translated from its trigger as it was
+/// A refusal callback is handed the trigger as it was
 /// recorded: the stream it came from and the page's metadata.
 #[tokio::test]
-async fn a_pending_refused_command_is_translated_from_its_trigger() {
-    let (store, registry) = refused::crashed(refused::SWAP_FAILS);
-    handed(&store, &kernel(&registry)).await;
-    assert_eq!(refused::pending(store.inner()).len(), 1);
+async fn a_refusal_callback_is_handed_its_trigger_as_recorded() {
+    let store = MemoryStore::new();
+    opened(
+        &store,
+        &Arc::new(registry()),
+        1,
+        crate::toys::LEDGER_LIMIT + 1,
+    );
     let echoing = Arc::new(crate::toys::serving(Echoing));
-    restarted(&store, &kernel(&echoing)).await;
-    assert_eq!(refused::received(store.inner()), 1, "translated");
-    assert!(refused::pending(store.inner()).is_empty());
+    let failed = handed(&store, &kernel(&echoing)).await;
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(received(&store), 1, "answered");
 }
 
 /// `Answering`, but its HandleRefusal fails: its bug.
@@ -1466,98 +862,20 @@ impl crate::toys::DeclaredPolicy for Unanswering {
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
-/// `Answering`, its HandleRefusal first clearing its pending entries in
-/// `store`, as another relay that handled the refusal first would, then
-/// answering, or failing when it `fails`.
-struct Raced {
-    store: MemoryStore,
-    fails: bool,
-}
-
-impl crate::Policy for Raced {
-    type Sources = Account;
-    fn on_event(
-        &self,
-        event: &crate::markup::Received<'_>,
-        ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
-        crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
-    }
-
-    fn on_refused(
-        &self,
-        refused: &crate::Refused,
-        by: &crate::markup::RefusedBy,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
-        cleared_by_another_relay(&self.store, "answering");
-        if self.fails {
-            return Err(crate::markup::IntoBug::into_bug(
-                crate::markup::Report::new("toy-raced-broken"),
-            ));
-        }
-        crate::Policy::on_refused(&Answering, refused, by)
-    }
-}
-
-impl crate::toys::DeclaredPolicy for Raced {
-    const NAME: &'static str = "answering";
-    const SENDS: &'static [crate::markup::TypeName] =
-        <Answering as crate::toys::DeclaredPolicy>::SENDS;
-}
-
-/// Decision 14.168 (event-receivers.md §4): a refusal is handled once,
-/// when the write that records it clears the refused command's outbox
-/// entry, on condition that it is still pending. A served policy's
-/// HandleRefusal answered after another relay handled the refusal
-/// (forced here: the callback clears the entry first) writes nothing: its
-/// refusal fact is not added or sent, and its failure keeps no letter and
-/// parks nothing. Guards a refusal recorded twice, once by each relay that
-/// raced to it.
+/// C-1521: a served policy's HandleRefusal failing on a refused
+/// command parks the trigger's stream (decision 14.168), its position at the
+/// trigger and its letter, the trigger's, in the mark: a letter of the refusal
+/// alone would not say which event its other messages wait for.
 #[tokio::test]
-async fn a_policys_refusal_another_relay_handled_first_records_nothing() {
-    for fails in [false, true] {
-        let store = MemoryStore::new();
-        let registry = Arc::new(registry());
-        opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
-        let raced = Arc::new(crate::toys::serving(Raced {
-            store: store.clone(),
-            fails,
-        }));
-        handed(&store, &kernel(&raced)).await;
-        assert_eq!(
-            refused::received(&store),
-            0,
-            "fails {fails}: no refusal fact"
-        );
-        assert!(
-            refused::pending(&store).is_empty(),
-            "fails {fails}: nothing added"
-        );
-        assert!(
-            stored_letters(&store).is_empty(),
-            "fails {fails}: no letter"
-        );
-        assert_eq!(parked(&store, "answering"), [], "fails {fails}");
-    }
-}
-
-/// A served policy's HandleRefusal failing on a relayed refused
-/// command parks the trigger's stream, its position already past the trigger in
-/// the write that stored the command (decision 14.168, event-receivers.md §5: a
-/// failure found after the outbox write parks the stream there), its letter,
-/// the trigger's, in the mark. Guards a refusal callback's failure that parks
-/// nothing because the position is past the trigger already.
-#[tokio::test]
-async fn a_relayed_refusals_callback_failure_parks_the_trigger_stream() {
+async fn a_refusal_callbacks_failure_parks_the_trigger_stream() {
     let store = MemoryStore::new();
     let registry = Arc::new(registry());
     opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
     let unanswering = Arc::new(crate::toys::serving(Unanswering));
     let kernel = Kernel::new(settings(&unanswering));
     let _failed = handed(&store, &kernel).await;
-    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
-    assert!(pending.is_empty(), "its entry is cleared: {pending:?}");
     let account = cover("account", 1);
+    assert_eq!(position(&store, "answering", &account), 1, "held there");
     let kept = store.dead_letters(sref(&account)).ready().unwrap();
     assert!(
         matches!(kept[..], [ref one] if matches!(one.at, crate::DeadLetterAt::Sequence(_))),
@@ -1569,11 +887,10 @@ async fn a_relayed_refusals_callback_failure_parks_the_trigger_stream() {
 
 /// A served policy's refusal callback failing as a retryable bug is run
 /// again under the kernel's retry policy, as its React is
-/// (command-handling.md §3): its answer lands, the refused command's entry
-/// is replaced and relayed, and nothing is dead-lettered. Guards the
+/// (command-handling.md §3): its answer lands and nothing is dead-lettered. Guards the
 /// callback's retryable bug dead-lettered at once.
 #[tokio::test]
-async fn a_relayed_refusal_its_callback_fails_on_retryably_is_answered_once_it_recovers() {
+async fn a_refusal_its_callback_fails_on_retryably_is_answered_once_it_recovers() {
     use crate::handle::retries_tests::{refusals_answered, FlakyAnswering, Waits};
     let store = MemoryStore::new();
     let registry = Arc::new(registry());
@@ -1597,8 +914,6 @@ async fn a_relayed_refusal_its_callback_fails_on_retryably_is_answered_once_it_r
     assert_eq!(calls.load(Ordering::SeqCst), 3, "called again twice");
     assert_eq!(waits.waited().len(), 2, "after a backoff each");
     assert_eq!(refusals_answered(&store), 1, "the refusal answered");
-    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
-    assert!(pending.is_empty(), "relayed and cleared: {pending:?}");
     assert!(stored_letters(&store).is_empty(), "nothing dead-lettered");
 }
 
@@ -1628,35 +943,28 @@ fn faulty() -> angzarr_router::error::HandlerError {
     .into()
 }
 
-/// Serve `Answering` over an account opened with a deposit above the
-/// ledger's limit, the ledger answering as `how`: the account's refusal
-/// facts, and the pending entries after.
-async fn relayed_against(how: fn() -> angzarr_router::error::HandlerError) -> (usize, usize) {
-    let store = MemoryStore::new();
-    let mut answering = crate::toys::failing_ledger(how);
-    answering.declared_policy(Answering).unwrap();
-    let answering = Arc::new(answering);
-    opened(&store, &Arc::new(registry()), 1, 5);
-    let kernel = kernel(&answering);
-    handed(&store, &kernel).await;
-    let received = {
-        let account = pages(&store, &cover("account", 1));
-        let is = |page: &&EventPage| matches!(&page.body, Some(crate::v1::event_page::Body::Event(any)) if any.type_url.ends_with("Received"));
-        account.iter().filter(is).count()
-    };
-    let pending = crate::Outbox::pending(&store, 10).ready().unwrap().len();
-    (received, pending)
-}
-
-/// A relayed command its target's handler answers ABORTED of its own is
-/// that handler's bug (ABORTED is the coordinator's alone, the owner's
-/// ruling Q1): no refusal, so not translated, and given up as a fault is,
-/// its entries cleared, never run again as a race would be.
+/// Decision 14.120 for a command, C-1526: a target that fails, whatever its
+/// failure (away, broken for good, or ABORTED of its own, which is the
+/// coordinator's alone to say and so its bug), has neither taken nor refused the
+/// message: no refusal is answered, and the event is held. A bug leaves the
+/// command's letter at the target, and no letter of the event.
 #[tokio::test]
-async fn a_relayed_command_its_handler_answers_aborted_is_its_bug_and_cleared() {
-    let (received, pending) = relayed_against(aborted).await;
-    assert_eq!(received, 0, "no refusal fact");
-    assert_eq!(pending, 0, "given up, not left pending");
+async fn a_targets_own_failure_is_no_answer_and_holds_the_event() {
+    let failures: [(fn() -> angzarr_router::error::HandlerError, usize); 3] =
+        [(aborted, 1), (unavailable, 0), (faulty, 1)];
+    for (how, letters) in failures {
+        let store = MemoryStore::new();
+        let mut answering = crate::toys::failing_ledger(how);
+        answering.declared_policy(Answering).unwrap();
+        opened(&store, &Arc::new(registry()), 1, 5);
+        let failed = handed(&store, &kernel(&Arc::new(answering))).await;
+        let key = format!("{:?}", how());
+        assert_eq!(received(&store), 0, "{key}: no refusal answered");
+        let account = cover("account", 1);
+        assert_eq!(position(&store, "answering", &account), 0, "{key}: held");
+        assert_eq!(stored_letters(&store).len(), letters, "{key}");
+        assert!(!failed.is_empty(), "{key}: told of");
+    }
 }
 
 /// The account streams `handler` has parked.
@@ -1689,14 +997,13 @@ fn stored_letters(store: &MemoryStore) -> Vec<String> {
     codes
 }
 
-/// A served policy's relayed step has no caller left: a letter it raises
-/// goes to the store durably (dead_letter.rs, owner ruling Q5), as an
-/// inline step's does. Its outbox entry is cleared as done, so the letter
-/// is the only record of it: one the store does not keep is lost. Here a
+/// A served policy's message has no caller left: a letter it raises
+/// goes to the store durably (dead_letter.rs, owner ruling Q5),
+/// the only record of it: one the store does not keep is lost. Here a
 /// command its destination answers with a business status and no typed
 /// refusal.
 #[tokio::test]
-async fn a_relayed_command_refused_with_no_typed_refusal_is_dead_lettered_in_the_store() {
+async fn a_sent_command_refused_with_no_typed_refusal_is_dead_lettered_in_the_store() {
     let store = MemoryStore::new();
     let mut booked = crate::toys::failing_ledger(untyped_refusal);
     booked.declared_policy(crate::toys::Bookkeeping).unwrap();
@@ -1704,8 +1011,6 @@ async fn a_relayed_command_refused_with_no_typed_refusal_is_dead_lettered_in_the
     opened(&store, &Arc::new(registry()), 1, 5);
     let kernel = kernel(&booked);
     handed(&store, &kernel).await;
-    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
-    assert!(pending.is_empty(), "the refused entry cleared: {pending:?}");
     assert_eq!(
         stored_letters(&store),
         ["TOY_REFUSED", "TOY_REFUSED"],
@@ -1727,67 +1032,6 @@ fn untyped_refusal() -> angzarr_router::error::HandlerError {
         code: angzarr_router::error::Code::FailedPrecondition,
     }
     .into()
-}
-
-/// A relayed command whose handler faults is cleared as given up: its
-/// dead letter, the only record of it, is in the store, and raised once
-/// (the handler's dispatch raised it): the store keeps a letter by its
-/// place, so only the kernel's log shows a second one, an operator alerted
-/// twice for one fault.
-#[tokio::test]
-async fn a_relayed_command_whose_handler_faults_is_dead_lettered_in_the_store() {
-    let store = MemoryStore::new();
-    let mut booked = crate::toys::failing_ledger(faulty);
-    booked.declared_policy(crate::toys::Bookkeeping).unwrap();
-    let booked = Arc::new(booked);
-    opened(&store, &Arc::new(registry()), 1, 5);
-    let log = Arc::new(crate::MemoryDeadLetters::new());
-    let kernel = Kernel::new(settings(&booked).log_with(log.clone()));
-    handed(&store, &kernel).await;
-    assert!(crate::Outbox::pending(&store, 10)
-        .ready()
-        .unwrap()
-        .is_empty());
-    assert_eq!(
-        stored_letters(&store).len(),
-        2,
-        "each trigger's faulted record, dead-lettered in the store"
-    );
-    assert_eq!(
-        log.letters().len(),
-        2,
-        "each raised once: {:?}",
-        log.letters()
-    );
-}
-
-/// The refusal fact replaces its command in one write: with the fact's
-/// relay failing, the outbox holds the fact (the refused command's id),
-/// not the command.
-#[tokio::test]
-async fn the_refusal_fact_alone_is_pending_when_its_relay_fails() {
-    let (store, registry) = refused::crashed(refused::FACT_RELAY_FAILS);
-    let kernel = kernel(&registry);
-    handed(&store, &kernel).await;
-    let pending = refused::pending(store.inner());
-    assert_eq!(pending.len(), 1, "one entry: {pending:?}");
-    assert_eq!(
-        pending[0],
-        refused::fact_book(),
-        "the fact, not the command: {pending:?}"
-    );
-    restarted(&store, &kernel).await;
-    assert_eq!(refused::received(store.inner()), 1);
-    assert!(refused::pending(store.inner()).is_empty());
-}
-
-/// A relayed command whose handler fails retryably, with retries off, is
-/// not given up: its entry stays pending.
-#[tokio::test]
-async fn a_relayed_command_whose_handler_fails_retryably_stays_pending() {
-    let (received, pending) = relayed_against(unavailable).await;
-    assert_eq!(received, 0);
-    assert_eq!(pending, 2, "left pending");
 }
 
 /// A policy of the account's events answering each of account 1's with a
@@ -1841,26 +1085,20 @@ impl crate::toys::Named for BadFact {
     }
 }
 
-/// The served relay follows the bad-fact rule the inline chain follows: a
+/// C-1167: a
 /// policy's fact its destination takes in no handler is the policy's bad
-/// output, never a fact to send again (C-1068, C-1076), and it parks: a relayed entry was written with the position past its trigger,
-/// so its trigger is dead-lettered and the entry cleared, never sent
-/// again, and the letter parks the stream there (decision 14.168,
-/// event-receivers.md §5: an output its destination rejects as the
-/// sender's own, found while the outbox is relayed), so the stream's next
-/// event is dropped. Guards the bad fact left pending and sent again each
-/// time the policy is served, and a sender's failure found after its
-/// outbox write that parks nothing.
+/// output, never a fact to send again (C-1068, C-1076): its trigger is
+/// dead-lettered, and the letter parks the stream there (decision 14.168), so
+/// the position does not pass it and the stream's next
+/// event waits. Guards the bad fact sent again for ever.
 #[tokio::test]
-async fn a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream() {
+async fn a_bad_fact_parks_its_trigger_stream() {
     let store = MemoryStore::new();
     let registry = Arc::new(registry());
     opened(&store, &registry, 1, 0);
     let bad = Arc::new(crate::toys::serving_component(BadFact));
     let kernel = Kernel::new(settings(&bad));
     let _failed = handed(&store, &kernel).await;
-    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
-    assert!(pending.is_empty(), "done, not sent again: {pending:?}");
     assert_eq!(
         stored_letters(&store),
         ["ANGZARR_REASON_NO_FACT_HANDLER"],
@@ -1868,345 +1106,8 @@ async fn a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream() {
     );
     let parked = parked(&store, "bad-fact");
     assert_eq!(parked, [cover("account", 1)], "its trigger's stream parked");
+    assert_eq!(position(&store, "bad-fact", &cover("account", 1)), 0);
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
-}
-
-/// Clear every pending outbox entry of `owner`'s in `store`: another relay
-/// handling a refusal first, as a test forces the race.
-fn cleared_by_another_relay(store: &MemoryStore, owner: &str) {
-    let pending = crate::Outbox::pending(store, 10).ready().unwrap();
-    let ids: Vec<_> = (pending.iter())
-        .filter(|entry| entry.origin == owner)
-        .map(|entry| entry.id)
-        .collect();
-    crate::Outbox::clear(store, owner, &ids).ready().unwrap();
-}
-
-/// What a start relays (`Kernel::relay_served`) answers a store failure inside a relayed
-/// step: the owner's ruling (2026-12-12) that a store failure at a start is
-/// loud. Guards the failure mode of the store's error, carried up from the
-/// step, swallowed as a step's own failure: the handler started as if
-/// its owed work were done.
-mod left_owed {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-
-    use super::*;
-
-    /// `Bookkeeping` served, its step on account 1's event at `sequence`
-    /// written and its relay failed (the ledger's write unavailable): one
-    /// more entry pending.
-    pub async fn pending_policy(
-        store: &FaultyStore<MemoryStore>,
-        kernel: &Kernel,
-        served: &Registry,
-        sequence: u64,
-    ) {
-        let before = pending(store.inner());
-        let page = account_page(store.inner(), sequence);
-        store.fail([Fault::Sound, Fault::Unavailable]);
-        let at = (&cover("account", 1), sequence);
-        let stepped = kernel.react_served(store, entry_of(served), at, (&page, None), at_clock());
-        assert!(stepped.await.is_err(), "the relay failed");
-        assert_eq!(pending(store.inner()), before + 1, "its entry pending");
-        crashed(kernel, entry_of(served).name());
-    }
-
-    /// A crash of the runtime `kernel` runs in: its memory knows of
-    /// nothing `owner` owes, so its next step sends nothing owed first,
-    /// and only a start relays what it left.
-    pub fn crashed(kernel: &Kernel, owner: &str) {
-        let memory = kernel.memory();
-        memory.paid(owner, memory.owed_mark(owner));
-    }
-
-    /// How many entries the outbox holds.
-    pub fn pending(store: &MemoryStore) -> usize {
-        crate::Outbox::pending(store, 10).ready().unwrap().len()
-    }
-
-    /// Account 1 opened (with a deposit) in a store that fails as told.
-    pub fn store(registry: &Arc<Registry>) -> FaultyStore<MemoryStore> {
-        let store = FaultyStore::new(MemoryStore::new());
-        opened(store.inner(), registry, 1, 5);
-        store
-    }
-}
-
-/// A store failure relaying a policy's pending entry is answered, the
-/// store's error, and the entry stays pending for the next start.
-#[tokio::test]
-async fn a_store_failure_relaying_a_pending_entry_is_answered() {
-    use angzarr_ports::faulty::Fault;
-    let registry = Arc::new(registry());
-    let store = left_owed::store(&registry);
-    let kernel = kernel(&registry);
-    let served = crate::toys::serving(crate::toys::Bookkeeping);
-    left_owed::pending_policy(&store, &kernel, &served, 0).await;
-    store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_served(&store, entry_of(&served), at_clock())).await;
-    assert!(
-        matches!(relayed, Err(crate::KernelError::Store(_))),
-        "the store's failure answered: {relayed:?}"
-    );
-    assert_eq!(left_owed::pending(store.inner()), 1, "still pending");
-    assert!(ledger_records(store.inner()).is_empty());
-}
-
-/// Why (silent-error audit, the relay's quiet path): a start
-/// relays
-/// what its policy left owed, and a relayed step's own failure, unlike a
-/// store failure, is answered `Ok`: dead-lettered or left owed again. That
-/// it failed again reached no channel but the letter, when one was kept.
-/// Each is logged under the relay's target, naming the owner and the
-/// failure. Forced here by the ledger refusing the owed deposit, its
-/// first relay ended by the store before it was sent.
-#[tokio::test]
-async fn a_relayed_owed_steps_own_failure_is_logged() {
-    let registry = Arc::new(registry());
-    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-    opened(store.inner(), &registry, 1, crate::toys::LEDGER_LIMIT + 1);
-    let kernel = kernel(&registry);
-    let served = crate::toys::serving(crate::toys::Bookkeeping);
-    // Its step written, then every write of its relay refused by the
-    // store, retries and all: the entry stays owed.
-    let refused = std::iter::repeat_n(angzarr_ports::faulty::Fault::Unavailable, 64);
-    store.fail(std::iter::once(angzarr_ports::faulty::Fault::Sound).chain(refused));
-    let page = account_page(store.inner(), 1);
-    // The deposit, its policy's position at 0 (handed nothing yet).
-    let at = (&cover("account", 1), 0);
-    let stepped = kernel.react_served(&store, entry_of(&served), at, (&page, None), at_clock());
-    assert!(stepped.await.is_err(), "the relay's write failed");
-    store.fail([]);
-    assert_eq!(left_owed::pending(store.inner()), 1, "its entry owed");
-    let logged = crate::testing::Logged::new();
-    let relayed = kernel.relay_served(&store, entry_of(&served), at_clock());
-    let relayed = logged.during(relayed).await;
-
-    assert!(
-        relayed.is_ok(),
-        "a step's own failure is answered Ok: {relayed:?}"
-    );
-    // Its output owed again, and the relayed step's failure.
-    let failed = logged.of(crate::log::RELAY);
-    assert_eq!(failed.len(), 2, "{failed:?}");
-    for logged in &failed {
-        assert_eq!(logged.field("component"), Some("bookkeeping"));
-        assert!(logged.field("reason").is_some(), "{failed:?}");
-    }
-}
-
-/// A relayed step's own failure at a start, not the store's (the ledger's
-/// handler unavailable, run again later), is not answered: the policy's
-/// entry stays pending, the handler starts.
-#[tokio::test]
-async fn a_relayed_steps_own_failure_at_a_start_leaves_its_entry_pending() {
-    let registry = Arc::new(crate::toys::failing_ledger(unavailable));
-    let store = MemoryStore::new();
-    opened(&store, &registry, 1, 5);
-    let kernel = kernel(&registry);
-    let served = crate::toys::serving(crate::toys::Bookkeeping);
-    let page = account_page(&store, 0);
-    let at = (&cover("account", 1), 0);
-    let stepped = kernel.react_served(&store, entry_of(&served), at, (&page, None), at_clock());
-    assert!(stepped.await.is_err(), "the relay failed");
-    assert_eq!(left_owed::pending(&store), 1);
-    let relayed = (kernel.relay_served(&store, entry_of(&served), at_clock())).await;
-    assert_eq!(relayed, Ok(()), "a step's own failure is not answered");
-    assert_eq!(left_owed::pending(&store), 1, "still pending");
-}
-
-/// The account's upcaster sidecar, never described: it counts as
-/// unreachable (decision 14.155), so every account event it may upcast is
-/// UPCASTER_UNAVAILABLE. Never called.
-struct Undescribed;
-
-impl crate::angzarr_router::cpb::UpcasterService for Undescribed {
-    fn upcast<'a>(
-        &'a self,
-        _: &'a crate::angzarr_router::cpb::UpcastRequest,
-        _deadline: crate::angzarr_router::Deadline,
-    ) -> crate::angzarr_router::send::BoxFuture<
-        'a,
-        Result<
-            crate::angzarr_router::cpb::UpcastResponse,
-            crate::angzarr_router::error::CodedError,
-        >,
-    > {
-        unreachable!("an undescribed sidecar is never sent anything")
-    }
-}
-
-/// The toys, the account upcast through a sidecar not described yet: what
-/// a start before the sidecar's coordinator hands in its description
-/// meets.
-fn registry_awaiting_the_upcaster() -> Registry {
-    let mut registry = registry();
-    let _awaited = registry
-        .upcast_sidecar("account", "account-sidecar", Undescribed)
-        .unwrap();
-    registry
-}
-
-/// Whether `relayed` answers UNAVAILABLE ANGZARR_REASON_UPCASTER_UNAVAILABLE.
-fn upcaster_unavailable(relayed: &Result<(), crate::KernelError>) -> bool {
-    use crate::angzarr_router::error::Code;
-    let coded = relayed
-        .as_ref()
-        .err()
-        .and_then(crate::KernelError::as_coded);
-    coded.is_some_and(|coded| {
-        coded.key == "ANGZARR_REASON_UPCASTER_UNAVAILABLE" && coded.code == Code::Unavailable
-    })
-}
-
-/// A policy's pending entry whose trigger cannot be upcast at a start (its
-/// upcaster not described yet) stays queued and the start is answered
-/// UNAVAILABLE ANGZARR_REASON_UPCASTER_UNAVAILABLE (upcasting.md section 5:
-/// queued deliveries stay queued, the caller answered to retry). Guards
-/// the entry skipped and the start answered `Ok`, its outputs undelivered
-/// with nothing reported until the next start.
-#[tokio::test]
-async fn a_pending_entry_whose_trigger_cannot_be_upcast_at_a_start_stays_and_is_answered() {
-    let down = Arc::new(crate::toys::failing_ledger(unavailable));
-    let store = MemoryStore::new();
-    opened(&store, &down, 1, 5);
-    let served = crate::toys::serving(crate::toys::Bookkeeping);
-    let page = account_page(&store, 0);
-    let at = (&cover("account", 1), 0);
-    let stepping = kernel(&down);
-    let stepped = stepping.react_served(&store, entry_of(&served), at, (&page, None), at_clock());
-    assert!(stepped.await.is_err(), "the relay failed");
-    assert_eq!(left_owed::pending(&store), 1);
-    let awaiting = Arc::new(registry_awaiting_the_upcaster());
-    let kernel = kernel(&awaiting);
-    let relayed = (kernel.relay_served(&store, entry_of(&served), at_clock())).await;
-    assert!(upcaster_unavailable(&relayed), "{relayed:?}");
-    assert_eq!(left_owed::pending(&store), 1, "still pending");
-    assert!(ledger_records(&store).is_empty());
-}
-
-/// Bookkeeping to a ledger of each trigger's own (the `n`th of
-/// [`crate::toys::two_ledgers`] for the event at `n`): its outputs of two
-/// triggers have two targets, so neither waits behind the other.
-struct LedgerPerTrigger;
-
-impl crate::Policy for LedgerPerTrigger {
-    type Sources = Account;
-    fn on_event(
-        &self,
-        _: &crate::markup::Received<'_>,
-        ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
-        let at = crate::toys::trigger_sequence(ctx);
-        let record = crate::toys::ledger::Record {
-            source_sequence: at,
-            cents: 0,
-        };
-        let root = crate::toys::two_ledgers_root(at as u8);
-        Ok(Some(
-            crate::markup::Commands::<crate::toys::Ledger>::none()
-                .send(root, &record)
-                .into_outputs(),
-        ))
-    }
-}
-
-impl crate::toys::DeclaredPolicy for LedgerPerTrigger {
-    const NAME: &'static str = "ledger-per-trigger";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
-}
-
-/// What either of [`crate::toys::two_ledgers`] recorded.
-fn two_ledgers_recorded(store: &MemoryStore) -> usize {
-    let of = |n| pages(store, &crate::toys::two_ledgers(n)).len();
-    of(0) + of(1)
-}
-
-/// Of the entries relayed at a start, a store failure is answered whatever
-/// failed before it (owner's ruling, 2026-12-12): here the first pending
-/// entry's step fails on its own (the ledger down; left pending) and the
-/// second's write, to another ledger, meets the store's failure. Guards
-/// the store's failure lost behind the first failure, the handler
-/// started as if its owed work were done.
-#[tokio::test]
-async fn a_store_failure_after_a_steps_own_failure_relaying_pending_entries_is_answered() {
-    use angzarr_ports::faulty::Fault;
-    let registry = Arc::new(registry());
-    let store = left_owed::store(&registry);
-    let served = crate::toys::serving(LedgerPerTrigger);
-    let writing = kernel(&registry);
-    left_owed::pending_policy(&store, &writing, &served, 0).await;
-    left_owed::pending_policy(&store, &writing, &served, 1).await;
-    let down_once = Arc::new(crate::toys::ledger_failing_first(unavailable));
-    let kernel = kernel(&down_once);
-    store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_served(&store, entry_of(&served), at_clock())).await;
-    assert!(
-        matches!(relayed, Err(crate::KernelError::Store(_))),
-        "the store's failure answered: {relayed:?}"
-    );
-    assert_eq!(left_owed::pending(store.inner()), 2, "both pending");
-    assert_eq!(two_ledgers_recorded(store.inner()), 0);
-}
-
-/// A pending entry relayed at a start whose step lands but whose clear the
-/// store fails is answered as the store's failure and stays pending, sent
-/// again (deduplicated) when next relayed. The clear is the store's outbox's
-/// (`Outbox::clear`). Guards the clear's failure swallowed, the handler
-/// started as if its owed work were cleared.
-#[tokio::test]
-async fn a_store_failure_clearing_a_relayed_entry_is_answered_and_leaves_it_pending() {
-    let registry = Arc::new(registry());
-    let store = left_owed::store(&registry);
-    let served = crate::toys::serving(crate::toys::Bookkeeping);
-    let kernel = kernel(&registry);
-    left_owed::pending_policy(&store, &kernel, &served, 0).await;
-    store.fail_clear(1);
-    let owner = || entry_of(&served);
-    let relayed = kernel.relay_served(&store, owner(), at_clock()).await;
-    assert!(
-        matches!(relayed, Err(crate::KernelError::Store(_))),
-        "the store's failure answered: {relayed:?}"
-    );
-    assert_eq!(left_owed::pending(store.inner()), 1, "still pending");
-    assert_eq!(ledger_records(store.inner()), [0], "its step landed");
-    let relayed = kernel.relay_served(&store, owner(), at_clock()).await;
-    assert!(relayed.is_ok(), "{relayed:?}");
-    assert_eq!(left_owed::pending(store.inner()), 0, "cleared");
-    assert_eq!(ledger_records(store.inner()), [0], "deduplicated");
-}
-
-/// A relayed step's dead letter the store cannot keep fails the start
-/// (owner's ruling "store wins everywhere", 2026-12-12): here a pending
-/// bad fact dead-letters its trigger again, and the write keeping its
-/// letter with its entry's clear fails, so it stays pending. Guards the lost
-/// letter hidden behind the step's own failure, which opening answers
-/// `Ok`: the handler started as if the trigger's letter were kept.
-#[tokio::test]
-async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    let registry = Arc::new(registry());
-    opened(store.inner(), &registry, 1, 0);
-    let kernel = kernel(&registry);
-    let bad = crate::toys::serving_component(BadFact);
-    let page = account_page(store.inner(), 0);
-    // The step's write lands; its letter's, with the clear, fails: pending,
-    // its letter unkept.
-    store.fail([Fault::Sound, Fault::Unavailable]);
-    let at = (&cover("account", 1), 0);
-    let stepped = kernel.react_served(&store, entry_of(&bad), at, (&page, None), at_clock());
-    assert!(stepped.await.is_err(), "its letter unkept");
-    assert_eq!(left_owed::pending(store.inner()), 1, "pending");
-    store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_served(&store, entry_of(&bad), at_clock())).await;
-    assert!(
-        matches!(relayed, Err(crate::KernelError::Store(_))),
-        "the store's failure answered: {relayed:?}"
-    );
-    assert_eq!(left_owed::pending(store.inner()), 1, "still pending");
-    assert!(stored_letters(store.inner()).is_empty(), "never kept");
 }
 
 /// Whether `stepped`, a served step's answer, is the store's failure.
@@ -2218,10 +1119,9 @@ fn store_failed(
 
 /// Of a served policy's outputs, a store failure is the step's answer
 /// whatever failed before it (owner's ruling "store wins everywhere",
-/// 2026-12-12): here the first output's relay fails on its own (its
+/// 2026-12-12): here the first output fails on its own (its
 /// ledger down, retries off) and the second's write meets the store's
 /// failure. Guards the store's failure lost behind the first output's.
-/// Both stay pending, the first as its own failure leaves it.
 #[tokio::test]
 async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
@@ -2231,14 +1131,16 @@ async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer()
     let kernel = kernel(&down_once);
     let served = crate::toys::serving(crate::toys::TwoLedgers);
     let page = account_page(store.inner(), 0);
-    // The outbox write lands; the first output fails before writing; the
-    // second's write fails.
-    store.fail([Fault::Sound, Fault::Unavailable]);
+    // The first output fails before writing; the second's write fails.
+    store.fail([Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
     let stepped =
         (kernel.react_served(&store, entry_of(&served), at, (&page, None), at_clock())).await;
     assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
-    assert_eq!(left_owed::pending(store.inner()), 2, "both pending");
+    assert_eq!(
+        position(store.inner(), "two-ledgers", &cover("account", 1)),
+        0
+    );
     for n in [0, 1] {
         let ledger = crate::toys::two_ledgers(n);
         assert_eq!(pages(store.inner(), &ledger), [], "nothing on ledger {n}");
@@ -2291,11 +1193,10 @@ impl crate::toys::DeclaredPolicy for Rerouting {
 
 /// Of the outputs replacing a served policy's refused command, a store
 /// failure is the step's answer whatever failed before it (owner's ruling
-/// "store wins everywhere", 2026-12-12): here the first replacement's
-/// relay fails on its own (its ledger down, retries off) and the second's
+/// "store wins everywhere", 2026-12-12): here the first replacement
+/// fails on its own (its ledger down, retries off) and the second's
 /// write meets the store's failure. Guards the store's failure lost behind
-/// the first replacement's. Both replacements stay pending, the first as
-/// its own failure leaves it; the refused command is replaced.
+/// the first replacement's.
 #[tokio::test]
 async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answer() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
@@ -2305,16 +1206,16 @@ async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answ
     let kernel = kernel(&down_once);
     let served = crate::toys::serving(Rerouting);
     let page = account_page(store.inner(), 0);
-    // The outbox write and the refusal's swap land; the first replacement
-    // fails before writing; the second's write fails.
-    store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
+    // The first replacement fails before writing; the second's write fails.
+    store.fail([Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
     let stepped =
         (kernel.react_served(&store, entry_of(&served), at, (&page, None), at_clock())).await;
     assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
-    let pending = refused::pending(store.inner());
-    let records = vec![refused::command_book(); 2];
-    assert_eq!(pending, records, "both replacements pending");
+    assert_eq!(
+        position(store.inner(), "rerouting", &cover("account", 1)),
+        0
+    );
     for n in [0, 1] {
         let ledger = crate::toys::two_ledgers(n);
         assert_eq!(pages(store.inner(), &ledger), [], "nothing on ledger {n}");
@@ -2328,8 +1229,7 @@ fn entry_of(served: &Registry) -> &crate::registry::PolicyEntry {
 
 /// What a served Bookkeeping step on the account's opening came to when
 /// every stream read it makes fails with `error`: the step's answer, the
-/// letters raised, the letters kept, the policy's position, and the
-/// outbox entries still owed.
+/// letters raised, the letters kept, and the policy's position.
 async fn bookkeeping_reading_through(
     error: crate::StoreError,
 ) -> (
@@ -2337,7 +1237,6 @@ async fn bookkeeping_reading_through(
     usize,
     Vec<String>,
     u64,
-    usize,
 ) {
     use angzarr_ports::faulty::FaultyStore;
     let store = FaultyStore::new(MemoryStore::new());
@@ -2364,13 +1263,11 @@ async fn bookkeeping_reading_through(
     let stepped =
         (kernel.react_served(&store, entry_of(&served), at, (&opening, None), at_clock())).await;
     let position = position(store.inner(), "bookkeeping", &account);
-    let owed = crate::Outbox::pending(store.inner(), 10).await.unwrap();
     (
         stepped,
         log.letters().len(),
         stored_letters(store.inner()),
         position,
-        owed.len(),
     )
 }
 
@@ -2378,11 +1275,8 @@ async fn bookkeeping_reading_through(
 /// that meets the store damaged on a read, or lost for good, is never
 /// dead-lettered for it: the failure is the store's, not the handler's (a
 /// damaged store's delivery is held, a lost one's ends the run). Here the reads that fail
-/// are the relay's (the ledger's stream, loaded for the policy's
-/// command), after the policy's outputs were written to the outbox with
-/// its position: no letter is raised or kept, and the output stays owed,
-/// relayed again when its owner next starts (after the restart a lost
-/// store needs, or the repair a damaged one does).
+/// are the ledger's stream, loaded for the policy's
+/// command: no letter is raised or kept, and the event is not handled.
 #[tokio::test]
 async fn a_served_step_meeting_a_store_damaged_or_lost_on_a_read_is_never_dead_lettered() {
     let damaged = crate::StoreError::Damaged {
@@ -2392,15 +1286,10 @@ async fn a_served_step_meeting_a_store_damaged_or_lost_on_a_read_is_never_dead_l
         cause: angzarr_ports::Cause::new("toy-lost", []),
     };
     for error in [damaged, lost] {
-        let (stepped, raised, kept, position, owed) =
-            bookkeeping_reading_through(error.clone()).await;
+        let (stepped, raised, kept, position) = bookkeeping_reading_through(error.clone()).await;
         assert!(stepped.is_err(), "{error:?}: the step fails");
         assert_eq!(raised, 0, "{error:?}: no letter raised");
         assert_eq!(kept, Vec::<String>::new(), "{error:?}: none kept");
-        assert_eq!(
-            position, 1,
-            "{error:?}: past the opening, in the outbox write"
-        );
-        assert_eq!(owed, 1, "{error:?}: its output owed, to relay again");
+        assert_eq!(position, 0, "{error:?}: not past the opening");
     }
 }

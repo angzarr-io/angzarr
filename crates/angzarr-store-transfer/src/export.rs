@@ -88,15 +88,6 @@ where
 {
     let ledger = check_ledger(&store.migrations(), &store.applied().await?)?;
     let rows = store.export().await?;
-    let pending = rows
-        .iter()
-        .filter(|row| matches!(row, ExportRow::Outbox(_)))
-        .count();
-    if pending > 0 {
-        return Err(ExportError::PendingOutbox {
-            entries: pending as u64,
-        });
-    }
     let writer = Writer::new(pool)?;
     let header = Record::Header(Header {
         format: FORMAT.to_string(),
@@ -179,13 +170,6 @@ fn row_at(row: &ExportRow) -> RowAt {
                 kind: "suspension",
                 stream: stream_text(&suspension.scope()),
                 place: suspension.component.clone(),
-            }
-        }
-        ExportRow::Outbox(entry) => {
-            return RowAt {
-                kind: "outbox",
-                stream: String::new(),
-                place: entry.id.to_string(),
             }
         }
     };
@@ -299,9 +283,6 @@ impl<'p> Writer<'p> {
                 edition: suspension.scope().edition,
                 component: suspension.component.clone(),
             }),
-            ExportRow::Outbox(_) => {
-                unreachable!("an export with a pending outbox is refused first")
-            }
         })
     }
 
@@ -482,7 +463,7 @@ impl Counts {
             | ExportRow::Position { stream, .. }
             | ExportRow::ReactorState { stream, .. }
             | ExportRow::DeadLetter { stream, .. } => stream,
-            ExportRow::Suspension(_) | ExportRow::Outbox(_) => return Ok(()),
+            ExportRow::Suspension(_) => return Ok(()),
         };
         if self.last.as_ref() != Some(stream) {
             self.streams.push(StreamCount {
@@ -510,7 +491,7 @@ impl Counts {
             ExportRow::Position { .. } => count.positions.0 += 1,
             ExportRow::ReactorState { .. } => count.reactor_states.0 += 1,
             ExportRow::DeadLetter { .. } => count.dead_letters.0 += 1,
-            ExportRow::Suspension(_) | ExportRow::Outbox(_) => {}
+            ExportRow::Suspension(_) => {}
         }
         Ok(())
     }

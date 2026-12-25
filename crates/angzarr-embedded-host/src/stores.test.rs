@@ -1,16 +1,16 @@
 //! Who closes a store (the owner's ruling, 2026-12-16): the host closes
 //! what it opened, so the App never closes a store the host handed it,
 //! and a [`Stores`] that opens stores itself closes those. Which stores a
-//! start resumes is the builder's setting, by default those the set names.
+//! start opens is the set's to say.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use angzarr_embedded::v1::{Cover, EventPage, Snapshot, Uuid};
+use angzarr_embedded::v1::{Cover, EventPage, Snapshot};
 use angzarr_embedded::{
-    EventStore, ListStreams, Position, PositionKey, PositionStore, Processed, Registry, Sampled,
-    SnapshotStore, StoreError, StreamRef, Timestamp, Write, Written,
+    EventStore, ListStreams, Position, PositionKey, PositionStore, Processed, Registry,
+    SnapshotStore, StoreError, StreamRef, Write, Written,
 };
 use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
@@ -40,8 +40,8 @@ struct Inner {
 }
 
 impl Opening {
-    /// Naming `keys` to resume at start ([`Stores::at_start`]).
-    pub(crate) fn resuming(keys: &[&str]) -> Opening {
+    /// Naming `keys` to open at start ([`Stores::at_start`]).
+    pub(crate) fn starting_with(keys: &[&str]) -> Opening {
         Opening {
             inner: Arc::new(Inner {
                 at_start: keys.iter().map(|k| k.to_string()).collect(),
@@ -227,33 +227,6 @@ impl angzarr_embedded::CommitNotify for Closable {
     }
 }
 
-impl angzarr_embedded::Outbox for Closable {
-    async fn pending(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<angzarr_embedded::OutboxEntry>, StoreError> {
-        angzarr_embedded::Outbox::pending(&self.store, limit).await
-    }
-
-    async fn clear(
-        &self,
-        owner: &str,
-        ids: &[angzarr_embedded::angzarr_ports::Uuid],
-    ) -> Result<u64, StoreError> {
-        angzarr_embedded::Outbox::clear(&self.store, owner, ids).await
-    }
-}
-
-fn sampled() -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x71; 16]),
-    }
-}
-
 /// The size of the file beside `db` named with `suffix` (its `-wal`), 0
 /// when there is none.
 fn beside(db: &std::path::Path, suffix: &str) -> u64 {
@@ -297,7 +270,7 @@ async fn a_host_closes_its_store_itself_after_the_app_shut_down() {
 
 /// Why: the owner's ruling (2026-12-16; CLAUDE.md: where a resource is the
 /// contract, a test counts it): nothing in the App closes a store the
-/// host handed it, not its start, its calls, its resume or its shutdown.
+/// host handed it, not its start, its calls or its shutdown.
 /// The host's own close is the one counted, and the store refuses a write
 /// only after it.
 #[tokio::test(flavor = "multi_thread")]
@@ -308,7 +281,8 @@ async fn nothing_in_the_app_closes_a_hosts_store() {
         .start()
         .await
         .expect("the app starts");
-    app.resume_in(&(), &sampled()).await.expect("resumed");
+    let nobody = app.events(&crate::seating::cover("table")).await;
+    assert_eq!(nobody, Ok(Vec::new()));
     let shutdown = app.shutdown(std::time::Duration::ZERO).await;
     assert_eq!(shutdown.stores, Ok(()));
     assert_eq!(store.closes(), 0, "the App closed it");
@@ -330,28 +304,18 @@ fn one_store_is_named_by_its_own_name() {
     assert_eq!(memory.named(&()), angzarr_ports::memory::MEMORY_STORE);
 }
 
-/// Why: the owner's ruling (2026-12-16): which stores a start resumes is
-/// the builder's setting. By default those the set names; a host naming
-/// others has those resumed; a host that resumes nothing (a one-shot
-/// command line) has its start open no store, so it reads nothing at
-/// start.
+/// Why: a start reads every store it opens, so a set of many says which:
+/// those it names, and none for a set that names none.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_builder_says_which_stores_a_start_resumes() {
-    let cases: [(Option<Vec<&str>>, Vec<&str>); 3] = [
-        (None, vec!["a", "b"]),
-        (Some(vec!["b"]), vec!["b"]),
-        (Some(vec![]), vec![]),
-    ];
-    for (resumed, opened) in cases {
-        let stores = Opening::resuming(&["a", "b"]);
-        let mut builder =
-            App::builder(stores.clone(), Registry::new()).spawn_on(crate::counted::current());
-        if let Some(keys) = &resumed {
-            builder = builder.resume_at_start(keys.iter().map(|k| k.to_string()));
-        }
-        let app = builder.start().await.expect("the app starts");
-        assert_eq!(stores.opened(), opened, "{resumed:?}");
-        assert!(app.resumed().is_empty());
+async fn the_set_says_which_stores_a_start_opens() {
+    for named in [vec!["a", "b"], vec!["b"], vec![]] {
+        let stores = Opening::starting_with(&named);
+        let app = App::builder(stores.clone(), Registry::new())
+            .spawn_on(crate::counted::current())
+            .start()
+            .await
+            .expect("the app starts");
+        assert_eq!(stores.opened(), named);
         app.shutdown(std::time::Duration::ZERO).await;
     }
 }
@@ -361,13 +325,13 @@ async fn the_builder_says_which_stores_a_start_resumes() {
 /// those opened at start and those opened on a call alike, once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_set_closes_the_stores_it_opened() {
-    let stores = Opening::resuming(&["a"]);
+    let stores = Opening::starting_with(&["a"]);
     let app = App::builder(stores.clone(), Registry::new())
         .spawn_on(crate::counted::current())
         .start()
         .await
         .expect("the app starts");
-    app.resume_in(&"b".to_string(), &sampled())
+    app.events_in(&"b".to_string(), &crate::seating::cover("table"))
         .await
         .expect("b opened on a call");
     assert!(stores.closed().is_empty(), "open while the App runs");

@@ -205,7 +205,7 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
 /// delivery while unwritable (C-1190: `EventHandlers`), a stuck
 /// handler that never drains the runtime (C-1195), and a store damaged alerted and conditioned
 /// by the App's store (`Observed`) and never dead-lettered for, its step
-/// held or its output owed to be run again (C-1192:
+/// held to be run again (C-1192:
 /// `handle_retries.test.rs`, `served.test.rs`), each proved by
 /// angzarr-embedded's and angzarr-embedded-host's own tests
 /// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`,
@@ -289,15 +289,23 @@ const UNBOUND_HANDLERS_ON_TASKS: Tag = Tag {
     why: "this runner starts the event handlers beside one call and stops them after it, so no step keeps one running across a wait, a restart or a stop; tested in angzarr-embedded and angzarr-embedded-host",
 };
 
-/// One step for every handler (docs/design/reactors.md): its outputs sent
-/// directly, before its own write; a message its destination cannot take
-/// sent again until it does, or until the time limit its host set, when it
-/// is given up in one write; a moved target asked again a bounded number of
-/// times. The kernel writes a handler's outputs with its position, sends
-/// them after, and letters one that keeps failing at the retry cap.
-const PENDING_ONE_STEP: Tag = Tag {
-    name: "pending_one_step",
-    why: "piece K8 (one step: outputs sent directly, sent again without a cap, the host's time limit): the kernel still sends after its write and gives up at the retry cap",
+/// A letter replayed as its event's whole step and then flagged as
+/// processed, and a refusal's fact whose stream cannot be reached kept as a
+/// letter. The step itself is as the scenarios have it: no event counts as
+/// handled before each of its messages is answered, a refusal's included, and
+/// a refusal callback that fails holds the event (angzarr-embedded's
+/// `direct.test.rs`, `handle_retries.test.rs`). A target that cannot be
+/// reached holds the stream with no letter.
+const PENDING_LETTER_REPLAY: Tag = Tag {
+    name: "pending_letter_replay",
+    why: "a letter is not flagged as processed by its replay, and a target that cannot be reached leaves no letter to replay: its stream is held and handed again; the order of the answers is proved by angzarr-embedded's direct.test.rs",
+};
+
+/// A command its target does not take, answered as its sender's fault, leaves
+/// one letter: its event's. The kernel's target keeps one of the command too.
+const PENDING_ONE_LETTER: Tag = Tag {
+    name: "pending_one_letter",
+    why: "a command its target answers as a type it does not take leaves the command's letter beside its event's; the event is held and the command sent once",
 };
 
 /// A broker as a feed (NATS): an event settled once handled or marked, read
@@ -573,29 +581,28 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0656#8", UNBOUND),
     ("C-0656#9", UNBOUND),
     ("C-1364", PENDING_MESSAGE_IDS),
-    ("C-1453#2", PENDING_ONE_STEP),
+    ("C-1453#2", PENDING_ONE_LETTER),
     ("C-0992#2", UNBOUND),
     ("C-0992#3", UNBOUND),
     ("C-0992#4", PENDING_UNTYPED_OUTPUT),
-    ("C-1167", PENDING_ONE_STEP),
+    ("C-1167#6", PENDING_ONE_LETTER),
     ("C-1437", PENDING_PURGE),
     ("C-1724", PENDING_PURGE),
     ("C-1349", PENDING_PURGE),
     ("C-1713", PENDING_PURGE),
     // policy_facts.feature
     ("C-1097", PENDING_DLQ_ADMIN),
-    ("C-1494", PENDING_ONE_STEP),
     ("C-1487#1", PENDING_PURGE),
     ("C-1487#2", PENDING_PURGE),
-    ("C-1487#3", PENDING_ONE_STEP),
-    ("C-1487#4", PENDING_ONE_STEP),
-    ("C-1488", PENDING_ONE_STEP),
+    ("C-1487#3", PENDING_PURGE),
+    ("C-1487#4", PENDING_PURGE),
+    ("C-1488", PENDING_LETTER_REPLAY),
     ("C-1726", PENDING_PURGE),
-    ("C-1495", PENDING_ONE_STEP),
+    ("C-1495#2", PENDING_MESSAGE_IDS),
     // policy_refusal.feature
     ("C-0979#3", PENDING_REACTOR_STATE),
     ("C-1489#3", UNBOUND),
-    ("C-1521", PENDING_ONE_STEP),
+    ("C-1521", PENDING_LETTER_REPLAY),
     // processed_state.feature
     ("C-0880", PENDING_PURGE),
     ("C-0881", PENDING_PURGE),

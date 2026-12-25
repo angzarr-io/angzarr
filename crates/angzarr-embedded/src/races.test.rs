@@ -45,8 +45,8 @@ use std::convert::Infallible;
 
 use crate::toys::{at, command, cover, fact, mismatch_of, Edit};
 use crate::v1::{
-    command_page, component_descriptor, AggregateDescriptor, AngzarrReason, CommandBook,
-    ComponentDescriptor, Cover, EventPage, Sequence, StateDescriptor,
+    component_descriptor, AggregateDescriptor, AngzarrReason, CommandBook, ComponentDescriptor,
+    Cover, EventPage, Sequence, StateDescriptor,
 };
 use crate::{
     class, Answer, Any, Class, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
@@ -342,47 +342,6 @@ fn assert_cap_exhausted(failure: &Failure<Infallible>, attempts: u32, cap: u32) 
     assert_eq!(failure.recovery(), Recovery::Retry);
 }
 
-/// `log` holds one dead letter, the kernel giving up at a cap: its why the
-/// retry cap's key, ANGZARR_REASON_RETRY_CAP_EXHAUSTED, with `attempts` and
-/// `cap`, and its `retry_count` the retries (the attempts after the
-/// first), of the rejected command, whole: a client's, or one `produced`
-/// by a policy.
-fn assert_dead_lettered_at_cap(log: &MemoryDeadLetters, attempts: u32, cap: u32, produced: bool) {
-    use crate::toys::{assert_letter, one_letter, reason};
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].starts_with(crate::DEAD_LETTER_PREFIX),
-        "{}",
-        lines[0]
-    );
-    let why = reason(
-        "ANGZARR_REASON_RETRY_CAP_EXHAUSTED",
-        &[
-            ("stream", ORDER_1),
-            ("attempts", &attempts.to_string()),
-            ("cap", &cap.to_string()),
-        ],
-    );
-    let letter = one_letter(log.letters());
-    assert_letter(
-        &letter,
-        crate::v1::ComponentKind::Aggregate,
-        &why,
-        attempts - 1,
-    );
-    use crate::v1::angzarr_dead_letter::Payload;
-    let Some(Payload::RejectedCommand(book)) = &letter.payload else {
-        panic!("the rejected command: {letter:?}");
-    };
-    let provenance = book.page.as_ref().and_then(|page| page.provenance.as_ref());
-    assert_eq!(
-        matches!(provenance, Some(command_page::Provenance::Produced(_))),
-        produced,
-        "{letter:?}"
-    );
-}
-
 /// `failure` is the staleness check's answer, `expected` against the head
 /// `head`: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, which its
 /// caller retries after re-reading and re-deciding.
@@ -613,12 +572,11 @@ impl CommandHandlerService for Bell {
 }
 
 /// Decision 14.46: a policy's step (a reaction, stamped with the head) that
-/// loses the race at every write stops at the race re-run cap: it is
-/// dead-lettered, and the race lost at its destination is the
-/// destination's failure (decision 14.163): the policy moves past its
-/// trigger.
+/// loses the race at every write stops at the race re-run cap. The command
+/// is not answered, so the policy stays at its trigger, to send it again, and
+/// nothing is dead-lettered.
 #[test]
-fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
+fn a_policy_step_losing_every_race_stops_at_the_cap_and_holds_its_event() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let mut registry = registry_of(orders);
@@ -670,12 +628,12 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         "{failed:?}"
     );
     assert_eq!(orders.seen().len(), 3);
-    assert_dead_lettered_at_cap(&log, 3, 3, true);
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
     assert_eq!(stored(&store), notes(3), "the step persisted nothing");
     assert_eq!(
         position(&store, "bell-order", &cover("bell", 1)),
-        1,
-        "past the trigger"
+        0,
+        "not past the trigger"
     );
 }
 

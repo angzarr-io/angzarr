@@ -26,13 +26,12 @@
 //!   there is no cross-stream unit, and a step-scoped unit is "just
 //!   write"). There is no unit type. A step makes ONE atomic
 //!   `EventStore::write`: optionally one stream's pages at an expected
-//!   length, with its positions and outbox entries, all landing or none;
+//!   length, with its positions, all landing or none;
 //!   no transaction is held open, and a race is caught by the expected
 //!   length (`a_write_lands_its_events_and_positions_together`,
 //!   `a_refused_write_lands_nothing`,
 //!   `a_position_only_write_is_a_step_with_no_stream`,
-//!   `two_writers_racing_on_one_stream_land_one`,
-//!   `an_outbox_entry_lands_with_its_write_or_not_at_all`). Dedup reads
+//!   `two_writers_racing_on_one_stream_land_one`). Dedup reads
 //!   come before the write.
 //! - **RULED(9) No commit position.** angzarr has no global or
 //!   store-wide position: ordering is per stream (decision 14.35).
@@ -63,10 +62,10 @@
 //!   adapter's code and args, and the display is the code then its args
 //!   (`no_store_error_carries_rendered_text`).
 //! - **RULED(15) dyn** (the owner, 2026-12-13): a dyn twin only where a
-//!   caller needs one: `DynReadUntilTime` and `DynOutbox`
+//!   caller needs one: `DynReadUntilTime`
 //!   (tests/it/dyn_adapter.rs).
-//! - **RULED(16) All now:** read units, watch, core's three reads, and the
-//!   outbox, each an opt-in trait with its own section.
+//! - **RULED(16) All now:** read units, watch and core's three reads,
+//!   each an opt-in trait with its own section.
 //! - **RULED(17)** `find_command`, `Uuid` by value.
 //! - **RULED(D) Read units** carry `covers`, `read`, `head` and
 //!   `read_snapshot`, at the unit's moment.
@@ -77,18 +76,11 @@
 //!   above 0, per stream, in `ListStreams`' order, which a purge never
 //!   touches (14.68). Nothing orders positions across streams beyond that
 //!   listing order.
-//! - **RULED(O1-O6, E2) The outbox:** the entry `{ id, origin, message,
-//!   edition }` (`an_outbox_entry_keeps_its_edition`); an id put again
-//!   while pending keeps its first message, once cleared is a new entry;
-//!   in order within a stream, by its own event sequence, and in no order
-//!   across streams (ruled 2026-10-31, replacing write order: no outbox
-//!   sequence, no store-wide order); one relay per store; no origin
-//!   filter; an entry is no event but changes the `Watch` token.
 //! - **RULED(H) The wasm suite runs** (`just wasm-test`, in `just check`).
 //!
 //! - **RULED(W1) The write's shape:** `write(Write { events:
 //!   Option<Append { stream, expected, pages }>, positions: &[(PositionKey,
-//!   u64)], outbox: &[OutboxEntry], dead_letters: &[DeadLetter] }) ->
+//!   u64)], dead_letters: &[DeadLetter] }) ->
 //!   Result<Written { next_sequence: Option<u64> }>`.
 //! - **RULED(Q5, owner 2026-10-31) Dead letters are durable, opt-in
 //!   (`DeadLetterStore`):** written only in a write, in the same atomic
@@ -104,17 +96,9 @@
 
 //! # Still flagged for the owner
 //!
-//! - **FLAG(W3) A store that keeps no outbox** refuses a write that carries
-//!   entries (proposed; not pinned, since `MemoryStore` keeps one).
-//! - **FLAG(O7) Which stream orders a write that appends to none.** The
-//!   per-stream order (ruled 2026-10-31) is pinned for entries written with
-//!   their stream's events (`the_outbox_drains_each_stream_in_order_and_clears`).
-//!   A policy's step writes positions and entries but no events: whether its
-//!   entries are ordered by the stream its position is on, at that
-//!   position, is not pinned.
 //! - **FLAG(X1) `Export`** (the store export/import plan, D2 (a), not yet
 //!   ruled): every row a store keeps, as stored, at one moment, one stream
-//!   at a time in `StreamRef`'s order, then the pending outbox; the
+//!   at a time in `StreamRef`'s order; the
 //!   `export*` sections. It answers a `Vec` at once, as the ports take no
 //!   stream type (no dependency beyond prost): a store too large for that
 //!   needs a paged form.
@@ -287,16 +271,6 @@ mod processed {
 mod processed_purge {
     use super::*;
     angzarr_ports::store_contract!(processed_purge, #[tokio::test], MemoryStore::new());
-}
-
-mod outbox {
-    use super::*;
-    angzarr_ports::store_contract!(outbox, #[tokio::test], MemoryStore::new());
-}
-
-mod outbox_watch {
-    use super::*;
-    angzarr_ports::store_contract!(outbox_watch, #[tokio::test], MemoryStore::new());
 }
 
 mod dead_letters {

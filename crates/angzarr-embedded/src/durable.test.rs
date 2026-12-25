@@ -115,12 +115,11 @@ fn a_policys_bug_is_kept_in_the_write_that_holds_its_position_at_it() {
 }
 
 /// A refused command of a policy that translates no refusals is kept as its
-/// trigger's events (`RejectedEvents`), at the trigger's place, so a replay
-/// runs the whole step again; in a write of its own: the policy's position
-/// moved past its trigger in its outbox write, before the command was sent and
-/// refused (decision 14.118).
+/// trigger's events (`RejectedEvents`), at the trigger's place;
+/// in one write with the mark that the policy waits
+/// there, its position not past the trigger.
 #[test]
-fn an_unanswered_refusal_is_kept_as_its_trigger_which_its_policy_has_passed() {
+fn an_unanswered_refusal_is_kept_as_its_trigger_which_holds_its_policy() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
@@ -143,7 +142,7 @@ fn an_unanswered_refusal_is_kept_as_its_trigger_which_its_policy_has_passed() {
     let Some(Payload::RejectedEvents(trigger)) = &letters[0].letter.payload else {
         panic!("the trigger's events: {letters:?}");
     };
-    let deposited = position(store.inner(), "bookkeeping", &account) - 1;
+    let deposited = position(store.inner(), "bookkeeping", &account);
     assert_eq!(trigger.cover.as_ref(), Some(&account));
     assert_eq!(trigger.pages[0].plain_sequence(), deposited);
     assert_eq!(
@@ -160,20 +159,13 @@ fn an_unanswered_refusal_is_kept_as_its_trigger_which_its_policy_has_passed() {
         .filter(|w| !w.letters.is_empty())
         .collect();
     assert_eq!(carrying.len(), 1, "{carrying:?}");
-    assert!(carrying[0].positions.is_empty(), "{carrying:?}");
-    let moved = (store.writes().into_iter())
-        .filter(|w| {
-            (w.positions.iter())
-                .any(|(name, stream, _)| name == "bookkeeping" && *stream == account)
-        })
-        .count();
-    assert_eq!(moved, 1, "the outbox write moved it, once");
+    let held = ("bookkeeping".to_string(), account, deposited);
+    assert_eq!(carrying[0].positions, [held]);
 }
 
 /// The position stays, so the letter's write
 /// moves nothing and says beside it that the handler waits, and the letter parks the stream (decision
-/// 14.163): a resume hands the parked trigger nothing again, so the
-/// letter stays the one kept and is not raised again.
+/// 14.163).
 #[test]
 fn a_policys_bug_is_kept_alone_and_never_run_again() {
     let plain = Arc::new(registry());
@@ -207,14 +199,6 @@ fn a_policys_bug_is_kept_alone_and_never_run_again() {
         "it stays at the trigger, and the same write says it waits there"
     );
     assert!(carrying[0].wrote.is_none(), "no events");
-
-    let resumed = kernel.resume(&store, &at(31)).ready();
-    assert!(
-        resumed.is_ok(),
-        "the parked trigger is not run: {:?}",
-        resumed.err()
-    );
-    assert_eq!(kept(&store, &account).len(), 1, "kept once, under its key");
     assert_eq!(log.lines().len(), 1, "raised once");
 }
 

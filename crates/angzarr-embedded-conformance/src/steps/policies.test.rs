@@ -49,6 +49,7 @@ pub(crate) fn reaction(on: &str, aggregate: &str, command: &str, root: Root) -> 
         root,
         covering: None,
         expecting: None,
+        holding: Vec::new(),
     }
 }
 

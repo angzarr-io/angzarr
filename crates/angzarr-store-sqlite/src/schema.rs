@@ -56,21 +56,6 @@ pub(crate) enum Positions {
     Target,
 }
 
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Outbox {
-    Table,
-    Id,
-    Origin,
-    Message,
-    Edition,
-    Domain,
-    StreamEdition,
-    Root,
-    Sequence,
-    Place,
-    Trigger,
-}
-
 /// Dead letters (migrations 0006 and 0014): `id` the store's row number,
 /// the rest the letter's key and its bytes.
 #[derive(Iden, Clone, Copy)]

@@ -31,10 +31,9 @@ use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
     DeadLetterStore, EventStore, Export, ExportRow, Follower, Head, Import, ImportRow, Imported,
-    KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Position, PositionKey,
-    PositionStore, Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, Slice,
-    SnapshotStore, StateWrite, StoreError, StreamRef, Touched, Uuid, Waiting, Watch, Write,
-    Written,
+    KeptLetter, LetterId, ListStreams, Mark, Position, PositionKey, PositionStore, Processed,
+    ReactorState, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError,
+    StreamRef, Touched, Uuid, Waiting, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -117,10 +116,8 @@ enum Bug {
     ReleaseAwaitsEveryAggregate,
     /// A mark written with a letter quotes why the letter was kept.
     MarkQuotesItsLetter,
-    /// A write lands another component's outbox entries and letters.
+    /// A write lands another component's letters.
     ForeignRowsTaken,
-    /// A write clears its cleared ids whoever's entries they are.
-    ClearsAnyOwners,
     /// A snapshot write lands an event on its stream too.
     SnapshotIsAnEvent,
     /// A write lands without the snapshot it carries.
@@ -159,15 +156,6 @@ enum Bug {
     // ---- the write
     /// A refused write still lands its positions.
     ConflictLandsPositions,
-    /// A refused write still lands its outbox entries.
-    ConflictLandsOutbox,
-    /// A write's cleared entries are ignored.
-    ClearedIgnored,
-    /// A refused write still clears its cleared entries.
-    ConflictClears,
-    /// A write clears its cleared entries after adding its own, so one of
-    /// the same id is lost.
-    ClearsAfterAdding,
     /// A write of events and positions lands the events alone.
     PositionsDropped,
     /// A write with no stream (positions alone) writes nothing.
@@ -270,28 +258,7 @@ enum Bug {
     ProcessedKeepsZero,
     /// `processed` answers the streams in reverse.
     ProcessedReversed,
-    // ---- outbox
-    /// An outbox entry loses its edition.
-    OutboxDropsEdition,
-    /// `pending` answers the newest first.
-    OutboxNewestFirst,
-    /// `pending` under a limit answers the newest entries, not the oldest.
-    OutboxLimitTakesNewest,
-    /// NOT a bug (no order across streams, ruled 2026-10-31): `pending`
-    /// answers the entries origin by origin, the last origin first, each
-    /// origin's in its order.
-    /// The suite's outbox checks give each stream its own origin.
-    OutboxOriginsReversed,
-    /// Reading `pending` clears it.
-    PendingClears,
-    /// An entry put again replaces the first.
-    OutboxKeepsLast,
-    /// An id once cleared is never accepted again.
-    ClearedIdsRemembered,
-    /// Its change token counts events only, not outbox writes.
-    OutboxUnwatched,
-    /// It keeps an outbox and offers none ([`EventStore::outbox`]).
-    OutboxHidden,
+    // ---- dead letters
     /// It keeps dead letters and offers no reads of them, so a runtime
     /// holding it as a plain store parks nothing (decision 14.163).
     LetterReadsHidden,
@@ -344,14 +311,7 @@ enum Bug {
     IdsArePositions,
     /// A write's parks are dropped: its letters kept, parking nothing.
     ParkDropped,
-    /// A write's claims are cleared as its clears are, the write landing
-    /// whether or not they were pending.
-    ClaimUnchecked,
-    /// An entry a write claims twice is taken as claimed once.
-    ClaimedTwiceTaken,
     // ---- the order a write is judged in
-    /// It looks for the entries a write claims before all else.
-    ClaimsJudgedFirst,
     /// It judges a write's expected length before all else.
     LengthJudgedFirst,
     /// It judges a write's marks before all else, each over the position
@@ -364,8 +324,6 @@ enum Bug {
     /// An import drops the stream each letter parks.
     ImportDropsParks,
     // ---- export
-    /// The export leaves the pending outbox out.
-    ExportDropsOutbox,
     /// The export gives a stream's snapshot twice.
     ExportSnapshotTwice,
     /// The export orders the streams by root first.
@@ -451,8 +409,6 @@ struct Shared {
     created: Mutex<Vec<Owned>>,
     /// Every position ever put: (handler, stream).
     positions: Mutex<Vec<(String, Owned)>>,
-    /// Every outbox id ever cleared.
-    cleared: Mutex<Vec<Uuid>>,
     /// Every stream ever purged.
     #[cfg(feature = "purge")]
     purged_ever: Mutex<Vec<Cover>>,
@@ -595,9 +551,6 @@ struct Bent<'a> {
     stream: Option<(StreamRef<'a>, u64)>,
     pages: Vec<EventPage>,
     positions: Vec<Mark<'a>>,
-    outbox: Vec<OutboxEntry>,
-    cleared: Vec<angzarr_ports::Uuid>,
-    claimed: Vec<angzarr_ports::Uuid>,
     letters: Vec<DeadLetter>,
     parks: Vec<angzarr_ports::Park<'a>>,
     snapshot: Option<&'a Snapshot>,
@@ -616,9 +569,6 @@ impl Bent<'_> {
                 snapshot: self.snapshot,
             }),
             marks: &self.positions,
-            outbox: &self.outbox,
-            cleared: &self.cleared,
-            claimed: &self.claimed,
             dead_letters: &self.letters,
             parks: &self.parks,
             reactor_state: self.reactor_state,
@@ -627,35 +577,8 @@ impl Bent<'_> {
 
     /// Whether the write holds dead letters alone.
     fn letters_only(&self) -> bool {
-        self.stream.is_none() && self.positions.is_empty() && self.outbox.is_empty()
+        self.stream.is_none() && self.positions.is_empty()
     }
-}
-
-impl Broken {
-    /// A write's clears and claims, as the bug bends them.
-    fn bent_clears(
-        &self,
-        write: &Write<'_>,
-    ) -> (Vec<angzarr_ports::Uuid>, Vec<angzarr_ports::Uuid>) {
-        match self.bug {
-            Bug::ClearedIgnored => (Vec::new(), write.claimed.to_vec()),
-            Bug::ClaimedTwiceTaken => {
-                let mut claimed = write.claimed.to_vec();
-                claimed.dedup();
-                (write.cleared.to_vec(), claimed)
-            }
-            Bug::ClaimUnchecked => ([write.cleared, write.claimed].concat(), Vec::new()),
-            _ => (write.cleared.to_vec(), write.claimed.to_vec()),
-        }
-    }
-}
-
-/// Clear `entries` from `store`, each as its origin's.
-async fn clear_entries<S: Outbox>(store: &S, entries: &[OutboxEntry]) -> Result<(), StoreError> {
-    for entry in entries {
-        store.clear(&entry.origin, &[entry.id]).await?;
-    }
-    Ok(())
 }
 
 /// Number `pages` on from `from`, whatever they stated.
@@ -728,17 +651,9 @@ impl Broken {
         }
     }
 
-    /// The rows of `write` another component owns, each landed in a write
+    /// The letters of `write` another component owns, each landed in a write
     /// of its own owner's.
     async fn take_foreign(&self, write: &Write<'_>) -> Result<(), StoreError> {
-        for entry in write.outbox.iter().filter(|e| e.origin != write.owner) {
-            self.inner
-                .write(Write {
-                    outbox: std::slice::from_ref(entry),
-                    ..Write::by(&entry.origin)
-                })
-                .await?;
-        }
         let foreign = |l: &&DeadLetter| l.letter.source_component != write.owner;
         for letter in write.dead_letters.iter().filter(foreign) {
             self.put_back(std::slice::from_ref(letter)).await?;
@@ -805,33 +720,6 @@ impl Broken {
             }
         }
         marks
-    }
-
-    /// A write's outbox entries, as the bug bends them.
-    async fn bent_outbox(&self, given: &[OutboxEntry]) -> Result<Vec<OutboxEntry>, StoreError> {
-        let mut outbox = given.to_vec();
-        match self.bug {
-            Bug::ClearedIdsRemembered => {
-                let cleared = self.shared.cleared.lock().unwrap().clone();
-                outbox.retain(|e| !cleared.contains(&e.id));
-            }
-            Bug::OutboxKeepsLast => {
-                let mut last: Vec<OutboxEntry> = Vec::new();
-                for e in outbox {
-                    last.retain(|kept| kept.id != e.id);
-                    last.push(e);
-                }
-                clear_entries(&self.inner, &last).await?;
-                outbox = last;
-            }
-            Bug::OutboxDropsEdition => {
-                for e in &mut outbox {
-                    e.edition = None;
-                }
-            }
-            _ => {}
-        }
-        Ok(outbox)
     }
 
     /// The honest store's refusal of `bent`, as the bug bends it: the
@@ -983,8 +871,7 @@ impl Broken {
     }
 
     /// What the bug does to a landed write's rows after it: an event landed
-    /// for its snapshot, its reactor state kept elsewhere, its cleared
-    /// entries cleared late or too widely.
+    /// for its snapshot, its reactor state kept elsewhere.
     async fn rows_after(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
         if let (Bug::SnapshotIsAnEvent, Some((stream, _)), Some(_)) =
             (self.bug, bent.stream, bent.snapshot)
@@ -998,23 +885,12 @@ impl Broken {
                 self.states_taken(|_, stream| stream.get() == forgot.stream);
             }
         }
-        if self.is(Bug::ClearsAfterAdding) {
-            self.inner.clear(bent.owner, &bent.cleared).await?;
-        }
-        if self.is(Bug::ClearsAnyOwners) {
-            let pending = self.inner.pending(usize::MAX).await?;
-            let any: Vec<OutboxEntry> = (pending.into_iter())
-                .filter(|e| bent.cleared.contains(&e.id))
-                .collect();
-            clear_entries(&self.inner, &any).await?;
-        }
         Ok(())
     }
 
     /// The part of `write` the bug judges before all the rest, judged.
     async fn judged_early(&self, write: &Write<'_>) -> Result<(), StoreError> {
         match self.bug {
-            Bug::ClaimsJudgedFirst => self.claims_judged(write).await,
             Bug::LengthJudgedFirst => self.length_judged(write).await,
             Bug::RecordsNeedTheirEdition => self.editions_judged(write).await,
             Bug::PositionsJudgedFirst => self.positions_judged(write).await,
@@ -1023,18 +899,6 @@ impl Broken {
                 (write.dead_letters.iter()).try_for_each(|letter| letter.key().map(drop))
             }
             _ => Ok(()),
-        }
-    }
-
-    async fn claims_judged(&self, write: &Write<'_>) -> Result<(), StoreError> {
-        let pending = self.inner.pending(usize::MAX).await?;
-        let gone = |id: &&Uuid| !pending.iter().any(|kept| kept.id == **id);
-        match write.claimed.iter().find(gone) {
-            Some(id) => Err(StoreError::NotPending {
-                owner: write.owner.into(),
-                id: *id,
-            }),
-            None => Ok(()),
         }
     }
 
@@ -1107,14 +971,6 @@ impl Broken {
     fn landed_despite<'a>(&self, bent: &'a Bent<'_>) -> Option<Write<'a>> {
         match self.bug {
             Bug::ConflictLandsPositions => Some(Write::marks(bent.owner, &bent.positions)),
-            Bug::ConflictLandsOutbox => Some(Write {
-                outbox: &bent.outbox,
-                ..Write::by(bent.owner)
-            }),
-            Bug::ConflictClears => Some(Write {
-                cleared: &bent.cleared,
-                ..Write::by(bent.owner)
-            }),
             Bug::ConflictLandsLetters => Some(Write {
                 dead_letters: &bent.letters,
                 ..Write::by(bent.owner)
@@ -1198,7 +1054,6 @@ impl EventStore for Broken {
             .bent_positions(write.owner, write.marks, stream.is_some())
             .await?;
         let positions = self.quoting(positions, write.dead_letters);
-        let outbox = self.bent_outbox(write.outbox).await?;
         let letters = self
             .bent_letters(write.dead_letters, !positions.is_empty())
             .await?;
@@ -1206,24 +1061,17 @@ impl EventStore for Broken {
             true => Vec::new(),
             false => write.parks.to_vec(),
         };
-        let (outbox, letters) = match self.bug {
-            Bug::ForeignRowsTaken => (
-                (outbox.into_iter()).filter(|e| e.origin == owner).collect(),
-                (letters.into_iter())
-                    .filter(|l| l.letter.source_component == owner)
-                    .collect(),
-            ),
-            _ => (outbox, letters),
+        let letters = match self.bug {
+            Bug::ForeignRowsTaken => (letters.into_iter())
+                .filter(|l| l.letter.source_component == owner)
+                .collect(),
+            _ => letters,
         };
-        let (cleared, claimed) = self.bent_clears(&write);
         let mut bent = Bent {
             owner,
             stream,
             pages,
             positions,
-            outbox,
-            cleared,
-            claimed,
             letters,
             parks,
             snapshot: self.bent_snapshot(&write).await?,
@@ -1315,13 +1163,6 @@ impl EventStore for Broken {
             found.retain(|p| !by_fact(p));
         }
         Ok(found)
-    }
-
-    /// Its own outbox, as a store keeping one offers it, unless the bug
-    /// hides it.
-    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
-        let offered: &dyn angzarr_ports::DynOutbox = self;
-        (!self.is(Bug::OutboxHidden)).then_some(offered)
     }
 
     /// Its own letters' reads, as a store keeping letters offers them,
@@ -1769,12 +1610,10 @@ impl Watch for Broken {
                 self.local.token_reads.fetch_add(1, Ordering::SeqCst),
                 0,
             ])),
-            Bug::OutboxUnwatched | Bug::LettersUnwatched | Bug::ImportUnwatched => {
-                Ok(ChangeToken::new([
-                    self.local.commits.load(Ordering::SeqCst),
-                    0,
-                ]))
-            }
+            Bug::LettersUnwatched | Bug::ImportUnwatched => Ok(ChangeToken::new([
+                self.local.commits.load(Ordering::SeqCst),
+                0,
+            ])),
             Bug::TokenPerHandle => Ok(ChangeToken::new([
                 self.local.commits.load(Ordering::SeqCst),
                 0,
@@ -1838,42 +1677,6 @@ impl Processed for Broken {
         Ok(listed)
     }
 }
-
-impl Outbox for Broken {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        let mut pending = self.inner.pending(usize::MAX).await?;
-        if self.is(Bug::OutboxNewestFirst) {
-            pending.reverse();
-        }
-        if self.is(Bug::OutboxOriginsReversed) {
-            // A stable sort: each origin's entries keep their order.
-            pending.sort_by(|a, b| b.origin.cmp(&a.origin));
-        }
-        if self.is(Bug::OutboxLimitTakesNewest) {
-            pending.drain(..pending.len().saturating_sub(limit));
-        }
-        pending.truncate(limit);
-        if self.is(Bug::PendingClears) {
-            clear_entries(&self.inner, &pending).await?;
-        }
-        Ok(pending)
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.shared.cleared.lock().unwrap().extend_from_slice(ids);
-        if self.is(Bug::ClearsAnyOwners) {
-            let pending = self.inner.pending(usize::MAX).await?;
-            let any: Vec<OutboxEntry> = (pending.into_iter())
-                .filter(|e| ids.contains(&e.id))
-                .collect();
-            clear_entries(&self.inner, &any).await?;
-            return Ok(any.len() as u64);
-        }
-        self.inner.clear(owner, ids).await
-    }
-}
-
-impl Broken {}
 
 impl DeadLetterStore for Broken {
     async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
@@ -2041,8 +1844,7 @@ impl Future for YieldOnce {
     }
 }
 
-/// The stream an exported row is on (`None`: a suspension or an outbox
-/// entry).
+/// The stream an exported row is on (`None`: a suspension).
 fn row_stream(row: &ExportRow) -> Option<&Cover> {
     match row {
         ExportRow::Page { stream, .. }
@@ -2050,12 +1852,11 @@ fn row_stream(row: &ExportRow) -> Option<&Cover> {
         | ExportRow::Position { stream, .. }
         | ExportRow::ReactorState { stream, .. }
         | ExportRow::DeadLetter { stream, .. } => Some(stream),
-        ExportRow::Suspension(_) | ExportRow::Outbox(_) => None,
+        ExportRow::Suspension(_) => None,
     }
 }
 
-/// `rows` grouped by stream, in their order: each stream's rows, then the
-/// outbox's as one last group.
+/// `rows` grouped by stream, in their order.
 fn by_stream(rows: Vec<ExportRow>) -> Vec<Vec<ExportRow>> {
     let mut groups: Vec<Vec<ExportRow>> = Vec::new();
     for row in rows {
@@ -2118,9 +1919,6 @@ impl Broken {
         all: &[ExportRow],
     ) -> Result<(), StoreError> {
         let Some(stream) = group.first().and_then(row_stream).cloned() else {
-            if self.is(Bug::ExportDropsOutbox) {
-                group.clear();
-            }
             return Ok(());
         };
         let has_pages = holds_pages(group, &stream);
@@ -2555,34 +2353,23 @@ fn the_order_checks_catch_each_part_judged_ahead_of_its_place() {
         StateJudgedFirst,
     );
     catches!(
-        a_write_wrong_in_its_claim_and_another_way_is_refused_alike_by_every_store,
+        a_write_wrong_in_its_letter_and_another_way_is_refused_alike_by_every_store,
         broken,
-        ClaimsJudgedFirst,
+        LettersJudgedFirst,
         LengthJudgedFirst,
         PositionsJudgedFirst,
         StateJudgedFirst,
     );
-    catches!(
-        a_write_wrong_in_its_letter_and_another_way_is_refused_alike_by_every_store,
-        broken,
-        LettersJudgedFirst,
-    );
 }
 
-/// Why: a write may move one stream twice and may not claim one entry
-/// twice, and a store judging each part over what it holds has both wrong.
+/// Why: a write may move one stream twice, and a store judging each mark over
+/// what it holds has that wrong.
 #[test]
-fn the_checks_of_one_thing_named_twice_catch_a_store_judging_each_alone() {
+fn the_check_of_a_stream_marked_twice_catches_a_store_judging_each_alone() {
     catches!(
         a_second_mark_on_a_stream_is_judged_over_the_first,
         broken,
         PositionsJudgedFirst,
-    );
-    catches!(
-        an_entry_claimed_twice_by_one_write_refuses_it,
-        broken,
-        ClaimedTwiceTaken,
-        ClaimUnchecked,
     );
 }
 
@@ -2839,7 +2626,7 @@ fn the_snapshot_in_a_write_checks_catch_one_dropped_or_landed_alone() {
 #[test]
 fn the_reactor_state_checks_catch_a_state_lost_early_or_misplaced() {
     catches!(
-        a_reactors_state_lands_with_its_position_and_outbox_or_not_at_all,
+        a_reactors_state_lands_with_its_position_or_not_at_all,
         broken,
         ReactorStateDropped,
         RefusedWriteLandsReactorState,
@@ -2871,12 +2658,6 @@ fn the_reactor_state_checks_catch_a_state_tied_to_a_mark_or_to_an_edition() {
         a_reactors_state_lands_with_no_mark,
         broken,
         ReactorStateNeedsAMark,
-    );
-    catches!(
-        a_refusals_answer_lands_its_state_with_its_entry_claimed,
-        broken,
-        ReactorStateNeedsAMark,
-        RefusedWriteLandsReactorState,
     );
     catches!(
         a_reactors_state_needs_no_edition_the_store_holds,
@@ -3310,25 +3091,6 @@ fn the_core_read_checks_catch_a_wrong_bound_filter_or_order() {
     );
 }
 
-/// Ruled 2026-10-31: the outbox promises order within a stream and none
-/// across streams, so a store answering another stream's entries first
-/// passes.
-#[test]
-fn the_outbox_check_promises_no_order_across_streams() {
-    if let Err(why) = run(contract::the_outbox_drains_each_stream_in_order_and_clears(
-        broken(Bug::OutboxOriginsReversed),
-    )) {
-        panic!("a store answering streams in another order is no bug: {why}");
-    }
-}
-
-/// Why: a store keeping an outbox that offers none, held as a plain
-/// `Store`, hides the entries a step left in it from what relays them.
-#[test]
-fn the_outbox_offer_check_catches_a_store_that_offers_none() {
-    catches!(a_store_keeping_an_outbox_offers_it, broken, OutboxHidden);
-}
-
 /// Why: a store keeping letters that offers no reads of them leaves a
 /// runtime holding it as a plain store unable to see a parked stream, so
 /// every parked event would be handed again (decision 14.163).
@@ -3338,65 +3100,6 @@ fn the_letter_reads_check_catches_a_store_that_offers_none() {
         a_store_keeping_dead_letters_offers_their_reads,
         broken,
         LetterReadsHidden
-    );
-}
-
-#[test]
-fn the_outbox_checks_catch_early_lost_reordered_or_replaced_entries() {
-    catches!(
-        an_outbox_entry_lands_with_its_write_or_not_at_all,
-        broken,
-        ConflictLandsOutbox
-    );
-    catches!(
-        a_write_clears_outbox_entries_with_its_own,
-        broken,
-        ClearedIgnored,
-        ConflictClears,
-        ConflictLandsOutbox,
-        ClearsAfterAdding
-    );
-    catches!(
-        the_outbox_drains_each_stream_in_order_and_clears,
-        broken,
-        OutboxNewestFirst,
-        OutboxLimitTakesNewest,
-        ClearsAnyOwners,
-    );
-    catches!(
-        a_write_holding_another_components_entry_is_refused,
-        broken,
-        ForeignRowsTaken
-    );
-    catches!(
-        a_write_clears_only_its_owners_entries,
-        broken,
-        ClearsAnyOwners
-    );
-    catches!(
-        a_pending_entry_is_redelivered_until_cleared,
-        broken,
-        PendingClears
-    );
-    catches!(
-        an_entry_put_again_while_pending_keeps_its_first_message,
-        broken,
-        OutboxKeepsLast
-    );
-    catches!(
-        a_cleared_id_put_again_is_a_new_pending_entry,
-        broken,
-        ClearedIdsRemembered
-    );
-    catches!(
-        an_outbox_entry_keeps_its_edition,
-        broken,
-        OutboxDropsEdition
-    );
-    catches!(
-        an_outbox_write_changes_the_change_token,
-        broken,
-        OutboxUnwatched
     );
 }
 
@@ -3434,17 +3137,6 @@ fn an_honest_broken_store_passes_every_check() {
         list_streams_for_an_aggregate_is_that_aggregates_covers,
         list_streams_answers_each_streams_head,
         processed_is_a_handlers_record_in_stream_order,
-        an_outbox_entry_lands_with_its_write_or_not_at_all,
-        a_write_clears_outbox_entries_with_its_own,
-        the_outbox_drains_each_stream_in_order_and_clears,
-        a_pending_entry_is_redelivered_until_cleared,
-        an_entry_put_again_while_pending_keeps_its_first_message,
-        a_cleared_id_put_again_is_a_new_pending_entry,
-        an_outbox_entry_keeps_its_edition,
-        a_write_holding_another_components_entry_is_refused,
-        a_write_clears_only_its_owners_entries,
-        a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
-        an_outbox_write_changes_the_change_token,
         export_yields_every_row_kind_once,
         export_orders_a_streams_pages_by_sequence_and_streams_as_list_streams,
         export_of_an_edition_stream_holds_only_its_own_rows,
@@ -4357,11 +4049,6 @@ fn the_letter_id_and_park_checks_catch_their_bugs() {
         broken,
         ParkDropped,
     );
-    catches!(
-        a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
-        broken,
-        ClaimUnchecked,
-    );
 }
 
 #[test]
@@ -4449,7 +4136,6 @@ fn the_every_kind_check_catches_a_kind_lost_or_given_twice() {
     catches!(
         export_yields_every_row_kind_once,
         broken,
-        ExportDropsOutbox,
         ExportSnapshotTwice,
         ExportPagesReversed,
     );
@@ -4536,11 +4222,6 @@ fn the_empty_target_checks_of_each_kind_catch_a_fence_on_events_only() {
     );
     catches!(
         an_import_into_a_store_holding_only_a_position_is_refused,
-        broken,
-        ImportFenceEventsOnly,
-    );
-    catches!(
-        an_import_into_a_store_holding_only_an_outbox_entry_is_refused,
         broken,
         ImportFenceEventsOnly,
     );
@@ -4654,13 +4335,7 @@ fn section_checks(source: &str, name: &str) -> Vec<String> {
 }
 
 /// The suite's `pub async fn`s that are no check: what checks share.
-const SUITE_HELPERS: &[&str] = &[
-    "append",
-    "put",
-    "put_snapshot",
-    "put_outbox",
-    "put_dead_letters",
-];
+const SUITE_HELPERS: &[&str] = &["append", "put", "put_snapshot", "put_dead_letters"];
 
 /// Why: a check no broken store fails proves nothing, and nothing else
 /// notices one added without a proof: every check a section runs is

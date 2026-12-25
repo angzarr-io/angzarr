@@ -3,8 +3,9 @@
 
 use angzarr_proto::v1::{EventPage, Sequence};
 
+use angzarr_proto::uuid::Uuid;
+
 use super::*;
-use crate::store::OutboxEntry;
 
 const OWNER: &str = "wallet";
 
@@ -28,10 +29,9 @@ fn mark(stream: StreamRef<'_>) -> Mark<'_> {
     }
 }
 
-/// A store where every entry is pending and every number is 0: what it learns as it is asked.
+/// A store where every number is 0: what it learns as it is asked.
 fn learn(need: Need<'_>, facts: &mut Facts) {
     match need {
-        Need::Pending(_) => facts.pending.push(true),
         Need::Length(_) => facts.length = Some(0),
         Need::Position(_) => facts.positions.push(0),
         Need::StateVersion(_) => facts.state_version = Some(0),
@@ -90,14 +90,12 @@ fn a_whole_step_asks_in_the_order_it_is_judged() {
     let (pages, marks) = ([event(0)], [mark(own), mark(trigger)]);
     let step = Write {
         marks: &marks,
-        claimed: &[uuid(7)],
         reactor_state: Some(kept),
         ..Write::append(OWNER, own, 0, &pages)
     };
     assert_eq!(
         asked(&step),
         [
-            Need::Pending(uuid(7)),
             Need::Length(own),
             Need::Position(&marks[0]),
             Need::Position(&marks[1]),
@@ -114,43 +112,20 @@ fn what_the_write_shows_wrong_is_refused_with_nothing_asked() {
         Err(Halt::Refused(refused)) => refused,
         other => panic!("not refused: {other:?}"),
     };
-    let foreign = [OutboxEntry {
-        id: uuid(7),
-        origin: "ledger".to_string(),
-        message: angzarr_proto::Any::default(),
-        edition: None,
-        trigger: angzarr_proto::v1::EventRef::default(),
+    let foreign = [crate::DeadLetter {
+        stream: angzarr_proto::v1::Cover::default(),
+        at: crate::DeadLetterAt::Sequence(0),
+        letter: angzarr_proto::v1::AngzarrDeadLetter {
+            source_component: "ledger".to_string(),
+            ..Default::default()
+        },
     }];
     let write = Write {
-        outbox: &foreign,
+        dead_letters: &foreign,
         ..Write::by(OWNER)
     };
     assert_eq!(
         refused(write),
-        StoreError::foreign_row(OWNER, "outbox", "ledger")
-    );
-}
-
-/// Why: a store may fetch whether an entry is pending by clearing it, so
-/// the second claim of one entry is refused by the first, not looked up.
-#[test]
-fn an_entry_claimed_twice_is_asked_for_once() {
-    let twice = [uuid(7), uuid(7)];
-    let write = Write {
-        claimed: &twice,
-        ..Write::by(OWNER)
-    };
-    let mut facts = Facts::default();
-    let Err(Halt::Needs(need)) = lands(&write, &facts) else {
-        panic!("asks for the entry");
-    };
-    assert_eq!(need, Need::Pending(uuid(7)));
-    learn(need, &mut facts);
-    assert_eq!(
-        lands(&write, &facts).err(),
-        Some(Halt::Refused(StoreError::NotPending {
-            owner: OWNER.into(),
-            id: uuid(7),
-        }))
+        StoreError::foreign_row(OWNER, "dead-letter", "ledger")
     );
 }

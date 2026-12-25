@@ -10,6 +10,9 @@
 //!   ([`Settings::on_retryable`](crate::Settings::on_retryable)), and then is
 //!   the hub's: the stream is held, marked, and tried again for as long as it
 //!   takes. No letter is written.
+//! - **A message's target that does not answer it** is the hub's too, whatever
+//!   its failure: nothing of the event counts as handled before every message
+//!   it led to is answered, and the mark names the target.
 //! - **Any other** is dead-lettered and parks the stream, an event that does
 //!   not decode among them: the letter, the park and the reason beside the
 //!   position are one write.
@@ -20,14 +23,13 @@
 //!
 //! One event a call, whatever the handler declares.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
 use angzarr_bus::{Failed, Fault, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{
-    BoxFuture, Codec, Message, Opaque, Outbox, Page, Park, PositionKey, StreamRef, Write,
-};
+use angzarr_ports::{BoxFuture, Codec, Message, Opaque, Page, Park, PositionKey, StreamRef, Write};
 use angzarr_proto::v1::{angzarr_dead_letter::Payload, Cover, EventBook, EventPage};
 use angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_router::error::{Code, CodedError};
@@ -35,8 +37,8 @@ use coded_diagnostic::{code, Diagnostic};
 
 use super::check::Sampled;
 use super::dead_letter::{self, CallLetters, Cause, Component};
-use super::error::{class, fault_of, fault_of_kernel, Class, KernelError};
-use super::handle::Kernel;
+use super::error::{class, fault_of, fault_of_kernel, Class, Failure, KernelError};
+use super::handle::{Kernel, Weighed as _};
 use super::hatch::Projector;
 use super::projector::project_request;
 use super::registry::PolicyEntry;
@@ -70,7 +72,7 @@ enum Receives {
     Reacts(PolicyEntry),
 }
 
-impl<S: Store + Outbox + 'static> EventHandler<S> {
+impl<S: Store + 'static> EventHandler<S> {
     /// Every event handler `kernel`'s registry holds, over `store`: each to
     /// be started on a hub of its own, under its [`name`](Self::name), with
     /// its [`positions`](Self::positions).
@@ -335,7 +337,12 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             Ok(Some(Handled::Parked)) => (Handled::Parked, Outcome::DeadLettered),
             Ok(Some(past)) => (past, Outcome::Passed),
             // The hub tells of what it holds.
-            Ok(None) => return Handled::Failed(error),
+            Ok(None) => {
+                return match target_of(&failure) {
+                    Some(target) => Handled::TargetFailed { target, error },
+                    None => Handled::Failed(error),
+                }
+            }
             Err(unread) => return Handled::Failed(self.coded(&unread)),
         };
         self.failed((&book.stream, sequence_of(book)), why, outcome);
@@ -343,7 +350,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
     }
 
     /// How a step that failed left `stream`, if it saved anything: past the
-    /// event, the failure being an output's; or parked by its letter.
+    /// event, moved by another instance; or parked by its letter.
     async fn left(
         &self,
         stream: &StreamKey,
@@ -365,33 +372,9 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         };
         Ok(!letters.park_mark(self.name(), stream).await?.is_empty())
     }
-
-    /// Send what it left owed in the outbox before this run: a crash between
-    /// a step's write and its outputs' delivery. A projector owes nothing.
-    ///
-    /// # Errors
-    ///
-    /// A store failure, or an upcaster that could not be reached: what needed
-    /// it stays owed.
-    pub async fn send_owed(&self) -> Result<(), KernelError> {
-        match self.receives.owner() {
-            Some(owner) => {
-                let sampled = Sampled::at(self.kernel.time());
-                self.kernel.relay_served(&*self.store, owner, sampled).await
-            }
-            None => Ok(()),
-        }
-    }
 }
 
 impl Receives {
-    fn owner(&self) -> Option<&PolicyEntry> {
-        match self {
-            Receives::Projector(_) => None,
-            Receives::Reacts(policy) => Some(policy),
-        }
-    }
-
     fn name(&self) -> &str {
         match self {
             Receives::Projector(projector) => projector.name(),
@@ -400,7 +383,7 @@ impl Receives {
     }
 }
 
-impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
+impl<S: Store + 'static> Handler for EventHandler<S> {
     type Answer = Answered;
 
     fn wants(&self, stream: &Cover) -> bool {
@@ -434,6 +417,19 @@ impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
 
     fn coded(&self, error: &StoreError) -> CodedError {
         coded(&KernelError::Store(error.clone()))
+    }
+}
+
+/// The aggregate whose failure `failure` is: the target of a message it did
+/// not answer. None for the handler's own failure, and for the store's,
+/// which is every aggregate's.
+fn target_of(failure: &Failure<Infallible>) -> Option<String> {
+    match failure {
+        Failure::Downstream(downstream) if !failure.stored() => {
+            let step = downstream.path.last()?;
+            Some(step.stream.aggregate.clone())
+        }
+        _ => None,
     }
 }
 

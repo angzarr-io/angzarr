@@ -175,7 +175,7 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
 /// applied it records this checksum and refuses a build whose file differs
 /// (`angzarr-ports-store-migration-changed`). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 21] = [
+const PINNED: [(&str, &str); 22] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -259,6 +259,10 @@ const PINNED: [(&str, &str); 21] = [
         "0021_no_change_feed.sql",
         "e0f7fc0745547f50d7fbcb2cbfc8bf2e32a21ae892c40e48804668dc07b2684386e872cefaa5522ddab8ddf051bbcbbf",
     ),
+    (
+        "0022_no_outbox.sql",
+        "ba64a61f9bf15405c56cc50e56cdd65396093fc6394e93b91af83abcd24de36c021415a692501c3c7fab18f6cba10361",
+    ),
 ];
 
 /// The file `migration` was read from: sqlx turns the `_`s of its name
@@ -324,60 +328,57 @@ fn every_shipped_migration_is_pinned_at_its_bytes() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The highest migration of the builds before the outbox's trigger
-/// column (migration 0012).
-const BEFORE_THE_TRIGGER: u64 = 11;
+/// The last migration before the outbox went (migration 0022).
+const BEFORE_NO_OUTBOX: u64 = 21;
 
 /// Why: a database a shipped build made, its ledger holding the shipped
 /// migrations' checksums, must open with this build and take the
-/// migrations that came after its own, keeping what it holds. A shipped
-/// migration rewritten in place fails it: the rows a shipped build wrote
-/// no longer fit the schema, or the open is refused
-/// (`angzarr-ports-store-migration-changed`). Entries owed before 0012
-/// stay owed, in their order, each with no trigger on record (the empty
-/// EventRef), and an entry written after keeps its own.
+/// migrations that came after its own, keeping the events it holds. A
+/// shipped migration rewritten in place fails it: the open is refused
+/// (`angzarr-ports-store-migration-changed`). An outbox entry pending in it
+/// goes with the table, its index and its counter, and refuses no open.
 #[tokio::test]
-async fn a_database_the_shipped_migrations_made_opens_and_keeps_its_owed_entries() {
-    use angzarr_ports::contract::entry;
-    use angzarr_ports::{Outbox, OutboxEntry, Write};
+async fn a_database_the_shipped_migrations_made_opens_without_its_outbox() {
+    use angzarr_ports::contract::{main_stream, page};
     use prost::Message;
     use sqlx::Connection;
     let path = database();
-    let mut conn = shipped_to(&path, BEFORE_THE_TRIGGER).await;
-    let owed = [entry(3, "a", 1), entry(1, "b", 2)];
-    for (sequence, owed) in owed.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, \
-             message, edition) VALUES (?, '', '', x'', ?, 0, ?, ?, NULL)",
-        )
-        .bind(owed.id.as_bytes().to_vec())
-        .bind(i64::try_from(sequence).unwrap())
-        .bind(&owed.origin)
-        .bind(owed.message.encode_to_vec())
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    }
+    let mut conn = shipped_to(&path, BEFORE_NO_OUTBOX).await;
+    let kept = page(0, 1);
+    sqlx::query(
+        "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
+         VALUES ('tasks', '', ?, 0, NULL, ?, 1)",
+    )
+    .bind(vec![1u8; 16])
+    .bind(kept.encode_to_vec())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, \
+         message, edition, trigger) VALUES (x'03', '', '', x'', 0, 0, 'a', x'00', NULL, x'')",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
     conn.close().await.unwrap();
     let store = crate::test_database::open(&path).await.unwrap();
     let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
     let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
     assert_eq!(levels, (1..=PINNED.len() as u64).collect::<Vec<_>>());
-    let untriggered = owed.clone().map(|owed| OutboxEntry {
-        trigger: Default::default(),
-        ..owed
-    });
-    assert_eq!(store.pending(10).await, Ok(untriggered.to_vec()));
-    let written = entry(5, "a", 3);
-    let write = Write {
-        outbox: std::slice::from_ref(&written),
-        ..Write::by("a")
-    };
-    angzarr_ports::EventStore::write(&store, write)
+    let read = angzarr_ports::EventStore::read(&store, main_stream("tasks", 1), 0, None).await;
+    assert_eq!(read.unwrap().pages, [kept]);
+    store.close().await.unwrap();
+    let mut conn = sqlx::SqliteConnection::connect(path.to_str().unwrap())
         .await
         .unwrap();
-    let pending = store.pending(10).await.unwrap();
-    assert!(pending.contains(&written), "its trigger kept: {pending:?}");
+    let named: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE name LIKE '%outbox%'")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(named, Vec::<String>::new());
 }
 
 /// The last migration before the dead letters' ids (migration 0014).
@@ -632,7 +633,7 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history() {
         let store = crate::test_database::open(&path).await.unwrap();
         let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
         let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
-        assert_eq!(levels, (1..=21).collect::<Vec<_>>(), "from {level}");
+        assert_eq!(levels, (1..=22).collect::<Vec<_>>(), "from {level}");
         let stream = root("order", 1);
         let events = store.read(stream, 0, None).await.unwrap();
         assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");
@@ -911,12 +912,11 @@ fn pinned(name: &str) -> &'static str {
 }
 
 /// Why: a database from before the edition tables (at 0007), holding an
-/// edition's stream and outbox entries pending from its step, opens migrated:
-/// the stream is listed, and its entries stay pending.
+/// edition's stream, opens migrated: the stream is listed.
 #[tokio::test]
 async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_streams() {
-    use angzarr_ports::contract::{command, edition_stream, entry_in, page};
-    use angzarr_ports::{EventStore, Outbox};
+    use angzarr_ports::contract::{edition_stream, page};
+    use angzarr_ports::EventStore;
     use prost::Message;
     use sqlx::Connection;
     let path = database();
@@ -931,28 +931,8 @@ async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_strea
     .execute(&mut conn)
     .await
     .unwrap();
-    let message = entry_in(1, "a", 1, "x").message.encode_to_vec();
-    for (n, edition, stream_edition) in [(1, Some("x"), "x"), (2, Some("x"), ""), (3, None, "x")] {
-        sqlx::query(
-            "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, message, edition) \
-             VALUES (?, 'tasks', ?, ?, 0, 0, 'a', ?, ?)",
-        )
-        .bind(command(n).as_bytes().to_vec())
-        .bind(stream_edition)
-        .bind(&root)
-        .bind(&message)
-        .bind(edition)
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    }
     conn.close().await.unwrap();
     let store = crate::test_database::open(&path).await.unwrap();
     let listed = [edition_stream("tasks", 1, "x").to_cover()];
     assert_eq!(store.covers("tasks").await.unwrap(), listed);
-    assert_eq!(
-        store.pending(10).await.map(|left| left.len()),
-        Ok(3),
-        "every entry still pending"
-    );
 }

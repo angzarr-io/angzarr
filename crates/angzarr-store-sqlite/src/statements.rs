@@ -14,8 +14,8 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    DeadLetter, DeadLetterKey, KeptLetter, LetterId, Mark, OutboxEntry, Position, PositionKey,
-    StoreError, StreamRef, Suspension, Uuid, Waiting, WireVersion,
+    DeadLetter, DeadLetterKey, KeptLetter, LetterId, Mark, Position, PositionKey, StoreError,
+    StreamRef, Suspension, Uuid, Waiting, WireVersion,
 };
 use prost::Message;
 #[cfg(feature = "purge")]
@@ -32,7 +32,7 @@ use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
-    Backfills, BulkLoad, DeadLetters, Events, KeepsSnapshots, Keyed, Outbox, ParkMarks, Positions,
+    Backfills, BulkLoad, DeadLetters, Events, KeepsSnapshots, Keyed, ParkMarks, Positions,
     PragmaDataVersion, PragmaIntegrityCheck, ReactorStates, RuntimeState, Snapshots, SqliteMaster,
     SqlxMigrations, StoreIdentity, WireStamp,
 };
@@ -419,75 +419,6 @@ fn limit(count: usize) -> u64 {
     i64::try_from(count).unwrap_or(i64::MAX).unsigned_abs()
 }
 
-/// Keep `entry`, unless its id is pending already, as the `place`th of
-/// its write, under `at`: the stream its write appended to and the
-/// sequence there, or no stream (an empty domain) at 0.
-pub(crate) fn put_outbox(
-    entry: &OutboxEntry,
-    at: Option<(StreamRef<'_>, u64)>,
-    place: usize,
-) -> Result<InsertStatement, StoreError> {
-    let ((aggregate, edition, root), sequence) = match at {
-        Some((stream, sequence)) => (stream_key(stream), sequence),
-        None => ((String::new(), String::new(), Vec::new()), 0),
-    };
-    Ok(Query::insert()
-        .into_table(Outbox::Table)
-        .columns([
-            Outbox::Id,
-            Outbox::Origin,
-            Outbox::Message,
-            Outbox::Edition,
-            Outbox::Domain,
-            Outbox::StreamEdition,
-            Outbox::Root,
-            Outbox::Sequence,
-            Outbox::Place,
-            Outbox::Trigger,
-        ])
-        .values([
-            entry.id.as_bytes().to_vec().into(),
-            entry.origin.clone().into(),
-            entry.message.encode_to_vec().into(),
-            entry.edition.clone().into(),
-            aggregate.into(),
-            edition.into(),
-            root.into(),
-            sequence_column(sequence).into(),
-            i64::try_from(place).unwrap_or(i64::MAX).into(),
-            entry.trigger.encode_to_vec().into(),
-        ])
-        .map_err(unavailable)?
-        .on_conflict(OnConflict::column(Outbox::Id).do_nothing().to_owned())
-        .to_owned())
-}
-
-/// Rows `(id, origin, message, edition, trigger)`: up to `count` pending entries,
-/// each stream's in its order (its sequence, then the place in the
-/// write), so a limit takes each stream's oldest first. The order across
-/// streams is the index's, which promises nothing.
-pub(crate) fn pending(count: usize) -> SelectStatement {
-    let order = [
-        Outbox::Domain,
-        Outbox::StreamEdition,
-        Outbox::Root,
-        Outbox::Sequence,
-        Outbox::Place,
-    ];
-    Query::select()
-        .columns([
-            Outbox::Id,
-            Outbox::Origin,
-            Outbox::Message,
-            Outbox::Edition,
-            Outbox::Trigger,
-        ])
-        .from(Outbox::Table)
-        .order_by_columns(ascending(order))
-        .limit(limit(count))
-        .to_owned()
-}
-
 /// Rows `(domain, edition, root, sequence, page, wire)`: every stored
 /// page, by stream (the key's order: main's edition `''` first) and
 /// sequence. The export's.
@@ -643,7 +574,7 @@ fn park_rows() -> SelectStatement {
 
 /// One row if the store holds anything an import refuses to land over: an
 /// event, a snapshot, a position above 0 or waiting, a reactor's state, a pending
-/// outbox entry, a dead letter or any runtime state.
+/// dead letter or any runtime state.
 pub(crate) fn holds_any_row() -> SelectStatement {
     let one = || Query::select().expr(literal(1)).to_owned();
     let positions = one()
@@ -658,7 +589,6 @@ pub(crate) fn holds_any_row() -> SelectStatement {
                 .add(Expr::exists(one().from(Snapshots::Table).to_owned()))
                 .add(Expr::exists(positions))
                 .add(Expr::exists(one().from(ReactorStates::Table).to_owned()))
-                .add(Expr::exists(one().from(Outbox::Table).to_owned()))
                 .add(Expr::exists(one().from(DeadLetters::Table).to_owned()))
                 .add(Expr::exists(one().from(RuntimeState::Table).to_owned())),
         )
@@ -703,15 +633,6 @@ pub(crate) fn import_position(
         ])
         .map_err(unavailable)?
         .to_owned())
-}
-
-/// Clear one pending entry by its id, if its origin is `owner`.
-pub(crate) fn clear(id: Uuid, owner: &str) -> DeleteStatement {
-    Query::delete()
-        .from_table(Outbox::Table)
-        .cond_where(Expr::col(Outbox::Id).eq(id.as_bytes().to_vec()))
-        .cond_where(Expr::col(Outbox::Origin).eq(owner))
-        .to_owned()
 }
 
 /// Whether a `dead_letters` row is about `stream`.

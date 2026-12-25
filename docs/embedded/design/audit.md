@@ -697,7 +697,7 @@ fact its destination refuses as the policy's bad output (INVALID_ARGUMENT
 as malformed, or `ANGZARR_REASON_NO_FACT_HANDLER`, no type it takes) is
 the policy's bug, its trigger dead-lettered as rejected_events with the
 destination's reason and its stream parked
-(decision 14.163; a relayed entry's outbox entry cleared), the fact itself
+(decision 14.163), the fact itself
 in no letter (C-1068, C-1076).
 
 **Business output is payloads only.** The kernel builds the pages: their
@@ -772,7 +772,6 @@ registry.policy(descriptor, ListToDrawSystems)?;             // ONE list, in reg
                                                               // its name and sends are its generated descriptor's
 let kernel = Kernel::new(Settings::new(registry));            // Settings::log_with(log) and the rest
 kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accepted(Handled) | Refused(Rejected)
-kernel.resume(&store, &sampled).await?;                      // -> Recorded
 ```
 
 - **One policy trait, one list.** A hand-written policy implements
@@ -820,30 +819,26 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   "store wins everywhere", 2026-12-12). So is a store failure keeping the
   dead letters a step raised, over the step's own failure: a lost letter
   is never hidden behind the failure it records. A policy's own
-  error and a handler's bug on its command are dead-lettered and move its
-  position past it, unless the kernel says to stay
-  ([below](#a-policys-bug-and-its-position)). A policy's fact is never
-  dead-lettered: whatever else fails it, its position holds the trigger
-  and the call fails, so `resume` sends it again (decision 14.120); a fact
+  error is dead-lettered and parks its stream
+  ([below](#a-policys-bug-and-its-position)). An output its target does not
+  answer holds the trigger, a command and a fact alike, and is sent again
+  while the outputs answered already are not (rulings 366, 409); a fact
   its destination refuses as the policy's bad output is the policy's bug,
-  its trigger dead-lettered and its position following its failure
-  setting. Any other bug (a malformed
+  its trigger dead-lettered and its stream parked. Any other bug (a malformed
   reaction) writes nothing more: the
-  position stays where the last committed step put it, and `resume` runs
-  the step again. A store failure at a step's target that a retry may
-  mend is run again under `OnRetryable`, and a policy's command still
-  failing at the cap is dead-lettered with its retries, its position
-  moving past it, the failure its destination's (decision 14.163). With retrying off,
-  for a policy's fact, for a store failure no retry mends, and for one in
-  the policy's own reads and writes (its position, its source, its mark),
-  the position stays and `resume` runs the step again.
+  position stays where the last committed step put it, and the step runs
+  again. A store failure at a step's target that a retry may
+  mend is run again under `OnRetryable`; still failing at the cap, or
+  with retrying off, it holds the trigger as any output not answered does.
+  For one in the policy's own reads and writes (its position, its source, its
+  mark), the position stays and the step runs again.
 - **A refusal is Translated into a fact** (decision 14.89). A command its
   target refuses with a typed refusal reaches its policy's ONE HandleRefusal
   callback (`Policy::on_refused`, handed core's `RefusedCommand`: the
   trigger, the refused `CommandBook` as sent and the typed refusal;
   `Refused` in Rust). The fact it answers (`ReactResponse.fact`, a
-  payload) goes to the stream of the triggering event as a step of its
-  own, a `ReferenceBook` whose `fact_id` and correlation are the refused
+  payload) goes to the stream of the triggering event as an output of the
+  same step, a `ReferenceBook` whose `fact_id` and correlation are the refused
   command's and whose produced provenance names the trigger and the
   policy. A policy that does not translate answers a
   bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and its trigger is
@@ -855,21 +850,12 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   touches. A purged stream stays listed and keeps its sequences (its
   tombstone is no event a policy is called for; its position moves past
   it), so nothing is forgotten (`Kernel::forget_gone` is gone; decision
-  14.68 is superseded). `Kernel::resume` runs, for
-  every stream of every policy's source, each policy on each event from its
-  position on: after a crash, after a failed step, or for a policy new to an
-  aggregate with history. A command owes steps for its own events only: a
-  fresh command runs its policies on its events, moving each position past
-  them and past any history before them, and a retried command answered
-  DUPLICATE settles what its own events still owe, so a client's retry
-  after a crash finishes the chain. A step run again is deduplicated by its
-  derived command id, and a step found applied settles its own stream as
-  its first run would have, so the chain goes on past it (its events
-  landed before a crash, or before a write whose answer failed). So a
-  policy new to an aggregate with history runs over it
-  only through `resume` before the stream's next command. The host's `run`
-  calls `resume` once at start, before it hands back its `App`, so what a
-  crash left owed is run first.
+  14.68 is superseded). A step a crash cut short
+  runs again when the stream's next event arrives, or at a catch-up an
+  operator triggers (`Kernel::catch_up`): nothing records at a start that it
+  is owed. A step run again is deduplicated by its derived command ids. A
+  policy new to an aggregate with history runs over a stream's history the
+  same way.
 - **No depth limit** (rule A21): a chain may legitimately revisit a
   stream, and runs as deep as its business code takes it; each output's
   provenance carries its causation depth. Cycles are the generator's
@@ -898,11 +884,10 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   and the letter there parks the stream: nothing hands the handler that
   stream again while the letter stands, and its other streams run on.
   A park is read from the park marks (`EventStore::letter_reads`), never
-  kept beside them, so a restart finds it as the running runtime had it. A
-  failure that is not the handler's moves it past:
-  an input it cannot parse (it fails the same on every run), and an
-  output its destination fails as its own bug, at its retries or its
-  race cap, the letter the command's for the destination's operators. An
+  kept beside them, so a restart finds it as the running runtime had it. An
+  input the handler cannot parse is its own failure. An output its
+  destination fails as its own bug, at its retries or its race cap holds
+  the trigger, a command's letter the destination's operators'. An
   inline handler's step that fails with no letter (a retryable failure
   with retrying off, a store failure) holds its stream, marked as waiting,
   until a later step on the stream lands; after a restart it is work
@@ -985,12 +970,12 @@ host gives the tasks a place to run (`Spawn`) and the time (`Time`).
 - **Told by commits.** The hub is told which stream has events and how far; it
   reads them from the store, from the handler's position, and never looks
   through the store for work. A start takes up only the streams the handler
-  has marked, and sends what a crash left owed in its outbox.
+  has marked.
 - **One event of a stream in flight**, always, so a stream is handled in
   order; no order crosses streams, and as many streams at once as the handler
   has instances.
 - **A position is one mark** per (handler, stream), under the handler's name:
-  written in the step's one write with its outputs, or for a projector after
+  written once every message of its step is answered, or for a projector after
   it answers. Delivery is at least once.
 - **A failure holds its stream**, marked, and it alone. A transient failure is
   tried again after its delay, for as long as it takes; any other is
@@ -999,11 +984,14 @@ host gives the tasks a place to run (`Spawn`) and the time (`Time`).
 - **An event the store misses holds its stream** as a failure does: a sequence
   is never skipped. A purged stream is handed its tombstone, an event at the
   next sequence.
-- **A policy's or a reactor's event is a step through the outbox:**
-  the kernel reacts, routes and stamps the outputs, writes them to the outbox
-  with the position in one write, sends
-  each as a step in its target and clears it. One left owed holds only its
-  target, and is sent again at the handler's next step or start.
+- **A policy's or a reactor's event is a step that sends directly:** the
+  kernel reacts, routes and stamps the outputs, sends each as a step in its
+  target, and moves the position once every one is answered: accepted, a
+  duplicate, or refused, the refusal handed back to the handler. A target that
+  cannot answer holds the stream, its position where it was, and only the
+  messages of the step not yet answered are sent again (rulings 366, 409). A
+  crash before the position moves hands the event again; the outputs' ids are
+  the same, so a target that has one answers DUPLICATE.
 - **Another process's handler** is told through a feed
   (`angzarr_bus::event_hub::Feed`): a broker's, or the event stream service's
   subscription.
@@ -1014,7 +1002,7 @@ There is no switch (angzarr decision 13.4). A policy's command id is
 UUIDv5(trigger, the policy's component name, index) and names nothing else: not a rules
 version, not the policy's code. So:
 
-- **A re-run deduplicates.** Running a trigger again (a resume, a retry)
+- **A re-run deduplicates.** Running a trigger again (after a crash, a retry)
   re-derives the same ids, and every target answers DUPLICATE with the
   events the first run wrote, even if the policy would now decide
   differently (the "reused id with another payload" cost, applied to
@@ -1042,7 +1030,7 @@ pub trait EventStore {
     fn covers(&self, aggregate: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
 }
 pub struct Write<'a> { owner: &'a str, events: Option<Append<'a>>, marks: &'a [Mark<'a>],
-    outbox: &'a [OutboxEntry], reactor_state: Option<StateWrite<'a>>, dead_letters: .. }
+    reactor_state: Option<StateWrite<'a>>, dead_letters: .. }
 pub struct StateWrite<'a> { stream: StreamRef<'a>, expected: u64, state: &'a Snapshot }  // the version it read
 pub struct Append<'a> { stream: StreamRef<'a>, expected: u64, pages: &'a [EventPage],
     snapshot: Option<&'a Snapshot> }                                       // the stream's, when one is due
@@ -1059,7 +1047,7 @@ pub trait Store: EventStore + SnapshotStore + PositionStore {}
 **There is no unit of work.** A handling step makes ONE atomic `write`:
 optionally one stream's pages at the length the step loaded and its
 snapshot when one is due, with the step's positions, a reactor's state and
-dead letters (and, in angzarr, its outbox entries), landing together or not at all. Nothing is held open between a step's
+dead letters, landing together or not at all. Nothing is held open between a step's
 reads and its write; a race is caught by the expected length
 (`StoreError::Conflict`: the step runs again under its cap, and its dedup
 lookup finds the winner's events if it was the same command). Stores take
@@ -1071,18 +1059,17 @@ copies of an application on one SQLite file, say) take no lease and no
 claim: each reads the events owed it and does the step, and the store
 decides which result stands. Every reader's position moves by a mark
 conditional on the position its run read (`StoreError::PositionMoved` when
-another instance moved it), in the step's one write with its events and
-its outbox entries (`step_write`), a reactor's state by a write conditional
+another instance moved it), in the step's one write with its events
+(`step_write`), a reactor's state by a write conditional
 on the version read (`StoreError::ReactorStateMoved`), and every append is conditional on the
 length its step loaded (`StoreError::Conflict`). The loser's step is
 covered when the winner moved the position to its next or past (nothing
-of it lands but its dead letters, and none of its outputs is relayed);
+of it lands but its dead letters);
 otherwise the refusal is the step's caller's, which runs the step again on
 what the store now holds (an aggregate's command
-under the race re-run cap) or answers it. Each process may relay the
-outbox's pending entries, so one entry may be relayed by both; its input's
-id is derived (`ids::reaction_id`), so the target finds the first relay's
-events and answers the second DUPLICATE.
+under the race re-run cap) or answers it. Both processes may send
+a step's outputs; an output's id is derived (`ids::reaction_id`), so the
+target finds the first one's events and answers the second DUPLICATE.
 Correctness rests on the conditional appends and marks and on that
 derived-id dedupe, never on one process holding a component. Every
 refusal for contention is logged at warn (*The log seam*).
@@ -1136,8 +1123,8 @@ stream never mixes two moments), `Watch` (a change token: equal tokens
 from one handle mean nothing was committed between), `ReadUntilTime`,
 `ListStreams`, `Processed` (one handler's record,
 its positions per stream, which a purge never touches: what a driver
-compares with the store's listing to find a stream gone),
-`DeadLetterStore` and the `Outbox`.
+compares with the store's listing to find a stream gone) and
+`DeadLetterStore`.
 
 **An edition's name** has its place in every address and store key, and no
 edition exists: an input, a read or a subscription that names one is refused
@@ -1149,16 +1136,10 @@ On SQLite (angzarr-store-sqlite) a write is one `BEGIN IMMEDIATE`, begun
 and committed inside the call; the file is kept in WAL, so a reader waits
 on no writer; the change token is the connection's `PRAGMA data_version`
 with its `total_changes()`; migrations 0001 and 0002 are as released, and
-0003 adds positions, the outbox and the `correlation_id`/`recorded_at`
+0003 adds positions and the `correlation_id`/`recorded_at`
 columns, filled for an existing file by a one-time backfill under the
-migration's lock; 0004 drops 0002's store-wide commit position; 0005 keys
-the outbox per stream, by the stream its write appended to and that
-write's first sequence, then each entry's place in the write, with no
-outbox sequence and no order across streams (owner ruling 2026-10-31). A
-write that appends no events (a policy's step) orders its entries on its
-trigger's stream, at the triggering event's sequence (owner ruling
-2026-10-31 on angzarr-ports' FLAG(O7)); one with neither events nor
-positions keeps them under no stream, at 0.
+migration's lock; 0004 drops 0002's store-wide commit position. Every
+migration is named in its `migrations/sqlite/README.md`.
 
 ## Snapshots
 
@@ -1433,8 +1414,6 @@ impl Kernel {                                        // owned: cloned into a tas
         sampled: &Sampled) -> Result<Answer, Failure<Infallible>>;
     pub async fn record_any<S: Store>(&self, store: &S, book: ReferenceBook,
         sampled: &Sampled) -> Result<Handled, Failure<Infallible>>;
-    pub async fn resume<S: Store + Processed + ListStreams>(&self, store: &S, sampled: &Sampled)
-        -> Result<Recorded, Failure<Infallible>>;
 }
 // what a chain recorded, typed only when asked
 impl Recorded {
@@ -1539,8 +1518,7 @@ re-runs deduplicate in both, with no switch.
   boundary with `Uuid::from_str` and refused 400 otherwise, its correlation
   if any, its expected sequence from an `If-Match`-style header if any);
   sample the instant and mint a UUIDv7 (`uuid` with `v7`, in the server
-  only) into `Sampled { now, command_id }`; call `kernel.handle::<D, _, _>`,
-  and `kernel.resume` at start.
+  only) into `Sampled { now, command_id }`; call `kernel.handle::<D, _, _>`.
   `Handled::Duplicate` is answered as the original response. A client
   sending several commands gives each its own command id and one shared
   correlation.
@@ -1669,11 +1647,9 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   refused; an input that names an edition is refused before business
   code and writes nothing; a policy's target is in its source's edition;
   each step loads what the steps before it committed; **every policy on a
-  source runs for each of its events, in registration order**; **a policy
-  step commits its position with its events**; a step the store failed is
-  resumed by position; a retry after a crash settles what its stream still
-  owes; `resume` runs a new policy over its source's history; a resumed
-  step that already landed is a duplicate; a fact that cannot be recorded
+  source runs for each of its events, in registration order**; **a policy's
+  position moves once every output of its step is answered**; a step run again
+  whose output already landed is a duplicate; a fact that cannot be recorded
   is never dead-lettered, its sender answered and a policy's position held; projections
   run after commit and a duplicate runs none; `handle` is a `Send` future.
 - **handler_failures.test.rs**: a handler's failures through the kernel,
@@ -1688,8 +1664,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   a policy's refusal callback, projectors, and a hand-written component
   registered by its proto name beside them.
 - **sqlite.test.rs**: the kernel over angzarr-store-sqlite on a file: a
-  command and its policy step each commit and survive reopening; resume
-  after reopening runs what a crash left owed; **a command's round trips
+  command and its policy step each commit and survive reopening; **a command's round trips
   to SQLite are measured**, not budgeted.
 - **dead_letter.test.rs**: a dead-letter line starts with the warning
   prefix and names its payload, its why and its metadata; a panicking

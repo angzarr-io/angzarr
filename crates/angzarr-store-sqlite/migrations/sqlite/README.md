@@ -55,6 +55,7 @@ as the refusal's message says.
 | 0019 | Each reactor's state on each stream it reacts to (`reactor_states`), with the version its next write expects, stamped with its wire version as `snapshots` rows are. |
 | 0020 | What a handler waits on beside its position (`positions.waiting`, and `positions.target`, the aggregate whose failure it is), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
 | 0021 | No change feed: its table, its identity and its followers' places. |
+| 0022 | No outbox: its table with its index, and any entry still pending. |
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in
@@ -66,19 +67,10 @@ number, so a letter has an id never given twice (angzarr-ports'
 `LetterId`), its key still unique: a
 letter raised again under it is that letter, under its id. The letters kept
 before it are copied in key order and numbered from 1. A letter about no
-stream (an outbox entry whose message does not decode, owed from before
-0012 with no trigger on record) is kept at the empty aggregate and edition
+stream is kept at the empty aggregate and edition
 and the nil root, at the entry's id. `dead_letter_replays` is neither
 written nor read; a trigger removes a letter's rows there with it, however
 it is removed.
-
-Migration 0012 adds the outbox's `trigger` column, the io.angzarr.v1.EventRef
-its writer's step ran on, where a letter about an entry whose message does
-not decode is placed (decision 14.160). An entry pending from before it has
-none on record, `x''`, the empty EventRef: it relays as any entry does (a
-relay reads its trigger from the message), and one whose message does not
-decode is lettered with no origin and kept at the no-origin place
-(migration 0014).
 
 Migration 0009 stamps the wire package that wrote each page and snapshot
 (decision 14.113): a `wire` column on `events` and `snapshots`, a one-row
@@ -87,7 +79,7 @@ own transaction. SQL cannot tell a row's version, so the migration marks the
 rows it finds 255 and the one-time `wire-stamp` backfill (`src/stamp.rs`, run
 under the same lock, recorded in `backfills`) classifies each by the shape of
 its bytes, marks it, and inserts the stamp; a row of no known shape, or a
-legacy store with pending outbox or dead-letter rows, refuses the open and
+legacy store with dead-letter rows, refuses the open and
 the transaction leaves the store as it was. An open also refuses a stamp
 whose `newest` is beyond the build's wire version.
 

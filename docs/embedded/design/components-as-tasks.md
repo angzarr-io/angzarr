@@ -76,32 +76,26 @@ angzarr code starts its own runtime.
   host's spawner. A call returns at its own commit and waits for no
   handler; `App::quiet` is how a host waits. A
   reaction's failure is not the caller's: the handler's setting decides it.
-  At a start a handler takes up its own marks, and what a crash left it
-  owing in the outbox is sent; no position is compared with its stream.
-- `Kernel::resume` sends what a handler's outbox still owes
-  (`Run::relay_owed`); what else a crash left owed is run when
+  At a start a handler takes up its own marks; no position is compared with its stream.
+- What a crash left undone is run when
   an event of its stream next arrives, or at a catch-up an operator
   triggers (`Kernel::catch_up`).
 
 ### 2.2 The other paths
 
 - **The event handlers** (angzarr-embedded `event_handler.rs`, `served.rs`):
-  - **A policy step**, `Kernel::react_served` (`served.rs`), follows the
-    outbox design: `Run::orders` (`PolicyService::react`, its outputs checked and
-    stamped), written to the outbox with the policy's position past the
-    trigger in one write (`StorePort::write_step`), then relayed
-    through the one outbox path a reactor's outputs take
-    (`Run::relay_entries`, `Run::send_owed`, `Run::sent`,
-    `StorePort::clear_entry`):
+  - **A policy step**, `Kernel::react_served` (`served.rs`), sends directly:
+    `Run::orders` (`PolicyService::react`, its outputs checked and stamped),
+    then `Run::deliver`, which a reactor's outputs take too, and the policy's
+    position past the trigger once each output is answered:
     - a local target is decided in the same future (`coordinator::decide`
       over the target's `CommandHandlerService`) and written through the
       `StorePort`;
     - a remote target is reached through `forward`
       (`CommandHandlerCoordinatorService`).
-    - An output left owed holds only its target; it is sent again at the
-      owner's next step (`Run::relay_owed_first`), when its subscription is
-      next opened (`Kernel::relay_served`), and on the host's clock
-      (`Kernel::resend_owed`).
+    - A target that cannot answer holds the stream
+      (`Handled::TargetFailed`), and the hub hands the event again on the
+      host's curve.
 - **The App** (angzarr-embedded-host `app.rs`):
   - `App<R: Stores>` holds its `Host`, its stores, and one `Open` per key
     (`open.rs`): the store, observed, its `Kernel`, its wedge watch and the
@@ -160,7 +154,7 @@ angzarr code starts its own runtime.
 | # | What is shared | Between | Symbol |
 |---|---|---|---|
 | X2 | One `&Registry` read by all components, the targets' `CommandHandlerService` called directly | policy to target | `Run::attempt` through `coordinator::decide` |
-| X3 | One store handle (`StorePort`) writing several components' rows in one step | the policy's outbox entries and position, then the target's events, then the entry cleared | `StorePort::write_step`, `StorePort::write`, `StorePort::clear_entry` |
+| X3 | One store handle (`StorePort`) writing several components' rows in one step | the target's events, then the policy's position | `StorePort::write`, `StorePort::write_mark` |
 | X4 | The caller's answer carries other components' outcomes | caller and downstream components | `Handled::books`, `Failure::Downstream`, `Failure::Projection` |
 | X5 | A SIMPLE call's named projector runs in the caller's future: its position is its own, but its run and its failure are the caller's | projector and command | `Kernel::project_waited`, `sync::Waited::project` |
 | X6 | Rust-only metadata beside Describe | registry and component | `PolicyEntry`, `DescribedProjector` |
@@ -174,7 +168,7 @@ remove.
 
 - **D1. The task boundary is the coordinator tier.**
   - Each component's coordinator role is its own task with its own inbox. It
-    owns that component's positions, outbox and dispatcher; it is reached
+    owns that component's positions and dispatcher; it is reached
     through the bus, and an aggregate's also through the coordinator-tier
     service trait (`CommandHandlerCoordinatorService`); it calls the
     business logic through the component-tier trait (`ProjectorService.Project`
@@ -232,12 +226,8 @@ remove.
 - **D5. Handle answers its own stream only.** Handle answers once its own
   stream has committed; it does not wait for the policies its command sets
   off. HandleSync also waits for the named projectors. `Failure::Downstream`
-  and `Failure::Projection` go; `Kernel::resume` becomes each task's
-  catch-up at start; the conformance tags `divergence_in_process_chain` and
-  `divergence_no_outbox` go (S5). What the position and outbox design still
-  owes on the inline chain (an outbox for inline policies, Handle answering
-  its own stream) is built in S4 and S5, not on the inline chain first,
-  because that work would be thrown away.
+  and `Failure::Projection` go; the conformance tag
+  `divergence_in_process_chain` goes (S5).
   - Projectors run on the bus: an App that registers projectors and hosts no
     bus is refused when it is built, with a coded `Misconfigured`. A wasm or
     kernel-only application that registers projectors adds a bus or drops
@@ -258,14 +248,14 @@ remove.
   and there is no default: `Inert` completes every sleep at once, so a
   deadline timed on it would pass at once. The tokio-timer `Time` is
   angzarr-embedded-host's `TokioTime` (`time.rs`).
-- **Q8. Catch-up.** `Kernel::resume` goes: each task goes on from its own
+- **Q8. Catch-up.** Each task goes on from its own
   marks at start. An operator's catch-up (`Kernel::catch_up`) asks the
   running handler for a turn.
 - **Q9. Architecture check.** archlint is extended to angzarr-embedded (S7).
 - **Q11. Cancellation.** A dropped local call cancels the handler only before
   its store write begins. Once the write has begun the step completes and
   its answer is discarded. The write is atomic, so neither side of it loses
-  data; completing a begun step keeps the component's positions and outbox
+  data; completing a begun step keeps the component's positions
   in step with what it wrote, and a gRPC server likewise gives no guarantee
   to cancel between its write and its answer.
 - **Q12. A caller's deadline**: a new core key,
@@ -322,14 +312,13 @@ Each is shown to the owner before it lands.
    - new public module `angzarr_bus::component` (S2, in place), and
      `angzarr_embedded::testing::{LocalPool, Watched}` for an application's
      tests.
-7. angzarr-ports: a persisted first-failure time on the outbox or position
+7. angzarr-ports: a persisted first-failure time on the position
    row (S6), with a conformance case every store runs.
 8. Spec (angzarr-project):
    - the reason keys `COMPONENT_BUSY` (Q4), `DEADLINE_PASSED` (Q12) and
      `COMPONENT_STOPPED` (Q13);
    - the HandleSync and Handle answer wording in embedded's tags.
-9. `Kernel::resume` removed (Q8); `OnHandlerFailure` moves to the policy task's config.
-10. New dependency: `futures-channel` in angzarr-bus.
+9. New dependency: `futures-channel` in angzarr-bus.
 
 **The spec decision for Q4, drafted** (for angzarr-project; its number is
 the next free decision, the key's the next free value of `AngzarrReason`):
@@ -563,9 +552,9 @@ Remains:
 ### S5. Policies on tasks; Handle answers its own stream (remains)
 
 - **The policy task:** one per policy.
-  - It is fed by its hub subscription and uses the `react_served` and
-    `relay_served` outbox path for every policy.
-  - Its outputs are relayed through the target aggregate task's local
+  - It is fed by its hub subscription and uses `react_served` for every
+    policy.
+  - Its outputs are sent through the target aggregate task's local
     `CommandHandlerCoordinatorService.Handle/Record` client, never the
     target's handler directly (X2).
   - Every write is owner-scoped, and the store refuses a foreign row.
@@ -577,19 +566,14 @@ Remains:
   - `App::handle_in` and the other verbs call its local client;
     angzarr-embedded-serve is the gRPC server of the same trait.
 - **Removed:**
-  - the relay deciding a target in the owner's future (`Run::sent`,
-    `step` and `attempt` through `coordinator::decide`);
-  - `Kernel::resume`, which becomes start-up catch-up per task (Q8);
-  - `OnHandlerFailure` moves to the policy task's config.
-- **Tags:** `divergence_in_process_chain` and `divergence_no_outbox` are
+  - a target decided in the owner's future (`Run::attempt` through `coordinator::decide`).
+- **Tags:** `divergence_in_process_chain` is
   removed or re-justified per scenario; C-0616 is bound.
 - **Acceptance tests (sketches):**
   - `handle_answers_once_its_own_stream_commits_whatever_its_policies_do`;
   - `a_policy_stalled_on_one_source_stream_delays_no_other_stream_or_component`.
     Why: stall isolation is the point of the tasks;
-  - `a_policys_outputs_and_position_land_in_its_own_write_then_relay`;
-  - `a_crash_after_the_outbox_write_relays_verbatim_without_re_deciding`.
-    Why: no purity requirement on a policy;
+  - `a_policys_position_moves_once_every_output_is_answered`;
   - `an_aggregate_inbox_full_answers_the_caller_component_busy`;
   - embedded-conformance: C-0616 and the C-0996, C-1009, C-0732 and C-0733
     family re-examined (some become bindable, because asynchronous work
@@ -609,7 +593,7 @@ which is why S6 comes after S5.
   - A window not longer than the short bound is refused at start, with a
     coded error.
 - The first-failure time is persisted, so the window survives a restart: a
-  port change (an `Outbox` entry attribute or a position-row attribute),
+  port change (a position-row attribute),
   with a conformance case in angzarr-ports.
 - At the bound:
   - a fact becomes `rejected_fact`, its `source_component` the sender;
@@ -643,8 +627,8 @@ crates, plus the conformance crates.
 |---|---|
 | hydrated-fiftieth (1): a sync call moves the position; the bus re-delivery is dropped | **Is S4.** Registering and sync-calling a host projector work (`Registry::described_projector`), and the call moves the named projector's mark; the dropped re-delivery comes with projectors on the bus. |
 | hydrated-fiftieth (2): a per-subscription caught-up signal | Not built: no call says how a handler stands. |
-| crested-wrongness: owner-scoped `Write`, conditional marks, the handlers' outbox, catch-up then bus handover, every reader's position through one `step_write` | In place. S4 and S5 build on them. |
-| crested-wrongness, the rest: projectors moved onto the bus, an outbox for inline policies, Handle answering its own stream, `Kernel::resume` removed | **In S4 and S5** (D5). |
+| crested-wrongness: owner-scoped `Write`, conditional marks, catch-up then bus handover, every reader's position through one `step_write` | In place. S4 and S5 build on them. |
+| crested-wrongness, the rest: projectors moved onto the bus, Handle answering its own stream | **In S4 and S5** (D5). |
 | unsent-transfer (1) `Any.value` as `Bytes`; (2) no clone of pages no upcast rule names | In place. Fan-out of one `EventBook` to N task inboxes shares each payload's one allocation. |
 | unsent-transfer (3): NATS publish forwards the stored bytes | Independent of this work (angzarr-bus-nats); it needs `Publish` to take bytes, which is the owner's call. |
 | unsent-transfer (4): filter delivery by `type_url` before upcast | **After S5**, in the task's dispatcher, where it belongs once (the handler's declared inputs come from Describe, D4). Before then it would edit the delivery paths S4 and S5 rewrite (`Kernel::react_served`, `Kernel::project_waited`, the hub's dispatch). |
@@ -682,7 +666,7 @@ What this means for angzarr:
   idle instance takes a key not in flight, as `CreditGate::admits` does.
 - Orleans' deadlock-on-cycle warning applies: a policy task awaiting its
   target aggregate task while that aggregate's own chain awaits the policy
-  would deadlock under fixed credit. The outbox relay makes it asynchronous:
+  would deadlock under fixed credit. A commit's hand-over makes it asynchronous:
   the policy awaits Handle only, and Handle never awaits a policy (D5).
 
 ## 8. Not confirmed

@@ -27,7 +27,7 @@
 //!   way, its cause the projector stopped ([`Waited::stopped`];
 //!   `angzarr-embedded-handler-stopped`; decision 14.163). The caller learns
 //!   at once that its read model is held, until the letters parking it are
-//!   replayed or deleted.
+//!   removed.
 //! - The wait is bounded by the kernel's deadline
 //!   ([`Settings::sync_within`]), timed on the kernel's
 //!   [`Time`](angzarr_ports::Time): a named projector still at work when it

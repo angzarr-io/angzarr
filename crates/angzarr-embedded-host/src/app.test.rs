@@ -711,12 +711,11 @@ mod concurrency {
     }
 }
 
-/// A4: the application resumes, at start, the policy work owed when it
-/// last stopped. The crash is forced, not waited for: a first process
-/// commits `left`'s event and stops before its policy step runs (its
-/// registry has no policy); the next starts with the policy registered and,
-/// before any command, has run the step `left`'s event owes into `right`.
-mod resume {
+/// A4: the policy work owed when the application last stopped. The crash is
+/// forced, not waited for: a first process commits `left`'s event and stops
+/// before its policy step runs (its registry has no policy); the next starts
+/// with the policy registered.
+mod owed_at_a_crash {
     use crate::described::Described as _;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
     use angzarr_embedded::{EventStore, MemoryDeadLetters, StreamRef};
@@ -840,8 +839,8 @@ mod resume {
 }
 
 /// D1 (owner Q5, review K6): an [`App`] from its parts, on any store or a
-/// store per key, its dead letters kept by the store and answered, its
-/// projectors run on every call, and its stores resumed at start.
+/// store per key, its dead letters kept by the store and answered,
+/// and its projectors run on every call.
 mod parts {
     use crate::described::Described as _;
     use std::collections::BTreeMap;
@@ -906,7 +905,7 @@ mod parts {
         }
     }
 
-    /// Why: what the App samples for itself (a resume at start) and what it
+    /// Why: what the App
     /// hands a caller that holds no sample is its host's time, never the
     /// wall clock or randomness of its own: a host on a time it controls
     /// (a test's, a replay's) sees its own now, and an id minted from its
@@ -947,7 +946,6 @@ mod parts {
             handled.err()
         );
         assert_eq!(payloads(app.store(), &cover("left", 1)).await, [MET]);
-        assert!(app.resumed().is_empty());
     }
 
     /// An aggregate answering every command with [`MET`] and its state, the
@@ -1392,7 +1390,6 @@ mod parts {
             events.unwrap().len()
         };
         assert_eq!((right("ok").await, right("broken").await), (0, 0), "waits");
-        assert!(app.resumed().is_empty(), "{:?}", app.resumed());
         let mut answered = Vec::new();
         for key in ["ok", "broken"] {
             let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
@@ -1732,23 +1729,6 @@ mod wedge {
         }
     }
 
-    impl angzarr_embedded::Outbox for Locked {
-        async fn pending(
-            &self,
-            limit: usize,
-        ) -> Result<Vec<angzarr_embedded::OutboxEntry>, StoreError> {
-            angzarr_embedded::Outbox::pending(&self.store, limit).await
-        }
-
-        async fn clear(
-            &self,
-            owner: &str,
-            ids: &[angzarr_embedded::angzarr_ports::Uuid],
-        ) -> Result<u64, StoreError> {
-            angzarr_embedded::Outbox::clear(&self.store, owner, ids).await
-        }
-    }
-
     /// The host's timer, each wait recorded and held until the test lets
     /// it go.
     #[derive(Clone, Default)]
@@ -1852,7 +1832,7 @@ mod wedge {
     }
 
     /// A [`Locked`] store per tenant, each opened on its first call: none
-    /// resumed at start, so none open when the App starts.
+    /// is open when the App starts.
     #[derive(Default)]
     struct LockedTenants(Mutex<std::collections::BTreeMap<String, Locked>>);
 

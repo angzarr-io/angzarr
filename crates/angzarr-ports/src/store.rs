@@ -9,7 +9,7 @@
 //! no cross-stream unit, and a step-scoped one is "just write").
 //! A handling step makes ONE atomic [`EventStore::write`]: optionally one
 //! stream's events at an expected length, with the step's positions,
-//! its reactor's state, outbox entries and dead letters, landing together or
+//! its reactor's state and dead letters, landing together or
 //! not at all. No transaction is held open; a race is caught by the expected length ([`StoreError::Conflict`]).
 //! A step's dedup lookups ([`EventStore::find_command`]) come before its
 //! write; its snapshot, when one is due, is in it ([`Append::snapshot`]).
@@ -21,8 +21,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, EventRef, Snapshot};
-use angzarr_proto::Any;
+use angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot};
 use prost_types::Timestamp;
 
 use crate::error::StoreError;
@@ -37,10 +36,9 @@ use crate::stream::{Head, PositionKey, Slice, StreamRef};
 ///
 /// **Owner-scoped.** A write names its `owner`, the component whose step
 /// it is, and every row in it is that component's: its marks are its own
-/// positions (keyed by its name, so another's is unrepresentable), each
-/// outbox entry's `origin` and each dead letter's `source_component` is it,
-/// and the entries it clears are its own. A write holding another
-/// component's entry or letter is refused [`StoreError::ForeignRow`],
+/// positions (keyed by its name, so another's is unrepresentable), and each
+/// dead letter's `source_component` is it. A write holding another
+/// component's letter is refused [`StoreError::ForeignRow`],
 /// landing nothing. Reads cross components; writes never do.
 ///
 /// **Conditional marks.** Each [`Mark`] states the position it expects to
@@ -58,30 +56,11 @@ pub struct Write<'a> {
     /// policy, a reactor, a projector.
     pub owner: &'a str,
     /// The step's events: ONE stream's pages at an expected length. `None`
-    /// for a step that writes no stream (an event handler's: marks and
-    /// outbox entries only).
+    /// for a step that writes no stream (an event handler's).
     pub events: Option<Append<'a>>,
     /// The owner's positions the step moves: each on a stream it consumes
     /// (any stream, in any edition), from the mark it read.
     pub marks: &'a [Mark<'a>],
-    /// The step's outbox entries, each the owner's (its `origin`). A store
-    /// that keeps no outbox (no [`Outbox`]) is never given any.
-    pub outbox: &'a [OutboxEntry],
-    /// The owner's outbox entries the step clears, by id, in the same
-    /// write: before its own entries are added, so a step may clear an
-    /// entry and add one of the same id (a refused command's, cleared, and
-    /// its refusal fact's, which carries the refused command's id). An id
-    /// not pending, or pending as another component's, is left as it is.
-    pub cleared: &'a [Uuid],
-    /// The owner's outbox entries the write is conditional on: cleared as
-    /// [`Write::cleared`] clears, and the write lands only if each is still
-    /// pending as the owner's, else it is refused
-    /// [`StoreError::NotPending`] and nothing lands. What handles a refused
-    /// command's refusal once (event-receivers.md §4, decision 14.168):
-    /// the write that records the refusal claims the command's entry, so
-    /// a second refusal of it, a write that lost the race, records
-    /// nothing.
-    pub claimed: &'a [Uuid],
     /// The step's dead letters, each the owner's (its `source_component`):
     /// what it gave up on, kept with the position it moved past (owner
     /// ruling Q5, 2026-10-31: in the same atomic write). One under a key
@@ -211,9 +190,6 @@ impl<'a> Write<'a> {
             owner,
             events: None,
             marks: &[],
-            outbox: &[],
-            cleared: &[],
-            claimed: &[],
             dead_letters: &[],
             parks: &[],
             reactor_state: None,
@@ -249,15 +225,14 @@ impl<'a> Write<'a> {
     }
 
     /// The first row of another component in it, refused
-    /// [`StoreError::ForeignRow`]: an outbox entry whose origin, or a dead
-    /// letter whose component, is not the owner. Every store checks a
+    /// [`StoreError::ForeignRow`]: a dead letter whose component is not the
+    /// owner. Every store checks a
     /// write with this before it lands any of it.
     pub fn foreign_row(&self) -> Result<(), StoreError> {
-        let entries = (self.outbox.iter()).map(|entry| ("outbox", entry.origin.as_str()));
-        let letters = (self.dead_letters.iter())
-            .map(|letter| ("dead-letter", letter.letter.source_component.as_str()));
-        match entries.chain(letters).find(|(_, of)| *of != self.owner) {
-            Some((row, of)) => Err(StoreError::foreign_row(self.owner, row, of)),
+        let mut letters =
+            (self.dead_letters.iter()).map(|letter| letter.letter.source_component.as_str());
+        match letters.find(|of| *of != self.owner) {
+            Some(of) => Err(StoreError::foreign_row(self.owner, "dead-letter", of)),
             None => Ok(()),
         }
     }
@@ -374,14 +349,6 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// a write of this process holds: the unit the wedge bound is a
     /// multiple of (decision 14.164). By default none.
     fn lock_wait(&self) -> Option<std::time::Duration> {
-        None
-    }
-
-    /// The store's transactional outbox, when it keeps one ([`Outbox`]):
-    /// what a coordinator holding the store as a plain [`Store`] relays an
-    /// event handler's messages through. By default none; a store that
-    /// keeps an outbox offers it (the `outbox` contract holds it to).
-    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
         None
     }
 
@@ -782,60 +749,6 @@ pub trait Processed: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend;
 }
 
-// ================================================================= outbox
-
-/// One message a component sends beyond its own stream (a policy's command,
-/// today), kept until the relay has delivered it. Kind-agnostic: the store
-/// never decodes `message`, and `origin` is just the writer's name. Written
-/// only in a [`Write`], with the step's events and positions.
-#[derive(Clone, PartialEq, Debug)]
-pub struct OutboxEntry {
-    /// The receiver's dedup key (a command's id): delivery is at least
-    /// once, so the receiver drops what it has seen.
-    pub id: Uuid,
-    /// The handler that wrote it (as in its [`PositionKey`]).
-    pub origin: String,
-    /// The message, opaque: a `CommandBook` today.
-    pub message: Any,
-    /// The edition whose processing wrote it (`None`: main's): an edition's
-    /// entries are its rows, kept apart from main's (decision 14.107).
-    pub edition: Option<String>,
-    /// The event the writer's step ran on and moved past in the write that
-    /// kept the entry, as the writer names it: where a letter about the
-    /// entry is placed when its `message` does not decode (decision 14.160),
-    /// since the message's own ids are then unreadable.
-    pub trigger: EventRef,
-}
-
-/// Opt-in: the transactional outbox (5.6, OB-1, 14.31), the relay's side.
-/// Entries are written only in a [`Write`], atomically with the step's
-/// events and positions; the relay reads what is pending, delivers it,
-/// then clears it.
-pub trait Outbox: MaybeSend + MaybeSync {
-    /// Up to `limit` pending entries. Delivery is at least once: reading
-    /// clears nothing, and an entry is pending until cleared. The order is
-    /// per stream (ruled 2026-10-31): within one stream, by that stream's
-    /// own event sequence, then the entries' order in their write; across
-    /// streams, none, so no store keeps an outbox sequence or any order of
-    /// its own. A limit takes each stream's oldest first. (Which stream
-    /// orders a write that appends to none, a policy's step, is not yet
-    /// ruled: `tests/it/contract.rs`, FLAG(O7).)
-    fn pending(
-        &self,
-        limit: usize,
-    ) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>> + MaybeSend;
-
-    /// Clear `owner`'s delivered entries by id: a write of `owner`'s
-    /// alone, so an id pending as another component's entry is left as it
-    /// is. An id not pending is no error (a relay may clear twice).
-    /// Returns how many were cleared.
-    fn clear(
-        &self,
-        owner: &str,
-        ids: &[Uuid],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
-}
-
 // ============================================================ dead letters
 
 /// Where on its stream a dead letter is: the event it is about, by its
@@ -1015,11 +928,6 @@ pub enum ExportRow {
     /// runtime's operational state, which an export carries (decision
     /// 14.165).
     Suspension(Suspension),
-    /// A pending outbox entry ([`Outbox`]). Its stream is not given: an
-    /// exporter refuses a store with one (store-export-import plan, D5
-    /// (a)), so it is listed only so that nothing a store keeps is left
-    /// out.
-    Outbox(OutboxEntry),
 }
 
 /// Opt-in: every row the store keeps, at one moment, so a store can be
@@ -1035,8 +943,7 @@ pub enum ExportRow {
 /// sequence, then its snapshot, then the positions on it by handler, then
 /// the reactors' states on it by reactor, then the dead letters about it in key order ([`DeadLetterKey`]). Then the suspensions in
 /// place, in their order ([`Suspension`]), from a store that keeps them
-/// ([`RuntimeStore`](crate::RuntimeStore)). Then the pending outbox
-/// entries, as [`Outbox::pending`] gives them. The order across streams
+/// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
 /// orders nothing (there is no order across streams: decision 14.35).
 pub trait Export: MaybeSend + MaybeSync {
@@ -1104,7 +1011,7 @@ pub struct Imported {
 /// move), never a repair path.
 ///
 /// - **Empty target only.** A store holding any event, snapshot, position,
-///   reactor's state, dead letter, suspension or outbox entry is refused
+///   reactor's state, dead letter or suspension is refused
 ///   [`StoreError::ImportTargetNotEmpty`], and nothing is written.
 /// - **Atomic.** All of it lands, or none: after any refusal the store is
 ///   still empty. Watchers see one commit, and each stream once.
@@ -1177,9 +1084,6 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn lock_wait(&self) -> Option<std::time::Duration> {
         (**self).lock_wait()
-    }
-    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
-        (**self).outbox()
     }
     fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
         (**self).letter_reads()
@@ -1268,23 +1172,6 @@ impl<T: ReadStore + ?Sized> ReadStore for Arc<T> {
     }
 }
 
-impl<T: Outbox + ?Sized> Outbox for Arc<T> {
-    fn pending(
-        &self,
-        limit: usize,
-    ) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>> + MaybeSend {
-        (**self).pending(limit)
-    }
-
-    fn clear(
-        &self,
-        owner: &str,
-        ids: &[Uuid],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).clear(owner, ids)
-    }
-}
-
 impl<T: Watch + ?Sized> Watch for Arc<T> {
     fn change_token(&self) -> impl Future<Output = Result<ChangeToken, StoreError>> + MaybeSend {
         (**self).change_token()
@@ -1343,7 +1230,3 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         (**self).park_mark(owner, stream)
     }
 }
-
-#[cfg(test)]
-#[path = "store.test.rs"]
-mod tests;

@@ -21,7 +21,7 @@ use angzarr_proto_transport_distributed::v1::StreamCatchUp;
 use crate::v1::{CommandBook, Cover, ReferenceBook};
 use crate::{
     Aggregate, Answer, CatchUpError, EventHandlers, Failure, Handled, HandledSync, Kernel, OnTasks,
-    Outbox, Sampled, Store, StoreError, StreamRef, Telling,
+    Sampled, Store, StoreError, StreamRef, Telling,
 };
 
 /// A kernel and its event handlers, as an application's App runs them, but on
@@ -89,7 +89,7 @@ impl Attended {
     /// beside it, and all that what it commits leads to.
     pub async fn during<S, T>(&self, store: &S, call: impl Future<Output = T>) -> T
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         // Boxed: a call's whole chain is one future.
         let call = Box::pin(call);
@@ -103,19 +103,17 @@ impl Attended {
     }
 
     /// The handlers going on, as at a start, with the streams their waiting
-    /// marks name, and with what they left owed in the outbox, and all that
-    /// leads to.
+    /// marks name, and all that leads to.
     ///
     /// # Errors
     ///
     /// The marks cannot be read.
     pub async fn take_up<S>(&self, store: &S) -> Result<(), StoreError>
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         self.running(store, async |handlers| {
             let mut commits = store.follow();
-            handlers.running.send_owed().await;
             handlers.running.take_up().await?;
             for (name, _) in &handlers.running.running {
                 for (stream, ..) in store.waiting(name).await? {
@@ -137,7 +135,7 @@ impl Attended {
     /// A stream's head cannot be read.
     pub async fn told_of<S>(&self, store: &S, streams: &[Cover]) -> Result<(), StoreError>
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         self.running(store, async |handlers| {
             let mut commits = store.follow();
@@ -154,7 +152,7 @@ impl Attended {
     /// `run` with the event handlers started over `store`, and stopped after.
     async fn running<S, T>(&self, store: &S, run: impl AsyncFnOnce(&Handlers) -> T) -> T
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         let tasks = Tasks::default();
         let conditions = RuntimeConditions::starting();
@@ -183,7 +181,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>>
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.handle::<D, S>(store, book, sampled);
         self.during(store, call).await
@@ -197,7 +195,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>>
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.record::<D, S>(store, book, sampled);
         self.during(store, call).await
@@ -211,7 +209,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>>
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.handle_any(store, book, sampled);
         self.during(store, call).await
@@ -225,7 +223,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>>
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.record_any(store, book, sampled);
         self.during(store, call).await
@@ -240,7 +238,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>>
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.handle_sync(store, book, projectors, sampled);
         self.during(store, call).await
@@ -255,7 +253,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>>
     where
-        S: Store + Outbox + CommitNotify + Clone + 'static,
+        S: Store + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.record_sync(store, book, projectors, sampled);
         self.during(store, call).await
@@ -270,7 +268,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<u64, Failure<Infallible>>
     where
-        S: Store + Outbox + CommitNotify + angzarr_ports::Purge + Clone + 'static,
+        S: Store + CommitNotify + angzarr_ports::Purge + Clone + 'static,
     {
         let call = self.kernel.purge(store, stream, expected, sampled);
         self.during(store, call).await
@@ -290,15 +288,9 @@ impl Attended {
 }
 
 /// A store an operator's calls are made over.
-pub trait Managed:
-    Store + Outbox + ListStreams + Processed + CommitNotify + Clone + 'static
-{
-}
+pub trait Managed: Store + ListStreams + Processed + CommitNotify + Clone + 'static {}
 
-impl<S> Managed for S where
-    S: Store + Outbox + ListStreams + Processed + CommitNotify + Clone + 'static
-{
-}
+impl<S> Managed for S where S: Store + ListStreams + Processed + CommitNotify + Clone + 'static {}
 
 impl std::ops::Deref for Attended {
     type Target = Kernel;

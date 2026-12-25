@@ -10,9 +10,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use angzarr_embedded::{
-    CommitNotify, EventStore, ListStreams, Outbox, Processed, Store, StoreError,
-};
+use angzarr_embedded::{CommitNotify, EventStore, ListStreams, Processed, Store, StoreError};
 
 /// Where an application's streams are kept, by key: an `Arc` of one store
 /// (its key `()`), or the application's own resolver for a store per
@@ -27,12 +25,11 @@ pub trait Stores: Send + Sync {
     /// [`App::shutdown`](crate::App::shutdown). A store that is an angzarr-ports
     /// `DeadLetterStore` keeps the call's dead letters durably. It keeps
     /// the policies' record of what they processed and lists its streams,
-    /// so a resume tells a policy of a stream purged since (decision
+    /// so a catch-up tells a policy of a stream purged since (decision
     /// 14.68).
-    /// `'static`: a medium that refused a write is tested, and what is owed
-    /// resent, on tasks of the host's spawner, which hold the store
-    /// (decision 14.200).
-    type Store: Store + Processed + ListStreams + Outbox + CommitNotify + Send + Sync + 'static;
+    /// `'static`: a medium that refused a write is tested on tasks of the
+    /// host's spawner, which hold the store (decision 14.200).
+    type Store: Store + Processed + ListStreams + CommitNotify + Send + Sync + 'static;
 
     /// The store of `key`, opened (and migrated, backed up first, as every
     /// open of a store does) if it is not open already. Asked once per key:
@@ -50,12 +47,9 @@ pub trait Stores: Send + Sync {
     /// one store's own name ([`EventStore::name`]).
     fn named(&self, key: &Self::Key) -> String;
 
-    /// The keys whose stores the application resumes at start by default
-    /// ([`Kernel::resume`](angzarr_embedded::Kernel::resume)): the outbox
-    /// entries each left unsent. The host may name others, or none
-    /// ([`AppBuilder::resume_at_start`](crate::AppBuilder::resume_at_start)).
-    /// A store opened later is resumed by the application
-    /// ([`App::resume_in`](crate::App::resume_in)).
+    /// The keys whose stores the start opens
+    /// ([`AppBuilder::start`](crate::AppBuilder::start)), in their order. Any
+    /// other is opened by the first call that names its key.
     fn at_start(&self) -> Vec<Self::Key>;
 
     /// Closes the stores this set opened itself, awaited by
@@ -74,13 +68,13 @@ pub trait Stores: Send + Sync {
     }
 }
 
-/// One store for every call, the host's: its key `()`, resumed at start
-/// by default, named by its own name ([`EventStore::name`]), and never
+/// One store for every call, the host's: its key `()`, opened at start,
+/// named by its own name ([`EventStore::name`]), and never
 /// closed by the App (the host keeps a clone and closes it after
 /// [`App::shutdown`](crate::App::shutdown)).
 impl<S> Stores for Arc<S>
 where
-    S: Store + Processed + ListStreams + Outbox + CommitNotify + Send + Sync + 'static,
+    S: Store + Processed + ListStreams + CommitNotify + Send + Sync + 'static,
 {
     type Key = ();
     type Store = Arc<S>;

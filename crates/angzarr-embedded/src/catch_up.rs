@@ -217,7 +217,7 @@ impl Kernel {
         sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError>
     where
-        S: Store + crate::Outbox + ListStreams + Processed,
+        S: Store + ListStreams + Processed,
     {
         self.handler_named(component)?;
         let streams: Vec<Cover> = match scope {
@@ -288,7 +288,7 @@ impl Kernel {
         sampled: &Sampled,
     ) -> Result<StreamCatchUp, CatchUpError>
     where
-        S: Store + crate::Outbox + Processed,
+        S: Store + Processed,
     {
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);

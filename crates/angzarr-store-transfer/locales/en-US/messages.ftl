@@ -9,7 +9,6 @@
 
 store = the store failed: { $cause }
 ledger-not-the-builds = the store's migrations ({ $applied }) are not this build's ({ $build }): export it with the build that wrote it
-pending-outbox = the outbox holds { $entries } pending entries: let the relay deliver them, then export
 undecodable = the { $kind } at { $stream } { $place } does not decode as { $message }: { $ext_err_txt }
 reencoding-differs = the { $kind } at { $stream } { $place } does not re-encode to its stored bytes as { $message }: it holds a field this build does not know
 unresolved-type = the { $kind } at { $stream } { $place } holds a payload of type { $type_url }, which no descriptor names
