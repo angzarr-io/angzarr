@@ -702,3 +702,27 @@ fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
     sound(&store, &ours, nth(2), 3);
     assert_eq!(seen.books(), [vec![0], vec![0], vec![1]]);
 }
+
+/// Why (C-1716, BUS-STUCK-006): the store counts and suspends in its own write,
+/// and the runtime then asks it before it hands anything on. A store over
+/// another that did not pass on what it keeps would have the handler recorded as
+/// suspended and handed every further event, and nobody told.
+#[test]
+fn a_store_over_another_holds_the_handler_that_the_one_underneath_suspended() {
+    let store = Faulted::default();
+    let seen = Sequences::failing_on(0);
+    let settings = Settings::new(Arc::new(projecting(&seen)))
+        .on_retryable(no_retries())
+        .suspend_after(std::num::NonZeroU32::MIN);
+    let kernel = crate::testing::Attended::new(Kernel::new(settings));
+    for account in [1, 2] {
+        use crate::toys::Edit as _;
+        let open = crate::pack(&crate::toys::account::cmd::Open {});
+        let book = crate::toys::command(cover("account", account), open).id(1);
+        let handled = kernel.handle::<Account, _>(&store, book, &at(1)).ready();
+        handled.expect("the commit stands");
+    }
+    let kept = angzarr_ports::RuntimeStore::suspensions(store.memory(), SEEN);
+    assert_eq!(kept.ready().expect("the store's").len(), 1, "by account 1");
+    assert_eq!(seen.books(), [[0]], "nothing of account 2");
+}

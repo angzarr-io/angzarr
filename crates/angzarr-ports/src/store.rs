@@ -472,7 +472,20 @@ pub trait PositionStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
-/// Every base port at once.
+/// Every base port at once, and the runtime's operational state
+/// ([`RuntimeStore`](crate::RuntimeStore)): what a coordinator's store is. A
+/// store without it would have a handler past its limit handed every further
+/// event, with nobody told, so it is none:
+///
+/// ```compile_fail
+/// use angzarr_ports::{EventStore, PositionStore, SnapshotStore, Store};
+///
+/// fn coordinator(_: impl Store) {}
+///
+/// fn over(store: impl EventStore + SnapshotStore + PositionStore) {
+///     coordinator(store)
+/// }
+/// ```
 pub trait Store: EventStore + SnapshotStore + PositionStore {}
 
 impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
