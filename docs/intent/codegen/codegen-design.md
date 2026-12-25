@@ -118,8 +118,16 @@ stream is marked. A fact sent without an id is then known by those fields (Aggre
 cannot be marked so: its caller gives the id. A sensitive field cannot be a part, since its value could be guessed from
 the hash. Changing the marks of a released type is a break: a copy sent before and one sent after would count as two.
 
-**The typed client** gives a caller one function for each command and fact. The caller names the root and the id, and
-may state a sequence for a command. A command's answer is accepted, with its events, or refused, with one of the
+**The typed client** gives a caller one function for each command and fact. The caller names the root, the id and a time
+limit, and may state a sequence for a command. In a language without named arguments, such as Rust, the function gives a
+builder: one step for each field, then the sending. A field that is missing is an error that names it, and nothing is
+sent.
+
+**We prefer builders where a language has no named arguments.** Every value then stands beside its name, so two of the
+same type cannot be swapped unseen, and a message's fields may be reordered. A language with named arguments, such as
+Python or C#, uses those instead.
+
+**The answer.** A command's answer is accepted, with its events, or refused, with one of the
 refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
 error.
 
