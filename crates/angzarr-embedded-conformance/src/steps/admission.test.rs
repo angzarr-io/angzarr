@@ -1,10 +1,9 @@
-//! component_admission.feature's call cut short before its write begins
-//! (C-1124, its dropped call): a call is its caller's own future, the
-//! kernel's `handle_any`, so a caller that gives it up while business code
-//! is still deciding drops the whole step with it, and nothing it would
-//! have written is written. The same command id resent is decided afresh.
-//! The inbox, the stop and the caller's deadline are tagged
-//! (`unbound_component_tasks`).
+//! fact_flow.feature's call cut short before its write begins (C-1124, its
+//! dropped call): a call is its caller's own future, the kernel's
+//! `handle_any`, so a client that gives it up while business code is still
+//! deciding drops the whole step with it, and nothing it would have written
+//! is written. The same command id sent again is decided afresh. The client's
+//! deadline is tagged (`unbound_component_tasks`).
 
 use std::future::Future as _;
 use std::pin::pin;
@@ -13,50 +12,50 @@ use std::task::{Context, Waker};
 
 use angzarr_embedded::Input;
 
-use crate::tests::bind::{done, given, when, Binding, Captures as _};
+use crate::tests::bind::{done, then, when, Binding};
+use crate::tests::messages::{marked, message, nothing_recorded, sends, since_sent};
 use crate::tests::world::Coordinator;
-
-/// The events a stream holds before the scenario, at its head: one created,
-/// the rest added.
-fn history(next_sequence: usize) -> Vec<&'static str> {
-    let added = std::iter::repeat_n("ItemAdded", next_sequence.saturating_sub(1));
-    std::iter::once("OrderCreated")
-        .chain(added)
-        .take(next_sequence)
-        .collect()
-}
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
-    given(
-        r#"^an "(\w+)" aggregate "([\w-]+)" at next_sequence (\d+)$"#,
-        |w, c| {
-            aggregate_at(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    when(r"^the caller drops the call$", |w, _| {
+    when(r"^the client drops the call$", |w, _| {
         drops_the_call(w);
         done()
     }),
+    then(r"^the client is answered nothing$", |w, _| {
+        assert!(w.handled.is_empty(), "{:?}", w.handled);
+        done()
+    }),
+    then(
+        r"^the command records nothing, even when business logic then answers it$",
+        |w, _| {
+            w.business("order").every(|answer| answer.stall = false);
+            nothing_recorded(w);
+            done()
+        },
+    ),
+    then(
+        r"^sent again with the same id, it is decided afresh, its ItemAdded event recorded at sequence 3 with delivery APPLIED$",
+        |w, _| {
+            Box::pin(async move {
+                let message = w.said.message.clone().expect("the message");
+                sends(w, message).await;
+                assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+                assert_eq!(since_sent(w), [("ItemAdded".to_string(), 3)]);
+            })
+        },
+    ),
 ];
 
-fn aggregate_at(w: &mut Coordinator, aggregate: String, name: String, next_sequence: usize) {
-    w.aggregate(&aggregate);
-    let cover = w.cover(&aggregate, &name);
-    w.write(&cover, &history(next_sequence));
-    w.speak_of_stream(cover);
-}
-
-/// The caller's call, its first poll run to where it waits on business
-/// code, then dropped by its caller.
+/// The client's call, its first poll run to where it waits on business
+/// code, then dropped by its client.
 fn drops_the_call(w: &mut Coordinator) {
-    w.begin();
-    let input = w.pending.pop().expect("a call to drop");
-    let Input::Command(book) = input.clone() else {
+    let cover = w.order();
+    let input = message(w, "a client's AddItem command", &cover, None);
+    marked(w, &input);
+    let Input::Command(book) = input else {
         panic!("a command, not {input:?}");
     };
-    let aggregate = book.cover.as_ref().expect("a cover").aggregate.clone();
     let registry = Arc::new(w.registry());
     let sampled = w.next_sample();
     let store = w.store.clone();
@@ -70,11 +69,6 @@ fn drops_the_call(w: &mut Coordinator) {
             "answered before business code: {polled:?}"
         );
     }
-    let delivered = w.business(&aggregate).delivered();
-    assert_eq!(
-        delivered.len(),
-        1,
-        "business code still deciding: {delivered:?}"
-    );
-    w.dropped.push(input);
+    let delivered = w.business("order").delivered();
+    assert_eq!(delivered.len(), 1, "business code decides: {delivered:?}");
 }

@@ -470,7 +470,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0786#8", UNBOUND),
     ("C-0786#9", UNBOUND),
     ("C-1124#1", UNBOUND_COMPONENT_TASKS),
-    ("C-1124#2", UNBOUND),
     ("C-1530", UNBOUND),
     ("C-0518", UNBOUND),
     ("C-2280", PENDING_PURGE),

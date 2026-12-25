@@ -161,9 +161,6 @@ pub(crate) struct Coordinator {
     /// How the kernel's store is served to a client's queries, and what
     /// they were answered.
     pub(crate) queried: crate::tests::queries::Queried,
-    /// The inputs whose callers dropped their calls before an answer, in
-    /// order.
-    pub(crate) dropped: Vec<Input>,
     /// The projectors a scenario's Givens register, each doing what they
     /// say.
     pub(crate) projecting: Vec<crate::tests::projecting::Projecting>,
@@ -425,7 +422,6 @@ impl Coordinator {
             subscribed: None,
             listing: None,
             queried: Default::default(),
-            dropped: Vec::new(),
             projecting: Vec::new(),
             caught: Default::default(),
             configured: Default::default(),
