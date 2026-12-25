@@ -231,8 +231,13 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
     };
     let panics = |_: &crate::v1::Cover| panic!("the callback panics");
     type Callback = fn(&crate::v1::Cover) -> Vec<crate::angzarr_router::cpb::Output>;
-    let callbacks: [(Callback, u32); 2] = [(bare, 1), (panics, 3)];
-    for (callback, times) in callbacks {
+    let callbacks: [(Callback, u32, bool); 4] = [
+        (bare, 1, false),
+        (panics, 3, false),
+        (bare, 1, true),
+        (panics, 3, true),
+    ];
+    for (callback, times, reactor) in callbacks {
         let to = |value, _: &crate::v1::Cover| {
             vec![
                 notes("stock", 7, value),
@@ -242,6 +247,7 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
         };
         let rule = Rule::new((POLICY, "order"), to);
         let rule = rule.refused(move |_| callback(&cover("order", 1)));
+        let rule = if reactor { rule.reactor() } else { rule };
         let world = World::usual([rule]);
         world.desk.answers(&cover("stock", 8), [Does::Refuses; 3]);
         let live = world.started().await;

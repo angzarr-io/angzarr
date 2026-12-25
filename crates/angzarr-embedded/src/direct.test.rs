@@ -302,6 +302,15 @@ impl Rule {
         Ok(caused_by(outputs, page.sequence.unwrap_or_default()))
     }
 
+    /// What it makes of a command that came back.
+    fn told(&self, refused: &RefusedCommand) -> cpb::HandleRefusalResponse {
+        let (_, page) = page_of(refused.trigger.as_ref());
+        cpb::HandleRefusalResponse {
+            outputs: caused_by((self.refused)(refused), page.sequence.unwrap_or_default()),
+            state: None,
+        }
+    }
+
     pub(super) fn refused(
         self,
         refused: impl Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync + 'static,
@@ -340,13 +349,7 @@ impl PolicyService for Rule {
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
     {
-        let (_, page) = page_of(req.trigger.as_ref());
-        let outputs = caused_by((self.refused)(req), page.sequence.unwrap_or_default());
-        let state = None;
-        Box::pin(std::future::ready(Ok(cpb::HandleRefusalResponse {
-            outputs,
-            state,
-        })))
+        Box::pin(std::future::ready(Ok(self.told(req))))
     }
 }
 
@@ -361,6 +364,16 @@ impl cpb::ReactorService for Rule {
             let state = None;
             Ok(cpb::ReactorResponse { outputs, state })
         })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        req: &'a cpb::ReactorRefusal,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
+    {
+        let refused = req.refusal.as_ref().expect("the refused command");
+        Box::pin(std::future::ready(Ok(self.told(refused))))
     }
 
     fn verdict<'a>(
