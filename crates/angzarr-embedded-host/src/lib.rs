@@ -87,7 +87,6 @@ mod open;
 pub mod output;
 mod owed;
 pub mod probe;
-mod readiness;
 pub mod remote;
 pub mod report;
 pub mod rpc;

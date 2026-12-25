@@ -117,14 +117,13 @@ use prost_types::Timestamp;
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::{CommitNotify, Follower, Touched};
-use crate::readiness::{LetterCount, LetterCounts};
 use crate::runtime_store::Suspension;
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
     ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, Park, ParkMark, Position, PositionStore, Processed, ReactorState, ReadStore,
-    ReadUnit, ReadUntilTime, StateWrite, Store, Waiting, Watch, Write, Written, NO_ORIGIN,
+    OutboxEntry, Park, Position, PositionStore, Processed, ReactorState, ReadStore, ReadUnit,
+    ReadUntilTime, StateWrite, Store, Waiting, Watch, Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -3839,122 +3838,6 @@ pub fn sent_letter(
     letter
 }
 
-/// Why: a handler's readiness counts its unreplayed letters from what the
-/// store keeps, never from a counter beside it (decision 14.159): every
-/// letter kept, on every stream and edition, counts once, a receiver's
-/// against its `source_component` and a sent command's against its sender,
-/// never against the aggregate that could not take it.
-pub async fn letter_counts_tally_every_kept_letter_by_receiver_and_sender<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    assert_eq!(
-        store.letter_counts().await,
-        Ok(LetterCounts::default()),
-        "none kept"
-    );
-    let (a, b) = (main_stream("order", 1), main_stream("order", 2));
-    let e = edition_stream("order", 1, "what-if");
-    put_dead_letters(
-        &store,
-        &[
-            dead_letter(a, DeadLetterAt::Sequence(1), "summary", 1),
-            dead_letter(a, DeadLetterAt::Sequence(2), "summary", 2),
-            dead_letter(b, DeadLetterAt::Sequence(0), "summary", 3),
-        ],
-    )
-    .await;
-    put_dead_letters(
-        &store,
-        &[dead_letter(e, DeadLetterAt::Sequence(1), "summary", 4)],
-    )
-    .await;
-    put_dead_letters(
-        &store,
-        &[dead_letter(a, DeadLetterAt::Sequence(1), "auditor", 5)],
-    )
-    .await;
-    let sent = sent_letter(b, DeadLetterAt::Command(command(1)), "order", "to-order");
-    put_dead_letters(&store, &[sent]).await;
-    let counts = store.letter_counts().await.unwrap();
-    let receiver = |n| LetterCount {
-        unreplayed_letters: n,
-        undelivered_outputs: 0,
-    };
-    assert_eq!(
-        counts.of("summary"),
-        receiver(4),
-        "every stream and edition"
-    );
-    assert_eq!(counts.of("auditor"), receiver(1), "each component its own");
-    let sender = LetterCount {
-        unreplayed_letters: 0,
-        undelivered_outputs: 1,
-    };
-    assert_eq!(counts.of("to-order"), sender, "the sender's");
-    assert_eq!(
-        counts.of("order"),
-        LetterCount::default(),
-        "never the destination's"
-    );
-}
-
-/// `summary`'s letters as receiver, as `store` counts them.
-async fn summary_letters<S: DeadLetterStore>(store: &S) -> u64 {
-    let counts = store.letter_counts().await.unwrap();
-    counts.of("summary").unreplayed_letters
-}
-
-/// Why: a letter stops counting once it is gone (deleted or drained), so
-/// a handler whose letters are all removed reports no DEGRADED: a count
-/// that kept a removed letter would leave it degraded for good, and one
-/// that counted a letter raised again under its key twice would never
-/// clear.
-pub async fn a_letter_removed_drained_or_raised_again_counts_as_kept<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let (a, b) = (main_stream("order", 1), main_stream("order", 2));
-    let kept = [
-        dead_letter(a, DeadLetterAt::Sequence(1), "summary", 1),
-        dead_letter(a, DeadLetterAt::Sequence(2), "summary", 2),
-        dead_letter(b, DeadLetterAt::Sequence(0), "summary", 3),
-    ];
-    put_dead_letters(&store, &kept).await;
-    put_dead_letters(
-        &store,
-        &[dead_letter(a, DeadLetterAt::Sequence(1), "summary", 9)],
-    )
-    .await;
-    assert_eq!(
-        summary_letters(&store).await,
-        3,
-        "a letter raised again under its key is not counted again"
-    );
-    let removed = store.remove_dead_letters(&[kept[0].key().unwrap()]).await;
-    assert_eq!(removed, Ok(1));
-    assert_eq!(
-        summary_letters(&store).await,
-        2,
-        "a removed letter no longer counts"
-    );
-    store.drain_dead_letters(b).await.unwrap();
-    assert_eq!(
-        summary_letters(&store).await,
-        1,
-        "a drained letter no longer counts"
-    );
-    store
-        .remove_dead_letters(&[kept[1].key().unwrap()])
-        .await
-        .unwrap();
-    assert_eq!(
-        store.letter_counts().await,
-        Ok(LetterCounts::default()),
-        "all gone"
-    );
-}
-
 /// The ids of `kept`, in its order.
 fn ids_of(kept: &[KeptLetter]) -> Vec<LetterId> {
     kept.iter().map(|kept| kept.id).collect()
@@ -4098,16 +3981,7 @@ where
     let kept = ids_of(&every_kept(&store).await);
     assert_eq!(kept.len(), 3, "the first kept once: {kept:?}");
     let both = vec![parked, kept[2]];
-    assert_eq!(store.park_mark("summary", s).await, Ok(both.clone()));
-    assert_eq!(
-        store.park_marks("summary").await,
-        Ok(vec![ParkMark {
-            stream: s.to_cover(),
-            letters: both,
-        }]),
-        "every stream parked, with its mark"
-    );
-    assert_eq!(store.park_marks("auditor").await, Ok(vec![]));
+    assert_eq!(store.park_mark("summary", s).await, Ok(both));
 }
 
 /// An ingester's letter about a record of its feed: at the no-origin place
@@ -4366,7 +4240,6 @@ where
     assert_eq!(store.park_mark("summary", s).await, Ok(ids[1..].to_vec()));
     store.drain_dead_letters(s).await.unwrap();
     assert_eq!(store.park_mark("summary", s).await, Ok(vec![]), "drained");
-    assert_eq!(store.park_marks("summary").await, Ok(vec![]), "released");
 }
 
 /// Q5 (owner, 2026-10-31): a dead letter lands in the same atomic write
@@ -6622,8 +6495,6 @@ macro_rules! store_contract {
             a_dead_letter_on_a_malformed_stream_refuses_its_write,
             a_write_wrong_in_its_letter_and_another_way_is_refused_alike_by_every_store,
             a_write_holding_another_components_letter_is_refused,
-            letter_counts_tally_every_kept_letter_by_receiver_and_sender,
-            a_letter_removed_drained_or_raised_again_counts_as_kept,
             a_store_keeping_dead_letters_offers_their_reads,
             kept_letters_are_listed_store_wide_in_id_order,
             a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,

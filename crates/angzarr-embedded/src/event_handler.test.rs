@@ -23,7 +23,7 @@ use crate::angzarr_router::Deadline;
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, ledger, ledger_root, no_retries, nth, registry, Account, Named};
 use crate::v1::{Cover, EventBook, EventPage, RuntimeCondition};
-use crate::{Kernel, OnHandlerFailure, OnRetryable, Registry, Settings};
+use crate::{Kernel, OnRetryable, Registry, Settings};
 
 pub(crate) const POLICY: &str = "scripted-policy";
 pub(crate) const PROJECTOR: &str = "scripted-view";
@@ -433,37 +433,6 @@ async fn an_undecodable_event_pauses_its_stream() {
         assert_eq!(hub.tell(&key(), 1).await, Turned::Paused, "{name}");
         assert_eq!(world.letters().len(), 1);
     }
-}
-
-/// Why: a handler halted by its parked streams stops on every stream, and an
-/// event that comes meanwhile must be found by the release.
-#[tokio::test(start_paused = true)]
-async fn a_halted_handler_goes_on_everywhere_once_it_is_released() {
-    let view = Scripted::failing([bug()]);
-    let world = World::projecting_so(&view, |settings| {
-        settings.on_handler_failure(OnHandlerFailure::Halt)
-    });
-    let hub = world.hub(PROJECTOR);
-    world.commit(1).await;
-    assert_eq!(hub.tell(&key(), 1).await, Turned::Paused);
-    let other = crate::toys::cover("account", 2);
-    let opens = crate::toys::command(other.clone(), crate::Payload::to_any(&open()));
-    let when = at(9);
-    let opened = (world.kernel).handle::<Account, _>(&*world.store, opens, &when);
-    crate::toys::accepted(opened.await.expect("handled"));
-    let stream = StreamKey::try_from(&other).expect("a stream");
-    assert_eq!(hub.tell(&stream, 1).await, Turned::Paused);
-
-    world.delete(&world.letters()[0]).await;
-    hub.take_up().await.expect("the marks are read");
-    hub.quiet().await;
-    for stream in [&account(), &other] {
-        assert_eq!(position(&*world.store, PROJECTOR, stream), 1);
-    }
-}
-
-fn open() -> crate::toys::AccountCmd {
-    crate::toys::AccountCmd::Open
 }
 
 /// Why: a disk that takes no writes would fail every step at its end, after

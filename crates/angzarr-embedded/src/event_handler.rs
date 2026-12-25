@@ -10,12 +10,11 @@
 //!   ([`Settings::on_retryable`](crate::Settings::on_retryable)), and then is
 //!   the hub's: the stream is held, marked, and tried again for as long as it
 //!   takes. No letter is written.
-//! - **Any other** is dead-lettered and follows the handler's failure setting
-//!   ([`OnHandlerFailure`](crate::OnHandlerFailure)), an event that does not
-//!   decode among them. Where that parks the stream, the letter, the park and
-//!   the reason beside the position are one write.
-//! - **A stream it is parked on, or any while it is halted**, is not handed
-//!   to it. Both are read from the store at each turn.
+//! - **Any other** is dead-lettered and parks the stream, an event that does
+//!   not decode among them: the letter, the park and the reason beside the
+//!   position are one write.
+//! - **A stream it is parked on** is not handed to it, read from the store at
+//!   each turn.
 //! - **While the store takes no writes** (`UNWRITABLE`) no step begins
 //!   ([`EventHandler::paused_by`]).
 //!
@@ -26,7 +25,9 @@ use std::sync::Arc;
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
 use angzarr_bus::{Failed, Fault, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{BoxFuture, Codec, Message, Opaque, Outbox, Page, Park, PositionKey, Write};
+use angzarr_ports::{
+    BoxFuture, Codec, Message, Opaque, Outbox, Page, Park, PositionKey, StreamRef, Write,
+};
 use angzarr_proto::v1::{angzarr_dead_letter::Payload, Cover, EventBook, EventPage};
 use angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_router::error::{Code, CodedError};
@@ -130,19 +131,6 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             status: why.status,
             outcome,
         }));
-    }
-
-    /// Its halt gauged as the park marks have it: a run that starts halted is
-    /// told of by no letter.
-    pub(crate) async fn gauge_halt(&self) -> Result<(), StoreError> {
-        let none = CallLetters::new(self.kernel.settings().dead_letters(), None);
-        let mut port = self.kernel.port(&*self.store, &none);
-        let parked = port.held_streams(self.name(), &self.sources).await?;
-        if !parked.is_empty() {
-            let halted = self.kernel.halted(self.name(), parked.len());
-            (self.kernel.measured_by()).handler_halted(self.name(), halted);
-        }
-        Ok(())
     }
 
     /// Its registered name.
@@ -305,9 +293,6 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             let why = fault_of_kernel(&error);
             let at = (&book.stream, Some(first));
             self.failed(at, why, Outcome::DeadLettered);
-            let none = CallLetters::new(self.kernel.settings().dead_letters(), None);
-            let mut port = self.kernel.port(&*self.store, &none);
-            self.kernel.alert_halted(&mut port, name).await;
         }
         self.landed(wrote, Handled::Parked)
     }
@@ -369,11 +354,16 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         if at.next >= next {
             return Ok(Some(Handled::To { next, answer: None }));
         }
+        Ok(self.parked(stream).await?.then_some(Handled::Parked))
+    }
+
+    /// Whether `stream` is parked for it: its park mark names a letter
+    /// (decision 14.168). Never, on a store that keeps no letters.
+    async fn parked(&self, stream: StreamRef<'_>) -> Result<bool, StoreError> {
         let Some(letters) = self.store.letter_reads() else {
-            return Ok(None);
+            return Ok(false);
         };
-        let parked = angzarr_ports::parked(letters, handler, stream).await?;
-        Ok(parked.then_some(Handled::Parked))
+        Ok(!letters.park_mark(self.name(), stream).await?.is_empty())
     }
 
     /// Send what it left owed in the outbox before this run: a crash between
@@ -422,7 +412,7 @@ impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
     }
 
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
-        Box::pin((self.kernel).stopped(&*self.store, self.name(), stream.cover()))
+        Box::pin(self.parked(stream.at()))
     }
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {

@@ -16,7 +16,7 @@ use crate::event_handler::tests::{
 use crate::toys::prelude::*;
 use crate::toys::{at, ledger_root, nth, registry};
 use crate::v1::Cover;
-use crate::{KernelError, OnHandlerFailure};
+use crate::KernelError;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -302,32 +302,4 @@ async fn a_stop_waits_for_no_disk() {
     let pending = stopped.expect("it ends");
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert!(view.handed().is_empty());
-}
-
-/// Why: a halt is told of when it begins, by a letter written then. A process
-/// that starts with its handler halted writes none, and an alert on the gauge
-/// would clear at every restart though nothing goes on.
-#[tokio::test(start_paused = true)]
-async fn a_run_that_starts_halted_gauges_it() {
-    let recorder = Arc::new(angzarr_ports::metrics::Recorder::new());
-    let view = Scripted::failing([bug()]);
-    let metrics = Arc::clone(&recorder);
-    let world = World::projecting_so(&view, |settings| {
-        settings
-            .on_handler_failure(OnHandlerFailure::Halt)
-            .metrics(metrics)
-    });
-    let handlers = world.running().await;
-    world.commit(1).await;
-    handlers.quiet().await;
-    handlers.shutdown(Duration::ZERO).await;
-    let gauged = recorder.measures().len();
-
-    let _again = world.running().await;
-    let since = recorder.measures().split_off(gauged);
-    let halted = angzarr_ports::metrics::Measure::HandlerHalted {
-        component: PROJECTOR.to_string(),
-        halted: true,
-    };
-    assert_eq!(since, [halted]);
 }

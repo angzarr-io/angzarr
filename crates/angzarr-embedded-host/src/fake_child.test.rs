@@ -299,8 +299,6 @@ pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentCon
         ]),
         inherit_env: false,
         expose: Default::default(),
-        on_handler_failure: None,
-        park_bound: None,
     }
 }
 
@@ -440,7 +438,6 @@ pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
             in_memory: true,
             ..Default::default()
         },
-        handlers: Default::default(),
         retry: Default::default(),
         components: aggregates,
         supervision: Supervision {

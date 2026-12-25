@@ -22,8 +22,7 @@ use crate::toys::prelude::*;
 use crate::v1::event_meta::Causation;
 use crate::v1::{command_cause, CommandBook, EventMeta, EventRef, Produced, Sequence};
 use crate::{
-    ids, Failure, Kernel, KernelError, MemoryDeadLetters, OnHandlerFailure, Payload, Recovery,
-    Step, StepError,
+    ids, Failure, Kernel, KernelError, MemoryDeadLetters, Payload, Recovery, Step, StepError,
 };
 
 use crate::toys::{
@@ -1039,40 +1038,13 @@ fn a_policys_error_dead_letters_its_step_and_parks_its_stream() {
     assert_eq!(mark.ready().unwrap().len(), 1, "parked by its letter");
 }
 
-/// What a kernel does with an event handler's failure unless told
-/// otherwise (decision 14.163): it parks the stream, PARK, and halts the
-/// handler past 100 parked streams; the application's setting is every
-/// handler's but one given its own. Guards a default that halts, and one handler's setting leaking to another.
-#[test]
-fn a_kernel_parks_a_handlers_failure_by_default() {
-    let registry = Arc::new(registry());
-    let log = Arc::new(MemoryDeadLetters::new());
-    let park = crate::FailureSetting::default();
-    assert_eq!(park.mode, OnHandlerFailure::Park);
-    assert_eq!(park.park_bound.get(), 100);
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).log_with(log.clone()),
-    ));
-    assert_eq!(kernel.failure_setting("unlucky"), park);
-    let halt = crate::FailureSetting {
-        mode: OnHandlerFailure::Halt,
-        park_bound: std::num::NonZeroU32::new(3).unwrap(),
-    };
-    let own = crate::HandlerFailures::new().component("unlucky", halt);
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).handler_failures(own.clone()),
-    ));
-    assert_eq!(kernel.failure_setting("unlucky"), halt);
-    assert_eq!(kernel.failure_setting("other").mode, OnHandlerFailure::Park);
-}
-
-/// Under [`OnHandlerFailure::Park`], a policy's error is still dead-lettered
+/// A policy's error is dead-lettered
 /// and reported as the policy's bug, INTERNAL, but the policy's
 /// position stays at the trigger and its letter parks the stream
 /// (decision 14.163): a resume hands the parked trigger nothing again, no
 /// second run and no second letter, until an operator clears the letter.
 #[test]
-fn under_park_a_policys_error_parks_its_stream() {
+fn a_policys_error_parks_its_stream() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
@@ -1080,9 +1052,7 @@ fn under_park_a_policys_error_parks_its_stream() {
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Park),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
     let store = MemoryStore::new();
@@ -1125,12 +1095,11 @@ fn deposit_to(n: u128, cents: i64) -> CommandBook {
     command(cover("account", n), AccountCmd::Deposit(cents).to_any()).id(3)
 }
 
-/// Accounts 1 to 3 opened and [`Unlucky`] caught up on each, on a kernel
-/// doing `setting` with a park bound of `bound`; accounts 1 and 2 then
-/// handed an unlucky deposit each (each the policy's failure where it
+/// Accounts 1 to 3 opened and [`Unlucky`] caught up on each; accounts 1 and
+/// 2 then handed an unlucky deposit each (each the policy's failure where it
 /// runs), and account 3 a lucky one. Whether the policy ran on account
 /// 3's (its ledger record written, its position past it), and the letters.
-fn after_two_parked(setting: OnHandlerFailure, bound: u32) -> (bool, Arc<MemoryDeadLetters>) {
+fn after_two_parked() -> (bool, Arc<MemoryDeadLetters>) {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
@@ -1138,10 +1107,7 @@ fn after_two_parked(setting: OnHandlerFailure, bound: u32) -> (bool, Arc<MemoryD
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(setting)
-            .park_bound(std::num::NonZeroU32::new(bound).unwrap()),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
     let store = MemoryStore::new();
@@ -1159,7 +1125,7 @@ fn after_two_parked(setting: OnHandlerFailure, bound: u32) -> (bool, Arc<MemoryD
         cover("account", 1),
         "account 1: the policy's failure"
     );
-    // Account 2's fails too, unless its handler is halted already.
+    // Account 2's fails too.
     let _second = kernel
         .handle::<Account, _>(&store, deposit_to(2, 13), &at(30))
         .ready();
@@ -1175,175 +1141,24 @@ fn after_two_parked(setting: OnHandlerFailure, bound: u32) -> (bool, Arc<MemoryD
     (ran, log)
 }
 
-/// Decision 14.163: under PARK a handler's failure holds only its stream,
-/// so a handler with parked streams within its park bound still handles
+/// Decision 14.163: a handler's failure holds only its stream,
+/// so a handler with parked streams still handles
 /// every other stream. Guards a park that stops the whole handler.
 #[test]
-fn under_park_within_its_bound_a_handler_runs_its_other_streams() {
-    let (ran, log) = after_two_parked(OnHandlerFailure::Park, 2);
-    assert!(ran, "two parked streams, a bound of two: still running");
+fn a_handler_with_parked_streams_runs_its_other_streams() {
+    let (ran, log) = after_two_parked();
+    assert!(ran, "two parked streams: still running");
     assert_eq!(log.letters().len(), 2, "one letter per parked stream");
 }
 
-/// Decision 14.163: under PARK a handler whose parked streams exceed its
-/// park bound HALTs: it handles no stream, including one that never
-/// failed. Guards the bound never reached, a bad deploy parking every
-/// stream one by one.
-#[test]
-fn under_park_past_its_bound_a_handler_halts_on_every_stream() {
-    let (ran, log) = after_two_parked(OnHandlerFailure::Park, 1);
-    assert!(!ran, "two parked streams past a bound of one: halted");
-    assert_eq!(log.letters().len(), 2, "the halt letters nothing more");
-}
-
-/// Decision 14.163: under HALT a handler's first failure halts it: the
-/// first stream is parked, and the handler handles no stream after it,
-/// whatever the park bound. Guards HALT taken as PARK.
-#[test]
-fn under_halt_a_handlers_first_failure_stops_it_on_every_stream() {
-    let (ran, log) = after_two_parked(OnHandlerFailure::Halt, 100);
-    assert!(!ran, "halted at its first failure");
-    assert_eq!(
-        log.letters().len(),
-        1,
-        "the second stream's failure is never reached: {:?}",
-        log.lines()
-    );
-}
-
-/// Decision 14.176 (C-1206, C-1207): one halt rule, running and at a
-/// restart. Over the same park marks a running kernel, which saw the
-/// failures and the release, and a fresh one, a restart, stop the same
-/// delivery: both halted with two streams parked past a bound of one,
-/// both running with one. Guards a halt kept in a running runtime's
-/// memory, which a restart cannot keep, so the two disagree.
-#[test]
-fn a_restart_and_a_running_runtime_agree_on_a_halt() {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(Unlucky).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let bound = std::num::NonZeroU32::new(1).unwrap();
-    let kernel = || {
-        crate::testing::Attended::new(Kernel::new(
-            Settings::new(registry.clone())
-                .log_with(log.clone())
-                .on_handler_failure(OnHandlerFailure::Park)
-                .park_bound(bound),
-        ))
-    };
-    let running = kernel();
-    let store = MemoryStore::new();
-    for n in 1..=3 {
-        opened(&store, &plain, n, 0);
-        crate::toys::caught_up(&store, &registry, &cover("account", n));
-    }
-    for n in 1..=2 {
-        let failed = (running.handle::<Account, _>(&store, deposit_to(n, 13), &at(30))).ready();
-        assert!(failed.is_ok(), "the call's own decision: {failed:?}");
-    }
-    let third = cover("account", 3);
-    let stops = |kernel: &crate::testing::Attended| {
-        (kernel.stopped(&store, "unlucky", &third)).ready().unwrap()
-    };
-    assert_eq!(
-        (stops(&running), stops(&kernel())),
-        (true, true),
-        "two parked"
-    );
-
-    let first = cover("account", 1);
-    let kept = crate::DeadLetterStore::dead_letters(&store, sref(&first));
-    let kept = kept.ready().unwrap();
-    let keys: Vec<_> = kept.iter().map(|l| l.key().unwrap()).collect();
-    let removed = crate::DeadLetterStore::remove_dead_letters(&store, &keys).ready();
-    assert_eq!(removed, Ok(1));
-    assert_eq!(
-        (stops(&running), stops(&kernel())),
-        (false, false),
-        "one parked, within the bound: running and restarted alike"
-    );
-}
-
-/// Decision 14.163: each event handler follows its own failure setting.
-/// The application parks, one policy is set to HALT: its first failure halts
-/// it, where the application's bound is far off. Guards
-/// a per-handler setting ignored for the application's.
-#[test]
-fn a_handlers_own_setting_overrides_the_applications() {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(Unlucky).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let halt = crate::FailureSetting {
-        mode: OnHandlerFailure::Halt,
-        park_bound: crate::DEFAULT_PARK_BOUND,
-    };
-    let own = crate::HandlerFailures::new().component("unlucky", halt);
-    let reports = crate::toys::Reports::new();
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .handler_failures(own.clone()),
-    ))
-    .told(reports.told());
-    let store = MemoryStore::new();
-    opened(&store, &plain, 1, 0);
-    crate::toys::caught_up(&store, &registry, &cover("account", 1));
-    let held = position(&store, "unlucky", &cover("account", 1));
-    let failed = kernel
-        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
-        .ready();
-    let failed = reported(failed, &reports, "unlucky");
-    assert_eq!(
-        failed.outcome,
-        angzarr_bus::Outcome::DeadLettered,
-        "the policy's failure"
-    );
-    assert_eq!(
-        position(&store, "unlucky", &cover("account", 1)),
-        held,
-        "held at the trigger"
-    );
-    assert!(kernel.halted("unlucky", 1));
-}
-
-/// Whether a kernel halts a handler with a given number of parked streams
-/// (what a host reports as HALTED): under PARK past its
-/// bound, under HALT at the first, each asked of a fresh kernel, the halt
-/// a function of the count alone (decision 14.176). Guards the halt and the
-/// readiness a host reports disagreeing at the bound.
-#[test]
-fn a_kernels_halt_follows_its_setting_and_bound() {
-    let registry = Arc::new(registry());
-    let bound = std::num::NonZeroU32::new(2).unwrap();
-    let halts = |setting| -> Vec<bool> {
-        (0..=3)
-            .map(|parked| {
-                Kernel::new(
-                    Settings::new(registry.clone())
-                        .on_handler_failure(setting)
-                        .park_bound(bound),
-                )
-                .halted("unlucky", parked)
-            })
-            .collect()
-    };
-    assert_eq!(halts(OnHandlerFailure::Park), [false, false, false, true]);
-    assert_eq!(halts(OnHandlerFailure::Halt), [false, true, true, true]);
-}
-
-/// Under [`OnHandlerFailure::Park`], a policy's refusal answer that fails is
-/// still dead-lettered as the policy's bug, and its letter, keyed by the
+/// A policy's refusal answer that fails is dead-lettered as the policy's bug, and its letter, keyed by the
 /// refused command's id, parks the trigger's stream all the same (decision
 /// 14.168: PARK is state, never read from how a letter is keyed). The
 /// policy's position moved past the trigger with its outbox write, before
 /// the command was sent and refused (decision 14.118): the park mark, not
 /// the position, holds the stream.
 #[test]
-fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
+fn a_policys_refusal_answer_error_parks_its_stream() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(UnansweringBookkeeping).unwrap();
@@ -1351,9 +1166,7 @@ fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Park),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
     let store = MemoryStore::new();
@@ -2823,28 +2636,10 @@ fn record_at(root: crate::v1::Uuid) -> cpb::Output {
 /// What the kernel refuses `answer`'s outputs with, as a policy of the
 /// account's opening, nothing delivered: the
 /// trigger dead-lettered under the refusal's key and args, as reported,
-/// and the position at the trigger, as the default setting says.
-fn unchecked_refusal(answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>) -> Refusal {
-    unchecked_refusal_under(OnHandlerFailure::Park, answer)
-}
-
-/// A refusal of a policy's answer, as its letter keeps it: its key and its
-/// args as text.
-struct Refusal {
-    code: String,
-    extras: std::collections::BTreeMap<String, String>,
-    /// The status the bus reported it under.
-    status: Option<angzarr_proto::google::rpc::Code>,
-}
-
-/// [`unchecked_refusal`] under `setting`: the position at the trigger under
-/// either. The refusal
+/// and the position at the trigger. The refusal
 /// is the policy's bug, never the opening's caller's: the bus reports it
 /// INTERNAL, and its letter keeps its key and args.
-fn unchecked_refusal_under(
-    setting: OnHandlerFailure,
-    answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
-) -> Refusal {
+fn unchecked_refusal(answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>) -> Refusal {
     let mut registry = registry();
     registry
         .component_policy(Unchecked::answering(answer))
@@ -2854,9 +2649,7 @@ fn unchecked_refusal_under(
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
     crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(setting),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -2889,13 +2682,22 @@ fn unchecked_refusal_under(
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
         0,
-        "the position stays at the trigger, {setting:?}"
+        "the position stays at the trigger"
     );
     Refusal {
         code: reason.code.clone(),
         extras: reason.flat_args().into_iter().collect(),
         status: failed.status,
     }
+}
+
+/// A refusal of a policy's answer, as its letter keeps it: its key and its
+/// args as text.
+struct Refusal {
+    code: String,
+    extras: std::collections::BTreeMap<String, String>,
+    /// The status the bus reported it under.
+    status: Option<angzarr_proto::google::rpc::Code>,
 }
 
 /// An output names the handed event that caused it (decision 14.141): one
@@ -3083,25 +2885,20 @@ fn a_policys_output_it_does_not_list_in_its_sends_refuses_its_whole_answer() {
 
 /// An undeclared output is the policy's bug (policies.md section 2, the
 /// UNDECLARED_OUTPUT reason key), so its position stays at its trigger as
-/// at every policy bug's, under PARK and HALT.
+/// at every policy bug's.
 #[test]
 fn an_undeclared_output_holds_the_position_at_its_trigger() {
-    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let refused = unchecked_refusal_under(setting, |_| {
-            let recorded = crate::pack(&ledger::Recorded {
-                source_sequence: 0,
-                cents: 1,
-            });
-            vec![crate::angzarr_router::policy::command(
-                Some(ledger_root()),
-                recorded,
-            )]
+    let refused = unchecked_refusal(|_| {
+        let recorded = crate::pack(&ledger::Recorded {
+            source_sequence: 0,
+            cents: 1,
         });
-        assert_eq!(
-            refused.code, "ANGZARR_REASON_UNDECLARED_OUTPUT",
-            "{setting:?}"
-        );
-    }
+        vec![crate::angzarr_router::policy::command(
+            Some(ledger_root()),
+            recorded,
+        )]
+    });
+    assert_eq!(refused.code, "ANGZARR_REASON_UNDECLARED_OUTPUT");
 }
 
 /// A policy answers the very stream that triggered it: the account's
@@ -3267,13 +3064,13 @@ fn a_policys_fact_of_no_handlers_type_is_the_policys_bug_and_its_trigger_dead_le
     );
 }
 
-/// Under [`OnHandlerFailure::Park`], a bad fact that is the first of two
+/// A bad fact that is the first of two
 /// outputs parks the stream at the trigger even once the second is
 /// delivered (decision 14.163): the position is decided after every
 /// output, and the sender's own failure holds it. Guards the bad fact
 /// passed by the later output's write, which would carry the position.
 #[test]
-fn under_park_a_bad_fact_before_a_delivered_output_parks_its_stream() {
+fn a_bad_fact_before_a_delivered_output_parks_its_stream() {
     let mut registry = registry();
     registry
         .component_policy(Unchecked::answering(|source| {
@@ -3300,8 +3097,7 @@ fn under_park_a_bad_fact_before_a_delivered_output_parks_its_stream() {
     let failed = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries())
-            .on_handler_failure(OnHandlerFailure::Park),
+            .on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -3358,94 +3154,85 @@ impl crate::angzarr_router::cpb::CommandHandlerService for RejectsMalformed {
 #[test]
 fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
     let malformed = angzarr_proto::v1::AngzarrReason::NotItsStream.as_str_name();
-    for on_bug in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let (store, letter) = a_fact_rejected(on_bug, malformed);
-        assert!(
-            matches!(
-                &letter.payload,
-                Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
-                    if book.cover == Some(cover("account", 1))
-            ),
-            "the trigger: {letter:?}"
-        );
-        assert!(
-            parked(&store, "unchecked", &cover("account", 1)),
-            "{on_bug:?}"
-        );
-    }
+    let (store, letter) = a_fact_rejected(malformed);
+    assert!(
+        matches!(
+            &letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
+                if book.cover == Some(cover("account", 1))
+        ),
+        "the trigger: {letter:?}"
+    );
+    assert!(parked(&store, "unchecked", &cover("account", 1)));
 }
 
 /// A destination handler's own INVALID_ARGUMENT is remapped to its bug
 /// (decision 14.163: only the runtime answers INVALID_ARGUMENT), so it is
 /// the destination's failure, never the sender's: the sender moves past
-/// its trigger whatever its setting, the letter the command's. Guards a
+/// its trigger, the letter the command's. Guards a
 /// sender parked because its destination's handler blamed it.
 #[test]
 fn a_destination_handlers_own_invalid_argument_moves_the_sender_past() {
-    for on_bug in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let mut registry = crate::Registry::new();
-        crate::toys::register::<Account>(
-            &mut registry,
-            crate::Upcaster::new("account-upcaster", "account"),
+    let mut registry = crate::Registry::new();
+    crate::toys::register::<Account>(
+        &mut registry,
+        crate::Upcaster::new("account-upcaster", "account"),
+    )
+    .unwrap();
+    registry
+        .command_handler(
+            "ledger",
+            PickyLedger,
+            crate::toys::descriptor_of::<Ledger>("v2"),
         )
         .unwrap();
-        registry
-            .command_handler(
-                "ledger",
-                PickyLedger,
-                crate::toys::descriptor_of::<Ledger>("v2"),
-            )
-            .unwrap();
-        registry
-            .component_policy(Unchecked::answering(|_| {
-                vec![record_at(two_ledgers_root(0))]
-            }))
-            .unwrap();
-        let registry = Arc::new(registry);
-        let log = Arc::new(MemoryDeadLetters::new());
-        let reports = crate::toys::Reports::new();
-        let store = MemoryStore::new();
-        let failure = crate::testing::Attended::new(Kernel::new(
-            Settings::new(registry.clone())
-                .log_with(log.clone())
-                .on_handler_failure(on_bug),
-        ))
-        .told(reports.told())
-        .handle::<Account, _>(
-            &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
-            &at(30),
-        )
-        .ready();
-        let failed = reported(failure, &reports, "unchecked");
-        assert_eq!(
-            failed.status,
-            Some(angzarr_proto::google::rpc::Code::Internal),
-            "the destination's bug: {failed:?}"
-        );
-        let letter = crate::toys::one_letter(log.letters());
-        assert!(
-            matches!(
-                &letter.payload,
-                Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
-            ),
-            "the command's, {on_bug:?}: {letter:?}"
-        );
-        let why = format!("{:?}", letter.why);
-        assert!(
-            why.contains("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
-            "{why}"
-        );
-        assert!(
-            why.contains("INVALID_ARGUMENT"),
-            "its status, the cause's: {why}"
-        );
-        assert_eq!(
-            position(&store, "unchecked", &cover("account", 1)),
-            1,
-            "past the trigger, {on_bug:?}"
-        );
-    }
+    registry
+        .component_policy(Unchecked::answering(|_| {
+            vec![record_at(two_ledgers_root(0))]
+        }))
+        .unwrap();
+    let registry = Arc::new(registry);
+    let log = Arc::new(MemoryDeadLetters::new());
+    let reports = crate::toys::Reports::new();
+    let store = MemoryStore::new();
+    let failure = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).log_with(log.clone()),
+    ))
+    .told(reports.told())
+    .handle::<Account, _>(
+        &store,
+        command(cover("account", 1), AccountCmd::Open.to_any()),
+        &at(30),
+    )
+    .ready();
+    let failed = reported(failure, &reports, "unchecked");
+    assert_eq!(
+        failed.status,
+        Some(angzarr_proto::google::rpc::Code::Internal),
+        "the destination's bug: {failed:?}"
+    );
+    let letter = crate::toys::one_letter(log.letters());
+    assert!(
+        matches!(
+            &letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
+        ),
+        "the command's: {letter:?}"
+    );
+    let why = format!("{:?}", letter.why);
+    assert!(
+        why.contains("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
+        "{why}"
+    );
+    assert!(
+        why.contains("INVALID_ARGUMENT"),
+        "its status, the cause's: {why}"
+    );
+    assert_eq!(
+        position(&store, "unchecked", &cover("account", 1)),
+        1,
+        "past the trigger"
+    );
 }
 
 /// A ledger whose handler answers every command INVALID_ARGUMENT under a
@@ -3477,13 +3264,10 @@ impl crate::angzarr_router::cpb::CommandHandlerService for PickyLedger {
 }
 
 /// A policy's fact to a ledger whose coordinator rejects it
-/// INVALID_ARGUMENT under `code`, on a kernel doing `on_bug`: the step's
+/// INVALID_ARGUMENT under `code`: the step's
 /// failure checked (a bug, one letter naming `code`), then the store and
 /// the letter.
-fn a_fact_rejected(
-    on_bug: OnHandlerFailure,
-    code: &'static str,
-) -> (MemoryStore, crate::v1::AngzarrDeadLetter) {
+fn a_fact_rejected(code: &'static str) -> (MemoryStore, crate::v1::AngzarrDeadLetter) {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(
         &mut registry,
@@ -3515,8 +3299,7 @@ fn a_fact_rejected(
     let failure = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
-            .on_retryable(crate::toys::no_retries())
-            .on_handler_failure(on_bug),
+            .on_retryable(crate::toys::no_retries()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -3912,8 +3695,7 @@ fn a_refusal_has_no_class_to_run_again() {
 // ------------------------------------- a position never skips an owed event
 
 /// A position is the policy's record of what it has settled: it must
-/// never move past an event the policy has not settled. Under
-/// [`OnHandlerFailure::Park`] a policy's bug holds its position at the
+/// never move past an event the policy has not settled. A policy's bug holds its position at the
 /// trigger so a catch-up runs the step again; a later command's chain on
 /// the same stream must not move it past that trigger, or the held step
 /// is lost for good (no catch-up runs it, no letter says so).
@@ -3925,9 +3707,7 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let log = Arc::new(MemoryDeadLetters::new());
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Park),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told());
     let store = MemoryStore::new();
@@ -4166,9 +3946,9 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FaultsFirstLedger {
 
 /// The account's opening, under a policy answering two outputs (to the
 /// first and second of [`TwoLedgers`]' ledgers), the first's handler
-/// faulting ([`FaultsFirstLedger`]), on a kernel doing `on_bug`: the store
+/// faulting ([`FaultsFirstLedger`]): the store
 /// after, and the letters raised.
-fn first_of_two_outputs_faults(on_bug: OnHandlerFailure) -> (MemoryStore, Arc<MemoryDeadLetters>) {
+fn first_of_two_outputs_faults() -> (MemoryStore, Arc<MemoryDeadLetters>) {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(
         &mut registry,
@@ -4195,9 +3975,7 @@ fn first_of_two_outputs_faults(on_bug: OnHandlerFailure) -> (MemoryStore, Arc<Me
     let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
     let failure = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(on_bug),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ))
     .told(reports.told())
     .handle::<Account, _>(
@@ -4223,7 +4001,7 @@ fn first_of_two_outputs_faults(on_bug: OnHandlerFailure) -> (MemoryStore, Arc<Me
 /// again.
 #[test]
 fn a_faulting_output_does_not_lose_the_outputs_after_it() {
-    let (store, log) = first_of_two_outputs_faults(OnHandlerFailure::Park);
+    let (store, log) = first_of_two_outputs_faults();
     assert_eq!(
         pages(&store, &two_ledgers(1)).len(),
         1,
@@ -4248,34 +4026,31 @@ fn a_faulting_output_does_not_lose_the_outputs_after_it() {
 }
 
 /// A destination's own bug on an output is the destination's failure,
-/// never the sender's (decision 14.163): under [`OnHandlerFailure::Park`]
-/// and HALT too the outputs after it are delivered and the sender's
+/// never the sender's (decision 14.163): the outputs after it are delivered and the sender's
 /// position moves past the trigger, its letter the command's, for the
 /// destination's operators. Guards a sender parked by a failure that is
 /// not its own.
 #[test]
-fn a_destinations_bug_moves_the_sender_past_whatever_its_setting() {
-    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let (store, log) = first_of_two_outputs_faults(setting);
-        assert_eq!(
-            pages(&store, &two_ledgers(1)).len(),
-            1,
-            "the second output delivered, {setting:?}"
-        );
-        assert_eq!(
-            position(&store, "unchecked", &cover("account", 1)),
-            1,
-            "past the trigger, {setting:?}"
-        );
-        let letter = crate::toys::one_letter(log.letters());
-        assert!(
-            matches!(
-                letter.payload,
-                Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
-            ),
-            "the command's letter, {setting:?}: {letter:?}"
-        );
-    }
+fn a_destinations_bug_moves_the_sender_past() {
+    let (store, log) = first_of_two_outputs_faults();
+    assert_eq!(
+        pages(&store, &two_ledgers(1)).len(),
+        1,
+        "the second output delivered"
+    );
+    assert_eq!(
+        position(&store, "unchecked", &cover("account", 1)),
+        1,
+        "past the trigger"
+    );
+    let letter = crate::toys::one_letter(log.letters());
+    assert!(
+        matches!(
+            letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
+        ),
+        "the command's letter: {letter:?}"
+    );
 }
 
 /// A failure that holds an output (the store's, with retries off) leaves

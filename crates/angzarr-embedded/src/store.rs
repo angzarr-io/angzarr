@@ -576,36 +576,6 @@ impl<S: Store> StorePort<'_, S> {
         write_parking_letters(self.store, &letters, park).await
     }
 
-    /// Whether `handler`'s stream `stream` is parked: its park mark names
-    /// a letter (decision 14.168; `angzarr_ports::parked`). Never, on a
-    /// store that keeps no letters ([`EventStore::letter_reads`]).
-    pub(crate) async fn parked(
-        &mut self,
-        handler: &str,
-        stream: &Cover,
-    ) -> Result<bool, StoreError> {
-        let Some(letters) = self.store.letter_reads() else {
-            return Ok(false);
-        };
-        let stream = StreamRef::try_from(stream)?;
-        angzarr_ports::parked(letters, handler, stream).await
-    }
-
-    /// The streams of `sources` `handler` has parked
-    /// (`angzarr_ports::held_by_marks`): none, on a store that keeps no
-    /// letters.
-    pub(crate) async fn held_streams(
-        &mut self,
-        handler: &str,
-        sources: &[String],
-    ) -> Result<Vec<Cover>, StoreError> {
-        let Some(letters) = self.store.letter_reads() else {
-            return Ok(Vec::new());
-        };
-        let sources = sources.iter().map(String::as_str);
-        angzarr_ports::held_by_marks(letters, handler, sources).await
-    }
-
     /// A policy's step's one write: `owner`'s position moved as `mark` says
     /// (conditional on the position its run holds) and its outputs put in
     /// the `outbox`, all of it or none, as [`step_write`] makes it

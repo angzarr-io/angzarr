@@ -1,7 +1,6 @@
 //! What an application is built of, in one value: [`Settings`], filled once
 //! by the host's builder and shared by every kernel made over it.
 
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +13,6 @@ use angzarr_ports::time::Inert;
 use angzarr_ports::Time;
 
 use super::dead_letter::DeadLetterLog;
-use super::failures::{FailureSetting, HandlerFailures, OnHandlerFailure};
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
 use super::publish::Publishes;
 use super::registry::Registry;
@@ -22,16 +20,12 @@ use super::snapshot_policy::SnapshotPolicy;
 use super::state_cache::StateCache;
 
 /// What an application's kernels run on: the registry, where dead letters
-/// go, how a step is retried and a handler's failure settled, and what the
+/// go, how a step is retried, and what the
 /// host gives (its time, its broker, its metrics, its cache). Filled once,
 /// then shared, by `Arc`, by every [`Kernel`](crate::Kernel) made over it.
 pub struct Settings {
     registry: Arc<Registry>,
     dead_letters: Arc<dyn DeadLetterLog>,
-    /// The application's failure setting, which every event handler
-    /// follows but one `failures` names.
-    failure: FailureSetting,
-    failures: HandlerFailures,
     retry: OnRetryable,
     /// The host's time ([`Settings::time_with`]), else [`Inert`].
     time: Arc<dyn Time>,
@@ -69,8 +63,6 @@ impl Settings {
         Settings {
             registry: registry.into(),
             dead_letters: Arc::new(Unlogged),
-            failure: FailureSetting::default(),
-            failures: HandlerFailures::new(),
             retry: OnRetryable::default(),
             time: Arc::new(Inert),
             timed: false,
@@ -177,32 +169,6 @@ impl Settings {
         self
     }
 
-    /// Does `mode` once an event handler's own failure is dead-lettered,
-    /// for every handler [`Settings::handler_failures`] does not set apart
-    /// ([`OnHandlerFailure::Park`] unless told otherwise; decision 14.163).
-    pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> Settings {
-        self.failure.mode = mode;
-        self
-    }
-
-    /// Parks at most `bound` streams of one handler, for every handler
-    /// [`Settings::handler_failures`] does not set apart: a failure that
-    /// would park one more halts the handler instead
-    /// ([`DEFAULT_PARK_BOUND`](crate::DEFAULT_PARK_BOUND) unless told
-    /// otherwise).
-    pub fn park_bound(mut self, bound: NonZeroU32) -> Settings {
-        self.failure.park_bound = bound;
-        self
-    }
-
-    /// Each handler `failures` names follows its own setting there, in
-    /// place of the application's (decision 14.163: every event handler
-    /// has its own). None by default.
-    pub fn handler_failures(mut self, failures: HandlerFailures) -> Settings {
-        self.failures = failures;
-        self
-    }
-
     /// Every component the application runs.
     pub fn registry(&self) -> &Registry {
         &self.registry
@@ -246,12 +212,6 @@ impl Settings {
     pub fn sync_deadline(&self) -> Option<Duration> {
         self.sync_deadline
             .unwrap_or_else(|| self.timed.then_some(super::sync::DEFAULT_SYNC_DEADLINE))
-    }
-
-    /// The failure setting event handler `component` follows: its own, or
-    /// the application's.
-    pub fn failure_setting(&self, component: &str) -> FailureSetting {
-        self.failures.of(component).unwrap_or(self.failure)
     }
 
     pub(crate) fn dead_letters(&self) -> &dyn DeadLetterLog {

@@ -65,21 +65,6 @@ fn a_recorder_counts_each_publish_given_up_per_aggregate_and_reason() {
     );
 }
 
-/// Why: C-1195, decision 14.164 (`health.md` §7): a halted handler touches
-/// no health status, so its gauge is all an alert rule has; a test reads
-/// back the last value set per component, and measuring nothing takes it.
-#[test]
-fn a_recorder_keeps_each_components_last_halted_gauge() {
-    let recorder = Recorder::new();
-    assert_eq!(recorder.halted("projector-order-summary"), None);
-    recorder.handler_halted("projector-order-summary", true);
-    recorder.handler_halted("saga-order-fulfillment", true);
-    recorder.handler_halted("saga-order-fulfillment", false);
-    assert_eq!(recorder.halted("projector-order-summary"), Some(true));
-    assert_eq!(recorder.halted("saga-order-fulfillment"), Some(false));
-    Unmeasured.handler_halted("projector-order-summary", true);
-}
-
 /// Why: a child launched again that fails to come up is stopped and
 /// launched again after the backoff, with no status to show it
 /// (`health.md` §8), so its count is what an operator alerts on: a test
@@ -355,33 +340,5 @@ mod opentelemetry_api {
             .map(|(name, _, _)| name)
             .collect();
         assert_eq!(names, ["angzarr.refusals"]);
-    }
-
-    /// Why: C-1195, decision 14.164 (`health.md` §7): an alert rule fires
-    /// on a halt that lasts by the documented gauge, 1 while the handler
-    /// is halted and 0 once it is not, per component, through the global
-    /// provider too.
-    #[test]
-    fn opentelemetry_gauges_a_halted_handler_under_the_documented_name() {
-        let taking = Taking::default();
-        let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
-        metrics.handler_halted("projector-order-summary", true);
-        metrics.handler_halted("projector-order-summary", false);
-        let at = |value| {
-            (
-                "angzarr.handler_halted".to_string(),
-                value,
-                vec![pair("component", "projector-order-summary")],
-            )
-        };
-        assert_eq!(taking.taken(), [at(1), at(0)]);
-        let global = Taking::default();
-        let _held = global_provider();
-        opentelemetry::global::set_meter_provider(global.clone());
-        GlobalOpenTelemetry.handler_halted("projector-order-summary", true);
-        let names: Vec<(String, u64)> = (global.taken().into_iter())
-            .map(|(name, value, _)| (name, value))
-            .collect();
-        assert_eq!(names, [("angzarr.handler_halted".to_string(), 1)]);
     }
 }

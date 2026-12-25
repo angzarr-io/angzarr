@@ -7,7 +7,6 @@
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | no chain is capped (rule A21): a runaway shows in the depth of the inputs it sets off, alertable |
 //! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (with its stream's next event), so only this count shows a broker refusing (the owner's ruling, 2026-12-13) |
 //! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`REASON`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling, 2026-12-16) |
-//! | [`Metrics::handler_halted`] | gauge [`HANDLER_HALTED`] | [`COMPONENT`] | a halted handler is alerted once when it halts and touches no health status (decision 14.164), so only this gauge, 1 while it is halted and 0 otherwise, lets an alert rule fire on a halt that lasts |
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
 //!
@@ -42,16 +41,12 @@ pub const AGGREGATE: &str = "aggregate";
 /// The counter of publishes given up: one per publish of a step's
 /// committed events that still failed at its last attempt.
 pub const PUBLISH_FAILED: &str = "angzarr.publish_failed";
-/// The gauge of halted event handlers: 1 while the handler is halted, 0
-/// once it is not.
-pub const HANDLER_HALTED: &str = "angzarr.handler_halted";
 /// The counter of a host's child launches that failed: one per child
 /// launched again (once its component's first came up) that did not come
 /// up, or was refused, and was stopped.
 pub const RELAUNCH_FAILED: &str = "angzarr.relaunch_failed";
-/// The event handler halted, a [`HANDLER_HALTED`] attribute; the
-/// component whose child failed to come up again, a [`RELAUNCH_FAILED`]
-/// attribute.
+/// The component whose child failed to come up again, a
+/// [`RELAUNCH_FAILED`] attribute.
 pub const COMPONENT: &str = "component";
 /// Why it failed: the failure's code (`coded_diagnostic`'s), a
 /// [`PUBLISH_FAILED`] and [`RELAUNCH_FAILED`] attribute.
@@ -73,10 +68,6 @@ pub trait Metrics: Send + Sync {
     /// up, failing with `reason` (the broker's code) at its last attempt.
     fn publish_failed(&self, aggregate: &str, reason: &str);
 
-    /// Event handler `component` was halted (`true`) or its halt cleared
-    /// (`false`): the gauge set to 1 or 0.
-    fn handler_halted(&self, component: &str, halted: bool);
-
     /// A child of `component` launched again did not come up, failing
     /// with `reason` (its code), and was stopped; another is launched after
     /// the restart backoff.
@@ -97,10 +88,6 @@ pub enum Measure {
     PublishFailed {
         aggregate: String,
         reason: String,
-    },
-    HandlerHalted {
-        component: String,
-        halted: bool,
     },
     RelaunchFailed {
         component: String,
@@ -171,19 +158,6 @@ impl Recorder {
         counted.count() as u64
     }
 
-    /// The halted gauge of `component` as last set: `None` before any.
-    pub fn halted(&self, component: &str) -> Option<bool> {
-        let held = self.held();
-        let set = held.iter().rev().find_map(|measure| match measure {
-            Measure::HandlerHalted {
-                component: c,
-                halted,
-            } if c == component => Some(*halted),
-            _ => None,
-        });
-        set
-    }
-
     fn held(&self) -> std::sync::MutexGuard<'_, Vec<Measure>> {
         self.measures.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -215,13 +189,6 @@ impl Metrics for Recorder {
         });
     }
 
-    fn handler_halted(&self, component: &str, halted: bool) {
-        self.keep(Measure::HandlerHalted {
-            component: component.to_string(),
-            halted,
-        });
-    }
-
     fn relaunch_failed(&self, component: &str, reason: &str) {
         self.keep(Measure::RelaunchFailed {
             component: component.to_string(),
@@ -242,8 +209,6 @@ impl Metrics for Unmeasured {
 
     fn publish_failed(&self, _aggregate: &str, _reason: &str) {}
 
-    fn handler_halted(&self, _component: &str, _halted: bool) {}
-
     fn relaunch_failed(&self, _component: &str, _reason: &str) {}
 }
 
@@ -254,12 +219,12 @@ pub use otel::{GlobalOpenTelemetry, OpenTelemetry, METER};
 mod otel {
     use std::sync::{Arc, PoisonError, RwLock};
 
-    use opentelemetry::metrics::{Counter, Gauge, Histogram, Meter, MeterProvider};
+    use opentelemetry::metrics::{Counter, Histogram, Meter, MeterProvider};
     use opentelemetry::KeyValue;
 
     use super::{
-        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, HANDLER_HALTED,
-        PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED,
+        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, PUBLISH_FAILED, REASON,
+        REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
@@ -273,7 +238,6 @@ mod otel {
         refusals: Counter<u64>,
         depth: Histogram<u64>,
         unpublished: Counter<u64>,
-        halted: Gauge<u64>,
         unrelaunched: Counter<u64>,
     }
 
@@ -294,10 +258,6 @@ mod otel {
                     .with_description(
                         "publishes of committed events given up, per aggregate and failure code",
                     )
-                    .build(),
-                halted: meter
-                    .u64_gauge(HANDLER_HALTED)
-                    .with_description("1 while an event handler is halted, 0 once it is not")
                     .build(),
                 unrelaunched: meter
                     .u64_counter(RELAUNCH_FAILED)
@@ -335,11 +295,6 @@ mod otel {
                 KeyValue::new(REASON, reason.to_string()),
             ];
             self.unpublished.add(1, &attributes);
-        }
-
-        fn handler_halted(&self, component: &str, halted: bool) {
-            let attributes = [KeyValue::new(COMPONENT, component.to_string())];
-            self.halted.record(u64::from(halted), &attributes);
         }
 
         fn relaunch_failed(&self, component: &str, reason: &str) {
@@ -400,10 +355,6 @@ mod otel {
 
         fn publish_failed(&self, aggregate: &str, reason: &str) {
             GlobalOpenTelemetry::measure(|on| on.publish_failed(aggregate, reason));
-        }
-
-        fn handler_halted(&self, component: &str, halted: bool) {
-            GlobalOpenTelemetry::measure(|on| on.handler_halted(component, halted));
         }
 
         fn relaunch_failed(&self, component: &str, reason: &str) {

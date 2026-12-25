@@ -1,5 +1,4 @@
 use angzarr_embedded::Settings;
-use angzarr_ports::HeldCovers as _;
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
@@ -738,8 +737,6 @@ mod resume {
             env: Default::default(),
             inherit_env: false,
             expose: Expose::None,
-            on_handler_failure: None,
-            park_bound: None,
         }
     }
 
@@ -1196,244 +1193,31 @@ mod parts {
         assert_eq!(log.lines().len(), 1, "and logged");
     }
 
-    /// The conditions `readiness` reports.
-    fn conditions(
-        readiness: &angzarr_embedded::v1::ComponentReadiness,
-    ) -> Vec<angzarr_embedded::v1::ReadinessCondition> {
-        readiness.conditions().collect()
-    }
-
-    /// Why: a host reads each component's readiness from the App (decision
-    /// 14.159): a policy that dead-lettered its trigger reports DEGRADED
-    /// with its letter counted from the store, never BEHIND (it runs in
-    /// its trigger's chain); the aggregate the letter is about reports
-    /// nothing; a name no component has, no readiness. Removing the
-    /// letter uncounts it and releases the stream, which goes on by
-    /// itself: the policy is degraded no longer, and a host
-    /// waiting for the change is woken by the removal, not by polling.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_components_readiness_counts_its_kept_letters_and_wakes_at_their_removal() {
-        use angzarr_embedded::v1::{ComponentKind, ReadinessCondition};
-        let mut registry = Registry::new();
-        meeting(&mut registry, "left");
-        // A bug its one letter tells of: released, the stream goes on.
-        let mended = std::sync::atomic::AtomicBool::new(false);
-        let once = PolicyDispatch::new("left-right").on_event(
-            "left",
-            MET.trim_start_matches('/'),
-            move |_, _| match mended.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                true => Ok(Vec::new()),
-                false => Err(CodedError::bug("toy-left-right-broken", []).into()),
-            },
-        );
-        registry.dispatch_policy(once).unwrap();
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
-        let answer = app.handle(meet("left", 1), &sampled(1)).await;
-        assert!(answer.is_ok(), "the policy's bug is not the caller's");
-        app.quiet().await;
-        let left = cover("left", 1);
-        let stream = StreamRef::try_from(&left).unwrap();
-        let letters = app.store().dead_letters(stream).await.unwrap();
-        let degraded = app
-            .readiness("left-right")
-            .await
-            .unwrap()
-            .expect("a policy");
-        assert_eq!(degraded.component_kind(), ComponentKind::Policy);
-        assert_eq!(conditions(&degraded), [ReadinessCondition::Degraded]);
-        assert_eq!(degraded.unreplayed_letters, 1);
-        let left = app.readiness("left").await.unwrap().expect("an aggregate");
-        assert_eq!((conditions(&left), left.unreplayed_letters), (vec![], 0));
-        assert_eq!(app.readiness("nowhere").await, Ok(None));
-        let keys: Vec<_> = letters.iter().map(|l| l.key().unwrap()).collect();
-        let mut changed = std::pin::pin!(app.readiness_change("left-right", &degraded));
-        let waiting = std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
-        });
-        assert!(waiting.await, "unchanged: it waits");
-        let removed = app.store().remove_dead_letters(&keys).await;
-        assert_eq!(removed, Ok(1));
-        let cleared = changed.await.unwrap().expect("a policy");
-        assert_eq!(
-            (conditions(&cleared), cleared.unreplayed_letters),
-            (vec![], 0)
-        );
-        assert_eq!(cleared.held_covers(), [], "released");
-    }
-
-    /// Why: a handler parked on a stream by a failure (its position kept at
-    /// the trigger it dead-lettered: decision 14.163) reports it as its error
-    /// (decision 14.161): DEGRADED once, the stream among its held streams,
-    /// never BEHIND, its letter count the letter alone.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_policy_parked_on_a_stream_reports_it_degraded() {
-        use angzarr_embedded::v1::ReadinessCondition;
-        let mut registry = Registry::new();
-        meeting(&mut registry, "left");
-        registry.dispatch_policy(buggy()).unwrap();
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .on_handler_failure(angzarr_embedded::OnHandlerFailure::Park)
-            .start()
-            .await
-            .expect("the app starts");
-        let answer = app.handle(meet("left", 1), &sampled(1)).await;
-        assert!(answer.is_ok(), "the policy's bug is not the caller's");
-        app.quiet().await;
-        let held = app
-            .readiness("left-right")
-            .await
-            .unwrap()
-            .expect("a policy");
-        assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
-        assert_eq!(held.held_covers(), [cover("left", 1)]);
-        assert_eq!(held.unreplayed_letters, 1, "the letter alone");
-    }
-
-    /// A projector whose view is away: every book it is handed is a
-    /// retryable failure.
-    struct Away;
-
-    impl angzarr_embedded::angzarr_router::cpb::ProjectorService for Away {
-        fn project<'a>(
-            &'a self,
-            _: &'a angzarr_embedded::angzarr_router::cpb::ProjectRequest,
-            _deadline: angzarr_embedded::angzarr_router::Deadline,
-        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
-            'a,
-            Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError>,
-        > {
-            Box::pin(async move {
-                let away = angzarr_embedded::angzarr_router::error::RetryableStatus::Unavailable;
-                Err(CodedError::retryable_bug(away, "toy-view-away", []))
-            })
-        }
-    }
-
-    impl crate::described::Named for Away {
-        fn name(&self) -> &str {
-            "left-view"
-        }
-    }
-
-    /// Why: a host waiting on a projector's readiness must be woken by a
-    /// hold, whoever committed the event it is held on, and though no event
-    /// is committed after it: the event here is another writer's, and the
-    /// hold is a mark alone. What may pass is never lettered.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_host_waiting_on_readiness_is_woken_by_a_hold_with_no_commit() {
-        use angzarr_embedded::v1::ReadinessCondition;
-        let store = MemoryStore::new();
-        let mut registry = Registry::new();
-        meeting(&mut registry, "left");
-        registry.handler_projector(&["left"], Away).unwrap();
-        let app = App::builder(Arc::new(store.clone()), registry)
-            .spawn_on(crate::counted::current())
-            .on_retryable(angzarr_embedded::OnRetryable {
-                max_retries: 0,
-                ..angzarr_embedded::OnRetryable::default()
-            })
-            .start()
-            .await
-            .expect("the app starts");
-        let mut writer = Registry::new();
-        meeting(&mut writer, "left");
-        let writer = App::builder(Arc::new(store), writer)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the writer starts");
-        let ready = app.readiness("left-view").await.unwrap();
-        let ready = ready.expect("a projector");
-        assert_eq!(conditions(&ready), []);
-
-        let mut changed = std::pin::pin!(app.readiness_change("left-view", &ready));
-        let waiting = std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
-        });
-        assert!(waiting.await, "unchanged: it waits");
-        writer.handle(meet("left", 1), &sampled(1)).await.unwrap();
-        let woken = tokio::time::timeout(std::time::Duration::from_secs(5), changed).await;
-        let held = woken.expect("woken by the hold").unwrap();
-        let held = held.expect("a projector");
-        assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
-        assert_eq!(held.held_covers(), [cover("left", 1)]);
-        assert_eq!(held.unreplayed_letters, 0, "it waits for what is away");
-    }
-
-    /// Why: a handler its failure setting halts reports HALTED (decision
-    /// 14.163), beside the DEGRADED its held stream reports: under HALT
-    /// its first failure halts it, and a host watching readiness must see
-    /// that the handler handles no stream, not just the one held. Its halt
-    /// follows its letters: PARK within its bound is not HALTED.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_policy_its_setting_halts_reports_halted() {
-        use angzarr_embedded::v1::ReadinessCondition;
-        use angzarr_embedded::OnHandlerFailure;
-        for (setting, expected) in [
-            (
-                OnHandlerFailure::Halt,
-                vec![ReadinessCondition::Degraded, ReadinessCondition::Halted],
-            ),
-            (OnHandlerFailure::Park, vec![ReadinessCondition::Degraded]),
-        ] {
-            let mut registry = Registry::new();
-            meeting(&mut registry, "left");
-            registry.dispatch_policy(buggy()).unwrap();
-            let app = App::builder(Arc::new(MemoryStore::new()), registry)
-                .spawn_on(crate::counted::current())
-                .on_handler_failure(setting)
-                .start()
-                .await
-                .expect("the app starts");
-            let answer = app.handle(meet("left", 1), &sampled(1)).await;
-            assert!(answer.is_ok(), "the policy's bug is not the caller's");
-            app.quiet().await;
-            let ready = app.readiness("left-right").await.unwrap();
-            let ready = ready.expect("a policy");
-            let mut found = conditions(&ready);
-            found.sort_by_key(|c| *c as i32);
-            assert_eq!(found, expected, "{setting:?}");
-            assert_eq!(ready.held_covers(), [cover("left", 1)], "{setting:?}");
-        }
-    }
-
-    /// C-1195, decision 14.164 (`health.md` §1 and §7): a halted handler
+    /// Decision 14.164 (`health.md` §1): a handler parked on a stream
     /// never drains the runtime, since one handler in trouble must not
-    /// stop every command; and since no probe shows its halt, the gauge of
-    /// halted handlers counts it. Guards a halt that sets a runtime
-    /// condition, and one that only its log shows.
+    /// stop every command. Guards a park that sets a runtime condition.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_halted_handler_is_gauged_and_never_drains_the_runtime() {
-        use angzarr_embedded::OnHandlerFailure;
+    async fn a_parked_handler_never_drains_the_runtime() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
-        let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
         let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
-            .metrics(metrics.clone())
-            .on_handler_failure(OnHandlerFailure::Halt)
             .start()
             .await
             .expect("the app starts");
         let answer = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
         app.quiet().await;
-        assert_eq!(metrics.halted("left-right"), Some(true));
         app.handle(meet("left", 2), &sampled(2))
             .await
-            .expect("the command is answered, the halted policy handed nothing");
+            .expect("the command is answered");
         app.quiet().await;
         assert!(app.runtime_conditions().statuses().readiness);
         assert_eq!(
             app.runtime_readiness().conditions,
             Vec::<i32>::new(),
-            "no runtime condition for a halted handler"
+            "no runtime condition for a parked handler"
         );
     }
 
@@ -1620,14 +1404,10 @@ mod parts {
             answered.extend(caught.iter().map(|c| (key, c.outcome(), c.dead_lettered)));
         }
         use angzarr_proto_transport_distributed::v1::CatchUpOutcome::{CaughtUp, Held};
-        // The bug parks the stream (PARK, the default): its letter is
-        // written but the catch-up did not move past it, so it is not
-        // counted in `dead_lettered` (StreamCatchUp's), it is the
-        // receiver's unreplayed letter.
+        // The bug parks the stream: its letter is written but the catch-up
+        // did not move past it, so it is not counted in `dead_lettered`
+        // (StreamCatchUp's).
         assert_eq!(answered, [("ok", CaughtUp, 0), ("broken", Held, 0)]);
-        let parked = app.readiness_in(&"broken".to_string(), "left-right").await;
-        let parked = parked.unwrap().expect("a policy");
-        assert_eq!(parked.unreplayed_letters, 1, "the bug's letter");
         assert_eq!(right("ok").await, 1, "caught up");
     }
 }

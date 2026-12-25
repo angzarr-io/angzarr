@@ -416,11 +416,11 @@ async fn shipped_to(path: &std::path::Path, level: u64) -> sqlx::SqliteConnectio
 }
 
 /// Why: letters a shipped build kept, before a letter had an id (migration
-/// 0014), are what an operator must clear to lift a halt (decision
+/// 0014), are what an operator must clear to release a parked stream (decision
 /// 14.165): they survive 0014, each given an id in its key's order and read
 /// back whole, and a letter kept after is given the
 /// next id. A 0014 that dropped them, or numbered none, would leave a
-/// halted handler with nothing to clear.
+/// parked handler with nothing to clear.
 #[tokio::test]
 async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
     use angzarr_ports::contract::dead_letter;

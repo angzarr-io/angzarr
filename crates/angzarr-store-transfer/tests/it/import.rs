@@ -662,8 +662,7 @@ async fn a_letters_id_crosses_with_the_store() {
 }
 
 /// WHY: a parked stream stays parked across a store's move (decision
-/// 14.168: the park mark is the position store's state, which the halt is
-/// read from, decision 14.176): the file says the stream each letter parks,
+/// 14.168: the park mark is the position store's state): the file says the stream each letter parks,
 /// and the import keeps it as it was, the store exporting back to its bytes.
 #[tokio::test]
 async fn a_park_mark_crosses_with_the_store() {

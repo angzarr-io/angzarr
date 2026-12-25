@@ -36,10 +36,10 @@ use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
     DeadLetterStore, EventStore, Export, ExportRow, Follower, Head, Import, ImportRow, Imported,
-    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, Position,
-    PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime,
-    RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Suspension, Touched,
-    Uuid, Waiting, Watch, WireStamp, Write, Written,
+    KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Position, PositionKey,
+    PositionStore, Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore,
+    Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Suspension, Touched, Uuid, Waiting,
+    Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -1572,24 +1572,6 @@ impl DeadLetterStore for SqliteStore {
             .await
     }
 
-    /// One statement: every letter read, decoded
-    /// and counted. A letter that does not decode is counted against the
-    /// component it is kept under ([`LetterCounts::count_unreadable`]),
-    /// never failing the count.
-    async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let mut counts = LetterCounts::default();
-        for row in ex.rows(statements::export_dead_letters()).await? {
-            let component: String = row.try_get(5).map_err(unavailable)?;
-            let letter: Vec<u8> = row.try_get(6).map_err(unavailable)?;
-            match angzarr_ports::angzarr_proto::v1::AngzarrDeadLetter::decode(letter.as_slice()) {
-                Ok(letter) => counts.count(&letter),
-                Err(_) => counts.count_unreadable(&component),
-            }
-        }
-        Ok(counts)
-    }
-
     async fn kept_letters(
         &self,
         after: Option<LetterId>,
@@ -1615,27 +1597,6 @@ impl DeadLetterStore for SqliteStore {
                 Ok(LetterId(id.unsigned_abs()))
             })
             .collect()
-    }
-
-    async fn park_marks(&self, owner: &str) -> Result<Vec<ParkMark>, StoreError> {
-        let found = self
-            .conn
-            .moment(async |moment| moment.rows(statements::park_marks(owner)).await)
-            .await?;
-        let mut marks: Vec<ParkMark> = Vec::new();
-        for row in &found {
-            let (_, stream) = stored_stream(row)?;
-            let id: i64 = row.try_get(3).map_err(unavailable)?;
-            let id = LetterId(id.unsigned_abs());
-            match marks.last_mut() {
-                Some(mark) if mark.stream == stream => mark.letters.push(id),
-                _ => marks.push(ParkMark {
-                    stream,
-                    letters: vec![id],
-                }),
-            }
-        }
-        Ok(marks)
     }
 }
 

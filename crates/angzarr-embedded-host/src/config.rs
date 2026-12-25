@@ -31,14 +31,11 @@
 //! here.
 
 use angzarr_coordinator::{Exposure, Reach};
-use angzarr_embedded::{
-    FailureSetting, HandlerFailures, OnHandlerFailure, OnRetryable, SnapshotPolicy,
-};
+use angzarr_embedded::{OnRetryable, SnapshotPolicy};
 pub use angzarr_embedded_host_config::{
     loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, Expose, Fraction,
-    HandlersConfig, HostConfig, Language, Languages, Launch, Multiplier, OnFailure, Placement,
-    RetryConfig, SnapshotsConfig, StoreConfig, Supervision, Unplaced, CURRENT, FILE_NAME,
-    IN_PROCESS_LANGUAGE, KEY, KIND,
+    HostConfig, Language, Languages, Launch, Multiplier, Placement, RetryConfig, SnapshotsConfig,
+    StoreConfig, Supervision, Unplaced, CURRENT, FILE_NAME, IN_PROCESS_LANGUAGE, KEY, KIND,
 };
 use coded_diagnostic::Report;
 use file_system::Fs;
@@ -151,35 +148,6 @@ pub fn snapshot_policy(snapshots: &SnapshotsConfig) -> SnapshotPolicy {
         SnapshotPolicy::every(snapshots.every),
         |policy, (aggregate, own)| policy.aggregate(aggregate.clone(), own.every),
     )
-}
-
-/// An `on_handler_failure` as the kernel's [`OnHandlerFailure`].
-pub fn on_handler_failure(mode: OnFailure) -> OnHandlerFailure {
-    match mode {
-        OnFailure::Park => OnHandlerFailure::Park,
-        OnFailure::Halt => OnHandlerFailure::Halt,
-    }
-}
-
-/// `config`'s failure settings, as the kernel takes them (decision
-/// 14.163): the application's, the `handlers` mapping; and each handler's
-/// own, of every `component` entry that sets `on_handler_failure` or
-/// `park_bound`, the key it leaves unset the application's.
-pub fn handler_failures(config: &HostConfig) -> (FailureSetting, HandlerFailures) {
-    let app = FailureSetting {
-        mode: on_handler_failure(config.handlers.on_handler_failure),
-        park_bound: config.handlers.park_bound,
-    };
-    let own = (config.components.iter())
-        .filter(|c| c.on_handler_failure.is_some() || c.park_bound.is_some())
-        .fold(HandlerFailures::new(), |own, c| {
-            let setting = FailureSetting {
-                mode: c.on_handler_failure.map_or(app.mode, on_handler_failure),
-                park_bound: c.park_bound.unwrap_or(app.park_bound),
-            };
-            own.component(&c.name, setting)
-        });
-    (app, own)
 }
 
 /// Whether every component of `config` is in one of `languages`: the first

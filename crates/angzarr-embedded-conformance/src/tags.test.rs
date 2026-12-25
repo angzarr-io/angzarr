@@ -202,18 +202,18 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
 /// writes again (C-1188: `Observed::recover`, a task of the App's), which
 /// leaves nothing in the store (C-1502: angzarr-store-sqlite's
 /// `probe_write.test.rs`) and backs off until work lands (C-1503), no new
-/// delivery while unwritable (C-1190: `EventHandlers`), the gauge of
-/// halted handlers (C-1195), and a store damaged alerted and conditioned
+/// delivery while unwritable (C-1190: `EventHandlers`), a stuck
+/// handler that never drains the runtime (C-1195), and a store damaged alerted and conditioned
 /// by the App's store (`Observed`) and never dead-lettered for, its step
 /// held or its output owed to be run again (C-1192:
 /// `handle_retries.test.rs`, `served.test.rs`), each proved by
 /// angzarr-embedded's and angzarr-embedded-host's own tests
 /// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`,
-/// `handlers.test.rs`, `failures.test.rs`); this runner drives the kernel over a store and
+/// `handlers.test.rs`); this runner drives the kernel over a store and
 /// binds no App, meter or alert.
 const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_app_runtime_health",
-    why: "decision 14.164's test write after a refused one, delivery pause while unwritable, halted-handler gauge and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
+    why: "decision 14.164's test write after a refused one, delivery pause while unwritable, undrained runtime beside a stuck handler and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -233,11 +233,11 @@ const UNBOUND_SUSPENSION: Tag = Tag {
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
-/// A1): built in its own unit of work. Readiness itself is read through
-/// the host, `App::readiness` (readiness.feature).
+/// A1): built in its own unit of work. No call answers how a handler
+/// stands.
 const UNBOUND_READINESS_ADMIN: Tag = Tag {
     name: "unbound_readiness_admin_service",
-    why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
+    why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; no call answers how a handler stands",
 };
 
 /// A suspension names its handler: none holds every handler at once (ruling
@@ -259,7 +259,7 @@ const NO_READINESS_WATCH: Tag = Tag {
 /// Decision 14.167's admin application: a component's registration with
 /// it, its reflection of what each component serves, its forwarding and
 /// its leases, and the embedded host's internal admin API. None is built
-/// in angzarr-embedded yet; its readiness and suspension admin are the
+/// in angzarr-embedded yet; its suspension admin is the
 /// kernel's, in process.
 const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
     name: "unbound_admin_application",
@@ -269,7 +269,7 @@ const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
 /// Decision 14.168's event receiver scenarios (event_receiver.feature): built
 /// in angzarr-embedded (the park mark, release with an immediate catch-up, a
 /// park kept across a restart) and held to it by angzarr-embedded's own
-/// tests (`halts.test.rs`, `event_handler.test.rs`), but their Background (an inventory aggregate
+/// tests (`handle.test.rs`, `event_handler.test.rs`), but their Background (an inventory aggregate
 /// refusing StockShort, an order policy, a fulfillment aggregate and an order
 /// projector) and their steps are not bound by this runner yet.
 const UNBOUND_RECEIVER: Tag = Tag {
@@ -281,8 +281,8 @@ const UNBOUND_RECEIVER: Tag = Tag {
 /// stream at a failure that may pass, for as long as it takes, and holds it
 /// at an event that does not decode; what it waited on is marked in its
 /// position and gone on with at a start; its start time; HandleSync through
-/// the same entry; a stop that says what was left; and a held stream's
-/// reason in its readiness. An App runs them so; this runner starts them
+/// the same entry; a stop that says what was left; and a letter counted
+/// until its event is dealt with. An App runs them so; this runner starts them
 /// beside one call and stops them after it.
 const UNBOUND_HANDLERS_ON_TASKS: Tag = Tag {
     name: "unbound_handlers_on_tasks",

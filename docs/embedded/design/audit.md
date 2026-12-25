@@ -691,12 +691,11 @@ a refusal reaching a fact is INTERNAL
 (decision 14.120): a client's sender is answered the failure (its
 handler's bug, a retryable failure at its retries, a race at its cap,
 ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and retries; a policy's
-fact that fails holds the policy's position at its trigger, whatever
-its failure setting, so it is sent again. One exception: a policy's
+fact that fails holds the policy's position at its trigger, so it is sent again. One exception: a policy's
 fact its destination refuses as the policy's bad output (INVALID_ARGUMENT
 as malformed, or `ANGZARR_REASON_NO_FACT_HANDLER`, no type it takes) is
 the policy's bug, its trigger dead-lettered as rejected_events with the
-destination's reason and its position following its failure setting
+destination's reason and its stream parked
 (decision 14.163; a relayed entry's outbox entry cleared), the fact itself
 in no letter (C-1068, C-1076).
 
@@ -889,42 +888,24 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   refuses as the policy's bad output (an empty payload, no type it takes:
   the policy's bug, its trigger dead-lettered, C-1076).
 - <a id="a-policys-bug-and-its-position"></a>**An event handler's failure
-  and its position** are a setting (decision 14.163), each handler's own:
-  `Settings::on_handler_failure(OnHandlerFailure)` and
-  `Settings::park_bound(NonZeroU32)` the application's, which every policy
-  and reactor follows but one `Settings::handler_failures`
-  (`HandlerFailures`, a `FailureSetting` by component name) gives its own.
-  A step that fails as the handler's own (its error,
+  and its position** (decision 14.163). A step that fails as the handler's own (its error,
   `StepError::PolicyFailed`; an answer the checks refuse; its refusal
   callback's failure; an output its destination refuses as the sender's,
   a caller-class status, `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`,
   `ANGZARR_REASON_NO_FACT_HANDLER` or `ANGZARR_REASON_NOT_ITS_STREAM`) is
-  dead-lettered under either setting. Under
-  `OnHandlerFailure::Park` (the default) the position stays at the trigger
+  dead-lettered: the position stays at the trigger
   and the letter there parks the stream: nothing hands the handler that
   stream again while the letter stands, and its other streams run on.
-  While more streams are parked than the park bound (100 by default)
-  the handler is halted: it is handed no stream. Under
-  `OnHandlerFailure::Halt` it is halted while any stream is parked. A
-  park is read from the park marks (`EventStore::letter_reads`), never
-  kept beside them. A halt is read from the
-  marks too, never kept (decision 14.176): clearing letters down to the
-  bound lets the handler run again at once, the release catching it up
-  on every stream it is behind on, and a restart finds it as the running
-  runtime had it. A
-  failure that is not the handler's moves it past whatever the setting:
+  A park is read from the park marks (`EventStore::letter_reads`), never
+  kept beside them, so a restart finds it as the running runtime had it. A
+  failure that is not the handler's moves it past:
   an input it cannot parse (it fails the same on every run), and an
   output its destination fails as its own bug, at its retries or its
   race cap, the letter the command's for the destination's operators. An
   inline handler's step that fails with no letter (a retryable failure
-  with retrying off, a store failure) holds its stream in the runtime's
-  memory, readiness DEGRADED with the stream named and no letter counted,
+  with retrying off, a store failure) holds its stream, marked as waiting,
   until a later step on the stream lands; after a restart it is work
-  owed (decision 14.165). The host reads the application's setting from
-  `angzarr.yaml`'s `handlers.on_handler_failure: skip | park | halt` and
-  `handlers.park_bound` (`park` and 100 when left out), and a handler's
-  own from its `component` entry's `on_handler_failure` and `park_bound`;
-  the host has no other configuration source.
+  owed (decision 14.165).
 - **Re-runs always deduplicate** (see [below](#re-runs)).
 - **Propagating one aggregate into another** (hatpick's list into its draw
   systems) is a policy whose target records the change in its own events.
@@ -1012,8 +993,7 @@ host gives the tasks a place to run (`Spawn`) and the time (`Time`).
   it answers. Delivery is at least once.
 - **A failure holds its stream**, marked, and it alone. A transient failure is
   tried again after its delay, for as long as it takes; any other is
-  dead-lettered and parks its stream until the letter goes,
-  or halts the handler, as its failure setting says. Each is reported as it
+  dead-lettered and parks its stream until the letter goes. Each is reported as it
   happens (`Report::Failed`).
 - **An event the store misses holds its stream** as a failure does: a sequence
   is never skipped. A purged stream is handed its tombstone, an event at the
@@ -1699,7 +1679,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   on a CommandHandler it knows only by angzarr-router's trait and a
   hand-written table: **a typed refusal is the command's answer, with its
   object; a failure under any status is no refusal: a bug, dead-lettered,
-  and as a policy's step its position follows its failure setting**; retries under the backoff and jitter,
+  and as a policy's step its stream parked**; retries under the backoff and jitter,
   handed back to a waiting caller.
 - **projectors.test.rs**: projectors' failures and sources.
 - **angzarr-build-surface-app**: generated components end to end:

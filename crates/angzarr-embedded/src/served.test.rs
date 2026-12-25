@@ -786,20 +786,19 @@ async fn a_refusal_fact_replaces_its_command_in_the_outbox() {
 /// the kernel cannot route, C-0736) is refused whole before its outbox
 /// write (policies.md §2: "Any failed check refuses the whole answer
 /// INTERNAL: nothing is sent, and the book is dead-lettered"), so its
-/// position follows the bug setting as an inline step's does
-/// (bus-interface.md §6): under `OnHandlerFailure::Park` it stays at the
-/// trigger, the letter kept in the store and no entry owed. Guards the
+/// position stays at the
+/// trigger (bus-interface.md §6), the letter kept in the store and no entry owed. Guards the
 /// malformed output written to the outbox with the position past its
-/// trigger, moved past whatever the setting.
+/// trigger.
 #[tokio::test]
-async fn under_park_a_served_policys_malformed_answer_parks_its_stream() {
+async fn a_served_policys_malformed_answer_parks_its_stream() {
     let store = MemoryStore::new();
     let mut booked = Registry::new();
     crate::toys::register::<Account>(&mut booked, crate::Upcaster::new("u", "account")).unwrap();
     booked.declared_policy(crate::toys::Bookkeeping).unwrap();
     let booked = Arc::new(booked);
     opened(&store, &Arc::new(registry()), 1, 13);
-    let kernel = Kernel::new(settings(&booked).on_handler_failure(crate::OnHandlerFailure::Park));
+    let kernel = Kernel::new(settings(&booked));
     let _failed = handed(&store, &kernel).await;
     assert_eq!(
         position(&store, "bookkeeping", &cover("account", 1)),
@@ -817,8 +816,8 @@ async fn under_park_a_served_policys_malformed_answer_parks_its_stream() {
 
 /// A store failure keeping a served policy step's dead letters is the
 /// step's answer over the step's own failure (owner's ruling "store wins
-/// everywhere", 2026-12-12): here the policy's bug, under
-/// [`crate::OnHandlerFailure::Park`], is dead-lettered with its position held,
+/// everywhere", 2026-12-12): here the policy's bug
+/// is dead-lettered with its position held,
 /// and the letter's write fails. Guards the lost letter hidden behind the
 /// failure it records: the host told of the policy's bug as if its letter
 /// were kept. The position holds.
@@ -828,9 +827,7 @@ async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
     let store = FaultyStore::new(MemoryStore::new());
     let registry = Arc::new(registry());
     opened(store.inner(), &registry, 1, 13);
-    let kernel = Kernel::new(
-        Settings::new(registry.clone()).on_handler_failure(crate::OnHandlerFailure::Park),
-    );
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let served = crate::toys::serving(crate::toys::Unlucky);
     let account = cover("account", 1);
     let opening = account_page(store.inner(), 0);
@@ -1540,25 +1537,23 @@ async fn a_policys_refusal_another_relay_handled_first_records_nothing() {
             stored_letters(&store).is_empty(),
             "fails {fails}: no letter"
         );
-        let marks = crate::DeadLetterStore::park_marks(&store, "answering").ready();
-        assert!(marks.unwrap().is_empty(), "fails {fails}: nothing parked");
+        assert_eq!(parked(&store, "answering"), [], "fails {fails}");
     }
 }
 
-/// Under PARK, a served policy's HandleRefusal failing on a relayed refused
+/// A served policy's HandleRefusal failing on a relayed refused
 /// command parks the trigger's stream, its position already past the trigger in
 /// the write that stored the command (decision 14.168, event-receivers.md §5: a
 /// failure found after the outbox write parks the stream there), its letter,
 /// the trigger's, in the mark. Guards a refusal callback's failure that parks
 /// nothing because the position is past the trigger already.
 #[tokio::test]
-async fn under_park_a_relayed_refusals_callback_failure_parks_the_trigger_stream() {
+async fn a_relayed_refusals_callback_failure_parks_the_trigger_stream() {
     let store = MemoryStore::new();
     let registry = Arc::new(registry());
     opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
     let unanswering = Arc::new(crate::toys::serving(Unanswering));
-    let kernel =
-        Kernel::new(settings(&unanswering).on_handler_failure(crate::OnHandlerFailure::Park));
+    let kernel = Kernel::new(settings(&unanswering));
     let _failed = handed(&store, &kernel).await;
     let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
     assert!(pending.is_empty(), "its entry is cleared: {pending:?}");
@@ -1568,8 +1563,7 @@ async fn under_park_a_relayed_refusals_callback_failure_parks_the_trigger_stream
         matches!(kept[..], [ref one] if matches!(one.at, crate::DeadLetterAt::Sequence(_))),
         "one letter, at the trigger: {kept:?}"
     );
-    let marks = crate::DeadLetterStore::park_marks(&store, "answering").ready();
-    let parked: Vec<Cover> = marks.unwrap().into_iter().map(|m| m.stream).collect();
+    let parked = parked(&store, "answering");
     assert_eq!(parked, [account], "the trigger's stream parked");
 }
 
@@ -1663,6 +1657,16 @@ async fn a_relayed_command_its_handler_answers_aborted_is_its_bug_and_cleared() 
     let (received, pending) = relayed_against(aborted).await;
     assert_eq!(received, 0, "no refusal fact");
     assert_eq!(pending, 0, "given up, not left pending");
+}
+
+/// The account streams `handler` has parked.
+fn parked(store: &MemoryStore, handler: &str) -> Vec<Cover> {
+    let mut accounts = store.dead_lettered("account").ready().unwrap();
+    accounts.retain(|stream| {
+        let mark = store.park_mark(handler, sref(stream));
+        !mark.ready().unwrap().is_empty()
+    });
+    accounts
 }
 
 /// Every dead letter the store keeps about an account or a ledger stream,
@@ -1848,12 +1852,12 @@ impl crate::toys::Named for BadFact {
 /// time the policy is served, and a sender's failure found after its
 /// outbox write that parks nothing.
 #[tokio::test]
-async fn under_park_a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream() {
+async fn a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream() {
     let store = MemoryStore::new();
     let registry = Arc::new(registry());
     opened(&store, &registry, 1, 0);
     let bad = Arc::new(crate::toys::serving_component(BadFact));
-    let kernel = Kernel::new(settings(&bad).on_handler_failure(crate::OnHandlerFailure::Park));
+    let kernel = Kernel::new(settings(&bad));
     let _failed = handed(&store, &kernel).await;
     let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
     assert!(pending.is_empty(), "done, not sent again: {pending:?}");
@@ -1862,8 +1866,7 @@ async fn under_park_a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream()
         ["ANGZARR_REASON_NO_FACT_HANDLER"],
         "the first trigger dead-lettered; the next dropped"
     );
-    let marks = crate::DeadLetterStore::park_marks(&store, "bad-fact").ready();
-    let parked: Vec<Cover> = marks.unwrap().into_iter().map(|m| m.stream).collect();
+    let parked = parked(&store, "bad-fact");
     assert_eq!(parked, [cover("account", 1)], "its trigger's stream parked");
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }

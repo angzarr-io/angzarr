@@ -40,7 +40,7 @@ use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
 use crate::store::{
     ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
     ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, ParkMark, Position, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime,
+    OutboxEntry, Position, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime,
     SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
@@ -1095,15 +1095,6 @@ impl DeadLetterStore for MemoryStore {
         Ok(removed.len() as u64)
     }
 
-    /// One moment: the letters counted under the lock.
-    async fn letter_counts(&self) -> Result<crate::LetterCounts, StoreError> {
-        let state = self.lock();
-        let letters = state.data.dead_letters.values();
-        Ok(crate::LetterCounts::tally(
-            letters.map(|kept| &kept.letter.letter),
-        ))
-    }
-
     async fn kept_letters(
         &self,
         after: Option<LetterId>,
@@ -1123,30 +1114,6 @@ impl DeadLetterStore for MemoryStore {
         stream: StreamRef<'_>,
     ) -> Result<Vec<LetterId>, StoreError> {
         Ok(self.lock().data.parking(owner, &stream.to_cover()))
-    }
-
-    async fn park_marks(&self, owner: &str) -> Result<Vec<ParkMark>, StoreError> {
-        let state = self.lock();
-        let mut marks: BTreeMap<Key, ParkMark> = BTreeMap::new();
-        let parking = (state.data.dead_letters.values())
-            .filter(|kept| kept.letter.letter.source_component == owner);
-        for kept in parking {
-            let Some(stream) = &kept.parks else {
-                continue;
-            };
-            let k = key(StreamRef::try_from(stream)?);
-            let mark = marks.entry(k).or_insert_with(|| ParkMark {
-                stream: stream.clone(),
-                letters: Vec::new(),
-            });
-            mark.letters.push(kept.id);
-        }
-        Ok((marks.into_values())
-            .map(|mut mark| {
-                mark.letters.sort();
-                mark
-            })
-            .collect())
     }
 }
 

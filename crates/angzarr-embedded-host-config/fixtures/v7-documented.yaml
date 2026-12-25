@@ -11,8 +11,6 @@ component:
   - name: policy-table-player
     kind: policy              # in-process too: main.rs registers it
     language: rust
-    on_handler_failure: halt  # its own failure setting, in place of
-    park_bound: 10            # `handlers`' (an event handler's alone)
   - name: player
     kind: aggregate
     language: python          # launched as `uv run --locked -m player.serve`
@@ -74,13 +72,6 @@ store:
   wedged_write_factor: 4      # a write of the application holding the
                               # store's write lock this many lock waits
                               # is wedged: liveness fails (at least 2)
-
-handlers:
-  on_handler_failure: park    # an event handler's own failure, dead-lettered:
-                              # park holds its stream,
-                              # halt stops the handler
-  park_bound: 100             # streams one handler may park (at least 1);
-                              # one more halts it
 
 retry:
   max_retries: 3              # a retryable failure is retried this often

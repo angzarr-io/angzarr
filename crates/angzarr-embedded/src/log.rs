@@ -42,13 +42,6 @@
 //!   code and args ([`ERROR`]). The kernel's metrics count it too
 //!   (`angzarr_ports::metrics::Metrics::publish_failed`).
 //!
-//! - an event handler halted by its failure setting (decision 14.163):
-//!   under HALT at its first failure that holds a stream, under PARK at a
-//!   failure that would park a stream past its park bound. Its letter is
-//!   the failure's record; the halt is logged at error under [`HANDLER`],
-//!   naming the handler, the park bound ([`PARK_BOUND`]) and the streams
-//!   it has parked ([`PARKED`]).
-//!
 //! - damage found in the store while running (decision 14.164): the alert,
 //!   at error under [`STORE`], naming the store's failure: its code
 //!   ([`REASON`]) and its code and args ([`ERROR`]). The runtime's
@@ -141,12 +134,6 @@ pub const RELAY: &str = "angzarr_embedded::relay";
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The event handler that tells of it, by name.
 pub const SUBSCRIPTION: &str = "subscription";
-/// The target of an event handler's halt.
-pub const HANDLER: &str = "angzarr_embedded::handler";
-/// A halted handler's park bound.
-pub const PARK_BOUND: &str = "park_bound";
-/// How many streams a halted handler has parked.
-pub const PARKED: &str = "parked";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
@@ -246,18 +233,6 @@ pub(crate) fn commutative_accepted(
         head,
         pairs = %pairs.join(", "),
         "a stale command accepted at the head",
-    );
-}
-
-/// `handler` halted by its failure setting, `parked` streams parked
-/// against its park bound `bound`.
-pub(crate) fn halted(handler: &str, bound: u32, parked: usize) {
-    tracing::error!(
-        target: HANDLER,
-        component = %handler,
-        park_bound = bound,
-        parked = parked,
-        "an event handler halted by its failure setting",
     );
 }
 

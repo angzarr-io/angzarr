@@ -137,8 +137,7 @@ impl Diagnostic for Rejected {
 /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its own code and args its
 /// `cause`; the router's own errors on malformed input are bugs too. The
 /// kernel dead-letters it by its code and args at once, and an event
-/// handler's position does as its failure setting says
-/// ([`OnHandlerFailure`](super::OnHandlerFailure)). A retryable bug is
+/// handler's stream is parked. A retryable bug is
 /// retried first, then dead-lettered.
 pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
     super::error::class(error.code as i32) == super::error::Class::BugFatal

@@ -53,7 +53,7 @@ fn assert_all_handled(world: &World, point: u32) {
 /// Why: 8d.4: a message is answered done only after its position or its mark
 /// is saved, with a crash at every point between. One stream fails twice and
 /// gets events during its hold and under its running step; one is long; one is
-/// halted, and released; one is parked, and its letter deleted. Whenever the
+/// suspended, and released; one is parked, and its letter deleted. Whenever the
 /// process dies, the broker's unanswered messages and the store's marks
 /// together say everything that is owed: started again, with no new event,
 /// every stream is handled to its end.

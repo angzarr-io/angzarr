@@ -578,13 +578,13 @@ fn a_start_that_cannot_read_its_marks_says_so() {
     assert_eq!(now(hub.take_up()), Err(StoreError::PurgeNotEnabled));
 }
 
-// ------------------------------------------------ parked, halted, suspended
+// ------------------------------------------------ parked, suspended
 
-/// Why: ruling 76. A stream that gets an event while its handler is halted or
-/// suspended is not handed it; it is marked, once, and the end of the halt
+/// Why: ruling 76. A stream that gets an event while its handler is suspended
+/// is not handed it; it is marked, once, and the end of the suspension
 /// goes on with the marked streams, with no look through every stream.
 #[test]
-fn a_stream_met_while_halted_is_handled_after_the_release() {
+fn a_stream_met_while_suspended_is_handled_after_the_release() {
     let mut world = World::new();
     world.ledger.pause(1, true);
     let hub = world.start(1);
@@ -603,7 +603,7 @@ fn a_stream_met_while_halted_is_handled_after_the_release() {
     assert_eq!(world.disk.position(1), at(2));
 }
 
-/// Why: 8d.6's first race. The hub sees the halt; the halt ends and its
+/// Why: 8d.6's first race. The hub sees the suspension; it ends and its
 /// release lists the marks, which do not have the stream yet; then the
 /// stream's mark is saved. Nobody would run it until a restart. So the hub
 /// looks again once the mark is saved, and goes on with the stream itself.
@@ -644,11 +644,11 @@ fn a_mark_saved_in_a_turn_outlives_its_book_too() {
     assert_eq!(position.waiting, Some(Waiting::Unfinished));
 }
 
-/// Why: a halted stream whose mark cannot be saved is known to nobody: the
+/// Why: a suspended stream whose mark cannot be saved is known to nobody: the
 /// release would not find it. The hub keeps it and tries the mark again, and
 /// hands nothing meanwhile.
 #[test]
-fn a_halted_stream_whose_mark_is_not_saved_is_kept() {
+fn a_suspended_stream_whose_mark_is_not_saved_is_kept() {
     let mut world = World::new();
     world.ledger.pause(1, true);
     let hub = world.start(1);
@@ -669,7 +669,7 @@ fn a_halted_stream_whose_mark_is_not_saved_is_kept() {
     assert_eq!(world.disk.position(1), at(1));
 }
 
-/// Why: whether a stream is parked, halted or suspended is read from a store,
+/// Why: whether a stream is parked or suspended is read from a store,
 /// which can fail. Not knowing is not "no": a stream a person stopped would be
 /// handed on.
 #[test]
@@ -744,7 +744,7 @@ fn a_released_stream_whose_events_are_elsewhere_is_found_by_its_mark() {
 }
 
 /// Why: a stream that is told of again by a release or a start keeps the
-/// delay it is held with: a halt that ends on one stream must not send every
+/// delay it is held with: a suspension that ends on one stream must not send every
 /// held one at a target that is away.
 #[test]
 fn taking_up_the_marks_cuts_no_hold_short() {

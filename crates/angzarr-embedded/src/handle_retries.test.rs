@@ -395,8 +395,7 @@ fn a_policy_failing_retryably_to_its_cap_fails_its_step() {
 }
 
 /// With retrying off (a retry budget of zero) the policy is called once,
-/// its failure reported and its stream then under its setting (parked,
-/// the default), never run again.
+/// its failure reported and its stream then parked, never run again.
 #[test]
 fn a_policy_failing_retryably_with_retrying_off_is_called_once() {
     let (reported, _, calls, _) = through_policy(usize::MAX, crate::toys::no_retries());

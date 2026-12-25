@@ -27,10 +27,7 @@ fn failing(n: usize, fault: Fault) -> Vec<Fault> {
 use crate::toys::prelude::*;
 use crate::v1::angzarr_dead_letter::Payload;
 use crate::v1::{CommandBook, Cover};
-use crate::{
-    DeadLetterAt, DeadLetterStore, Failure, Kernel, MemoryDeadLetters, OnHandlerFailure,
-    Payload as _,
-};
+use crate::{DeadLetterAt, DeadLetterStore, Failure, Kernel, MemoryDeadLetters, Payload as _};
 use angzarr_router::error::CodedError;
 
 use crate::toys::{
@@ -173,21 +170,19 @@ fn an_unanswered_refusal_is_kept_as_its_trigger_which_its_policy_has_passed() {
     assert_eq!(moved, 1, "the outbox write moved it, once");
 }
 
-/// Under [`OnHandlerFailure::Park`], the position stays, so the letter's write
+/// The position stays, so the letter's write
 /// moves nothing and says beside it that the handler waits, and the letter parks the stream (decision
 /// 14.163): a resume hands the parked trigger nothing again, so the
 /// letter stays the one kept and is not raised again.
 #[test]
-fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
+fn a_policys_bug_is_kept_alone_and_never_run_again() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Park),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);

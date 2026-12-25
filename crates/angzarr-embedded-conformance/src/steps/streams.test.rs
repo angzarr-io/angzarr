@@ -192,7 +192,7 @@ fn names(value: &str, wanted: &str) -> bool {
     value == wanted || value.rsplit(['.', '/']).next() == Some(wanted)
 }
 
-/// The trigger `name` holds under its failure setting (PARK): its position
+/// The trigger `name` holds, its stream parked: its position
 /// is at the event that caused its output, which is dead-lettered.
 fn held_at_trigger(w: &Coordinator, name: &str) {
     let trigger = w.order();

@@ -267,9 +267,6 @@ impl Run<'_> {
                 if let Err(e) = cleared.await {
                     return store(e);
                 }
-                if park.is_some() {
-                    self.alert_halted(port, policy.name()).await;
-                }
                 return Some(failed);
             }
         };

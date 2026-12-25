@@ -16,8 +16,6 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         env: BTreeMap::new(),
         inherit_env: true,
         expose: Default::default(),
-        on_handler_failure: None,
-        park_bound: None,
     }
 }
 
@@ -237,11 +235,11 @@ mod strict {
     }
 }
 
-/// The config's retry and failure settings are the kernel's: its defaults
+/// The config's retry settings are the kernel's: its defaults
 /// are the kernel's own, and each key carries over.
 #[test]
-fn the_retry_and_policy_settings_are_the_kernels() {
-    use angzarr_embedded::{OnHandlerFailure, OnRetryable};
+fn the_retry_settings_are_the_kernels() {
+    use angzarr_embedded::OnRetryable;
     use std::time::Duration;
     assert_eq!(
         on_retryable(&RetryConfig::default()),
@@ -267,10 +265,6 @@ fn the_retry_and_policy_settings_are_the_kernels() {
             },
         }
     );
-    let mode = |m| on_handler_failure(m);
-    assert_eq!(mode(OnFailure::default()), OnHandlerFailure::default());
-    assert_eq!(mode(OnFailure::Park), OnHandlerFailure::Park);
-    assert_eq!(mode(OnFailure::Halt), OnHandlerFailure::Halt);
 }
 
 /// The config's `store.snapshots` is the kernel's snapshot policy: one at
@@ -298,41 +292,4 @@ fn the_store_snapshots_setting_is_the_kernels_snapshot_policy() {
             .aggregate("table", n(2))
             .aggregate("seat", n(9))
     );
-}
-
-/// Every event handler has its own failure setting (decision 14.163): the
-/// config's `handlers` mapping is the application's, and a `component`
-/// entry's `on_handler_failure` or `park_bound` its handler's own, the
-/// key it leaves unset the application's. Guards a handler's own setting
-/// dropped on its way to the kernel, or one entry's leaking to another.
-#[test]
-fn a_components_own_failure_setting_reaches_the_kernel() {
-    use angzarr_embedded::OnHandlerFailure;
-    use std::num::NonZeroU32;
-    let mut parking = aggregate("summary", "rust");
-    parking.on_handler_failure = Some(OnFailure::Park);
-    let mut bounded = aggregate("ledger", "rust");
-    bounded.park_bound = NonZeroU32::new(2);
-    let config = HostConfig {
-        components: vec![parking, bounded, aggregate("plain", "rust")],
-        handlers: HandlersConfig {
-            on_handler_failure: OnFailure::Halt,
-            park_bound: NonZeroU32::new(7).unwrap(),
-        },
-        ..HostConfig::default()
-    };
-    let (app, own) = handler_failures(&config);
-    assert_eq!(app.mode, OnHandlerFailure::Halt);
-    assert_eq!(app.park_bound.get(), 7);
-    let summary = own.of("summary").expect("its own");
-    assert_eq!(
-        (summary.mode, summary.park_bound.get()),
-        (OnHandlerFailure::Park, 7)
-    );
-    let ledger = own.of("ledger").expect("its own");
-    assert_eq!(
-        (ledger.mode, ledger.park_bound.get()),
-        (OnHandlerFailure::Halt, 2)
-    );
-    assert_eq!(own.of("plain"), None, "the application's");
 }

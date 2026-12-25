@@ -167,7 +167,7 @@ async fn round(seed: u64) {
 
 /// Why: the other tests take their turns on one thread, where a message never
 /// comes in the middle of a step's end, nor a release between two lines of the
-/// hub's. Here they do. Failures, parks, halts coming and going, redeliveries,
+/// hub's. Here they do. Failures, parks, suspensions coming and going, redeliveries,
 /// and stops and starts, with commits all the while: every answer done is true
 /// when it is given, and at the end every event was handed in order and every
 /// message answered.

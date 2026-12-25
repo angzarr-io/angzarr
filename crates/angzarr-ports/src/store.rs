@@ -26,7 +26,6 @@ use angzarr_proto::Any;
 use prost_types::Timestamp;
 
 use crate::error::StoreError;
-use crate::readiness::LetterCounts;
 use crate::runtime_store::Suspension;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
@@ -156,15 +155,6 @@ pub struct ReactorState {
 pub struct Park<'a> {
     pub stream: StreamRef<'a>,
     pub letter: usize,
-}
-
-/// One owner's park mark on one stream (event-receivers.md §1, §5): the
-/// letters that park it, by id, ascending. A stream is parked exactly when
-/// its mark names a letter.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ParkMark {
-    pub stream: Cover,
-    pub letters: Vec<LetterId>,
 }
 
 /// One stream's pages at the length the writer expects it to have, and its
@@ -597,7 +587,7 @@ pub trait PositionStore: MaybeSend + MaybeSync {
     /// Every stream `handler` waits on, in [`StreamRef`]'s order: its
     /// position there, and the letters that park it, by id, ascending (none
     /// for one no person is awaited on, and from a store that keeps no
-    /// letters). What a start carries on with, and what readiness names:
+    /// letters). What a start carries on with:
     /// its cost is the streams waiting, never the streams handled.
     fn waiting(
         &self,
@@ -959,17 +949,6 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         keys: &[DeadLetterKey<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 
-    /// Every component's letters, counted from every letter kept, on every
-    /// stream and edition, at one moment: each a receiver's (its
-    /// `source_component`) or a sender's (its page's `produced` provenance),
-    /// as [`CountsAgainst`](crate::CountsAgainst) says; one that is no
-    /// component's is not counted. A letter counts while it is kept: it stops
-    /// counting once it is removed, drained or purged. A letter whose bytes no longer decode is counted
-    /// against the component it is kept under, as the receiver: one such
-    /// letter never fails the count. What a component's readiness reports
-    /// as DEGRADED and UNDELIVERED (decision 14.159).
-    fn letter_counts(&self) -> impl Future<Output = Result<LetterCounts, StoreError>> + MaybeSend;
-
     /// Every letter kept, on every stream and edition and the no-origin
     /// place ([`NO_ORIGIN`]), in id order: those after `after` (from the
     /// first with none), at most `limit`.
@@ -987,14 +966,6 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         owner: &str,
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Vec<LetterId>, StoreError>> + MaybeSend;
-
-    /// Every stream `owner` has parked, each with its mark, in
-    /// [`StreamRef`]'s order: what its park bound counts, and so its halt,
-    /// read from them running or restarted (decisions 14.168 and 14.176).
-    fn park_marks(
-        &self,
-        owner: &str,
-    ) -> impl Future<Output = Result<Vec<ParkMark>, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1356,10 +1327,6 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         (**self).remove_dead_letters(keys)
     }
 
-    fn letter_counts(&self) -> impl Future<Output = Result<LetterCounts, StoreError>> + MaybeSend {
-        (**self).letter_counts()
-    }
-
     fn kept_letters(
         &self,
         after: Option<LetterId>,
@@ -1374,13 +1341,6 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Vec<LetterId>, StoreError>> + MaybeSend {
         (**self).park_mark(owner, stream)
-    }
-
-    fn park_marks(
-        &self,
-        owner: &str,
-    ) -> impl Future<Output = Result<Vec<ParkMark>, StoreError>> + MaybeSend {
-        (**self).park_marks(owner)
     }
 }
 

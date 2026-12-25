@@ -10,9 +10,8 @@
 //! ([`EventHandlers`](super::EventHandlers)), its failure never the caller's.
 //! Each policy is handed every event of its sources from its own position on,
 //! in stream order (angzarr-project's policies.md §1), so a position never
-//! moves past an event its policy has not settled. A policy parked on a stream,
-//! or halted, by its failure setting ([`OnHandlerFailure`]) is handed nothing
-//! there until the letter holding it is cleared. One step per trigger event,
+//! moves past an event its policy has not settled. A policy parked on a stream
+//! is handed nothing there until the letter holding it is cleared. One step per trigger event,
 //! each output a step of its own in its target, then the policy's position on
 //! the source in the policy's own write (a write is one component's:
 //! owner-scoped); whose events are handed on in turn, until the chain settles.
@@ -28,11 +27,8 @@
 //!   args) and a handler's bug in the step (a [`KernelError::Router`]
 //!   dead-lettered by its code and args), and the kernel's refusal of its
 //!   answer (a malformed or undeclared output), and an output its
-//!   destination rejects as the policy's own, follow the failure setting
-//!   ([`OnHandlerFailure`](super::OnHandlerFailure): PARK holds that stream, HALT the whole
-//!   policy); a handler that cannot
-//!   parse its input (its trigger) moves
-//!   it past whatever that says, and so does a destination's failure of a
+//!   destination rejects as the policy's own, park that stream; a handler
+//!   that cannot parse its input (its trigger) moves it past, and so does a destination's failure of a
 //!   command or fact the policy sent (decision 14.163). A
 //!   store failure at a step's target that a retry may mend is run again
 //!   under [`OnRetryable`], and a policy's command still failing at the cap
@@ -51,12 +47,12 @@
 //!   [`Failure::dead_letters`]). The originating command's own failure is
 //!   its caller's: answered, its line logged, never kept. A client's fact
 //!   is never dead-lettered (decision 14.120): its sender is answered and
-//!   retries. A policy's fact that fails holds the policy's position,
-//!   whatever its failure setting says, so it is sent again; but one its
+//!   retries. A policy's fact that fails holds the policy's position, so it
+//!   is sent again; but one its
 //!   destination rejects as the policy's own (malformed, or of a type no
 //!   handler takes) is the policy's bug, its trigger dead-lettered and the
-//!   position following the setting, and one its destination cannot
-//!   decode is dead-lettered so and moved past whatever it says; one its destination's own
+//!   stream parked, and one its destination cannot
+//!   decode is dead-lettered so and moved past; one its destination's own
 //!   bug keeps from being recorded is retried to the cap, then parked as
 //!   rejected_fact at the destination, and the position moves on
 //!   (decision 14.147).
@@ -113,8 +109,7 @@ use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
 use super::error::{class, Class};
 use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
-use super::failures::{FailureSetting, RuntimeMemory};
-use super::halts::alert_if_halted;
+use super::failures::RuntimeMemory;
 use super::log;
 use super::policy::{
     addressed, answered, by_cause, cause_not_in_book, page_of, refusal_answered, refusal_request,
@@ -319,12 +314,6 @@ impl Kernel {
     /// ([`Settings::sync_within`]).
     pub fn sync_deadline(&self) -> Option<std::time::Duration> {
         self.settings.sync_deadline()
-    }
-
-    /// The failure setting event handler `component` follows: its own, or
-    /// the application's.
-    pub fn failure_setting(&self, component: &str) -> FailureSetting {
-        self.settings.failure_setting(component)
     }
 
     /// Holds what the runtime keeps of its handlers' failures in `memory`
@@ -1110,11 +1099,10 @@ pub(super) enum Unlanded {
     /// The sender's own failure: an output its destination rejects as the
     /// sender's ([`senders_own`]: malformed, of no type a handler takes,
     /// not on its stream), its trigger dead-lettered from the sender. It
-    /// follows the sender's failure setting ([`OnHandlerFailure`]).
+    /// parks the sender's stream.
     SendersBug(StepError),
     /// The sender's fact its destination cannot decode, its trigger
-    /// dead-lettered from the sender: done, and moved past whatever the
-    /// setting says, since bad parsing fails the same on every run
+    /// dead-lettered from the sender: done, and moved past, since bad parsing fails the same on every run
     /// (decision 14.163).
     Unparsed(StepError),
     /// Done: the destination's failure (its bug, dead-lettered, or a
@@ -1589,10 +1577,7 @@ impl<'k> Run<'k> {
     /// dead-lettered: the letters raised placed at the trigger, the handler's parking the
     /// stream in the same write (its park mark, decision 14.168), which also
     /// moves the position up to the trigger (past framework pages before it)
-    /// and says beside it that the handler waits there for `code`. Under
-    /// PARK a failure that parks a stream past the park bound halts the
-    /// handler, and is alerted ([`log::halted`]); under HALT every failure
-    /// that holds is.
+    /// and says beside it that the handler waits there for `code`.
     async fn held_at_bug<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -1614,23 +1599,8 @@ impl<'k> Run<'k> {
             port.park_letters(Some((advance.stream, trigger)), Some(park))
                 .await
                 .map_err(store)?;
-            self.alert_halted(port, advance.handler).await;
         }
         Ok(())
-    }
-
-    /// The halt alerted and gauged when the write that has just parked a
-    /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
-    pub(super) async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
-        let sources = self.kernel.registry().sources_of(handler);
-        let setting = self.kernel.failure_setting(handler);
-        alert_if_halted(
-            port,
-            handler,
-            (setting, &sources),
-            self.kernel.measured_by(),
-        )
-        .await;
     }
 
     /// `checked`, an output `sender` sent for its trigger, as a step of its
@@ -2114,8 +2084,8 @@ mod projectors_tests;
 #[path = "projector_positions.test.rs"]
 mod projector_positions_tests;
 
-// An inline projector's own failure under its failure setting:
-// PARK and HALT, a run that does not decode, a transient held in memory.
+// An inline projector's own failure: its park, a run that does not decode, a
+// transient held in memory.
 #[cfg(test)]
 #[path = "projector_failures.test.rs"]
 mod projector_failures_tests;

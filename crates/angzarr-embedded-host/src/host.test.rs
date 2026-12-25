@@ -128,8 +128,6 @@ fn in_process_aggregates_are_left_to_the_caller() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
-        on_handler_failure: None,
-        park_bound: None,
     };
     let host = started(vec![
         table,
@@ -578,8 +576,6 @@ fn the_python_player_comes_up_by_its_default_launch() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
-        on_handler_failure: None,
-        park_bound: None,
     };
     let mut config = config(vec![player]);
     config.supervision.handshake_timeout_ms = 120_000;

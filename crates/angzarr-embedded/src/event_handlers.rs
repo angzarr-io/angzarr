@@ -69,9 +69,6 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// ([`EventHandler::send_owed`]).
     fn send_owed(&self) -> BoxFuture<'_, ()>;
 
-    /// Its halt gauged as the marks have it.
-    fn gauge_halt(&self) -> BoxFuture<'_, Result<(), StoreError>>;
-
     /// Its tasks ended: a step that runs finishes, and no other begins. What
     /// it owes is then to be marked. Nothing, once it was stopped.
     fn stop(&self) -> BoxFuture<'static, Option<Marking>>;
@@ -131,10 +128,6 @@ impl<S: Store + Outbox + 'static> Runs for Running<S> {
             // host's clock (`crate::failures`).
             let _owed = self.handler.send_owed().await;
         })
-    }
-
-    fn gauge_halt(&self) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.handler.gauge_halt())
     }
 
     fn stop(&self) -> BoxFuture<'static, Option<Marking>> {
@@ -344,15 +337,13 @@ impl EventHandlers {
 
     /// Every handler going on with the streams its waiting marks name: at the
     /// start, and after whatever let handlers go on that no commit tells of.
-    /// It waits for none of them. A handler whose marks halt it goes on with
-    /// none, and its halt is gauged (`angzarr.handler_halted`).
+    /// It waits for none of them.
     ///
     /// # Errors
     ///
     /// The marks cannot be read; the handlers before the failure have gone on.
     pub async fn take_up(&self) -> Result<(), StoreError> {
         for (_, runs) in &self.running {
-            runs.gauge_halt().await?;
             runs.take_up().await?;
         }
         Ok(())

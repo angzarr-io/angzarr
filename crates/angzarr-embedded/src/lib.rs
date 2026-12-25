@@ -116,7 +116,6 @@ mod event_handler;
 mod event_handlers;
 mod failures;
 mod fixture;
-mod halts;
 mod handle;
 mod hatch;
 mod ingester;
@@ -254,9 +253,7 @@ pub use error::{
 };
 pub use event_handler::{Answered, EventHandler, Telling};
 pub use event_handlers::{EventHandlers, OnTasks, Pending};
-pub use failures::{
-    FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
-};
+pub use failures::RuntimeMemory;
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::catch_up::CatchUpError;
 pub use handle::{

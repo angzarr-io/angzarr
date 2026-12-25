@@ -17,13 +17,13 @@
 //!   its read model current, and its answer is not kept anywhere.
 //! - Its failure is the call's: [`KernelError::SyncProjectionFailed`],
 //!   UNAVAILABLE, the decision committed (decision 14.105). The projector's
-//!   own retries and failure setting are as for any event. Of the named
+//!   own retries and its park are as for any event. Of the named
 //!   projectors' failures, a store failure is the call's answer whatever
 //!   failed before it, else the first (owner's ruling "store wins
 //!   everywhere", 2026-12-12). The caller resends with the same command id;
 //!   the resend is a DUPLICATE, and waits for the named projectors again.
 //! - A call never answers around a stopped projector: one whose stream is
-//!   parked, that is halted, or that is not running fails the call the same
+//!   parked, or that is not running fails the call the same
 //!   way, its cause the projector stopped ([`Waited::stopped`];
 //!   `angzarr-embedded-handler-stopped`; decision 14.163). The caller learns
 //!   at once that its read model is held, until the letters parking it are
@@ -388,8 +388,7 @@ impl<'w> Waited<'w> {
     }
 
     /// The call failed at the named projector `name`, handed nothing of
-    /// `book`'s stream: the stream parked for it, or it halted, by its
-    /// failure setting (decision 14.163). Its cause names the projector and
+    /// `book`'s stream: the stream parked for it (decision 14.163). Its cause names the projector and
     /// the stream ([`Stopped`]). The call's failure,
     /// as answered to every named projector after ([`Self::keep`]).
     pub(crate) fn stopped(&mut self, name: &str, book: &EventBook) -> Report {
@@ -458,7 +457,7 @@ impl<'w> Waited<'w> {
 }
 
 /// Why a named projector was handed nothing of a stream: its stream
-/// parked, or it halted, by its failure setting (decision 14.163).
+/// parked (decision 14.163).
 #[derive(Debug)]
 pub(crate) struct Stopped {
     handler: String,

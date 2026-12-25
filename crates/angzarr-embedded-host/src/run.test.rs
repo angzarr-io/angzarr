@@ -126,46 +126,6 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
     }
 }
 
-/// A kernel of the app's settings does with an event handler's failure what
-/// the config's `handlers` mapping says (decision 14.163), its defaults
-/// (PARK, a bound of 100) when it is left out: a host's config is where
-/// an operator chooses the setting.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_kernel_follows_the_configs_failure_setting() {
-    use angzarr_embedded::OnHandlerFailure;
-    let dir = TestDir::new("angzarr-host-app");
-    let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(
-        &path,
-        SOCKETS,
-        crate::disk::given(),
-        crate::counted::current(),
-        nothing,
-    )
-    .await
-    .unwrap();
-    let setting = kernel(&app).failure_setting("any");
-    assert_eq!(setting.mode, OnHandlerFailure::Park);
-    assert_eq!(setting.park_bound.get(), 100);
-    drop(app);
-    let body =
-        "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: halt\n  park_bound: 3\n";
-    let path = written(&dir, body);
-    let app = run(
-        &path,
-        SOCKETS,
-        crate::disk::given(),
-        crate::counted::current(),
-        nothing,
-    )
-    .await
-    .unwrap();
-    let setting = kernel(&app).failure_setting("any");
-    assert_eq!(setting.mode, OnHandlerFailure::Halt);
-    assert_eq!(setting.park_bound.get(), 3);
-    drop(app);
-}
-
 /// A kernel of the app's settings retries a step's retryable failure as the
 /// config's `retry` says, its defaults (the kernel's) when it is left
 /// out: retrying is on with no config.
@@ -328,9 +288,8 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
 /// A config in hand runs as the same config read from its file does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_config_in_hand_runs_as_its_file_does() {
-    use angzarr_embedded::OnHandlerFailure;
     let dir = TestDir::new("angzarr-host-app");
-    let body = "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: halt\n";
+    let body = "store:\n  in_memory: true\nretry:\n  max_retries: 7\n";
     let path = written(&dir, body);
     let text = crate::disk::read_to_string(&path).unwrap();
     let config = crate::config::parse(&text, "angzarr.yaml").unwrap();
@@ -344,9 +303,7 @@ async fn a_config_in_hand_runs_as_its_file_does() {
     .await
     .unwrap();
     let in_hand = run_config(&config, nothing).await.unwrap();
-    let mode = |app: &App<_>| kernel(app).failure_setting("any").mode;
-    assert_eq!(mode(&in_hand), OnHandlerFailure::Halt);
-    assert_eq!(mode(&in_hand), mode(&from_file));
+    assert_eq!(kernel(&in_hand).retryable().max_retries, 7);
     assert_eq!(kernel(&in_hand).retryable(), kernel(&from_file).retryable());
 }
 
@@ -509,8 +466,6 @@ mod exposure {
             env: Default::default(),
             inherit_env: false,
             expose,
-            on_handler_failure: None,
-            park_bound: None,
         }
     }
 
@@ -607,8 +562,6 @@ mod listing {
             env: Default::default(),
             inherit_env: false,
             expose: Expose::None,
-            on_handler_failure: None,
-            park_bound: None,
         }
     }
 

@@ -158,13 +158,9 @@ impl Run<'_> {
                 let at = placed_at(order.trigger());
                 let park = at.map(|(stream, _)| stream).filter(|_| parks);
                 let cleared = port.clear_entry(owner.name(), &entry.id, (at, park), false);
-                match (cleared.await, park) {
-                    (Ok(()), Some(_)) => self.alert_halted(port, owner.name()).await,
-                    (Ok(()), None) => {}
-                    (Err(e), _) => {
-                        let store = StepError::Kernel(KernelError::Store(e));
-                        failed = Some(keep_failure(failed, (path.clone(), store)));
-                    }
+                if let Err(e) = cleared.await {
+                    let store = StepError::Kernel(KernelError::Store(e));
+                    failed = Some(keep_failure(failed, (path.clone(), store)));
                 }
             }
             if let (false, Some(error)) = (done, &error) {
@@ -192,7 +188,7 @@ impl Run<'_> {
     /// given up at its cap, a typed refusal its owner's refusal callback
     /// answered, or an output its destination rejects as the owner's own, its
     /// trigger dead-lettered as `owner`'s bug: the position already past it in
-    /// the outbox write, whatever the failure setting says), its failure, and
+    /// the outbox write), its failure, and
     /// whether the failure is the owner's own bug found after its outbox write,
     /// which parks the trigger's stream (decision 14.168). A fact not recorded
     /// and a failure the kernel would run again leave the entry pending; so

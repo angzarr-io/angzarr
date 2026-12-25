@@ -15,16 +15,15 @@
 //! [`Kernel::catch_up`] hands one named stream, or every stream the handler
 //! is behind on as the call starts, from the handler's position, through the
 //! running handler ([`EventHandlers`](crate::EventHandlers)), as an arriving
-//! event's catch-up hands it: the same steps, positions, dead letters, retries
-//! and failure setting. A handler that is not running is answered
+//! event's catch-up hands it: the same steps, positions, dead letters and
+//! retries. A handler that is not running is answered
 //! [`CatchUpError::ComponentNotFound`]. A stream
 //! ends [`CatchUpOutcome::CaughtUp`] at its head (or past it),
-//! [`CatchUpOutcome::Level`] when nothing was owed,
+//! [`CatchUpOutcome::Level`] when nothing was owed, or
 //! [`CatchUpOutcome::Held`] at a failure that holds its position (the
-//! next stream goes on), or [`CatchUpOutcome::Halted`] when the handler
-//! is halted, which ends the call. This runtime keeps no operator
+//! next stream goes on). This runtime halts no handler and keeps no operator
 //! suspension (decision 14.163 is unbound here, the conformance tag
-//! `unbound_suspension`), so it never answers SUSPENDED.
+//! `unbound_suspension`), so it never answers HALTED or SUSPENDED.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -209,8 +208,7 @@ impl Kernel {
 
     /// CatchUp: `component` handed `scope`'s streams, each from its
     /// position to its head, in turn, at `sampled` (see the module). One
-    /// answer per stream, in the order they ended; a stream that halts the
-    /// handler is the last.
+    /// answer per stream, in the order they ended.
     pub async fn catch_up<S>(
         &self,
         store: &S,
@@ -238,11 +236,7 @@ impl Kernel {
             let answer = self.caught_up_on(store, component, cover, sampled);
             let mut answer = answer.await?;
             (answer.done, answer.total) = (done as u64 + 1, total);
-            let halted = answer.outcome() == CatchUpOutcome::Halted;
             answers.push(answer);
-            if halted {
-                break;
-            }
         }
         Ok(answers)
     }
@@ -308,9 +302,7 @@ impl Kernel {
         let ran = self.told(name, &cover, ran).await?;
         let _unkept = port.write_letters(None).await;
         let position = port.position(name, &cover).await.map_err(unavailable)?;
-        let halted = self.halted_in(&mut port, name).await.map_err(unavailable)?;
         let outcome = match () {
-            () if halted => CatchUpOutcome::Halted,
             () if ran.from >= ran.head => CatchUpOutcome::Level,
             () if position >= ran.head => CatchUpOutcome::CaughtUp,
             () => CatchUpOutcome::Held,

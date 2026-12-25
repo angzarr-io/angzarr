@@ -518,8 +518,7 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// application's own aggregates created, so an `Err` from [`Policy::on_event`]
 /// is a bug. It fails the step as
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), a defect,
-/// dead-lettered by its code and args, its position as its failure setting says
-/// ([`Settings::on_handler_failure`](super::Settings::on_handler_failure)); one
+/// dead-lettered by its code and args, its stream parked; one
 /// the policy marks retryable (a dependency down for now:
 /// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted to
 /// again with capped backoff ([`OnRetryable`](super::OnRetryable)), and at the

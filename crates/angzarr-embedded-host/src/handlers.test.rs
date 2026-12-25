@@ -3,13 +3,14 @@
 //! and waits for no further call, and a stop says what it left, which the next
 //! start goes on with.
 
-use angzarr_ports::HeldCovers as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{Outcome, Report};
-use angzarr_embedded::angzarr_ports::{Cause, EventStore as _, Outbox, OutboxEntry, Uuid, Write};
+use angzarr_embedded::angzarr_ports::{
+    Cause, DeadLetterStore as _, EventStore as _, Outbox, OutboxEntry, Uuid, Write,
+};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{CodedError, HandlerError, RetryableStatus};
@@ -19,7 +20,7 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::Logged;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, CommandBook, CommandPage, ComponentDescriptor, EventRef,
-    Produced, ProjectorDescriptor, ReadinessCondition, RuntimeCondition, Sequence,
+    Produced, ProjectorDescriptor, RuntimeCondition, Sequence,
 };
 use angzarr_embedded::{Any, Backoff, OnRetryable, Registry, Spawn, StoreError};
 use angzarr_ports::faulty::FaultyStore;
@@ -271,14 +272,13 @@ async fn a_held_stream_is_told_to_the_host_and_retried_with_no_further_call() {
     assert_eq!(told.all(), [held], "the host is told");
     assert_eq!(*steps.lock().unwrap(), 2);
     assert_eq!(pages(&store, &cover("player")).len(), 1, "it went on");
-    let ready = app.readiness(&policy).await.unwrap().expect("a component");
-    assert!(ready.held.is_empty(), "{ready:?}");
-    assert_eq!(ready.unreplayed_letters, 0, "never lettered");
+    let lettered = store.dead_lettered("table").await;
+    assert_eq!(lettered, Ok(vec![]), "never lettered");
     app.shutdown(Duration::ZERO).await;
 }
 
 /// Why: a stream that waited on something away when the process ended may have
-/// no further event. The stop names it, readiness having named it before, so
+/// no further event. The stop names it, the host told of it before, so
 /// no warning is given of it again; and the next start hands it on by itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_waits_at_a_stop_is_named_and_handed_at_the_next_start() {
@@ -287,10 +287,6 @@ async fn what_waits_at_a_stop_is_named_and_handed_at_the_next_start() {
     view.failing.store(true, Ordering::SeqCst);
     seat(&app, 1).await;
     assert!(held(&app, VIEW).await);
-    let ready = app.readiness(VIEW).await.unwrap().expect("a component");
-    let conditions: Vec<_> = ready.conditions().collect();
-    assert_eq!(conditions, [ReadinessCondition::Degraded], "{ready:?}");
-    assert_eq!(ready.held_covers(), [cover("table")]);
     let stopped = logged.during(app.shutdown(Duration::ZERO)).await;
     let [pending] = &stopped.pending[..] else {
         panic!("one stream: {:?}", stopped.pending);
@@ -311,8 +307,6 @@ async fn what_waits_at_a_stop_is_named_and_handed_at_the_next_start() {
     let app = running(&store, viewed(&view), current()).await;
     app.quiet().await;
     assert_eq!(view.seen(), [SEATED]);
-    let ready = app.readiness(VIEW).await.unwrap().expect("a component");
-    assert!(ready.held.is_empty(), "{ready:?}");
     app.shutdown(Duration::ZERO).await;
 }
 
@@ -495,8 +489,6 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     faulty.refuse_writes(None);
     app.quiet().await;
     assert!(app.runtime_readiness().conditions.is_empty());
-    let ready = app.readiness(VIEW).await.unwrap().expect("a component");
-    assert!(ready.held.is_empty(), "{ready:?}");
     assert_eq!(app.shutdown(Duration::ZERO).await.pending, []);
     writer.shutdown(Duration::ZERO).await;
 }

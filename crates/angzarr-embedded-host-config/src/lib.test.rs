@@ -19,8 +19,6 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         env: BTreeMap::new(),
         inherit_env: true,
         expose: Expose::None,
-        on_handler_failure: None,
-        park_bound: None,
     }
 }
 
@@ -86,8 +84,6 @@ fn a_current_file_loads() {
     table.expose = Expose::Loopback;
     let mut policy = aggregate("policy-table-player", "rust");
     policy.kind = ComponentKindConfig::Policy;
-    policy.on_handler_failure = Some(OnFailure::Halt);
-    policy.park_bound = NonZeroU32::new(10);
     let mut player = aggregate("player", "python");
     player.entry = strings(&["-m", "player.serve"]);
     player.dir = Some(PathBuf::from("aggregates/player"));
@@ -135,10 +131,6 @@ fn a_current_file_loads() {
                 wedged_write_factor: 4,
                 ..StoreConfig::default()
             },
-            handlers: HandlersConfig {
-                on_handler_failure: OnFailure::Park,
-                park_bound: NonZeroU32::new(100).unwrap(),
-            },
             retry: RetryConfig::default(),
         }
     );
@@ -156,8 +148,7 @@ fn a_file_of_only_its_stamp_is_every_default() {
     assert_eq!(read(""), Ok(HostConfig::default()));
 }
 
-/// The defaults: those of the kernel's retry, an event handler's failure
-/// parking its stream with a park bound of 100, `angzarr.db` on disk, and the host's supervision times.
+/// The defaults: those of the kernel's retry, `angzarr.db` on disk, and the host's supervision times.
 #[test]
 fn the_defaults_are_the_kernels_and_the_hosts() {
     assert_eq!(
@@ -169,13 +160,6 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             multiplier: 2.0,
             max_backoff_ms: 5_000,
             jitter: 0.2,
-        }
-    );
-    assert_eq!(
-        HandlersConfig::default(),
-        HandlersConfig {
-            on_handler_failure: OnFailure::Park,
-            park_bound: NonZeroU32::new(100).unwrap(),
         }
     );
     assert_eq!(
@@ -382,12 +366,8 @@ fn an_unknown_key_is_refused_with_its_key_path() {
     );
     assert_eq!(
         refused_at("aggregate:\n  - name: x\n"),
-        (unknown.clone(), "aggregate".to_string()),
+        (unknown, "aggregate".to_string()),
         "the old [[aggregate]] tables are refused, not read as none"
-    );
-    assert_eq!(
-        refused_at("handlers:\n  on_failure: park\n"),
-        (unknown, "handlers.on_failure".to_string())
     );
 }
 
@@ -501,75 +481,6 @@ fn a_components_expose_is_none_by_default_else_loopback_or_ip() {
 fn exposures_widen_from_none_to_loopback_to_ip() {
     assert!(Expose::None < Expose::Loopback);
     assert!(Expose::Loopback < Expose::Ip);
-}
-
-/// `handlers.on_handler_failure` is `park` (the default, when the
-/// key or the mapping is left out) or `halt`, every event handler's
-/// failure setting (decision 14.163); anything else is refused at its key.
-#[test]
-fn the_handlers_mapping_sets_what_a_handlers_failure_does() {
-    let mode = |body: &str| read(body).map(|c| c.handlers.on_handler_failure);
-    for (text, want) in [("park", OnFailure::Park), ("halt", OnFailure::Halt)] {
-        let body = format!("handlers:\n  on_handler_failure: {text}\n");
-        assert_eq!(mode(&body), Ok(want), "{text}");
-    }
-    assert_eq!(mode("handlers: {}\n"), Ok(OnFailure::Park));
-    assert_eq!(mode(""), Ok(OnFailure::Park));
-    for bad in ["sometimes", "Park", "skip"] {
-        assert_eq!(
-            refused_at(&format!("handlers:\n  on_handler_failure: {bad}\n")).1,
-            "handlers.on_handler_failure".to_string(),
-            "{bad}"
-        );
-    }
-}
-
-/// A park bound of 0 would halt a handler at every failure, which is
-/// HALT's to say (decision 14.163, C-1164): it is refused when the config
-/// is loaded, at its key, so no handler starts under it. One is the least.
-#[test]
-fn a_park_bound_of_zero_is_refused_at_its_key() {
-    let bound = |body: &str| read(body).map(|c| c.handlers.park_bound.get());
-    assert_eq!(bound("handlers:\n  park_bound: 1\n"), Ok(1));
-    assert_eq!(bound(""), Ok(100));
-    assert_eq!(
-        refused_at("handlers:\n  park_bound: 0\n").1,
-        "handlers.park_bound".to_string()
-    );
-}
-
-/// Every event handler has its own failure setting (decision 14.163): a
-/// `component` entry's `on_handler_failure` and `park_bound`, each unset
-/// unless given (the `handlers` mapping's then), a mode outside the
-/// closed set and a bound of 0 refused at the entry's key, as C-1164 has
-/// it for one handler's. Guards a handler's own setting dropped, or its
-/// bound of 0 let through to halt it at every failure.
-#[test]
-fn a_component_entry_sets_its_handlers_own_failure_setting() {
-    let entry = |keys: &str| {
-        format!("component:\n  - name: summary\n    kind: projector\n    language: rust\n{keys}")
-    };
-    let own = |keys: &str| {
-        read(&entry(keys)).map(|c| {
-            (
-                c.components[0].on_handler_failure,
-                c.components[0].park_bound,
-            )
-        })
-    };
-    assert_eq!(own(""), Ok((None, None)));
-    assert_eq!(
-        own("    on_handler_failure: halt\n    park_bound: 2\n"),
-        Ok((Some(OnFailure::Halt), NonZeroU32::new(2)))
-    );
-    assert_eq!(
-        refused_at(&entry("    park_bound: 0\n")).1,
-        "component[0].park_bound".to_string()
-    );
-    assert_eq!(
-        refused_at(&entry("    on_handler_failure: stay\n")).1,
-        "component[0].on_handler_failure".to_string()
-    );
 }
 
 /// `retry` sets the cap, the backoff and the jitter, each with the
