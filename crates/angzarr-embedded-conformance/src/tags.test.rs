@@ -187,8 +187,8 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
 };
 
-/// An operator's suspension of a handler at one stream or a whole aggregate
-/// (decision 14.163), and SUSPENDED: built in its own unit of work.
+/// An operator's suspending of a handler, at one stream or a whole aggregate
+/// (decision 14.163).
 const UNBOUND_SUSPENSION: Tag = Tag {
     name: "unbound_suspension",
     why: "the spec parks an operator's suspending of a handler (@parked): only angzarr suspends one, and an operator resumes it",
