@@ -498,6 +498,29 @@ fn a_handlers_command_is_decided_on_its_target_as_it_is() {
     }
 }
 
+/// Why (AGG-SEQ-002, ruling 448): a handler's command that loses the race at
+/// its write is decided again on the new head, whatever its conflict mode and
+/// whatever came first: an ItemAdded, which it would not commute with. Answered
+/// to the handler instead, it would be a failure that nobody can mend, for no
+/// handler is told that its target moved.
+#[test]
+fn a_handlers_command_that_loses_the_race_is_decided_again() {
+    use ConflictMode::{AggregateHandles, Commutative, Unspecified as Strict};
+    for mode in [Strict, AggregateHandles, Commutative] {
+        let store = store_at_three();
+        let orders = Orders::racing(&store, 1, ITEM_ADDED);
+        let registry = Arc::new(registry_of(orders, mode, ConflictMode::Unspecified));
+        handled(&registry, &store, produced(ADD_ITEM), None).expect("decided");
+        let at = |head| Seen {
+            head,
+            window: Vec::new(),
+        };
+        assert_eq!(orders.seen(), [at(3), at(4)], "{mode:?}");
+        let both = background_and(&[ITEM_ADDED, ITEM_ADDED]);
+        assert_eq!(stored(&store), both, "{mode:?}");
+    }
+}
+
 // ---------------------------------------------------------------- COMMUTATIVE
 
 /// C-1016: a stale COMMUTATIVE command whose answered events are declared

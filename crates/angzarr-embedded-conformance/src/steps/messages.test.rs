@@ -1002,8 +1002,8 @@ fn refusal(words: &str) -> angzarr_embedded::Any {
 }
 
 /// The message `words` says, to `cover`, a command stating the sequence
-/// `stated`: a client's, an outside system's, or one that a policy or a
-/// reactor produced.
+/// `stated`: a client's, an outside system's, or one that a policy
+/// produced.
 pub(crate) fn message(
     w: &mut Coordinator,
     words: &str,
@@ -1018,7 +1018,7 @@ pub(crate) fn message(
             declares(w, &name, mode);
         }
     }
-    let handler = words.contains("policy") || words.contains("reactor");
+    let handler = words.contains("policy");
     let produced = handler.then(|| Produced {
         causation: Some(EventRef {
             stream: Some(w.cover("shipping", "ship-1")),

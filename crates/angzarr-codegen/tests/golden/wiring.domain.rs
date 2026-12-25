@@ -160,7 +160,7 @@ impl ::angzarr_embedded::markup::Sends<::wa::domain::RecordScheduleRefused>
 for ApprovalsSchedulerPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for ApprovalsSchedulerPolicySends {}
-/// A command ApprovalsSchedulerPolicy sends: what its refusal callback is handed back.
+/// A command ApprovalsSchedulerPolicy sends that can be refused: what its refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApprovalsSchedulerPolicyCommand {
     Schedule(::ws::domain::Schedule),

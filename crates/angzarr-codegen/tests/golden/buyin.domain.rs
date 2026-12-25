@@ -2226,7 +2226,7 @@ impl ::angzarr_embedded::markup::Sends<CaptureHeld> for BuyInWalletPolicySends {
 impl ::angzarr_embedded::markup::Sends<RecordHoldRefused> for BuyInWalletPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for BuyInWalletPolicySends {}
-/// A command BuyInWalletPolicy sends: what its refusal callback is handed back.
+/// A command BuyInWalletPolicy sends that can be refused: what its refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInWalletPolicyCommand {
     Hold(Hold),
@@ -2356,7 +2356,7 @@ impl ::angzarr_embedded::markup::Sends<SeatPlayer> for WalletTablePolicySends {}
 impl ::angzarr_embedded::markup::Sends<RefundCaptured> for WalletTablePolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for WalletTablePolicySends {}
-/// A command WalletTablePolicy sends: what its refusal callback is handed back.
+/// A command WalletTablePolicy sends that can be refused: what its refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletTablePolicyCommand {
     SeatPlayer(SeatPlayer),

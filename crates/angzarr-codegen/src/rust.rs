@@ -912,7 +912,7 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
 /// marker its answers' `Outputs` carry, `Sends<C>` for each command or fact its
 /// `sends` lists, of any aggregate in `pool`, a fact that any may take and a
 /// delete among them; and, when a command it sends can
-/// come back, `<Sender>Command`, exactly those commands, and `<Sender>Refusal`,
+/// be refused, `<Sender>Command`, exactly those that can, and `<Sender>Refusal`,
 /// exactly their refusals ([`refusal_choices`]). A type of another
 /// package's layer is named at that layer's path in `paths`.
 pub(crate) fn sender_choices(
@@ -1011,8 +1011,8 @@ pub(crate) fn at_home_text(
 }
 
 /// `<Sender>Command` and `<Sender>Refusal` of [`sender_choices`], when a
-/// command `sender` sends can come back. The refusal is a choice of exactly the
-/// refusal messages those commands name, each once. `read` reads both from the
+/// command `sender` sends can be refused: exactly the commands that can, and
+/// exactly the refusal messages they name, each once. `read` reads both from the
 /// refused answer. Matching either is exhaustive, so an arm missing
 /// from the callback does not compile.
 fn refusal_choices(
@@ -1040,7 +1040,7 @@ fn refusal_choices(
         .map(typed)
         .collect::<Result<Vec<_>, _>>()?;
     let command_doc = format!(
-        " A command {} sends: what its refusal callback is handed back.",
+        " A command {} sends that can be refused: what its refusal callback is handed.",
         sender.name
     );
     let commands = typed_enum(&command, &commands, &command_doc);

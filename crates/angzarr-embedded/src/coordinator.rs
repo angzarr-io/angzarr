@@ -505,8 +505,8 @@ async fn upcast_window(
 /// `actual` head: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
 /// (decision 14.122), whether behind, ahead or past the window cap
 /// ([`angzarr_coordinator_base::rules::mismatch`]): what [`load`]'s
-/// judgement answers, and a produced command whose window it does not
-/// commute with ([`commuting`]).
+/// judgement answers, and a COMMUTATIVE command whose events do not commute
+/// with its window ([`commuting`]).
 pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
     KernelError::Router(route::verdict(angzarr_coordinator_base::rules::mismatch(
         expected, actual,

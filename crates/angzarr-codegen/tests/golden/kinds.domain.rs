@@ -2377,7 +2377,7 @@ impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<Arrived> for LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for LedgerAuditPolicySends {}
-/// A command LedgerAuditPolicy sends: what its refusal callback is handed back.
+/// A command LedgerAuditPolicy sends that can be refused: what its refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {
     RunAudit(RunAudit),

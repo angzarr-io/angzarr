@@ -810,6 +810,51 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
     assert_eq!(world.stands_at(1), 2);
 }
 
+/// Why (C-1495, ruling 409): what a refusal callback answers can be cut off
+/// halfway too. Its event is handed again and the command refused again, and
+/// what landed the first time must be known by its id: a callback's answer sent
+/// twice would release a hold twice, and one lost would never release it.
+#[tokio::test(start_paused = true)]
+async fn after_a_crash_amid_a_refusals_answer_everything_stands_once() {
+    let rule = || {
+        let rule = Rule::new((POLICY, "order"), |value, _| match value {
+            10 => vec![does("stock", 7, value)],
+            _ => Vec::new(),
+        });
+        rule.refused(|_| {
+            vec![
+                does("stock", 7, 5),
+                notes("stock", 8, 98),
+                notes("stock", 9, 99),
+                notes("stock", 8, 97),
+            ]
+        })
+    };
+    for (kind, rule) in [("policy", rule()), ("reactor", rule().reactor())] {
+        let world = World::of([rule]);
+        // The event's own command is refused each time it is sent.
+        let first_told = [Does::Refuses, Does::Takes, Does::Refuses];
+        world.desk.answers(&cover("stock", 7), first_told);
+        world.desk.answers(&cover("stock", 9), [Does::Hangs]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        let waited = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
+        waited.expect_err("the third message is on its way");
+        assert_eq!(world.recorded("stock", 7), [5], "{kind}");
+        assert_eq!(world.recorded("stock", 8), [98], "{kind}");
+        assert_eq!(world.stands_at(1), 0, "{kind}: not handled");
+        live.crash().await;
+
+        let live = world.started().await;
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        assert_eq!(world.recorded("stock", 7), [5], "{kind}");
+        assert_eq!(world.recorded("stock", 8), [98, 97], "{kind}");
+        assert_eq!(world.recorded("stock", 9), [99], "{kind}");
+        assert_eq!(world.stands_at(1), 2, "{kind}");
+    }
+}
+
 /// Why (C-1495): the narrowest stop: every message taken, and the position not
 /// yet saved. The event is handed again though nothing is left to do, and
 /// that must leave no trace either.

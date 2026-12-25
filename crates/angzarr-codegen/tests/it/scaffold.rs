@@ -339,6 +339,29 @@ fn test_a_policy_whose_commands_cannot_be_refused_has_no_refusal_callback() {
     assert_eq!(buyin.matches("fn on_refused(").count(), 2, "{buyin}");
 }
 
+/// Why (C-0861, C-1042): a policy may send a command that can be refused
+/// beside one that cannot. Its callback is required for the first; an arm for
+/// the second would be code that every author writes and nothing ever calls.
+#[test]
+fn test_a_refusal_callback_is_for_the_commands_that_can_be_refused_alone() {
+    const PARTLY: &[&str] = &["partly_refused/v1/partly_refused.proto"];
+    let source = layer(PARTLY, "partly_refused.v1");
+    for choice in [
+        "pub enum OrderToInventoryPolicyCommand { CountStock(CountStock), }",
+        "pub enum OrderToInventoryPolicyRefusal { CountUnderWay(CountUnderWay), }",
+    ] {
+        assert!(flat(&source).contains(&flat(choice)), "{choice}:\n{source}");
+    }
+    let interface = policy_trait(&source, "OrderToInventoryPolicy");
+    let interface: syn::ItemTrait = syn::parse_str(interface).unwrap();
+    let callback = interface.items.iter().find_map(|item| match item {
+        syn::TraitItem::Fn(method) if method.sig.ident == "refused" => Some(method),
+        _ => None,
+    });
+    let callback = callback.expect("a refusal callback");
+    assert!(callback.default.is_none(), "required, so without a body");
+}
+
 fn adapters_of_buyin() -> String {
     adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap()
 }
