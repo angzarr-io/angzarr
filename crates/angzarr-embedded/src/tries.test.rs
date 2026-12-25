@@ -6,7 +6,7 @@
 //! would try again by itself has tried many times over.
 
 use super::direct_tests::{
-    does, message, notes, noting, three, Does, Fails, Live, Rule, World, HOUR, POLICY,
+    closes, does, message, notes, noting, three, Does, Fails, Live, Rule, World, HOUR, POLICY,
 };
 use crate::angzarr_router::error::Code;
 use crate::toys::cover;
@@ -352,6 +352,64 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
         let refused = world.desk.reached(&cover("stock", 8));
         assert_eq!(refused.len(), 1, "a refusal is an answer: not sent again");
     }
+}
+
+/// Why (C-1521): the letter is of the event, so that once the callback is
+/// mended the event is handed again whole, the refusal with it. What its targets
+/// had taken before must not be recorded a second time.
+#[tokio::test(start_paused = true)]
+async fn a_mended_refusal_callback_is_told_again_and_nothing_is_recorded_twice() {
+    use crate::v1::refused_command::Answer as Told;
+    for reactor in [false, true] {
+        let to =
+            |value, _: &crate::v1::Cover| vec![does("stock", 7, value), notes("stock", 8, value)];
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = std::sync::Arc::clone(&told);
+        let rule = Rule::new((POLICY, "order"), to).refused(move |refused| {
+            heard
+                .lock()
+                .unwrap()
+                .push(matches!(refused.answer, Some(Told::Refusal(_))));
+            Vec::new()
+        });
+        let rule = rule.failing_told([Fails::With(Code::Internal, "test-broken")]);
+        let rule = if reactor { rule.reactor() } else { rule };
+        let world = World::usual([rule]);
+        world.desk.answers(&cover("stock", 7), [Does::Refuses; 2]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.letter(), (0, "test-broken".to_string(), 1));
+        assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
+        assert_eq!(world.recorded("stock", 8), [10]);
+
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+        assert_eq!(world.asked(POLICY), [10, 10]);
+        assert_eq!(*told.lock().unwrap(), [true, true], "of the refusal, again");
+        assert_eq!(world.recorded("stock", 7), []);
+        assert_eq!(world.recorded("stock", 8), [10], "once");
+        assert_eq!((world.stands_at(1), world.letters()), (1, vec![]));
+    }
+}
+
+/// Why (C-0981): a target whose command lists no refusal can only fail on it.
+/// Its own key, meant as a refusal, must reach a person as it was given: taken
+/// for a refusal, the command would be lost.
+#[tokio::test(start_paused = true)]
+async fn a_key_of_the_targets_own_is_the_reason_of_its_senders_letter() {
+    let rule = Rule::new((POLICY, "order"), |value, _| {
+        vec![closes("stock", 7, value)]
+    });
+    let world = World::usual([rule.refused(|_| panic!("a failure is no refusal"))]);
+    let stock = cover("stock", 7);
+    let closed = Does::Fails(Code::FailedPrecondition, "ACCOUNT_CLOSED");
+    world.desk.answers(&stock, [closed; 9]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(world.desk.reached(&stock).len(), 1, "not sent again");
+    assert_eq!(world.letter(), (0, "ACCOUNT_CLOSED".to_string(), 1));
+    assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
 }
 
 /// Why (C-2288, C-1190): while the store does not answer, or takes no write,

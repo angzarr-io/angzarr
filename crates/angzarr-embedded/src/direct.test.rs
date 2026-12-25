@@ -193,7 +193,7 @@ impl CommandHandlerService for OfDesk {
     }
 }
 
-/// `aggregate`, taking the command `Do` and the fact `Note`.
+/// `aggregate`, taking the commands `Do` and `Close` and the fact `Note`.
 fn aggregate(aggregate: &str) -> ComponentDescriptor {
     let done = name_of(aggregate, "Done");
     let mut takes = emitting(&name_of(aggregate, "Do"), &[&done]);
@@ -206,7 +206,8 @@ fn aggregate(aggregate: &str) -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: name_of(aggregate, "State"),
             }),
-            commands: vec![takes],
+            // One that lists a refusal, and one that lists none.
+            commands: vec![takes, emitting(&name_of(aggregate, "Close"), &[&done])],
             events: vec![EventDescriptor {
                 type_name: done.clone(),
                 commutes_with: Vec::new(),
@@ -236,6 +237,8 @@ pub(super) struct Rule {
     asked: Shared<Vec<u64>>,
     /// How it fails, one call after the other, before it answers again.
     fails: Shared<VecDeque<Fails>>,
+    /// How its refusal callback does.
+    fails_told: Shared<VecDeque<Fails>>,
     /// Registered as a reactor, a verdict before each effect.
     reactor: bool,
     /// How often its verdict was asked.
@@ -251,12 +254,25 @@ pub(super) enum Fails {
     Panics,
 }
 
+impl Fails {
+    /// The next of `script`, if it has one left.
+    fn next(script: &Mutex<VecDeque<Fails>>) -> Result<(), CodedError> {
+        let next = script.lock().unwrap().pop_front();
+        match next {
+            Some(Fails::With(status, key)) => Err(CodedError::new(status, key, [])),
+            Some(Fails::Panics) => panic!("the handler's code panics"),
+            None => Ok(()),
+        }
+    }
+}
+
 impl Rule {
     pub(super) fn new(
         (name, of): (&'static str, &str),
         reacts: impl Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync + 'static,
     ) -> Rule {
-        let types = ["order", "stock"].map(|to| [name_of(to, "Do"), name_of(to, "Note")]);
+        let kinds = |to| ["Do", "Close", "Note"].map(|kind| name_of(to, kind));
+        let types = ["order", "stock"].map(kinds);
         Rule {
             name,
             of: vec![of.to_string()],
@@ -265,6 +281,7 @@ impl Rule {
             refused: Box::new(|_| Vec::new()),
             asked: Shared::default(),
             fails: Shared::default(),
+            fails_told: Shared::default(),
             reactor: false,
             verdicts: Shared::default(),
         }
@@ -273,6 +290,12 @@ impl Rule {
     /// It, failing on its next calls so.
     pub(super) fn failing(self, fails: impl IntoIterator<Item = Fails>) -> Rule {
         self.fails.lock().unwrap().extend(fails);
+        self
+    }
+
+    /// It, its refusal callback failing on its next calls so.
+    pub(super) fn failing_told(self, fails: impl IntoIterator<Item = Fails>) -> Rule {
+        self.fails_told.lock().unwrap().extend(fails);
         self
     }
 
@@ -292,23 +315,20 @@ impl Rule {
         let (stream, page) = page_of(events);
         let value = event_value(page);
         self.asked.lock().unwrap().push(value);
-        let fails = self.fails.lock().unwrap().pop_front();
-        match fails {
-            Some(Fails::With(status, key)) => return Err(CodedError::new(status, key, [])),
-            Some(Fails::Panics) => panic!("the handler's code panics"),
-            None => {}
-        }
+        Fails::next(&self.fails)?;
         let outputs = (self.reacts)(value, stream);
         Ok(caused_by(outputs, page.sequence.unwrap_or_default()))
     }
 
     /// What it makes of a command that came back.
-    fn told(&self, refused: &RefusedCommand) -> cpb::HandleRefusalResponse {
+    fn told(&self, refused: &RefusedCommand) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let (_, page) = page_of(refused.trigger.as_ref());
-        cpb::HandleRefusalResponse {
-            outputs: caused_by((self.refused)(refused), page.sequence.unwrap_or_default()),
+        let outputs = (self.refused)(refused);
+        Fails::next(&self.fails_told)?;
+        Ok(cpb::HandleRefusalResponse {
+            outputs: caused_by(outputs, page.sequence.unwrap_or_default()),
             state: None,
-        }
+        })
     }
 
     pub(super) fn refused(
@@ -349,7 +369,7 @@ impl PolicyService for Rule {
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
     {
-        Box::pin(std::future::ready(Ok(self.told(req))))
+        Box::pin(std::future::ready(self.told(req)))
     }
 }
 
@@ -373,7 +393,7 @@ impl cpb::ReactorService for Rule {
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
     {
         let refused = req.refusal.as_ref().expect("the refused command");
-        Box::pin(std::future::ready(Ok(self.told(refused))))
+        Box::pin(std::future::ready(self.told(refused)))
     }
 
     fn verdict<'a>(
@@ -419,6 +439,11 @@ fn reactor_descriptor(rule: &Rule) -> ComponentDescriptor {
 /// The command `Do` of `value` to `aggregate`'s stream `n`.
 pub(super) fn does(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     command(Some(root(n)), message(aggregate, "Do", value))
+}
+
+/// The command `Close` of `value` to `aggregate`'s stream `n`.
+pub(super) fn closes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
+    command(Some(root(n)), message(aggregate, "Close", value))
 }
 
 /// The fact `Note` of `value` to `aggregate`'s stream `n`.
