@@ -199,9 +199,10 @@ fn a_missing_event_has_its_message() {
 #[test]
 fn a_missing_event_holds_its_stream_and_is_never_skipped() {
     let mut world = World::new();
+    world.disk.commit(1, 1);
     let _hub = world.start(1);
     world.disk.faulty.hollow(true);
-    world.disk.commit(1, 2);
+    world.disk.commit(1, 1);
     world.run();
     world.pass(SECOND);
     assert!(world.ledger.books().is_empty());
@@ -221,9 +222,10 @@ fn a_missing_event_holds_its_stream_and_is_never_skipped() {
 #[test]
 fn an_event_missing_in_the_middle_is_never_skipped() {
     let mut world = World::new();
-    let _hub = world.start(1);
     world.disk.lose(&ledger(1), 2);
-    world.disk.commit(1, 5);
+    world.disk.commit(1, 4);
+    let _hub = world.start(1);
+    world.disk.commit(1, 1);
     world.run();
     world.pass(SECOND);
     assert_eq!(world.ledger.books_of(1), [events(0, 2)]);
@@ -234,7 +236,6 @@ fn an_event_missing_in_the_middle_is_never_skipped() {
 /// next sequence. To a handler behind it that is no hole: the tombstone is
 /// its next event, whatever was deleted before it, and what follows it runs
 /// on.
-#[cfg(feature = "purge")]
 #[test]
 fn a_purged_stream_goes_on_from_its_tombstone() {
     use angzarr_ports::Purge as _;
@@ -322,6 +323,8 @@ fn a_panic_of_the_step_is_held_and_told() {
 fn a_store_that_cannot_be_read_holds_the_stream() {
     for hides_position in [false, true] {
         let mut world = World::new();
+        // Nobody was told of the first: the second finds it missing.
+        world.disk.commit(1, 1);
         let _hub = world.start(1);
         match hides_position {
             true => world.disk.hide_positions(1),
@@ -335,7 +338,7 @@ fn a_store_that_cannot_be_read_holds_the_stream() {
         assert_eq!(held[0].0, (!hides_position).then_some(0));
         assert_eq!(world.disk.letter(1), None);
         world.pass(SECOND);
-        assert_eq!(world.disk.position(1), 1);
+        assert_eq!(world.disk.position(1), 2);
     }
 }
 
@@ -437,36 +440,15 @@ fn an_event_given_up_is_handed_again_with_its_streams_next_one() {
     assert_eq!(world.disk.letter(1), None);
 }
 
-/// Why: an event committed while the one before it fails is the stream's next
-/// one. Its notice comes as the turn ends, and is not lost with it: the failed
-/// event has its second round, and both are handled.
-#[test]
-fn an_event_that_comes_while_another_is_given_up_has_it_handed_again() {
-    let mut world = World::new();
-    let (open, gate) = futures_channel::oneshot::channel();
-    world
-        .ledger
-        .next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
-    let _hub = world.start(1);
-    world.disk.commit(1, 1);
-    world.run();
-    world.disk.commit(1, 1);
-    world.run();
-    open.send(()).expect("it waits");
-    world.run();
-    assert_eq!(world.ledger.books_of(1), [events(0, 1), events(0, 2)]);
-    assert_eq!(world.disk.position(1), 2);
-    assert_eq!(world.disk.letter(1), None);
-}
-
 /// Why: who asks for a stream may not know its head, and names one that is far
-/// enough. What the turn saw is what it read, not what it was told: else an
-/// event committed while it ran would be taken for one it saw.
+/// enough. What the turn saw is what it read and what came, not what it was
+/// told: else an event committed once its letter was being written would be taken
+/// for one it saw.
 #[test]
 fn a_head_told_of_past_the_stream_hides_no_later_event() {
     let mut world = World::new();
     let (open, gate) = futures_channel::oneshot::channel();
-    (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
+    (world.ledger).next_on(1, Does::GivesUpInTheWrite(gate, "bad-event"));
     world.disk.commit(1, 1);
     let hub = world.start(1);
     drop(hub.tell(&key(1), u64::MAX));

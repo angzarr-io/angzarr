@@ -51,8 +51,9 @@
 //! first is when the connection's thread answers the return's first command,
 //! which it runs after the `COMMIT`. That is the thread's own wake, so the
 //! followers hear of it though no caller comes to drive the return.
-//! Whether the `COMMIT` landed is not known here: of one that failed they
-//! are told too, and find nothing new.
+//! Whether the `COMMIT` landed is not known here, so they are told of the
+//! streams and not given the events, which a failed one did not store: they
+//! read what is there.
 
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
@@ -74,6 +75,14 @@ pub(crate) struct HandOver {
 impl HandOver {
     pub(crate) fn tell(&self) {
         self.signal.wrote(&self.touched);
+    }
+
+    /// It, of a commit whose answer nobody had: its events may not be stored.
+    fn unanswered(mut self) -> HandOver {
+        for touched in &mut self.touched {
+            touched.pages.clear();
+        }
+        self
     }
 }
 
@@ -163,7 +172,7 @@ impl Returns {
     fn push(&self, back: impl Future<Output = ()> + Send + 'static, owed: Option<HandOver>) {
         let goes_on = Arc::new(GoesOn {
             waiting: Arc::clone(&self.waiting),
-            owed,
+            owed: owed.map(HandOver::unanswered),
         });
         let mut back = Return {
             back: Box::pin(back),

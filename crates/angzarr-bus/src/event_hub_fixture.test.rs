@@ -186,12 +186,19 @@ impl Disk {
 
     /// The ledger of `root` is deleted: its events go, and its tombstone is
     /// left.
-    #[cfg(feature = "purge")]
     pub(crate) fn delete(&self, root: u8) {
         let (stream, meta) = (key(root), Default::default());
         let deleted =
             angzarr_ports::Purge::purge(self.plain(), stream.at(), self.head(root), &meta);
         now(deleted).expect("deleted");
+    }
+
+    /// Whether what the ledger of `root` has at `sequence` is a tombstone.
+    pub(crate) fn is_tombstone(&self, root: u8, sequence: u64) -> bool {
+        let stream = key(root);
+        let read = EventStore::read(self.plain(), stream.at(), sequence, None);
+        let pages = now(read).expect("read").pages;
+        pages.first().is_some_and(angzarr_ports::tombstone::is)
     }
 
     /// The head of the ledger of `root`.
@@ -409,6 +416,12 @@ impl Ledger {
         open
     }
 
+    /// It handles its books of the ledger of `root` whole from now on, whatever
+    /// was said before.
+    pub(crate) fn forget(&self, root: u8) {
+        locked(&self.script).remove(&root_of(&ledger(root)));
+    }
+
     /// It is suspended on the ledger of `root`, or no more.
     pub(crate) fn pause(&self, root: u8, paused: bool) {
         let mut streams = locked(&self.paused);
@@ -496,6 +509,20 @@ impl Ledger {
     }
 }
 
+/// The events of `book` run on from the handler's position, but over what a
+/// purge took: whatever a test is about, no event is given before one that the
+/// handler has not handled.
+fn runs_on(book: &Book) {
+    let mut next = book.position;
+    for page in &book.pages {
+        let sequence = page.plain_sequence();
+        let follows = sequence == next || (sequence > next && page.is_tombstone());
+        assert!(follows, "{sequence} given where {next} is next");
+        next = sequence + 1;
+    }
+    assert_eq!(book.next(), next);
+}
+
 /// A failure under `code`.
 pub(crate) fn failure(code: &str) -> CodedError {
     CodedError::new(Code::Unavailable, code, [])
@@ -526,6 +553,7 @@ impl Handler for Ledger {
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<u64>> {
         Box::pin(async move {
+            runs_on(&book);
             let stream = book.stream.cover().clone();
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
             locked(&self.books).push((stream.clone(), sequences.collect()));
@@ -749,7 +777,7 @@ impl Feed for Connection {
             Poll::Ready(Ok(Notice {
                 stream: StreamKey::try_from(&message.stream).expect("a stream"),
                 head: message.head,
-                page: message.page.clone(),
+                pages: message.page.clone().into_iter().collect(),
                 ticket: Some(number),
             }))
         })

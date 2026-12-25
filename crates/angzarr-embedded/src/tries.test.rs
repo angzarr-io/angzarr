@@ -232,8 +232,8 @@ async fn a_damaged_target_stream_is_the_targets_failure() {
         let world = World::usual([noting()]);
         let live = world.started().await;
         match reads {
-            // After the order's own, and the policy's of its event.
-            true => world.store.fail_read_with(3, error.clone()),
+            // After the order's own.
+            true => world.store.fail_read_with(2, error.clone()),
             false => (world.store).fail([Fault::Sound, Fault::Error(error.clone())]),
         }
         world.records("order", 1, 10).await;
@@ -259,20 +259,25 @@ async fn the_handlers_own_damage_and_a_store_that_is_away_are_no_failure() {
     };
     let own = vec![Fault::Sound, Fault::Sound, Fault::Error(damaged())];
     let targets = vec![Fault::Sound, Fault::Error(lost)];
-    // The last is of its own stream, which it is read from.
-    for (writes, read) in [(own, false), (targets, false), (vec![], true)] {
+    // The last is of its own stream, which an event that nobody was told of is
+    // read from.
+    for (writes, missed) in [(own, None), (targets, None), (vec![], Some(9))] {
         let world = World::usual([noting()]);
+        if let Some(value) = missed {
+            world.records("order", 1, value).await;
+        }
         let live = world.started().await;
         world.store.fail(writes);
-        if read {
+        if missed.is_some() {
             world.store.fail_read_with(2, damaged());
         }
         world.records("order", 1, 10).await;
         left_alone(&live).await;
         let writes = world.store.writes();
         assert!(writes.iter().all(|write| write.failure.is_none()));
-        assert_eq!(world.stands_at(1), 1, "by itself");
-        assert_eq!(world.recorded("stock", 7), [10]);
+        let events: Vec<u64> = missed.into_iter().chain([10]).collect();
+        assert_eq!(world.stands_at(1), events.len() as u64, "by itself");
+        assert_eq!(world.recorded("stock", 7), events);
     }
 }
 
@@ -438,6 +443,8 @@ async fn while_the_store_is_away_no_event_has_failed() {
 #[tokio::test(start_paused = true)]
 async fn a_stream_that_cannot_be_read_is_alerted_after_a_few_holds() {
     let world = World::usual([noting()]);
+    // Nobody is told of the first, which is then to be read.
+    world.records("order", 1, 9).await;
     let live = world.started().await;
     for nth in 2..=20 {
         (world.store).fail_read_with(nth, StoreError::transient(Cause::new("test-away", [])));
@@ -445,7 +452,7 @@ async fn a_stream_that_cannot_be_read_is_alerted_after_a_few_holds() {
     world.records("order", 1, 10).await;
     left_alone(&live).await;
     assert_eq!(alerted(&world)[..4], [false, false, true, true]);
-    assert_eq!(world.stands_at(1), 1);
+    assert_eq!(world.stands_at(1), 2);
 }
 
 /// Whether a person was told, at each time that the stream was held.

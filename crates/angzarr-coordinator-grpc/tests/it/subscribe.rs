@@ -1020,6 +1020,7 @@ async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_nobody_waits_fo
             stream: cover(1),
             from: written.start,
             head: written.end,
+            pages: Vec::new(),
         }]);
     };
     served.write(1, 5, "read").await;

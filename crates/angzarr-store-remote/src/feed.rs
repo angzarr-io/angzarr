@@ -86,20 +86,18 @@ impl Feed for SubscribeFeed {
     }
 }
 
-/// `book` as the hub is told of it: its stream, up to its last event, with the
-/// event itself when it is one. One with no event has its stream's head.
+/// `book` as the hub is told of it: its stream, up to its last event, with its
+/// events. One with no event has its stream's head.
 fn told(book: EventBook) -> Result<Notice<Infallible>, StoreError> {
     let head = match book.pages.last() {
         Some(last) => last.plain_sequence().saturating_add(1),
         None => book.next_sequence.map_or(0, |at| at.sequence),
     };
     let stream = StreamKey::try_from(&book.cover.unwrap_or_default())?;
-    let mut pages = book.pages;
-    let page = if pages.len() == 1 { pages.pop() } else { None };
     Ok(Notice {
         stream,
         head,
-        page,
+        pages: book.pages,
         ticket: None,
     })
 }

@@ -672,7 +672,7 @@ impl<F: Feed> Feed for Watched<F> {
         let stream = notice.stream.cover().clone();
         self.seen.send_modify(|seen| {
             seen.came.push((root_of(&stream), notice.head));
-            seen.carried.push(notice.page.is_some());
+            seen.carried.push(!notice.pages.is_empty());
             seen.held += 1;
             seen.most = seen.most.max(seen.held);
         });
@@ -685,7 +685,7 @@ impl<F: Feed> Feed for Watched<F> {
         Ok(Notice {
             stream: notice.stream,
             head: notice.head,
-            page: notice.page,
+            pages: notice.pages,
             ticket: Some(held),
         })
     }

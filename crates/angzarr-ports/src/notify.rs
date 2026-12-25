@@ -11,9 +11,11 @@
 //! wait resolves then). So nothing committed after the arming is missed.
 //!
 //! A [`Follower`] is told, besides, which streams each commit wrote, from
-//! which event and to which head ([`CommitSignal::wrote`]), merged stream by stream while it is
-//! busy, so what it costs a store is one entry for each stream it is behind
-//! on, and no commit waits for it.
+//! which event and to which head, and is given the events
+//! ([`CommitSignal::wrote`]), merged stream by stream while it is busy. So
+//! what it costs a store is one entry for each stream it is behind on, and the
+//! events up to a limit of bytes for each follower; past it the head alone is
+//! kept, and who needs the events reads them. No commit waits for it.
 //!
 //! The signal reaches this process only. A commit from another process (or
 //! through a handle that does not share the signal) never notifies it: a
@@ -30,30 +32,60 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{Cover, EventPage};
 
+use crate::page::Page;
 use crate::send::{MaybeSend, MaybeSync};
+
+/// The bytes of events ([`Page::size`]) kept for one follower between two of
+/// its takes, of all streams together. An event past it is dropped.
+const KEPT: usize = 1 << 20;
 
 /// One stream a commit wrote: the sequence of the first event it wrote there,
 /// and the stream's head after it, the sequence its next event gets, as
 /// [`Head::next_sequence`](crate::Head) says it. What several commits wrote,
 /// taken as one, begins where the first of them did.
 ///
+/// `pages` are the events written, in order, each shared by whoever is told.
+/// One that is not among them, written `from` to `head` all the same, was
+/// dropped on the way, and is read from the store.
+///
 /// A follower with a place of its own on the stream reads from there to the
-/// head; one that keeps none reads what was written, `from` to `head`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// first of these; one that keeps none reads what is missing of them.
+#[derive(Clone, Debug)]
 pub struct Touched {
     pub stream: Cover,
     pub from: u64,
     pub head: u64,
+    pub pages: Vec<Arc<Page>>,
 }
 
 impl Touched {
     /// `stream` told of again at `head`, no event written: it begins where it
     /// ends.
     pub fn at(stream: Cover, head: u64) -> Touched {
-        let from = head;
-        Touched { stream, from, head }
+        let (from, pages) = (head, Vec::new());
+        Touched {
+            stream,
+            from,
+            head,
+            pages,
+        }
+    }
+
+    /// The events `pages` written to `stream`, in order: at least one, for it
+    /// begins at the first and ends past the last.
+    pub fn wrote(stream: Cover, pages: &[EventPage]) -> Touched {
+        let head = pages.last().map_or(0, |last| last.plain_sequence() + 1);
+        let from = pages.first().map_or(head, EventPage::plain_sequence);
+        let carried = pages.iter().cloned();
+        let pages = carried.map(|page| Arc::new(Page::typed(page, None)));
+        Touched {
+            stream,
+            from,
+            head,
+            pages: pages.collect(),
+        }
     }
 }
 
@@ -77,22 +109,45 @@ struct Signal {
 /// What one follower has yet to take, and the task that waits for it.
 #[derive(Default)]
 struct Following {
-    /// Each stream told of since its last take: from where the first event
-    /// written begins to its highest head.
-    behind: HashMap<Cover, Range<u64>>,
+    /// Each stream told of since its last take.
+    behind: HashMap<Cover, Behind>,
+    /// The bytes of the events in it.
+    kept: usize,
     waiting: Option<Waker>,
+}
+
+/// What was told of one stream.
+struct Behind {
+    /// From where the first event written begins to its highest head.
+    written: Range<u64>,
+    /// Those of the events that are kept, by sequence.
+    pages: BTreeMap<u64, Arc<Page>>,
 }
 
 impl Following {
     /// `touched` added to what is behind: a commit told late, after a later
-    /// one to its stream, lowers no head, and one told of again with nothing
-    /// written hides nothing that was. The task to wake, if one waits.
+    /// one to its stream, lowers no head and has its events before the later
+    /// ones, and one told of again with nothing written hides nothing that was.
+    /// The task to wake, if one waits.
     fn told(&mut self, touched: &[Touched]) -> Option<Waker> {
-        for Touched { stream, from, head } in touched {
-            match self.behind.get_mut(stream) {
-                Some(at) => *at = at.start.min(*from)..at.end.max(*head),
-                None => {
-                    self.behind.insert(stream.clone(), *from..*head);
+        for Touched {
+            stream,
+            from,
+            head,
+            pages,
+        } in touched
+        {
+            let behind = (self.behind.entry(stream.clone())).or_insert_with(|| Behind {
+                written: *from..*head,
+                pages: BTreeMap::new(),
+            });
+            let written = behind.written.clone();
+            behind.written = written.start.min(*from)..written.end.max(*head);
+            for page in pages {
+                let size = page.size();
+                if self.kept + size <= KEPT {
+                    self.kept += size;
+                    behind.pages.insert(page.plain_sequence(), Arc::clone(page));
                 }
             }
         }
@@ -236,7 +291,8 @@ pub struct Follower {
 
 impl Follower {
     /// The streams written since the last call, each once, from the first
-    /// event written to its highest head, in no order; it waits until there is one. Dropped while it
+    /// event written to its highest head, with the events there was room for,
+    /// in no order; it waits until there is one. Dropped while it
     /// waits, it loses nothing: the next call has it.
     pub async fn next(&mut self) -> Vec<Touched> {
         std::future::poll_fn(|cx| self.poll_next(cx)).await
@@ -253,10 +309,12 @@ impl Follower {
             return Poll::Pending;
         }
         let behind = std::mem::take(&mut following.behind);
-        let touched = |(stream, written): (Cover, Range<u64>)| Touched {
+        following.kept = 0;
+        let touched = |(stream, Behind { written, pages }): (Cover, Behind)| Touched {
             stream,
             from: written.start,
             head: written.end,
+            pages: pages.into_values().collect(),
         };
         Poll::Ready(behind.into_iter().map(touched).collect())
     }
@@ -281,12 +339,12 @@ pub trait CommitNotify: MaybeSend + MaybeSync {
     fn next_commit(&self) -> CommitWait;
 
     /// A follower attached now: told of every stream a commit writes from
-    /// this call on, by the time the call that committed answers, and even
-    /// when that call's caller has gone. A stream whose events may be handled
-    /// again is told too, at the head it has: a suspension of it lifted (the
-    /// one stream it held, in its edition). So a stream may be told of at a head already given. A
-    /// suspension of a whole aggregate names no stream, so lifting one tells
-    /// nothing; nor does a position moved, or a refused write.
+    /// this call on, a purge's tombstone among it, with every event it wrote,
+    /// by the time the call that committed answers. When that call's caller has
+    /// gone it is told all the same, but of the head alone where nobody knows
+    /// whether the commit landed: an event that may not be stored is given to
+    /// nobody. A position moved, a letter, a suspension or a refused write tells
+    /// nothing.
     fn follow(&self) -> Follower;
 }
 

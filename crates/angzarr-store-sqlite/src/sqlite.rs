@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
-use std::ops::{DerefMut, Range};
+use std::ops::DerefMut;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -124,7 +124,7 @@ impl Conn {
 
     /// `body` in one `BEGIN IMMEDIATE` transaction on a connection of the
     /// calls' pool, committed once it succeeds and the commit then handed,
-    /// with the streams it touched ([`Exec::touched`]), to the followers of
+    /// with the streams it touched and their events ([`Exec::touched`]), to the followers of
     /// every store over these connections: every commit a follower hears of
     /// is made here. This future dropped while its `COMMIT` runs, the
     /// connection tells them ([`HandOver`]). Rolled back however else it
@@ -967,34 +967,32 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         }
     }
 
-    /// `pages`, continuing the stream from `expected`, inserted: the
-    /// stream's new length. The caller has admitted them.
+    /// `pages`, continuing the stream, inserted. The caller has admitted them.
     async fn insert(
         &mut self,
         stream: StreamRef<'_>,
-        expected: u64,
         pages: &[EventPage],
-    ) -> Result<u64, StoreError> {
+    ) -> Result<(), StoreError> {
         if pages.is_empty() {
-            return Ok(expected);
+            return Ok(());
         }
         let cover = stream.to_cover();
         self.execute(statements::insert_pages::<SqliteDialect>(&cover, pages)?)
             .await?;
-        Ok(expected + pages.len() as u64)
+        Ok(())
     }
 
     /// The stream part of an admitted write: the pages inserted, the
     /// stream's snapshot replaced by the one it carries, the stream touched.
     async fn land(&mut self, append: Append<'_>) -> Result<(), StoreError> {
-        let next = (self.insert(append.stream, append.expected, append.pages)).await?;
+        self.insert(append.stream, append.pages).await?;
         if let Some(snapshot) = append.snapshot {
             let key = statements::snapshot_key(append.stream);
             self.execute(statements::upsert_snapshot::<Snapshots>(key, snapshot)?)
                 .await?;
         }
         if !append.pages.is_empty() {
-            self.touch(append.stream, append.expected..next);
+            self.touch(append.stream, append.pages);
         }
         Ok(())
     }
@@ -1071,13 +1069,10 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     }
 
     /// The store's followers learn `stream` was written to, or purged, in
-    /// this transaction: the events `written`, up to its head.
-    fn touch(&mut self, stream: StreamRef<'_>, written: Range<u64>) {
-        self.touched.push(Touched {
-            stream: stream.to_cover(),
-            from: written.start,
-            head: written.end,
-        });
+    /// this transaction: the events `written`, the last at its head.
+    fn touch(&mut self, stream: StreamRef<'_>, written: &[EventPage]) {
+        self.touched
+            .push(Touched::wrote(stream.to_cover(), written));
     }
 
     /// `owner`'s `mark`, landed only over the position it expects: the
@@ -1318,10 +1313,10 @@ impl angzarr_ports::Purge for SqliteStore {
                 // events below it are deleted: a stream is dense from 0 or from its
                 // latest tombstone, so it holds events after `from` exactly when
                 // its head is past `from`.
+                let closed = [tombstone::page(actual, meta.clone())];
                 let deleted = if actual == 0 {
                     0
                 } else {
-                    let closed = [tombstone::page(actual, meta.clone())];
                     ex.execute(statements::insert_pages::<SqliteDialect>(&cover, &closed)?)
                         .await?;
                     ex.execute(statements::delete_events_between::<SqliteDialect>(
@@ -1340,7 +1335,7 @@ impl angzarr_ports::Purge for SqliteStore {
                 // The letters on it go: each holds one of its events whole.
                 ex.execute(statements::delete_letters_on(stream)).await?;
                 if deleted > 0 {
-                    ex.touch(stream, actual..actual + 1);
+                    ex.touch(stream, &closed);
                 }
                 self.midway(Point::Purge).await;
                 Ok(deleted)
@@ -1744,9 +1739,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 self.execute(insert).await?;
             }
             let stream = StreamRef::try_from(&planned.stream)?;
-            let head = head_after(planned.pages.last()).next_sequence;
-            let from = (planned.pages.first()).map_or(head, EventPage::plain_sequence);
-            self.touch(stream, from..head);
+            self.touch(stream, &planned.pages);
         }
         self.execute(statements::bulk_load_end()).await?;
         for (stream, snapshot) in &plan.snapshots {

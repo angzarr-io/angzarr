@@ -73,7 +73,7 @@ impl Feed for DurableFeed {
     async fn next(&self) -> Result<Notice<Ticket>, NatsError> {
         loop {
             let message = self.pulled().await?;
-            // What a message sent again carries is not told ([`Notice::page`]).
+            // What a message sent again carries is not told ([`Notice::pages`]).
             let first = message.info().is_ok_and(|info| info.delivered == 1);
             let (message, acker) = message.split();
             let ticket = Ticket(acker);
@@ -94,7 +94,7 @@ impl Feed for DurableFeed {
             return Ok(Notice {
                 stream,
                 head,
-                page: page.filter(|_| first),
+                pages: page.filter(|_| first).into_iter().collect(),
                 ticket: Some(ticket),
             });
         }

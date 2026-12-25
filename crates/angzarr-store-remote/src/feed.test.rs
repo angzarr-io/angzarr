@@ -68,17 +68,19 @@ async fn one_event_is_told_of_with_its_page() {
     let notice = soon(feed.next()).await.expect("a notice");
     assert_eq!(notice.stream, StreamKey::try_from(&session(1)).unwrap());
     assert_eq!(notice.head, 5);
-    assert_eq!(notice.page, Some(page(4, 1)));
+    assert_eq!(notice.pages, [page(4, 1)]);
 }
 
-/// Why: a thousand events of one stream are one thing to do. Told of one by
-/// one, the first would be handed alone and the rest read again; told of by
-/// their head, they are read as books.
+/// Why (ruling 442): a thousand events of one stream are one thing to do, and
+/// they are in hand: they are told of together, up to the last, and none is read
+/// back over the network.
 #[tokio::test]
-async fn several_events_are_one_notice_of_their_head() {
+async fn several_events_are_one_notice_with_them_all() {
     let feed = fed(vec![book(session(1), 4..9)], Then::Hold).await;
     let notice = soon(feed.next()).await.expect("a notice");
-    assert_eq!((notice.head, notice.page), (9, None));
+    assert_eq!(notice.head, 9);
+    let sequences = notice.pages.iter().map(|page| page.plain_sequence());
+    assert_eq!(sequences.collect::<Vec<_>>(), [4, 5, 6, 7, 8]);
 }
 
 /// Why (ruling 81): a book with no page says that the stream has an event the
@@ -94,7 +96,7 @@ async fn a_book_without_pages_is_told_of_as_its_stream_and_head() {
     let feed = fed(vec![untranslatable, book(session(2), 0..1)], Then::Hold).await;
     let notice = soon(feed.next()).await.expect("a notice");
     assert_eq!(notice.stream, StreamKey::try_from(&session(1)).unwrap());
-    assert_eq!((notice.head, notice.page), (7, None));
+    assert_eq!((notice.head, notice.pages), (7, vec![]));
 }
 
 /// Why: a subscription that ends in silence would leave the handler waiting

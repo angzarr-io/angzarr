@@ -98,6 +98,7 @@
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::ops::Range;
+use std::sync::Arc;
 
 use angzarr_proto::ids::external_fact_id;
 use angzarr_proto::uuid::Uuid;
@@ -113,7 +114,8 @@ use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
-use crate::notify::{CommitNotify, Follower, Touched};
+use crate::notify::{CommitNotify, Follower};
+use crate::page::Page;
 use crate::runtime_store::Suspended;
 use crate::store::Purge;
 use crate::store::{
@@ -2692,7 +2694,8 @@ where
 // -------------------------------------------------------- follow (opt-in)
 
 /// Require `follower` to have exactly the streams of `want` to take now,
-/// each once, from the first event written to its head, in any order; none to
+/// each once, from the first event written to its head, with every event of
+/// it, in any order; none to
 /// take if `want` is empty. Polled once (no runtime needed): a call that answered has told it.
 fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, Range<u64>)], what: &str) {
     use std::task::{Context, Poll, Waker};
@@ -2704,15 +2707,46 @@ fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, Range<u64>)], 
         }
         Poll::Pending => Vec::new(),
     };
-    let want: Vec<Touched> = (want.iter())
-        .map(|(stream, written)| Touched {
-            stream: stream.to_cover(),
-            from: written.start,
-            head: written.end,
-        })
+    let sequences = |pages: &[Arc<Page>]| -> Vec<u64> {
+        pages.iter().map(|page| page.plain_sequence()).collect()
+    };
+    let handed: Vec<_> = (handed.iter())
+        .map(|told| (&told.stream, told.from..told.head, sequences(&told.pages)))
         .collect();
-    let same = handed.len() == want.len() && want.iter().all(|t| handed.contains(t));
+    let want: Vec<_> = (want.iter())
+        .map(|(stream, written)| (stream.to_cover(), written.clone()))
+        .collect();
+    let of = |(stream, written): &(Cover, Range<u64>)| {
+        let events = written.clone().collect::<Vec<u64>>();
+        handed.contains(&(stream, written.clone(), events))
+    };
+    let same = handed.len() == want.len() && want.iter().all(of);
     assert!(same, "{what}: handed {handed:?}, not {want:?}");
+}
+
+/// Why (BUS-FEED-004, ruling 442): a handler is given the event that its commit
+/// brought, never the store's own copy of it. One that differs, in its bytes or
+/// its metadata, would have a handler do now what a replay does not; and a
+/// purge's tombstone that is not the one stored is no delete.
+pub async fn what_a_follower_is_handed_is_what_is_stored<S>(store: S)
+where
+    S: Store + CommitNotify + Purge,
+{
+    let s = main_stream("account", 1);
+    let mut follower = store.follow();
+    let mut handed = async || -> Vec<EventPage> {
+        let told = follower.next().await;
+        let pages = told.iter().flat_map(|told| &told.pages);
+        pages
+            .map(|page| page.encoded(&crate::Opaque).expect("its own bytes"))
+            .collect()
+    };
+    append(&store, s, 0, &[page(0, 1), page(1, 2)])
+        .await
+        .unwrap();
+    assert_eq!(handed().await, pages_read(&store, s).await, "a commit's");
+    store.purge(s, 2, &deleting()).await.unwrap();
+    assert_eq!(handed().await, pages_read(&store, s).await, "a purge's");
 }
 
 /// Why: a follower attaches, reads what is stored, then waits. A commit
@@ -4972,6 +5006,7 @@ macro_rules! store_contract {
     (follow_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_purge_is_handed_over,
+            what_a_follower_is_handed_is_what_is_stored,
         );
     };
     (follow_letters, $(#[$t:meta])+, $f:expr) => {

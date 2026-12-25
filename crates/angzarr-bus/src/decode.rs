@@ -1,12 +1,12 @@
-//! Decoding once ([`DecodeOnce`]): what a reader of the store turns the bytes it carries into pages in memory with, each
-//! event decoded the first time it is read and shared after, whatever
+//! Decoding once ([`DecodeOnce`]): what turns the events that come as bytes into values in memory, each
+//! event decoded the first time it is given and shared after, whatever
 //! number of handlers reads it.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::{Codec, Message, Page};
-use angzarr_proto::v1::{event_page, Cover, EventPage};
+use angzarr_proto::v1::Cover;
 use angzarr_proto::Any;
 
 /// How many decoded events a [`DecodeOnce`] keeps: enough for every
@@ -40,17 +40,16 @@ impl<C: Codec> DecodeOnce<C> {
         &self.codec
     }
 
-    /// `page`, an event of `stream`, in memory: its event decoded, or
-    /// taken from what was decoded of it before.
-    pub fn page(&self, stream: &Cover, page: EventPage) -> Page {
-        let typed = match &page.body {
-            Some(event_page::Body::Event(any)) => {
-                let place = (stream.clone(), page.plain_sequence(), any.type_url.clone());
-                Some(self.decoded(place, any))
-            }
-            _ => None,
+    /// `page`, an event of `stream`, its event decoded, or taken from what
+    /// was decoded of it before. One that has its value already is given back
+    /// as it is.
+    pub fn page(&self, stream: &Cover, page: Page) -> Page {
+        let Some(any) = page.event().and_then(Message::as_opaque) else {
+            return page;
         };
-        Page::typed(page, typed)
+        let place = (stream.clone(), page.plain_sequence(), any.type_url.clone());
+        let decoded = self.decoded(place, any);
+        page.with_value(decoded)
     }
 
     fn decoded(&self, place: Place, any: &Any) -> Message {

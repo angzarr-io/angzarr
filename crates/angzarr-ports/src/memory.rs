@@ -352,13 +352,6 @@ impl Data {
         (self.reactor_states.get(at)).map_or(0, |(version, _)| *version)
     }
 
-    /// `stream`'s head as read: 0 for one with no event.
-    fn head_of(&self, stream: &Cover) -> u64 {
-        StreamRef::try_from(stream)
-            .map(|stream| self.log(&key(stream)).len() as u64)
-            .unwrap_or_default()
-    }
-
     /// Every row, as [`Export`] orders it: each stream holding any row,
     /// in key order, then each suspension in its order.
     fn export(&self) -> Vec<ExportRow> {
@@ -511,22 +504,15 @@ struct State {
     data: Arc<Data>,
     commands: Commands,
     /// The streams the commit under way hands to the store's followers, each
-    /// with the first event it wrote, or none where it wrote none: taken as it
-    /// ends ([`MemoryStore::committed`]).
-    touched: Vec<(Cover, Option<u64>)>,
+    /// with the events it wrote: taken as it ends
+    /// ([`MemoryStore::committed`]).
+    touched: Vec<Touched>,
 }
 
 impl State {
-    /// `stream` written, `first` its first new event: the followers' to hear
-    /// of.
-    fn touch(&mut self, stream: Cover, first: Option<u64>) {
-        self.touched.push((stream, first));
-    }
-
     /// Land `pages` on `k`'s log, and index their commands.
     fn land(&mut self, k: Key, pages: &[EventPage]) {
-        let first = pages.first().map(EventPage::plain_sequence);
-        self.touch(cover(&k), first);
+        self.touched.push(Touched::wrote(cover(&k), pages));
         let data = Arc::make_mut(&mut self.data);
         let log = Arc::make_mut(
             Arc::make_mut(&mut data.streams)
@@ -545,8 +531,7 @@ impl State {
     /// Land an import's stream `k`: each page at its sequence and a hole
     /// where a purge left one; its commands indexed; one touch.
     fn land_imported(&mut self, k: Key, pages: &[EventPage]) {
-        let first = pages.first().map(EventPage::plain_sequence);
-        self.touch(cover(&k), first);
+        self.touched.push(Touched::wrote(cover(&k), pages));
         let data = Arc::make_mut(&mut self.data);
         let log = Arc::make_mut(
             Arc::make_mut(&mut data.streams)
@@ -593,9 +578,9 @@ impl State {
         self.commands.insert(k.clone(), by_id);
         // A purge that removed no event lands nothing a follower reads.
         if removed > 0 {
-            let purged = cover(k);
-            let tombstone = self.data.head_of(&purged) - 1;
-            self.touch(purged, Some(tombstone));
+            let tombstone = self.data.log(k).last().cloned();
+            self.touched
+                .push(Touched::wrote(cover(k), tombstone.as_slice()));
         }
         removed
     }
@@ -626,19 +611,11 @@ impl MemoryStore {
     }
 
     /// The commit `state` holds ends: counted, and the streams it touched
-    /// handed to the followers at their heads, once the lock is let go.
+    /// handed to the followers with their events, once the lock is let go.
     /// Every commit ends here.
     fn committed(&self, mut state: MutexGuard<'_, State>) {
         Arc::make_mut(&mut state.data).commits += 1;
-        let streams = std::mem::take(&mut state.touched);
-        let touched: Vec<Touched> = (streams.into_iter())
-            .map(|(stream, first)| {
-                let head = state.data.head_of(&stream);
-                let from = first.unwrap_or(head);
-                Touched { stream, from, head }
-            })
-            .filter(|touched| touched.head > 0)
-            .collect();
+        let touched = std::mem::take(&mut state.touched);
         drop(state);
         self.signal.wrote(&touched);
     }

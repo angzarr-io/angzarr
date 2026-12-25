@@ -17,8 +17,8 @@ fn an_event_deleted_after_it_was_decoded_is_not_handed_from_memory() {
     let key = key(1);
     append_to(&store, key.cover(), 2);
     let events = Events::new(Arc::clone(&store), Arc::new(Opaque));
-    let handed = || match now(events.book(&key, 0, true, 2)).expect("read") {
-        Read::Book(book) => book.pages.iter().map(Page::plain_sequence).collect(),
+    let handed = || match now(events.book(&key, 0, PAGE, 2)).expect("read") {
+        Read::Book(book, _) => book.pages.iter().map(Page::plain_sequence).collect(),
         Read::Missing(_) | Read::End => Vec::new(),
     };
     assert_eq!(handed(), [0, 1], "decoded");

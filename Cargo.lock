@@ -168,7 +168,6 @@ name = "angzarr-bus-nats"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus",
- "angzarr-bus-nats",
  "angzarr-embedded",
  "angzarr-ports",
  "angzarr-proto",

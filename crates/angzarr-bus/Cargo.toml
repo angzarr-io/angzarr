@@ -7,11 +7,6 @@ description = "angzarr's components on tasks, and the hub that hands events to i
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
-[features]
-# The hub reading again from the store every event a message carries (a
-# broker's copy may be of a purged event). Off by default.
-purge = ["angzarr-ports/purge"]
-
 # The handler types are each implementation's (angzarr-router's traits
 # depend on this workspace, so nothing here names them): no router, no
 # runtime, no transport.
@@ -34,10 +29,10 @@ futures-channel = "0.3.32"
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }
 
-# The in-memory store, made to fail on demand; and tokio's runtime, for the
-# tests on threads.
+# The in-memory store, made to fail on demand, its streams deleted (`purge`);
+# and tokio's runtime, for the tests on threads.
 [dev-dependencies]
-angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
+angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "purge"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 
 # The shared crates' lints: the workspace's (the root Cargo.toml).

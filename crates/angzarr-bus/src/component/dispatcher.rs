@@ -184,8 +184,7 @@ impl<S: Step> Dispatcher<S> {
 
     fn give_to(&mut self, place: usize, given: GivenOf<S>) {
         let stream = match &given {
-            Work::Book(behind) => &behind.stream,
-            Work::Call { stream, .. } => stream,
+            Work::Book(behind) | Work::Call { behind, .. } => &behind.stream,
         };
         self.has[place] = Some(stream.clone());
         // Refused only by an instance that is over, whose note of it, on its
@@ -205,7 +204,7 @@ impl<S: Step> Dispatcher<S> {
                 break;
             };
             match message {
-                Some(message) => self.asked(message),
+                Some(message) => self.asked(message, cx),
                 None => self.close(),
             }
             heard = true;
@@ -236,6 +235,7 @@ impl<S: Step> Dispatcher<S> {
     fn notice(&mut self, touched: Touched) {
         let wants = || self.step.wants(&touched.stream);
         if catch_unwind(AssertUnwindSafe(wants)).unwrap_or(true) {
+            self.step.told(&touched);
             self.lanes.notice(touched);
         }
     }
@@ -257,7 +257,7 @@ impl<S: Step> Dispatcher<S> {
     }
 
     fn finished(&mut self, stream: Cover, mut how: Outcome) {
-        if let Outcome::Stopped { saw, error } = &how {
+        if let Outcome::Stopped { saw, error, .. } = &how {
             let step = &self.step;
             self.lanes.sift(&stream, |call| {
                 let Some(answer) = step.stopped(&call.request, saw, error) else {
@@ -291,9 +291,9 @@ impl<S: Step> Dispatcher<S> {
         }
     }
 
-    fn asked(&mut self, message: MessageOf<S>) {
+    fn asked(&mut self, message: MessageOf<S>, cx: &mut Context<'_>) {
         match message {
-            Message::Call { stream, call } => self.called(stream, call),
+            Message::Call { stream, call } => self.called(stream, call, cx),
             Message::Left { stream } => self.lanes.withdraw(&stream, Call::left),
             Message::Told(touched) => self.notice(touched),
             Message::Quiet(ask) => self.asking.push(ask),
@@ -302,9 +302,13 @@ impl<S: Step> Dispatcher<S> {
 
     /// Take `call` if it can start at once or there is room for it to wait;
     /// else answer it busy. What came before it is given out first, so an
-    /// instance still free then has nothing else to do.
-    fn called(&mut self, stream: Cover, call: CallOf<S>) {
+    /// instance still free then has nothing else to do. The commits of the
+    /// moment are taken in after that and before the call: one that committed
+    /// and then calls has its call find the events, and no book of them before
+    /// it.
+    fn called(&mut self, stream: Cover, call: CallOf<S>, cx: &mut Context<'_>) {
         self.give();
+        self.told(cx);
         let starts = !self.free.is_empty() && !self.lanes.is_taken(&stream);
         if starts || self.lanes.waiting() < self.waiting {
             let owes = self.step.owes(&call.request);

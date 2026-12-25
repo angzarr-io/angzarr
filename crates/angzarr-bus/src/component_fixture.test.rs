@@ -53,12 +53,12 @@ pub(crate) fn held(after: Duration) -> Outcome {
 
 /// Read to the end, at `next`.
 pub(crate) fn ended(next: u64) -> Outcome {
-    Outcome::At { next, more: false }
+    Outcome::At { next, end: next }
 }
 
-/// At `next`, with more past it.
-pub(crate) fn more(next: u64) -> Outcome {
-    Outcome::At { next, more: true }
+/// At `next`, with more past it, up to `end`.
+pub(crate) fn more(next: u64, end: u64) -> Outcome {
+    Outcome::At { next, end }
 }
 
 /// `count` as a limit.

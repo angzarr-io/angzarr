@@ -23,19 +23,16 @@ use super::{Behind, Hold, Outcome};
 pub(super) enum Work<C> {
     /// Read the stream from the component's position, and hand one book.
     Book(Behind),
-    /// Answer the call, made to a stream told of up to `head`, 0 if it was
-    /// not, and held so, if it is.
-    Call {
-        stream: Cover,
-        head: u64,
-        hold: Option<Hold>,
-        call: C,
-    },
+    /// Answer the call, made to a stream that is behind so: at 0, if it was
+    /// not told of.
+    Call { behind: Behind, call: C },
 }
 
 /// A book owed on a stream.
 struct Owed {
     head: u64,
+    /// As of [`Behind::look`].
+    look: bool,
     /// The failure its next attempt follows.
     hold: Option<Hold>,
     /// It does not run before the hold is over.
@@ -47,6 +44,7 @@ impl Owed {
     fn to(head: u64) -> Owed {
         Owed {
             head,
+            look: false,
             hold: None,
             held: false,
         }
@@ -57,17 +55,19 @@ impl Owed {
         Behind {
             stream: stream.clone(),
             head: self.head,
+            look: self.look,
             hold: self.hold.clone(),
         }
     }
 }
 
 /// `before`, with what it was told of `since`: one entry at the higher
-/// head, held as `before` was.
+/// head, to be looked at if either was, held as `before` was.
 fn merged(before: Option<Owed>, since: Option<Owed>) -> Option<Owed> {
     match (before, since) {
         (Some(before), Some(since)) => Some(Owed {
             head: before.head.max(since.head),
+            look: before.look || since.look,
             ..before
         }),
         (before, since) => before.or(since),
@@ -176,9 +176,15 @@ impl<C> Lanes<C> {
     /// A stream was written: merged into its lane, the highest head kept. It
     /// ends no hold.
     pub(super) fn notice(&mut self, touched: Touched) {
-        let Touched { stream, head, .. } = touched;
+        let Touched {
+            stream, from, head, ..
+        } = touched;
         let lane = self.lanes.entry(stream.clone()).or_default();
-        lane.owed = merged(lane.owed.take(), Some(Owed::to(head)));
+        let told = Owed {
+            look: from == head,
+            ..Owed::to(head)
+        };
+        lane.owed = merged(lane.owed.take(), Some(told));
         self.settle(&stream);
     }
 
@@ -257,37 +263,28 @@ impl<C> Lanes<C> {
             return behind.map(Work::Book);
         };
         self.waiting -= 1;
-        let head = behind.as_ref().map_or(0, |behind| behind.head);
-        let hold = behind.and_then(|behind| behind.hold);
-        Some(Work::Call {
-            stream,
-            head,
-            hold,
-            call,
-        })
+        let behind = behind.unwrap_or_else(|| Owed::to(0).behind(&stream));
+        Some(Work::Call { behind, call })
     }
 
     /// What `stream` was given came to `how`. What it was told of since then
     /// is worth another turn: who told of it may have left something that the
-    /// step, near its end, did not see. Only events that a stopped step saw
+    /// step, near its end, did not see. Only events that a stopped step let go of
     /// are not ([`Outcome::Stopped`]).
     pub(super) fn finished(&mut self, stream: &Cover, how: Outcome) {
         let Some((before, since)) = self.back(stream) else {
             return;
         };
         let owed = match how {
-            Outcome::At { next, more: true } => {
-                let head = merged(before, since).map_or(0, |owed| owed.head);
-                Some(Owed::to(head.max(next)))
-            }
-            Outcome::At { more: false, .. } | Outcome::Parked => since,
-            Outcome::Stopped { saw, .. } => since.filter(|owed| owed.head > saw.end),
+            Outcome::At { next, end } if next < end => merged(Some(Owed::to(end)), since),
+            Outcome::At { .. } | Outcome::Parked => since,
+            Outcome::Stopped { let_go, .. } => since.filter(|owed| owed.head > let_go),
             Outcome::Held { error, .. } => {
                 let failures = failures(before.as_ref()).saturating_add(1);
                 merged(before, since).map(|owed| Owed {
                     hold: Some(Hold { failures, error }),
                     held: true,
-                    head: owed.head,
+                    ..owed
                 })
             }
         };

@@ -111,8 +111,8 @@ impl Step for Busy {
                 *at
             };
             self.moved.notify();
-            let more = next < behind.head;
-            Outcome::At { next, more }
+            let end = behind.head;
+            Outcome::At { next, end }
         })
     }
 
@@ -128,7 +128,7 @@ impl Step for Busy {
             let next = locked(&self.positions).get(&asked.stream).copied();
             let more = Outcome::At {
                 next: next.unwrap_or(0),
-                more: true,
+                end: asked.head,
             };
             Answered {
                 answer: Ok(id),

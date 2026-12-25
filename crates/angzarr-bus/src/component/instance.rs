@@ -8,13 +8,12 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use angzarr_ports::{BoxFuture, Time, UnixTime};
-use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_channel::oneshot;
 
 use super::lanes::Work;
-use super::{Answered, Asked, Behind, Cancellation, Hold, Outcome, Step};
+use super::{Answered, Asked, Behind, Cancellation, Outcome, Step};
 use crate::{RetryPolicy, Stop};
 
 /// A call an instance is given: what it asks, and where its answer goes.
@@ -107,12 +106,7 @@ impl<S: Step> Instance<S> {
         while let Ok(work) = given.recv().await {
             match work {
                 Work::Book(behind) => self.hand(behind).await,
-                Work::Call {
-                    stream,
-                    head,
-                    hold,
-                    call,
-                } => self.call(stream, (head, hold), call).await,
+                Work::Call { behind, call } => self.call(behind, call).await,
             }
         }
         self.end.dropped = false;
@@ -135,12 +129,13 @@ impl<S: Step> Instance<S> {
         self.free(how);
     }
 
-    async fn call(
-        &self,
-        stream: Cover,
-        (head, hold): (u64, Option<Hold>),
-        call: Call<S::Request, S::Response>,
-    ) {
+    async fn call(&self, behind: Behind, call: Call<S::Request, S::Response>) {
+        let Behind {
+            stream,
+            head,
+            look,
+            hold,
+        } = behind;
         let Call {
             request,
             deadline,
@@ -151,6 +146,7 @@ impl<S: Step> Instance<S> {
             stream,
             request,
             head,
+            look,
             hold,
             deadline,
             cancellation: cancellation.clone(),

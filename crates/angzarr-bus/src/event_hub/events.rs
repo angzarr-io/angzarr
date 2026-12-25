@@ -1,4 +1,5 @@
-//! [`Events`]: a stream's events, read from the store a book at a time.
+//! [`Events`]: a stream's events as they come and, where some are missing, as
+//! they are read from the store, a book at a time.
 
 use std::sync::Arc;
 
@@ -10,11 +11,10 @@ use crate::DecodeOnce;
 
 /// How many events are read at once, and so the most a book holds: one turn
 /// of a stream that is far behind, before the others have theirs.
-const PAGE: u64 = 64;
+pub(super) const PAGE: u64 = 64;
 
-/// The store's events, each decoded once whichever handler reads it: one for
-/// each store read, shared by its handlers. The store is read every time all
-/// the same, so an event a purge deleted is never handed from memory.
+/// The events of a store, each decoded once whichever handler is given it: one
+/// for each store read, shared by its handlers.
 ///
 /// The store is the authoritative one of its streams: the file the events were
 /// committed to, or the process that committed them. The hub rests on it. Every
@@ -27,27 +27,34 @@ pub struct Events<S> {
     decoder: DecodeOnce<Arc<dyn Codec>>,
 }
 
-/// What a stream has from a handler's position on.
+/// What the store has of a stream from a handler's position on.
 pub(super) enum Read {
     /// Nothing: the position is the stream's end.
     End,
     /// The event at this sequence should be there, and is not.
     Missing(u64),
-    /// These.
-    Book(Pages),
+    /// These events, and how far the stream goes as far as was read.
+    Book(Pages, u64),
 }
 
 /// Consecutive events of a stream.
 pub(super) struct Pages {
-    /// The events handed, at least one.
     pub(super) pages: Vec<Page>,
-    /// One past the last event handed.
+    /// One past the last of them; none, where they were to begin.
     pub(super) next: u64,
-    /// The stream's end, as far as was read or told: a store can be behind
-    /// what told of the event.
-    pub(super) end: u64,
-    /// The stream's end as far as was read.
-    pub(super) seen: u64,
+}
+
+impl Pages {
+    /// None yet, from `next` on.
+    pub(super) fn from(next: u64) -> Pages {
+        let pages = Vec::new();
+        Pages { pages, next }
+    }
+
+    fn push(&mut self, page: Page) {
+        self.next = page.plain_sequence() + 1;
+        self.pages.push(page);
+    }
 }
 
 impl<S> Events<S> {
@@ -61,18 +68,31 @@ impl<S> Events<S> {
     }
 }
 
+impl<S> Events<S> {
+    /// The events `came` of `stream`, which run on from `book`, added to it.
+    pub(super) fn add(
+        &self,
+        stream: &StreamKey,
+        book: &mut Pages,
+        came: impl IntoIterator<Item = Page>,
+    ) {
+        for page in came {
+            book.push(self.decoder.page(stream.cover(), page));
+        }
+    }
+}
+
 impl<S: EventRead> Events<S> {
-    /// `stream`'s next book from the position `from`: one event unless
-    /// `many`. It was `told` that the stream has events up to there, so an
-    /// end before it is a miss.
+    /// `stream`'s next events from the position `from`, at most `most`. The
+    /// hub was `told` that the stream has events up to there, so an end before
+    /// it is a miss.
     pub(super) async fn book(
         &self,
         stream: &StreamKey,
         from: u64,
-        many: bool,
+        most: u64,
         told: u64,
     ) -> Result<Read, StoreError> {
-        let most = if many { PAGE } else { 1 };
         let mut at = from;
         let mut span = most;
         loop {
@@ -83,7 +103,12 @@ impl<S: EventRead> Events<S> {
                 let cut = first.plain_sequence().saturating_add(most);
                 let run = run_from(from, read.pages);
                 let run = run.take_while(|page| page.plain_sequence() < cut);
-                return Ok(self.found(stream, from, run, (told, end)));
+                let mut book = Pages::from(from);
+                self.add(stream, &mut book, run.map(|page| Page::typed(page, None)));
+                return Ok(match book.pages.is_empty() {
+                    true => Read::Missing(from),
+                    false => Read::Book(book, end),
+                });
             }
             if end <= to {
                 // A purge leaves its tombstone, so an end past `from` with
@@ -93,39 +118,6 @@ impl<S: EventRead> Events<S> {
             // No event here and one further on: a purge deleted these.
             (at, span) = (to, PAGE);
         }
-    }
-
-    /// The event a message of `stream` carried, as the book it is; `told` as of
-    /// [`Events::book`].
-    pub(super) fn carried(&self, stream: &StreamKey, page: EventPage, told: u64) -> Read {
-        let from = page.plain_sequence();
-        self.found(stream, from, std::iter::once(page), (told, from + 1))
-    }
-
-    /// `pages`, the first at `start` or past a purge's gap, as a book of a
-    /// stream `told` and `seen` to have events up to there.
-    fn found(
-        &self,
-        stream: &StreamKey,
-        start: u64,
-        pages: impl Iterator<Item = EventPage>,
-        (told, seen): (u64, u64),
-    ) -> Read {
-        let mut next = start;
-        let mut handed = Vec::new();
-        for page in pages {
-            next = page.plain_sequence() + 1;
-            handed.push(self.decoder.page(stream.cover(), page));
-        }
-        if next == start {
-            return Read::Missing(start);
-        }
-        Read::Book(Pages {
-            pages: handed,
-            next,
-            end: told.max(seen),
-            seen,
-        })
     }
 }
 
@@ -150,6 +142,6 @@ fn run_from(start: u64, pages: Vec<EventPage>) -> impl Iterator<Item = EventPage
     })
 }
 
-#[cfg(all(test, feature = "purge"))]
+#[cfg(test)]
 #[path = "events.test.rs"]
 mod tests;

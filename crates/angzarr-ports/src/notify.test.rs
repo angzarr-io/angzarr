@@ -213,23 +213,48 @@ fn a_weak_signal_is_the_signal_while_it_is_held() {
 
 // ------------------------------------------------------------ the followers
 
-/// Stream `n`, its last event written, which leaves it at `head`.
-fn touched(n: u8, head: u64) -> Touched {
-    let root = angzarr_proto::uuid::Uuid::from_bytes([n; 16]);
-    Touched {
-        stream: crate::StreamRef::main("tasks", root).to_cover(),
-        from: head - 1,
-        head,
+/// An event at `sequence` whose payload has `bytes` bytes.
+fn event(sequence: u64, bytes: usize) -> EventPage {
+    EventPage {
+        sequence: Some(angzarr_proto::v1::Sequence::at(sequence)),
+        body: Some(angzarr_proto::v1::event_page::Body::Event(
+            angzarr_proto::Any {
+                type_url: "type.example/tasks.Noted".to_string(),
+                value: vec![7; bytes].into(),
+            },
+        )),
+        meta: None,
     }
 }
 
+/// Stream `n`.
+fn stream(n: u8) -> Cover {
+    let root = angzarr_proto::uuid::Uuid::from_bytes([n; 16]);
+    crate::StreamRef::main("tasks", root).to_cover()
+}
+
+/// Stream `n`, its last event written, which leaves it at `head`.
+fn touched(n: u8, head: u64) -> Touched {
+    Touched::wrote(stream(n), &[event(head - 1, 1)])
+}
+
+/// What a follower was told of a stream: which, from where to where, and the
+/// sequences of the events it was given.
+type Told = (Cover, Range<u64>, Vec<u64>);
+
 /// What `follower` has to take now, polled once: `None` while it waits.
-fn taken(follower: &mut Follower) -> Option<Vec<Touched>> {
+fn taken(follower: &mut Follower) -> Option<Vec<Told>> {
     let mut next = std::pin::pin!(follower.next());
     match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(streams) => Some(streams),
+        Poll::Ready(streams) => Some(streams.into_iter().map(told).collect()),
         Poll::Pending => None,
     }
+}
+
+fn told(touched: Touched) -> Told {
+    let pages = touched.pages.iter().map(|page| page.plain_sequence());
+    let sequences = pages.collect();
+    (touched.stream, touched.from..touched.head, sequences)
 }
 
 /// Why: nothing polls for a commit. A follower not woken by one sleeps on
@@ -242,13 +267,10 @@ fn a_commit_wakes_the_follower_that_waits() {
     let mut follower = signal.follow();
     let mut next = std::pin::pin!(follower.next());
     let mut cx = Context::from_waker(&waker);
-    assert_eq!(next.as_mut().poll(&mut cx), Poll::Pending, "no commit yet");
+    assert!(next.as_mut().poll(&mut cx).is_pending(), "no commit yet");
     signal.wrote(&[touched(1, 1)]);
     assert_eq!(counting.0.load(Ordering::SeqCst), 1, "woken by the commit");
-    assert_eq!(
-        next.as_mut().poll(&mut cx),
-        Poll::Ready(vec![touched(1, 1)])
-    );
+    assert!(next.as_mut().poll(&mut cx).is_ready());
 }
 
 /// Why: two commits to one stream may be told in the other order: each is
@@ -261,11 +283,85 @@ fn an_earlier_commit_told_late_does_not_lower_a_streams_head() {
     let mut follower = signal.follow();
     signal.wrote(&[touched(1, 2)]);
     signal.wrote(&[touched(1, 1)]);
-    let both = Touched {
-        from: 0,
-        ..touched(1, 2)
+    let both = (stream(1), 0..2, vec![0, 1]);
+    assert_eq!(taken(&mut follower), Some(vec![both]), "and in order");
+}
+
+/// Why (ruling 442): a commit's events are for whoever it wakes. What they were
+/// written as is what is handed on: the same bytes, one copy for all.
+#[test]
+fn a_follower_is_given_the_events_as_they_were_written() {
+    let signal = CommitSignal::new();
+    let (mut one, mut two) = (signal.follow(), signal.follow());
+    let written = [event(4, 3), event(5, 9)];
+    signal.wrote(&[Touched::wrote(stream(1), &written)]);
+    let mut given = Vec::new();
+    for follower in [&mut one, &mut two] {
+        let mut next = std::pin::pin!(follower.next());
+        let polled = next.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        let Poll::Ready(told) = polled else {
+            panic!("told");
+        };
+        assert_eq!((told[0].from, told[0].head), (4, 6));
+        given.push(told[0].pages.clone());
+    }
+    let same = given[0].iter().zip(&given[1]);
+    assert!(same.clone().all(|(one, two)| Arc::ptr_eq(one, two)));
+    let encoded = given[0].iter().map(|page| page.encoded(&crate::Opaque));
+    assert_eq!(encoded.collect::<Vec<_>>(), written.map(Ok));
+}
+
+/// Why (C-2297): a follower that takes nothing for an hour must not have the
+/// store keep every event for it. Past the limit the events are dropped, of
+/// that follower alone, and the head still says that they are there; and once
+/// it has taken what there is, there is room again.
+#[test]
+fn a_followers_events_past_the_limit_are_dropped_and_their_head_is_not() {
+    let signal = CommitSignal::new();
+    let (mut slow, mut keen) = (signal.follow(), signal.follow());
+    // Three of these fit, and beside them no fourth, but a small one.
+    let third = KEPT / 3 - 1000;
+    let write = |n: u8, sequence| {
+        let page = event(sequence, third);
+        signal.wrote(&[Touched::wrote(stream(n), &[page])]);
     };
-    assert_eq!(taken(&mut follower), Some(vec![both]));
+    for sequence in 0..3 {
+        write(1, sequence);
+    }
+    assert!(taken(&mut keen).is_some());
+    write(1, 3);
+    write(2, 0);
+    signal.wrote(&[touched(1, 5)]);
+    let mut behind = taken(&mut slow).expect("told");
+    behind.sort_by_key(|(_, written, _)| written.end);
+    let expected = [
+        (stream(2), 0..1, vec![]),
+        (stream(1), 0..5, vec![0, 1, 2, 4]),
+    ];
+    assert_eq!(behind, expected);
+    assert_eq!(taken(&mut keen).map(|told| told.len()), Some(2));
+
+    write(1, 5);
+    let room = (stream(1), 5..6, vec![5]);
+    assert_eq!(taken(&mut slow), Some(vec![room]));
+}
+
+/// Why (C-2297): events of no payload take memory too: counted as nothing, a
+/// stream of them would be kept without end.
+#[test]
+fn events_of_no_payload_are_counted_too() {
+    let signal = CommitSignal::new();
+    let mut follower = signal.follow();
+    for sequence in 0..20_000 {
+        let page = EventPage {
+            body: None,
+            ..event(sequence, 0)
+        };
+        signal.wrote(&[Touched::wrote(stream(1), &[page])]);
+    }
+    let told = taken(&mut follower).expect("told");
+    assert_eq!(told[0].1, 0..20_000);
+    assert!(told[0].2.len() < 20_000, "{}", told[0].2.len());
 }
 
 /// Why: a stream may be told of at the head it has, nothing written, and be
@@ -276,13 +372,13 @@ fn an_earlier_commit_told_late_does_not_lower_a_streams_head() {
 fn a_stream_told_of_again_hides_no_event_written() {
     let signal = CommitSignal::new();
     let mut follower = signal.follow();
-    let again = |head| Touched::at(touched(1, 1).stream, head);
+    let again = |head| Touched::at(stream(1), head);
     signal.wrote(&[again(4), touched(1, 5), again(5)]);
-    assert_eq!(taken(&mut follower), Some(vec![touched(1, 5)]));
+    assert_eq!(taken(&mut follower), Some(vec![told(touched(1, 5))]));
     signal.wrote(&[again(5)]);
     assert_eq!(
         taken(&mut follower),
-        Some(vec![again(5)]),
+        Some(vec![told(again(5))]),
         "nothing written"
     );
 }
@@ -294,8 +390,8 @@ fn what_one_follower_takes_is_still_there_for_another() {
     let signal = CommitSignal::new();
     let (mut one, mut two) = (signal.follow(), signal.follow());
     signal.wrote(&[touched(1, 1)]);
-    assert_eq!(taken(&mut one), Some(vec![touched(1, 1)]));
-    assert_eq!(taken(&mut two), Some(vec![touched(1, 1)]));
+    assert_eq!(taken(&mut one), Some(vec![told(touched(1, 1))]));
+    assert_eq!(taken(&mut two), Some(vec![told(touched(1, 1))]));
     assert_eq!(taken(&mut one), None, "and each only once");
 }
 
@@ -308,7 +404,7 @@ fn a_next_dropped_while_it_waits_loses_no_commit() {
     let mut follower = signal.follow();
     assert_eq!(taken(&mut follower), None, "polled, then dropped");
     signal.wrote(&[touched(1, 1)]);
-    assert_eq!(taken(&mut follower), Some(vec![touched(1, 1)]));
+    assert_eq!(taken(&mut follower), Some(vec![told(touched(1, 1))]));
 }
 
 /// Why: a component stops and its follower with it, while the store lives

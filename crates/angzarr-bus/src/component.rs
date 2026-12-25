@@ -11,10 +11,12 @@
 //!
 //! - **A notice**: a stream is to be looked at ([`Touched`]), because it was
 //!   written, from the [`Follower`] the component is started with, or for a
-//!   reason of its own (a broker's message, a person's request), through [`Notices`]. If the component wants the
-//!   stream ([`Step::wants`]), it waits for nothing and is never refused: the
-//!   notices of one stream merge into one entry at the highest head, and the
-//!   component's own [`Step::hand`] reads the events from its position on.
+//!   reason of its own (a broker's message, a person's request), through
+//!   [`Notices`]. If the component wants the stream ([`Step::wants`]), it waits
+//!   for nothing and is never refused: the component is told of the notice, with
+//!   the events it brought ([`Step::told`]), the notices of one stream merge
+//!   into one entry at the highest head, and the component's own [`Step::hand`]
+//!   hands the events from its position on.
 //! - **A call**: a request that wants an answer, through a [`LocalClient`].
 //!   One that can start at once does, whatever waits elsewhere. Of the others
 //!   at most [`Limits::waiting`] wait; one more the dispatcher answers
@@ -26,11 +28,12 @@
 //!   were made and share their turns with its notices, so a call and the
 //!   notice of the same events never run side by side. Two streams run at
 //!   once, up to the instances.
-//! - **The step says where the stream ends.** [`Outcome::At`] says whether
-//!   something was left; the head told of does not, for a teller may not know
-//!   it. A stream told of while an instance has it always gets one more turn,
-//!   which may find nothing: what it was told for may have come after the
-//!   step last looked.
+//! - **The step says where the stream ends.** [`Outcome::At`] says how far the
+//!   stream goes; the head told of does not, for a teller may not know it. A
+//!   notice that brings no event ([`Touched::at`]) says so: its stream is to be
+//!   looked at in the store ([`Behind::look`]). A stream told of while an
+//!   instance has it always gets one more turn, which may find nothing: what it
+//!   was told for may have come after the step last looked.
 //! - **What a stream was told of stays owed.** A call tells of its stream as a
 //!   notice does ([`Step::owes`]). A step is given the highest head told of,
 //!   with a call as with a book ([`Asked::head`], [`Behind::head`]), and its
@@ -132,8 +135,15 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
     /// the stream's name; should it panic, the stream is taken as wanted.
     fn wants(&self, stream: &Cover) -> bool;
 
-    /// Read the stream `behind` names from the component's position and hand
-    /// one book. A stream with nothing past the position is left where it
+    /// `touched`, a stream it wants, was told of, with the events it brought:
+    /// to be kept, if at all, before the turn that this owes the stream. Called
+    /// on the dispatcher's task, so it waits for nothing.
+    fn told(&self, touched: &Touched) {
+        let _ = touched;
+    }
+
+    /// Hand one book of the stream `behind` names, from the component's
+    /// position on. A stream with nothing past the position is left where it
     /// is: a stream is told of again at a head it was told of before.
     fn hand(&self, behind: Behind) -> BoxFuture<'_, Outcome>;
 
@@ -180,6 +190,9 @@ pub struct Behind {
     /// more than that there is something to look for: what is there is what the
     /// step reads.
     pub head: u64,
+    /// One of those who told of it knew of no event: only the store says
+    /// whether there is one, at the head or past it.
+    pub look: bool,
     /// The failure this attempt follows; none on a first attempt.
     pub hold: Option<Hold>,
 }
@@ -199,10 +212,9 @@ pub enum Outcome {
     /// The component's position is `next`, and nothing holds the stream.
     At {
         next: u64,
-        /// Whether something was left past it: the stream takes another
-        /// turn. False says that the step read to the end, whatever head it
-        /// was told of.
-        more: bool,
+        /// How far the stream goes, as far as the step was told or read: past
+        /// `next`, something was left, and the stream takes another turn.
+        end: u64,
     },
     /// A failure that may pass: what is owed on the stream is tried again once
     /// `after` has passed. Nothing is, where nobody told of it: a call that owes
@@ -211,11 +223,15 @@ pub enum Outcome {
     /// Forgotten here until something tells of the stream again.
     Parked,
     /// Forgotten the same way, for `error`, by a step that saw the stream's
-    /// events `saw`, the component's position the first of them: what was told
-    /// of them while it ran is told of nothing new, and starts no other step,
-    /// unless something waits for one ([`Step::awaited`]). A call that waited
+    /// events `saw`, the component's position the first of them, and let go of
+    /// every one below `let_go`: what was told of those while it ran is told of
+    /// nothing new, and starts no other step, unless something waits for one ([`Step::awaited`]). A call that waited
     /// is asked about ([`Step::stopped`]).
-    Stopped { saw: Range<u64>, error: CodedError },
+    Stopped {
+        saw: Range<u64>,
+        let_go: u64,
+        error: CodedError,
+    },
 }
 
 /// One call, as the step is given it.
@@ -227,6 +243,8 @@ pub struct Asked<Req> {
     pub request: Req,
     /// The highest head the stream was told of beside it; 0, of none.
     pub head: u64,
+    /// As of [`Behind::look`].
+    pub look: bool,
     /// The failure the stream is held by; none, it is not held.
     pub hold: Option<Hold>,
     /// The instant its caller stops waiting, for a handler that has to be

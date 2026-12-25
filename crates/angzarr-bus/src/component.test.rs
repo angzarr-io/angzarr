@@ -155,6 +155,7 @@ fn a_held_stream_is_tried_again_once_its_delay_has_passed() {
     let again = Behind {
         stream: ledger(1),
         head: 3,
+        look: true,
         hold: Some(hold),
     };
     assert_eq!(rig.gated.last_handed(), again);
@@ -350,6 +351,7 @@ fn a_component_whose_every_instance_was_dropped_is_stopped() {
     let owed = Behind {
         stream: ledger(3),
         head: 6,
+        look: true,
         hold: None,
     };
     let stopped = stopped.take().expect("the stop ended");
@@ -418,6 +420,7 @@ fn a_stream_told_of_and_never_heard_of_is_named_by_the_stop() {
     let owed = Behind {
         stream: ledger(1),
         head: 3,
+        look: true,
         hold: None,
     };
     assert_eq!(stopped.unhandled, [owed]);
@@ -575,7 +578,7 @@ fn a_component_is_told_of_a_stream_through_a_handle_of_its_own() {
         notices.tell(Touched::at(stream, head))
     };
 
-    assert_eq!((tell(4), tell(u64::MAX), tell(5)), (Ok(()), Ok(()), Ok(())));
+    assert!([4, u64::MAX, 5].into_iter().all(|head| tell(head).is_ok()));
     rig.wrote(7, 6);
     rig.run();
     rig.gated.open(1);
@@ -593,17 +596,19 @@ fn a_stream_told_of_after_the_stop_is_given_back_and_one_before_is_named() {
     let (running, mut rig) = Rig::new(1, 1);
     let notices = running.notices();
     let before = Touched::at(ledger(1), 3);
-    assert_eq!(notices.tell(before), Ok(()));
+    assert!(notices.tell(before).is_ok());
     let stop = running.stop();
 
     let after = Touched::at(ledger(2), 5);
-    assert_eq!(notices.tell(after.clone()), Err(after));
+    let given_back = notices.tell(after).expect_err("stopped");
+    assert_eq!((given_back.stream, given_back.head), (ledger(2), 5));
     let stopped = rig.pool.spawn_watched(stop);
     rig.run();
     let stopped = stopped.take().expect("the stop ended");
     let owed = Behind {
         stream: ledger(1),
         head: 3,
+        look: true,
         hold: None,
     };
     assert_eq!(stopped.unhandled, [owed]);
@@ -616,7 +621,7 @@ fn a_stream_told_of_as_the_dispatcher_is_dropped_is_named_by_the_stop() {
     let (running, mut rig) = Rig::new(1, 1);
     let (stream, head) = (ledger(1), 3);
     let told = running.notices().tell(Touched::at(stream, head));
-    assert_eq!(told, Ok(()));
+    assert!(told.is_ok());
     let mut waiting = rig.client.call(ledger(1), 1, Deadline::NONE);
     assert!(poll_once(&mut waiting).is_pending());
 
@@ -682,7 +687,7 @@ fn a_stream_the_component_does_not_want_takes_no_turn_and_is_not_owed() {
     rig.wrote(1, 3);
     rig.run();
     let (stream, head) = (ledger(1), 3);
-    assert_eq!(running.notices().tell(Touched::at(stream, head)), Ok(()));
+    assert!(running.notices().tell(Touched::at(stream, head)).is_ok());
     rig.wrote(2, 4);
     rig.run();
     assert_eq!(rig.gated.handed(), [(ledger(2), 4)]);
@@ -768,6 +773,7 @@ fn the_time_a_caller_leaves_is_counted_from_now() {
         stream: ledger(1),
         request: (),
         head: 0,
+        look: false,
         hold: None,
         deadline,
         cancellation: Default::default(),

@@ -38,7 +38,7 @@ use super::misconfigured::Misconfigured;
 use super::registry::Registry;
 
 /// How many streams one handler works on at once.
-const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
+pub(crate) const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
     Some(instances) => instances,
     None => NonZeroUsize::MIN,
 };

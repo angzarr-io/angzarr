@@ -37,7 +37,7 @@ impl Step for Page {
             clicks.set(clicks.get() + 1);
             Outcome::At {
                 next: behind.head,
-                more: false,
+                end: behind.head,
             }
         })
     }

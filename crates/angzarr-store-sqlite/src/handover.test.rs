@@ -7,8 +7,9 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_ports::angzarr_proto::v1::Cover;
 use angzarr_ports::contract::{append, main_stream, page};
-use angzarr_ports::{CommitNotify, EventStore, Follower, StreamRef, Touched};
+use angzarr_ports::{CommitNotify, EventStore, Follower, Page, StreamRef};
 
 use super::SqliteStore;
 use crate::connect::{to_write, Settings};
@@ -42,21 +43,25 @@ async fn commits_held(
     (reached, release)
 }
 
+/// A stream as a follower is told of it: which, up to where, and the sequences
+/// of the events it is given.
+type Told = (Cover, u64, Vec<u64>);
+
 /// `follower`'s next streams, waited for: a hand-over by a thread of
 /// SQLite's comes when it comes.
-async fn handed(follower: &mut Follower) -> Vec<Touched> {
-    tokio::time::timeout(HANGS, follower.next())
+async fn handed(follower: &mut Follower) -> Vec<Told> {
+    let told = tokio::time::timeout(HANGS, follower.next())
         .await
-        .expect("the commit is handed over")
+        .expect("the commit is handed over");
+    let sequences = |pages: &[Arc<Page>]| pages.iter().map(|page| page.plain_sequence()).collect();
+    told.into_iter()
+        .map(|told| (told.stream, told.head, sequences(&told.pages)))
+        .collect()
 }
 
-/// `stream`, written from its start to `head`, as a follower is handed it.
-fn touched(stream: StreamRef<'_>, head: u64) -> Touched {
-    Touched {
-        stream: stream.to_cover(),
-        from: 0,
-        head,
-    }
+/// `stream`, written to `head`, as a follower is handed it with `events`.
+fn touched(stream: StreamRef<'_>, head: u64, events: &[u64]) -> Told {
+    (stream.to_cover(), head, events.to_vec())
 }
 
 /// Why: a client that disconnects drops its call wherever it is; here
@@ -64,7 +69,9 @@ fn touched(stream: StreamRef<'_>, head: u64) -> Touched {
 /// is stored, and nobody is left to say so: its handlers would not run until
 /// the stream's next event. The store tells its followers, and without
 /// waiting for its next caller: the test makes no call on the store until
-/// the follower has been told, since on a quiet store none comes.
+/// the follower has been told, since on a quiet store none comes. It is told of
+/// the stream and not given the event: nobody had the commit's answer, and had
+/// it failed, a handler would do what an event says that is not there.
 #[tokio::test]
 async fn a_commit_whose_caller_left_is_still_handed_over() {
     let path = database();
@@ -80,7 +87,7 @@ async fn a_commit_whose_caller_left_is_still_handed_over() {
     caller.abort();
     assert!(caller.await.expect_err("the caller left").is_cancelled());
     release.send(()).unwrap();
-    assert_eq!(handed(&mut follower).await, [touched(s, 1)]);
+    assert_eq!(handed(&mut follower).await, [touched(s, 1, &[])]);
     let head = store.head(s).await.unwrap();
     assert_eq!(head.next_sequence, 1, "stored before it was told");
 }
@@ -100,6 +107,6 @@ async fn a_commit_is_handed_to_every_store_over_its_connections_and_no_other() {
     let (s, t) = (main_stream("tasks", 1), main_stream("tasks", 2));
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     append(&apart, t, 0, &[page(0, 1)]).await.unwrap();
-    assert_eq!(handed(&mut on_shared).await, [touched(s, 1)]);
-    assert_eq!(handed(&mut on_apart).await, [touched(t, 1)]);
+    assert_eq!(handed(&mut on_shared).await, [touched(s, 1, &[0])]);
+    assert_eq!(handed(&mut on_apart).await, [touched(t, 1, &[0])]);
 }

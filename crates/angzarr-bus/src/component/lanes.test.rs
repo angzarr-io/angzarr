@@ -38,7 +38,7 @@ fn call(root: u8, name: char) -> Next {
 fn next(lanes: &mut Lanes<char>) -> Next {
     match lanes.next() {
         Some(Work::Book(behind)) => Next::Book(behind.stream, behind.head),
-        Some(Work::Call { stream, call, .. }) => Next::Call(stream, call),
+        Some(Work::Call { behind, call }) => Next::Call(behind.stream, call),
         None => Next::Nothing,
     }
 }
@@ -105,7 +105,7 @@ fn a_long_gap_lets_other_streams_in() {
     lanes.notice(wrote(2, 1));
     lanes.notice(wrote(3, 1));
     assert_eq!(next(&mut lanes), book(1, 900));
-    lanes.finished(&ledger(1), more(200));
+    lanes.finished(&ledger(1), more(200, 900));
 
     assert_eq!(next(&mut lanes), book(2, 1));
     assert_eq!(next(&mut lanes), book(3, 1));
@@ -138,7 +138,7 @@ fn a_call_that_moved_the_position_leaves_the_notice_nothing() {
     lanes.call(ledger(1), None, 'b');
     lanes.notice(wrote(1, 6));
     assert_eq!(next(&mut lanes), call(1, 'b'));
-    lanes.finished(&ledger(1), more(5));
+    lanes.finished(&ledger(1), more(5, 6));
     assert_eq!(next(&mut lanes), book(1, 6));
 }
 
@@ -155,7 +155,7 @@ fn a_streams_calls_and_its_books_take_turns() {
     let mut given = Vec::new();
     for _ in 0..5 {
         given.push(next(&mut lanes));
-        lanes.finished(&ledger(1), more(1));
+        lanes.finished(&ledger(1), more(1, 9));
     }
     let turns = [
         call(1, 'a'),
@@ -203,9 +203,9 @@ fn calls_are_answered_in_the_order_they_were_made() {
         lanes.call(ledger(root), None, name);
     }
     assert_eq!(next(&mut lanes), call(1, 'a'));
-    lanes.finished(&ledger(1), more(1));
+    lanes.finished(&ledger(1), more(1, 9));
     assert_eq!(next(&mut lanes), book(1, 9));
-    lanes.finished(&ledger(1), more(2));
+    lanes.finished(&ledger(1), more(2, 9));
     assert_eq!(next(&mut lanes), call(1, 'b'));
     assert_eq!(next(&mut lanes), call(2, 'c'));
     assert_eq!(next(&mut lanes), book(3, 1));
@@ -269,7 +269,7 @@ fn an_attempt_is_told_of_the_failures_in_a_row_before_it() {
     let second = next_hold(&mut lanes).expect("held again");
     assert_eq!(second.failures, 2);
 
-    lanes.finished(&ledger(1), more(1));
+    lanes.finished(&ledger(1), more(1, 2));
 
     assert_eq!(next_hold(&mut lanes), None, "it moved");
 }
@@ -287,7 +287,7 @@ fn a_call_to_a_held_stream_is_tried_at_once() {
 
     lanes.call(ledger(1), None, 'b');
     assert_eq!(next(&mut lanes), call(1, 'b'));
-    lanes.finished(&ledger(1), more(2));
+    lanes.finished(&ledger(1), more(2, 3));
     assert_eq!(next(&mut lanes), book(1, 3), "it moved");
 }
 
@@ -332,8 +332,8 @@ fn a_stream_read_to_its_end_is_owed_nothing_whatever_head_was_told() {
 
     lanes.call(ledger(1), None, 'a');
     assert_eq!(next(&mut lanes), call(1, 'a'));
-    lanes.finished(&ledger(1), more(4));
-    assert_eq!(next(&mut lanes), book(1, 4), "a call says so as well");
+    lanes.finished(&ledger(1), more(4, 5));
+    assert_eq!(next(&mut lanes), book(1, 5), "a call says so as well");
 }
 
 /// Why: whoever tells of a stream may have left something for the step to
@@ -400,14 +400,15 @@ fn a_notice_during_the_step_that_parks_is_not_lost() {
 /// tries would count one failure twice. An event past what the step saw is new,
 /// and has the failed one handed again.
 #[test]
-fn what_a_stopped_step_saw_starts_no_other_and_a_later_event_does() {
+fn what_a_stopped_step_let_go_of_starts_no_other_and_a_later_event_does() {
     for (head, then) in [(3, Next::Nothing), (4, book(1, 4))] {
         let mut lanes = Lanes::new();
         lanes.notice(wrote(1, 3));
         assert_eq!(next(&mut lanes), book(1, 3));
         lanes.notice(wrote(1, head));
         let error = unreachable_target();
-        lanes.finished(&ledger(1), Outcome::Stopped { saw: 0..3, error });
+        let (saw, let_go) = (0..2, 3);
+        lanes.finished(&ledger(1), Outcome::Stopped { saw, let_go, error });
         assert_eq!(next(&mut lanes), then);
     }
 }

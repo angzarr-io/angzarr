@@ -12,10 +12,6 @@ publish = false
 # build, and angzarr-embedded's core never depends on it (an application
 # wires it in).
 
-[features]
-# angzarr-bus's: the hub reads again from the store what a message carries.
-purge = ["angzarr-bus/purge", "angzarr-ports/purge"]
-
 # Each dependency's reason is in the crate's docs (src/lib.rs, "Dependencies").
 [dependencies]
 angzarr-bus = { path = "../angzarr-bus" }
@@ -33,8 +29,6 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 # angzarr-ports for the store the tests' hubs read; each test's server stores
 # under a test-dir directory.
 [dev-dependencies]
-# `purge` on for the tests, as for angzarr-bus's.
-angzarr-bus-nats = { path = ".", features = ["purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
 # tests/it/durable.rs reads what the adapter logs through its `Logged`
 # (`test-support`). A dev-dependency only: the adapter itself knows no

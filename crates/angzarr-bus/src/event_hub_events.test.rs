@@ -9,7 +9,7 @@ use futures_channel::oneshot;
 
 use super::fixture::{failure, key, Broker, Does, World};
 use super::{Hub, Turned};
-use crate::component::fixture::{ledger, poll_once};
+use crate::component::fixture::poll_once;
 use crate::component::Deadline;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -78,6 +78,39 @@ fn the_events_missing_before_the_one_that_came_are_read_and_it_is_not() {
         world.run();
         assert_eq!(world.ledger.books_of(1).concat(), [5, 6, 7]);
         assert_eq!(world.disk.read_of(1).concat(), [5, 6]);
+    }
+}
+
+/// Why (C-2295): a broker, and two commits at once, tell of events in any order.
+/// What follows on is given in order whatever came first, and an event whose
+/// predecessor is still on its way is not given before it, nor twice when it
+/// comes.
+#[test]
+fn events_told_of_out_of_order_are_given_in_order_and_once() {
+    for (together, read) in [(true, vec![]), (false, vec![6])] {
+        let mut world = World::new();
+        let broker = Broker::new(&world.disk);
+        let mut busy = Some(world.ledger.waits_on(1));
+        world.disk.commit(1, 8);
+        world.disk.put(1, 5);
+        let hub = world.start_fed(1);
+        let _attached = world.attach(&hub, &broker);
+        for sequence in [5, 7] {
+            broker.publish_whole(1, sequence);
+            world.run();
+        }
+        if !together {
+            drop(busy.take());
+            world.run();
+        }
+        broker.publish_whole(1, 6);
+        world.run();
+        drop(busy);
+        world.run();
+        assert_eq!(broker.unanswered(), []);
+        assert_eq!(world.ledger.books_of(1).concat(), [5, 6, 7]);
+        let was_read = world.disk.read_of(1).concat();
+        assert_eq!(was_read, read, "together: {together}");
     }
 }
 
@@ -202,8 +235,8 @@ fn an_event_that_comes_as_the_letter_is_written_has_the_failed_one_tried_again()
     }
 }
 
-/// Why (C-1485): a caller that waited for an event behind one that failed is
-/// told of the failure by the turn that met it: a turn of its own would be a
+/// Why (C-1485): a caller that waited for an event that had come behind one that
+/// failed is told of the failure by the turn that met it: a turn of its own would be a
 /// second round of tries of the same event.
 #[test]
 fn a_call_for_an_event_let_go_is_answered_by_the_failure() {
@@ -212,8 +245,8 @@ fn a_call_for_an_event_let_go_is_answered_by_the_failure() {
     (world.ledger).next_on(1, Does::WaitsAndGivesUp(gate, "bad-event"));
     let hub = standing(&world, 5);
     world.disk.commit(1, 1);
-    world.run();
     world.disk.commit(1, 1);
+    world.run();
     let called = hub.call(&key(1), 7, Deadline::NONE);
     let called = world.pool.spawn_watched(called);
     world.run();
@@ -297,8 +330,8 @@ fn a_position_moved_meanwhile_holds_at_the_next_event() {
 }
 
 /// Why (ruling 443): a person stops a handler because of what it does. The
-/// events that wait in memory are not given once he has; and his release, which
-/// tells of the stream, has every one of them given.
+/// events that wait in memory are not given once he has; and once he is done with
+/// it, somebody telling of the stream has every one of them given.
 #[test]
 fn a_suspension_set_meanwhile_holds_at_the_next_event() {
     for mut world in kinds() {
@@ -346,7 +379,6 @@ fn events_whose_turn_was_dropped_are_given_again() {
 /// Why: a stream deleted while its events wait in memory. They are gone, the
 /// tombstone stands for them, and what the hub still holds of them must not be
 /// given after it.
-#[cfg(feature = "purge")]
 #[test]
 fn a_deleted_streams_waiting_events_are_let_go_for_its_tombstone() {
     for mut world in kinds() {
@@ -371,7 +403,6 @@ fn a_deleted_streams_waiting_events_are_let_go_for_its_tombstone() {
 /// hub heard of the delete. The handler may be given the event once more, and is
 /// then given the delete; no letter is kept of an event that is gone, and the
 /// position ends past the tombstone.
-#[cfg(feature = "purge")]
 #[test]
 fn a_stream_deleted_under_a_step_leaves_no_letter_and_ends_at_its_tombstone() {
     for fails in [false, true] {
@@ -411,5 +442,83 @@ fn a_held_streams_events_are_no_others() {
     let of = |root| world.ledger.books_of(root).concat();
     assert_eq!((of(1), of(2)), (vec![0, 1, 0, 1], vec![0, 1, 2]));
     assert!(world.disk.reads().is_empty());
-    assert_eq!(world.ledger.books()[0].0, ledger(1));
+}
+
+// ------------------------------------------------- every order of things
+
+/// A number below `below`, the next of a sequence that `seed` begins: the same
+/// at every run.
+fn drawn(seed: &mut u64, below: u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed % below
+}
+
+/// One thing that can happen to the ledger of `root`, or in the hub, drawn from
+/// `seed`. What the handler is made to wait for is kept in `gates`.
+fn happens(world: &mut World, root: u8, seed: &mut u64, gates: &mut Vec<oneshot::Sender<()>>) {
+    let deleted = |world: &World| {
+        let head = world.disk.head(root);
+        head == 0 || world.disk.is_tombstone(root, head - 1)
+    };
+    let (open, gate) = oneshot::channel();
+    match drawn(seed, 16) {
+        0..4 => world.disk.commit(root, 1 + drawn(seed, 3)),
+        4 => world.disk.commit_large(root, LARGE),
+        5 => world.ledger.next_on(root, Does::Away("target-away")),
+        6 => world.ledger.next_on(root, Does::GivesUp("bad-event")),
+        7 => {
+            gates.push(open);
+            let does = match drawn(seed, 4) {
+                0 => Does::Waits(gate),
+                1 => Does::WaitsInTheWrite(gate),
+                2 => Does::WaitsAndGivesUp(gate, "bad-event"),
+                _ => Does::GivesUpInTheWrite(gate, "bad-event"),
+            };
+            world.ledger.next_on(root, does);
+        }
+        8 => gates.clear(),
+        9 => {
+            let to = drawn(seed, world.disk.head(root) + 1);
+            world.disk.put(root, to);
+        }
+        10 => world.ledger.pause(root, drawn(seed, 2) == 0),
+        11 if !deleted(world) => world.disk.delete(root),
+        12 => world.pass(3 * SECOND),
+        _ => world.run(),
+    }
+}
+
+/// Why: the events of a stream are given in order, each once and none lost,
+/// however commits, turns, drops past the limit, failures, letters, suspensions,
+/// moved positions and deletes fall together. The tests above force the orders
+/// somebody thought of; this forces a thousand that nobody did. That a book runs
+/// on from the position is held by the handler itself, at every book.
+#[test]
+fn whatever_happens_every_event_is_given_in_order_and_none_is_lost() {
+    for seed in 1..=1_000 {
+        for mut world in kinds() {
+            let mut draws = seed * 0x9E37_79B9;
+            let mut gates = Vec::new();
+            let hub = world.start(2);
+            for _ in 0..40 {
+                let root = 1 + u8::from(drawn(&mut draws, 2) == 0);
+                happens(&mut world, root, &mut draws, &mut gates);
+            }
+            gates.clear();
+            for root in [1, 2] {
+                world.ledger.pause(root, false);
+                world.ledger.forget(root);
+                world.disk.commit(root, 1);
+            }
+            world.pass(60 * SECOND);
+            for root in [1, 2] {
+                let (head, position) = (world.disk.head(root), world.disk.position(root));
+                assert_eq!(position, head, "seed {seed}, root {root}");
+                assert_eq!(world.disk.letter(root), None, "seed {seed}, root {root}");
+            }
+            assert_eq!(hub.lost(), 0);
+        }
+    }
 }

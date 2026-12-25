@@ -16,6 +16,8 @@ use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{Scripted, View};
+use crate::event_handlers::tests::busy;
+use crate::event_handlers::INSTANCES;
 use crate::toys::prelude::*;
 use crate::toys::{cover, sref};
 use crate::v1::{
@@ -456,17 +458,31 @@ async fn overtaken_by_its_delete(view: &Scripted) -> World {
     let mut registry = Registry::new();
     let projector = View(view.clone());
     (registry.handler_projector(&["order"], projector)).expect("registered");
-    let world = World::over(registry, 0, []);
+    let world = World::over(registry, 1, []);
     let live = world.started().await;
-    let order = cover("order", 1);
-    let gone = order.clone();
-    // After the commit, and before the projector's first read.
-    world.store.before(At::Position, move |store| {
-        let meta = EventMeta::default();
-        let purged = store.purge(sref(&gone), 1, &meta);
+    // Every instance is at other orders: the order 1 has to wait for one.
+    let failures = std::mem::take(&mut view.0.lock().unwrap().failures);
+    let gate = busy(view);
+    let others = INSTANCES.get();
+    for n in 2..2 + others as u128 {
+        world.records("order", n, 0).await;
+    }
+    while view.handed().len() < others {
+        tokio::task::yield_now().await;
+    }
+    let deleted = async {
+        while world.recorded("order", 1).is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let (order, meta) = (cover("order", 1), EventMeta::default());
+        let purged = world.store.purge(sref(&order), 1, &meta);
         purged.ready().expect("deleted");
-    });
-    let told = world.records_and_waits(1, 10).await;
+        let mut script = view.0.lock().unwrap();
+        script.handed.clear();
+        (script.failures, script.busy) = (failures, None);
+        gate.notify_waiters();
+    };
+    let (told, ()) = tokio::join!(world.records_and_waits(1, 10), deleted);
     let handler_result::Outcome::Failed(why) = told else {
         panic!("it had not the events: {told:?}");
     };

@@ -99,7 +99,7 @@ impl Feed for Unceasing {
         Ok(Notice {
             stream: key(1),
             head: 1,
-            page: None,
+            pages: Vec::new(),
             ticket: Some(()),
         })
     }
@@ -581,8 +581,8 @@ fn an_event_told_of_and_not_yet_readable_is_waited_for() {
 }
 
 /// Why: a message that carried its event saves the read of it, which over a
-/// network is a call for each event. Only where it is the next one. Where history can be purged the store is always
-/// read: the copy may be of an event a purge has deleted.
+/// network is a call for each event. Where it is not the next one, those missing
+/// before it are read, and it is not.
 #[test]
 fn an_event_a_message_carried_saves_the_read_of_it() {
     let mut world = World::new();
@@ -593,15 +593,14 @@ fn an_event_a_message_carried_saves_the_read_of_it() {
     broker.publish_whole(1, 0);
     world.run();
     assert_eq!(world.ledger.books_of(1), [[0]]);
-    let reads = usize::from(cfg!(feature = "purge"));
-    assert_eq!(world.disk.reads().len(), reads);
+    assert!(world.disk.reads().is_empty());
 
-    // Not the next event: the gap is read, and the copy with it.
+    // Not the next event: the gap is read.
     world.disk.commit(1, 2);
     broker.publish_whole(1, 2);
     world.run();
     assert_eq!(world.ledger.books_of(1).concat(), [0, 1, 2]);
-    assert_eq!(world.disk.reads().len(), reads + 1);
+    assert_eq!(world.disk.read_of(1), [[1]]);
 }
 
 /// Why: a connection that breaks ends its attachment and nothing else. The

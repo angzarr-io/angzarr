@@ -171,6 +171,7 @@ fn wrote(stream: Cover, written: std::ops::Range<u64>) -> Touched {
         stream,
         from: written.start,
         head: written.end,
+        pages: Vec::new(),
     }
 }
 

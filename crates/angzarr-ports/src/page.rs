@@ -66,6 +66,17 @@ impl Page {
         Page::with(page, |any| typed.unwrap_or_else(|| Message::opaque(any)))
     }
 
+    /// It, its opaque event now the value `decoded` from its bytes, which are
+    /// kept beside it.
+    pub fn with_value(mut self, decoded: Message) -> Page {
+        if let Some(PageBody::Event(event)) = &mut self.body {
+            if let Some(any) = event.as_opaque().cloned() {
+                *event = decoded.decoded_from(any);
+            }
+        }
+        self
+    }
+
     fn with(page: EventPage, event: impl FnOnce(Any) -> Message) -> Page {
         let body = page.body.map(|body| match body {
             // Kept beside the value: encoding the page again is free.
@@ -113,6 +124,16 @@ impl Page {
             Some(PageBody::Event(message)) => Some(message),
             _ => None,
         }
+    }
+
+    /// About how many bytes of memory it takes: what a limit on the events
+    /// held in memory counts. None takes nothing.
+    pub fn size(&self) -> usize {
+        let bytes = self
+            .event()
+            .and_then(|event| event.as_opaque().or(event.bytes()));
+        let event = bytes.map_or(0, |any| any.type_url.len() + any.value.len());
+        std::mem::size_of::<Page>() + event
     }
 
     /// Whether it is a purge's tombstone ([`crate::tombstone`]).

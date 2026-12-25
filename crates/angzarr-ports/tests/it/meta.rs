@@ -206,6 +206,10 @@ enum Bug {
     HandsOverNothing,
     /// It does not say where what a commit wrote began.
     HandsOverNoStart,
+    /// It does not hand over the events a commit wrote.
+    HandsOverNoEvents,
+    /// It hands over the events a commit wrote without their metadata.
+    HandsOverBareEvents,
     /// It hands a stream over at the head it had before the commit.
     HandsOverStaleHead,
     /// It hands a refused write over too.
@@ -955,6 +959,8 @@ impl Broken {
             self.bug,
             Bug::HandsOverNothing
                 | Bug::HandsOverNoStart
+                | Bug::HandsOverNoEvents
+                | Bug::HandsOverBareEvents
                 | Bug::HandsOverStaleHead
                 | Bug::HandsOverRefusals
                 | Bug::HandsOverPositions
@@ -969,6 +975,16 @@ impl Broken {
             .wrote(&[Touched::at(stream.to_cover(), head)]);
     }
 
+    /// The events `pages` of `stream` handed over as the bug has them.
+    fn hands_over_events(&self, stream: StreamRef<'_>, mut pages: Vec<EventPage>) {
+        pages.iter_mut().for_each(|page| page.meta = None);
+        let mut touched = Touched::wrote(stream.to_cover(), &pages);
+        if self.is(Bug::HandsOverNoEvents) {
+            touched.pages.clear();
+        }
+        self.local.signal.wrote(&[touched]);
+    }
+
     /// `bent`, landed or refused, handed over as the bug has it.
     fn hands_over_write(&self, bent: &Bent<'_>) {
         match (self.bug, bent.stream) {
@@ -977,6 +993,9 @@ impl Broken {
             }
             (Bug::HandsOverNoStart | Bug::HandsOverRefusals, Some((stream, expected))) => {
                 self.hands_over(stream, expected + bent.pages.len() as u64);
+            }
+            (Bug::HandsOverNoEvents | Bug::HandsOverBareEvents, Some((stream, _))) => {
+                self.hands_over_events(stream, bent.pages.to_vec());
             }
             (Bug::HandsOverFailures, _) => {
                 if let Some(failed) = bent.failure {
@@ -2601,6 +2620,7 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
         broken,
         HandsOverNothing,
         HandsOverNoStart,
+        HandsOverNoEvents,
         HandsOverStaleHead,
     );
     catches!(
@@ -2608,6 +2628,7 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
         broken,
         HandsOverNothing,
         HandsOverNoStart,
+        HandsOverNoEvents,
         HandsOverStaleHead,
     );
     catches!(
@@ -2622,6 +2643,12 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
     );
     #[cfg(feature = "purge")]
     catches!(a_purge_is_handed_over, broken, HandsOverNothing);
+    #[cfg(feature = "purge")]
+    catches!(
+        what_a_follower_is_handed_is_what_is_stored,
+        broken,
+        HandsOverBareEvents
+    );
     catches!(a_failure_is_handed_to_nobody, broken, HandsOverFailures);
     catches!(
         every_stream_imported_is_handed_over,

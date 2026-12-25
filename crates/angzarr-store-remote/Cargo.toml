@@ -22,8 +22,6 @@ tonic = { version = "0.14", default-features = false, features = ["channel", "co
 tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
-# `purge` on, as it is in angzarr-ports below: a host that purges has both.
-angzarr-bus = { path = "../angzarr-bus", features = ["purge"] }
 # The writer tests/it subscribes to: the coordinators' own edge
 # (`ListStreams`, `GetEvents`, `Subscribe`) over an in-memory store.
 # A dev-dependency only: nothing of it is linked into this crate.

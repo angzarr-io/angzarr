@@ -25,14 +25,14 @@ pub struct Notice<T> {
     /// the message does not say: it is answered once the stream was read to
     /// its end.
     pub head: u64,
-    /// The event the message carried, at `head - 1`. Where it is the next one
-    /// and nothing else is owed it is handed as it is, with no look at the
-    /// store; so it is the event the store has, not a guess at it. None where
-    /// it carried none, or one that does not decode, or where the message was
-    /// sent before: the events after it may have been answered since, under the
-    /// letter of this one, and only the store still says that they are owed.
-    /// With `purge` the store is always read.
-    pub page: Option<EventPage>,
+    /// The events the message carried, in order, the last at `head - 1`. They
+    /// are handed as they are, with no look at the store; so they are the events
+    /// the store has, not a guess at them. None where it carried none, or one
+    /// that does not decode, or where the message was sent before: the events
+    /// after it may have been answered since, under the letter of this one, and
+    /// only the store still says that they are owed. The stream is then looked at
+    /// in the store.
+    pub pages: Vec<EventPage>,
     /// What the message is answered by; none where the feed expects no
     /// answer. The hub keeps one for each event not yet answered: a message
     /// brought again replaces the ticket of its earlier delivery, which is
@@ -117,7 +117,7 @@ impl<H: Handler> Taker<H> {
         let Notice {
             stream,
             head,
-            page,
+            pages,
             ticket,
         } = notice;
         let due = ticket.map(|ticket| -> Box<dyn Reply> {
@@ -129,9 +129,16 @@ impl<H: Handler> Taker<H> {
             due.into_iter().for_each(|due| due.give(Answer::Done));
             return;
         }
-        locked(&self.mail).came(&stream, head, page, due);
+        if let Some(due) = due {
+            locked(&self.mail).came(&stream, head, due);
+        }
+        let named = stream.cover().clone();
+        let touched = match pages.is_empty() {
+            true => Touched::at(named, head),
+            false => Touched::wrote(named, &pages),
+        };
         // Given back once the hub stops: the message is left unanswered.
-        let _ = self.notices.tell(Touched::at(stream.cover().clone(), head));
+        let _ = self.notices.tell(touched);
     }
 }
 

@@ -5,23 +5,45 @@
 //! the hub of a stream is one of three things, all into the handler's one
 //! list, where a stream has one entry however often it was told of:
 //!
-//! - **the store's commits**, through their [`Follower`];
+//! - **the store's commits**, through their [`Follower`], with the events they
+//!   wrote;
 //! - **a [`Feed`]** the host attached ([`Hub::attach`]): a broker, or another
-//!   process's events;
-//! - **the host itself** ([`Hub::tell`], [`Hub::call`]).
+//!   process's events, with the event if the message carried it;
+//! - **the host itself** ([`Hub::tell`], [`Hub::call`]), with none.
 //!
 //! Nothing is looked for at a start: a stream is taken up when it is told of,
-//! from the handler's position on it, and is owed to the end of what the store
-//! has, whoever told of it and at whatever head. A head says two things only:
-//! that the store must have as much, and when who told of it is answered. The
-//! one exception is an operator's backfill ([`Hub::backfill`]).
+//! from the handler's position on it, and is owed to the highest head that
+//! anybody told of or a read found. A head says two things only: that the store
+//! must have as much, and when who told of it is answered. The one exception is
+//! an operator's backfill ([`Hub::backfill`]).
 //!
 //! A free instance takes the stream waiting longest, one that a caller waits
-//! for before all others, and gives it one turn:
-//! the handler's position is read, one book is read from it
-//! ([`Events`]), and the [`Handler`] is given it. The hub keeps no position
-//! and no event: the store is asked at each turn, so a position moved or
-//! reset by anybody is found as it is.
+//! for before all others, and gives it one turn: the handler's position is
+//! read, and the [`Handler`] is given the book that follows it. The hub keeps no position: it is asked for at each turn, and
+//! whether the handler is paused with it, so one moved, reset or suspended by
+//! anybody is found as it is.
+//!
+//! # Where the events come from
+//!
+//! A handler is given the event that its message brought. The store is read
+//! only for those missing before it ([`Events`]): dropped where there was no
+//! room, told of to nobody because the hub was not there, or let go. Asked for
+//! every event by every handler it would be swamped as either grows. So the
+//! hub holds the events that wait for a handler, up to a limit of bytes for all
+//! its streams, and any of them may be dropped with nothing lost:
+//!
+//! - **order, and each once**: what is given begins at the position, and each
+//!   event follows the one before it; what is behind the position is dropped;
+//! - **none lost**: the stream is owed up to the highest head it was told of,
+//!   or found to have, whatever became of the events, until its handler is
+//!   there or it is let go;
+//! - **none saved twice**: a step's write lands only over the position as it was
+//!   read, so one that another copy or a person overtook changes nothing.
+//!
+//! A tombstone takes the events that wait before it. A stream deleted while a
+//! turn of it begins, before the hub was told, may have such an event given once
+//! more, as it may where the delete lands a moment after a read. It is then
+//! handled, the tombstone follows it, and no letter of it is kept.
 //!
 //! # What waits
 //!
@@ -29,8 +51,10 @@
 //!   reads): its stream is held, the others going on, and is tried again on
 //!   the host's curve with no further call. Nothing is written.
 //! - **An event its handler gave up** ([`Handled::Stopped`]) has its letter in
-//!   the handler's own write. The stream is let go, the position at the event,
-//!   and the stream's next event has it handed again, before anything after it.
+//!   the handler's own write. The stream is let go, with what waited behind the
+//!   event, the position at the event, and the stream's next event has it handed
+//!   again, before anything after it. The next event is the first told of once
+//!   the letter's write has begun ([`Book::mark`]).
 //! - **A handler that is paused on a stream** ([`Handler::paused`]) is not
 //!   handed it. The stream is let go as well.
 //! - **An event that is missing** holds its stream like a store that cannot be
@@ -55,7 +79,7 @@
 //! ([`Step::call`]), and shares the stream's one entry with everything above:
 //! it runs in the stream's turn, never beside a book, and is tried at once on a
 //! held stream. It takes the next free instance, before every stream nobody
-//! waits for, and reads its stream from the handler's position: what waited
+//! waits for, and hands its stream from the handler's position on: what waited
 //! there is handled with it. It begins and ends the stream's turn here as a book does, so
 //! the messages that come meanwhile wait for its end; and one that left the
 //! stream as it was, being cancelled before its write, leaves the hold running.
@@ -223,6 +247,9 @@ pub struct Book {
     deadline: Option<UnixTime>,
     /// What a caller that leaves may still cut short.
     cancellation: Cancellation,
+    /// Closed as the step's write begins: what is told of from then on is after
+    /// it.
+    writing: Cancellation,
 }
 
 impl Book {
@@ -241,11 +268,14 @@ impl Book {
     /// What the step's write says of the handler's position once the events
     /// below `next` are handled.
     ///
-    /// Taking it begins the write: a caller that leaves from here on
-    /// ([`Hub::call`]) does not cut the step short. A handler whose business
-    /// code saves the position itself takes it before that runs.
+    /// Taking it begins the write, a letter's as well as any other. An event told
+    /// of from here on is the stream's next one after an event that the write
+    /// gives up, and a caller that leaves from here on ([`Hub::call`]) does not
+    /// cut the step short. A handler whose business code saves the position
+    /// itself takes it before that runs.
     pub fn mark(&self, next: u64) -> Mark<'_> {
         self.cancellation.close();
+        self.writing.close();
         Mark {
             stream: self.stream.at(),
             expected: self.position,
@@ -260,7 +290,7 @@ pub struct Parts<H, S> {
     pub handler: Arc<H>,
     /// Where it stands.
     pub positions: Arc<dyn Positions>,
-    /// Where events are read.
+    /// Where the events nobody brought are read.
     pub events: Arc<Events<S>>,
     /// The store's commits. A handler of another process's events, which come
     /// through a [`Feed`], has the follower of a signal nobody rings.

@@ -3,21 +3,22 @@
 
 use std::time::Duration;
 
+use angzarr_ports::{Page, Touched};
 use angzarr_proto::CodedError;
 
-use super::super::fixture::{event, key};
+use super::super::fixture::{event, key, ledger};
 use super::super::reader::Ended;
 use super::super::Answer;
 use super::{Roots, KEPT};
 
 /// A message of root 1 that told of `head`, its ticket its name.
 fn came(roots: &mut Roots<char>, head: u64, ticket: char) {
-    roots.came(&key(1), head, None, Some(ticket));
+    roots.came(&key(1), head, ticket);
 }
 
 /// The position is `next`, and nothing is left.
 fn at(next: u64) -> Ended {
-    Ended::At { next, more: false }
+    Ended::At { next, end: next }
 }
 
 fn away(after: Duration) -> Ended {
@@ -33,6 +34,7 @@ fn away(after: Duration) -> Ended {
 fn stopped() -> Ended {
     Ended::Stopped {
         saw: 0..1,
+        let_go: 1,
         error: CodedError::panicked(),
     }
 }
@@ -131,46 +133,112 @@ fn a_turn_that_did_not_end_leaves_its_messages() {
     assert!(roots.roots.is_empty(), "nothing is kept of it");
 }
 
-/// Why: memory follows the streams, not the events (8a.2). A feed that wants
-/// no answer can bring a million events of one stream to a handler that is
-/// slow: one entry, and one event. One that carries nothing leaves none.
+/// The events at `sequences` of the ledger of `root`, as a commit tells of
+/// them.
+fn wrote(root: u8, sequences: std::ops::Range<u64>) -> Touched {
+    let pages: Vec<_> = sequences.map(event).collect();
+    Touched::wrote(ledger(root), &pages)
+}
+
+/// The sequences of the events of root 1 that wait from `next` on.
+fn run(roots: &mut Roots<char>, next: u64) -> Vec<u64> {
+    let run = roots.run(&key(1), next, 64);
+    run.iter().map(Page::plain_sequence).collect()
+}
+
+/// Why (8a.2): the events of a stream wait in one entry, however they came: told
+/// late, twice, or with one missing between them. What is given is what follows
+/// on, up to the first that is missing, and nothing is left once the position is
+/// past them all.
 #[test]
-fn a_thousand_notices_of_one_stream_are_one_entry() {
-    let mut roots: Roots<char> = Roots::new();
-    roots.came(&key(1), 1, None, None);
-    assert!(roots.roots.is_empty());
-    for sequence in 0..1000 {
-        roots.came(&key(1), sequence + 1, Some(event(sequence)), None);
+fn events_wait_in_order_in_one_entry_and_leave_nothing() {
+    let mut roots = Roots::new();
+    for told in [6..8, 4..5, 6..7, 9..10] {
+        roots.told(&key(1), &wrote(1, told));
     }
     assert_eq!(roots.roots.len(), 1);
-    assert_eq!(roots.kept, super::size(&event(0)));
-    assert_eq!(roots.begin(&key(1)), Some(event(0)), "the next to hand");
+    assert_eq!(roots.waiting(&key(1), 3), (Some(4), false));
+    assert_eq!(run(&mut roots, 4), [4]);
+    assert_eq!(roots.waiting(&key(1), 6), (Some(6), false));
+    assert_eq!(run(&mut roots, 6), [6, 7]);
+    assert_eq!(run(&mut roots, 6), [6, 7], "kept: an attempt may fail");
+    assert_eq!(roots.waiting(&key(1), 8), (Some(9), false), "8 is missing");
+    assert_eq!(roots.waiting(&key(1), 10), (None, false));
     assert_eq!(roots.kept, 0);
-    assert!(roots.end(&key(1), &at(1000)).is_empty());
+    roots.begin(&key(1));
+    assert!(roots.end(&key(1), &at(10)).is_empty());
     assert!(roots.roots.is_empty());
 }
 
-/// Why: large events on many streams, with the handler behind on all: the
-/// bodies are a help and not a need, and past the limit they are dropped. The
-/// message is still kept, and there is room again once a body is handed.
+/// Why: the events that wait behind one that failed are nobody's soon, and a
+/// letter can stand for weeks. All are let go, with their room; and what the turn
+/// is said to have seen ends where the letter's write began: an event told of
+/// since then is the stream's next one, whose turn hands the failed one again.
+#[test]
+fn what_is_let_go_leaves_no_event_and_says_how_far_it_went() {
+    let mut roots: Roots<char> = Roots::new();
+    roots.told(&key(1), &wrote(1, 0..1));
+    roots.begin(&key(1));
+    let (known, writing) = roots.steps(&key(1));
+    assert_eq!(known, 1);
+    roots.told(&key(1), &wrote(1, 1..3));
+    roots.told(&key(1), &Touched::at(ledger(1), u64::MAX));
+    writing.close();
+    roots.told(&key(1), &wrote(1, 3..4));
+    assert_eq!(roots.let_go(&key(1)), 3, "not the head of one who guessed");
+    assert_eq!((run(&mut roots, 0), roots.kept), (vec![], 0));
+    roots.end(&key(1), &stopped());
+    assert!(roots.roots.is_empty());
+}
+
+/// Why: a purge's tombstone stands for every event before it. Those that wait
+/// are deleted: given, a handler would do what it was told to forget.
+#[test]
+fn a_tombstone_takes_the_events_that_wait_before_it() {
+    let mut roots = Roots::new();
+    roots.told(&key(1), &wrote(1, 4..7));
+    let tombstone = angzarr_ports::tombstone::page(7, Default::default());
+    roots.told(&key(1), &Touched::wrote(ledger(1), &[tombstone]));
+    roots.told(&key(1), &wrote(1, 8..9));
+    assert_eq!(roots.waiting(&key(1), 5), (Some(5), false), "none missing");
+    assert_eq!(run(&mut roots, 5), [7, 8]);
+}
+
+/// Why (C-2297): large events on many streams, with the handler behind on all:
+/// the events are a help and not a need, and past the limit they are dropped. The
+/// message is still kept, and there is room again once an event is handled, or
+/// let go.
 #[test]
 fn events_past_the_byte_limit_are_not_kept() {
-    let large = |sequence: u64| {
-        let mut page = event(sequence);
+    let large = |root: u8| {
+        let mut page = event(0);
         if let Some(angzarr_proto::v1::event_page::Body::Event(any)) = &mut page.body {
             any.value = vec![0; KEPT / 2].into();
         }
-        page
+        Touched::wrote(ledger(root), &[page])
     };
     let mut roots = Roots::new();
-    for root in 1..=2 {
-        roots.came(&key(root), 1, Some(large(0)), Some('a'));
-    }
-    assert!(roots.begin(&key(1)).is_some());
-    assert!(roots.begin(&key(2)).is_none(), "no room beside the first");
+    roots.told(&key(1), &large(1));
+    roots.told(&key(1), &large(1));
+    roots.told(&key(2), &large(2));
+    roots.came(&key(2), 1, 'a');
+    assert_eq!(
+        roots.waiting(&key(1), 0),
+        (Some(0), false),
+        "told of twice, once"
+    );
+    assert_eq!(
+        roots.waiting(&key(2), 0),
+        (None, false),
+        "no room beside it"
+    );
     assert_eq!(roots.end(&key(2), &at(1)), ['a']);
-    roots.came(&key(3), 1, Some(large(0)), None);
-    assert!(roots.begin(&key(3)).is_some());
+    roots.waiting(&key(1), 1);
+    roots.told(&key(3), &large(3));
+    assert_eq!(roots.waiting(&key(3), 0), (Some(0), false));
+    roots.let_go(&key(3));
+    roots.told(&key(2), &large(2));
+    assert_eq!(roots.waiting(&key(2), 0), (Some(0), false));
 }
 
 /// Why: a caller that stops waiting must not be kept for as long as its stream

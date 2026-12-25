@@ -83,7 +83,7 @@ test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
 # `Purge` and `Kernel::purge` are in it and refuse (`PurgeNotEnabled`), and
 # no code that removes history is compiled in. Reading a tombstone is in
 # every build.
-purge = ["angzarr-ports/purge", "angzarr-bus/purge", "angzarr-store-sqlite?/purge"]
+purge = ["angzarr-ports/purge", "angzarr-store-sqlite?/purge"]
 
 # The kernel's tests run on angzarr-ports' MemoryStore and, on a tokio
 # runtime, on the shared SQLite adapter (sqlite.test.rs); components written

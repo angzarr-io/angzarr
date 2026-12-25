@@ -1,8 +1,16 @@
-//! [`Roots`]: the messages of a handler's feeds that wait for an answer,
-//! stream by stream. Plain state: no lock, clock or I/O. What runs next is
-//! the component's to know, not this.
+//! [`Roots`]: the events that wait for a handler, and the messages of its
+//! feeds that wait for an answer, stream by stream. Plain state: no lock, clock
+//! or I/O. What runs next is the component's to know, not this.
 //!
-//! It holds one rule, [`Answer::Done`]'s: the position past the event is
+//! **The events are a help and never the truth.** Any of them may be dropped,
+//! and what is given is the same: that a stream is owed is the component's to
+//! remember, by its head, where it stands is the store's, and an event that is
+//! not here is read. So they are kept up to a limit, dropped as the position
+//! passes them, and let go when nobody is going to need them soon: behind an
+//! event that is a dead letter, and of a stream its handler is paused on
+//! ([`Roots::let_go`]).
+//!
+//! It holds one rule for the messages, [`Answer::Done`]'s: the position past the event is
 //! saved, or the letter of an event before it is. So while an instance has a
 //! stream its messages wait, and how the turn ended says which are answered
 //! ([`Roots::end`]). One that comes during the turn waits for the next, which
@@ -17,15 +25,18 @@
 //! waits here too, and hears how each turn ended.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
-use angzarr_proto::v1::{event_page, EventPage};
+use angzarr_ports::{Page, Touched};
 use futures_channel::oneshot;
 
 use super::reader::Ended;
 use super::{StreamKey, Turned};
+use crate::component::Cancellation;
 
-/// The bytes of events kept for a handler, of all its streams together. Past
-/// it a message's event is dropped, and read from the store in its turn.
+/// The bytes of events ([`Page::size`]) kept for a handler, of all its streams
+/// together. An event that comes past it is dropped, and read from the store in
+/// its turn.
 const KEPT: usize = 1 << 20;
 
 /// Where the ticket of a message that does not say its head is kept: after every
@@ -45,8 +56,14 @@ struct Root<T> {
     since: BTreeMap<u64, T>,
     /// Each caller waiting to hear of the events below a head.
     callers: Vec<(u64, Caller)>,
-    /// The first event a message carried since the last step began.
-    page: Option<EventPage>,
+    /// The events that came and that the position, as it was last read, is not
+    /// past, by sequence.
+    pages: BTreeMap<u64, Arc<Page>>,
+    /// The highest head an event was written to, as far as was told before the
+    /// turn's write began.
+    before: u64,
+    /// Closed once the turn's write has begun ([`Book::mark`](super::Book)).
+    writing: Cancellation,
     /// An instance has it.
     running: bool,
 }
@@ -73,19 +90,76 @@ impl<T> Roots<T> {
         }
     }
 
-    /// A message came: `stream` has events up to `head`. Its `ticket` is kept,
-    /// in place of the one of an earlier delivery.
-    pub(super) fn came(
-        &mut self,
-        stream: &StreamKey,
-        head: u64,
-        page: Option<EventPage>,
-        ticket: Option<T>,
-    ) {
-        let page = page.filter(|page| self.kept + size(page) <= KEPT);
-        if page.is_none() && ticket.is_none() {
+    /// `stream` was told of: the events it brings are kept, as far as there is
+    /// room. A purge's tombstone stands for every event before it.
+    pub(super) fn told(&mut self, stream: &StreamKey, touched: &Touched) {
+        if touched.pages.is_empty() && !self.roots.contains_key(stream) {
             return;
         }
+        let root = self.root(stream);
+        if touched.from < touched.head && !root.writing.is_closed() {
+            root.before = root.before.max(touched.head);
+        }
+        for page in &touched.pages {
+            let sequence = page.plain_sequence();
+            if page.is_tombstone() {
+                self.passed(stream, sequence);
+            }
+            if self.kept + page.size() <= KEPT {
+                self.kept += page.size();
+                let again = self.root(stream).pages.insert(sequence, Arc::clone(page));
+                self.kept -= again.map_or(0, |page| page.size());
+            }
+        }
+    }
+
+    /// The handler is past the events of `stream` below `position`: they are
+    /// dropped.
+    fn passed(&mut self, stream: &StreamKey, position: u64) {
+        let root = self.root(stream);
+        let ahead = root.pages.split_off(&position);
+        let passed = std::mem::replace(&mut root.pages, ahead);
+        self.kept -= passed.values().map(|page| page.size()).sum::<usize>();
+    }
+
+    /// The handler stands at `position` of `stream`, and is to be given what
+    /// follows: the first event that waits there, if one does, and whether
+    /// somebody told of the stream who is to have it read to its end. An event a
+    /// purge deleted is not missing: its tombstone stands for it.
+    pub(super) fn waiting(&mut self, stream: &StreamKey, position: u64) -> (Option<u64>, bool) {
+        self.passed(stream, position);
+        let root = self.root(stream);
+        let first = root.pages.first_key_value();
+        let first = first.map(|(sequence, page)| match page.is_tombstone() {
+            true => position,
+            false => *sequence,
+        });
+        (first, root.tickets.contains_key(&UNNUMBERED))
+    }
+
+    /// The events of `stream` that wait from `next` on, each following the one
+    /// before it, at most `most`. They are kept: an attempt may fail.
+    pub(super) fn run(&mut self, stream: &StreamKey, mut next: u64, most: usize) -> Vec<Page> {
+        let waiting = self.root(stream).pages.range(next..).take(most);
+        let run = waiting.map_while(|(sequence, page)| {
+            let follows = *sequence == next || page.is_tombstone();
+            next = sequence + 1;
+            follows.then(|| Page::clone(page))
+        });
+        run.collect()
+    }
+
+    /// Nothing that waits for `stream` is needed soon: its events are dropped,
+    /// and the next one shows that they are missing. The highest head told of
+    /// before the turn's write began: one told of since is nobody's to let go.
+    pub(super) fn let_go(&mut self, stream: &StreamKey) -> u64 {
+        self.passed(stream, u64::MAX);
+        self.root(stream).before
+    }
+
+    /// A message came: `stream` has events up to `head`. Its `ticket` is kept,
+    /// in place of the one of an earlier delivery.
+    pub(super) fn came(&mut self, stream: &StreamKey, head: u64, ticket: T) {
         let root = self.root(stream);
         let head = match head {
             0 => UNNUMBERED,
@@ -98,12 +172,7 @@ impl<T> Roots<T> {
             true => &mut root.since,
             false => &mut root.tickets,
         };
-        tickets.extend(ticket.map(|ticket| (head, ticket)));
-        if root.page.is_none() {
-            let added = page.as_ref().map_or(0, size);
-            root.page = page;
-            self.kept += added;
-        }
+        tickets.insert(head, ticket);
     }
 
     /// `caller` waits to hear of the events of `stream` below `head`.
@@ -113,30 +182,32 @@ impl<T> Roots<T> {
         root.callers.push((head, caller));
     }
 
-    /// An instance has `stream` from now on. The event a message carried, if
-    /// one is kept and stands for all that is owed: who told of the stream and
-    /// did not say its head, or waits for it, has it read to its end.
-    pub(super) fn begin(&mut self, stream: &StreamKey) -> Option<EventPage> {
+    /// An instance has `stream` from now on.
+    pub(super) fn begin(&mut self, stream: &StreamKey) {
         let root = self.root(stream);
         root.running = true;
         let since = std::mem::take(&mut root.since);
         root.tickets.extend(since);
-        let page = root.page.take();
-        let whole = root.tickets.contains_key(&UNNUMBERED) || !root.callers.is_empty();
-        self.kept -= page.as_ref().map_or(0, size);
-        page.filter(|_| !whole)
+    }
+
+    /// A step on `stream` begins, whose events go up to what is given at least.
+    /// Closed, what is given beside it says that the step's write has begun.
+    pub(super) fn steps(&mut self, stream: &StreamKey) -> (u64, Cancellation) {
+        let root = self.root(stream);
+        root.writing = Cancellation::default();
+        (root.before, root.writing.clone())
     }
 
     /// The turn on `stream` ended so. The tickets to answer now.
     pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
         let root = self.root(stream);
         let waiting = match how {
-            Ended::At { next, more } => {
+            Ended::At { next, end } => {
                 let whole = root.tickets.remove(&UNNUMBERED);
                 let since = std::mem::take(&mut root.since);
                 root.tickets.extend(since);
                 let mut waiting = root.tickets.split_off(&(next + 1));
-                match (whole, more) {
+                match (whole, next < end) {
                     (Some(whole), false) => root.tickets.extend([(UNNUMBERED, whole)]),
                     (Some(whole), true) => drop(waiting.entry(UNNUMBERED).or_insert(whole)),
                     (None, _) => {}
@@ -153,7 +224,9 @@ impl<T> Roots<T> {
     /// The turn on `stream` did not end: nobody knows what it did, and every
     /// message waits for the next.
     pub(super) fn dropped(&mut self, stream: &StreamKey) {
-        self.root(stream).running = false;
+        let root = self.root(stream);
+        root.running = false;
+        root.writing = Cancellation::default();
         self.settle(stream);
     }
 
@@ -180,7 +253,7 @@ impl<T> Roots<T> {
     /// Forget `stream` if nothing is kept of it.
     fn settle(&mut self, stream: &StreamKey) {
         let empty = (self.roots.get(stream))
-            .is_some_and(|root| !root.awaited() && root.page.is_none() && !root.running);
+            .is_some_and(|root| !root.awaited() && root.pages.is_empty() && !root.running);
         if empty {
             self.roots.remove(stream);
         }
@@ -192,17 +265,11 @@ impl<T> Roots<T> {
             tickets: BTreeMap::new(),
             since: BTreeMap::new(),
             callers: Vec::new(),
-            page: None,
+            pages: BTreeMap::new(),
+            before: 0,
+            writing: Cancellation::default(),
             running: false,
         })
-    }
-}
-
-/// About how much memory `page` holds: its event's bytes.
-fn size(page: &EventPage) -> usize {
-    match &page.body {
-        Some(event_page::Body::Event(any)) => any.type_url.len() + any.value.len(),
-        _ => 0,
     }
 }
 
