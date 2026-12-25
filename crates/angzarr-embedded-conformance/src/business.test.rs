@@ -244,6 +244,8 @@ pub(crate) struct Business {
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
     rules: Mutex<Vec<Rule>>,
+    /// The root whose messages do not reach it, and how that fails.
+    away: Mutex<Option<(angzarr_embedded::v1::Uuid, CodedError)>>,
 }
 
 impl Business {
@@ -271,12 +273,32 @@ impl Business {
             seen: Mutex::default(),
             before: Mutex::default(),
             rules: Mutex::default(),
+            away: Mutex::default(),
         }
     }
 
     /// Inputs refused as `rule` says.
     pub(crate) fn rule(&self, rule: Rule) {
         locked(&self.rules).push(rule);
+    }
+
+    /// No input refused by a rule any more.
+    pub(crate) fn no_rules(&self) {
+        locked(&self.rules).clear();
+    }
+
+    /// The messages of the root that `away` names, if any, do not reach it, and
+    /// fail so.
+    pub(crate) fn turns_away(&self, away: Option<(angzarr_embedded::v1::Uuid, CodedError)>) {
+        *locked(&self.away) = away;
+    }
+
+    /// How `delivered` fails, its root being away.
+    fn turned_away(&self, delivered: &Delivered) -> Option<CodedError> {
+        let away = locked(&self.away);
+        let (root, error) = away.as_ref()?;
+        let to = delivered.cover()?.root;
+        (to.as_ref() == Some(root)).then(|| error.clone())
     }
 
     /// A command of the type `name` (a bare name) sent to it.
@@ -653,6 +675,9 @@ impl Process {
             seen.push(delivered.clone());
             seen.len()
         };
+        if let Some(away) = business.turned_away(&delivered) {
+            return Err(away.into());
+        }
         let answer = business.answer(n);
         assert!(!answer.crashes, "business code crashes here");
         if answer.stall {

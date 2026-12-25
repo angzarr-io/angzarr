@@ -191,7 +191,7 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
 /// (decision 14.163), and SUSPENDED: built in its own unit of work.
 const UNBOUND_SUSPENSION: Tag = Tag {
     name: "unbound_suspension",
-    why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
+    why: "the spec parks an operator's suspending of a handler (@parked): only angzarr suspends one, and an operator resumes it",
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
@@ -329,7 +329,7 @@ const PENDING_MESSAGE_IDS: Tag = Tag {
 /// left unhandled, with no letter, while its own process is away.
 const PENDING_HOLDS: Tag = Tag {
     name: "pending_handler_holds",
-    why: "not built: a letter's event put back by its age, no second call while one hangs, a handler suspended everywhere at a number of stopped streams, and no letter while the handler's own process is away",
+    why: "not built: a letter's event put back by its age, no second call while one hangs, and no letter while the handler's own process is away",
 };
 
 /// A projector's entry for a stream, kept by the platform: looked up, made
@@ -525,14 +525,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1538", PENDING_HOLDS),
     ("C-1717#5", PARKED),
     ("C-1717#6", PARKED),
-    ("C-1166#1", UNBOUND),
-    ("C-1166#2", UNBOUND),
-    ("C-1166#3", UNBOUND),
     ("C-1166#4", PARKED),
     ("C-1166#5", PARKED),
     ("C-1166#6", PARKED),
     ("C-1165#1", UNBOUND),
-    ("C-1526", UNBOUND),
+    ("C-1526#4", UNBOUND),
     ("C-2288", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
@@ -568,19 +565,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2264", PENDING_SCHEDULER),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
-    ("C-2289", UNBOUND),
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
-    ("C-1488", UNBOUND),
     // policy_refusal.feature
     ("C-0979#3", PENDING_REACTOR_STATE),
     ("C-2252", UNBOUND),
     ("C-1489#3", UNBOUND),
-    ("C-1521", UNBOUND),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1811", UNBOUND_STORE_KEEPING),
-    ("C-1443", UNBOUND),
     ("C-1812", UNBOUND_STORE_KEEPING),
     ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
@@ -621,7 +614,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138#6", UNBOUND_READINESS_ADMIN),
     ("C-2290", UNBOUND_READINESS_ADMIN),
     ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1501", UNBOUND_SUSPENSION),
+    ("C-1501#1", UNBOUND),
+    ("C-1501#2", UNBOUND_READINESS_ADMIN),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
@@ -694,7 +688,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1805", UNBOUND_STORE_KEEPING),
     ("C-1806", UNBOUND_STORE_KEEPING),
     // store_transfer.feature
-    ("C-1210", UNBOUND_SUSPENSION),
+    ("C-1210", UNBOUND),
     ("C-1814", UNBOUND_STORE_KEEPING),
     ("C-2267", UNBOUND_STORE_KEEPING),
     ("C-1816", PENDING_STORE_REASONS),

@@ -82,6 +82,8 @@ pub(crate) enum Translation {
     Fact(String),
     /// These outputs, each a type of its `aggregate`'s package at its root.
     Outputs(Vec<Reaction>),
+    /// Nothing: it fails so.
+    Fails(CodedError),
 }
 
 /// A policy's script, and what it was handed.
@@ -182,6 +184,46 @@ impl Script {
         let pages = source.pages.iter().filter(|page| depth(page) < horizon);
         let outputs = pages.flat_map(|page| self.reacting(source, page));
         Ok(outputs.collect())
+    }
+
+    /// `request` handed to its callback, and what that answers, each output
+    /// caused by the trigger: the page the refused command's provenance names.
+    fn refused(&mut self, request: &RefusedCommand) -> Result<Vec<cpb::Output>, CodedError> {
+        self.refusals.push(request.clone());
+        let page = (request.command.as_ref()).and_then(|book| book.page.as_ref());
+        let cause = page
+            .and_then(|page| match &page.provenance {
+                Some(command_page::Provenance::Produced(produced)) => produced.causation.clone(),
+                _ => None,
+            })
+            .and_then(|trigger| trigger.sequence)
+            .unwrap_or_default();
+        let source = request.trigger.clone().unwrap_or_default();
+        let outputs = match &self.translation {
+            None => {
+                let command = page.and_then(|page| page.payload.as_ref());
+                let command_type = command.map_or_else(String::new, |any| any.type_url.clone());
+                return Err(angzarr_embedded::spec_coded(
+                    AngzarrReason::NoRefusalHandler,
+                    [("command_type".to_string(), command_type)],
+                ));
+            }
+            Some(Translation::Fails(error)) => return Err(error.clone()),
+            // A fact of the trigger's own aggregate, for its root.
+            Some(Translation::Fact(name)) => {
+                let output = |cover: &angzarr_embedded::v1::Cover| {
+                    policy::fact(cover.root.clone(), payload(&cover.aggregate, name))
+                };
+                source.cover.as_ref().map(output).into_iter().collect()
+            }
+            Some(Translation::Outputs(reactions)) => {
+                let page = (source.pages.iter()).find(|page| page.sequence == Some(cause));
+                let page = page.cloned().unwrap_or_default();
+                let outputs = reactions.iter().map(|one| one.output(&source, &page));
+                outputs.collect()
+            }
+        };
+        Ok(policy::caused_by(outputs, cause))
     }
 
     /// What it answers `page` of `source` with.
@@ -292,57 +334,11 @@ impl PolicyService for Policy {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleRefusalResponse, CodedError>> {
         Box::pin(async move {
-            let mut script = locked(&self.script);
-            script.refusals.push(request.clone());
-            // The trigger: the page the refused command's provenance names.
-            let cause = (request.command.as_ref())
-                .and_then(|book| book.page.as_ref())
-                .and_then(|page| match &page.provenance {
-                    Some(command_page::Provenance::Produced(produced)) => {
-                        produced.causation.clone()
-                    }
-                    _ => None,
-                })
-                .and_then(|trigger| trigger.sequence)
-                .unwrap_or_default();
-            match &script.translation {
-                None => {
-                    let command_type = (request.command.as_ref())
-                        .and_then(|c| c.page.as_ref())
-                        .and_then(|page| page.payload.as_ref())
-                        .map_or_else(String::new, |any| any.type_url.clone());
-                    Err(angzarr_embedded::spec_coded(
-                        AngzarrReason::NoRefusalHandler,
-                        [("command_type".to_string(), command_type)],
-                    ))
-                }
-                // A fact of the trigger's own aggregate, for its root.
-                Some(Translation::Fact(name)) => {
-                    let trigger = (request.trigger.as_ref()).and_then(|book| book.cover.as_ref());
-                    let output = |cover: &angzarr_embedded::v1::Cover| {
-                        policy::fact(cover.root.clone(), payload(&cover.aggregate, name))
-                    };
-                    Ok(HandleRefusalResponse {
-                        state: None,
-                        outputs: policy::caused_by(
-                            trigger.map(output).into_iter().collect(),
-                            cause,
-                        ),
-                    })
-                }
-                Some(Translation::Outputs(reactions)) => {
-                    let source = request.trigger.clone().unwrap_or_default();
-                    let page = (source.pages.iter()).find(|page| page.sequence == Some(cause));
-                    let outputs = (reactions.iter())
-                        .zip(std::iter::repeat(page.cloned().unwrap_or_default()))
-                        .map(|(reaction, page)| reaction.output(&source, &page))
-                        .collect();
-                    Ok(HandleRefusalResponse {
-                        state: None,
-                        outputs: policy::caused_by(outputs, cause),
-                    })
-                }
-            }
+            let outputs = locked(&self.script).refused(request)?;
+            Ok(HandleRefusalResponse {
+                state: None,
+                outputs,
+            })
         })
     }
 }
@@ -384,6 +380,21 @@ impl ReactorService for Policy {
                 verdict: verdict.into(),
                 outputs,
                 state: None,
+            })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        request: &'a cpb::ReactorRefusal,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            let refusal = request.refusal.clone().unwrap_or_default();
+            let outputs = locked(&self.script).refused(&refusal)?;
+            Ok(HandleRefusalResponse {
+                state: None,
+                outputs,
             })
         })
     }

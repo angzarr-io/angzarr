@@ -271,6 +271,51 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
+    // C-1443
+    given(
+        r#"^a dead letter of the policy "(\w+)" holds an event of (order|customer) "([\w-]+)", whose answer, a delete of (order|customer) "([\w-]+)", could not be done$"#,
+        |w, c| {
+            Box::pin(async move {
+                let source = w.cover(c.text(1), c.text(2));
+                let target = w.cover(c.text(3), c.text(4));
+                let sources = ["order", "customer"];
+                let script = w.policy_from(c.text(0), &sources, c.text(3));
+                locked(&script).reactions = vec![delete_on(EXPIRED, &target)];
+                locked(&script).sends = Some(Vec::new());
+                // This release does not declare that it deletes: the delete
+                // fails, whatever its target.
+                for (held, event) in [(&source, EXPIRED), (&target, "Noted")] {
+                    w.write(held, &[event]);
+                }
+                w.hears_of(&[source]).await;
+                w.dlq.before = w.letters();
+                assert_eq!(w.dlq.before.len(), 1);
+                assert!(!is_gone(w, &target));
+                // The next release does.
+                locked(&script).sends = None;
+            })
+        },
+    ),
+    then(
+        r#"^the dead letter (is gone, and customer "([\w-]+)" keeps its events|is as it was, and once it is put back the event counts as handled|is as it was)$"#,
+        |w, c| {
+            Box::pin(async move {
+                if !c.text(1).is_empty() {
+                    assert_eq!(w.letters(), []);
+                    assert!(!is_gone(w, &w.cover("customer", c.text(1))));
+                    return;
+                }
+                assert_eq!(w.letters(), w.dlq.before);
+                if c.text(0).ends_with("counts as handled") {
+                    let name = last_policy(w).name;
+                    let source = w.dlq.before[0].stream.clone();
+                    puts_back(w, Some(Which::Handler(name.clone()))).await;
+                    assert_eq!(w.letters(), []);
+                    assert_eq!(w.position(&name, &source), 1);
+                }
+            })
+        },
+    ),
 ];
 
 /// A delete of `stream`, answered to `event`.

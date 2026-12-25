@@ -56,6 +56,8 @@ pub(crate) mod delivery_configurations;
 pub(crate) mod expecting;
 #[path = "steps/facts.test.rs"]
 mod facts;
+#[path = "steps/failed_messages.test.rs"]
+mod failed_messages;
 #[path = "steps/handler_deletes.test.rs"]
 pub(crate) mod handler_deletes;
 #[path = "steps/handler_failure.test.rs"]
@@ -155,6 +157,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         nothing_written::STEPS,
         expecting::STEPS,
         facts::STEPS,
+        failed_messages::STEPS,
         handler_failure::STEPS,
         history::STEPS,
         ingesters::STEPS,
