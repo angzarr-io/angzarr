@@ -424,6 +424,32 @@ async fn a_failure_that_may_pass_does_not_count() {
     goes_on(&shop, &summary).await;
 }
 
+/// Why (C-1717, BUS-STUCK-006): an outage that a stopped stream's next try
+/// meets mends nothing of what stopped it: a stream counts until its failed
+/// event is handled. Taken out by the outage, the streams it touches would keep
+/// a broken handler going.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_stream_counts_on_though_its_next_try_meets_an_outage() {
+    let summary = Summary::broken();
+    let shop = one_before_the_limit(&summary).await;
+    let takes = Summary::taking(|_, _| Err(away()))
+        .0
+        .lock()
+        .unwrap()
+        .takes
+        .clone();
+    let broken = std::mem::replace(&mut summary.0.lock().unwrap().takes, takes);
+    shop.world.deposit(1, 1).await;
+    shop.quiet().await;
+    assert_eq!(shop.letters()[0].failures, 2, "tried again, and away");
+    assert!(!shop.is_suspended(PROJECTOR).await, "2 of 3");
+    summary.0.lock().unwrap().takes = broken;
+    shop.world.open(3).await;
+    shop.quiet().await;
+    assert!(shop.is_suspended(PROJECTOR).await, "3 of 3");
+    assert_eq!(shop.alerts.suspended(), [PROJECTOR]);
+}
+
 /// Why (C-1717, ruling 431b): a deleted stream stops nothing any more.
 #[cfg(feature = "purge")]
 #[tokio::test(start_paused = true)]

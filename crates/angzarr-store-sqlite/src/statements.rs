@@ -540,7 +540,7 @@ fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3]
 
 /// Keep `owner`'s dead letter of `failed`, under `id` when given, else the
 /// next. Kept already, the letter counts these tries, says why the latest
-/// failed and whether it counts, and is otherwise as it was.
+/// failed, counts from now on if this failure does, and is otherwise as it was.
 pub(crate) fn put_letter(
     owner: &str,
     failed: &FailedEvent<'_>,
@@ -567,8 +567,10 @@ pub(crate) fn put_letter(
         DeadLetters::LatestAt,
         DeadLetters::LatestWhyKind,
         DeadLetters::LatestWhy,
-        DeadLetters::Counts,
     ]);
+    if failed.counts.is_some() {
+        again.update_column(DeadLetters::Counts);
+    }
     again.value(
         DeadLetters::Failures,
         counted.add(i64::from(failed.tries.get())),

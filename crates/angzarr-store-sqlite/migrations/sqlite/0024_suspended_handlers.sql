@@ -1,8 +1,8 @@
 -- Whether a letter's stream counts towards suspending its whole handler
--- (angzarr-ports' Letter and FailedEvent): its latest failure was for good or a
--- crash, on an event other than the stream's delete, and the handler has not
--- been resumed since. No letter kept before says whether it was, so none
--- counts.
+-- (angzarr-ports' Letter and FailedEvent): a failure of it was for good or a
+-- crash, on an event other than the stream's delete, whatever its later ones
+-- were, and the handler has not been resumed since. No letter kept before says
+-- whether one was, so none counts.
 ALTER TABLE dead_letters
 ADD COLUMN counts INTEGER NOT NULL DEFAULT 0 CHECK (counts IN (0, 1));
 
