@@ -927,6 +927,77 @@ fn a_reactor_that_declares_a_state_is_refused() {
     }
 }
 
+/// Why (Editions, "Built now"; ruling 417): a reactor acts on the outside, and
+/// would take a trial for the real thing. An event, and a command that came
+/// back, whose stream names an edition are refused with the router's reason
+/// before its verdict or its effect sees them; the empty name is one too.
+#[test]
+fn what_names_an_edition_is_refused_before_the_reactor_sees_it() {
+    let booker = Booker::delivering();
+    let effects = Arc::new(booker.clone());
+    let (reacting, _) =
+        crate::reactor::Reacting::new(descriptor(BOOKER, false), effects, false).unwrap();
+    for edition in ["what-if", ""] {
+        let trial = crate::toys::cover_in("account", 1, edition);
+        let mut event = handed(1);
+        event.events.as_mut().unwrap().cover = Some(trial.clone());
+        let command = crate::toys::command(trial, AccountCmd::Open.to_any());
+        let to_a_trial = crate::v1::RefusedCommand {
+            trigger: handed(1).events,
+            command: Some(command),
+            ..Default::default()
+        };
+        let for_a_trial = crate::v1::RefusedCommand {
+            trigger: event.events.clone(),
+            ..Default::default()
+        };
+        let told = |refused| {
+            let answer = cpb::PolicyService::handle_refusal(&reacting, refused, Deadline::NONE);
+            crate::testing::block_on_ready(answer).err()
+        };
+        let reacted = cpb::PolicyService::react(&reacting, &event, Deadline::NONE);
+        let expected = CodedError::new(
+            angzarr_router::error::Code::InvalidArgument,
+            "angzarr-router-unknown-edition",
+            [("edition".to_string(), edition.to_string())],
+        );
+        for refused in [
+            crate::testing::block_on_ready(reacted).err(),
+            told(&to_a_trial),
+            told(&for_a_trial),
+        ] {
+            assert_eq!(refused.as_ref(), Some(&expected));
+        }
+    }
+    assert_eq!(booker.seen(), [], "neither asked nor run");
+}
+
+/// Why (Editions, "Built now"; ruling 417): a store that still holds a trial's
+/// events has them handed on as any others. The reactor's act must not run for
+/// them, and somebody has to be told: they stand as a dead letter.
+#[tokio::test]
+async fn a_stored_event_of_an_edition_runs_no_effect_and_is_dead_lettered() {
+    let store = MemoryStore::new();
+    let trial = crate::toys::cover_in("account", 1, "what-if");
+    let pages = handed(0).events.unwrap().pages;
+    let write = crate::Write::append("account", crate::toys::sref(&trial), 0, &pages);
+    store.write(write).await.unwrap();
+    let booker = Booker::delivering();
+    let kernel =
+        Kernel::new(Settings::new(Arc::new(with(&booker))).on_retryable(crate::toys::no_retries()));
+    let attended = crate::testing::Attended::new(kernel);
+    attended.told_of(&store, &[trial]).await.unwrap();
+    assert_eq!(booker.seen(), [], "neither asked nor run");
+    let [letter] = &crate::toys::letters(&store)[..] else {
+        panic!("one letter: {:?}", letters(&store));
+    };
+    let crate::Why::Reason(why) = &letter.latest.why else {
+        panic!("a reason: {:?}", letter.latest.why);
+    };
+    let unknown = crate::v1::DiagnosticArg::text("cause", "angzarr-router-unknown-edition");
+    assert!(why.typed_args.contains(&unknown), "{why:?}");
+}
+
 /// Why: a reactor not declared idempotent has to answer `Verdict`, and one
 /// that left it out can only be found when it is asked. No retry adds the
 /// function, so it is the reactor's bug, naming the call to write, and the

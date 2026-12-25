@@ -175,7 +175,10 @@ impl PolicyService for Reacting {
 impl Reacting {
     /// The verdict on the event `req` hands, then its effect
     /// (`ReactorService.React`) on DELIVER, or the verdict's outputs on SKIP.
+    /// An event of an edition is refused before either
+    /// ([`angzarr_router::known_edition`]).
     async fn reacted(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+        angzarr_router::known_edition([req.events.as_ref().and_then(|b| b.cover.as_ref())])?;
         let trigger = cpb::ReactorTrigger {
             key: trigger_key(req.events.as_ref(), &self.name),
             trigger: req.events.clone(),
@@ -190,11 +193,15 @@ impl Reacting {
 
     /// The verdict on the refusal `req`, then its effect
     /// (`ReactorService.HandleRefusal`) on DELIVER, or the verdict's
-    /// outputs on SKIP.
+    /// outputs on SKIP. Refused as an event is, if the command's stream or its
+    /// trigger's names an edition.
     async fn refused(
         &self,
         req: &RefusedCommand,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
+        let command = req.command.as_ref().and_then(|book| book.cover.as_ref());
+        let trigger = req.trigger.as_ref().and_then(|book| book.cover.as_ref());
+        angzarr_router::known_edition([command, trigger])?;
         let refusal = cpb::ReactorRefusal {
             key: refusal_key(req, &self.name),
             refusal: Some(req.clone()),
