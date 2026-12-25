@@ -324,3 +324,8 @@ fn owed_first(
 #[cfg(test)]
 #[path = "served.test.rs"]
 mod tests;
+
+// What a policy sends, answered within its event's step.
+#[cfg(test)]
+#[path = "direct.test.rs"]
+mod direct_tests;

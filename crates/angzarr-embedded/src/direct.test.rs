@@ -1,0 +1,738 @@
+//! What a policy sends, it sends from the saved event, within the event's own
+//! step: the event counts as handled, and the position moves, once every
+//! message is answered (the bus's "Messages sent directly").
+//!
+//! The aggregates here answer what a test's script says and keep each message
+//! as it reached them, so a message sent twice, or under another id, shows.
+//! The clock is tokio's, stopped: it moves only when every task waits, so a
+//! timeout that passes is a wait that nothing ends.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use angzarr_ports::faulty::{Fault, FaultyStore};
+use angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_ports::{BoxFuture, Position, PositionKey, Waiting};
+use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
+
+use crate::angzarr_router::cpb::handle_response::Answer as Decision;
+use crate::angzarr_router::cpb::{self, CommandHandlerService, PolicyService};
+use crate::angzarr_router::error::{AngzarrReason, CodedError, RetryableStatus};
+use crate::angzarr_router::policy::{caused_by, command, fact};
+use crate::angzarr_router::Deadline;
+use crate::event_handler::tests::{Clock, Scripted, View, PROJECTOR, RETRY};
+use crate::toys::prelude::*;
+use crate::toys::{at, cover, emitting, policy_descriptor, recording, root, Named};
+use crate::v1::{
+    component_descriptor, AggregateDescriptor, CommandBook, ComponentDescriptor, Cover,
+    EventDescriptor, EventPage, RefusedCommand, Sequence, StateDescriptor, Uuid,
+};
+use crate::{
+    Any, CommandBookExt as _, EventHandlers, Kernel, OnRetryable, OnTasks, Registry, Settings,
+};
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+type Shared<T> = Arc<Mutex<T>>;
+
+// ----------------------------------------------------------- the aggregates
+
+/// `kind` of `aggregate`'s messages, holding `value`.
+fn message(aggregate: &str, kind: &str, value: u64) -> Any {
+    Any {
+        type_url: format!("/{}", name_of(aggregate, kind)),
+        value: value.to_be_bytes().to_vec().into(),
+    }
+}
+
+fn name_of(aggregate: &str, kind: &str) -> String {
+    format!("test.{aggregate}.v1.{kind}")
+}
+
+fn value_of(any: &Any) -> u64 {
+    u64::from_be_bytes(any.value[..].try_into().expect("a value"))
+}
+
+/// What an aggregate makes of the next message to a stream of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Does {
+    Takes,
+    Refuses,
+    /// It cannot be reached.
+    Away,
+    /// It never answers.
+    Hangs,
+}
+
+/// A message as it reached its aggregate's business code.
+#[derive(Clone, Debug, PartialEq)]
+struct Reached {
+    stream: Cover,
+    value: u64,
+    id: Uuid,
+}
+
+/// The aggregates' business code: each message recorded as one event of its
+/// value, unless the script of its stream says otherwise.
+#[derive(Default)]
+struct Desk {
+    script: Mutex<HashMap<String, VecDeque<Does>>>,
+    reached: Mutex<Vec<Reached>>,
+}
+
+impl Desk {
+    /// The next messages to `stream` are answered so, one after the other.
+    fn answers(&self, stream: &Cover, does: impl IntoIterator<Item = Does>) {
+        let script = does.into_iter().collect();
+        (self.script.lock().unwrap()).insert(format!("{stream:?}"), script);
+    }
+
+    /// What reached `stream`, each time it did.
+    fn reached(&self, stream: &Cover) -> Vec<Reached> {
+        let reached = self.reached.lock().unwrap();
+        let to = reached.iter().filter(|one| &one.stream == stream);
+        to.cloned().collect()
+    }
+
+    async fn decided(
+        &self,
+        (stream, value, id): (Option<Cover>, &Any, Option<Uuid>),
+    ) -> Result<Decision, CodedError> {
+        let stream = stream.expect("a cover");
+        let aggregate = stream.aggregate.clone();
+        let does = {
+            let mut script = self.script.lock().unwrap();
+            let next = script.get_mut(&format!("{stream:?}"));
+            next.and_then(VecDeque::pop_front).unwrap_or(Does::Takes)
+        };
+        let value = value_of(value);
+        let id = id.expect("an id");
+        (self.reached.lock().unwrap()).push(Reached { stream, value, id });
+        match does {
+            Does::Takes => Ok(Decision::Accepted(cpb::Accepted {
+                events: vec![message(&aggregate, "Done", value)],
+                state: None,
+            })),
+            Does::Refuses => Ok(Decision::Refused(message(&aggregate, "No", value))),
+            Does::Away => Err(CodedError::retryable_bug(
+                RetryableStatus::Unavailable,
+                "test-away",
+                [],
+            )),
+            Does::Hangs => std::future::pending().await,
+        }
+    }
+}
+
+struct OfDesk(Arc<Desk>);
+
+impl CommandHandlerService for OfDesk {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let book = req.command.clone().expect("a command");
+            let page = book.page.expect("a page");
+            let payload = page.payload.expect("a payload");
+            let decided = self.0.decided((book.cover, &payload, page.command_id));
+            Ok(cpb::HandleResponse {
+                answer: Some(decided.await?),
+                rules_version: "1".to_string(),
+            })
+        })
+    }
+
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            let book = req.fact.clone().expect("a fact");
+            let page = book.page.expect("a page");
+            let payload = page.payload.expect("a payload");
+            let decided = self.0.decided((book.cover, &payload, page.fact_id));
+            let Decision::Accepted(accepted) = decided.await? else {
+                panic!("a fact is not refused");
+            };
+            Ok(cpb::RecordResponse {
+                accepted: Some(accepted),
+                rules_version: "1".to_string(),
+            })
+        })
+    }
+}
+
+/// `aggregate`, taking the command `Do` and the fact `Note`.
+fn aggregate(aggregate: &str) -> ComponentDescriptor {
+    let done = name_of(aggregate, "Done");
+    let mut takes = emitting(&name_of(aggregate, "Do"), &[&done]);
+    takes.refuses = vec![name_of(aggregate, "No")];
+    ComponentDescriptor {
+        name: aggregate.to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
+            aggregate: aggregate.to_string(),
+            state: Some(StateDescriptor {
+                type_name: name_of(aggregate, "State"),
+            }),
+            commands: vec![takes],
+            events: vec![EventDescriptor {
+                type_name: done.clone(),
+                commutes_with: Vec::new(),
+            }],
+            facts: vec![recording(&name_of(aggregate, "Note"), &[&done])],
+        })),
+    }
+}
+
+// ------------------------------------------------------------- the policies
+
+/// What a policy makes of an event, by its value and its stream.
+type Reacts = Box<dyn Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync>;
+/// What it makes of a command that came back.
+type Refused = Box<dyn Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync>;
+
+/// A policy that answers as a test says, and keeps the value of each event it
+/// was asked for.
+struct Rule {
+    name: &'static str,
+    of: Vec<String>,
+    sends: Vec<String>,
+    reacts: Reacts,
+    refused: Refused,
+    asked: Shared<Vec<u64>>,
+}
+
+impl Rule {
+    fn new(
+        (name, of): (&'static str, &str),
+        reacts: impl Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync + 'static,
+    ) -> Rule {
+        let types = ["order", "stock"].map(|to| [name_of(to, "Do"), name_of(to, "Note")]);
+        Rule {
+            name,
+            of: vec![of.to_string()],
+            sends: types.concat(),
+            reacts: Box::new(reacts),
+            refused: Box::new(|_| Vec::new()),
+            asked: Shared::default(),
+        }
+    }
+
+    fn refused(
+        self,
+        refused: impl Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync + 'static,
+    ) -> Rule {
+        Rule {
+            refused: Box::new(refused),
+            ..self
+        }
+    }
+}
+
+fn page_of(book: Option<&crate::v1::EventBook>) -> (&Cover, &EventPage) {
+    let book = book.expect("events");
+    (book.cover.as_ref().expect("a cover"), &book.pages[0])
+}
+
+fn event_value(page: &EventPage) -> u64 {
+    value_of(crate::angzarr_router::page_event(page).expect("an event"))
+}
+
+impl PolicyService for Rule {
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactRequest,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        let (stream, page) = page_of(req.events.as_ref());
+        let value = event_value(page);
+        self.asked.lock().unwrap().push(value);
+        let outputs = (self.reacts)(value, stream);
+        let outputs = caused_by(outputs, page.sequence.unwrap_or_default());
+        Box::pin(std::future::ready(Ok(cpb::ReactResponse { outputs })))
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        req: &'a RefusedCommand,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
+    {
+        let (_, page) = page_of(req.trigger.as_ref());
+        let outputs = caused_by((self.refused)(req), page.sequence.unwrap_or_default());
+        let state = None;
+        Box::pin(std::future::ready(Ok(cpb::HandleRefusalResponse {
+            outputs,
+            state,
+        })))
+    }
+}
+
+impl Named for Rule {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn input_aggregates(&self) -> &[String] {
+        &self.of
+    }
+
+    fn sends(&self) -> &[String] {
+        &self.sends
+    }
+}
+
+/// The command `Do` of `value` to `aggregate`'s stream `n`.
+fn does(aggregate: &str, n: u128, value: u64) -> cpb::Output {
+    command(Some(root(n)), message(aggregate, "Do", value))
+}
+
+/// The fact `Note` of `value` to `aggregate`'s stream `n`.
+fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
+    fact(Some(root(n)), message(aggregate, "Note", value))
+}
+
+/// A policy of the order that notes each of its events in stock 7.
+fn noting() -> Rule {
+    Rule::new((POLICY, "order"), |value, _| vec![notes("stock", 7, value)])
+}
+
+const POLICY: &str = "OrderToStock";
+
+// ---------------------------------------------------------------- the world
+
+/// Tasks that end when the test says the process does.
+#[derive(Default)]
+struct Process(Mutex<Vec<tokio::task::JoinHandle<()>>>);
+
+impl angzarr_ports::Spawn for Process {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        self.0.lock().unwrap().push(tokio::spawn(task));
+    }
+}
+
+/// An order and a stock, policies between them, and a store that outlives the
+/// process.
+struct World {
+    desk: Arc<Desk>,
+    store: Arc<FaultyStore<MemoryStore>>,
+    kernel: Kernel,
+    /// What each policy was asked for, by name.
+    asked: HashMap<&'static str, Shared<Vec<u64>>>,
+}
+
+/// The handlers of a [`World`], running in a process of their own.
+struct Live {
+    handlers: EventHandlers,
+    process: Process,
+}
+
+impl Live {
+    /// The process ends where it stands: nothing it was doing goes on, and
+    /// nothing is saved at its end.
+    async fn crash(self) {
+        let tasks = std::mem::take(&mut *self.process.0.lock().unwrap());
+        for task in tasks {
+            task.abort();
+            let _ended = task.await;
+        }
+    }
+
+    /// Everything the events led to is done, or is held for good: a wait that
+    /// nothing ends fails the test.
+    async fn quiet(&self) {
+        let quiet = tokio::time::timeout(HOUR, self.handlers.quiet()).await;
+        quiet.expect("everything is handled");
+    }
+}
+
+impl World {
+    fn of(rules: impl IntoIterator<Item = Rule>) -> World {
+        World::over(Registry::new(), 0, rules)
+    }
+
+    /// Each message sent again up to `retries` times within its event's step.
+    fn trying(retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
+        World::over(Registry::new(), retries, rules)
+    }
+
+    fn over(mut registry: Registry, retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
+        let desk = Arc::new(Desk::default());
+        for name in ["order", "stock"] {
+            let handler = OfDesk(Arc::clone(&desk));
+            let added = registry.command_handler(name, handler, aggregate(name));
+            added.expect("registered");
+        }
+        let mut asked = HashMap::new();
+        for rule in rules {
+            asked.insert(rule.name, Arc::clone(&rule.asked));
+            let described = policy_descriptor(rule.name, &rule.of, &rule.sends);
+            let added = registry.described_policy(described, rule);
+            added.expect("registered");
+        }
+        let burst = OnRetryable {
+            max_retries: retries,
+            ..OnRetryable::default()
+        };
+        let settings = Settings::new(registry)
+            .log_with(Arc::new(crate::MemoryDeadLetters::new()))
+            .on_retryable(burst)
+            .time_with(Arc::new(Clock));
+        World {
+            desk,
+            store: Arc::new(FaultyStore::new(MemoryStore::new())),
+            kernel: Kernel::new(settings),
+            asked,
+        }
+    }
+
+    /// A process started over the store, as a host starts one.
+    async fn started(&self) -> Live {
+        let process = Process::default();
+        let on = OnTasks {
+            spawn: &process,
+            retry: RETRY,
+            conditions: &RuntimeConditions::new(),
+            told: Arc::new(|_: &angzarr_bus::Report<'_>| {}),
+        };
+        let handlers = EventHandlers::start(&self.kernel, &self.store, &on);
+        handlers.take_up().await.expect("the marks are read");
+        Live { handlers, process }
+    }
+
+    /// A client's `Do` of `value` to `aggregate`'s stream `n`, accepted.
+    async fn records(&self, aggregate: &str, n: u128, value: u64) {
+        let book = CommandBook::command(cover(aggregate, n), message(aggregate, "Do", value));
+        let when = at(1000 + value as i64 + 100 * n as i64);
+        let handled = self.kernel.handle_any(&*self.store, book, &when).await;
+        crate::toys::accepted(handled.expect("handled"));
+    }
+
+    /// [`World::records`] of the order `n`, by a caller who waits until
+    /// [`PROJECTOR`] has seen it.
+    async fn records_and_waits(&self, n: u128, value: u64) {
+        let book = CommandBook::command(cover("order", n), message("order", "Do", value));
+        let (names, when) = ([PROJECTOR.to_string()], at(n as i64));
+        let handled = (self.kernel).handle_sync(&*self.store, book, &names, &when);
+        let handled = tokio::time::timeout(HOUR, handled).await.expect("answered");
+        let accepted = handled.expect("projected").accepted().expect("accepted");
+        assert_eq!(accepted.projections.len(), 1);
+    }
+
+    /// The value of each event of `aggregate`'s stream `n`.
+    fn recorded(&self, aggregate: &str, n: u128) -> Vec<u64> {
+        let events = pages(self.store.inner(), &cover(aggregate, n));
+        events.iter().map(event_value).collect()
+    }
+
+    /// What the policy `name` was asked for, each time.
+    fn asked(&self, name: &str) -> Vec<u64> {
+        self.asked[name].lock().unwrap().clone()
+    }
+
+    /// Where [`POLICY`] stands on the order `n`.
+    fn stands(&self, n: u128) -> Position {
+        let stream = cover("order", n);
+        let (handler, stream) = (POLICY, sref(&stream));
+        let at = self.store.inner().position(PositionKey { handler, stream });
+        at.ready().expect("read")
+    }
+
+    /// [`POLICY`] brought up to date on the order `n`, by a caller who waits.
+    async fn caught_up(&self, n: u128) -> CatchUpOutcome {
+        let scope = crate::toys::Scope::Stream(cover("order", n));
+        let when = at(99);
+        let caught = (self.kernel).catch_up(&*self.store, POLICY, scope, &when);
+        let caught = tokio::time::timeout(HOUR, caught).await;
+        caught.expect("answered").expect("caught up")[0].outcome()
+    }
+}
+
+fn at_rest(next: u64) -> Position {
+    Position {
+        next,
+        waiting: None,
+    }
+}
+
+// ----------------------------------------------------- the order of a stream
+
+/// Why (C-1494, BUS-ORDER-003): the reservation of an order's first line must
+/// not be overtaken by the change of its second. A message that its target
+/// could not take holds the later events of its stream back, so what they lead
+/// to comes after it, whatever stream it goes to.
+#[tokio::test(start_paused = true)]
+async fn an_earlier_events_messages_are_answered_before_a_later_event_is_handed() {
+    let world = World::of([noting()]);
+    let stock = cover("stock", 7);
+    world.desk.answers(&stock, [Does::Away; 3]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    world.records("order", 1, 11).await;
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
+    assert!(!world.asked(POLICY).contains(&11), "the later one waits");
+    let away = Waiting::Target {
+        code: AngzarrReason::UnhandledHandlerError
+            .as_str_name()
+            .to_string(),
+        target: "stock".to_string(),
+    };
+    let held = Position {
+        next: 0,
+        waiting: Some(away),
+    };
+    assert_eq!(world.stands(1), held, "and says whom it waits for");
+
+    world.records("order", 1, 12).await;
+    live.quiet().await;
+    let reached = world.desk.reached(&stock);
+    let values: Vec<u64> = reached.iter().map(|one| one.value).collect();
+    assert_eq!(values, [10, 10, 10, 10, 11, 12]);
+    assert_eq!(world.recorded("stock", 7), [10, 11, 12]);
+    assert_eq!(world.stands(1), at_rest(3));
+}
+
+// ------------------------------------------------------------- the refusal
+
+/// Why (C-1488): only the policy knows what to do instead of a refused
+/// command. If its event counted as handled before that was sent and taken, a
+/// stop in between would leave the order without its decline for ever.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
+    let rule = Rule::new((POLICY, "order"), |value, _| match value {
+        10 => vec![does("stock", 7, value)],
+        _ => Vec::new(),
+    });
+    let rule = rule.refused(|_| vec![notes("order", 1, 99)]);
+    let world = World::of([rule]);
+    let live = world.started().await;
+    let order = cover("order", 1);
+    (world.desk).answers(&cover("stock", 7), std::iter::repeat_n(Does::Refuses, 9));
+    (world.desk).answers(&order, [Does::Takes, Does::Away, Does::Away]);
+    world.records("order", 1, 10).await;
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
+    assert_eq!(world.stands(1).next, 0, "not past the order's event");
+
+    live.quiet().await;
+    assert_eq!(world.recorded("order", 1), [10, 99], "declined, once");
+    assert_eq!(world.recorded("stock", 7), []);
+    assert_eq!(world.stands(1), at_rest(2));
+}
+
+// --------------------------------------------------------------- the crash
+
+/// Why (C-1495, C-1477): a process can stop with one message taken and the
+/// next one not sent. Nothing says so at the next start, which sends nothing.
+/// The order's next event brings the policy up to date: it is handed the
+/// first event again, sends the same messages under the same ids, and the
+/// stock that has one records nothing more.
+#[tokio::test(start_paused = true)]
+async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
+    let both = |value, _: &Cover| vec![notes("stock", 7, value), notes("stock", 8, value)];
+    let world = World::of([Rule::new((POLICY, "order"), both)]);
+    world.desk.answers(&cover("stock", 8), [Does::Hangs]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    let waited = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
+    waited.expect_err("the second message is on its way");
+    assert_eq!(world.recorded("stock", 7), [10]);
+    assert_eq!(world.stands(1), at_rest(0), "not handled");
+    live.crash().await;
+
+    let live = world.started().await;
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10], "a start tries nothing itself");
+    assert_eq!(world.recorded("stock", 8), []);
+
+    world.records("order", 1, 11).await;
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10, 10, 11]);
+    for n in [7, 8] {
+        assert_eq!(world.recorded("stock", n), [10, 11], "stock {n}");
+    }
+    let eighth = world.desk.reached(&cover("stock", 8));
+    assert_eq!(eighth[0].id, eighth[1].id, "sent again under its id");
+    assert_eq!(world.stands(1), at_rest(2));
+}
+
+/// Why (C-1495): the narrowest stop: every message taken, and the position not
+/// yet saved. The event is handed again though nothing is left to do, and
+/// that must leave no trace either.
+#[tokio::test(start_paused = true)]
+async fn after_a_crash_before_the_position_is_saved_nothing_is_recorded_twice() {
+    let world = World::of([noting()]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    // The stock's own write lands. The position's does not, nor any after it.
+    let mut faults = vec![Fault::Sound];
+    faults.extend(std::iter::repeat_n(Fault::Unavailable, 9));
+    world.store.fail(faults);
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
+    live.crash().await;
+    world.store.fail([]);
+    assert_eq!(world.recorded("stock", 7), [10]);
+    assert_eq!(world.stands(1), at_rest(0), "and nothing says so");
+
+    let live = world.started().await;
+    world.records("order", 1, 11).await;
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10, 10, 11]);
+    assert_eq!(world.recorded("stock", 7), [10, 11]);
+    assert_eq!(world.stands(1), at_rest(2));
+}
+
+// ------------------------------------------------------- one message fails
+
+/// A policy that notes each event in three stocks.
+fn three() -> Rule {
+    let to = |value, _: &Cover| [7, 8, 9].map(|n| notes("stock", n, value)).to_vec();
+    Rule::new((POLICY, "order"), to)
+}
+
+/// Why (C-1521, C-2289, ruling 409): the messages of one answer have no order
+/// among them. One that fails holds back neither those before it nor those
+/// after it, and they are not sent again with it.
+#[tokio::test(start_paused = true)]
+async fn of_three_messages_only_the_one_that_failed_is_sent_again() {
+    let world = World::trying(3, [three()]);
+    let eighth = cover("stock", 8);
+    world.desk.answers(&eighth, [Does::Away; 2]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    for (n, times) in [(7, 1), (8, 3), (9, 1)] {
+        let reached = world.desk.reached(&cover("stock", n));
+        assert_eq!(reached.len(), times, "stock {n}");
+        assert!(reached.iter().all(|one| one.id == reached[0].id));
+        assert_eq!(world.recorded("stock", n), [10], "stock {n}");
+    }
+    assert_eq!(world.asked(POLICY), [10], "asked nothing meanwhile");
+    assert_eq!(world.stands(1), at_rest(1));
+}
+
+/// Why (C-2289): an outage longer than the few tries has the whole event
+/// handed again. The others' messages were taken long since, and must not
+/// be recorded a second time; until the last is taken, the event is not
+/// handled.
+#[tokio::test(start_paused = true)]
+async fn a_message_that_keeps_failing_holds_its_event_and_no_other_message() {
+    let world = World::of([three()]);
+    let eighth = cover("stock", 8);
+    world.desk.answers(&eighth, [Does::Away; 3]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
+    assert_eq!(world.stands(1).next, 0);
+    assert_eq!(world.recorded("stock", 7), [10]);
+    assert_eq!(world.recorded("stock", 9), [10]);
+    assert_eq!(world.recorded("stock", 8), []);
+
+    live.quiet().await;
+    for n in [7, 8, 9] {
+        assert_eq!(world.recorded("stock", n), [10], "stock {n}");
+    }
+    let reached = world.desk.reached(&eighth);
+    assert_eq!(reached.len(), 4);
+    assert!(reached.iter().all(|one| one.id == reached[0].id));
+    assert_eq!(world.stands(1), at_rest(1));
+}
+
+// --------------------------------------------------------- a moved target
+
+/// How often the target has moved on: enough to exhaust a stack that grew
+/// with each.
+const MOVES: u64 = 5_000;
+
+/// Why (C-1489, ruling 410): a handler that sends again and again to a busy
+/// stream is told of each move, with no limit. If each were a call within the
+/// one before, a busy stream would end the process.
+#[tokio::test(start_paused = true)]
+async fn a_target_that_moved_is_told_of_each_time_and_exhausts_no_stack() {
+    // The stock is at 0: every other sequence is one it is not at.
+    let expecting = |sequence| cpb::Output {
+        expected_sequence: Some(Sequence::at(sequence)),
+        ..does("stock", 7, 10)
+    };
+    let told = Shared::<Vec<u64>>::default();
+    let heard = Arc::clone(&told);
+    let rule = Rule::new((POLICY, "order"), move |_, _| vec![expecting(MOVES)]);
+    let rule = rule.refused(move |refused| {
+        let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
+        let expected = page.and_then(|page| page.expected_sequence.as_ref());
+        let expected = expected.expect("a sequence").sequence;
+        heard.lock().unwrap().push(expected);
+        vec![expecting(expected - 1)]
+    });
+    let world = World::of([rule]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    let every: Vec<u64> = (1..=MOVES).rev().collect();
+    assert_eq!(*told.lock().unwrap(), every);
+    assert_eq!(world.recorded("stock", 7), [10]);
+    assert_eq!(world.stands(1), at_rest(1));
+}
+
+// ------------------------------------------------------------ there and back
+
+/// How often a message goes on to the other aggregate.
+const HOPS: u64 = 6;
+
+/// A policy each way: an event of `value` leads to one of `value - 1` in the
+/// other aggregate's stream of the same root, down to none.
+fn to_and_fro() -> [Rule; 2] {
+    let on = |to: &'static str| {
+        move |value: u64, from: &Cover| {
+            let next = value.checked_sub(1);
+            let on = next.map(|value| cpb::Output {
+                cover: Some(Cover {
+                    root: from.root.clone(),
+                    ..Cover::default()
+                }),
+                ..does(to, 0, value)
+            });
+            on.into_iter().collect::<Vec<_>>()
+        }
+    };
+    [
+        Rule::new((POLICY, "order"), on("stock")),
+        Rule::new(("StockToOrder", "stock"), on("order")),
+    ]
+}
+
+/// Why (code-plan F): a message is sent within its event's step. If anything
+/// of that step were held while the target is called, a chain that comes back
+/// to where it began would wait for itself. Two chains cross on each root, on
+/// more roots than a handler works on at once, and callers wait.
+#[tokio::test(start_paused = true)]
+async fn chains_that_come_back_and_cross_end_while_callers_wait() {
+    const ROOTS: u128 = 20;
+    let mut registry = Registry::new();
+    let view = View(Scripted::default());
+    (registry.handler_projector(&["order"], view)).expect("registered");
+    let world = World::over(registry, 0, to_and_fro());
+    let live = world.started().await;
+    for n in 1..=ROOTS {
+        world.records("stock", n, HOPS).await;
+        world.records_and_waits(n, HOPS).await;
+    }
+    for n in 1..=ROOTS {
+        let caught = world.caught_up(n).await;
+        let there = matches!(caught, CatchUpOutcome::CaughtUp | CatchUpOutcome::Level);
+        assert!(there, "root {n}: {caught:?}");
+    }
+    live.quiet().await;
+    for n in 1..=ROOTS {
+        // Each stream has every value but those the other chain left it.
+        let (order, stock) = (world.recorded("order", n), world.recorded("stock", n));
+        let mut all = [order, stock].concat();
+        all.sort_unstable();
+        let each: Vec<u64> = (0..=HOPS).flat_map(|value| [value, value]).collect();
+        assert_eq!(all, each, "root {n}: each step of both chains, once");
+    }
+}
