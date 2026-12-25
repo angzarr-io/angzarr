@@ -378,6 +378,21 @@ async fn a_catch_up_ends_with_what_is_away_and_keeps_what_is_done() {
     assert_eq!(outcome, format!("{key}, caught_up: 1, not_done: 1"));
 }
 
+/// Why: a backfill that its host keeps past its handlers' stop has met no
+/// component that is unknown: the process stops, and it can be asked for again.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_after_the_handlers_stopped_ends_as_stopped() {
+    let world = World::projecting(&Scripted::default());
+    world.commit(1).await;
+    let handlers = world.running().await;
+    let mut caught = asked(&world, &*world.store).await.expect("answered");
+    handlers.shutdown(Duration::ZERO).await;
+    let ended = caught.next().await.expect("why").expect_err("stopped");
+    let key = coded_diagnostic::Diagnostic::code(&ended).to_string();
+    assert_eq!(key, "ANGZARR_REASON_COMPONENT_STOPPED");
+    assert!(caught.next().await.is_none(), "it has ended");
+}
+
 /// Why (C-1903): who asked for what, and was refused, is a question asked
 /// after the fact, of the log.
 #[tokio::test(start_paused = true)]

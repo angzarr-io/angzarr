@@ -15,8 +15,8 @@
 //!   the test says it takes them again: a full disk, then room.
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
-//!   next write, purge, stream read, read unit's read, position read,
-//!   or whichever of the first three comes first).
+//!   next write, purge, stream read, read unit's read, position read, read
+//!   of the dead letters, or whichever of the first three comes first).
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
@@ -86,16 +86,18 @@ pub enum At {
     /// policy's run reads before it reads its stream, so another writer
     /// can run between a commit and the run it sets off.
     Position,
+    /// A read of the dead letters ([`DeadLetterStore::letters`]).
+    Letters,
     /// Whichever comes first of a write, a purge and a stream read.
     Any,
 }
 
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
-    /// call but a read unit's read and a position read;
-    /// `at` is a call, so never `Any`.
+    /// call but a read unit's read, a position read and a read of the dead
+    /// letters; `at` is a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        let unnamed = matches!(at, At::UnitRead | At::Position);
+        let unnamed = matches!(at, At::UnitRead | At::Position | At::Letters);
         self == at || (self == At::Any && !unnamed)
     }
 }
@@ -629,6 +631,7 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         after: Option<LetterId>,
         limit: usize,
     ) -> Result<Vec<Letter>, StoreError> {
+        self.interleave(At::Letters);
         self.inner.letters(handler, stream, after, limit).await
     }
 }
