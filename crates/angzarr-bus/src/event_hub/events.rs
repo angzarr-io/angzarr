@@ -27,10 +27,12 @@ pub struct Events<S> {
     decoder: DecodeOnce<Arc<dyn Codec>>,
 }
 
-/// What the store has of a stream from a handler's position on.
+/// What there is of a stream from a handler's position on.
 pub(super) enum Read {
     /// Nothing: the position is the stream's end.
     End,
+    /// Nothing came, and the store was not asked whether it has more.
+    Unasked,
     /// The event at this sequence should be there, and is not.
     Missing(u64),
     /// These events, and how far the stream goes as far as was read.

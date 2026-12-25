@@ -18,7 +18,8 @@ fn came(roots: &mut Roots<char>, head: u64, ticket: char) {
 
 /// The position is `next`, and nothing is left.
 fn at(next: u64) -> Ended {
-    Ended::At { next, end: next }
+    let end = Some(next);
+    Ended::At { next, end }
 }
 
 fn away(after: Duration) -> Ended {
@@ -294,5 +295,5 @@ fn an_event_told_of_late_below_what_was_let_go_goes_with_it() {
     let error = CodedError::unhandled();
     let saw = 0..1;
     roots.end(&key(1), &Ended::Stopped { saw, let_go, error });
-    assert_eq!(roots.holds(), (0, 0));
+    assert_eq!(roots.holds(), (1, 0), "no event, the head alone");
 }

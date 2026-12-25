@@ -6,12 +6,14 @@
 //! and what is given is the same: that a stream is owed is the component's to
 //! remember, by its head, where it stands is the store's, and an event that is
 //! not here is read. So they are kept up to a limit, dropped as the position
-//! passes them, and let go when nobody is going to need them soon: behind an
-//! event that is a dead letter, and of a stream its handler is paused on
-//! ([`Roots::let_go`]).
+//! passes them, at the latest when the turn that handled them ends
+//! ([`Roots::end`]), and let go when nobody is going to need them soon: behind
+//! an event that is a dead letter, and of a stream its handler is paused on
+//! ([`Roots::let_go`]). A stream handled to its end leaves nothing; of one with
+//! events behind a letter, the head it was told of stays.
 //!
-//! It holds one rule for the messages, [`Answer::Done`]'s: the position past the event is
-//! saved, or the letter of an event before it is. So while an instance has a
+//! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
+//! event is saved, or the letter of an event before it is. So while an instance has a
 //! stream its messages wait, and how the turn ended says which are answered
 //! ([`Roots::end`]). One that comes during the turn waits for the next, which
 //! being told of the stream brings: the letter may be gone by then, and a
@@ -59,13 +61,18 @@ struct Root<T> {
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
     pages: BTreeMap<u64, Arc<Page>>,
-    /// The highest head an event was written to, as far as was told before the
-    /// turn's write began.
+    /// The highest head an event was written to, as far as was told.
+    told: u64,
+    /// The same, as far as was told before the step's write began.
     before: u64,
     /// Closed once the turn's write has begun ([`Book::mark`](super::Book)).
     writing: Cancellation,
     /// An instance has it.
     running: bool,
+    /// Its last turn left events behind that nobody keeps: let go behind a
+    /// letter, or by an operator's one event. Were the head told forgotten, the
+    /// letter's event, come again alone, would be taken for all there is.
+    behind: bool,
 }
 
 impl<T> Root<T> {
@@ -97,8 +104,11 @@ impl<T> Roots<T> {
             return;
         }
         let root = self.root(stream);
-        if touched.from < touched.head && !root.writing.is_closed() {
-            root.before = root.before.max(touched.head);
+        if touched.from < touched.head {
+            root.told = root.told.max(touched.head);
+        }
+        if !root.writing.is_closed() {
+            root.before = root.told;
         }
         for page in &touched.pages {
             let sequence = page.plain_sequence();
@@ -149,9 +159,10 @@ impl<T> Roots<T> {
         run.collect()
     }
 
-    /// Nothing that waits for `stream` is needed soon: its events are dropped,
-    /// and the next one shows that they are missing. The highest head told of
-    /// before the turn's write began: one told of since is nobody's to let go.
+    /// Nothing that waits for `stream` is needed soon, or it may not be what the
+    /// store has: its events are dropped, and are read if they are given after
+    /// all. The highest head told of before the step's write began: one told of
+    /// since is nobody's to let go.
     pub(super) fn let_go(&mut self, stream: &StreamKey) -> u64 {
         self.passed(stream, u64::MAX);
         self.root(stream).before
@@ -190,16 +201,35 @@ impl<T> Roots<T> {
         root.tickets.extend(since);
     }
 
-    /// A step on `stream` begins, whose events go up to what is given at least.
+    /// A step on `stream` begins. Its events go up to what is given at least: what
+    /// was told of while the one before it was writing is before this one's write.
     /// Closed, what is given beside it says that the step's write has begun.
     pub(super) fn steps(&mut self, stream: &StreamKey) -> (u64, Cancellation) {
         let root = self.root(stream);
         root.writing = Cancellation::default();
+        root.before = root.told;
         (root.before, root.writing.clone())
     }
 
-    /// The turn on `stream` ended so. The tickets to answer now.
+    /// The turn on `stream` ended so. The tickets to answer now. What no later
+    /// turn is to give is dropped: a stream at rest may never have another.
     pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
+        match how {
+            Ended::At { next, end } => {
+                self.passed(stream, *next);
+                let root = self.root(stream);
+                root.behind = end.map_or(root.behind, |end| *next < end);
+            }
+            Ended::Stopped { saw, let_go, .. } => {
+                let root = self.root(stream);
+                root.behind = saw.start + 1 < *let_go;
+                // Told of late, it is below those let go: nobody owes it a turn.
+                if root.told <= *let_go {
+                    self.passed(stream, u64::MAX);
+                }
+            }
+            Ended::Paused { .. } | Ended::Away { .. } => {}
+        }
         let root = self.root(stream);
         let waiting = match how {
             Ended::At { next, end } => {
@@ -207,9 +237,11 @@ impl<T> Roots<T> {
                 let since = std::mem::take(&mut root.since);
                 root.tickets.extend(since);
                 let mut waiting = root.tickets.split_off(&(next + 1));
-                match (whole, next < end) {
-                    (Some(whole), false) => root.tickets.extend([(UNNUMBERED, whole)]),
-                    (Some(whole), true) => drop(waiting.entry(UNNUMBERED).or_insert(whole)),
+                // Nobody looked, or there is more: it waits on.
+                let ended = end.is_some_and(|end| *next >= end);
+                match (whole, ended) {
+                    (Some(whole), true) => root.tickets.extend([(UNNUMBERED, whole)]),
+                    (Some(whole), false) => drop(waiting.entry(UNNUMBERED).or_insert(whole)),
                     (None, _) => {}
                 }
                 waiting
@@ -252,8 +284,9 @@ impl<T> Roots<T> {
 
     /// Forget `stream` if nothing is kept of it.
     fn settle(&mut self, stream: &StreamKey) {
-        let empty = (self.roots.get(stream))
-            .is_some_and(|root| !root.awaited() && root.pages.is_empty() && !root.running);
+        let empty = self.roots.get(stream).is_some_and(|root| {
+            !root.awaited() && root.pages.is_empty() && !root.running && !root.behind
+        });
         if empty {
             self.roots.remove(stream);
         }
@@ -266,9 +299,11 @@ impl<T> Roots<T> {
             since: BTreeMap::new(),
             callers: Vec::new(),
             pages: BTreeMap::new(),
+            told: 0,
             before: 0,
             writing: Cancellation::default(),
             running: false,
+            behind: false,
         })
     }
 }

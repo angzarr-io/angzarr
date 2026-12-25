@@ -123,8 +123,9 @@ impl Task {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Ended {
     /// The position is `next`, and nothing holds the stream, which goes on to
-    /// `end` as far as was told or read.
-    At { next: u64, end: u64 },
+    /// `end` as far as was told or read. No `end`: nothing asked or told of was
+    /// beyond it, and nobody looked whether there is more.
+    At { next: u64, end: Option<u64> },
     /// The handler gave the first of the events `saw` up, its letter kept, for
     /// this. They are all the stream had from its position on, as far as was
     /// read or had come. Every event told of before the letter's write began, below
@@ -148,7 +149,10 @@ pub(super) enum Ended {
 impl Ended {
     fn outcome(&self) -> Outcome {
         match self.clone() {
-            Ended::At { next, end } => Outcome::At { next, end },
+            Ended::At { next, end } => Outcome::At {
+                next,
+                end: end.unwrap_or(next),
+            },
             Ended::Stopped { saw, let_go, error } => Outcome::Stopped { saw, let_go, error },
             Ended::Paused { .. } => Outcome::Parked,
             Ended::Away { after, error, .. } => Outcome::Held { after, error },
@@ -219,12 +223,12 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             Ok((Ended::At { next, end }, None))
         };
         if task.answered(position) {
-            // Whether there is more was not looked at.
-            return at(position);
+            return at(None);
         }
         match self.next(stream, position, task).await.map_err(coded)? {
             Read::Missing(sequence) => Err(missing(sequence)),
-            Read::End => at(position),
+            Read::End => at(Some(position)),
+            Read::Unasked => at(None),
             Read::Book(book, seen) => self.hand(stream, position, task, (book, seen)).await,
         }
     }
@@ -248,14 +252,15 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             None => task.told > position,
         };
         let (mut book, mut seen) = (Pages::from(position), 0);
-        if missing || task.look || whole {
+        let asks = missing || task.look || whole;
+        if asks {
             let span = match first {
                 Some(first) if missing => most.min(first - position),
                 _ => most,
             };
             match self.events.book(stream, position, span, task.told).await? {
                 Read::Book(read, end) => (book, seen) = (read, end),
-                Read::End => {}
+                Read::End | Read::Unasked => {}
                 Read::Missing(sequence) => return Ok(Read::Missing(sequence)),
             }
         }
@@ -263,7 +268,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let came = locked(&self.mail).run(stream, book.next, room);
         self.events.add(stream, &mut book, came);
         if book.pages.is_empty() {
-            return Ok(Read::End);
+            return Ok(match asks {
+                true => Read::End,
+                false => Read::Unasked,
+            });
         }
         let seen = seen.max(book.next);
         Ok(Read::Book(book, seen))
@@ -281,7 +289,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     ) -> Result<Stepped<H::Answer>, CodedError> {
         let (came, writing) = locked(&self.mail).steps(stream);
         let seen = seen.max(came);
-        let end = task.told.max(seen);
+        let end = Some(task.told.max(seen));
         let book = Book {
             stream: stream.clone(),
             pages,
@@ -297,8 +305,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             }
             // It names no event of its book, or one past it.
             Handled::To { .. } => Err(CodedError::unhandled()),
-            // Read again, at once.
+            // Again, at once, and from the store: what it was given may be gone
+            // from there, and given again it would be refused again.
             Handled::Moved => {
+                locked(&self.mail).let_go(stream);
                 let next = position;
                 Ok((Ended::At { next, end }, None))
             }
@@ -348,12 +358,12 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     /// otherwise; an operator's is one turn.
     async fn through(&self, stream: &StreamKey, task: &Task) -> Stepped<H::Answer> {
         let mut answered = None;
-        let mut known = task.told;
+        let mut known = None;
         loop {
             let (mut ended, answer) = self.turn(stream, task).await;
             answered = answer.or(answered);
             if let Ended::At { next, end } = &mut ended {
-                // A later turn may have looked at less.
+                // A later turn may have looked at less, or not at all.
                 known = known.max(*end);
                 *end = known;
                 if !task.only() && !task.answered(*next) {
