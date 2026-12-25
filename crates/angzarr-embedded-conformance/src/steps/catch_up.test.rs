@@ -672,7 +672,12 @@ fn refused(w: &mut Coordinator, status: String, reason: String) {
         assert_eq!((error.code, &*error.key), (status, &*reason));
         return;
     }
-    let caught = w.caught.caught.as_ref().expect("a catch-up");
+    let Some(caught) = w.caught.caught.as_ref() else {
+        let answer = w.answer();
+        assert_eq!(answer.status(), Some(status), "{answer:?}");
+        assert_eq!(answer.reason(), Some(&*reason), "{answer:?}");
+        return;
+    };
     let error = caught.as_ref().expect_err("the call is refused");
     assert_eq!(error.code(), reason, "{error:?}");
     assert_eq!(error.status(), status, "{error:?}");

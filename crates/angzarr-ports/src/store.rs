@@ -489,7 +489,8 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 /// letters about it ([`DeadLetterStore`]) and every reactor's state on it
 /// ([`Write::reactor_state`]), and keep the stream: ONE
 /// tombstone ([`crate::tombstone`]) is appended at its next sequence, so
-/// sequence numbers never restart and a later write continues after it. A
+/// sequence numbers never restart; a coordinator refuses every later
+/// command and fact to the stream, while a store takes a write after it. A
 /// stream is dense from 0, or from its latest tombstone; a purged stream
 /// stays listed, and one whose last event is a tombstone is destroyed.
 /// Readers fold the tombstone as an ordinary event: an aggregate's state is

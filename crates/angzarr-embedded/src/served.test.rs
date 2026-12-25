@@ -161,26 +161,19 @@ fn deposit(store: &impl crate::toys::Fed, registry: &Arc<Registry>, n: u128, id:
 
 #[cfg(feature = "purge")]
 /// A projector new to a purged stream (no position on it) is handed the
-/// tombstone then what follows: the events below the tombstone are deleted
-/// and the stream goes on past them.
+/// tombstone alone: the events below it are deleted, and it does not take them
+/// for missing.
 #[tokio::test]
-async fn a_projector_new_to_a_purged_stream_is_handed_its_tombstone_then_what_follows() {
+async fn a_projector_new_to_a_purged_stream_is_handed_its_tombstone() {
     let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
     store.purge(sref(&stream), 2).ready().unwrap();
-    crate::toys::handle::<Account>(
-        &store,
-        &registry,
-        command(stream.clone(), AccountCmd::Open.to_any()).id(8),
-        &at(40),
-    )
-    .unwrap();
     let (seen, viewing) = Seen::registered();
     handed(&store, &kernel(&viewing)).await;
-    assert_eq!(seen.of(&stream), [2, 3]);
-    assert_eq!(position(&store, "seen", &stream), 4);
+    assert_eq!(seen.of(&stream), [2]);
+    assert_eq!(position(&store, "seen", &stream), 3);
 }
 
 /// The ledger's records, as their source sequences.

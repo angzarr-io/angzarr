@@ -14,6 +14,8 @@ use std::time::Duration;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::BoxFuture;
+#[cfg(feature = "purge")]
+use angzarr_ports::Purge as _;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 use crate::angzarr_router::cpb::handle_response::Answer as Decision;
@@ -901,6 +903,40 @@ async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
         assert_eq!(told.len(), 1, "{key} at {target}");
         let reasons = told.iter().map(|line| line.field(crate::log::REASON));
         assert_eq!(reasons.collect::<Vec<_>>(), [Some(key)]);
+    }
+}
+
+/// Why (C-1487, BUS-ORDER-003): the same of a stream that was really deleted:
+/// its business code is not asked, and nothing of it begins again.
+#[cfg(feature = "purge")]
+#[tokio::test(start_paused = true)]
+async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_again() {
+    let messages: [(&str, Message); 2] = [(crate::log::COMMAND, does), (crate::log::FACT, notes)];
+    for (target, message) in messages {
+        let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+            10 => vec![message("stock", 7, value)],
+            _ => Vec::new(),
+        });
+        let world = World::of([rule.refused(|_| panic!("it is not told"))]);
+        let stock = cover("stock", 7);
+        world.records("stock", 7, 1).await;
+        world.store.purge(sref(&stock), 1).await.expect("deleted");
+        let left = pages(world.store.inner(), &stock);
+        let live = world.started().await;
+        let logged = crate::testing::Logged::new();
+        let _here = tracing::dispatcher::set_default(&logged.dispatch());
+        world.records("order", 1, 10).await;
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        assert_eq!(world.asked(POLICY), [10, 11]);
+        assert_eq!(world.stands_at(1), 2);
+        assert_eq!(world.desk.reached(&stock).len(), 1, "before the delete");
+        assert_eq!(pages(world.store.inner(), &stock), left, "only the mark");
+        let told = logged.of(target);
+        let reasons = told.iter().map(|line| line.field(crate::log::REASON));
+        let purged = AngzarrReason::StreamPurged.as_str_name();
+        assert_eq!(reasons.collect::<Vec<_>>(), [Some(purged)], "at {target}");
+        assert_eq!(world.letters(), []);
     }
 }
 

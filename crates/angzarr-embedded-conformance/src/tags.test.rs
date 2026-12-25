@@ -262,11 +262,17 @@ const PENDING_PUBLISH_OUTBOX: Tag = Tag {
     why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
 };
 
-/// A stream ended, and a stream deleted, by a request that its mark names and
-/// that refuses every later message, and what a delete reached read back.
+/// A stream ended.
+const PENDING_END: Tag = Tag {
+    name: "pending_end",
+    why: "piece H4: no request ends a stream",
+};
+
+/// A stream deleted by a request that its mark names, a handler's delete, and
+/// what a delete reached read back.
 const PENDING_PURGE: Tag = Tag {
     name: "pending_purge",
-    why: "pieces H4 and D1: no request ends or deletes a stream, a person's or an answer's; a purge, the application's own call, tells the stream's handlers, but its mark names no request, no cause and no correlation, and the stream may be written again after it",
+    why: "piece D1: no request deletes a stream, a person's or an answer's; a purge, the application's own call, tells the stream's handlers and spends the root, but its mark names no request, no cause and no correlation",
 };
 
 /// The listing of an aggregate's streams without its deleted ones.
@@ -442,7 +448,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0836", UNBOUND_HOST),
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
-    ("C-0728#6", PENDING_PURGE),
+    ("C-0728#6", PENDING_END),
     ("C-1125", UNBOUND_COMPONENT_TASKS),
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
@@ -464,11 +470,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1475#3", PENDING_BROKER_FEED),
     ("C-1483", PENDING_BROKER_FEED),
     // ended_streams.feature
-    ("C-1316", PENDING_PURGE),
     ("C-1066", PENDING_PURGE),
     ("C-1333", PENDING_PURGE),
     ("C-1334", PENDING_PURGE),
-    ("C-1064", PENDING_PURGE),
+    ("C-1064", PENDING_END),
     ("C-1722", PENDING_PURGE),
     // event_receiver.feature
     ("C-1238", UNBOUND_RECEIVER),
@@ -566,7 +571,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1713", PENDING_PURGE),
     // policy_facts.feature
     ("C-2289", UNBOUND),
-    ("C-1487", PENDING_PURGE),
+    ("C-1487#1", PENDING_END),
+    ("C-1487#2", PENDING_END),
     ("C-1488", UNBOUND),
     ("C-1726", PENDING_PURGE),
     // policy_refusal.feature

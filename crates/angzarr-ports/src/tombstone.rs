@@ -2,7 +2,8 @@
 //!
 //! A purge deletes a stream's events but keeps the stream. It appends ONE
 //! event, [`StreamDeleted`], at the stream's next sequence, so sequence
-//! numbers never restart and a later write continues after it. A stream is
+//! numbers never restart. The root is spent: a coordinator refuses every later
+//! command and fact to it. A stream is
 //! dense from sequence 0, or from its latest tombstone: the events before a
 //! tombstone are gone, the tombstone itself is read like any event, and
 //! whoever folds the stream restarts from its default state at it: the
