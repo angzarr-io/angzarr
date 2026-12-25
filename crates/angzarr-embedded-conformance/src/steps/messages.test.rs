@@ -186,12 +186,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r"^(a client|a reactor) sends it that command, stating sequence (\d+)$",
+        r"^a client sends it that command, stating sequence (\d+)$",
         |w, c| {
             Box::pin(async move {
                 let cover = w.order();
-                let words = format!("{}'s AddItem command", c.text(0));
-                let message = message(w, &words, &cover, Some(c.arg(1)));
+                let message = message(w, "a client's AddItem command", &cover, Some(c.arg(0)));
                 sends(w, message).await;
             })
         },
@@ -213,16 +212,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r"^(a client|a reactor) sends an AddItem command that states sequence (\d+) to (.+), and (nothing else happens|another write comes first, at sequence \d+, while it is decided)$",
+        r"^a client sends an AddItem command that states sequence (\d+) to (.+), and (nothing else happens|another write comes first, at sequence \d+, while it is decided)$",
         |w, c| {
             Box::pin(async move {
-                let cover = stream(w, c.text(2));
+                let cover = stream(w, c.text(1));
                 w.speak_of_stream(cover.clone());
-                if c.text(3).starts_with("another") {
+                if c.text(2).starts_with("another") {
                     races(w, Race::SameStream);
                 }
-                let words = format!("{}'s AddItem command", c.text(0));
-                let message = message(w, &words, &cover, Some(c.arg(1)));
+                let message = message(w, "a client's AddItem command", &cover, Some(c.arg(0)));
                 sends(w, message).await;
             })
         },
@@ -342,16 +340,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^(a client|a reactor) sends order "([\w-]+)" an AddItem command that states sequence (\d+), (?:and|though) (.+)$"#,
+        r#"^a client sends order "([\w-]+)" an AddItem command that states sequence (\d+), (?:and|though) (.+)$"#,
         |w, c| {
             Box::pin(async move {
-                let cover = w.cover("order", c.text(1));
+                let cover = w.cover("order", c.text(0));
                 let first = Regex::new(r"^another write comes first, an? (\w+) at").unwrap();
-                if let Some(write) = first.captures(c.text(3)) {
+                if let Some(write) = first.captures(c.text(2)) {
                     races(w, Race::SameStreamEvent(write[1].to_string()));
                 }
-                let words = format!("{}'s AddItem command", c.text(0));
-                let message = message(w, &words, &cover, Some(c.arg(2)));
+                let message = message(w, "a client's AddItem command", &cover, Some(c.arg(1)));
                 sends(w, message).await;
             })
         },

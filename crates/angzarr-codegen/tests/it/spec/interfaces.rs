@@ -535,6 +535,8 @@ fn others_take_no_window(w: &mut Generator) {
 #[given(regex = r#"^(.+), whose author wrote no function for .+$"#)]
 fn component_written(w: &mut Generator, component: String) {
     let named = quoted(&component);
+    let refusable = component.strip_suffix(", which can be refused");
+    let component = refusable.unwrap_or(&component);
     let last_word = component.rsplit(' ').next().expect("a word").to_string();
     match component.split(' ').nth(1).expect("a kind") {
         "aggregate" => {
@@ -558,7 +560,7 @@ fn component_written(w: &mut Generator, component: String) {
             let sent = format!("inventory.{last_word}");
             let input = w.input(&sent, "InventoryAggregate");
             input.fact = component.contains(" fact ");
-            if !input.fact {
+            if refusable.is_some() {
                 input.refuses = vec!["inventory.OutOfStock".to_string()];
             }
             let policy = w.component(&named[0], "POLICY", "policies");

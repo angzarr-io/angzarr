@@ -422,12 +422,6 @@ const PENDING_EVENTS_FROM_THE_BUS: Tag = Tag {
     why: "the piece about how events reach handlers: a handler's events are read from the store, not handed on as they arrive",
 };
 
-/// The rows in which a reactor's command states an expected sequence.
-const NO_HANDLERS_SEQUENCE: Tag = Tag {
-    name: "unsupported_handler_sequence",
-    why: "a handler's command states no expected sequence (decision 14.220) and the wire has no place for one, so what these rows ask cannot be sent",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -487,11 +481,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
-    ("C-0160#4", NO_HANDLERS_SEQUENCE),
-    ("C-1008#8", NO_HANDLERS_SEQUENCE),
-    ("C-1013#2", NO_HANDLERS_SEQUENCE),
-    ("C-1016#2", NO_HANDLERS_SEQUENCE),
-    ("C-1017#2", NO_HANDLERS_SEQUENCE),
     ("C-1125", UNBOUND_COMPONENT_TASKS),
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
