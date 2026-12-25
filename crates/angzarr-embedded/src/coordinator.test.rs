@@ -84,36 +84,58 @@ mod dedup {
         );
     }
 
+    /// Why (C-1316, AGG-OVER-001): what is over must not begin again by
+    /// accident, and its sender must learn that it is over, not that it lost a
+    /// race. A deleted root takes nothing more: the command it had already, one
+    /// that states the sequence or none, one as to a new root, and a fact.
     #[cfg(feature = "purge")]
     #[test]
-    fn a_creating_command_redelivered_after_a_purge_creates_its_stream_again() {
+    fn a_deleted_root_refuses_every_message_before_business_logic() {
+        use crate::angzarr_router::error::{AngzarrReason, Code};
+        use crate::{CommandBookExt as _, Failure, KernelError};
         let registry = Arc::new(registry());
         let store = MemoryStore::new();
+        opened(&store, &registry, 1, 100);
+        accepted(
+            handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap(),
+        );
         let stream = cover("account", 1);
-        let open = || command(stream.clone(), AccountCmd::Open.to_any()).id(5);
-        accepted(handle::<crate::toys::Account>(&store, &registry, open(), &at(20)).unwrap());
-        let retry =
-            accepted(handle::<crate::toys::Account>(&store, &registry, open(), &at(21)).unwrap());
-        assert_eq!(retry.delivery(), DeliveryOutcome::Duplicate);
+        let head = slice(&store, &stream).next_sequence;
+        store
+            .purge(sref(&stream), head, &Default::default())
+            .ready()
+            .unwrap();
+        let left = slice(&store, &stream);
 
-        assert_eq!(store.purge(sref(&stream), 1).ready(), Ok(1));
-        let again =
-            accepted(handle::<crate::toys::Account>(&store, &registry, open(), &at(22)).unwrap());
-        assert_eq!(
-            again.delivery(),
-            DeliveryOutcome::Applied,
-            "the accepted cost: nothing left to find, so decided again"
-        );
-        assert_eq!(
-            payloads::<AccountEvent>(&again.books()),
-            [AccountEvent::Opened]
-        );
-        let slice = slice(&store, &stream);
-        assert_eq!(
-            slice.next_sequence, 3,
-            "after the tombstone, which keeps the sequence"
-        );
-        assert_eq!(slice.last_recorded_at.unwrap().seconds, 22);
+        let sent = |book| {
+            handle::<crate::toys::Account>(&store, &registry, book, &at(30)).map(|_| "accepted")
+        };
+        let payment = AccountFact::PaymentReceived(50).to_any();
+        let answers = [
+            sent(deposit(3, 25)),
+            sent(deposit(4, 25).at(head + 1)),
+            sent(deposit(5, 25)),
+            sent(deposit(6, 25).at(0)),
+            record::<crate::toys::Account>(
+                &store,
+                &registry,
+                fact(stream.clone(), payment, "pi_1"),
+                &at(30),
+            )
+            .map(|_| "recorded"),
+        ];
+        for answer in answers {
+            let Err(Failure::Kernel(KernelError::Router(coded))) = answer else {
+                panic!("refused, not {answer:?}");
+            };
+            assert_eq!(coded.key, AngzarrReason::StreamPurged.as_str_name());
+            assert_eq!(coded.code, Code::FailedPrecondition);
+            assert_eq!(
+                coded.args.get("stream"),
+                Some(&crate::error::cover_text(&stream))
+            );
+        }
+        assert_eq!(slice(&store, &stream), left, "only the mark");
     }
 
     #[test]

@@ -1,13 +1,17 @@
-//! per_call_delivery.feature's deleted stream (C-1317), as a policy that
-//! follows it is told: the store's own purge, by `Kernel::purge`, and the mark
-//! it leaves handed as each event is.
+//! Streams that are deleted, by the store's own purge (`Kernel::purge`): the
+//! mark it leaves handed to a policy as each event is (C-1317), and what a
+//! client (C-1316) and a policy (C-1487) send to one after that.
 
+use angzarr_embedded::angzarr_ports::tombstone;
 use angzarr_embedded::angzarr_router::page_event;
+use angzarr_embedded::testing::LoggedEvent;
+use angzarr_embedded::v1::{CommandBook, Cover};
+use angzarr_embedded::{log, type_name, CommandBookExt as _, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::policies::last_policy;
-use crate::tests::policy::{bare, locked};
-use crate::tests::world::{sref, Coordinator};
+use crate::tests::policies::{arm_of, last_policy, reaction};
+use crate::tests::policy::{bare, locked, Reaction, Root};
+use crate::tests::world::{root, sref, Coordinator};
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -28,12 +32,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(r#"^order "([\w-]+)" is deleted$"#, |w, c| {
         Box::pin(async move {
             let order = w.cover("order", c.text(0));
-            let head = w.pages(&order).len() as u64;
-            let registry = std::sync::Arc::new(w.registry());
-            let sampled = w.next_sample();
-            let (kernel, store) = (w.kernel(&registry), w.store.clone());
-            let purged = kernel.purge(&store, sref(&order), head, &sampled).await;
-            purged.expect("the order is deleted");
+            deletes(w, &order).await;
         })
     }),
     then(
@@ -68,7 +67,157 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
+    // C-1316
+    given(
+        r#"^a "(player|table)" aggregate "([\w-]+)" with (\d+) events$"#,
+        |w, c| {
+            Box::pin(async move {
+                let stream = w.cover(c.text(0), c.text(1));
+                w.write(&stream, &vec!["Played"; c.arg::<usize>(2) - 1]);
+                let last = w.command(&stream, "Play");
+                w.handle(last).await;
+            })
+        },
+    ),
+    given(
+        r#"^"player" "([\w-]+)" applied a client's command "c-1", at sequence (\d+), and was then deleted$"#,
+        |w, c| {
+            Box::pin(async move {
+                let player = w.cover("player", c.text(0));
+                let last = w.pages(&player).pop().expect("the command's event");
+                assert_eq!(last.plain_sequence(), c.arg::<u64>(1));
+                deletes(w, &player).await;
+            })
+        },
+    ),
+    when(
+        r#"^a client sends (the command "c-1" again|a new command that states .+|a fact) to "player" "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                let player = w.cover("player", c.text(1));
+                let input = says(w, &player, c.text(0));
+                w.handle(input).await;
+            })
+        },
+    ),
+    then(r"^business logic is not asked$", |w, _| {
+        let asked = w.business("player").delivered().len();
+        assert_eq!(asked, 1, "before the delete alone");
+        done()
+    }),
+    then(
+        r#"^"player" "([\w-]+)" still holds no event, only the mark that it was deleted$"#,
+        |w, c| {
+            assert!(is_gone(w, &w.cover("player", c.text(0))));
+            done()
+        },
+    ),
+    // C-1487
+    given(
+        r#"^the "inventory" stream "([\w-]+)" is over: it was deleted$"#,
+        |w, c| {
+            Box::pin(async move {
+                let stock = w.cover("inventory", c.text(0));
+                w.write(&stock, &["StockAdded"]);
+                deletes(w, &stock).await;
+            })
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" records (\w+) and then (\w+), and "(\w+)" answers \w+ with a (\w+) (command|fact) for "([\w-]+)"$"#,
+        |w, c| {
+            let sent = Reaction {
+                arm: arm_of(c.text(5)),
+                ..reaction(c.text(1), "inventory", c.text(4), Root::Named(c.arg(6)))
+            };
+            let script = w.policy(c.text(3), "order", "inventory");
+            locked(&script).reactions.push(sent);
+            let order = w.cover("order", c.text(0));
+            w.write(&order, &[c.text(1), c.text(2)]);
+            done()
+        },
+    ),
+    then(
+        r#"^an alert is raised that names (\w+) and "([\w-]+)", with reason (\w+), and nothing is dead-lettered$"#,
+        |w, c| {
+            let raised = over(w, log::COMMAND, c.text(2));
+            let named = raised.field(log::COMMAND_TYPE).map(type_name);
+            let sent = w.type_url("inventory", c.text(0));
+            assert_eq!(named, Some(type_name(&sent)));
+            let stream = raised.field(log::STREAM).expect("a stream");
+            assert!(stream.contains(&root(c.text(1)).to_string()), "{stream}");
+            done()
+        },
+    ),
+    then(
+        r"^the fact is only logged, and nothing is dead-lettered$",
+        |w, _| {
+            over(w, log::FACT, "ANGZARR_REASON_STREAM_PURGED");
+            assert_eq!(w.alerts(), [] as [&str; 0]);
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is not told that "[\w-]+" is over: nothing comes back to it as a refusal$"#,
+        |w, c| {
+            let script = w.policy(c.text(0), "order", "inventory");
+            assert_eq!(locked(&script).refusals, []);
+            done()
+        },
+    ),
+    then(r#"^"(\w+)" is handed the (\w+) event$"#, |w, c| {
+        let (event, _) = handed(w).pop().expect("an event");
+        assert_eq!(event, c.text(1));
+        assert_eq!(w.position(c.text(0), &w.order()), 2);
+        done()
+    }),
 ];
+
+/// Whether only the mark that it was deleted is left of `stream`.
+pub(crate) fn is_gone(w: &Coordinator, stream: &Cover) -> bool {
+    matches!(&w.pages(stream)[..], [mark] if tombstone::is(mark))
+}
+
+/// `stream` deleted, by the application's own call.
+pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
+    let last = w.pages(stream).pop();
+    let head = last.map_or(0, |last| last.plain_sequence() + 1);
+    let registry = std::sync::Arc::new(w.registry());
+    let sampled = w.next_sample();
+    let (kernel, store) = (w.kernel(&registry), w.store.clone());
+    let purged = kernel.purge(&store, sref(stream), head, &sampled).await;
+    purged.expect("the stream is deleted");
+}
+
+/// The client's message to `player` that `words` say.
+fn says(w: &mut Coordinator, player: &Cover, words: &str) -> Input {
+    let states = |book: CommandBook, sequence| book.at(sequence).into();
+    match words {
+        "the command \"c-1\" again" => {
+            let sent = w.handled.iter().map(|(sent, _)| sent.clone());
+            let mut to = sent.filter(|sent| sent.cover() == Some(player));
+            to.next().expect("the command c-1")
+        }
+        "a fact" => w.fact(player, "MatchPlayed", "match-1").into(),
+        "a new command that states sequence 5" => states(w.command(player, "Play"), 5),
+        "a new command that states sequence 0, as to a new root" => {
+            states(w.command(player, "Play"), 0)
+        }
+        "a new command that states no sequence" => w.command(player, "Play").into(),
+        other => panic!("no such message: {other}"),
+    }
+}
+
+/// The one line that `target` had, for a message that a stream that is over
+/// did not take, for `reason`; and nothing is dead-lettered.
+fn over(w: &Coordinator, target: &str, reason: &str) -> LoggedEvent {
+    let mut logged = w.logged.of(target);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(w.letters(), []);
+    let line = logged.remove(0);
+    assert_eq!(line.field(log::REASON), Some(reason));
+    line
+}
 
 /// The events the policy was handed, by bare type and sequence, in order.
 fn handed(w: &Coordinator) -> Vec<(String, u64)> {

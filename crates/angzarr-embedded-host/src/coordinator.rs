@@ -1,8 +1,9 @@
 //! A coordinator elsewhere, reached over gRPC, for an aggregate whose
 //! streams another process owns ([`Registry::remote`]): the generated
-//! client of `CommandHandlerCoordinatorService`, as every service has.
+//! client of `CommandHandlerCoordinatorService`, as every service has, and that
+//! of its `StreamAdminService`, which a delete of one of those streams goes to.
 //!
-//! The caller makes tonic's client: its channel (a Unix socket, TCP, TLS:
+//! The caller makes tonic's clients: its channel (a Unix socket, TCP, TLS:
 //! the transport is the composition root's), its message limits, and the
 //! `Interceptor` every call goes through, if any: the credential the
 //! server's gate identifies is its to add
@@ -20,6 +21,7 @@
 //! [`Registry::remote`]: angzarr_embedded::Registry::remote
 
 pub use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_grpc::Client as RemoteCoordinator;
+pub use angzarr_proto_transport_distributed::v1::stream_admin_service_grpc::Client as RemoteStreams;
 
 #[cfg(test)]
 #[path = "coordinator.test.rs"]

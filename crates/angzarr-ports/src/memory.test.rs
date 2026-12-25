@@ -309,7 +309,7 @@ fn find_command_follows_a_purge() {
     let e = edition_stream("account", 1, "what-if");
     grow(&store, main, 0, 100);
     grow(&store, e, 0, 90);
-    assert_eq!(now(store.purge(main, 100)), Ok(100));
+    assert_eq!(now(store.purge(main, 100, &Default::default())), Ok(100));
     assert_eq!(find(&store, main, command_no(60)), [], "purged with main");
     grow(&store, main, 101, 111);
     assert_eq!(
@@ -340,14 +340,14 @@ fn a_held_read_unit_keeps_its_moment_through_every_write() {
     grow(&store, main, 300, 310);
     grow(&store, e, 250, 260);
     assert_eq!(before, as_began(&mut unit), "after appends");
-    assert_eq!(now(store.purge(main, 310)), Ok(310));
+    assert_eq!(now(store.purge(main, 310, &Default::default())), Ok(310));
     assert_eq!(before, as_began(&mut unit), "after a purge");
     assert_eq!(before.0.next_sequence, 300);
     assert_eq!(before.1.next_sequence, 250);
     assert_eq!(read(&store, main, 0, None).next_sequence, 311);
     assert_eq!(
         read(&store, main, 0, None).pages,
-        [crate::tombstone::page(310)],
+        [crate::tombstone::page(310, Default::default())],
         "its tombstone"
     );
 }

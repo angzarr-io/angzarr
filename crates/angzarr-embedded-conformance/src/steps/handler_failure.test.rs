@@ -40,7 +40,7 @@ fn handled(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
 
 /// The events, by stream and bare type name, `name` was handed, those it
 /// failed on among them.
-fn handed_to(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
+pub(crate) fn handed_to(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
     match inline_named(w, name) {
         Some(projector) => projector.handed.lock().unwrap().clone(),
         None => handed_to_policy(w, name),

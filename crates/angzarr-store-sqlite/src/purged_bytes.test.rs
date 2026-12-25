@@ -96,7 +96,7 @@ async fn purged(store: &SqliteStore, path: &Path) {
         "every marker written: {:?}",
         left(path)
     );
-    assert_eq!(store.purge(stream(1), 2).await, Ok(2));
+    assert_eq!(store.purge(stream(1), 2, &Default::default()).await, Ok(2));
 }
 
 /// Nothing of the purged stream is in the files at `path`, and the stream
@@ -139,7 +139,10 @@ async fn a_purge_leaves_no_copy_a_page_split_made() {
         }
     }
     assert!(!holding(&path, EVENT).is_empty(), "written");
-    assert_eq!(store.purge(stream(7), 12).await, Ok(12));
+    assert_eq!(
+        store.purge(stream(7), 12, &Default::default()).await,
+        Ok(12)
+    );
     assert_gone(&path);
     store.close().await.unwrap();
 }
@@ -168,7 +171,8 @@ async fn a_purge_under_an_open_reader_answers_at_once_and_the_next_pass_overwrit
     let mut reader = store.begin_read().await.unwrap();
     let before = read_in(&mut reader, stream(1)).await;
 
-    let purge = tokio::time::timeout(UNBLOCKED, store.purge(stream(1), 2)).await;
+    let purge =
+        tokio::time::timeout(UNBLOCKED, store.purge(stream(1), 2, &Default::default())).await;
     assert_eq!(purge.expect("the purge waited on the reader"), Ok(2));
     let next = [fact_page(1, KEPT)];
     let write = append(&store, stream(2), 1, &next);
@@ -185,7 +189,11 @@ async fn a_purge_under_an_open_reader_answers_at_once_and_the_next_pass_overwrit
     drop(reader);
     // Its transaction ends on its connection's own thread: waited for.
     store.conn().connections().settled().await;
-    assert_eq!(store.purge(stream(1), 3).await, Ok(0), "nothing to remove");
+    assert_eq!(
+        store.purge(stream(1), 3, &Default::default()).await,
+        Ok(0),
+        "nothing to remove"
+    );
     assert_gone(&path);
     store.close().await.unwrap();
 }
@@ -224,11 +232,16 @@ async fn a_purge_dropped_after_any_poll_leaves_no_connection_impatient() {
     let mut finished = false;
     for polls in 0..200 {
         finished = {
-            let mut purge = std::pin::pin!(store.purge(stream(1), 0));
+            let meta = Default::default();
+            let mut purge = std::pin::pin!(store.purge(stream(1), 0, &meta));
             polled(purge.as_mut(), polls).await
         };
         assert_waits_its_turn(&store).await;
-        assert_eq!(store.purge(stream(1), 0).await, Ok(0), "poll {polls}");
+        assert_eq!(
+            store.purge(stream(1), 0, &Default::default()).await,
+            Ok(0),
+            "poll {polls}"
+        );
         if finished {
             break;
         }

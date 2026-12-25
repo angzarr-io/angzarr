@@ -644,7 +644,9 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
             named("hello", aggregate_of("hello", Some(base_state()))),
         )
         .unwrap();
-    registry.remote("bank", crate::toys::Elsewhere).unwrap();
+    registry
+        .remote("bank", crate::toys::Elsewhere, crate::toys::Elsewhere)
+        .unwrap();
     let snapshot = |state: crate::Any, rules: &str| Snapshot {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(state),

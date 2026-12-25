@@ -95,18 +95,28 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^a dead letter holds the \w+ event, (?:INTERNAL (\w+) naming (?:(component|aggregate) "([\w-]+)") and (?:(output_type|command_type) (\w+)|an empty output_type)|the dead letter naming the fault), and an alert is raised$"#,
+        r#"^a dead letter holds the \w+ event, (?:INTERNAL (\w+) naming (?:(component|aggregate) "([\w-]+)")(?: and (?:(output_type|command_type) (\w+)|an empty output_type))?|the dead letter naming the fault), and an alert is raised$"#,
         |w, c| {
             let last = match c.text(3) {
                 "" => ("output_type", ""),
                 name => (name, c.text(4)),
             };
             match c.text(0) {
-                "" => answer_refused(
-                    w,
-                    "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
-                    &[("cause", "angzarr-embedded-fact-output-expects-sequence")],
-                ),
+                "" => {
+                    let unhandled = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
+                    let expects = "angzarr-embedded-fact-output-expects-sequence";
+                    match malformed(w) {
+                        Some(field) => {
+                            let delete = "angzarr-embedded-malformed-delete";
+                            answer_refused(w, delete, &[("field", field)]);
+                        }
+                        None => answer_refused(w, unhandled, &[("cause", expects)]),
+                    }
+                }
+                reason if faulted(w, "without declaring") => {
+                    let delete = ("output_type", "DeleteStreamRequest");
+                    answer_refused(w, reason, &[(c.text(1), c.text(2)), delete]);
+                }
                 reason => answer_refused(w, reason, &[(c.text(1), c.text(2)), last]),
             }
             done()
@@ -265,6 +275,27 @@ fn nothing_delivered(w: &mut Coordinator) {
 
 /// The one letter of an answer refused before any of it was sent: the
 /// trigger's, tried once, with INTERNAL `reason` and `args`.
+/// Whether the scenario's fault says `words`.
+fn faulted(w: &Coordinator, words: &str) -> bool {
+    w.row
+        .get("fault")
+        .is_some_and(|fault| fault.contains(words))
+}
+
+/// The field of a delete that the scenario's fault has wrong, if it is one.
+fn malformed(w: &Coordinator) -> Option<&'static str> {
+    let fields = [
+        ("addressed to", "cover"),
+        (
+            "a delete of order \"order-2\" that states",
+            "expected_sequence",
+        ),
+        ("to be waited for", "handlers"),
+    ];
+    let mut fields = fields.into_iter();
+    fields.find_map(|(words, field)| faulted(w, words).then_some(field))
+}
+
 fn answer_refused(w: &mut Coordinator, reason: &str, args: &[(&str, &str)]) {
     let letters = w.letters();
     let [letter] = &letters[..] else {

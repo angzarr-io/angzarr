@@ -92,11 +92,19 @@ fn a_hole_a_duplicate_or_a_late_start_is_discontinuous() {
 fn a_purged_stream_lands_as_purges_leave_it() {
     let mut given = rows(
         &main_cover(),
-        vec![tombstone::page(5), tombstone::page(9), event(10)],
+        vec![
+            tombstone::page(5, Default::default()),
+            tombstone::page(9, Default::default()),
+            event(10),
+        ],
     );
     given.extend(rows(
         &edition_cover("x"),
-        vec![tombstone::page(3), tombstone::page(8), event(9)],
+        vec![
+            tombstone::page(3, Default::default()),
+            tombstone::page(8, Default::default()),
+            event(9),
+        ],
     ));
     let planned = plan(&given).unwrap();
     assert_eq!(planned.streams.len(), 2);
@@ -109,8 +117,8 @@ fn a_purged_stream_lands_as_purges_leave_it() {
 #[test]
 fn a_hole_above_the_latest_tombstone_or_an_event_below_it_is_refused() {
     for pages in [
-        vec![tombstone::page(5), event(7)],
-        vec![event(2), tombstone::page(5)],
+        vec![tombstone::page(5, Default::default()), event(7)],
+        vec![event(2), tombstone::page(5, Default::default())],
     ] {
         assert!(
             matches!(

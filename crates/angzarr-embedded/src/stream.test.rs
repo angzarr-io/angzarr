@@ -84,7 +84,7 @@ fn replay_folds_each_event_and_keeps_the_version_that_decided_it() {
 /// it are gone and business code never sees it.
 #[test]
 fn replay_folds_a_tombstone_into_the_default_state() {
-    let mut pages = vec![angzarr_ports::tombstone::page(3)];
+    let mut pages = vec![angzarr_ports::tombstone::page(3, Default::default())];
     pages.push(page(4, pack(&account::Opened {})));
     pages.push(page(5, pack(&account::Deposited { cents: 7 })));
     let stream = replay(&pages).unwrap();
@@ -94,16 +94,16 @@ fn replay_folds_a_tombstone_into_the_default_state() {
     assert_eq!(stream.events().len(), 2, "the tombstone is no event");
 
     let mut again = log();
-    again.push(angzarr_ports::tombstone::page(3));
+    again.push(angzarr_ports::tombstone::page(3, Default::default()));
     again.push(page(4, pack(&account::Opened {})));
     let stream = replay(&again).unwrap();
     assert_eq!(stream.state().cents, 0, "what it closed over is forgotten");
     assert_eq!(stream.len(), 5);
 
     let second = [
-        angzarr_ports::tombstone::page(3),
+        angzarr_ports::tombstone::page(3, Default::default()),
         page(4, pack(&account::Opened {})),
-        angzarr_ports::tombstone::page(5),
+        angzarr_ports::tombstone::page(5, Default::default()),
     ];
     let stream = replay(&second).unwrap();
     assert_eq!(
@@ -113,7 +113,7 @@ fn replay_folds_a_tombstone_into_the_default_state() {
     );
 
     let mut stale = log();
-    stale.push(angzarr_ports::tombstone::page(1));
+    stale.push(angzarr_ports::tombstone::page(1, Default::default()));
     assert!(
         replay(&stale).is_err(),
         "a tombstone below the log is out of sequence"

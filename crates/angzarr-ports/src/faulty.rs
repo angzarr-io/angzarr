@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_proto::v1::{Cover, EventPage, Snapshot};
+use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use coded_diagnostic::code;
 
 use crate::notify::{CommitNotify, CommitWait, Follower};
@@ -582,10 +582,15 @@ impl<S: PositionStore> PositionStore for FaultyStore<S> {
 /// purge is not enabled the store underneath refuses, and that refusal is
 /// answered.
 impl<S: crate::Purge> crate::Purge for FaultyStore<S> {
-    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         self.interleave(At::Purge);
         let lost = judged(self.next_fault(), stream.to_cover(), expected)?;
-        let purged = self.inner.purge(stream, expected).await?;
+        let purged = self.inner.purge(stream, expected, meta).await?;
         match lost {
             true => Err(unavailable()),
             false => Ok(purged),

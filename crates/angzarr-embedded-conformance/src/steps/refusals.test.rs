@@ -280,6 +280,7 @@ fn releases_the_stake(w: &mut Coordinator, aggregate: String, fact: String, wall
         covering: None,
         expecting: None,
         holding: Vec::new(),
+        deleting: None,
     };
     locked(&named_policy(w, &name).script).translation = Some(Translation::Outputs(vec![release]));
 }

@@ -70,7 +70,8 @@
 //!   ([`SUBSCRIPTION`]) and the store, by the host's name for it
 //!   ([`STORE_NAME`]). It is handed nothing there until an operator resumes it.
 //!
-//! - an operator's act, a catch-up or dead letters put back, once it has ended
+//! - an operator's act, a catch-up, dead letters put back or a
+//!   stream's delete, once it has ended
 //!   (MANAGE-ANSWER-001),
 //!   done or not: one line, at info under [`ACTS`], naming the act ([`ACT`]),
 //!   what it was asked for ([`ASKED`]) and what it came to ([`OUTCOME`]): how
@@ -137,7 +138,8 @@ pub const SUBSCRIPTION: &str = "subscription";
 /// The field naming the store a handler is suspended in, as the host names it.
 pub const STORE_NAME: &str = "store";
 
-/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`].
+/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`],
+/// [`DELETE_STREAM`], [`RESUME`].
 pub const ACT: &str = "act";
 /// The field naming what an act was asked for.
 pub const ASKED: &str = "asked";
@@ -145,6 +147,10 @@ pub const ASKED: &str = "asked";
 pub const CATCH_UP: &str = "catch_up";
 /// Dead letters put back ([`Kernel::put_back`](crate::Kernel::put_back)).
 pub const PUT_BACK: &str = "put_back";
+/// A stream deleted ([`Kernel::delete_stream`](crate::Kernel::delete_stream)).
+pub const DELETE_STREAM: &str = "delete_stream";
+/// A suspension lifted ([`Kernel::resume`](crate::Kernel::resume)).
+pub const RESUME: &str = "resume";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
@@ -304,6 +310,19 @@ pub(crate) fn command_not_taken(command: &Identified, failure: &dyn Diagnostic) 
         command_id = %command.command_id(),
         reason = %failure.code(),
         "a command to a stream that is over",
+    );
+}
+
+/// `delete`, an event handler's, that this build is not made to do.
+pub(crate) fn delete_not_sent(delete: &Identified) {
+    let reason = angzarr_proto::v1::AngzarrReason::PurgeNotEnabled.as_str_name();
+    tracing::warn!(
+        target: COMMAND,
+        stream = %cover_text(delete.cover()),
+        command_type = %type_name(&delete.payload().type_url),
+        command_id = %delete.command_id(),
+        reason,
+        "a delete, in a build that deletes nothing",
     );
 }
 

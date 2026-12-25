@@ -19,7 +19,7 @@ use std::num::NonZeroU32;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 
-use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage};
 use angzarr_ports::contract::runtime_store as suite;
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
@@ -324,8 +324,13 @@ impl DeadLetterStore for Kept {
 }
 
 impl Purge for Kept {
-    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
-        let deleted = self.events.purge(stream, expected).await?;
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        let deleted = self.events.purge(stream, expected, meta).await?;
         if self.is(Bug::PurgeLifts) {
             self.suspensions.lock().unwrap().clear();
         }

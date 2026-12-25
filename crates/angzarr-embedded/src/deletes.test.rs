@@ -1,0 +1,334 @@
+//! A stream's delete, through the kernel: what the mark says, and what is left.
+
+use std::sync::Arc;
+
+use crate::angzarr_router::error::Code;
+use crate::toys::prelude::*;
+use crate::toys::{at, cover, opened, registry, sref};
+use crate::v1::DeleteStreamRequest;
+use crate::{log, Failure, Kernel, KernelError, Malformed, Settings};
+
+/// The account 1 with its two events, and a kernel over `settings`' of them.
+fn kept(settings: impl FnOnce(Settings) -> Settings) -> (MemoryStore, Kernel) {
+    let registry = Arc::new(registry());
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    (store, Kernel::new(settings(Settings::new(registry))))
+}
+
+/// Why (editions are parked, ruling 440): nothing is there of a trial, and
+/// "0 removed" would say that it is gone. In every build.
+#[test]
+fn a_purge_of_a_stream_of_an_edition_is_refused() {
+    let (store, kernel) = kept(|settings| settings);
+    let edition = "what-if".to_string();
+    let stream = crate::v1::Cover {
+        edition: Some(edition.clone()),
+        ..cover("account", 1)
+    };
+    let purged = kernel.purge(&store, sref(&stream), 0, &at(40)).ready();
+    let unknown = Malformed::UnknownEdition { edition };
+    assert_eq!(
+        purged,
+        Err(Failure::Kernel(KernelError::Malformed(unknown)))
+    );
+}
+
+/// A person's request, `id` its own, for the account 1 to go.
+fn asks(id: u8) -> DeleteStreamRequest {
+    DeleteStreamRequest {
+        stream: Some(cover("account", 1)),
+        request_id: Some(crate::v1::Uuid::from_bytes([id; 16])),
+        ..DeleteStreamRequest::default()
+    }
+}
+
+/// Why (C-2281, C-2257, ruling 440): a request that does not say who asks for
+/// what, one for a stream that is not kept here, one for a trial, and one whose
+/// answer is to wait for handlers, which is not built, each remove nothing. In
+/// every build.
+#[test]
+fn a_request_that_is_wrong_removes_nothing_and_says_what_is() {
+    let (store, kernel) = kept(|settings| settings);
+    let before = pages(&store, &cover("account", 1));
+    let short = Some(crate::v1::Uuid {
+        value: vec![1, 2].into(),
+    });
+    let of = |cover: crate::v1::Cover| DeleteStreamRequest {
+        stream: Some(cover),
+        ..asks(9)
+    };
+    let malformed = "angzarr-embedded-malformed-delete";
+    let rows = [
+        (
+            DeleteStreamRequest {
+                request_id: None,
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "request_id"),
+        ),
+        (
+            DeleteStreamRequest {
+                request_id: short.clone(),
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "request_id"),
+        ),
+        (
+            DeleteStreamRequest {
+                correlation_id: short.clone(),
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "correlation_id"),
+        ),
+        (
+            DeleteStreamRequest {
+                stream: None,
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "stream"),
+        ),
+        (
+            of(crate::v1::Cover {
+                root: short,
+                ..cover("account", 1)
+            }),
+            (Code::InvalidArgument, malformed, "stream"),
+        ),
+        (
+            of(crate::v1::Cover {
+                edition: Some("what-if".to_string()),
+                ..cover("account", 1)
+            }),
+            (
+                Code::InvalidArgument,
+                "angzarr-embedded-malformed-unknown-edition",
+                "",
+            ),
+        ),
+        (
+            of(cover("nobodys", 1)),
+            (
+                Code::InvalidArgument,
+                "angzarr-embedded-malformed-unknown-aggregate",
+                "",
+            ),
+        ),
+        (
+            DeleteStreamRequest {
+                handlers: vec!["OrderSummary".to_string()],
+                ..asks(9)
+            },
+            (
+                Code::Unimplemented,
+                "angzarr-embedded-delete-waits-unwritten",
+                "",
+            ),
+        ),
+    ];
+    for (request, (code, key, field)) in rows {
+        let refused = kernel.delete_stream(&store, &request).ready();
+        let refused = refused.expect_err(field);
+        assert_eq!((refused.code, &*refused.key), (code, key), "{request:?}");
+        let named = refused.args.get("field").map_or("", |field| field);
+        assert_eq!(named, field, "{request:?}");
+        assert_eq!(pages(&store, &cover("account", 1)), before);
+    }
+}
+
+#[cfg(feature = "purge")]
+mod deleted {
+    use super::*;
+    use crate::v1::{event_meta::Causation, EventMeta, RequestCause, Sequence, Uuid};
+    use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
+
+    /// Why (C-1722): one call deletes one stream, and only the one that the
+    /// caller expected; asked again, whatever it expects, it is deleted.
+    #[test]
+    fn a_stream_is_deleted_unless_it_has_moved_on_or_never_was() {
+        let (store, kernel) = kept(|settings| settings);
+        let stream = cover("account", 1);
+        let before = pages(&store, &stream);
+        let expecting = |expected| DeleteStreamRequest {
+            expected_sequence: Some(Sequence::at(expected)),
+            ..asks(7)
+        };
+        let answered = |request: &DeleteStreamRequest| {
+            let answer = kernel.delete_stream(&store, request).ready();
+            answer.expect("answered").outcome.expect("an outcome")
+        };
+
+        let Outcome::MovedOn(moved) = answered(&expecting(1)) else {
+            panic!("it has moved on");
+        };
+        assert_eq!(moved.next_sequence, Some(Sequence::at(2)));
+        assert_eq!(pages(&store, &stream), before);
+
+        assert!(matches!(answered(&expecting(2)), Outcome::Deleted(_)));
+        let left = pages(&store, &stream);
+        assert_eq!(left.len(), 1, "the mark");
+        for again in [asks(8), expecting(2), expecting(5)] {
+            assert!(matches!(answered(&again), Outcome::Deleted(_)));
+            assert_eq!(pages(&store, &stream), left, "one mark, the first");
+        }
+
+        let never = DeleteStreamRequest {
+            stream: Some(cover("account", 9)),
+            ..asks(7)
+        };
+        assert!(matches!(answered(&never), Outcome::NoSuchStream(_)));
+        assert_eq!(pages(&store, &cover("account", 9)), []);
+    }
+
+    /// Why (C-1903): who looks for a stream that is gone finds in the log that
+    /// it was deleted on request, and what every other request came to.
+    #[test]
+    fn each_request_is_told_in_the_log_once() {
+        let (store, kernel) = kept(|settings| settings);
+        let logged = crate::testing::Logged::new();
+        let unnamed = DeleteStreamRequest {
+            request_id: None,
+            ..asks(7)
+        };
+        for request in [unnamed, asks(7)] {
+            let call = kernel.delete_stream(&store, &request);
+            let _answered = logged.during(call).ready();
+        }
+        let acts = logged.of(log::ACTS);
+        let said = |field| -> Vec<_> { acts.iter().map(|act| act.field(field)).collect() };
+        assert_eq!(said(log::ACT), [Some(log::DELETE_STREAM); 2]);
+        let malformed = "angzarr-embedded-malformed-delete";
+        assert_eq!(said(log::OUTCOME), [Some(malformed), Some("deleted: 1")]);
+        let asked = crate::error::cover_text(&cover("account", 1));
+        assert_eq!(said(log::ASKED), [Some(&*asked); 2]);
+    }
+
+    /// Why (C-2280): the request is the delete's cause, by the id that its
+    /// caller gave it, and what follows carries the correlation it asked for,
+    /// else that id.
+    #[test]
+    fn a_persons_delete_names_its_request_and_carries_its_correlation() {
+        let other = Uuid::from_bytes([4; 16]);
+        for (asked, carried) in [
+            (None, Uuid::from_bytes([3; 16])),
+            (Some(other.clone()), other),
+        ] {
+            let (store, kernel) = kept(|settings| settings);
+            let request = DeleteStreamRequest {
+                correlation_id: asked,
+                ..asks(3)
+            };
+            let answer = kernel.delete_stream(&store, &request).ready();
+            answer.expect("deleted");
+            let mark = pages(&store, &cover("account", 1)).remove(0);
+            let meta = mark.meta.expect("meta");
+            assert_eq!(meta.correlation_id, Some(carried));
+            let request_id = request.request_id;
+            let request = Causation::Request(RequestCause { request_id });
+            assert_eq!(meta.causation, Some(request));
+            assert_eq!(meta.rules_version, "");
+        }
+    }
+
+    /// Why: a stream on which something is recorded each time it is to go must
+    /// not hold its caller for ever, and nothing may say that it is gone.
+    #[test]
+    fn a_delete_that_always_loses_the_race_is_given_up() {
+        let (store, kernel) = kept(|settings| settings);
+        let store = angzarr_ports::faulty::FaultyStore::new(store);
+        store.fail(std::iter::repeat_n(
+            angzarr_ports::faulty::Fault::Conflict,
+            1000,
+        ));
+        let refused = kernel.delete_stream(&store, &asks(7)).ready();
+        let refused = refused.expect_err("given up");
+        assert_eq!(refused.key, "ANGZARR_REASON_RETRY_CAP_EXHAUSTED");
+        assert_eq!(pages(store.inner(), &cover("account", 1)).len(), 2);
+    }
+
+    /// Why (C-2280): whoever finds a stream gone asks who had it deleted, and
+    /// when. The application's own purge is a request of its own: the mark names
+    /// it as its cause, carries it as its correlation, and names no version of
+    /// the business logic, which decided nothing.
+    #[test]
+    fn the_mark_says_what_the_delete_was_asked_by_and_when() {
+        let (store, kernel) = kept(|settings| settings);
+        let stream = cover("account", 1);
+        let sampled = at(40);
+        let purged = kernel.purge(&store, sref(&stream), 2, &sampled).ready();
+        assert_eq!(purged, Ok(2));
+        let request = || Some(sampled.command_id.clone());
+        let meta = EventMeta {
+            causation: Some(Causation::Request(RequestCause {
+                request_id: request(),
+            })),
+            correlation_id: request(),
+            recorded_at: Some(sampled.now),
+            rules_version: String::new(),
+        };
+        let mark = angzarr_ports::tombstone::page(2, meta);
+        assert_eq!(pages(&store, &stream), [mark]);
+    }
+
+    /// Why (EventMeta.recorded_at): a stream's times never go back, whatever the
+    /// clock of the one who deletes it reads.
+    #[test]
+    fn the_mark_is_recorded_no_earlier_than_the_event_before_it() {
+        let (store, kernel) = kept(|settings| settings);
+        let stream = cover("account", 1);
+        let times = || {
+            let last = pages(&store, &stream).pop().expect("an event");
+            last.meta.expect("meta").recorded_at
+        };
+        let last = times();
+        let purged = kernel.purge(&store, sref(&stream), 2, &at(-5)).ready();
+        assert_eq!(purged, Ok(2));
+        assert_eq!(times(), last);
+    }
+
+    /// Why (the bus's "Deletes"): a state kept in memory is made of the events
+    /// that were to go, and a broker's readers are told of the delete as of any
+    /// event.
+    #[test]
+    fn what_memory_kept_of_the_stream_goes_and_the_mark_is_published() {
+        let cache = crate::StateCache::new(64 * 1024);
+        let published = Arc::new(Published::default());
+        let (store, kernel) = kept(|settings| {
+            let settings = settings.state_cache(cache.clone());
+            settings.publish_to(published.clone())
+        });
+        let stream = cover("account", 1);
+        let state = angzarr_ports::contract::snapshot(1, "v2");
+        cache.put(&stream, &state);
+        let purged = kernel.purge(&store, sref(&stream), 2, &at(40)).ready();
+        assert_eq!(purged, Ok(2));
+        assert_eq!(cache.held(), 0);
+        assert_eq!(
+            *published.0.lock().unwrap(),
+            [(stream, pages(&store, &cover("account", 1)))]
+        );
+    }
+
+    /// A broker that keeps what it is given.
+    #[derive(Default)]
+    struct Published(std::sync::Mutex<Vec<(crate::v1::Cover, Vec<crate::v1::EventPage>)>>);
+
+    impl angzarr_bus::Publish for Published {
+        type Error = crate::toys::BrokerDown;
+
+        fn publish<'a>(
+            &'a self,
+            stream: &'a crate::v1::Cover,
+            pages: &'a [angzarr_ports::Page],
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a
+        {
+            let pages = pages
+                .iter()
+                .map(|page| page.encoded(&angzarr_ports::Opaque));
+            let pages: Result<Vec<_>, _> = pages.collect();
+            let published = (stream.clone(), pages.expect("encoded"));
+            self.0.lock().unwrap().push(published);
+            std::future::ready(Ok(()))
+        }
+    }
+}

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{
     dead_letter_failure, AngzarrDeadLetter, ComponentKind, Cover, DeadLetterFailure, Diagnostic,
-    EventBook, EventPage, Sequence, Snapshot,
+    EventBook, EventMeta, EventPage, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
 use prost_types::Timestamp;
@@ -489,7 +489,8 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 /// letters about it ([`DeadLetterStore`]) and every reactor's state on it
 /// ([`Write::reactor_state`]), and keep the stream: ONE
 /// tombstone ([`crate::tombstone`]) is appended at its next sequence, so
-/// sequence numbers never restart and a later write continues after it. A
+/// sequence numbers never restart; a coordinator refuses every later
+/// command and fact to the stream, while a store takes a write after it. A
 /// stream is dense from 0, or from its latest tombstone; a purged stream
 /// stays listed, and one whose last event is a tombstone is destroyed.
 /// Readers fold the tombstone as an ordinary event: an aggregate's state is
@@ -524,12 +525,14 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 ///
 /// Answers how many events it removed (a tombstone is no event: a purge of
 /// a stream with nothing after its last tombstone answers 0 and changes
-/// nothing).
+/// nothing). The tombstone carries `meta`, the delete's own, and its command
+/// id is found on the stream, as any event's is.
 pub trait Purge: MaybeSend + MaybeSync {
     fn purge(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
+        meta: &EventMeta,
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
@@ -539,8 +542,9 @@ impl<T: Purge + ?Sized> Purge for Arc<T> {
         &self,
         stream: StreamRef<'_>,
         expected: u64,
+        meta: &EventMeta,
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).purge(stream, expected)
+        (**self).purge(stream, expected, meta)
     }
 }
 

@@ -21,7 +21,9 @@ use std::sync::Arc;
 use angzarr_ports::Codec;
 use angzarr_proto::v1::ComponentDescriptor;
 use angzarr_proto::v1::{ComponentKind, ReactorDescriptor, RefusedCommand};
-use angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService;
+use angzarr_proto_transport_distributed::v1::{
+    CommandHandlerCoordinatorService, StreamAdminService,
+};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb::{
     self, CommandHandlerService, IngesterService, PolicyService, ProjectorService, ReactorService,
@@ -158,7 +160,7 @@ pub struct Registry {
     handlers: BTreeMap<String, Handler>,
     /// The aggregates whose streams a coordinator elsewhere owns, by name
     /// ([`Registry::remote`]): never one of `handlers`.
-    remotes: BTreeMap<String, Box<dyn CommandHandlerCoordinatorService>>,
+    remotes: BTreeMap<String, Elsewhere>,
     /// The registered policies, in registration order: the one list.
     policies: Vec<PolicyEntry>,
     projectors: Vec<ProjectorEntry>,
@@ -747,14 +749,21 @@ impl Registry {
     /// policy or projector here handles
     /// ([`Misconfigured::RemoteSource`]), whichever registered first: a
     /// remote aggregate stays remote, its events never here.
+    ///
+    /// `admin` is that process's `StreamAdminService`: a delete of one of its
+    /// streams that a policy or a reactor here answers goes to it.
     pub fn remote(
         &mut self,
         aggregate: &str,
         coordinator: impl CommandHandlerCoordinatorService + 'static,
+        admin: impl StreamAdminService + 'static,
     ) -> Result<&mut Self, Misconfigured> {
         self.catalog.list_remote(aggregate)?;
-        self.remotes
-            .insert(aggregate.to_string(), Box::new(coordinator));
+        let elsewhere = Elsewhere {
+            coordinator: Box::new(coordinator),
+            admin: Box::new(admin),
+        };
+        self.remotes.insert(aggregate.to_string(), elsewhere);
         Ok(self)
     }
 
@@ -764,8 +773,20 @@ impl Registry {
         &self,
         aggregate: &str,
     ) -> Option<&dyn CommandHandlerCoordinatorService> {
-        self.remotes.get(aggregate).map(|elsewhere| &**elsewhere)
+        (self.remotes.get(aggregate)).map(|elsewhere| &*elsewhere.coordinator)
     }
+
+    /// What deletes `aggregate`'s streams, where it is elsewhere
+    /// ([`Registry::remote`]).
+    pub(crate) fn remote_admin(&self, aggregate: &str) -> Option<&dyn StreamAdminService> {
+        (self.remotes.get(aggregate)).map(|elsewhere| &*elsewhere.admin)
+    }
+}
+
+/// The process that has an aggregate's streams, as it is called.
+struct Elsewhere {
+    coordinator: Box<dyn CommandHandlerCoordinatorService>,
+    admin: Box<dyn StreamAdminService>,
 }
 
 /// What [`Registry::check`] did not check.

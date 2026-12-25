@@ -309,6 +309,17 @@ impl EventStore for Faulted {
     }
 }
 
+impl angzarr_ports::Purge for Faulted {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &crate::v1::EventMeta,
+    ) -> Result<u64, StoreError> {
+        self.inner.purge(stream, expected, meta).await
+    }
+}
+
 impl SnapshotStore for Faulted {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.inner.read_snapshot(stream).await

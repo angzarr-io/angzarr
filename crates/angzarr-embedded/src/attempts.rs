@@ -40,6 +40,14 @@ pub(crate) enum Ended {
 }
 
 impl Ended {
+    /// `failed`, if any, and `met`, together.
+    pub(crate) fn with(failed: Option<Ended>, met: Ended) -> Ended {
+        match failed {
+            None => met,
+            Some(before) => before.and(met),
+        }
+    }
+
     /// This and `other`, of two messages the one event led to: what is away is
     /// told over any failure, and failures are added up.
     pub(crate) fn and(self, other: Ended) -> Ended {

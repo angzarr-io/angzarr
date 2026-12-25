@@ -396,7 +396,10 @@ fn folds_observe_the_run_cover_and_page_sequence() {
 /// A run of `before` events, a tombstone, then `after` events, numbered.
 fn purged_run(before: usize, after: usize) -> Vec<pb::EventPage> {
     let mut pages = cover_pages("order", before);
-    pages.push(angzarr_ports::tombstone::page(before as u64));
+    pages.push(angzarr_ports::tombstone::page(
+        before as u64,
+        Default::default(),
+    ));
     pages.extend(cover_pages("order", after));
     for (seq, page) in pages.iter_mut().enumerate() {
         page.sequence = Some(pb::Sequence::at(seq as u64));
@@ -421,7 +424,7 @@ fn a_tombstone_resets_the_projection_before_what_follows_folds() {
 #[test]
 fn the_latest_of_several_tombstones_resets() {
     let mut pages = purged_run(2, 1);
-    pages.push(angzarr_ports::tombstone::page(4));
+    pages.push(angzarr_ports::tombstone::page(4, Default::default()));
     pages.extend(cover_pages("order", 3));
     let proj = counting_projector(None)
         .dispatch(&book("order", pages))
@@ -471,7 +474,10 @@ fn a_projector_with_no_handler_for_an_end_fails_unimplemented() {
         ..Default::default()
     };
     let ends = [
-        (tombstone_name(), angzarr_ports::tombstone::page(3)),
+        (
+            tombstone_name(),
+            angzarr_ports::tombstone::page(3, Default::default()),
+        ),
         (pb::StreamEnded::full_name(), ended),
     ];
     for (name, page) in ends {

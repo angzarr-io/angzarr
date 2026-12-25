@@ -9,18 +9,18 @@
 //! The operator's catch-up is the kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
 use std::future::Future as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitWait, DynRuntimeStore, EventStore, Follower, Head, ListStreams,
-    PositionKey, PositionStore, Processed, ReactorState, ReadStore, Slice, SnapshotStore, Uuid,
-    Write, WriteLockHook, Written,
+    PositionKey, PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore,
+    Uuid, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
-use angzarr_embedded::v1::{Cover, EventBook, EventPage, Snapshot};
+use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Snapshot};
 use angzarr_embedded::{
     CatchUpError, DeadLetterStore, EventHandlers, Letter, LetterId, OnTasks, StoreError, StreamRef,
 };
@@ -316,13 +316,28 @@ pub(crate) struct Yielding {
     store: MemoryStore,
     /// Its records of the handlers' dead letters cannot be reached.
     pub(crate) away: bool,
+    /// The streams it took a write to, or a purge of, in order.
+    pub(crate) written: Arc<Mutex<Vec<Cover>>>,
 }
 
 impl Yielding {
+    /// `result`, `stream` kept as written where it is a success.
+    fn keep<T>(
+        &self,
+        stream: Option<Cover>,
+        result: Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        if result.is_ok() {
+            self.written.lock().unwrap().extend(stream);
+        }
+        result
+    }
+
     pub(crate) fn over(store: &MemoryStore) -> Yielding {
         Yielding {
             store: store.clone(),
             away: false,
+            written: Arc::default(),
         }
     }
 }
@@ -344,10 +359,24 @@ impl DeadLetterStore for Yielding {
     }
 }
 
+impl Purge for Yielding {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        tokio::task::yield_now().await;
+        let purged = self.store.purge(stream, expected, meta).await;
+        self.keep(Some(stream.to_cover()), purged)
+    }
+}
+
 impl EventStore for Yielding {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
-        self.store.write(write).await
+        let stream = write.events.as_ref().map(|events| events.stream.to_cover());
+        self.keep(stream, self.store.write(write).await)
     }
 
     async fn read(
@@ -389,7 +418,8 @@ impl EventStore for Yielding {
         hook: &dyn WriteLockHook,
     ) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
-        self.store.write_hooked(write, hook).await
+        let stream = write.events.as_ref().map(|events| events.stream.to_cover());
+        self.keep(stream, self.store.write_hooked(write, hook).await)
     }
 
     fn runtime_store(&self) -> Option<&dyn DynRuntimeStore> {
@@ -498,7 +528,7 @@ fn fails_at(w: &mut Coordinator, name: String, sequence: u64, order: String) {
 }
 
 /// The catch-up, as the operator asks it.
-async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
+pub(crate) async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
     w.caught.inline = true;
     w.begin();
     let registry = Arc::new(w.registry());
@@ -560,7 +590,7 @@ async fn left_in_the_middle(
     handlers.shutdown(std::time::Duration::ZERO).await;
 }
 
-async fn asks_stream(w: &mut Coordinator, name: String, order: String) {
+pub(crate) async fn asks_stream(w: &mut Coordinator, name: String, order: String) {
     let cover = stream(w, "order", &order);
     asks_catch_up(w, &name, CatchUp::Stream(cover)).await;
 }
@@ -615,7 +645,7 @@ fn handed_nothing_of(w: &mut Coordinator, name: String, order: String) {
     );
 }
 
-fn the_caught(w: &Coordinator) -> &[StreamCatchUp] {
+pub(crate) fn the_caught(w: &Coordinator) -> &[StreamCatchUp] {
     let caught = w.caught.caught.as_ref().expect("a catch-up");
     caught.as_ref().expect("the catch-up is answered")
 }
@@ -672,7 +702,12 @@ fn refused(w: &mut Coordinator, status: String, reason: String) {
         assert_eq!((error.code, &*error.key), (status, &*reason));
         return;
     }
-    let caught = w.caught.caught.as_ref().expect("a catch-up");
+    let Some(caught) = w.caught.caught.as_ref() else {
+        let answer = w.answer();
+        assert_eq!(answer.status(), Some(status), "{answer:?}");
+        assert_eq!(answer.reason(), Some(&*reason), "{answer:?}");
+        return;
+    };
     let error = caught.as_ref().expect_err("the call is refused");
     assert_eq!(error.code(), reason, "{error:?}");
     assert_eq!(error.status(), status, "{error:?}");

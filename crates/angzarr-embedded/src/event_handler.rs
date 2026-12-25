@@ -27,7 +27,9 @@ use std::sync::Arc;
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{tombstone, BoxFuture, Codec, FailedEvent, Message, Opaque, Page, Write};
+use angzarr_ports::{
+    tombstone, BoxFuture, Codec, FailedEvent, Message, Opaque, Page, Purge, Write,
+};
 use angzarr_proto::v1::{ComponentKind, Cover, EventBook, EventPage};
 use angzarr_router::cpb::ProjectResponse;
 use angzarr_router::error::{Code, CodedError};
@@ -46,9 +48,17 @@ use super::store::{Store, StoreError};
 use super::suspension;
 use crate::DiagnosticToWire;
 
-/// What a handler answered a book: a projector's answer, for the caller that
-/// waits for it; none from any other handler, and where nothing was handed.
-pub type Answered = Option<ProjectResponse>;
+/// What a handler answered a book, for the caller that waits for it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answered {
+    /// A projector's answer.
+    Projected(ProjectResponse),
+    /// The stream was deleted, and the delete is what it was handed: no event
+    /// that was recorded before it (ruling 431).
+    Deleted,
+    /// Any other handler's, and a projector's that was handed nothing.
+    Nothing,
+}
 
 /// What an event handler tells its host of ([`EventHandler::telling`]):
 /// each event that failed, and that it is suspended.
@@ -71,7 +81,7 @@ enum Receives {
     Reacts(PolicyEntry),
 }
 
-impl<S: Store + 'static> EventHandler<S> {
+impl<S: Store + Purge + 'static> EventHandler<S> {
     /// Every event handler `kernel`'s registry holds, over `store`: each to
     /// be started on a hub of its own, under its [`name`](Self::name), with
     /// its [`positions`](Self::positions).
@@ -198,6 +208,10 @@ impl<S: Store + 'static> EventHandler<S> {
                 Ok(false) => return Handled::Moved,
                 Ok(true) => {
                     let next = book.next();
+                    let answer = match tombstone::is(&stored) {
+                        true => Answered::Deleted,
+                        false => answer,
+                    };
                     return Handled::To { next, answer };
                 }
             },
@@ -294,13 +308,14 @@ impl<S: Store + 'static> EventHandler<S> {
                 .as_ref()
                 .filter(|book| !book.pages.is_empty());
             let Some(events) = events else {
-                return Ok(None);
+                return Ok(Answered::Nothing);
             };
             let left = book.left(self.kernel.time().now());
             let handed = handed(events, (attempts.sequence, typed));
             let work = || route::handing(handed, || projector.service().project(&request, left));
             let answered = route::guarded(work).await;
-            (answered.map(Some)).map_err(|error| KernelError::Router(route::from_handler(error)))
+            (answered.map(Answered::Projected))
+                .map_err(|error| KernelError::Router(route::from_handler(error)))
         };
         attempts.trying(project).await
     }
@@ -315,7 +330,7 @@ impl<S: Store + 'static> EventHandler<S> {
         let sampled = Sampled::at(self.kernel.time());
         let at = (attempts.stream, stored, typed);
         let step = (self.kernel).react_served(&*self.store, policy, at, (&sampled, attempts));
-        step.await.map(|()| None)
+        step.await.map(|()| Answered::Nothing)
     }
 }
 
@@ -335,7 +350,7 @@ impl Receives {
     }
 }
 
-impl<S: Store + 'static> Handler for EventHandler<S> {
+impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
     type Answer = Answered;
 
     fn wants(&self, stream: &Cover) -> bool {
@@ -408,7 +423,7 @@ impl Diagnostic for StoppedUnwritable {
 }
 
 /// `error` as a coordinator answers it, else its reason under its status.
-fn coded(error: &KernelError) -> CodedError {
+pub(crate) fn coded(error: &KernelError) -> CodedError {
     error.as_coded().unwrap_or_else(|| {
         let fault = fault_of_kernel(error);
         CodedError::from_diagnostic(

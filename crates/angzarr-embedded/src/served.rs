@@ -21,7 +21,7 @@ impl Kernel {
     /// it is handed again, the same messages are sent under the same ids, and
     /// a target that has one answers it as it did. A stop between a target's
     /// answer and the position's write comes to the same.
-    pub(crate) async fn react_served<S: Store>(
+    pub(crate) async fn react_served<S: Store + Purge>(
         &self,
         store: &S,
         policy: &PolicyEntry,
@@ -75,6 +75,11 @@ mod tests;
 #[cfg(test)]
 #[path = "direct.test.rs"]
 mod direct_tests;
+
+// A delete that a policy sends.
+#[cfg(test)]
+#[path = "answered_deletes.test.rs"]
+mod answered_deletes_tests;
 
 // A few tries, and then the event is left until its stream is looked at again.
 #[cfg(test)]

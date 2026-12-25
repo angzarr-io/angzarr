@@ -419,10 +419,13 @@ async fn every_kind_of_commit_is_pushed() {
     put_snapshot(&store, s, &snapshot(0, "v1")).await.unwrap();
     assert!(resolved(&mut wait), "a snapshot");
     let mut wait = store.next_commit();
-    store.purge(s, 1).await.unwrap();
+    store.purge(s, 1, &Default::default()).await.unwrap();
     assert!(resolved(&mut wait), "a purge");
     let mut wait = store.next_commit();
-    assert!(store.purge(s, 7).await.is_err(), "a stale purge is refused");
+    assert!(
+        store.purge(s, 7, &Default::default()).await.is_err(),
+        "a stale purge is refused"
+    );
     assert!(!resolved(&mut wait), "and pushes nothing");
 }
 
@@ -2259,7 +2262,10 @@ async fn a_purge_where_it_is_not_enabled_sends_no_statement() {
         .await
         .unwrap();
     let before = store.round_trips();
-    assert_eq!(store.purge(s, 2).await, Err(StoreError::PurgeNotEnabled));
+    assert_eq!(
+        store.purge(s, 2, &Default::default()).await,
+        Err(StoreError::PurgeNotEnabled)
+    );
     assert_eq!(store.round_trips(), before, "no statement sent");
     assert_eq!(pages(&store, s).await, [page(0, 1), page(1, 2)]);
 }
@@ -2309,7 +2315,7 @@ async fn a_purge_that_fails_part_way_deletes_nothing() {
     let path = database();
     let s = stream(1);
     let store = refusing_to_delete_snapshots(&path, s).await;
-    let purged = store.purge(s, 2).await;
+    let purged = store.purge(s, 2, &Default::default()).await;
     assert_eq!(
         purged.as_ref().map_err(code),
         Err(Some(code!("unavailable"))),
@@ -2355,14 +2361,15 @@ async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
     let writing = inserting(&path, &page(1, 2)).await;
 
     let hasty = impatient(&path).await;
-    let refused = hasty.purge(s, read).await;
+    let refused = hasty.purge(s, read, &Default::default()).await;
     assert_eq!(
         refused.as_ref().map_err(code),
         Err(Some(code!("unavailable"))),
         "{refused:?}"
     );
 
-    let (purged, ()) = tokio::join!(purger.purge(s, read), async {
+    let meta = Default::default();
+    let (purged, ()) = tokio::join!(purger.purge(s, read, &meta), async {
         pause(Duration::from_millis(20)).await;
         end(writing, true).await
     });
@@ -2373,7 +2380,11 @@ async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
     );
     assert_eq!(pages(&writer, s).await, [page(0, 1), page(1, 2)]);
     assert_eq!(writer.covers("tasks").await, Ok(covers(&[s])));
-    assert_eq!(purger.purge(s, 2).await, Ok(2), "re-read, purged");
+    assert_eq!(
+        purger.purge(s, 2, &Default::default()).await,
+        Ok(2),
+        "re-read, purged"
+    );
     assert_eq!(
         writer.covers("tasks").await,
         Ok(covers(&[s])),
@@ -2486,7 +2497,10 @@ async fn a_read_outside_a_unit_is_one_moment_across_a_purge() {
             )
             .await
             .unwrap();
-            writer.purge(stream(1), head + 2).await.unwrap();
+            writer
+                .purge(stream(1), head + 2, &Default::default())
+                .await
+                .unwrap();
         }
     })
     .await;
@@ -2599,7 +2613,7 @@ async fn a_writer_waits_on_no_open_read_unit() {
         let mut first = writable_reader.begin_read().await.unwrap();
         let mut second = read_only_reader.begin_read().await.unwrap();
         assert_eq!(append(&hasty, s, 0, &[page(0, 1)]).await, Ok(1));
-        assert_eq!(hasty.purge(s, 1).await, Ok(1));
+        assert_eq!(hasty.purge(s, 1, &Default::default()).await, Ok(1));
         assert_eq!(first.covers("tasks").await, Ok(vec![]));
         assert_eq!(second.read(s, 0, None).await, Ok(Slice::default()));
     }
@@ -2798,7 +2812,7 @@ fn every_open_is_a_send_future() {
 fn every_purge_is_a_send_future() {
     drop(send(async {
         let store = open_in_memory().await?;
-        store.purge(stream(1), 0).await
+        store.purge(stream(1), 0, &Default::default()).await
     }));
 }
 

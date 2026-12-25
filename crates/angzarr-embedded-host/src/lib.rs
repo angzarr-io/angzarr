@@ -109,7 +109,7 @@ pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
 };
-pub use coordinator::RemoteCoordinator;
+pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use error::{Embedded, HostError};
 pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
 pub use output::{ChildOutput, Route, Stream, ToStderr};

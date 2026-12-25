@@ -214,7 +214,10 @@ fn a_delete_nothing_is_written_for_fails_its_policys_catch_up() {
     crate::testing::mark(&store, "bookkeeping", crate::toys::sref(&account), 2)
         .ready()
         .unwrap();
-    store.purge(crate::toys::sref(&account), 2).ready().unwrap();
+    store
+        .purge(crate::toys::sref(&account), 2, &Default::default())
+        .ready()
+        .unwrap();
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     let scope = Scope::Stream(account.clone());
     let caught = (kernel.catch_up(&store, "bookkeeping", scope)).ready();

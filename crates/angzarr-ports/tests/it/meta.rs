@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use angzarr_ports::angzarr_proto::ids::external_fact_id;
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::fact_cause;
-use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Sequence, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Sequence, Snapshot};
 use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
@@ -138,6 +138,9 @@ enum Bug {
     #[cfg(feature = "purge")]
     /// A purge keeps the snapshot.
     PurgeKeepsSnapshot,
+    #[cfg(feature = "purge")]
+    /// A purge's tombstone does not say what the delete was caused by.
+    PurgeKeepsNoMeta,
     #[cfg(feature = "purge")]
     /// A purge takes the stream's positions.
     PurgeTakesPositions,
@@ -1021,7 +1024,7 @@ impl EventStore for Broken {
             .bent_positions(write.owner, write.marks, stream.is_some())
             .await?;
         #[cfg(feature = "purge")]
-        let tombstone = angzarr_ports::tombstone::page(0);
+        let tombstone = angzarr_ports::tombstone::page(0, Default::default());
         let mut bent = Bent {
             owner,
             stream,
@@ -1258,7 +1261,9 @@ impl Broken {
                 // snapshot: the events and the positions.
                 let pages = self.inner.read(stream, 0, None).await?.pages;
                 let kept = self.positions_on(stream).await?;
-                self.inner.purge(stream, actual).await?;
+                self.inner
+                    .purge(stream, actual, &EventMeta::default())
+                    .await?;
                 (self
                     .inner
                     .write(Write::append(stream.aggregate, stream, 0, &pages)))
@@ -1273,18 +1278,28 @@ impl Broken {
 
 #[cfg(feature = "purge")]
 impl Purge for Broken {
-    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         if self.is(Bug::PurgeIsANoOp) {
             return Ok(self.inner.head(stream).await?.next_sequence);
         }
         let expected = self.purge_guard(stream, expected).await?;
+        let nothing = EventMeta::default();
+        let meta = match self.is(Bug::PurgeKeepsNoMeta) {
+            true => &nothing,
+            false => meta,
+        };
         let snapshot = self.inner.read_snapshot(stream).await?;
         let letters = self.listed().await?;
         let taken = match self.bug {
             Bug::PurgeTakesPositions => self.positions_on(stream).await?,
             _ => Vec::new(),
         };
-        let deleted = match self.inner.purge(stream, expected).await {
+        let deleted = match self.inner.purge(stream, expected, meta).await {
             Err(refused @ StoreError::Conflict { actual, .. }) => {
                 self.taken_despite_refusal(stream, actual).await?;
                 return Err(refused);
@@ -1319,11 +1334,16 @@ impl Purge for Broken {
 /// everything; each bug lies about it or changes what it was to keep.
 #[cfg(not(feature = "purge"))]
 impl Purge for Broken {
-    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         match self.bug {
             Bug::UnenabledPurgeAnswers => return Ok(0),
             Bug::UnenabledPurgeAppends => {
-                let tombstone = [angzarr_ports::tombstone::page(expected)];
+                let tombstone = [angzarr_ports::tombstone::page(expected, Default::default())];
                 let write = Write::append(stream.aggregate, stream, expected, &tombstone);
                 self.inner.write(write).await?;
             }
@@ -1333,7 +1353,7 @@ impl Purge for Broken {
             }
             _ => {}
         }
-        self.inner.purge(stream, expected).await
+        self.inner.purge(stream, expected, meta).await
     }
 }
 
@@ -2393,6 +2413,7 @@ fn the_purge_checks_catch_what_a_purge_leaves() {
         a_purge_deletes_a_streams_events_snapshot_and_command_ids,
         broken,
         PurgeKeepsSnapshot,
+        PurgeKeepsNoMeta,
         PurgeIsANoOp,
     );
     #[cfg(feature = "purge")]

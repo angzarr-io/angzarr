@@ -15,6 +15,8 @@
 //!    [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable), and that
 //!    its state restores (the registry's check), below
 //!    the head, then the events after it),
+//!    refuse whatever a deleted stream is sent, FAILED_PRECONDITION
+//!    `ANGZARR_REASON_STREAM_PURGED`,
 //!    **then** look the command id up (the store's `find_command`), and
 //!    [`admit`] the input (deduplication by the events found, a marked
 //!    `(root)` on its own stream). Events found are answered
@@ -51,7 +53,7 @@ use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::Deadline;
 
-use angzarr_ports::Message;
+use angzarr_ports::{tombstone, Message};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::{
@@ -62,7 +64,7 @@ use prost_types::Timestamp;
 use super::aggregate::Aggregate;
 use super::catalog::Declares;
 use super::check::{Identified, Input, Malformed, Sampled};
-use super::error::{Failure, KernelError, UpcastError};
+use super::error::{cover_text, Failure, KernelError, UpcastError};
 use super::log;
 use super::payload::type_name;
 use super::registry::Registry;
@@ -243,6 +245,7 @@ pub(crate) async fn deduplicate<S: Store>(
     let loaded = read(port, registry, &command)
         .await
         .map_err(Failure::Kernel)?;
+    not_deleted(command.cover(), &loaded.history).map_err(Failure::Kernel)?;
     let recorded = port
         .find_command(command.cover(), command.command_id())
         .await
@@ -260,6 +263,23 @@ pub(crate) async fn deduplicate<S: Store>(
         }),
         Admitted::Dispatch => Ok(Deduplicated::Novel(Box::new(Novel { command, loaded }))),
     }
+}
+
+/// A deleted root is spent: its stream takes nothing more, whatever the input
+/// is, and also one it had before the delete (C-1316).
+fn not_deleted(stream: &Cover, history: &History) -> Result<(), KernelError> {
+    match history.pages.last().is_some_and(tombstone::is) {
+        true => Err(purged(stream)),
+        false => Ok(()),
+    }
+}
+
+/// `ANGZARR_REASON_STREAM_PURGED`: `stream` was deleted.
+pub(crate) fn purged(stream: &Cover) -> KernelError {
+    KernelError::Router(route::spec_coded(
+        AngzarrReason::StreamPurged,
+        [(args::STREAM.to_string(), cover_text(stream))],
+    ))
 }
 
 /// What admission decided.

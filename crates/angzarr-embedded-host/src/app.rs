@@ -83,17 +83,20 @@ use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
-use angzarr_embedded::v1::{CommandBook, Cover, EventPage, ReferenceBook};
+use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, EventPage, ReferenceBook};
 use angzarr_embedded::{
-    catch_up_unopened, known_edition, list_dead_letters, put_back_unopened, CatchUp, CatchUpError,
-    DeadLetterStore, EventStore, Failure, Handled, Kernel, KernelError, Observed, PutBack,
-    Registry, Sampled, Settings, StateCache, StoreError, StreamRef, Suspension,
+    catch_up_unopened, delete_unopened, known_edition, list_dead_letters, put_back_unopened,
+    resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore, Failure, Handled, Kernel,
+    KernelError, Observed, PutBack, Registry, Sampled, Settings, StateCache, StoreError, StreamRef,
+    Suspension,
 };
 use angzarr_embedded::{Answer, HandledSync};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
-use angzarr_proto_transport_distributed::v1::{ListDeadLettersRequest, ListDeadLettersResponse};
+use angzarr_proto_transport_distributed::v1::{
+    DeleteStreamResponse, ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest,
+};
 use angzarr_store_sqlite::SqliteStore;
 use tokio::sync::OnceCell;
 
@@ -284,6 +287,20 @@ impl<R: Stores> App<R> {
         open.kernel.put_back(store, which).await
     }
 
+    /// The one stream that `request` names deleted, in the store of `key`
+    /// ([`Kernel::delete_stream`]), its request an operator's or a handler's of
+    /// another process.
+    pub async fn delete_stream(
+        &self,
+        key: &R::Key,
+        request: &DeleteStreamRequest,
+    ) -> Result<DeleteStreamResponse, CodedError> {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| delete_unopened(request, cause))?;
+        let call = open.kernel.delete_stream(&*open.store, request);
+        off_worker(self.may_block, call).await
+    }
+
     /// `suspension` lifted, in process, from the event handler it names, in the
     /// store of `key` ([`Kernel::resume`]): what an operator does once the
     /// handler that angzarr suspended is repaired. It hands the handler nothing;
@@ -296,6 +313,22 @@ impl<R: Stores> App<R> {
     pub async fn resume(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
         let open = self.open_in(key).await?;
         open.kernel.resume(&*open.store, suspension).await
+    }
+
+    /// [`App::resume`] as an operator's request names the suspension
+    /// ([`Kernel::resume_suspension`]).
+    ///
+    /// # Errors
+    ///
+    /// The kernel's, and the store's that could not be opened.
+    pub async fn resume_suspension(
+        &self,
+        key: &R::Key,
+        request: &ResumeSuspensionRequest,
+    ) -> Result<(), CodedError> {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| resume_unopened(request, cause))?;
+        open.kernel.resume_suspension(&*open.store, request).await
     }
 
     /// Where the application's streams are kept.
@@ -399,10 +432,7 @@ impl<R: Stores> App<R> {
         cover: &Cover,
         expected: u64,
         sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>>
-    where
-        R::Store: angzarr_embedded::Purge,
-    {
+    ) -> Result<u64, Failure<Infallible>> {
         known_edition(cover).map_err(|e| Failure::Kernel(KernelError::Malformed(e)))?;
         self.purge_in_as_built(key, cover, expected, sampled).await
     }
@@ -417,15 +447,11 @@ impl<R: Stores> App<R> {
         cover: &Cover,
         expected: u64,
         sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>>
-    where
-        R::Store: angzarr_embedded::Purge,
-    {
+    ) -> Result<u64, Failure<Infallible>> {
         let stream =
             StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
         let open = self.open_in(key).await.map_err(unopened)?;
-        let store = open.store.inner();
-        let call = open.kernel.purge(store, stream, expected, sampled);
+        let call = open.kernel.purge(&*open.store, stream, expected, sampled);
         off_worker(self.may_block, call).await
     }
 
@@ -438,10 +464,7 @@ impl<R: Stores> App<R> {
         _cover: &Cover,
         _expected: u64,
         _sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>>
-    where
-        R::Store: angzarr_embedded::Purge,
-    {
+    ) -> Result<u64, Failure<Infallible>> {
         Err(Failure::Kernel(KernelError::Store(
             StoreError::PurgeNotEnabled,
         )))
@@ -628,10 +651,7 @@ impl<R: Stores<Key = ()>> App<R> {
         cover: &Cover,
         expected: u64,
         sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>>
-    where
-        R::Store: angzarr_embedded::Purge,
-    {
+    ) -> Result<u64, Failure<Infallible>> {
         self.purge_in(&(), cover, expected, sampled).await
     }
 
@@ -653,6 +673,7 @@ impl<R: Stores<Key = ()>> App<R> {
 impl<S> App<Arc<S>>
 where
     S: angzarr_embedded::Store
+        + angzarr_embedded::Purge
         + angzarr_embedded::CommitNotify
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams

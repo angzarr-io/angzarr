@@ -16,7 +16,9 @@ use tokio::sync::Barrier;
 
 use angzarr_store_sqlite::SqliteStore;
 
-use crate::angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
+use crate::angzarr_proto_transport_distributed::v1::{
+    CatchUpOutcome, ResumeSuspensionRequest, StreamCatchUp,
+};
 use crate::angzarr_router::aggregate::AggregateDispatch;
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
@@ -25,7 +27,7 @@ use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{
     away, bug, Books, Scripted, Tasks, World, POLICY, PROJECTOR, RETRY,
 };
-use crate::testing::to_end;
+use crate::testing::{to_end, Logged};
 use crate::toys::account::cmd;
 use crate::toys::prelude::*;
 use crate::toys::{
@@ -689,6 +691,81 @@ async fn a_streams_own_suspension_holds_it_after_the_whole_handlers_resume() {
     shop.world.deposit(1, 2).await;
     shop.quiet().await;
     assert_eq!(summary.handed(), of_account(1, [0, 1, 2]));
+}
+
+/// What a request to resume `component` names, on `stream` or on all of
+/// `aggregate`; with neither, the whole handler.
+fn resumes(component: &str, aggregate: &str, stream: Option<Cover>) -> ResumeSuspensionRequest {
+    ResumeSuspensionRequest {
+        component: component.to_string(),
+        aggregate: aggregate.to_string(),
+        stream,
+    }
+}
+
+/// Why (C-1903): an operator is told what became of his act, and each act,
+/// done or not, is one line of the log, or nobody can say later who let a
+/// broken handler go on. A request that names what cannot be suspended is
+/// refused by the field or the reason to mend, and lifts nothing.
+#[tokio::test(start_paused = true)]
+async fn a_resume_asked_for_is_answered_and_leaves_one_line() {
+    let shop = Shop::suspended(&Summary::broken(), 1).await;
+    let (kernel, store) = (&shop.world.kernel, &*shop.world.store);
+    let rootless = Cover {
+        root: None,
+        ..cover("account", 1)
+    };
+    let cases = [
+        (
+            resumes("", "", None),
+            "ANGZARR_REASON_SUSPENSION_REQUEST_INVALID",
+        ),
+        (
+            resumes(PROJECTOR, "", Some(rootless)),
+            "ANGZARR_REASON_SUSPENSION_REQUEST_INVALID",
+        ),
+        (
+            resumes("nobody", "", None),
+            "ANGZARR_REASON_COMPONENT_NOT_FOUND",
+        ),
+        (
+            resumes(PROJECTOR, "shipping", None),
+            "ANGZARR_REASON_SUSPENSION_SCOPE_UNREAD",
+        ),
+        (
+            resumes(PROJECTOR, "account", None),
+            "ANGZARR_REASON_SUSPENSION_NOT_FOUND",
+        ),
+        (
+            resumes(PROJECTOR, "", Some(cover("account", 1))),
+            "ANGZARR_REASON_SUSPENSION_NOT_FOUND",
+        ),
+    ];
+    for (request, reason) in cases {
+        let logged = Logged::new();
+        let answered = logged.during(kernel.resume_suspension(store, &request));
+        let refused = answered.await.expect_err(reason);
+        assert_eq!(refused.key, reason, "{request:?}");
+        assert_eq!(acts(&logged), [("resume".to_string(), reason.to_string())]);
+        assert!(shop.is_suspended(PROJECTOR).await, "{request:?}");
+    }
+    let whole = resumes(PROJECTOR, "", None);
+    for outcome in ["resumed: 1", "ANGZARR_REASON_SUSPENSION_NOT_FOUND"] {
+        let logged = Logged::new();
+        let answered = logged.during(kernel.resume_suspension(store, &whole)).await;
+        assert_eq!(answered.is_ok(), outcome == "resumed: 1");
+        assert_eq!(acts(&logged), [("resume".to_string(), outcome.to_string())]);
+        assert!(!shop.is_suspended(PROJECTOR).await);
+    }
+}
+
+/// Each operator's act that was logged, and its outcome.
+fn acts(logged: &Logged) -> Vec<(String, String)> {
+    let lines = logged.of(crate::log::ACTS).into_iter().map(|line| {
+        let field = |name| line.field(name).unwrap_or_default().to_string();
+        (field(crate::log::ACT), field(crate::log::OUTCOME))
+    });
+    lines.collect()
 }
 
 /// Why (C-1905): that a corrected release runs, that events come, that a

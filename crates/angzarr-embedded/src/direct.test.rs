@@ -14,7 +14,10 @@ use std::time::Duration;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::BoxFuture;
+#[cfg(feature = "purge")]
+use angzarr_ports::Purge as _;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
+use prost::Name as _;
 
 use crate::angzarr_router::cpb::handle_response::Answer as Decision;
 use crate::angzarr_router::cpb::{self, CommandHandlerService, PolicyService};
@@ -25,8 +28,9 @@ use crate::event_handler::tests::{Clock, Scripted, View, PROJECTOR, RETRY};
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, emitting, policy_descriptor, recording, root, Named};
 use crate::v1::{
-    component_descriptor, AggregateDescriptor, CommandBook, ComponentDescriptor, Cover,
-    EventDescriptor, EventPage, RefusedCommand, Sequence, StateDescriptor, Uuid,
+    component_descriptor, handler_result, AggregateDescriptor, CommandBook, ComponentDescriptor,
+    Cover, DeleteStreamRequest, EventDescriptor, EventPage, RefusedCommand, Sequence,
+    StateDescriptor, Uuid,
 };
 use crate::{
     Any, CommandBookExt as _, EventHandlers, Kernel, OnRetryable, OnTasks, Registry, Settings,
@@ -50,7 +54,13 @@ fn name_of(aggregate: &str, kind: &str) -> String {
     format!("test.{aggregate}.v1.{kind}")
 }
 
+/// The value of a stream's delete, which holds none.
+pub(super) const GONE: u64 = u64::MAX;
+
 fn value_of(any: &Any) -> u64 {
+    if any.value.is_empty() {
+        return GONE;
+    }
     u64::from_be_bytes(any.value[..].try_into().expect("a value"))
 }
 
@@ -310,6 +320,12 @@ impl Rule {
         }
     }
 
+    /// It, declaring that it sends deletes.
+    pub(super) fn deleting(mut self) -> Rule {
+        self.sends.push(DeleteStreamRequest::full_name());
+        self
+    }
+
     /// What it makes of the one event of `events`.
     fn reacts_to(
         &self,
@@ -456,6 +472,19 @@ pub(super) fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     fact(Some(root(n)), message(aggregate, "Note", value))
 }
 
+/// The delete of `stream`, as [`Outputs::delete`](crate::Outputs::delete)
+/// answers one.
+pub(super) fn deletes(stream: Cover) -> cpb::Output {
+    let request = DeleteStreamRequest {
+        stream: Some(stream.clone()),
+        ..DeleteStreamRequest::default()
+    };
+    cpb::Output {
+        cover: Some(stream),
+        ..command(None, crate::payload::pack(&request))
+    }
+}
+
 /// A policy of the order that notes each of its events in stock 7.
 pub(super) fn noting() -> Rule {
     Rule::new((POLICY, "order"), |value, _| vec![notes("stock", 7, value)])
@@ -526,7 +555,11 @@ impl World {
         World::over(Registry::new(), OnRetryable::default().max_retries, rules)
     }
 
-    fn over(mut registry: Registry, retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
+    pub(super) fn over(
+        mut registry: Registry,
+        retries: u32,
+        rules: impl IntoIterator<Item = Rule>,
+    ) -> World {
         let desk = Arc::new(Desk::default());
         for name in ["order", "stock"] {
             let handler = OfDesk(Arc::clone(&desk));
@@ -569,7 +602,7 @@ impl World {
     /// [`World::started`] over a store that is not the world's.
     async fn started_over<S>(&self, store: &Arc<S>) -> Live
     where
-        S: crate::Store + crate::CommitNotify + 'static,
+        S: crate::Store + angzarr_ports::Purge + crate::CommitNotify + 'static,
     {
         let process = Process::default();
         let on = OnTasks {
@@ -620,14 +653,17 @@ impl World {
     }
 
     /// [`World::records`] of the order `n`, by a caller who waits until
-    /// [`PROJECTOR`] has seen it.
-    async fn records_and_waits(&self, n: u128, value: u64) {
+    /// [`PROJECTOR`] has seen it: what of it he is told.
+    pub(super) async fn records_and_waits(&self, n: u128, value: u64) -> handler_result::Outcome {
         let book = CommandBook::command(cover("order", n), message("order", "Do", value));
         let (names, when) = ([PROJECTOR.to_string()], at(n as i64));
         let handled = (self.kernel).handle_sync(&*self.store, book, &names, &when);
         let handled = tokio::time::timeout(HOUR, handled).await.expect("answered");
         let accepted = handled.expect("projected").accepted().expect("accepted");
-        assert_eq!(accepted.results.len(), 1);
+        let [result] = &accepted.results[..] else {
+            panic!("one: {:?}", accepted.results);
+        };
+        result.outcome.clone().expect("an outcome")
     }
 
     /// The value of each event of `aggregate`'s stream `n`.
@@ -901,6 +937,44 @@ async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
         assert_eq!(told.len(), 1, "{key} at {target}");
         let reasons = told.iter().map(|line| line.field(crate::log::REASON));
         assert_eq!(reasons.collect::<Vec<_>>(), [Some(key)]);
+    }
+}
+
+/// Why (C-1487, BUS-ORDER-003): the same of a stream that was really deleted:
+/// its business code is not asked, and nothing of it begins again.
+#[cfg(feature = "purge")]
+#[tokio::test(start_paused = true)]
+async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_again() {
+    let messages: [(&str, Message); 2] = [(crate::log::COMMAND, does), (crate::log::FACT, notes)];
+    for (target, message) in messages {
+        let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+            10 => vec![message("stock", 7, value)],
+            _ => Vec::new(),
+        });
+        let world = World::of([rule.refused(|_| panic!("it is not told"))]);
+        let stock = cover("stock", 7);
+        world.records("stock", 7, 1).await;
+        world
+            .store
+            .purge(sref(&stock), 1, &Default::default())
+            .await
+            .expect("deleted");
+        let left = pages(world.store.inner(), &stock);
+        let live = world.started().await;
+        let logged = crate::testing::Logged::new();
+        let _here = tracing::dispatcher::set_default(&logged.dispatch());
+        world.records("order", 1, 10).await;
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        assert_eq!(world.asked(POLICY), [10, 11]);
+        assert_eq!(world.stands_at(1), 2);
+        assert_eq!(world.desk.reached(&stock).len(), 1, "before the delete");
+        assert_eq!(pages(world.store.inner(), &stock), left, "only the mark");
+        let told = logged.of(target);
+        let reasons = told.iter().map(|line| line.field(crate::log::REASON));
+        let purged = AngzarrReason::StreamPurged.as_str_name();
+        assert_eq!(reasons.collect::<Vec<_>>(), [Some(purged)], "at {target}");
+        assert_eq!(world.letters(), []);
     }
 }
 
@@ -1390,7 +1464,12 @@ fn to_and_fro() -> [Rule; 2] {
 /// other to be there too, before either target answers.
 async fn chains_that_cross_end<S>(store: Arc<S>)
 where
-    S: crate::Store + crate::CommitNotify + crate::ListStreams + crate::Processed + 'static,
+    S: crate::Store
+        + angzarr_ports::Purge
+        + crate::CommitNotify
+        + crate::ListStreams
+        + crate::Processed
+        + 'static,
 {
     let world = World::of(to_and_fro());
     let streams = [cover("order", 1), cover("stock", 1)];

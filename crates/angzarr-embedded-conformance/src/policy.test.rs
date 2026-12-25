@@ -11,19 +11,22 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_embedded::angzarr_router::cpb::PolicyService;
 use angzarr_embedded::angzarr_router::cpb::{
     self, HandleRefusalResponse, ReactRequest, ReactResponse,
 };
+use angzarr_embedded::angzarr_router::cpb::{PolicyService, ReactorService};
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::policy;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::v1::{command_page, EventBook};
+use angzarr_embedded::v1::{command_page, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{type_name, Any};
 
 use crate::tests::world::{package, root as root_of};
+
+/// The full name of a delete, as a sender lists it.
+pub(crate) const DELETE: &str = "io.angzarr.v1.DeleteStreamRequest";
 
 /// Where a reaction's command is addressed.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +69,8 @@ pub(crate) struct Reaction {
     /// The bytes its payload holds: what a scenario tells two of a type
     /// apart by.
     pub(crate) holding: Vec<u8>,
+    /// A delete, its request this one, in place of a `command`.
+    pub(crate) deleting: Option<DeleteStreamRequest>,
 }
 
 /// What the policy's HandleRefusal callback answers, each output caused
@@ -77,6 +82,8 @@ pub(crate) enum Translation {
     Fact(String),
     /// These outputs, each a type of its `aggregate`'s package at its root.
     Outputs(Vec<Reaction>),
+    /// Nothing: it fails so.
+    Fails(CodedError),
 }
 
 /// A policy's script, and what it was handed.
@@ -96,6 +103,10 @@ pub(crate) struct Script {
     /// aggregate than its destination, by its aggregate and bare name: a
     /// compensation its refusal callback sends (decision 14.140).
     pub(crate) also_sends: Vec<(String, String)>,
+    /// It declares that it sends deletes, though `sends` names what it sends.
+    pub(crate) sends_deletes: bool,
+    /// Its verdict, as a reactor: the effect is already done.
+    pub(crate) done: bool,
     /// Every trigger it was handed, one event each.
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
@@ -151,14 +162,85 @@ impl Script {
         let also = (self.also_sends.iter())
             .map(|(aggregate, name)| format!("{}{name}", package(aggregate)));
         let sends: Vec<String> = match &self.sends {
-            None => (self.reactions.iter())
-                .map(|r| format!("{}{}", package(&r.aggregate), r.command))
-                .collect(),
+            None => self.reactions.iter().map(Reaction::type_name).collect(),
             Some(named) => (named.iter())
                 .map(|name| format!("{}{name}", package(output)))
                 .collect(),
         };
-        sends.into_iter().chain(also).collect()
+        let deletes = (self.sends_deletes).then(|| DELETE.to_string());
+        sends.into_iter().chain(also).chain(deletes).collect()
+    }
+
+    /// `source` handed to it, and what it answers.
+    fn answers(&mut self, source: &EventBook) -> Result<Vec<cpb::Output>, CodedError> {
+        self.sources.push(source.clone());
+        if let Some(fails) = &self.fails {
+            return Err(fails.clone());
+        }
+        if let Some(failure) = own_failure(self, source) {
+            return Err(failure);
+        }
+        let horizon = self.horizon.unwrap_or(u32::MAX);
+        let pages = source.pages.iter().filter(|page| depth(page) < horizon);
+        let outputs = pages.flat_map(|page| self.reacting(source, page));
+        Ok(outputs.collect())
+    }
+
+    /// `request` handed to its callback, and what that answers, each output
+    /// caused by the trigger: the page the refused command's provenance names.
+    fn refused(&mut self, request: &RefusedCommand) -> Result<Vec<cpb::Output>, CodedError> {
+        self.refusals.push(request.clone());
+        let page = (request.command.as_ref()).and_then(|book| book.page.as_ref());
+        let cause = page
+            .and_then(|page| match &page.provenance {
+                Some(command_page::Provenance::Produced(produced)) => produced.causation.clone(),
+                _ => None,
+            })
+            .and_then(|trigger| trigger.sequence)
+            .unwrap_or_default();
+        let source = request.trigger.clone().unwrap_or_default();
+        let outputs = match &self.translation {
+            None => {
+                let command = page.and_then(|page| page.payload.as_ref());
+                let command_type = command.map_or_else(String::new, |any| any.type_url.clone());
+                return Err(angzarr_embedded::spec_coded(
+                    AngzarrReason::NoRefusalHandler,
+                    [("command_type".to_string(), command_type)],
+                ));
+            }
+            Some(Translation::Fails(error)) => return Err(error.clone()),
+            // A fact of the trigger's own aggregate, for its root.
+            Some(Translation::Fact(name)) => {
+                let output = |cover: &angzarr_embedded::v1::Cover| {
+                    policy::fact(cover.root.clone(), payload(&cover.aggregate, name))
+                };
+                source.cover.as_ref().map(output).into_iter().collect()
+            }
+            Some(Translation::Outputs(reactions)) => {
+                let page = (source.pages.iter()).find(|page| page.sequence == Some(cause));
+                let page = page.cloned().unwrap_or_default();
+                let outputs = reactions.iter().map(|one| one.output(&source, &page));
+                outputs.collect()
+            }
+        };
+        Ok(policy::caused_by(outputs, cause))
+    }
+
+    /// What it answers `page` of `source` with.
+    fn reacting(
+        &self,
+        source: &EventBook,
+        page: &angzarr_embedded::v1::EventPage,
+    ) -> Vec<cpb::Output> {
+        let name = angzarr_embedded::angzarr_router::page_event(page).map(bare);
+        let reactions = self.reactions.iter();
+        let on_it = reactions.filter(|r| name.as_ref() == Some(&r.on));
+        let outputs = on_it.map(|r| r.output(source, page));
+        let caused = outputs.map(|output| match self.cause {
+            Some(cause) => cpb::Output { cause, ..output },
+            None => output,
+        });
+        caused.collect()
     }
 }
 
@@ -185,6 +267,14 @@ pub(crate) fn payload(aggregate: &str, name: &str) -> Any {
 }
 
 impl Reaction {
+    /// The full name of what it sends.
+    fn type_name(&self) -> String {
+        match &self.deleting {
+            Some(_) => DELETE.to_string(),
+            None => format!("{}{}", package(&self.aggregate), self.command),
+        }
+    }
+
     /// The output business code returns for `page` of `source`.
     pub(crate) fn output(
         &self,
@@ -200,9 +290,10 @@ impl Reaction {
                 .map(|trigger| root_of(&format!("{trigger}+"))),
             Root::Unnamed => None,
         };
-        let payload = match self.command.as_str() {
-            "" => Any::default(),
-            command => Any {
+        let payload = match (&self.deleting, self.command.as_str()) {
+            (Some(request), _) => angzarr_embedded::pack(request),
+            (None, "") => Any::default(),
+            (None, command) => Any {
                 value: self.holding.clone().into(),
                 ..payload(&self.aggregate, command)
             },
@@ -231,34 +322,8 @@ impl PolicyService for Policy {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<ReactResponse, CodedError>> {
         Box::pin(async move {
-            let mut script = locked(&self.script);
             let source = request.events.clone().unwrap_or_default();
-            script.sources.push(source.clone());
-            if let Some(fails) = &script.fails {
-                return Err(fails.clone());
-            }
-            if let Some(failure) = own_failure(&script, &source) {
-                return Err(failure);
-            }
-            let horizon = script.horizon.unwrap_or(u32::MAX);
-            let outputs = source
-                .pages
-                .iter()
-                .filter(|page| depth(page) < horizon)
-                .filter_map(|page| {
-                    let name = bare(angzarr_embedded::angzarr_router::page_event(page)?);
-                    let outputs: Vec<cpb::Output> = (script.reactions.iter())
-                        .filter(|r| r.on == name)
-                        .map(|r| r.output(&source, page))
-                        .collect();
-                    Some(outputs)
-                })
-                .flatten()
-                .map(|output| match script.cause {
-                    Some(cause) => cpb::Output { cause, ..output },
-                    None => output,
-                })
-                .collect();
+            let outputs = locked(&self.script).answers(&source)?;
             Ok(ReactResponse { outputs })
         })
     }
@@ -269,57 +334,68 @@ impl PolicyService for Policy {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleRefusalResponse, CodedError>> {
         Box::pin(async move {
+            let outputs = locked(&self.script).refused(request)?;
+            Ok(HandleRefusalResponse {
+                state: None,
+                outputs,
+            })
+        })
+    }
+}
+
+/// The policy's script run as a reactor: its reactions are its effect's
+/// outputs, or its verdict's where the scenario has the effect done.
+impl ReactorService for Policy {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactorTrigger,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async move {
+            let source = request.trigger.clone().unwrap_or_default();
+            let outputs = locked(&self.script).answers(&source)?;
+            Ok(cpb::ReactorResponse {
+                state: None,
+                outputs,
+            })
+        })
+    }
+
+    fn verdict<'a>(
+        &'a self,
+        request: &'a cpb::VerdictRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        Box::pin(async move {
+            use cpb::verdict_request::Cause;
             let mut script = locked(&self.script);
-            script.refusals.push(request.clone());
-            // The trigger: the page the refused command's provenance names.
-            let cause = (request.command.as_ref())
-                .and_then(|book| book.page.as_ref())
-                .and_then(|page| match &page.provenance {
-                    Some(command_page::Provenance::Produced(produced)) => {
-                        produced.causation.clone()
-                    }
-                    _ => None,
-                })
-                .and_then(|trigger| trigger.sequence)
-                .unwrap_or_default();
-            match &script.translation {
-                None => {
-                    let command_type = (request.command.as_ref())
-                        .and_then(|c| c.page.as_ref())
-                        .and_then(|page| page.payload.as_ref())
-                        .map_or_else(String::new, |any| any.type_url.clone());
-                    Err(angzarr_embedded::spec_coded(
-                        AngzarrReason::NoRefusalHandler,
-                        [("command_type".to_string(), command_type)],
-                    ))
+            let (verdict, outputs) = match &request.cause {
+                Some(Cause::Trigger(trigger)) if script.done => {
+                    let source = trigger.trigger.clone().unwrap_or_default();
+                    (cpb::ReactorVerdict::Skip, script.answers(&source)?)
                 }
-                // A fact of the trigger's own aggregate, for its root.
-                Some(Translation::Fact(name)) => {
-                    let trigger = (request.trigger.as_ref()).and_then(|book| book.cover.as_ref());
-                    let output = |cover: &angzarr_embedded::v1::Cover| {
-                        policy::fact(cover.root.clone(), payload(&cover.aggregate, name))
-                    };
-                    Ok(HandleRefusalResponse {
-                        state: None,
-                        outputs: policy::caused_by(
-                            trigger.map(output).into_iter().collect(),
-                            cause,
-                        ),
-                    })
-                }
-                Some(Translation::Outputs(reactions)) => {
-                    let source = request.trigger.clone().unwrap_or_default();
-                    let page = (source.pages.iter()).find(|page| page.sequence == Some(cause));
-                    let outputs = (reactions.iter())
-                        .zip(std::iter::repeat(page.cloned().unwrap_or_default()))
-                        .map(|(reaction, page)| reaction.output(&source, &page))
-                        .collect();
-                    Ok(HandleRefusalResponse {
-                        state: None,
-                        outputs: policy::caused_by(outputs, cause),
-                    })
-                }
-            }
+                _ => (cpb::ReactorVerdict::Deliver, Vec::new()),
+            };
+            Ok(cpb::VerdictResponse {
+                verdict: verdict.into(),
+                outputs,
+                state: None,
+            })
+        })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        request: &'a cpb::ReactorRefusal,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            let refusal = request.refusal.clone().unwrap_or_default();
+            let outputs = locked(&self.script).refused(&refusal)?;
+            Ok(HandleRefusalResponse {
+                state: None,
+                outputs,
+            })
         })
     }
 }

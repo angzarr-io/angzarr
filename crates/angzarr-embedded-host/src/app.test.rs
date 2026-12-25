@@ -1634,6 +1634,17 @@ mod wedge {
         release: Arc<tokio::sync::Notify>,
     }
 
+    impl angzarr_ports::Purge for Locked {
+        async fn purge(
+            &self,
+            stream: StreamRef<'_>,
+            expected: u64,
+            meta: &angzarr_proto::v1::EventMeta,
+        ) -> Result<u64, StoreError> {
+            self.store.purge(stream, expected, meta).await
+        }
+    }
+
     impl EventStore for Locked {
         async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
             self.store.write(write).await

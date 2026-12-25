@@ -197,7 +197,8 @@ fn an_aggregate_a_reactor_reads_is_refused_as_remote() {
     }
     held.reactor(reading, Booker::delivering()).unwrap();
     assert_eq!(
-        held.remote("bank", crate::toys::Elsewhere).err(),
+        held.remote("bank", crate::toys::Elsewhere, crate::toys::Elsewhere)
+            .err(),
         Some(Misconfigured::RemoteSource {
             aggregate: "bank".to_string(),
             component: BOOKER.to_string(),
@@ -325,7 +326,7 @@ fn letters(store: &MemoryStore) -> Vec<(String, ComponentKind)> {
 /// `done` untrue, which it is by the third time.
 async fn served<S>(store: &S, kernel: &Kernel, live: impl FnOnce(), mut done: impl FnMut() -> bool)
 where
-    S: crate::Store + angzarr_ports::CommitNotify + Clone + 'static,
+    S: crate::Store + angzarr_ports::Purge + angzarr_ports::CommitNotify + Clone + 'static,
 {
     live();
     let attended = crate::testing::Attended::new(kernel.clone());

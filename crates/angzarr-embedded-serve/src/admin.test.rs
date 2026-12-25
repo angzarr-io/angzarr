@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
-use angzarr_embedded::angzarr_ports::BoxFuture;
+use angzarr_embedded::angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, Suspension};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
 use angzarr_embedded::testing::{MemoryStore, Samples};
-use angzarr_embedded::v1::{Cover, Uuid};
+use angzarr_embedded::v1::{Cover, DeleteStreamRequest, Uuid};
 use angzarr_embedded::Registry;
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto::google::rpc::Code;
@@ -16,12 +16,16 @@ use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::dead_letter_queue_service_client::DeadLetterQueueServiceClient;
+use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome as DeleteOutcome;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
+use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
+use angzarr_proto_transport_distributed::v1::suspension_admin_service_client::SuspensionAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpBehind, CatchUpOutcome, CatchUpRequest, GetRuntimeReadinessRequest, Handled,
-    ListDeadLettersRequest, ReplayDeadLettersRequest, StreamCatchUp,
+    CatchUpBehind, CatchUpOutcome, CatchUpRequest, EndStreamRequest, GetRuntimeReadinessRequest,
+    Handled, ListDeadLettersRequest, ReplayDeadLettersRequest, ResumeSuspensionRequest,
+    StreamCatchUp, SuspendAggregateRequest, SuspendStreamRequest,
 };
 use tonic::transport::{Channel, Endpoint};
 
@@ -133,6 +137,38 @@ async fn a_backfill_that_cannot_be_done_is_refused_with_its_reason() {
     }
 }
 
+/// Why (C-1722): an operator has one stream deleted by its request, on the
+/// wire; the end of a stream is not built, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_is_deleted_by_a_call() {
+    let store = MemoryStore::new();
+    let app = table_app(store.clone()).await;
+    seated(&app, 1).await;
+    let (_running, channel) = administered(&app).await;
+    let mut admin = StreamAdminServiceClient::new(channel);
+    let request = DeleteStreamRequest {
+        stream: Some(cover(1)),
+        request_id: Some(Uuid::from_bytes([7; 16])),
+        ..DeleteStreamRequest::default()
+    };
+    let answer = admin.delete_stream(request).await;
+    let outcome = answer.expect("answered").into_inner().outcome;
+    assert_eq!(outcome, Some(DeleteOutcome::Deleted(Default::default())));
+    let events = app.events(&cover(1)).await.expect("read");
+    let [mark] = &events[..] else {
+        panic!("the mark alone: {events:?}");
+    };
+    assert!(angzarr_embedded::angzarr_ports::tombstone::is(mark));
+
+    let unnamed = DeleteStreamRequest::default();
+    let refused = admin.delete_stream(unnamed).await.expect_err("no stream");
+    let refused = from_status(&refused);
+    assert_eq!(refused.code, Code::InvalidArgument);
+    let ends = admin.end_stream(EndStreamRequest::default()).await;
+    let ends = ends.expect_err("not built");
+    assert_eq!(ends.code(), tonic::Code::Unimplemented);
+}
+
 /// Why: the server answers for the runtime too, so a host serves one
 /// `ReadinessAdminService`, not two of the same name.
 #[tokio::test(flavor = "multi_thread")]
@@ -159,6 +195,41 @@ impl ProjectorService for Broken {
             false => Err(CodedError::bug("summary-broken", [])),
         };
         Box::pin(std::future::ready(mended))
+    }
+}
+
+/// Why (C-1903, C-1176): an operator lets go on, on the wire, a handler that
+/// angzarr suspended, and is told where nothing was suspended; his own
+/// suspension of a stream or an aggregate is not built, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suspended_handler_is_resumed_by_a_call() {
+    let store = MemoryStore::new();
+    let app = table_app(store.clone()).await;
+    let suspended = Suspended {
+        suspension: Suspension::of_handler(SUMMARY),
+        since: Default::default(),
+    };
+    store.suspend(&suspended).await.expect("suspended");
+    let (_running, channel) = administered(&app).await;
+    let mut admin = SuspensionAdminServiceClient::new(channel);
+
+    let whole = ResumeSuspensionRequest {
+        component: SUMMARY.to_string(),
+        ..ResumeSuspensionRequest::default()
+    };
+    let resumed = admin.resume_suspension(whole.clone()).await;
+    resumed.expect("it goes on");
+    assert_eq!(store.suspensions(SUMMARY).await.expect("read"), []);
+    let refused = admin.resume_suspension(whole).await.expect_err("not there");
+    let refused = from_status(&refused);
+    let not_found = "ANGZARR_REASON_SUSPENSION_NOT_FOUND";
+    assert_eq!((refused.code, &*refused.key), (Code::NotFound, not_found));
+
+    let stream = admin.suspend_stream(SuspendStreamRequest::default()).await;
+    let whole = admin.suspend_aggregate(SuspendAggregateRequest::default());
+    for unbuilt in [stream, whole.await] {
+        let unbuilt = unbuilt.expect_err("not built");
+        assert_eq!(unbuilt.code(), tonic::Code::Unimplemented);
     }
 }
 

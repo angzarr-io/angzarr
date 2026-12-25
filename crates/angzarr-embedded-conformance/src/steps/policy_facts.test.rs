@@ -6,7 +6,7 @@
 use angzarr_embedded::angzarr_router::error::{Code, CodedError, PayloadKind};
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::ids::{reaction_id, Placed};
-use angzarr_embedded::v1::{EventPage, EventRef, Sequence};
+use angzarr_embedded::v1::{Cover, EventPage, EventRef, Sequence};
 use angzarr_embedded::{type_name, Input};
 use cucumber::codegen::Regex;
 
@@ -46,7 +46,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"inventory" "[\w-]+" cannot be reached when order "([\w-]+)" records (\w+) and then (\w+)$"#,
         |w, c| {
             Box::pin(async move {
-                reached(w, false);
+                reached(w, "inventory", false);
                 for event in [c.text(1), c.text(2)] {
                     records(w, c.text(0), event).await;
                 }
@@ -57,7 +57,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"inventory" "[\w-]+" can be reached again, and order "([\w-]+)" records (\w+)$"#,
         |w, c| {
             Box::pin(async move {
-                reached(w, true);
+                reached(w, "inventory", true);
                 records(w, c.text(0), c.text(1)).await;
             })
         },
@@ -313,17 +313,16 @@ async fn records(w: &mut Coordinator, order: &str, event: &str) {
     w.record(&cover, event, None).await;
 }
 
-/// Whether the inventory's aggregate can be reached.
-fn reached(w: &mut Coordinator, reached: bool) {
+/// Whether `aggregate`'s business process can be reached.
+pub(crate) fn reached(w: &mut Coordinator, aggregate: &str, reached: bool) {
     let away = CodedError {
         errors: Vec::new(),
-        key: "inventory-away".to_string(),
+        key: format!("{aggregate}-away"),
         args: Default::default(),
         code: Code::Unavailable,
     };
     let refuse = (!reached).then(|| away.into());
-    w.business("inventory")
-        .every(|answer| answer.refuse = refuse);
+    w.business(aggregate).every(|answer| answer.refuse = refuse);
 }
 
 /// The sequence of the event that caused `page`'s input.
@@ -433,11 +432,24 @@ async fn crashed_after_the_first(w: &mut Coordinator, name: &str) {
         output: "inventory".to_string(),
     };
     let event = first.on.clone();
+    let source = (w.cover("order", "order-1"), &*event);
+    let target = w.cover("inventory", name);
+    as_left(w, (&header, first), source, &target).await;
+}
+
+/// `source` and `target` as a coordinator left them that recorded the event and
+/// sent `first` alone of what the policy answers it with, no position kept.
+pub(crate) async fn as_left(
+    w: &mut Coordinator,
+    (policy, first): (&Header, Reaction),
+    (source, event): (Cover, &str),
+    target: &Cover,
+) {
     let mut before = Coordinator::new();
     before.business("inventory").declare_fact(HOLD);
-    reacts(&mut before, &header, first);
-    records(&mut before, "order-1", &event).await;
-    for cover in [w.cover("order", "order-1"), w.cover("inventory", name)] {
+    reacts(&mut before, policy, first);
+    before.record(&source, event, None).await;
+    for cover in [source, target.clone()] {
         let pages = before.pages(&cover);
         assert_eq!(pages.len(), 1, "{cover:?}");
         w.append_pages(&cover, &pages);

@@ -30,7 +30,12 @@ async fn a_build_of_any_flavour_reads_a_stream_that_holds_a_tombstone() {
         &store,
         s,
         0,
-        &[page(0, 1), page(1, 2), tombstone::page(2), page(3, 3)],
+        &[
+            page(0, 1),
+            page(1, 2),
+            tombstone::page(2, Default::default()),
+            page(3, 3),
+        ],
     )
     .await
     .unwrap();

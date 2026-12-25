@@ -399,7 +399,8 @@ async fn a_call_that_names_no_letter_changes_nothing_and_says_so() {
 fn deleted(store: &MemoryStore) {
     let cover = account();
     let stream = crate::StreamRef::try_from(&cover).expect("a stream");
-    let purged = angzarr_ports::Purge::purge(store, stream, 3);
+    let meta = crate::v1::EventMeta::default();
+    let purged = angzarr_ports::Purge::purge(store, stream, 3, &meta);
     crate::testing::block_on_ready(purged).expect("deleted");
 }
 

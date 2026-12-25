@@ -13,10 +13,11 @@ use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, PolicyDescriptor};
 use angzarr_embedded::Registry;
 use angzarr_embedded::{BoxFuture, DeadLetterStore as _};
-use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{App, RemoteStreams, TokioSpawn, TokioTime};
 use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_grpc::Client;
+use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
 
 use super::tests::{everything, served_app_of};
 use crate::served::tests::{any, app_on, descriptor_of, fact, Table, ARRIVED, SEAT};
@@ -61,7 +62,7 @@ async fn a_policys_command_is_tried_by_its_sender_alone() {
     let app = app_on(there.clone(), serving).await;
     let (_running, channel) = served_app_of(app, there, everything()).await;
 
-    let client = CommandHandlerCoordinatorServiceClient::new(channel);
+    let client = CommandHandlerCoordinatorServiceClient::new(channel.clone());
     let mut door = descriptor_of(DOOR);
     if let Some(component_descriptor::Kind::Aggregate(door)) = &mut door.kind {
         // The table's own, each command being one aggregate's.
@@ -70,7 +71,9 @@ async fn a_policys_command_is_tried_by_its_sender_alone() {
     let mut sending = Registry::new();
     sending.command_handler(DOOR, Table, door).unwrap();
     let client = Client::new(TABLE, client, Arc::new(TokioTime::new()));
-    sending.remote(TABLE, client).unwrap();
+    let streams = StreamAdminServiceClient::new(channel);
+    let streams = RemoteStreams::new(TABLE, streams, Arc::new(TokioTime::new()));
+    sending.remote(TABLE, client, streams).unwrap();
     let ushers =
         PolicyDispatch::new("ushers")
             .sending([SEAT])

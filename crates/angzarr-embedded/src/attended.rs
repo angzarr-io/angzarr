@@ -12,8 +12,8 @@ use angzarr_bus::event_hub::StreamKey;
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, CommitSignal, Follower, ListStreams, Processed, Spawn, Time,
-    Touched, UnixTime,
+    Backoff, BoxFuture, CommitNotify, CommitSignal, Follower, ListStreams, Processed, Purge, Spawn,
+    Time, Touched, UnixTime,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
@@ -90,7 +90,7 @@ impl Attended {
     /// beside it, and all that what it commits leads to.
     pub async fn during<S, T>(&self, store: &S, call: impl Future<Output = T>) -> T
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         // Boxed: a call's whole chain is one future.
         let call = Box::pin(call);
@@ -111,7 +111,7 @@ impl Attended {
     /// A stream's head cannot be read.
     pub async fn told_of<S>(&self, store: &S, streams: &[Cover]) -> Result<(), StoreError>
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         self.running(store, async |handlers| {
             let mut commits = store.follow();
@@ -128,7 +128,7 @@ impl Attended {
     /// `run` with the event handlers started over `store`, and stopped after.
     async fn running<S, T>(&self, store: &S, run: impl AsyncFnOnce(&Handlers) -> T) -> T
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         let tasks = Tasks::default();
         let conditions = RuntimeConditions::starting();
@@ -163,7 +163,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>>
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.handle::<D, S>(store, book, sampled);
         self.during(store, call).await
@@ -177,7 +177,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>>
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.record::<D, S>(store, book, sampled);
         self.during(store, call).await
@@ -191,7 +191,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>>
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.handle_any(store, book, sampled);
         self.during(store, call).await
@@ -205,7 +205,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>>
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.record_any(store, book, sampled);
         self.during(store, call).await
@@ -220,7 +220,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>>
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.handle_sync(store, book, projectors, sampled);
         self.during(store, call).await
@@ -235,7 +235,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>>
     where
-        S: Store + CommitNotify + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.record_sync(store, book, projectors, sampled);
         self.during(store, call).await
@@ -250,7 +250,7 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<u64, Failure<Infallible>>
     where
-        S: Store + CommitNotify + angzarr_ports::Purge + Clone + 'static,
+        S: Store + Purge + CommitNotify + Clone + 'static,
     {
         let call = self.kernel.purge(store, stream, expected, sampled);
         self.during(store, call).await
@@ -269,9 +269,15 @@ impl Attended {
 }
 
 /// A store an operator's calls are made over.
-pub trait Managed: Store + ListStreams + Processed + CommitNotify + Clone + 'static {}
+pub trait Managed:
+    Store + Purge + ListStreams + Processed + CommitNotify + Clone + 'static
+{
+}
 
-impl<S> Managed for S where S: Store + ListStreams + Processed + CommitNotify + Clone + 'static {}
+impl<S> Managed for S where
+    S: Store + Purge + ListStreams + Processed + CommitNotify + Clone + 'static
+{
+}
 
 impl std::ops::Deref for Attended {
     type Target = Kernel;

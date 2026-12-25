@@ -788,7 +788,7 @@ fn a_panicking_codec_is_a_crash() {
 fn a_stream_whose_last_page_is_a_tombstone_has_no_prior_events() {
     let r = cover_applier(fresh_rebuilder());
     let book = pb::EventBook {
-        pages: vec![angzarr_ports::tombstone::page(3)],
+        pages: vec![angzarr_ports::tombstone::page(3, Default::default())],
         next_sequence: Some(pb::Sequence::at(4)),
         ..Default::default()
     };
@@ -804,7 +804,7 @@ fn events_after_a_tombstone_are_prior_events_and_those_before_it_are_not_folded(
     let book = pb::EventBook {
         pages: vec![
             sequenced_event_page(0, cover_any("old")),
-            angzarr_ports::tombstone::page(1),
+            angzarr_ports::tombstone::page(1, Default::default()),
             sequenced_event_page(2, cover_any("new")),
         ],
         next_sequence: Some(pb::Sequence::at(3)),
@@ -825,7 +825,7 @@ fn a_snapshot_older_than_the_tombstone_is_no_prior_history() {
             state: Some(Any::default()),
             ..Default::default()
         }),
-        pages: vec![angzarr_ports::tombstone::page(1)],
+        pages: vec![angzarr_ports::tombstone::page(1, Default::default())],
         next_sequence: Some(pb::Sequence::at(2)),
         ..Default::default()
     };
@@ -837,7 +837,7 @@ fn a_snapshot_older_than_the_tombstone_is_no_prior_history() {
 /// The tombstone at `sequence` packed under another type-URL prefix, as a
 /// coordinator that packs under `type.googleapis.com/` delivers it.
 fn prefixed_tombstone(sequence: u64) -> pb::EventPage {
-    let mut page = angzarr_ports::tombstone::page(sequence);
+    let mut page = angzarr_ports::tombstone::page(sequence, Default::default());
     if let Some(pb::event_page::Body::Event(event)) = page.body.as_mut() {
         event.type_url = format!("type.googleapis.com{}", event.type_url);
     }

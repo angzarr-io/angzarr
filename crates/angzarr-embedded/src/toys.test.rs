@@ -89,6 +89,13 @@ impl wire::CommandHandlerCoordinatorService for Elsewhere {
     }
 }
 
+impl wire::StreamAdminService for Elsewhere {
+    never_called! {
+        end_stream(wire::EndStreamRequest) -> wire::EndStreamResponse,
+        delete_stream(crate::v1::DeleteStreamRequest) -> wire::DeleteStreamResponse,
+    }
+}
+
 /// A message under `package`, with its `prost::Name`.
 macro_rules! named {
     ($package:literal, $name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty),* $(,)? }) => {
@@ -1810,9 +1817,20 @@ pub fn record<D: Aggregate>(
 }
 
 /// A store event handlers run over ([`crate::testing::Attended`]).
-pub trait Fed: Store + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static {}
+pub trait Fed:
+    Store + angzarr_ports::Purge + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static
+{
+}
 
-impl<S> Fed for S where S: Store + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static {}
+impl<S> Fed for S where
+    S: Store
+        + angzarr_ports::Purge
+        + angzarr_ports::Processed
+        + crate::CommitNotify
+        + Clone
+        + 'static
+{
+}
 
 /// What an accepted command came to. Panics on a refusal.
 #[track_caller]

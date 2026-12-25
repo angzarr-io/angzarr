@@ -26,7 +26,8 @@ use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey, Turned
 use angzarr_bus::StopHandle;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Opaque, Spawn, Store, Time,
+    Backoff, BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Opaque, Purge, Spawn, Store,
+    Time,
 };
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
@@ -73,11 +74,11 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 }
 
 /// A handler's hub, until it is stopped.
-struct Running<S: Store + 'static> {
+struct Running<S: Store + Purge + 'static> {
     hub: Mutex<Option<Hub<EventHandler<S>>>>,
 }
 
-impl<S: Store + 'static> Running<S> {
+impl<S: Store + Purge + 'static> Running<S> {
     /// `asked` of the hub; `stopped`, once there is none. No future is made
     /// under the lock that borrows the hub.
     fn hub<T>(&self, asked: impl FnOnce(&Hub<EventHandler<S>>) -> T, stopped: T) -> T {
@@ -99,7 +100,7 @@ fn unanswered() -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
     }))
 }
 
-impl<S: Store + 'static> Runs for Running<S> {
+impl<S: Store + Purge + 'static> Runs for Running<S> {
     fn call(
         &self,
         stream: &StreamKey,
@@ -204,7 +205,7 @@ impl EventHandlers {
     /// application's events would hear of none.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
-        S: Store + CommitNotify + 'static,
+        S: Store + Purge + CommitNotify + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
         EventHandlers::told_by(kernel, store, (on, time), &|| store.follow())
@@ -220,7 +221,7 @@ impl EventHandlers {
         commits: &dyn Fn() -> Follower,
     ) -> EventHandlers
     where
-        S: Store + 'static,
+        S: Store + Purge + 'static,
     {
         let handlers = EventHandler::all(kernel, store);
         let codec = kernel.registry().shared_decoder();

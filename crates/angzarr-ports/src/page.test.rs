@@ -137,7 +137,7 @@ fn test_a_value_the_codec_does_not_know_is_unencodable() {
 /// read.
 #[test]
 fn test_a_tombstone_is_known_without_a_codec() {
-    assert!(Page::decoded(tombstone::page(3), &Opaque).is_tombstone());
+    assert!(Page::decoded(tombstone::page(3, Default::default()), &Opaque).is_tombstone());
     assert!(!Page::decoded(stored(known()), &Opaque).is_tombstone());
 }
 

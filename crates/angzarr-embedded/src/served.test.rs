@@ -34,7 +34,7 @@ use crate::{Kernel, Payload as _, Registry, Time};
 /// account's streams: every failure they told of.
 async fn handed<S>(store: &S, kernel: &Kernel) -> Vec<angzarr_bus::Failed>
 where
-    S: crate::Store + angzarr_ports::CommitNotify + Clone + 'static,
+    S: crate::Store + angzarr_ports::Purge + angzarr_ports::CommitNotify + Clone + 'static,
 {
     let reports = Reports::new();
     let accounts = store.covers("account").await.unwrap();
@@ -119,7 +119,7 @@ fn at_clock() -> crate::Sampled {
 }
 
 /// `served`'s policy asked about `page` of account 1, and what it answers sent.
-async fn stepped<S: crate::Store>(
+async fn stepped<S: crate::Store + angzarr_ports::Purge>(
     store: &S,
     kernel: &Kernel,
     served: &Registry,
@@ -161,26 +161,22 @@ fn deposit(store: &impl crate::toys::Fed, registry: &Arc<Registry>, n: u128, id:
 
 #[cfg(feature = "purge")]
 /// A projector new to a purged stream (no position on it) is handed the
-/// tombstone then what follows: the events below the tombstone are deleted
-/// and the stream goes on past them.
+/// tombstone alone: the events below it are deleted, and it does not take them
+/// for missing.
 #[tokio::test]
-async fn a_projector_new_to_a_purged_stream_is_handed_its_tombstone_then_what_follows() {
+async fn a_projector_new_to_a_purged_stream_is_handed_its_tombstone() {
     let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
-    store.purge(sref(&stream), 2).ready().unwrap();
-    crate::toys::handle::<Account>(
-        &store,
-        &registry,
-        command(stream.clone(), AccountCmd::Open.to_any()).id(8),
-        &at(40),
-    )
-    .unwrap();
+    store
+        .purge(sref(&stream), 2, &Default::default())
+        .ready()
+        .unwrap();
     let (seen, viewing) = Seen::registered();
     handed(&store, &kernel(&viewing)).await;
-    assert_eq!(seen.of(&stream), [2, 3]);
-    assert_eq!(position(&store, "seen", &stream), 4);
+    assert_eq!(seen.of(&stream), [2]);
+    assert_eq!(position(&store, "seen", &stream), 3);
 }
 
 /// The ledger's records, as their source sequences.
@@ -217,7 +213,7 @@ async fn a_delete_a_policy_says_nothing_of_is_its_dead_letter() {
     assert!(handed(&store, &kernel).await.is_empty());
     assert_eq!(position(&store, "bookkeeping", &cover("account", 1)), 2);
     let stream = cover("account", 1);
-    let page = [crate::angzarr_ports::tombstone::page(2)];
+    let page = [crate::angzarr_ports::tombstone::page(2, Default::default())];
     store
         .write(Write::append(
             sref(&stream).aggregate,
@@ -417,11 +413,11 @@ async fn a_served_policy_is_handed_a_delete_and_an_end_and_no_meta_event() {
                 kind: Some(crate::v1::meta_event::Kind::Ended(Default::default())),
             },
         )),
-        ..angzarr_ports::tombstone::page(1)
+        ..angzarr_ports::tombstone::page(1, Default::default())
     };
     let pages = [
         (crate::toys::meta_event_page(1), 0),
-        (angzarr_ports::tombstone::page(1), 1),
+        (angzarr_ports::tombstone::page(1, Default::default()), 1),
         (ended, 1),
     ];
     for (page, times) in pages {

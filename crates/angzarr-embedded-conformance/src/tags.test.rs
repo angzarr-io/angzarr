@@ -187,11 +187,11 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
 };
 
-/// An operator's suspension of a handler at one stream or a whole aggregate
-/// (decision 14.163), and SUSPENDED: built in its own unit of work.
+/// An operator's suspending of a handler, at one stream or a whole aggregate
+/// (decision 14.163).
 const UNBOUND_SUSPENSION: Tag = Tag {
     name: "unbound_suspension",
-    why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
+    why: "the spec parks an operator's suspending of a handler (@parked): only angzarr suspends one, and an operator resumes it",
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
@@ -262,17 +262,40 @@ const PENDING_PUBLISH_OUTBOX: Tag = Tag {
     why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
 };
 
-/// A stream ended, and a stream deleted, by a request that its mark names and
-/// that refuses every later message, and what a delete reached read back.
-const PENDING_PURGE: Tag = Tag {
-    name: "pending_purge",
-    why: "pieces H4 and D1: no request ends or deletes a stream, a person's or an answer's; a purge, the application's own call, tells the stream's handlers, but its mark names no request, no cause and no correlation, and the stream may be written again after it",
+/// A stream ended.
+const PENDING_END: Tag = Tag {
+    name: "pending_end",
+    why: "piece H4: no request ends a stream",
+};
+
+/// A build without the feature `purge`.
+const NOT_A_DELETE_BUILD_HERE: Tag = Tag {
+    name: "unbound_plain_build",
+    why: "this runner's kernel is built with `purge`; `just plain-purge` runs an application built without it",
+};
+
+/// A delete that waits for the handlers it names.
+const PENDING_DELETE_WAITS: Tag = Tag {
+    name: "pending_delete_waits",
+    why: "not built: a delete that names handlers to be waited for is refused, UNIMPLEMENTED",
+};
+
+/// The answer to an event whose stream was deleted while its handler worked.
+const PENDING_ANSWER_TO_DELETED: Tag = Tag {
+    name: "pending_answer_to_deleted",
+    why: "not built: what a handler answers to an event is sent though the event's stream was deleted meanwhile",
+};
+
+/// What a delete would take, asked for before it.
+const PENDING_DELETE_PREVIEW: Tag = Tag {
+    name: "pending_delete_preview",
+    why: "not built: no call answers what a delete of a stream would take",
 };
 
 /// The listing of an aggregate's streams without its deleted ones.
 const PENDING_DELETED_UNLISTED: Tag = Tag {
     name: "pending_deleted_unlisted",
-    why: "pieces H4 and D1: a deleted stream is listed, for it holds the mark that it was deleted",
+    why: "piece H4: a deleted stream is listed, for it holds the mark that it was deleted",
 };
 
 /// One log line for each arrival of a client's message.
@@ -306,7 +329,7 @@ const PENDING_MESSAGE_IDS: Tag = Tag {
 /// left unhandled, with no letter, while its own process is away.
 const PENDING_HOLDS: Tag = Tag {
     name: "pending_handler_holds",
-    why: "not built: a letter's event put back by its age, no second call while one hangs, a handler suspended everywhere at a number of stopped streams, and no letter while the handler's own process is away",
+    why: "not built: a letter's event put back by its age, no second call while one hangs, and no letter while the handler's own process is away",
 };
 
 /// A projector's entry for a stream, kept by the platform: looked up, made
@@ -413,7 +436,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2110", PENDING_OBJECTS_IN_PROCESS),
     ("C-2111", PENDING_OBJECTS_IN_PROCESS),
     // catch_up.feature
-    ("C-2277", UNBOUND_SUSPENSION),
     ("C-0994", UNBOUND),
     ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1450", UNBOUND_HANDLERS_ON_TASKS),
@@ -442,17 +464,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0836", UNBOUND_HOST),
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
-    ("C-0728#6", PENDING_PURGE),
+    ("C-0728#6", PENDING_END),
     ("C-1125", UNBOUND_COMPONENT_TASKS),
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
     ("C-1721", PENDING_MESSAGE_IDS),
     ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
-    ("C-0802#3", PENDING_PURGE),
     ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
     ("C-2250", PENDING_DLQ_MEASURES),
-    ("C-1903", UNBOUND_SUSPENSION),
     // delivery_configurations.feature
     ("C-1265#2", PENDING_BROKER_FEED),
     ("C-1265#3", UNBOUND),
@@ -464,12 +484,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1475#3", PENDING_BROKER_FEED),
     ("C-1483", PENDING_BROKER_FEED),
     // ended_streams.feature
-    ("C-1316", PENDING_PURGE),
-    ("C-1066", PENDING_PURGE),
-    ("C-1333", PENDING_PURGE),
-    ("C-1334", PENDING_PURGE),
-    ("C-1064", PENDING_PURGE),
-    ("C-1722", PENDING_PURGE),
+    ("C-1066", PENDING_END),
+    ("C-1333", PENDING_END),
+    ("C-1334", PENDING_END),
+    ("C-1064", PENDING_END),
+    ("C-1722#4", PENDING_END),
     // event_receiver.feature
     ("C-1238", UNBOUND_RECEIVER),
     ("C-0838", UNBOUND),
@@ -488,8 +507,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1124#1", UNBOUND_COMPONENT_TASKS),
     ("C-1530", UNBOUND),
     ("C-0518", UNBOUND),
-    ("C-2280", PENDING_PURGE),
-    ("C-2281", PENDING_PURGE),
+    ("C-2280#1", PENDING_END),
+    ("C-2280#3", PENDING_END),
+    ("C-2281#1", PENDING_END),
     ("C-1600", PENDING_ARRIVAL_LOG),
     ("C-2260#1", PENDING_MESSAGE_IDS),
     ("C-2260#2", PENDING_ARRIVAL_LOG),
@@ -503,24 +523,19 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1485#3", PARKED),
     ("C-1715", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1538", PENDING_HOLDS),
-    ("C-1166#1", UNBOUND),
-    ("C-1166#2", UNBOUND),
-    ("C-1166#3", UNBOUND),
+    ("C-1717#5", PARKED),
+    ("C-1717#6", PARKED),
     ("C-1166#4", PARKED),
     ("C-1166#5", PARKED),
     ("C-1166#6", PARKED),
     ("C-1165#1", UNBOUND),
-    ("C-1526", UNBOUND),
+    ("C-1526#4", UNBOUND),
     ("C-2288", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
     ("C-1506", PENDING_PUBLISH_OUTBOX),
     ("C-1547", PENDING_HOLDS),
     ("C-1725", PENDING_HOLDS),
-    ("C-1716", PENDING_HOLDS),
-    ("C-1723", PENDING_HOLDS),
-    ("C-1717", PENDING_HOLDS),
-    ("C-1718", PENDING_HOLDS),
     // handler_sources.feature
     ("C-1452", UNBOUND),
     ("C-1727", UNBOUND),
@@ -531,9 +546,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1179", UNBOUND_SUSPENSION),
     ("C-1180", UNBOUND_SUSPENSION),
     ("C-1183", UNBOUND_SUSPENSION),
-    ("C-1905", UNBOUND_SUSPENSION),
-    ("C-1906", UNBOUND_SUSPENSION),
-    ("C-2287", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),
     ("C-2282", UNBOUND_SUSPENSION),
     // ingester_delivery.feature
@@ -541,48 +553,29 @@ const TAGGED: &[(&str, Tag)] = &[
     // per_call_delivery.feature
     ("C-1317#2", UNBOUND),
     ("C-1317#3", UNBOUND),
-    ("C-1728", PENDING_PURGE),
-    ("C-0772", PENDING_PURGE),
-    ("C-1464", PENDING_PURGE),
-    ("C-1466", PENDING_PURGE),
-    ("C-1465", PENDING_PURGE),
-    ("C-1053", PENDING_PURGE),
+    ("C-1464", PENDING_ANSWER_TO_DELETED),
+    ("C-1466", PENDING_ENTRIES),
+    ("C-1053", PENDING_END),
     // policy_addressing.feature
     ("C-0656#3", UNBOUND),
     ("C-0656#6", UNBOUND),
     ("C-0656#7", UNBOUND),
     ("C-0656#8", UNBOUND),
     ("C-0656#9", UNBOUND),
-    ("C-0992#2", UNBOUND),
-    ("C-0992#3", UNBOUND),
-    ("C-0992#4", PENDING_PURGE),
-    ("C-0992#7", PENDING_PURGE),
-    ("C-0992#8", PENDING_PURGE),
     ("C-2264", PENDING_SCHEDULER),
-    ("C-1437", PENDING_PURGE),
-    ("C-1724", PENDING_PURGE),
-    ("C-2292", PENDING_PURGE),
-    ("C-1349", PENDING_PURGE),
-    ("C-1713", PENDING_PURGE),
+    ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
-    ("C-2289", UNBOUND),
-    ("C-1487", PENDING_PURGE),
-    ("C-1488", UNBOUND),
-    ("C-1726", PENDING_PURGE),
+    ("C-1487#1", PENDING_END),
+    ("C-1487#2", PENDING_END),
     // policy_refusal.feature
     ("C-0979#3", PENDING_REACTOR_STATE),
     ("C-2252", UNBOUND),
     ("C-1489#3", UNBOUND),
-    ("C-1521", UNBOUND),
     // processed_state.feature
-    ("C-1445", PENDING_PURGE),
-    ("C-0880", PENDING_PURGE),
-    ("C-0881", PENDING_PURGE),
-    ("C-1811", PENDING_PURGE),
-    ("C-1347", PENDING_PURGE),
-    ("C-1443", PENDING_PURGE),
-    ("C-1812", PENDING_PURGE),
-    ("C-1813", PENDING_PURGE),
+    ("C-1445", PENDING_DELETE_PREVIEW),
+    ("C-1811", UNBOUND_STORE_KEEPING),
+    ("C-1812", UNBOUND_STORE_KEEPING),
+    ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
     ("C-1276", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
@@ -619,9 +612,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138#4", UNBOUND_READINESS_ADMIN),
     ("C-1138#5", UNBOUND_READINESS_ADMIN),
     ("C-1138#6", UNBOUND_READINESS_ADMIN),
-    ("C-2290", UNBOUND_SUSPENSION),
+    ("C-2290", UNBOUND_READINESS_ADMIN),
     ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1501", UNBOUND_SUSPENSION),
+    ("C-1501#1", UNBOUND),
+    ("C-1501#2", UNBOUND_READINESS_ADMIN),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
@@ -647,7 +641,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1541#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1541#2", PARKED),
     ("C-1541#3", PARKED),
-    ("C-1548", PENDING_PURGE),
+    ("C-1548#2", PENDING_END),
     // scheduler.feature
     ("C-1920", PENDING_SCHEDULER),
     ("C-1921", PENDING_SCHEDULER),
@@ -694,7 +688,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1805", UNBOUND_STORE_KEEPING),
     ("C-1806", UNBOUND_STORE_KEEPING),
     // store_transfer.feature
-    ("C-1210", UNBOUND_SUSPENSION),
+    ("C-1210", UNBOUND),
     ("C-1814", UNBOUND_STORE_KEEPING),
     ("C-2267", UNBOUND_STORE_KEEPING),
     ("C-1816", PENDING_STORE_REASONS),
@@ -725,9 +719,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1458#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1458#2", PARKED),
     ("C-1536", PENDING_SYNC_HANDLERS),
-    ("C-1537", PENDING_PURGE),
-    ("C-2257", PENDING_PURGE),
-    ("C-1550", PENDING_PURGE),
+    ("C-1537", PENDING_END),
+    ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature
     ("C-2121#1", UNBOUND),
     ("C-2121#2", UNBOUND),
