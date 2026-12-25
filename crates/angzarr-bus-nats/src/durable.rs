@@ -72,7 +72,10 @@ impl Feed for DurableFeed {
     /// logged ([`TERMINATED`](crate::TERMINATED)), never told.
     async fn next(&self) -> Result<Notice<Ticket>, NatsError> {
         loop {
-            let (message, acker) = self.pulled().await?.split();
+            let message = self.pulled().await?;
+            // What a message sent again carries is not told ([`Notice::page`]).
+            let first = message.info().is_ok_and(|info| info.delivered == 1);
+            let (message, acker) = message.split();
             let ticket = Ticket(acker);
             let stream = subject::stream(&self.prefix, &message.subject);
             let stream = stream.filter(|cover| cover.unknown_edition().is_none());
@@ -91,7 +94,7 @@ impl Feed for DurableFeed {
             return Ok(Notice {
                 stream,
                 head,
-                page,
+                page: page.filter(|_| first),
                 ticket: Some(ticket),
             });
         }

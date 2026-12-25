@@ -74,6 +74,9 @@ async fn a_message_is_answered_done_only_after_its_position_or_a_letter_is_saved
 /// or before any write. The server sends all three again. The first is known by
 /// its position and not handed again; the second has the event given up handed
 /// again; the third is handled at last. None is lost, and each is then answered.
+/// Sent again they carry no event: handled by the copy in the message, the
+/// second would take its letter away with no look at the store, and with it all
+/// that said the events after it are owed.
 #[tokio::test]
 async fn a_process_that_dies_before_its_answer_loses_nothing_and_repeats_nothing() {
     let world = World::new(impatient()).await;
@@ -95,6 +98,9 @@ async fn a_process_that_dies_before_its_answer_loses_nothing_and_repeats_nothing
         .until(|seen| (1..=3).all(|root| seen.done(root) == [1]))
         .await;
     assert_eq!(seen.books_of(1), [0], "handled once");
+    let (first, again) = seen.carried.split_at(3);
+    assert_eq!(first, [true; 3]);
+    assert!(again.len() >= 3 && again.iter().all(|carried| !carried));
     for root in 1..=3 {
         assert_eq!(world.position(root).await, 1);
     }

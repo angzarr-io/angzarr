@@ -606,6 +606,11 @@ impl Broker {
         let waiting = {
             let mut mail = locked(&self.mail);
             mail.unsent = mail.unanswered.iter().copied().collect();
+            // As a feed must: one sent again carries no event.
+            let Mail {
+                messages, unsent, ..
+            } = &mut *mail;
+            unsent.iter().for_each(|again| messages[*again].page = None);
             mail.waiting.take()
         };
         waiting.into_iter().for_each(Waker::wake);
