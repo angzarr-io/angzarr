@@ -42,7 +42,7 @@ use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
     EventBook, EventMeta, EventRef, FactPage, Produced, ReferenceBook, RefusedCommand, Sequence,
-    Uuid,
+    StreamDeleted, StreamEnded, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
@@ -591,8 +591,8 @@ pub trait Policy: Send + Sync + 'static {
     /// The aggregates whose events it reads ([`EventSources`]): one
     /// [`EventSource`] (an aggregate here, by its own type, or a child-hosted
     /// one's event set) or several, as a tuple. Each event of each is handed
-    /// to [`Policy::on_event`], which answers `None` for one it does not
-    /// handle; a refusal's fact goes to the stream of the event that caused
+    /// to [`Policy::on_event`], and the delete and the end of its streams; it
+    /// answers `None` for one it does not handle; a refusal's fact goes to the stream of the event that caused
     /// the refused command.
     type Sources: EventSources;
     /// The commands and facts this policy sends for `event` (an event of
@@ -600,7 +600,8 @@ pub trait Policy: Send + Sync + 'static {
     /// Q3), each a Cover and a payload in the arm its type declares, to any
     /// aggregate its `sends` lists ([`Commands::into_outputs`] and
     /// [`Outputs::into_outputs`](super::outputs::Outputs::into_outputs)
-    /// answer them); `None` for an event it does not handle; or why it cannot answer the event, a bug (an event that
+    /// answer them); `None` for an event it does not handle, which for a
+    /// stream's delete or its end fails unimplemented (ruling 421); or why it cannot answer the event, a bug (an event that
     /// cannot happen, or one of a type it handles that does not decode):
     /// its event is dead-lettered for a handler's bug (its reason
     /// `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the error's code and args
@@ -820,12 +821,17 @@ pub(crate) fn moved_answered(
     chained.collect()
 }
 
-/// The aggregate and full name of each event of each of `P`'s sources.
+/// The aggregate and full name of each event a policy is handed of each of
+/// `P`'s sources: those the source records, and the delete and the end of its
+/// streams, which every handler is told of (ruling 421).
 fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
+    use prost::Name;
+    let ends = || [StreamDeleted::full_name(), StreamEnded::full_name()];
     let sources = <P::Sources as EventSources>::sources();
-    let every = sources
-        .into_iter()
-        .flat_map(|(aggregate, events)| events.into_iter().map(move |event| (aggregate, event)));
+    let every = sources.into_iter().flat_map(|(aggregate, events)| {
+        let handed = events.into_iter().chain(ends());
+        handed.map(move |event| (aggregate, event))
+    });
     every.collect()
 }
 
@@ -856,7 +862,8 @@ pub(crate) fn described<P: Policy>(
 /// `policy` as angzarr-router's table: each event of its sources, with
 /// the aggregate recording it ([`sourced_events`]), runs
 /// [`Policy::on_event`] with the trigger's place and its whole metadata,
-/// each output for the stream its Cover names; and its one
+/// each output for the stream its Cover names; `None` for a stream's delete or
+/// its end fails unimplemented ([`angzarr_router::unwritten`]); and its one
 /// HandleRefusal callback runs [`Policy::on_refused`]. Either's error is
 /// carried as a handler's bug (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`,
 /// its code and args the cause; `on_event`'s under its status when it is
@@ -879,9 +886,12 @@ fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
             let typed = super::route::handed(&page.sequence, &event.type_url);
             let outputs = policy
                 .on_event(&Received::of(event, typed), &ctx)
-                .map_err(angzarr_router::error::HandlerError::from)?
-                .unwrap_or_default();
-            Ok(outputs)
+                .map_err(angzarr_router::error::HandlerError::from)?;
+            match (outputs, angzarr_router::unwritten(event)) {
+                (Some(outputs), _) => Ok(outputs),
+                (None, Some(unwritten)) => Err(unwritten.into()),
+                (None, None) => Ok(Vec::new()),
+            }
         });
     }
     let translating = Arc::clone(&policy);

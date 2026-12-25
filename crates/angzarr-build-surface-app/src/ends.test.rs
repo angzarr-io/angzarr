@@ -3,10 +3,17 @@
 //! unimplemented until their function is written, so that they leave a dead
 //! letter and are never passed over; any other event is nothing to do.
 
+use std::sync::Arc;
+
 use angzarr_embedded::markup::{AsyncProjector as _, ProjectionContext, Received};
-use angzarr_embedded::testing::block_on_ready;
-use angzarr_embedded::v1::{Cover, EventRef};
-use angzarr_embedded::{Any, Policy as _, Timestamp};
+use angzarr_embedded::testing::{Attended, block_on_ready};
+use angzarr_embedded::v1::{
+    Cover, EventPage, EventRef, MetaEvent, Sequence, Uuid, event_page, meta_event,
+};
+use angzarr_embedded::{
+    Any, EventStore as _, Kernel, Policy as _, PositionKey, PositionStore as _, Purge as _,
+    Registry, Settings, StreamRef, Timestamp, Write,
+};
 
 use crate::adapters;
 use crate::domain::*;
@@ -100,4 +107,108 @@ fn a_written_answer_to_a_delete_is_the_policys() {
     let answer = policy.on_event(&Received::packed(&deleted), &policy_context());
     let sent = answer.expect("the author answered").expect("it is handled");
     assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// How the buy-in at [`root`] is over.
+#[derive(Clone, Copy, Debug)]
+enum Over {
+    Deleted,
+    Ended,
+}
+
+/// A policy and the buy-in of [`root`] that it follows, started and then over.
+struct OfPolicy {
+    store: Mem,
+    buy_in: Cover,
+}
+
+impl OfPolicy {
+    fn over(policy: impl BuyInWalletPolicy + Clone, over: Over) -> OfPolicy {
+        let mut registry = Registry::new();
+        crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default)
+            .unwrap();
+        crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default)
+            .unwrap();
+        crate::register_buy_in_wallet_policy(&mut registry, policy).unwrap();
+        let registry = Arc::new(registry);
+        let store = Mem::new();
+        let wallet = Uuid::from_bytes([0x0b; 16]);
+        accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 9 }), wallet).unwrap();
+        let start = StartBuyIn {
+            wallet: vec![0x0b; 16],
+            cents: 5,
+        };
+        accept::<adapters::BuyIn>(&store, &registry, 1, any(start), root()).unwrap();
+        let of = OfPolicy {
+            store,
+            buy_in: Cover {
+                aggregate: "buyin".to_string(),
+                root: Some(root()),
+                edition: None,
+            },
+        };
+        assert_eq!(of.position(), 1, "the start is handled");
+        let kernel = Attended::new(Kernel::new(Settings::new(registry)));
+        block_on_ready(kernel.during(&of.store, of.is(over)));
+        of
+    }
+
+    fn stream(&self) -> StreamRef<'_> {
+        StreamRef::try_from(&self.buy_in).unwrap()
+    }
+
+    async fn is(&self, over: Over) {
+        match over {
+            Over::Deleted => {
+                self.store.purge(self.stream(), 1).await.unwrap();
+            }
+            Over::Ended => {
+                let kind = Some(meta_event::Kind::Ended(Default::default()));
+                let page = [EventPage {
+                    meta: None,
+                    sequence: Some(Sequence::at(1)),
+                    body: Some(event_page::Body::MetaEvent(MetaEvent { kind })),
+                }];
+                let write = Write::append("buyin", self.stream(), 1, &page);
+                self.store.write(write).await.unwrap();
+            }
+        }
+    }
+
+    /// The policy's position on the buy-in.
+    fn position(&self) -> u64 {
+        let key = PositionKey {
+            handler: "policy-buyin-wallet",
+            stream: self.stream(),
+        };
+        block_on_ready(self.store.position(key)).unwrap()
+    }
+}
+
+/// Why (ruling 421, GEN-ANSWER-003, C-1317): what an author writes for a
+/// stream's delete is what the runtime calls when one is purged. Were the
+/// generated policy not asked, the delete would be a dead letter that no code
+/// of the author's could ever cure.
+#[test]
+fn a_purged_stream_is_told_to_the_policys_own_function() {
+    let of = OfPolicy::over(Forgetful, Over::Deleted);
+    assert_eq!(letters(&of.store), []);
+    assert_eq!(of.position(), 2, "past the delete");
+}
+
+/// Why (ruling 421): the function that no author wrote fails as unimplemented,
+/// and the failure is the dead letter of the delete or the end itself, so an
+/// operator learns which answer is missing.
+#[test]
+fn a_function_nobody_wrote_leaves_the_delete_or_the_end_as_its_dead_letter() {
+    for (over, name) in [(Over::Deleted, ENDS[0]), (Over::Ended, ENDS[1])] {
+        let of = OfPolicy::over(
+            crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
+            over,
+        );
+        let letters = letters(&of.store);
+        assert_eq!(letters.len(), 1, "{over:?}");
+        is_unwritten(&format!("{:?}", letters[0].latest), name);
+        assert_eq!(of.position(), 1, "{over:?} waits");
+    }
 }
