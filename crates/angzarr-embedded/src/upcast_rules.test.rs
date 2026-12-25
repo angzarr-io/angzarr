@@ -48,7 +48,7 @@ fn described(rules: Vec<UpcastRule>) -> ComponentDescriptor {
 }
 
 /// The routes the kernel holds for the order's rules: V1 to current, and
-/// a V0 split into a V1 and a note.
+/// a V0 to a V1 or a note.
 fn routes() -> Routes {
     Routes::of(vec![
         rule(
@@ -171,7 +171,7 @@ fn a_chain_not_ending_in_current_types_names_where_it_goes_wrong() {
             &["orders.v1.OrderPlaced", "orders.v9.B"]
         )]),
         [not_current("orders.v0.A", "orders.v9.B")],
-        "a split part that ends nowhere"
+        "a produced type that ends nowhere"
     );
     assert_eq!(
         problem(vec![

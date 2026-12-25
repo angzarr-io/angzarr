@@ -124,8 +124,7 @@ pub(crate) fn no_refusal_handler(command: &Any) -> error::CodedError {
 }
 
 /// Where a folded or handled event sits: its book's cover (aggregate, root)
-/// and the page's sequence, with its part when an upcast split it
-/// (docs/design/upcasting.md §7). Projector folds, state appliers and event
+/// and the page's sequence. Projector folds, state appliers and event
 /// handlers receive it, e.g. for idempotent per-page handling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageContext<'a> {

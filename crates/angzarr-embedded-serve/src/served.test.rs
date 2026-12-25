@@ -143,7 +143,7 @@ fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
                 },
             ],
             // Its events, its current types: what an upcaster's chain
-            // ends in (decision 14.155), a split's second part among them.
+            // ends in (decision 14.155).
             events: [SEATED, GREETED, ARRIVED]
                 .map(|type_name| EventDescriptor {
                     type_name: type_name.to_string(),

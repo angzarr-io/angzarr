@@ -45,9 +45,8 @@
 //!     alone, through the GetEvents read path, and sends them under their
 //!     stream's cover (an edition's from its fork on). A stream named in an
 //!     edition it is not forked into reads as main's, and is sent main's
-//!     commits until it is. A split's parts travel in one book. A commit of
-//!     another process is not told of: the store is served by the process that
-//!     writes it.
+//!     commits until it is. A commit of another process is not told of: the
+//!     store is served by the process that writes it.
 //!   - An event that cannot be upcast is told of without it: a book of its
 //!     stream's cover and `next_sequence`, with no pages. The subscriber's own
 //!     read of the stream fails, and holds that stream; the subscription goes

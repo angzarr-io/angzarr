@@ -14,10 +14,9 @@ use angzarr_proto::Any;
 /// forgotten; past it an event is decoded again, never handed wrong.
 const DECODED: usize = 256;
 
-/// An event's place (its stream, its sequence, and its part of a split one),
-/// and its payload's type: what a decoded event is kept by. A sequence of a stream is never reused (a purge leaves its
+/// An event's place (its stream and its sequence) and its payload's type: what a decoded event is kept by. A sequence of a stream is never reused (a purge leaves its
 /// tombstone at the next), so what is kept of it is never stale.
-type Place = (Cover, (u64, u32), String);
+type Place = (Cover, u64, String);
 
 /// An application's codec, and the last events it decoded (`DECODED` of
 /// them), by place and type URL. A payload the codec does not
@@ -46,9 +45,7 @@ impl<C: Codec> DecodeOnce<C> {
     pub fn page(&self, stream: &Cover, page: EventPage) -> Page {
         let typed = match &page.body {
             Some(event_page::Body::Event(any)) => {
-                let part = page.sequence.map_or(0, |at| at.sub);
-                let at = (page.plain_sequence(), part);
-                let place = (stream.clone(), at, any.type_url.clone());
+                let place = (stream.clone(), page.plain_sequence(), any.type_url.clone());
                 Some(self.decoded(place, any))
             }
             _ => None,

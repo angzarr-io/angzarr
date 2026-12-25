@@ -13,8 +13,7 @@ use crate::policy::Order;
 impl Run<'_> {
     /// Send each output a policy left in the outbox (its write landed, its send
     /// did not: a crash, or a failure run again), as its step sends one, handed
-    /// its trigger upcast as the step was (decision 14.39: the event, or its
-    /// split's parts), its entry cleared once done (decision 14.118); the first
+    /// its trigger upcast as the step was (decision 14.39), its entry cleared once done (decision 14.118); the first
     /// failure, but a store failure wins over a step's own, whatever failed
     /// before it (owner's ruling, 2026-12-12). An entry whose trigger is no
     /// longer read is left; one whose trigger does not upcast is left too, its
@@ -99,8 +98,8 @@ impl Run<'_> {
             let Some(page) = slice.pages.into_iter().next() else {
                 continue;
             };
-            let parts = match self.parts(&source, &page, &[]).await {
-                Ok(parts) => parts,
+            let pages = match self.upcast(&source, &page, &[]).await {
+                Ok(pages) => pages,
                 Err(error) => {
                     failed = Some(keep_failure(failed, error));
                     continue;
@@ -108,7 +107,7 @@ impl Run<'_> {
             };
             let book = EventBook {
                 cover: Some(source),
-                pages: parts,
+                pages,
                 ..EventBook::default()
             };
             let entries = std::slice::from_ref(&entry);

@@ -30,8 +30,8 @@ fn hold_funds() -> Any {
 }
 
 /// The HoldFunds as the policy's coordinator sent it: produced by the
-/// buy-in's event at `cause` (part `sub`).
-fn sent(cause: u64, sub: u32) -> pb::CommandBook {
+/// buy-in's event at `cause`.
+fn sent(cause: u64) -> pb::CommandBook {
     pb::CommandBook {
         cover: Some(stream("wallet", Some("what-if"), 2)),
         page: Some(pb::CommandPage {
@@ -39,11 +39,7 @@ fn sent(cause: u64, sub: u32) -> pb::CommandBook {
             provenance: Some(pb::command_page::Provenance::Produced(pb::Produced {
                 causation: Some(pb::EventRef {
                     stream: Some(stream("buyin", Some("what-if"), 7)),
-                    sequence: Some(pb::Sequence {
-                        sequence: cause,
-                        sub,
-                        sub_count: None,
-                    }),
+                    sequence: Some(pb::Sequence::at(cause)),
                 }),
                 component: "buyin-wallet".to_string(),
                 depth: 1,
@@ -78,7 +74,7 @@ fn trigger_book() -> pb::EventBook {
 fn request() -> crate::pb::RefusedCommand {
     crate::pb::RefusedCommand {
         trigger: Some(trigger_book()),
-        command: Some(sent(3, 0)),
+        command: Some(sent(3)),
         answer: Some(crate::pb::refused_command::Answer::Refusal(insufficient())),
     }
 }
@@ -194,20 +190,15 @@ fn the_callback_reads_the_command_refusal_trigger_and_command() {
     assert_eq!(cover, &Some(stream("buyin", Some("what-if"), 7)));
     assert_eq!(*sequence, 3, "the page the provenance names, not the first");
     assert_eq!(correlation, &Some(uuid_of(7)));
-    assert_eq!(sent_book, &sent(3, 0));
+    assert_eq!(sent_book, &sent(3));
 }
 
-// The trigger is the page the command's produced provenance names, its part
-// included; with none named or none matching, the book's first page.
+// The trigger is the page the command's produced provenance names;
+// with none named or none matching, the book's first page.
 #[test]
 fn the_trigger_is_the_page_the_provenance_names_else_the_first() {
-    let mut book = trigger_book();
-    book.pages[1].sequence = Some(pb::Sequence {
-        sequence: 2,
-        sub: 1,
-        sub_count: None,
-    });
-    let page = crate::context::trigger_page(&book, &sent(2, 1)).expect("a page");
+    let book = trigger_book();
+    let page = crate::context::trigger_page(&book, &sent(3)).expect("a page");
     assert_eq!(page.meta.as_ref().unwrap().correlation_id, Some(uuid_of(7)));
     let unnamed = pb::CommandBook::default();
     assert_eq!(
@@ -215,12 +206,12 @@ fn the_trigger_is_the_page_the_provenance_names_else_the_first() {
         trigger_book().pages.first()
     );
     assert_eq!(
-        crate::context::trigger_page(&trigger_book(), &sent(9, 0)),
+        crate::context::trigger_page(&trigger_book(), &sent(9)),
         trigger_book().pages.first(),
         "a cause the book does not hold"
     );
     assert_eq!(
-        crate::context::trigger_page(&pb::EventBook::default(), &sent(3, 0)),
+        crate::context::trigger_page(&pb::EventBook::default(), &sent(3)),
         None
     );
 }

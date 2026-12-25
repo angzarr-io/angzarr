@@ -115,8 +115,7 @@ impl Fault {
     }
 }
 
-/// One aggregate's sidecar: its rules, old type name to current, its splits,
-/// old type name to its parts' (decision 14.123), whether it can be
+/// One aggregate's sidecar: its rules, old type name to current, whether it can be
 /// reached, whether its coordinator has connected to it (and so described
 /// it), what is wrong with its description, any answer it gives that its
 /// rules do not make, how it keys a stream's pages, every request it was
@@ -125,7 +124,6 @@ impl Fault {
 #[derive(Default)]
 pub(crate) struct Sidecar {
     pub(crate) rules: BTreeMap<String, String>,
-    pub(crate) splits: BTreeMap<String, Vec<String>>,
     pub(crate) down: bool,
     pub(crate) disconnected: bool,
     pub(crate) fault: Option<Fault>,
@@ -142,24 +140,17 @@ pub(crate) struct Port(pub(crate) Arc<Mutex<Sidecar>>);
 impl Sidecar {
     /// The current types its rules end in, by bare name.
     fn ends(&self) -> BTreeSet<String> {
-        let mut ends: BTreeSet<String> = self.rules.values().cloned().collect();
-        ends.extend(self.splits.values().flatten().cloned());
-        ends
+        self.rules.values().cloned().collect()
     }
 
     /// Its answer to `Describe`, as the upcaster of `aggregate`'s
-    /// component: its rules and splits, in `aggregate`'s package, a split
-    /// in place of a rule for the same type; then its fault, if it has one.
+    /// component: its rules, in `aggregate`'s package; then its fault, if it has one.
     pub(crate) fn descriptor(&self, aggregate: &str) -> ComponentDescriptor {
         let package = package(aggregate);
-        let mut by_type: BTreeMap<&String, Vec<String>> = (self.rules.iter())
-            .map(|(old, current)| (old, vec![current.clone()]))
-            .collect();
-        by_type.extend(self.splits.iter().map(|(old, parts)| (old, parts.clone())));
-        let rules = (by_type.into_iter())
-            .map(|(old, to)| UpcastRule {
+        let rules = (self.rules.iter())
+            .map(|(old, current)| UpcastRule {
                 from_type: format!("{package}{old}"),
-                to_types: to.iter().map(|t| format!("{package}{t}")).collect(),
+                to_types: vec![format!("{package}{current}")],
             })
             .collect();
         let mut descriptor = ComponentDescriptor {
@@ -187,32 +178,6 @@ impl Sidecar {
             },
             None => any.clone(),
         }
-    }
-
-    /// A stored event's answer: its parts when a split applies, (n, 0)
-    /// carrying the count, else the event upcast, keyed by its sequence.
-    fn answer_event(&self, sequence: u64, any: &Any) -> Vec<cpb::Upcasted> {
-        let Some(parts) = self.splits.get(&bare(any)) else {
-            return vec![cpb::Upcasted {
-                key: Some(upcasted::Key::Sequence(Sequence::at(sequence))),
-                payload: Some(self.upcast_one(any)),
-            }];
-        };
-        let count = u32::try_from(parts.len()).ok();
-        (0u32..)
-            .zip(parts)
-            .map(|(sub, part)| cpb::Upcasted {
-                key: Some(upcasted::Key::Sequence(Sequence {
-                    sequence,
-                    sub,
-                    sub_count: (sub == 0).then_some(count).flatten(),
-                })),
-                payload: Some(Any {
-                    type_url: any.type_url.replace(&bare(any), part),
-                    value: any.value.clone(),
-                }),
-            })
-            .collect()
     }
 
     /// The answer to `request`, keyed as the script says.
@@ -243,9 +208,7 @@ impl Sidecar {
                         .filter_map(|s| by(*s))
                         .map(|(s, e)| keyed(s, &e))
                         .collect(),
-                    _ => (events.iter())
-                        .flat_map(|(s, e)| self.answer_event(*s, e))
-                        .collect(),
+                    _ => events.iter().map(|(s, e)| keyed(*s, e)).collect(),
                 };
                 if let Keying::Extra(sequence) = &self.keying {
                     answer.push(keyed(*sequence, &Any::default()));
@@ -318,7 +281,7 @@ pub(crate) fn locked_ends(sidecar: &Arc<Mutex<Sidecar>>, aggregate: &str) -> BTr
 pub(crate) fn locked_olds(sidecar: &Arc<Mutex<Sidecar>>, aggregate: &str) -> BTreeSet<String> {
     let package = package(aggregate);
     let scripted = locked(sidecar);
-    (scripted.rules.keys().chain(scripted.splits.keys()))
+    (scripted.rules.keys())
         .map(|old| format!("{package}{old}"))
         .collect()
 }

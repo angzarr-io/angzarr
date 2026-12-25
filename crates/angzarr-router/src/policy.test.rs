@@ -45,7 +45,7 @@ fn hold(root: u8) -> cpb::Output {
     policy::fact(Some(uuid_of(root)), typed("test.inventory.HoldRequested"))
 }
 
-/// `output` naming the event at `sequence` (part 0) as its cause.
+/// `output` naming the event at `sequence` as its cause.
 fn caused(output: cpb::Output, sequence: u64) -> cpb::Output {
     cpb::Output {
         cause: Some(pb::Sequence::at(sequence)),
@@ -110,45 +110,28 @@ fn a_declared_event_answers_its_outputs_in_order_naming_their_cause() {
 
 // Decision 14.118: React is handed one stream's book of one or
 // more events; every declared page is handed to its handler in page order,
-// and each output names the page that caused it, its part included, so a
+// and each output names the page that caused it, so a
 // batch keeps derived ids and the refusal path working. An undeclared page
 // in the book answers nothing.
 #[test]
 fn a_book_of_events_answers_each_pages_outputs_naming_its_page() {
-    let mut split = sequenced_event_page(5, typed("test.order.OrderPlaced"));
-    split.sequence = Some(pb::Sequence {
-        sequence: 5,
-        sub: 1,
-        sub_count: None,
-    });
     let answer = order_policy()
         .react(&book(
             "order",
             vec![
                 sequenced_event_page(3, typed("test.order.OrderPlaced")),
                 sequenced_event_page(4, typed("test.order.OrderShipped")),
-                split,
+                sequenced_event_page(5, typed("test.order.OrderPlaced")),
             ],
         ))
         .expect("reacted");
-    let part = pb::Sequence {
-        sequence: 5,
-        sub: 1,
-        sub_count: None,
-    };
     assert_eq!(
         answer.outputs,
         vec![
             caused(reserve(7), 3),
             caused(hold(8), 3),
-            cpb::Output {
-                cause: Some(part),
-                ..reserve(7)
-            },
-            cpb::Output {
-                cause: Some(part),
-                ..hold(8)
-            },
+            caused(reserve(7), 5),
+            caused(hold(8), 5),
         ]
     );
 }

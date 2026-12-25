@@ -61,7 +61,7 @@ impl<S> Events<S> {
 
 impl<S: EventRead> Events<S> {
     /// `stream`'s next book from the position `from`: one event unless
-    /// `many`, with every part of it where the store's reader splits it. It was `told` that the stream has events up to there, so an
+    /// `many`. It was `told` that the stream has events up to there, so an
     /// end before it is a miss.
     pub(super) async fn book(
         &self,
@@ -81,7 +81,6 @@ impl<S: EventRead> Events<S> {
             let read = self.store.read(stream.at(), at, Some(to)).await?;
             let end = read.next_sequence;
             if let Some(first) = read.pages.first() {
-                // Cut between two sequences: the parts of one are one event.
                 let cut = first.plain_sequence().saturating_add(most);
                 let run = run_from(start, read.pages, end);
                 let run = run.take_while(|page| page.plain_sequence() < cut);
@@ -166,17 +165,12 @@ fn ended(from: u64, told: u64) -> Read {
 /// follows the one before it. A purge deletes events and leaves a gap below
 /// its tombstone; of an ended edition it leaves the `EditionEnded` too, which
 /// only a tombstone can follow. Any other gap is an event lost.
-///
-/// The parts an event was split in (upcasting.md, section 7) are at one
-/// sequence, and one follows the other.
 fn run_from(start: u64, pages: Vec<EventPage>, end: u64) -> impl Iterator<Item = EventPage> {
     let mut expected = start;
     pages.into_iter().take_while(move |page| {
         let sequence = page.plain_sequence();
         let purged = || tombstone::is(page) || (is_ended(page) && sequence + 1 < end);
-        let part = page.sequence.is_some_and(|at| at.sub > 0);
-        let of_the_last = part && sequence + 1 == expected;
-        let follows = of_the_last || sequence == expected || (sequence > expected && purged());
+        let follows = sequence == expected || (sequence > expected && purged());
         expected = sequence + 1;
         follows
     })

@@ -25,8 +25,7 @@ use angzarr_ports::{
     PositionKey, PositionStore, Purge, Slice, StoreError, StreamRef, Waiting, Write,
 };
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::split::splice;
-use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
+use angzarr_proto::v1::{event_page, Cover, EventPage, Uuid};
 use angzarr_proto::{Any, CodedError};
 use angzarr_reads::angzarr_coordinator_base::UpcastPages;
 use angzarr_reads::Reads as Served;
@@ -534,64 +533,6 @@ async fn a_busy_handler_is_never_dropped_as_too_slow() {
     }
     assert_eq!(runner.given(usize::from(ROOTS)).await.len(), 200);
     assert!(!attachment.is_finished(), "never cut");
-    runner.stop().await;
-}
-
-/// An application's upcaster that makes two events of the first of each
-/// stream, telling them apart by their value.
-struct Splits;
-
-impl UpcastPages for Splits {
-    fn upcast_pages<'a>(
-        &'a self,
-        _aggregate: &'a str,
-        pages: Vec<EventPage>,
-    ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
-        let answers = pages.iter().flat_map(|page| {
-            let sequence = page.plain_sequence();
-            let parts: u32 = if sequence == 0 { 2 } else { 1 };
-            (0..parts).map(move |sub| {
-                let at = Sequence {
-                    sequence,
-                    sub,
-                    sub_count: (parts > 1 && sub == 0).then_some(parts),
-                };
-                let part = Any {
-                    type_url: "type.invalid/contract.v1.Part".to_string(),
-                    value: vec![sub as u8].into(),
-                };
-                (at, part)
-            })
-        });
-        let upcast = splice(&pages, answers.collect::<Vec<_>>()).expect("each page is answered");
-        Box::pin(std::future::ready(Ok(upcast)))
-    }
-}
-
-/// Why (upcasting.md, section 7): a daemon serves its events upcast, and an
-/// upcaster may split a stored one. In the handler's own process that never
-/// shows; here both parts come at one sequence, and the position passes both,
-/// so each has to have been handed, as itself.
-#[tokio::test(flavor = "multi_thread")]
-async fn each_part_of_an_event_the_daemon_splits_is_handed() {
-    let (events, own) = (Arc::new(MemoryStore::new()), Arc::new(MemoryStore::new()));
-    let reads = Served::new(Arc::clone(&events)).with_upcast(Arc::new(Splits));
-    let daemon = Daemon::serve_reads(reads, Follow::DEFAULT).await;
-    let (mut runner, _) = Process::attached(&daemon, &own).await;
-    commit(&events, &stream(1), 2).await;
-    let mut given = Vec::new();
-    while given.len() < 3 {
-        let (_, pages) = soon(runner.given.recv()).await.expect("given");
-        given.extend(pages.into_iter().map(|page| {
-            let at = page.sequence.expect("a sequence");
-            let Some(event_page::Body::Event(any)) = page.body else {
-                panic!("an event");
-            };
-            (at.sequence, at.sub, any.value.to_vec())
-        }));
-    }
-    let due = [(0, 0, vec![0]), (0, 1, vec![1]), (1, 0, vec![0])];
-    assert_eq!(given, due);
     runner.stop().await;
 }
 

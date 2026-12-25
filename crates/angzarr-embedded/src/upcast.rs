@@ -26,17 +26,10 @@
 //! ([`Registry::upcast_with`](super::Registry::upcast_with)), a sidecar
 //! when it is described.
 //!
-//! **Splits** (decision 14.123, upcasting.md §7). A split rule
-//! ([`Upcaster::split`]) answers a stored event's parts; each part goes on
-//! through the rule its own type is taken by, so a part may be split again.
-//! The parts take the stored event's place, (n, 0) carrying the count,
-//! consecutive and in part order, in one book, each with the stored meta:
-//! whatever the port, the kernel splices its answer through angzarr-proto's
-//! [`splice`](angzarr_proto::split::splice). A policy is handed a split's
-//! parts in one book, each output's trigger the part it names; every
-//! position passes the stored event once, after all its parts. A rule's
-//! types are fully-qualified type names (`pkg.v1.Foo`), compared with the
-//! type URL's name ([`type_name`](super::type_name)).
+//! One event is answered with exactly one, in its place and with its
+//! stored meta. A rule's types are fully-qualified type names
+//! (`pkg.v1.Foo`), compared with the type URL's name
+//! ([`type_name`](super::type_name)).
 //!
 //! **Events and commands, one chain.** The same rules run on a stored
 //! event's payload at read time and on a command's (or fact's) payload
@@ -62,7 +55,7 @@ use angzarr_proto::Any;
 use angzarr_router::cpb::{UpcastRequest, UpcastResponse, UpcasterService};
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::send::BoxFuture;
-use angzarr_router::upcaster::{Rule, RuleFn, SplitBug, UpcasterDispatch};
+use angzarr_router::upcaster::{RuleFn, UpcasterDispatch};
 use angzarr_router::Deadline;
 use coded_diagnostic::Report;
 use prost::{Message, Name};
@@ -113,21 +106,10 @@ impl From<angzarr_coordinator_base::UpcastError> for UpcastError {
     }
 }
 
-impl From<SplitBug> for UpcastError {
-    /// [`UpcastError::LoneSplit`]: a split into no parts, or a lone
-    /// payload's into several.
-    fn from(bug: SplitBug) -> Self {
-        UpcastError::LoneSplit {
-            source: bug.source,
-            parts: bug.parts,
-        }
-    }
-}
-
 /// The rule table for one aggregate: angzarr-router's [`UpcasterDispatch`],
 /// the one implementation of an upcaster's rules, failing with
-/// [`UpcastError`], with typed rules ([`Upcaster::rule`],
-/// [`Upcaster::split`]). A rule's own failure is answered as it is.
+/// [`UpcastError`], with typed rules
+/// ([`Upcaster::rule`]). A rule's own failure is answered as it is.
 pub struct Upcaster {
     rules: UpcasterDispatch<UpcastError>,
 }
@@ -142,7 +124,7 @@ impl Upcaster {
     }
 
     /// `rule` registered for `source_type`, producing `to_types`.
-    fn declare(self, source_type: &str, to_types: &[&str], rule: Rule<UpcastError>) -> Self {
+    fn declare(self, source_type: &str, to_types: &[&str], rule: UpcastFn) -> Self {
         Upcaster {
             rules: self.rules.declare(source_type, to_types, rule),
         }
@@ -158,7 +140,7 @@ impl Upcaster {
         to_types: &[&str],
         thunk: impl Fn(&Any) -> Result<Any, UpcastError> + Send + Sync + 'static,
     ) -> Self {
-        self.declare(source_type, to_types, Rule::One(Box::new(thunk)))
+        self.declare(source_type, to_types, Box::new(thunk))
     }
 
     /// Registers a typed rule from `From` to `To`: unpack `From`, run
@@ -182,34 +164,7 @@ impl Upcaster {
             }
         };
         let to = To::full_name();
-        self.declare(&source, &[&to], Rule::One(Box::new(transform)))
-    }
-
-    /// Registers a split rule from `From` (decision 14.123): unpack
-    /// `From`, run `step`, and answer its parts, in order, each in a newer
-    /// shape, at least one. Each part goes on through the rule its own type
-    /// is taken by, so a part may be split again. A stored event is
-    /// answered as its parts, keyed (n, 0), (n, 1), ...; a split into no
-    /// parts, and a split of a lone command or fact payload, are the rule's
-    /// bug ([`UpcastError::LoneSplit`]). `to_types` are the fully-qualified
-    /// types of its parts: what it is described as casting to (decision
-    /// 14.155).
-    pub fn split<From>(self, to_types: &[&str], step: fn(From) -> Result<Vec<Any>, Report>) -> Self
-    where
-        From: Message + Name + Default + 'static,
-    {
-        let source = From::full_name();
-        let transform = {
-            let source = source.clone();
-            move |any: &Any| {
-                let from = decoded::<From>(any)?;
-                step(from).map_err(|error| UpcastError::Rule {
-                    source: source.clone(),
-                    error,
-                })
-            }
-        };
-        self.declare(&source, to_types, Rule::Split(Box::new(transform)))
+        self.declare(&source, &[&to], Box::new(transform))
     }
 
     /// The component name.
@@ -227,9 +182,8 @@ impl Upcaster {
         self.rules.source_types().collect()
     }
 
-    /// Runs one payload (a command's or fact's, or an unsplit stored
-    /// event's) through the rule chain. A split is [`UpcastError::LoneSplit`]:
-    /// a lone payload has no sequence to split under (decision 14.97).
+    /// Runs one payload (a command's, a fact's or a stored event's)
+    /// through the rule chain.
     pub fn upcast_event(&self, event: &Any) -> Result<Any, UpcastError> {
         self.rules.upcast(event)
     }
@@ -241,16 +195,9 @@ impl Upcaster {
         self.rules.described()
     }
 
-    /// One stored event's payload through the rule chain: its parts in
-    /// order, one unless a split rule applies.
-    pub fn upcast_parts(&self, event: &Any) -> Result<Vec<Any>, UpcastError> {
-        self.rules.upcast_parts(event)
-    }
-
     /// `UpcasterService.Upcast`'s body ([`UpcasterDispatch::dispatch`]):
     /// each page's event through the rule chain, answered keyed by its
-    /// sequence, a split's parts keyed (n, 0), (n, 1), ... with the count on
-    /// (n, 0) (decision 14.123), or a lone payload keyed `NoSequence`
+    /// sequence, or a lone payload keyed `NoSequence`
     /// (decisions 14.96 and 14.97); a request for another aggregate
     /// unchanged, by a table with no rules.
     pub fn dispatch(&self, request: &UpcastRequest) -> Result<UpcastResponse, UpcastError> {

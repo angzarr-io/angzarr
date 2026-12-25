@@ -7,9 +7,8 @@
 //! is the books (`CommandBook` for a command, `ReferenceBook` for a fact;
 //! decision 14.119) and their pages, each with its provenance oneof (a
 //! client's `ClientProvenance` with its `Handling`, an external fact's
-//! `FactOrigin`, or an event handler's `Produced`), covers, `Sequence`
-//! (`(sequence, sub)`, with `sub_count` on the first part of an upcast
-//! split; decision 14.123), `EventPage` (its body an `event` or a
+//! `FactOrigin`, or an event handler's `Produced`), covers, `Sequence`,
+//! `EventPage` (its body an `event` or a
 //! `meta_event`; decision 14.106) and `EventMeta` (its causation a `command`
 //! or a `fact`, each with its input's id and provenance; decisions 14.102
 //! and 14.127), `EventRef`, snapshots, `DeliveryOutcome`, `Projection`,
@@ -62,10 +61,6 @@
 //! gRPC client answer the one type; angzarr-proto-status turns it into a
 //! gRPC status and back. [`Deadline`] is the one form of how long a call
 //! may take, which every service's trait takes beside its message.
-//!
-//! [`split`] splices an upcaster's answer into a stream's pages, a split
-//! event's parts in its place (decision 14.123), for every runtime that
-//! upcasts.
 //!
 //! [`MaybeSend`], [`MaybeSync`] and [`BoxFuture`] are the one bound that
 //! differs by target: `Send` (or `Sync`) on every target but `wasm32`, and
@@ -200,7 +195,6 @@ pub mod ids;
 pub mod protos;
 mod send;
 mod sequence;
-pub mod split;
 pub mod wire;
 mod wire_fields;
 

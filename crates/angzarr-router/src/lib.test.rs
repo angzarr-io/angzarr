@@ -98,19 +98,14 @@ fn a_pages_event_is_its_event_arm_only() {
     assert_eq!(page_event(&pb::EventPage::default()), None);
 }
 
-// A page's context is its book's cover, its whole Sequence (part
-// included, so a split event's parts stay apart) and its meta, as delivered.
+// A page's context is its book's cover, its Sequence and its meta, as delivered.
 #[test]
 fn a_pages_context_is_its_cover_sequence_and_meta() {
     let cover = pb::Cover {
         aggregate: "d".to_string(),
         ..Default::default()
     };
-    let at = pb::Sequence {
-        sequence: 4,
-        sub: 1,
-        sub_count: None,
-    };
+    let at = pb::Sequence::at(4);
     let page = pb::EventPage {
         sequence: Some(at),
         meta: Some(pb::EventMeta {

@@ -745,11 +745,9 @@ pub(crate) fn cover_in(aggregate: &str, source: &Cover, root: &Uuid) -> Cover {
     }
 }
 
-/// `outputs` of `component`'s answer to `event` (one stored event: its
-/// page, or a split's parts), grouped by the page each names as its cause
+/// `outputs` of `component`'s answer to `event` , grouped by the page each names as its cause
 /// (`Output.cause`; decisions 14.118 and 14.141), in page order: each
-/// output's trigger is that page, so a split's parts' outputs derive
-/// distinct ids (decision 14.123). An output whose cause is unset or names
+/// output's trigger is that page. An output whose cause is unset or names
 /// no page of the book is the component's bug ([`cause_not_in_book`]).
 pub(crate) fn by_cause<'e>(
     component: &str,
@@ -783,10 +781,7 @@ pub(crate) fn cause_not_in_book(
     cause: Option<&Sequence>,
 ) -> CodedError {
     use angzarr_proto::v1::reason_args as args;
-    let sequence = cause.map_or_else(String::new, |at| match at.sub {
-        0 => at.sequence.to_string(),
-        sub => format!("{}.{sub}", at.sequence),
-    });
+    let sequence = cause.map_or_else(String::new, |at| at.sequence.to_string());
     let stream = event.cover.as_ref().map(super::error::cover_text);
     super::route::spec_coded(
         AngzarrReason::CauseNotInBook,

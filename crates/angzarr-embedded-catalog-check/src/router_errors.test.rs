@@ -16,7 +16,6 @@ use router::policy::PolicyDispatch;
 use router::projector::ProjectorDispatch;
 use router::rebuild::{FoldFailure, Rebuilder};
 use router::router::RouterBuilder;
-use router::upcaster::UpcasterDispatch;
 use router::{cpb, pb};
 
 /// The event type the samples' appliers, folds and handlers take.
@@ -133,7 +132,7 @@ type Site = (&'static str, fn() -> CodedError);
 
 /// Each of the router's raise sites, named, and the error it raised.
 pub(crate) fn all() -> Vec<(&'static str, CodedError)> {
-    let sites: [Site; 21] = [
+    let sites: [Site; 20] = [
         ("Handle: a command no handler takes", unknown_command),
         ("Record: a fact no handler takes", unknown_fact),
         ("decode_message: bytes that do not decode", undecodable),
@@ -155,7 +154,6 @@ pub(crate) fn all() -> Vec<(&'static str, CodedError)> {
         ("Handle: a handler's own bug", own_bug),
         ("Record: a retryable bug", retryable),
         ("React: a policy that refuses", refusing_policy),
-        ("upcast: a split into no parts", empty_split),
         (
             "HandleRefusal: a policy with no callback",
             policy_without_callback,
@@ -309,13 +307,6 @@ fn refusing_policy() -> CodedError {
         events: Some(taken([0])),
     };
     raised("react", policy.react(&delivered))
-}
-
-fn empty_split() -> CodedError {
-    let upcaster =
-        UpcasterDispatch::new("toy-upcaster", "toy")
-            .split_rule("toy.v0.Taken", &[TAKEN], |_| Ok(Vec::new()));
-    raised("upcast_parts", upcaster.upcast_parts(&any("toy.v0.Taken")))
 }
 
 fn policy_without_callback() -> CodedError {
