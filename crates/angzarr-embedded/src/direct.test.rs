@@ -1062,17 +1062,29 @@ fn to_and_fro() -> [Rule; 2] {
 /// other to be there too, before either target answers.
 async fn chains_that_cross_end<S>(store: Arc<S>)
 where
-    S: crate::Store + crate::CommitNotify + 'static,
+    S: crate::Store + crate::CommitNotify + crate::ListStreams + crate::Processed + 'static,
 {
     let world = World::of(to_and_fro());
     let streams = [cover("order", 1), cover("stock", 1)];
+    // Before anything hears of them, so that the next message to each is the
+    // other chain's.
     for stream in &streams {
-        // The client's, then the other chain's.
-        world.desk.answers(stream, [Does::Takes, Does::Meets]);
+        world.records_in(&*store, (&stream.aggregate, 1), 1).await;
+        world.desk.answers(stream, [Does::Meets]);
     }
     let live = world.started_over(&store).await;
-    for aggregate in ["order", "stock"] {
-        world.records_in(&*store, (aggregate, 1), 1).await;
+    let (kernel, when) = (&world.kernel, at(99));
+    let begun = |name: &'static str, from: &Cover| {
+        let scope = crate::toys::Scope::Stream(from.clone());
+        kernel.catch_up(&*store, name, scope, &when)
+    };
+    let (order, stock) = tokio::join!(
+        begun(POLICY, &streams[0]),
+        begun("StockToOrder", &streams[1])
+    );
+    for caught in [order, stock] {
+        let caught = caught.expect("caught up")[0].outcome();
+        assert_eq!(caught, CatchUpOutcome::CaughtUp);
     }
     live.quiet().await;
     for stream in &streams {
