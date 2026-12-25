@@ -174,7 +174,7 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
 }
 
 /// The runtime stops, and with it `component`.
-fn stopped(component: &str) -> CodedError {
+pub(crate) fn stopped(component: &str) -> CodedError {
     let component = (args::COMPONENT.to_string(), component.to_string());
     CodedError::spec(AngzarrReason::ComponentStopped, [component])
 }
@@ -281,7 +281,7 @@ impl Kernel {
     }
 
     /// Refused unless the registry runs an event handler as `component`.
-    pub(super) fn handler_named(&self, component: &str) -> Result<(), CatchUpError> {
+    pub(crate) fn handler_named(&self, component: &str) -> Result<(), CatchUpError> {
         if component.is_empty() {
             return Err(CatchUpError::RequestInvalid { field: "component" });
         }
@@ -391,9 +391,8 @@ where
         let from = port.position(name, &cover).await.map_err(unavailable)?;
         let head = port.head(&cover).await.map_err(unavailable)?;
         let Some(runs) = self.kernel.memory().on_tasks(name) else {
-            return Err(CatchUpError::ComponentNotFound {
-                component: name.clone(),
-            });
+            // The registry has it, or the call was refused.
+            return Err(CatchUpError::Away(stopped(name)));
         };
         let stream = StreamKey::try_from(&cover).map_err(unavailable)?;
         let turned = handed((&*runs, name), &stream, (from, head)).await;

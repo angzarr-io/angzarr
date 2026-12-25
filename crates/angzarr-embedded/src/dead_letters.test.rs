@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::faulty::FaultyStore;
+use angzarr_ports::faulty::{At, FaultyStore};
+use angzarr_ports::memory::MemoryStore;
+use angzarr_ports::EventStore as _;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::dead_letter_failure::Why;
 use angzarr_proto::v1::DeadLetterFailure;
@@ -223,7 +225,10 @@ async fn a_letter_handled_since_the_call_began_is_told_as_handled() {
 /// handled, or taken off, its event is lost with nobody told.
 #[tokio::test(start_paused = true)]
 async fn a_letter_whose_handler_does_not_run_is_left_as_it_is() {
-    let (view, world, letter) = failed_once([]).await;
+    let (view, mut world, letter) = failed_once([]).await;
+    let without = World::new(crate::toys::registry(), |settings| settings);
+    world.kernel = without.kernel;
+    let _handlers = world.running().await;
     let told = put_back(&world, &*world.store, Which::Stream(account())).await;
     let told = told.expect("answered");
     let why = failed_again(&told);
@@ -238,6 +243,65 @@ async fn a_letter_whose_handler_does_not_run_is_left_as_it_is() {
     assert_eq!(*why, expected.diagnostic());
     assert_eq!(view.handed(), []);
     assert_eq!(world.letters(), [letter]);
+}
+
+/// Why: a host may keep the call past its handlers' stop. That says nothing of
+/// any letter: "failed again, receiver unknown" would send the operator to look
+/// for a handler that was removed.
+#[tokio::test(start_paused = true)]
+async fn a_put_back_after_the_handlers_stopped_ends_and_blames_no_letter() {
+    let (_, world, letter) = failed_once([]).await;
+    let handlers = world.running().await;
+    let which = Some(Which::Handler(PROJECTOR.to_string()));
+    let asked = world.kernel.put_back(&*world.store, which).await;
+    let mut asked = asked.expect("answered");
+    handlers.shutdown(Duration::ZERO).await;
+    let ended = asked.next().await.expect("why").expect_err("stopped");
+    let component = ("component".to_string(), PROJECTOR.to_string());
+    let reason = angzarr_proto::v1::AngzarrReason::ComponentStopped;
+    assert_eq!(ended, CodedError::spec(reason, [component]));
+    assert!(asked.next().await.is_none(), "it has ended");
+    assert_eq!(world.letters(), [letter]);
+}
+
+/// Why (dead-letters.md, section 7: "the same dead letter counts it"): the
+/// stream's next event can have the failed one handled, and fail itself, between
+/// the put-back's turn and its look at the letters. The letter that stands there
+/// then is of the other event: its reason, told of this one, sends the operator
+/// after what is mended.
+#[tokio::test(start_paused = true)]
+async fn a_letter_that_another_took_the_place_of_is_not_told_with_its_reason() {
+    let (_, world, letter) = failed_once([bug()]).await;
+    let _handlers = world.running().await;
+    let store = FaultyStore::new(Arc::clone(&world.store));
+    let which = Some(Which::Id(id_of(&letter)));
+    let mut asked = world.kernel.put_back(&store, which).await;
+    let asked = asked.as_mut().expect("answered");
+    store.before(At::Letters, |store| {
+        let root = crate::StreamRef::try_from(&account())
+            .expect("a stream")
+            .root;
+        let stream = crate::StreamRef::main("account", root);
+        passed(store, 0, 1);
+        let later = angzarr_ports::contract::fails(stream, 1, 1, 7);
+        let failed = angzarr_ports::contract::put_failure(&**store, PROJECTOR, &later);
+        crate::testing::block_on_ready(failed).expect("its letter kept");
+    });
+    let told = asked.next().await.expect("one");
+    assert!(store.ran(At::Letters));
+    assert_eq!(told, Ok(handled(&letter)));
+}
+
+/// Another copy of the handler goes from `expected` to `next` on the account.
+fn passed(store: &MemoryStore, expected: u64, next: u64) {
+    let cover = account();
+    let marks = [angzarr_ports::Mark {
+        stream: crate::StreamRef::try_from(&cover).expect("a stream"),
+        expected,
+        next,
+    }];
+    let write = store.write(angzarr_ports::Write::marks(PROJECTOR, &marks));
+    crate::testing::block_on_ready(write).expect("written");
 }
 
 /// Why (C-1029, C-1030, C-1903): a mistyped number must not look like success,
@@ -301,25 +365,66 @@ async fn a_call_that_names_no_letter_changes_nothing_and_says_so() {
     assert_eq!(world.letters(), [letter]);
 }
 
-/// Why: a letter that is put back when its stream was deleted meanwhile has no
-/// event left to handle. The handler gets the delete, and the call ends: it
-/// must not wait for a letter that is gone.
+/// The account's three events deleted.
 #[cfg(feature = "purge")]
-#[tokio::test(start_paused = true)]
-async fn a_letter_whose_stream_is_deleted_meanwhile_ends_with_the_delete() {
-    let (view, world, letter) = failed_once([]).await;
-    let _handlers = world.running().await;
-    let which = Some(Which::Id(id_of(&letter)));
-    let mut asked = world.kernel.put_back(&*world.store, which).await;
-    let asked = asked.as_mut().expect("answered");
+fn deleted(store: &MemoryStore) {
     let cover = account();
     let stream = crate::StreamRef::try_from(&cover).expect("a stream");
-    let when = crate::toys::at(9);
-    let purged = (world.kernel).purge(&*world.store, stream, 3, &when);
-    purged.await.expect("deleted");
+    let purged = angzarr_ports::Purge::purge(store, stream, 3);
+    crate::testing::block_on_ready(purged).expect("deleted");
+}
+
+/// That `told` says of `letter` that there is none such.
+#[cfg(feature = "purge")]
+#[track_caller]
+fn assert_gone(told: Result<ReplayedDeadLetter, CodedError>, letter: &Letter) {
+    let told = [told.expect("answered")];
+    let why = failed_again(&told);
+    assert_eq!(why.code, "ANGZARR_REASON_DEAD_LETTER_NOT_FOUND");
+    let id = ("id".to_string(), letter.id.0.to_string());
+    assert_eq!(why.flat_args().into_iter().collect::<Vec<_>>(), [id]);
+}
+
+/// Why: a letter whose stream is deleted before its turn has no event left to
+/// handle, and its handler is given the delete alone. Told as handled, an
+/// operator believes in a payment that was never booked; told with the reason
+/// for which the handler failed on the delete, he mends another failure.
+#[cfg(feature = "purge")]
+#[tokio::test(start_paused = true)]
+async fn a_letter_whose_event_was_deleted_meanwhile_is_not_told_as_handled() {
+    for fails_on_the_delete in [false, true] {
+        let failures = fails_on_the_delete.then(bug);
+        let (view, world, letter) = failed_once(failures).await;
+        let _handlers = world.running().await;
+        let which = Some(Which::Id(id_of(&letter)));
+        let mut asked = world.kernel.put_back(&*world.store, which).await;
+        let asked = asked.as_mut().expect("answered");
+        deleted(&world.store);
+        assert_gone(asked.next().await.expect("one"), &letter);
+        assert_eq!(view.handed(), [3], "the delete alone");
+    }
+}
+
+/// Why: handling an event may be what has its stream deleted. It was handled
+/// all the same, though nothing of it is left when that is looked up.
+#[cfg(feature = "purge")]
+#[tokio::test(start_paused = true)]
+async fn a_letter_whose_event_was_deleted_once_handled_is_told_as_handled() {
+    let (view, world, letter) = failed_once([]).await;
+    let _handlers = world.running().await;
+    let store = FaultyStore::new(Arc::clone(&world.store));
+    let which = Some(Which::Id(id_of(&letter)));
+    let mut asked = world.kernel.put_back(&store, which).await;
+    let asked = asked.as_mut().expect("answered");
+    // The first is of the stream's head, the next of the event once handled.
+    store.before_nth(At::Read, 2, |store| {
+        deleted(store);
+        passed(store, 1, 4);
+    });
     let told = asked.next().await.expect("one");
+    assert!(store.ran(At::Read));
     assert_eq!(told, Ok(handled(&letter)));
-    assert_eq!(view.handed(), [3], "the delete alone");
+    assert_eq!(view.handed()[0], 0);
 }
 
 // --------------------------------------------------------------- the list

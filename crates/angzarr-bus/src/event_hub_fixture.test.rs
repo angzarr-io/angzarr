@@ -559,12 +559,18 @@ impl Broker {
     }
 
     pub(crate) fn send(&self, stream: &Cover, sequence: u64, page: Option<EventPage>) -> usize {
+        self.send_at(stream, sequence + 1, page)
+    }
+
+    /// A message of `stream` that says its head is `head`, 0 if it does not
+    /// know it. Its number.
+    pub(crate) fn send_at(&self, stream: &Cover, head: u64, page: Option<EventPage>) -> usize {
         let (number, waiting) = {
             let mut mail = locked(&self.mail);
             let number = mail.messages.len();
             mail.messages.push(Message {
                 stream: stream.clone(),
-                head: sequence + 1,
+                head,
                 page,
                 letters: self.disk.landed_on(stream),
             });
@@ -627,9 +633,11 @@ impl Broker {
     }
 
     /// The one promise: a message answered done is behind the position, or a
-    /// letter landed on its stream since it was sent.
+    /// letter landed on its stream since it was sent. Nobody owes a stream that
+    /// the handler does not read, or one of an edition.
     fn hold_to(&self, message: &Message) {
-        if message.stream.aggregate == UNREAD {
+        let stream = &message.stream;
+        if stream.aggregate == UNREAD || stream.unknown_edition().is_some() {
             return;
         }
         let position = position_in(self.disk.plain(), &message.stream);

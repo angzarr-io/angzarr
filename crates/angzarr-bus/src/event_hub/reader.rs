@@ -79,8 +79,12 @@ impl Drop for Turn<'_> {
 /// What a turn is given to do.
 #[derive(Clone)]
 struct Task {
-    /// The highest head told of.
-    head: u64,
+    /// It ends once the events below this are handled, and begins nothing past
+    /// it: whoever commits more tells of it.
+    through: u64,
+    /// The highest head the stream was told of, by whomever: what is past the
+    /// turn's end is owed still.
+    told: u64,
     /// How many attempts in a row have failed before this one.
     failures: u32,
     /// The instant its caller stops waiting; none, nobody waits.
@@ -90,19 +94,18 @@ struct Task {
 }
 
 impl Task {
-    /// Whether a handler at `position` has all that was told of: it is handed
-    /// nothing past it, which whoever commits it tells of. No head was told of
-    /// a stream that a call held: that one is read to its end.
-    fn reached(&self, position: u64) -> bool {
-        self.head > 0 && position >= self.head
+    /// The handler is at `next`, and nothing holds it there.
+    fn at(&self, next: u64) -> Ended {
+        let more = next < self.told;
+        Ended::At { next, more }
     }
 }
 
 /// How a turn ended, in the store and for what runs next.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Ended {
-    /// The position is `next`, and nothing holds the stream. `more`: there is
-    /// something past it, or may be.
+    /// The position is `next`, and nothing holds the stream. `more`: it was
+    /// told of something past it.
     At { next: u64, more: bool },
     /// The handler gave the event up, its letter kept, for this. The stream had
     /// events up to `seen`.
@@ -114,12 +117,17 @@ pub(super) enum Ended {
 }
 
 impl Ended {
-    fn outcome(&self) -> Outcome {
+    /// What it leaves of a stream `told` to have events up to there.
+    fn outcome(&self, told: u64) -> Outcome {
         match self.clone() {
             Ended::At { next, more } => Outcome::At { next, more },
             Ended::Stopped { seen, error } => Outcome::Stopped { seen, error },
             Ended::Paused => Outcome::Parked,
-            Ended::Away { after, error } => Outcome::Held { after, error },
+            Ended::Away { after, error } => Outcome::Held {
+                after,
+                error,
+                head: told,
+            },
         }
     }
 
@@ -181,27 +189,22 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         if self.handler.paused(stream).await.map_err(coded)? {
             return Ok((Ended::Paused, None));
         }
-        if task.reached(position) {
-            let (next, more) = (position, false);
-            return Ok((Ended::At { next, more }, None));
+        if position >= task.through {
+            return Ok((task.at(position), None));
         }
         // A purge may have deleted the event since the message was sent.
         let carried =
             page.filter(|page| !cfg!(feature = "purge") && page.plain_sequence() == position);
         let many = self.handler.takes_books();
         let read = match carried {
-            Some(page) => self.events.carried(stream, page, task.head),
+            Some(page) => self.events.carried(stream, page),
             None => {
-                let read = self.events.book(stream, position, many, task.head).await;
+                let read = self.events.book(stream, position, many).await;
                 read.map_err(coded)?
             }
         };
         match read {
             Read::Missing(sequence) => Err(missing(sequence)),
-            Read::End => {
-                let (next, more) = (position, false);
-                Ok((Ended::At { next, more }, None))
-            }
             Read::Book(pages) => self.hand(stream, position, task, pages).await,
         }
     }
@@ -214,12 +217,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         task: &Task,
         pages: Pages,
     ) -> Result<Stepped<H::Answer>, CodedError> {
-        let Pages {
-            pages,
-            next,
-            end,
-            seen,
-        } = pages;
+        let Pages { pages, next, seen } = pages;
         let whole = next;
         let book = Book {
             stream: stream.clone(),
@@ -231,16 +229,12 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {
-                let more = next < end;
-                Ok((Ended::At { next, more }, Some(answer)))
+                Ok((task.at(next), Some(answer)))
             }
             // It names no event of its book, or one past it.
             Handled::To { .. } => Err(CodedError::unhandled()),
             // Read again, at once.
-            Handled::Moved => {
-                let (next, more) = (position, true);
-                Ok((Ended::At { next, more }, None))
-            }
+            Handled::Moved => Ok((task.at(position), None)),
             Handled::Away(error, tries) => {
                 let ended = self.away(stream, Some(position), task, (error, tries));
                 Ok((ended, None))
@@ -276,21 +270,39 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         (page, turn)
     }
 
-    /// Turns of `stream` until the events below `head` are handled, or one
-    /// ends otherwise.
+    /// All that `stream` has, which was told of at no known head: its turns
+    /// until the end that the store says now. One that fails is looked at
+    /// again.
+    async fn look(&self, stream: &StreamKey, task: &Task) -> Ended {
+        match self.events.end(stream).await {
+            Ok(end) => {
+                let task = Task {
+                    through: end,
+                    told: end,
+                    ..task.clone()
+                };
+                self.through(stream, &task, None).await.0
+            }
+            Err(error) => {
+                let error = self.handler.coded(&error);
+                self.away(stream, None, task, (error, 1))
+            }
+        }
+    }
+
+    /// Turns of `stream` until its `task` is done, or one ends otherwise.
     async fn through(
         &self,
         stream: &StreamKey,
-        head: u64,
-        task: Task,
+        task: &Task,
         mut page: Option<EventPage>,
     ) -> Stepped<H::Answer> {
         let mut answered = None;
         loop {
-            let (ended, answer) = self.turn(stream, &task, page.take()).await;
+            let (ended, answer) = self.turn(stream, task, page.take()).await;
             answered = answer.or(answered);
             match ended {
-                Ended::At { next, more: true } if next < head => {}
+                Ended::At { next, more: true } if next < task.through => {}
                 _ => return (ended, answered),
             }
         }
@@ -324,14 +336,18 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             };
             let (page, mut turn) = self.begin(&stream);
             let task = Task {
-                head: behind.head,
+                through: behind.head,
+                told: behind.head,
                 failures: failures(behind.hold),
                 deadline: None,
                 // Nobody waits for it, so nobody leaves.
                 cancellation: Cancellation::default(),
             };
-            let (ended, _) = self.turn(&stream, &task, page).await;
-            turn.ended.insert(ended).outcome()
+            let ended = match task.told {
+                0 => self.look(&stream, &task).await,
+                _ => self.turn(&stream, &task, page).await.0,
+            };
+            turn.ended.insert(ended).outcome(task.told)
         })
     }
 
@@ -339,7 +355,8 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
         Box::pin(async move {
             let Asked {
                 stream,
-                request: Through(head),
+                request: Through(through),
+                head,
                 hold,
                 deadline,
                 cancellation,
@@ -355,17 +372,22 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             };
             let (page, mut turn) = self.begin(&stream);
             let task = Task {
-                head,
+                through,
+                told: head.max(through),
                 failures: failures(hold),
                 deadline,
                 cancellation,
             };
-            let (ended, answer) = self.through(&stream, head, task, page).await;
+            let (ended, answer) = self.through(&stream, &task, page).await;
             let ended = turn.ended.insert(ended);
-            let (outcome, turned) = (ended.outcome(), ended.turned());
+            let turned = ended.turned();
+            // One that found its events handled learned nothing of the rest,
+            // nor of what holds it.
+            let untouched = answer.is_none() && matches!(ended, Ended::At { more: true, .. });
+            let outcome = (!untouched).then(|| ended.outcome(task.told));
             Answered {
                 answer: Ok(Called { turned, answer }),
-                outcome: Some(outcome),
+                outcome,
             }
         })
     }

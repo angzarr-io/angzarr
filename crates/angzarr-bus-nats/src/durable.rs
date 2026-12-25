@@ -67,20 +67,22 @@ impl Feed for DurableFeed {
     type Ticket = Ticket;
     type Error = NatsError;
 
-    /// A message whose subject names no stream is no event of angzarr's: it is
-    /// terminated and logged ([`TERMINATED`](crate::TERMINATED)), never told.
+    /// A message whose subject names no stream, or an edition, which nobody
+    /// knows (ruling 417), is no event of angzarr's: it is terminated and
+    /// logged ([`TERMINATED`](crate::TERMINATED)), never told.
     async fn next(&self) -> Result<Notice<Ticket>, NatsError> {
         loop {
             let (message, acker) = self.pulled().await?.split();
             let ticket = Ticket(acker);
             let stream = subject::stream(&self.prefix, &message.subject);
+            let stream = stream.filter(|cover| cover.unknown_edition().is_none());
             let stream = stream.and_then(|cover| StreamKey::try_from(&cover).ok());
             let Some(stream) = stream else {
                 tracing::warn!(
                     target: crate::TERMINATED,
                     subject = %message.subject,
                     stream = %self.stream,
-                    "a message whose subject names no stream terminated",
+                    "a message whose subject names no stream, or an edition, terminated",
                 );
                 self.answered(&ticket, AckKind::Term).await?;
                 continue;

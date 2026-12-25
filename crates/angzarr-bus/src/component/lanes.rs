@@ -23,9 +23,11 @@ use super::{Behind, Hold, Outcome};
 pub(super) enum Work<C> {
     /// Read the stream from the component's position, and hand one book.
     Book(Behind),
-    /// Answer the call, made to a stream held so, if it is.
+    /// Answer the call, made to a stream told of up to `head`, 0 if it was
+    /// not, and held so, if it is.
     Call {
         stream: Cover,
+        head: u64,
         hold: Option<Hold>,
         call: C,
     },
@@ -253,8 +255,14 @@ impl<C> Lanes<C> {
             return behind.map(Work::Book);
         };
         self.waiting -= 1;
+        let head = behind.as_ref().map_or(0, |behind| behind.head);
         let hold = behind.and_then(|behind| behind.hold);
-        Some(Work::Call { stream, hold, call })
+        Some(Work::Call {
+            stream,
+            head,
+            hold,
+            call,
+        })
     }
 
     /// What `stream` was given came to `how`. What it was told of since then
@@ -272,13 +280,13 @@ impl<C> Lanes<C> {
             }
             Outcome::At { more: false, .. } | Outcome::Parked => since,
             Outcome::Stopped { seen, .. } => since.filter(|owed| owed.head > seen),
-            Outcome::Held { error, .. } => Some(Owed {
+            Outcome::Held { error, head, .. } => Some(Owed {
                 hold: Some(Hold {
                     failures: failures(before.as_ref()).saturating_add(1),
                     error,
                 }),
                 held: true,
-                head: merged(before, since).map_or(0, |owed| owed.head),
+                head: merged(before, since).map_or(head, |owed| owed.head.max(head)),
             }),
         };
         self.owe(stream, owed);

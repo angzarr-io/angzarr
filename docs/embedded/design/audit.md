@@ -1167,6 +1167,9 @@ the handler's event.
   head, and he is told of each letter as it ends (`PutBack::next`). It is judged
   by the store, the handler's position or the letter itself, and nothing but the
   handler's own step moves the one or removes the other.
+  One whose event was deleted meanwhile is told as failed again, with
+  `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` [proposed]: it was not handled, and the
+  spec has no outcome of its own for it.
 - Its why (`Why`) is a `reason`, the key the spec spells and its args as they
   were answered (decisions 14.37 and 14.48), never English; or a `transport`'s
   own, which the kernel never sets.

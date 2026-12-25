@@ -29,8 +29,6 @@ pub struct Events<S> {
 
 /// What a stream has from a handler's position on.
 pub(super) enum Read {
-    /// Nothing: the position is the stream's end.
-    End,
     /// The event at this sequence should be there, and is not.
     Missing(u64),
     /// These.
@@ -43,9 +41,6 @@ pub(super) struct Pages {
     pub(super) pages: Vec<Page>,
     /// One past the last event handed.
     pub(super) next: u64,
-    /// The stream's end, as far as was read or told: a store can be behind
-    /// what told of the event.
-    pub(super) end: u64,
     /// The stream's end as far as was read.
     pub(super) seen: u64,
 }
@@ -62,15 +57,13 @@ impl<S> Events<S> {
 }
 
 impl<S: EventRead> Events<S> {
-    /// `stream`'s next book from the position `from`: one event unless
-    /// `many`. It was `told` that the stream has events up to there, so an
-    /// end before it is a miss.
+    /// `stream`'s next book from the position `from`, where it was told to have
+    /// an event: one event unless `many`.
     pub(super) async fn book(
         &self,
         stream: &StreamKey,
         from: u64,
         many: bool,
-        told: u64,
     ) -> Result<Read, StoreError> {
         let most = if many { PAGE } else { 1 };
         let mut at = from;
@@ -83,33 +76,37 @@ impl<S: EventRead> Events<S> {
                 let cut = first.plain_sequence().saturating_add(most);
                 let run = run_from(from, read.pages);
                 let run = run.take_while(|page| page.plain_sequence() < cut);
-                return Ok(self.found(stream, from, run, (told, end)));
+                return Ok(self.found(stream, from, run, end));
             }
             if end <= to {
-                // A purge leaves its tombstone, so an end past `from` with
-                // nothing before it is events lost.
-                return Ok(ended(from, told.max(end)));
+                // A purge leaves its tombstone, so nothing up to the end is
+                // events lost, or not there yet.
+                return Ok(Read::Missing(from));
             }
             // No event here and one further on: a purge deleted these.
             (at, span) = (to, PAGE);
         }
     }
 
-    /// The event a message of `stream` carried, as the book it is; `told` as of
-    /// [`Events::book`].
-    pub(super) fn carried(&self, stream: &StreamKey, page: EventPage, told: u64) -> Read {
+    /// One past `stream`'s last event.
+    pub(super) async fn end(&self, stream: &StreamKey) -> Result<u64, StoreError> {
+        Ok(self.store.head(stream.at()).await?.next_sequence)
+    }
+
+    /// The event a message of `stream` carried, as the book it is.
+    pub(super) fn carried(&self, stream: &StreamKey, page: EventPage) -> Read {
         let from = page.plain_sequence();
-        self.found(stream, from, std::iter::once(page), (told, from + 1))
+        self.found(stream, from, std::iter::once(page), from + 1)
     }
 
     /// `pages`, the first at `start` or past a purge's gap, as a book of a
-    /// stream `told` and `seen` to have events up to there.
+    /// stream `seen` to have events up to there.
     fn found(
         &self,
         stream: &StreamKey,
         start: u64,
         pages: impl Iterator<Item = EventPage>,
-        (told, seen): (u64, u64),
+        seen: u64,
     ) -> Read {
         let mut next = start;
         let mut handed = Vec::new();
@@ -123,18 +120,9 @@ impl<S: EventRead> Events<S> {
         Read::Book(Pages {
             pages: handed,
             next,
-            end: told.max(seen),
             seen,
         })
     }
-}
-
-/// Nothing at `from`: the end, unless there is `told` to be more.
-fn ended(from: u64, told: u64) -> Read {
-    if from < told {
-        return Read::Missing(from);
-    }
-    Read::End
 }
 
 /// `pages` of a stream, from `start` on, as far as each follows the one before

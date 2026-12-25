@@ -21,7 +21,8 @@ use crate::{Fired, Stop};
 pub struct Notice<T> {
     /// The stream.
     pub stream: StreamKey,
-    /// The stream's head as the message says it: one past its event.
+    /// The stream's head as the message says it: one past its event. 0 where
+    /// the message does not say: the stream is read to its end.
     pub head: u64,
     /// The event the message carried, at `head - 1`. Where it is the next one
     /// and nothing else is owed it is handed as it is, with no look at the
@@ -42,7 +43,8 @@ pub struct Notice<T> {
 pub enum Answer {
     /// The event is the store's to bring now: the handler's position is past
     /// it, or the letter of the event the handler stands at is kept. Never
-    /// sooner. Or the handler is paused on the stream, or does not read it.
+    /// sooner. Or the handler is paused on the stream, or does not read it, or
+    /// the stream names an edition, which nobody knows.
     Done,
     /// Nothing in the store says that it is owed: bring it again after this
     /// long. The hub goes on trying meanwhile.
@@ -119,7 +121,8 @@ impl<H: Handler> Taker<H> {
             let answers = answers.clone();
             Box::new(Due { ticket, answers })
         });
-        if !self.handler.wants(stream.cover()) {
+        let named = stream.cover();
+        if named.unknown_edition().is_some() || !self.handler.wants(named) {
             due.into_iter().for_each(|due| due.give(Answer::Done));
             return;
         }

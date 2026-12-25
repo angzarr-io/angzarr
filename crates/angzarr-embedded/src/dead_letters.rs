@@ -9,7 +9,8 @@
 //! stream's head. It answers a [`PutBack`], which tells of each letter as it
 //! ends ([`PutBack::next`]): handled, failed again and why, or suspended. What
 //! became of it is read from the store: the handler's position is past the
-//! event, or the letter is still there. It writes nothing of its own: the
+//! event, or the letter is still there. One whose event was deleted meanwhile
+//! is told as failed again, for a letter that is not found. It writes nothing of its own: the
 //! handler's own step moves the position, and takes the letter off with it.
 //!
 //! The letters are those kept as the call begins, in the order they were first
@@ -34,11 +35,12 @@ use angzarr_proto_transport_distributed::v1::{
 };
 
 use crate::error::cover_text;
-use crate::handle::catch_up::handed;
+use crate::handle::catch_up::{handed, stopped};
 use crate::log;
 use crate::route::spec_coded;
 use crate::{
-    CodedError, DeadLetterStore, Kernel, Letter, LetterId, Sampled, Store, StoreError, StreamRef,
+    CodedError, DeadLetterStore, EventStore, Kernel, Letter, LetterId, Sampled, Store, StoreError,
+    StreamRef,
 };
 
 /// How many letters a page holds unless fewer are asked for, and at most: each
@@ -147,12 +149,15 @@ async fn all_named(
     }
 }
 
+/// No letter is `id`.
+fn not_found(id: impl ToString) -> CodedError {
+    let id = (args::ID.to_string(), id.to_string());
+    spec_coded(AngzarrReason::DeadLetterNotFound, [id])
+}
+
 /// The letter `id`.
 async fn one_named(store: &impl DeadLetterStore, id: i64) -> Result<Named, CodedError> {
-    let missing = || {
-        let id = (args::ID.to_string(), id.to_string());
-        spec_coded(AngzarrReason::DeadLetterNotFound, [id])
-    };
+    let missing = || not_found(id);
     let before = u64::try_from(id).ok().and_then(|id| id.checked_sub(1));
     let before = LetterId(before.ok_or_else(missing)?);
     let found = store.letters(None, None, Some(before), 1).await;
@@ -235,7 +240,7 @@ where
 {
     /// What became of the next letter, once it has ended; none, once each has.
     /// An error is the call's, and ends it: what the handler needs is away, or
-    /// its process stops.
+    /// its process stops or has stopped.
     pub async fn next(&mut self) -> Option<Result<ReplayedDeadLetter, CodedError>> {
         let Some(letter) = self.letters.front() else {
             self.act.end();
@@ -263,34 +268,88 @@ where
     async fn tried(&self, letter: &Named) -> Result<Outcome, CodedError> {
         let name = &letter.handler;
         let Some(runs) = self.kernel.memory().on_tasks(name) else {
-            return Ok(self.unknown(letter));
+            return match self.kernel.handler_named(name) {
+                Ok(()) => Err(stopped(name)),
+                Err(_) => Ok(self.unknown(letter)),
+            };
         };
         let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
         let mut port = self.kernel.port(&*self.store);
-        loop {
-            let from = port.position(name, &letter.stream).await;
-            let from = from.map_err(unavailable)?;
-            if from > letter.sequence {
-                return Ok(Outcome::Handled(Handled {}));
-            }
-            let head = port.head(&letter.stream).await.map_err(unavailable)?;
-            let turned = handed((&*runs, name), &stream, (from, head)).await?;
-            let position = port.position(name, &letter.stream).await;
-            match turned {
-                _ if position.map_err(unavailable)? > letter.sequence => {
-                    return Ok(Outcome::Handled(Handled {}))
+        let from = port.position(name, &letter.stream).await;
+        let from = from.map_err(unavailable)?;
+        let head = port.head(&letter.stream).await.map_err(unavailable)?;
+        // The event first, and what became of it, before what followed it.
+        let past = letter.sequence + 1;
+        let turned = handed((&*runs, name), &stream, (from, past)).await?;
+        let reached = match &turned {
+            None => from,
+            Some(Turned::To { next }) => *next,
+            Some(_) => {
+                // A letter that is gone by the write that moved the position
+                // finds it moved.
+                let kept = self.kept(letter, &stream).await?;
+                let position = port.position(name, &letter.stream).await;
+                let position = position.map_err(unavailable)?;
+                if position < past {
+                    return Ok(self.stood(letter, turned.as_ref(), kept));
                 }
-                Some(Turned::Paused) => return Ok(Outcome::Suspended(Suspended {})),
-                Some(Turned::Unread) => return Ok(self.unknown(letter)),
-                _ => {}
+                position
             }
-            let kept = (self.store).letters(Some(name), Some(stream.at()), None, 1);
-            if let Some(kept) = kept.await.map_err(unavailable)?.pop() {
-                return Ok(Outcome::FailedAgain(kept.latest.into()));
-            }
-            // Its event was deleted meanwhile, and the letter with it: the
-            // handler has the stream's delete to come.
+        };
+        let became = self.passed(letter, &stream, reached).await?;
+        handed((&*runs, name), &stream, (reached, head)).await?;
+        Ok(became)
+    }
+
+    /// `letter`, if the store has it still.
+    async fn kept(&self, letter: &Named, stream: &StreamKey) -> Result<Option<Letter>, CodedError> {
+        let name = Some(&*letter.handler);
+        let kept = (self.store).letters(name, Some(stream.at()), None, 1).await;
+        let kept = kept.map_err(unavailable)?.pop();
+        // The handler may have failed on another event since.
+        Ok(kept.filter(|kept| kept.id == letter.id))
+    }
+
+    /// What became of `letter`, `kept` or not, its handler not past its event
+    /// once a turn ended so.
+    fn stood(&self, letter: &Named, turned: Option<&Turned>, kept: Option<Letter>) -> Outcome {
+        match (kept, turned) {
+            // It went with its event, which was deleted meanwhile.
+            (None, _) => self.gone(letter),
+            (Some(_), Some(Turned::Paused)) => Outcome::Suspended(Suspended {}),
+            (Some(_), Some(Turned::Unread)) => self.unknown(letter),
+            (Some(kept), _) => Outcome::FailedAgain(kept.latest.into()),
         }
+    }
+
+    /// What became of `letter`, its handler at `reached`, past its event: it
+    /// was handled, unless it was deleted and the handler given the delete.
+    async fn passed(
+        &self,
+        letter: &Named,
+        stream: &StreamKey,
+        reached: u64,
+    ) -> Result<Outcome, CodedError> {
+        let past = letter.sequence + 1;
+        // A delete takes every event before its own.
+        let deleted = !self.has(stream, letter.sequence, past).await?
+            && self.has(stream, past, reached).await?;
+        Ok(match deleted {
+            true => self.gone(letter),
+            false => Outcome::Handled(Handled {}),
+        })
+    }
+
+    /// Whether `stream` has an event from `from` on, before `to`.
+    async fn has(&self, stream: &StreamKey, from: u64, to: u64) -> Result<bool, CodedError> {
+        let read = EventStore::read(&*self.store, stream.at(), from, Some(to)).await;
+        Ok(!read.map_err(unavailable)?.pages.is_empty())
+    }
+
+    /// The store has no such letter as `letter` any more, and its event was
+    /// not handled.
+    fn gone(&self, letter: &Named) -> Outcome {
+        self.failed(&not_found(letter.id.0))
     }
 
     /// No running handler takes `letter`'s event.
@@ -300,7 +359,11 @@ where
             (args::COMPONENT.to_string(), letter.handler.clone()),
             (args::COMPONENT_KIND.to_string(), kind),
         ];
-        let error = spec_coded(AngzarrReason::DeadLetterReceiverUnknown, args);
+        self.failed(&spec_coded(AngzarrReason::DeadLetterReceiverUnknown, args))
+    }
+
+    /// It failed again, now, for `error`.
+    fn failed(&self, error: &CodedError) -> Outcome {
         Outcome::FailedAgain(DeadLetterFailure {
             at: Some(Sampled::at(self.kernel.time()).now),
             why: Some(Why::Reason(error.diagnostic())),

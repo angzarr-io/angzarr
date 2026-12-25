@@ -107,14 +107,19 @@ impl<S: Step> Instance<S> {
         while let Ok(work) = given.recv().await {
             match work {
                 Work::Book(behind) => self.hand(behind).await,
-                Work::Call { stream, hold, call } => self.call(stream, hold, call).await,
+                Work::Call {
+                    stream,
+                    head,
+                    hold,
+                    call,
+                } => self.call(stream, (head, hold), call).await,
             }
         }
         self.end.dropped = false;
     }
 
     async fn hand(&self, behind: Behind) {
-        let hold = behind.hold.clone();
+        let (head, hold) = (behind.head, behind.hold.clone());
         let handing = Box::pin(async { self.step.hand(behind).await });
         let how = match ran(handing, self.cut_off()).await {
             Ok(how) => Some(how),
@@ -123,6 +128,7 @@ impl<S: Step> Instance<S> {
                 Some(Outcome::Held {
                     after: RetryPolicy::default().after(failures, self.time.draw()),
                     error: CodedError::panicked(),
+                    head,
                 })
             }
             Err(Cut::Left) => None,
@@ -130,7 +136,12 @@ impl<S: Step> Instance<S> {
         self.free(how);
     }
 
-    async fn call(&self, stream: Cover, hold: Option<Hold>, call: Call<S::Request, S::Response>) {
+    async fn call(
+        &self,
+        stream: Cover,
+        (head, hold): (u64, Option<Hold>),
+        call: Call<S::Request, S::Response>,
+    ) {
         let Call {
             request,
             deadline,
@@ -140,6 +151,7 @@ impl<S: Step> Instance<S> {
         let asked = Asked {
             stream,
             request,
+            head,
             hold,
             deadline,
             cancellation: cancellation.clone(),

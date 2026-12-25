@@ -404,6 +404,53 @@ fn a_message_of_a_stream_the_handler_does_not_read_is_answered() {
     assert!(world.disk.reads().is_empty());
 }
 
+/// Why (ruling 417): nobody knows an edition, so no store has such a stream.
+/// Taken, its event is missing for ever: the stream is held, its message comes
+/// again and again, and it keeps its place in the broker's window.
+#[test]
+fn a_message_that_names_an_edition_is_answered_and_not_taken() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    let what_if = Cover {
+        edition: Some("what-if".to_string()),
+        ..ledger(1)
+    };
+    broker.send(&what_if, 0, None);
+    world.run();
+    assert_eq!(broker.answers(), [(0, Answer::Done)]);
+    assert!(world.disk.reads().is_empty());
+    assert_eq!(world.ledger.held(), []);
+}
+
+/// Why: a message may say no more than that its stream is worth a look, for its
+/// feed could not read which event it is of. Answered with the stream not read
+/// to its end, it is gone, and the events wait for the stream's next one. A
+/// failure on the way leaves the rest owed as it was.
+#[test]
+fn a_message_at_no_known_head_has_its_stream_read_to_the_end() {
+    let mut world = World::one_a_call();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    world.disk.commit(1, 3);
+    for does in [Does::StopsAt(1), Does::Away("target-away")] {
+        world.ledger.next_on(1, does);
+    }
+    broker.send_at(&ledger(1), 0, None);
+    broker.send_at(&ledger(2), 0, None);
+    world.run();
+    assert_eq!(world.disk.position(1), 1);
+    assert_eq!(broker.unanswered(), [0], "of the second there is nothing");
+    world.pass(SECOND);
+    assert_eq!(world.ledger.books_of(1), [[0], [1], [1], [2]]);
+    broker.send_again();
+    world.run();
+    assert_eq!(broker.unanswered(), []);
+    assert!(world.ledger.books_of(2).is_empty());
+}
+
 /// Why: a message can overtake the events before it, or bring one whose
 /// predecessors the broker no longer has. The gap is read from the store, and
 /// every event handed once, in order, whatever the order of the messages.

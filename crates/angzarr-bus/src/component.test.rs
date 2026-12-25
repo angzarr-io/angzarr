@@ -767,6 +767,7 @@ fn the_time_a_caller_leaves_is_counted_from_now() {
     let asked = |deadline| super::Asked {
         stream: ledger(1),
         request: (),
+        head: 0,
         hold: None,
         deadline,
         cancellation: Default::default(),

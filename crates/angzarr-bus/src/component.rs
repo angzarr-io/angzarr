@@ -31,6 +31,11 @@
 //!   it. A stream told of while an instance has it always gets one more turn,
 //!   which may find nothing: what it was told for may have come after the
 //!   step last looked.
+//! - **What a stream was told of stays owed.** A step is given the highest head
+//!   that its stream was told of, with a call as with a book ([`Asked::head`],
+//!   [`Behind::head`]), and its outcome answers for that head and for what its
+//!   call asked beyond it. A call that ends short of it says so, or has no
+//!   outcome.
 //! - **Calls first, then the longest waiting.** A stream with a call waiting
 //!   goes before every stream with books alone, and calls go in the order
 //!   they were made: one waits for the turns in hand and the calls before it,
@@ -162,9 +167,9 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
 pub struct Behind {
     /// The stream.
     pub stream: Cover,
-    /// The highest head told of: the sequence its next event gets. 0 where
-    /// none was, on a stream a call held. It says no more than that there is
-    /// something to look for: what is there is what the step reads.
+    /// The highest head told of: the sequence its next event gets. It says no
+    /// more than that there is something to look for: what is there is what the
+    /// step reads.
     pub head: u64,
     /// The failure this attempt follows; none on a first attempt.
     pub hold: Option<Hold>,
@@ -190,8 +195,14 @@ pub enum Outcome {
         /// was told of.
         more: bool,
     },
-    /// A failure that may pass: tried again once `after` has passed.
-    Held { after: Duration, error: CodedError },
+    /// A failure that may pass: tried again once `after` has passed. The stream
+    /// is owed up to `head`, or further if it was told of more: who called may
+    /// be the only one to have told of it.
+    Held {
+        after: Duration,
+        error: CodedError,
+        head: u64,
+    },
     /// Forgotten here until something tells of the stream again.
     Parked,
     /// Forgotten the same way, for `error`, by a step that saw the stream's
@@ -209,6 +220,8 @@ pub struct Asked<Req> {
     pub stream: Cover,
     /// What it asks.
     pub request: Req,
+    /// The highest head the stream was told of beside it; 0, of none.
+    pub head: u64,
     /// The failure the stream is held by; none, it is not held.
     pub hold: Option<Hold>,
     /// The instant its caller stops waiting, for a handler that has to be

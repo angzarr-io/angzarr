@@ -353,16 +353,27 @@ fn a_stream_told_of_while_an_instance_has_it_gets_one_more_turn() {
 }
 
 /// Why: a call can be the first to find a stream stuck. It is held as if a
-/// notice had found it, and tried again though no notice came.
+/// notice had found it, up to what the call asked for or a notice told of,
+/// whichever is more, and tried again though no notice came.
 #[test]
 fn a_call_can_hold_a_stream_nobody_told_of() {
     let mut lanes = Lanes::new();
     lanes.call(ledger(1), 'a');
     assert_eq!(next(&mut lanes), call(1, 'a'));
-    lanes.finished(&ledger(1), held(seconds(5)));
+    let asked_for_three = Outcome::Held {
+        after: seconds(5),
+        error: unreachable_target(),
+        head: 3,
+    };
+    lanes.finished(&ledger(1), asked_for_three.clone());
     assert_eq!(next(&mut lanes), Next::Nothing);
     lanes.over(&ledger(1));
-    assert_eq!(next(&mut lanes), book(1, 0));
+    assert_eq!(next(&mut lanes), book(1, 3));
+
+    lanes.notice(wrote(1, 7));
+    lanes.finished(&ledger(1), asked_for_three);
+    lanes.over(&ledger(1));
+    assert_eq!(next(&mut lanes), book(1, 7));
 }
 
 /// Why: a stream whose event was given up waits for its next event, not for a
