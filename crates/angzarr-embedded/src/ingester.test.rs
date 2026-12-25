@@ -7,14 +7,10 @@
 //! sleep.
 
 use crate::Settings;
-use std::future::Future as _;
 use std::sync::{Arc, Mutex};
-
-use angzarr_ports::{DeadLetterStore as _, FeedParkMark, LetterId, StoreError};
 
 use angzarr_bus::StopHandle;
 
-use super::pass_parked;
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::cpb::IngesterService;
 use crate::angzarr_router::error::{CodedError, RetryableStatus};
@@ -885,35 +881,6 @@ fn an_advance_refused_as_moved_asks_where_the_ingester_is() {
     assert_eq!(db.held, Some(4));
 }
 
-/// WHY: a parked feed's letter goes only once the ingester is past its
-/// record. One that cannot move now is asked again, so its refusal is the
-/// store's transient failure, naming the ingester's own code.
-#[test]
-fn an_advance_past_a_parked_record_that_fails_may_be_asked_again() {
-    let db = Arc::new(Mutex::new(Db {
-        held: Some(3),
-        moved_once: true,
-        ..Db::default()
-    }));
-    let registry = with_payments(&db);
-    let entry = registry.ingester(INGESTER).expect("registered");
-    let mark = FeedParkMark {
-        feed: FEED.to_string(),
-        held: Some(past(3).cursor.to_vec()),
-        past: Some(past(4).cursor.to_vec()),
-        letters: Default::default(),
-    };
-
-    let refused = pass_parked(entry, &mark, None).ready();
-    let moved = angzarr_ports::Arg::Str("ANGZARR_REASON_POSITION_MOVED".to_string());
-    let code = "angzarr-embedded-positions-unlisted";
-    let cause = angzarr_ports::Cause::new(code, [("code", moved)]);
-    assert_eq!(refused, Err(StoreError::transient(cause)));
-
-    assert_eq!(pass_parked(entry, &mark, None).ready(), Ok(()));
-    assert_eq!(db.lock().unwrap().held, Some(4));
-}
-
 /// WHY: every ask of the ingester's position, and every advance, carries
 /// the store's identity (decision 14.173): an ingester holding
 /// positions of another store's facts clears them before it answers.
@@ -1002,15 +969,6 @@ fn calls_since(db: &Arc<Mutex<Db>>, from: usize) -> Vec<String> {
     db.lock().unwrap().calls[from..].to_vec()
 }
 
-/// The ingester's letters `store` keeps, by id.
-fn ingester_letters(store: &MemoryStore) -> Vec<LetterId> {
-    let kept = store.kept_letters(None, usize::MAX).ready().unwrap();
-    (kept.into_iter())
-        .filter(|kept| kept.letter.letter.source_component == INGESTER)
-        .map(|kept| kept.id)
-        .collect()
-}
-
 /// C-1300, PARK made durable. WHY: a park is state written with its
 /// letter (decision 14.173, the Captain's ruling: per-feed park marks), so
 /// a serve started again over the same store, after a restart, reads none
@@ -1068,82 +1026,6 @@ fn a_halted_ingester_halts_again_at_a_restart() {
     );
 }
 
-/// WHY: deleting the letter is the operator's "move past it"
-/// (dlq-admin.md, an ingester's by decision 14.173): the DLQ admin moves
-/// the ingester past the record the letter is about, then removes the
-/// letter, and the feed's mark with it. The next serve reads the feed
-/// from past that record: it is never read, recorded or lettered again,
-/// and the records after it are recorded.
-#[test]
-fn deleting_the_letter_moves_the_ingester_past_its_record_and_releases_the_feed() {
-    let (_, store, db) = rootless_pi_3(OnHandlerFailure::Park);
-    let registry = Arc::new(with_payments(&db));
-    let [letter] = ingester_letters(&store)[..] else {
-        panic!("one letter kept: {:?}", ingester_letters(&store));
-    };
-    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
-    let sampled = crate::Sampled::at(kernel.time());
-
-    let deleted = kernel.delete_dead_letter(&store, letter, &sampled).ready();
-
-    assert_eq!(deleted, Ok(crate::toys::removed()));
-    assert_eq!(db.lock().unwrap().held, Some(3), "past pi_3");
-    assert_eq!(store.feed_park_marks(INGESTER).ready(), Ok(vec![]));
-    let asked = db.lock().unwrap().calls.len();
-    let again = served_under(
-        &store,
-        &registry,
-        &db,
-        (OnHandlerFailure::Park, no_retries()),
-    );
-    assert_eq!(again.ended, Ok(Ingested::Stopped));
-    assert!(again.letters.is_empty(), "{:?}", again.letters);
-    assert_eq!(recorded(&store), ["pi_4"]);
-    let read = ["positions", "read 3", "advance 4 from 3", "read 4"];
-    assert_eq!(calls_since(&db, asked), read);
-}
-
-/// WHY: a serve holding a parked feed is not to be restarted for the feed
-/// to move on: deleting its letter wakes it (the runtime's memory), and it
-/// reads the feed again from where the ingester then is, past the record.
-#[test]
-fn a_serve_holding_a_parked_feed_reads_it_again_once_its_letter_is_deleted() {
-    use std::task::{Context, Poll, Waker};
-    let db = Arc::new(Mutex::new(Db {
-        held: Some(2),
-        rootless: Some(3),
-        ..Db::default()
-    }));
-    let store = MemoryStore::new();
-    let registry = Arc::new(with_payments(&db));
-    let (handle, stop) = angzarr_bus::stop();
-    db.lock().unwrap().stop = Some(handle);
-    let failures = failures(OnHandlerFailure::Park);
-    let kernel = Kernel::new(
-        Settings::new(registry.clone())
-            .on_retryable(no_retries())
-            .handler_failures(failures.clone()),
-    );
-    let ingest = Ingest::new(&store, &kernel);
-    let mut serve = std::pin::pin!(ingest.serve(INGESTER, stop, |_: &Ingesting<'_>| {}));
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(serve.as_mut().poll(&mut cx).is_pending(), "parked");
-    let [letter] = ingester_letters(&store)[..] else {
-        panic!("one letter kept: {:?}", ingester_letters(&store));
-    };
-
-    let sampled = crate::Sampled::at(kernel.time());
-    let deleted = kernel.delete_dead_letter(&store, letter, &sampled).ready();
-    assert!(deleted.is_ok(), "{deleted:?}");
-
-    assert_eq!(
-        serve.as_mut().poll(&mut cx),
-        Poll::Ready(Ok(Ingested::Stopped))
-    );
-    assert_eq!(recorded(&store), ["pi_4"]);
-    assert_eq!(db.lock().unwrap().held, Some(4));
-}
-
 /// WHY: the Captain's ruling for relays, an ingester's feeds alike: a park
 /// holds only its own target. One feed parked by the ingester's bug, the
 /// ingester's other feed is read and recorded to its end.
@@ -1167,52 +1049,4 @@ fn a_parked_feed_holds_only_itself() {
     assert_eq!(recorded(&store), second);
     let db = db.lock().unwrap();
     assert_eq!((db.held, db.second), (Some(2), Some(Some(4))));
-}
-
-/// WHY: a replay that lands lets the letter go as a delete does (decision
-/// 14.168, an ingester's by decision 14.173): the fact is recorded by the
-/// replay, the ingester moved past its record, and the feed released, so
-/// the record is never read again (it would be the ingester's bug again,
-/// lettered and parked anew).
-#[test]
-fn a_replay_that_lands_moves_the_ingester_past_its_record_and_releases_the_feed() {
-    let db = Arc::new(Mutex::new(Db {
-        held: Some(3),
-        ..Db::default()
-    }));
-    let store = MemoryStore::new();
-    let mut registry = registry();
-    let ingester = Payments { db: db.clone() };
-    let sends_nothing = ingester_descriptor(INGESTER, &[]);
-    (registry.described_ingester(sends_nothing, ingester)).unwrap();
-    let registry = Arc::new(registry);
-    let under = (OnHandlerFailure::Park, no_retries());
-    let parked = served_under(&store, &registry, &db, under);
-    assert_eq!(
-        parked.letters.len(),
-        1,
-        "pi_4 undeclared: {:?}",
-        parked.letters
-    );
-    let [letter] = ingester_letters(&store)[..] else {
-        panic!("one letter kept: {:?}", ingester_letters(&store));
-    };
-    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
-    let sampled = crate::Sampled::at(kernel.time());
-
-    let replayed = kernel.replay_dead_letter(&store, letter, &sampled).ready();
-
-    let outcome = replayed.map(|replayed| replayed.replay.map(|replay| replay.outcome()));
-    assert_eq!(
-        outcome,
-        Ok(Some(
-            angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied
-        ))
-    );
-    assert_eq!(recorded(&store), ["pi_4"]);
-    assert_eq!(db.lock().unwrap().held, Some(4), "past pi_4");
-    assert_eq!(store.feed_park_marks(INGESTER).ready(), Ok(vec![]));
-    let again = served_under(&store, &registry, &db, under);
-    assert!(again.letters.is_empty(), "{:?}", again.letters);
-    assert_eq!(recorded(&store), ["pi_4"]);
 }

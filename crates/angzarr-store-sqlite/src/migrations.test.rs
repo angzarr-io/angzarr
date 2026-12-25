@@ -417,16 +417,14 @@ async fn shipped_to(path: &std::path::Path, level: u64) -> sqlx::SqliteConnectio
 
 /// Why: letters a shipped build kept, before a letter had an id (migration
 /// 0014), are what an operator must clear to lift a halt (decision
-/// 14.165): they survive 0014, each given an id in its key's order, read
-/// back whole and recorded against, and a letter kept after is given the
+/// 14.165): they survive 0014, each given an id in its key's order and read
+/// back whole, and a letter kept after is given the
 /// next id. A 0014 that dropped them, or numbered none, would leave a
 /// halted handler with nothing to clear.
 #[tokio::test]
 async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
     use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{
-        DeadLetterAt, DeadLetterStore, LetterId, Replay, ReplayOutcome, StreamRef, Write,
-    };
+    use angzarr_ports::{DeadLetterAt, DeadLetterStore, LetterId, StreamRef, Write};
     use prost::Message;
     use sqlx::Connection;
     let path = database();
@@ -458,13 +456,6 @@ async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
     assert_eq!(ids, [LetterId(1), LetterId(2)], "numbered in key order");
     assert_eq!(kept[0].letter, letters[1], "the letter at 1 first, whole");
     assert_eq!(kept[1].letter, letters[0]);
-    let replay = Replay {
-        replayed_at: prost_types::Timestamp::default(),
-        outcome: ReplayOutcome::Applied,
-        outcome_at: None,
-        why: None,
-    };
-    assert_eq!(store.record_replay(LetterId(2), &replay).await, Ok(true));
     let after = dead_letter(s, DeadLetterAt::Sequence(3), "summary", 3);
     let write = Write {
         dead_letters: std::slice::from_ref(&after),
@@ -473,9 +464,8 @@ async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
     angzarr_ports::EventStore::write(&store, write)
         .await
         .unwrap();
-    let kept = store.kept_letters(Some(LetterId(1)), 10).await.unwrap();
-    assert_eq!(kept[0].replays, [replay], "recorded against the old letter");
-    assert_eq!(kept[1].id, LetterId(3), "the next id");
+    let kept = store.kept_letters(Some(LetterId(2)), 10).await.unwrap();
+    assert_eq!(kept[0].id, LetterId(3), "the next id");
 }
 
 /// The levels of the stores that consumers' builds, and the branches they

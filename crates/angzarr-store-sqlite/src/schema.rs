@@ -86,20 +86,6 @@ pub(crate) enum DeadLetters {
     Letter,
 }
 
-/// Each replay of a dead letter (migration 0014), `n` its place among the
-/// letter's.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum DeadLetterReplays {
-    Table,
-    Letter,
-    N,
-    ReplayedAt,
-    Outcome,
-    OutcomeAt,
-    WhyKind,
-    Why,
-}
-
 /// The park marks (migration 0016): a row per letter in a receiver's mark
 /// on a stream.
 #[derive(Iden, Clone, Copy)]

@@ -34,7 +34,6 @@ use coded_diagnostic::{code, Diagnostic};
 
 use super::check::Sampled;
 use super::dead_letter::{self, CallLetters, Cause, Component};
-use super::driver::Driver;
 use super::error::{class, fault_of, fault_of_kernel, Class, KernelError};
 use super::handle::Kernel;
 use super::hatch::Projector;
@@ -336,11 +335,11 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         };
         let stream = book.stream.cover();
         let (at, page) = ((stream, stands), (&bytes, typed(page)));
-        let step = (Sampled::at(self.kernel.time()), Driver::OnTasks);
+        let sampled = Sampled::at(self.kernel.time());
         let store = &*self.store;
         let stepped = self
             .kernel
-            .react_served(store, policy, at, page, step)
+            .react_served(store, policy, at, page, sampled)
             .await;
         let Err(failure) = stepped else {
             return Handled::To { next, answer: None };
@@ -423,9 +422,7 @@ impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
     }
 
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
-        // No letter is being replayed here, so where it stands is not asked.
-        let stopped = (self.kernel).stopped(&*self.store, self.name(), stream.cover(), 0);
-        Box::pin(stopped)
+        Box::pin((self.kernel).stopped(&*self.store, self.name(), stream.cover()))
     }
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {

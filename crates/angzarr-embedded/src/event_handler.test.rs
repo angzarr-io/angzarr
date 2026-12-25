@@ -283,12 +283,12 @@ impl World {
 
     /// `letter` deleted: what it parked is released.
     async fn delete(&self, letter: &angzarr_ports::KeptLetter) {
-        let removed = [letter.id];
-        let write = Write {
-            removed_letters: &removed,
-            ..Write::by(&letter.letter.letter.source_component)
-        };
-        self.store.write(write).await.expect("deleted");
+        use angzarr_ports::DeadLetterStore as _;
+        let key = letter.letter.key().expect("a place");
+        self.store
+            .remove_dead_letters(&[key])
+            .await
+            .expect("deleted");
     }
 }
 

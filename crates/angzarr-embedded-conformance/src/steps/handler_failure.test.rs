@@ -7,9 +7,7 @@
 //! A halt is read as a host reads it: the streams its park marks hold,
 //! counted from the store, against its failure setting (`Kernel::halted`;
 //! decision 14.176). A restart is a fresh memory and a resume, as a host's
-//! start runs one. A letter is cleared and replayed
-//! through the kernel's DLQ admin (`Kernel::delete_dead_letter`,
-//! `Kernel::replay_dead_letter`), as an operator's call reaches it.
+//! start runs one.
 
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::Cover;

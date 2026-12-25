@@ -255,42 +255,6 @@ fn a_spec_key_is_coded_under_its_declared_status() {
     );
 }
 
-/// Owner's ruling, 2026-12-14: bad parsing never retries. A handler's
-/// input that does not parse is told by its key, as the code or as the
-/// cause: the router's keys for it and the kernel's own payload decode
-/// failure (decision 14.160: one key, whatever the kind). Any other key, whatever its status, and any other cause, are
-/// not: a handler's own bug stays its bug, run again under
-/// `OnHandlerFailure::Park`.
-#[test]
-fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
-    use angzarr_proto::v1::AngzarrReason;
-    use angzarr_router::error::{Code, CodedError};
-    let keyed = |code: &str, cause: Option<&str>| CodedError {
-        errors: Vec::new(),
-        key: code.to_string(),
-        args: cause
-            .map(|cause| ("cause".to_string(), cause.to_string()))
-            .into_iter()
-            .collect(),
-        code: Code::Internal,
-    };
-    let any = AngzarrReason::PayloadUndecodable.as_str_name();
-    let decode = code!("payload-decode");
-    let bug = AngzarrReason::UnhandledHandlerError.as_str_name();
-    for (error, unparseable) in [
-        (keyed(any, None), true),
-        (keyed(decode, None), true),
-        (keyed(bug, Some(any)), true),
-        (keyed(bug, Some(decode)), true),
-        (keyed(bug, Some("toy-broken")), false),
-        (keyed(bug, None), false),
-        (keyed("toy-broken", Some("toy-cause")), false),
-        (keyed(code!("payload-invalid"), None), false),
-    ] {
-        assert_eq!(super::is_unparseable(&error), unparseable, "{error:?}");
-    }
-}
-
 /// Why: a policy's failure is kept as a report; the errors the router's
 /// error lists stay its errors there, never dropped on the way.
 #[test]

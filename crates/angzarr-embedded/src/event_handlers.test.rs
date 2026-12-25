@@ -157,36 +157,7 @@ async fn a_sync_call_gives_up_at_its_deadline() {
     assert_eq!(world.row(PROJECTOR), at_rest(0), "and it left no mark");
 }
 
-// ------------------------------------------------- a release, and a start
-
-/// Why: while a handler is halted the events of every stream pass it by. Its
-/// release must find each of them, though no event of them ever comes again,
-/// and the person who released it does nothing more.
-#[tokio::test(start_paused = true)]
-async fn a_root_met_while_halted_or_suspended_is_handled_after_the_release() {
-    let view = Scripted::failing([bug()]);
-    let world = World::projecting_so(&view, |settings| {
-        settings.on_handler_failure(OnHandlerFailure::Halt)
-    });
-    let handlers = world.running().await;
-    world.commit(1).await;
-    handlers.quiet().await;
-    let other = crate::toys::cover("account", 2);
-    let opens = crate::toys::AccountCmd::Open;
-    let opens = crate::toys::command(other.clone(), crate::Payload::to_any(&opens));
-    let when = at(9);
-    let opened = (world.kernel).handle::<crate::toys::Account, _>(&*world.store, opens, &when);
-    crate::toys::accepted(opened.await.expect("handled"));
-    handlers.quiet().await;
-    assert_eq!(position(&*world.store, PROJECTOR, &other), 0);
-
-    let letter = world.letters()[0].id;
-    let deleted = (world.kernel).delete_dead_letter(&*world.store, letter, &when);
-    deleted.await.expect("deleted");
-    handlers.quiet().await;
-    assert_eq!(position(&*world.store, PROJECTOR, &other), 1);
-    assert_eq!(world.row(PROJECTOR), at_rest(1), "moved past the letter");
-}
+// ---------------------------------------------------------------- a start
 
 /// Why: a stream that waited on something away when the process ended has
 /// maybe no further event, a timer's for one. The next run goes on with it by

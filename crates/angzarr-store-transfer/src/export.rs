@@ -2,12 +2,9 @@
 
 use std::io::Write;
 
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
-use angzarr_ports::angzarr_proto::v1::{
-    AngzarrDeadLetter, Cover, Diagnostic, EventPage, Snapshot, Uuid,
-};
+use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot, Uuid};
 use angzarr_ports::{
-    AppliedMigration, DeadLetterAt, Export, ExportRow, Migration, Migrations, Replay, StreamRef,
+    AppliedMigration, DeadLetterAt, Export, ExportRow, Migration, Migrations, StreamRef,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
@@ -15,8 +12,7 @@ use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMe
 use crate::error::{ExportError, RowAt};
 use crate::record::{
     At, Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, Header, PageRecord,
-    PositionRecord, ReactorStateRecord, Record, ReplayRecord, SnapshotRecord, StreamCount,
-    SuspensionRecord,
+    PositionRecord, ReactorStateRecord, Record, SnapshotRecord, StreamCount, SuspensionRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -216,8 +212,6 @@ struct Writer<'p> {
     letter: MessageDescriptor,
     uuid: MessageDescriptor,
     any: MessageDescriptor,
-    timestamp: MessageDescriptor,
-    diagnostic: MessageDescriptor,
 }
 
 impl<'p> Writer<'p> {
@@ -234,8 +228,6 @@ impl<'p> Writer<'p> {
             letter: get(AngzarrDeadLetter::full_name())?,
             uuid: get(Uuid::full_name())?,
             any: get(ANY.to_string())?,
-            timestamp: get(TIMESTAMP.to_string())?,
-            diagnostic: get(Diagnostic::full_name())?,
         })
     }
 
@@ -278,7 +270,6 @@ impl<'p> Writer<'p> {
                 at: place,
                 stored,
                 id,
-                replays,
                 parks,
                 ..
             } => Record::DeadLetter(DeadLetterRecord {
@@ -292,9 +283,6 @@ impl<'p> Writer<'p> {
                 },
                 letter: self.stored::<AngzarrDeadLetter>(&self.letter, stored, &at)?,
                 id: Count(id.0),
-                replays: (replays.iter())
-                    .map(|replay| self.replay(replay, &at))
-                    .collect::<Result<_, _>>()?,
                 parks: (parks.as_ref())
                     .map(|parks| self.cover(parks, &at))
                     .transpose()?,
@@ -315,33 +303,6 @@ impl<'p> Writer<'p> {
                 unreachable!("an export with a pending outbox is refused first")
             }
         })
-    }
-
-    /// A letter's replay: its times as proto3 JSON `Timestamp`s, its
-    /// outcome by name, its why through the pool.
-    fn replay(&self, replay: &Replay, at: &dyn Fn() -> RowAt) -> Result<ReplayRecord, ExportError> {
-        let time = |t: &prost_types::Timestamp| self.json(&self.timestamp, &t.encode_to_vec(), at);
-        let mut record = ReplayRecord {
-            replayed_at: time(&replay.replayed_at)?,
-            outcome: replay.outcome.name().to_string(),
-            outcome_at: replay.outcome_at.as_ref().map(time).transpose()?,
-            reason: None,
-            refusal: None,
-            transport: None,
-        };
-        match &replay.why {
-            Some(Why::Reason(reason)) => {
-                record.reason = Some(self.json(&self.diagnostic, &reason.encode_to_vec(), at)?);
-            }
-            Some(Why::Refusal(any)) => {
-                record.refusal = Some(self.json(&self.any, &any.encode_to_vec(), at)?);
-            }
-            Some(Why::Transport(any)) => {
-                record.transport = Some(self.json(&self.any, &any.encode_to_vec(), at)?);
-            }
-            None => {}
-        }
-        Ok(record)
     }
 
     /// A cover, as proto3 JSON.

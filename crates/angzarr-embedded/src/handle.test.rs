@@ -1211,84 +1211,6 @@ fn under_halt_a_handlers_first_failure_stops_it_on_every_stream() {
     );
 }
 
-/// Every letter `store` keeps about `stream` deleted through `kernel`'s
-/// DLQ admin, as an operator deletes it (decision 14.168: the position
-/// moved past its event, its park mark gone, its handler's halt read from
-/// the marks left and, lifted, the handler caught up).
-fn delete_letters(
-    kernel: &crate::testing::Attended,
-    store: &MemoryStore,
-    stream: &crate::v1::Cover,
-) {
-    let kept = crate::DeadLetterStore::kept_letters(store, None, usize::MAX).ready();
-    for letter in kept.unwrap() {
-        if &letter.letter.stream != stream {
-            continue;
-        }
-        let deleted = kernel.delete_dead_letter(store, letter.id, &at(40)).ready();
-        assert_eq!(deleted.unwrap(), crate::toys::removed());
-    }
-}
-
-/// Decision 14.176 (C-1162): a halt is read from the parked streams and
-/// nothing else, so it lifts the moment a release brings them back within
-/// the bound. Under PARK with a bound of one, two parked streams halt the
-/// policy; one letter deleted lifts it at once, the release catching it
-/// up on every stream it is behind on (a third account's deposit dropped
-/// while it was halted is handed), the other stream still parked by its
-/// letter. Guards the hysteresis that kept a handler halted until no
-/// stream was parked.
-#[test]
-fn a_halt_lifts_once_the_parked_streams_are_back_within_the_bound() {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(Unlucky).unwrap();
-    let registry = Arc::new(registry);
-    let log = Arc::new(MemoryDeadLetters::new());
-    let bound = std::num::NonZeroU32::new(1).unwrap();
-    let reports = crate::toys::Reports::new();
-    let running = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Park)
-            .park_bound(bound),
-    ))
-    .told(reports.told());
-    let store = MemoryStore::new();
-    for n in 1..=3 {
-        opened(&store, &plain, n, 0);
-        crate::toys::caught_up(&store, &registry, &cover("account", n));
-    }
-    for n in 1..=2 {
-        let failed = (running.handle::<Account, _>(&store, deposit_to(n, 13), &at(30))).ready();
-        assert!(failed.is_ok(), "the call's own decision: {failed:?}");
-    }
-    assert!(
-        running.halted("unlucky", 2),
-        "two parked past a bound of one"
-    );
-    let dropped_at = position(&store, "unlucky", &cover("account", 3));
-    let _dropped = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
-    assert_eq!(
-        position(&store, "unlucky", &cover("account", 3)),
-        dropped_at,
-        "halted: account 3's deposit dropped"
-    );
-
-    delete_letters(&running, &store, &cover("account", 1));
-    assert!(
-        !running.halted("unlucky", 1),
-        "one parked, within the bound"
-    );
-    assert!(
-        position(&store, "unlucky", &cover("account", 3)) > dropped_at,
-        "the deposit dropped under the halt handed at its lift"
-    );
-    let second = cover("account", 2);
-    let parked = crate::DeadLetterStore::park_mark(&store, "unlucky", sref(&second));
-    assert_eq!(parked.ready().unwrap().len(), 1, "account 2 still parked");
-}
-
 /// Decision 14.176 (C-1206, C-1207): one halt rule, running and at a
 /// restart. Over the same park marks a running kernel, which saw the
 /// failures and the release, and a fresh one, a restart, stop the same
@@ -1322,11 +1244,8 @@ fn a_restart_and_a_running_runtime_agree_on_a_halt() {
         assert!(failed.is_ok(), "the call's own decision: {failed:?}");
     }
     let third = cover("account", 3);
-    let at3 = position(&store, "unlucky", &third);
     let stops = |kernel: &crate::testing::Attended| {
-        (kernel.stopped(&store, "unlucky", &third, at3))
-            .ready()
-            .unwrap()
+        (kernel.stopped(&store, "unlucky", &third)).ready().unwrap()
     };
     assert_eq!(
         (stops(&running), stops(&kernel())),

@@ -4,15 +4,12 @@
 //! start goes on with.
 
 use angzarr_ports::HeldCovers as _;
-use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{Outcome, Report};
-use angzarr_embedded::angzarr_ports::{
-    Cause, EventStore as _, KeptLetter, Outbox, OutboxEntry, Uuid, Write,
-};
+use angzarr_embedded::angzarr_ports::{Cause, EventStore as _, Outbox, OutboxEntry, Uuid, Write};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{CodedError, HandlerError, RetryableStatus};
@@ -24,19 +21,15 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, CommandBook, CommandPage, ComponentDescriptor, EventRef,
     Produced, ProjectorDescriptor, ReadinessCondition, RuntimeCondition, Sequence,
 };
-use angzarr_embedded::{
-    Any, Backoff, DeadLetterStore, OnHandlerFailure, OnRetryable, Registry, Spawn, StoreError,
-};
+use angzarr_embedded::{Any, Backoff, OnRetryable, Registry, Spawn, StoreError};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use prost::{Message as _, Name as _};
 use tokio::sync::Notify;
 
 use crate::counted::{current, Living};
-use crate::described::Described as _;
 use crate::seating::{
-    cover, held, pages, registry, sampled, seating, seating_descriptor, send, Broken, BROKEN,
-    SAT_DOWN, SEATED,
+    cover, held, pages, registry, sampled, seating, seating_descriptor, send, SAT_DOWN, SEATED,
 };
 use crate::App;
 
@@ -506,45 +499,4 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     assert!(ready.held.is_empty(), "{ready:?}");
     assert_eq!(app.shutdown(Duration::ZERO).await.pending, []);
     writer.shutdown(Duration::ZERO).await;
-}
-
-/// Why: the halt a handler meets is read from its store's park marks
-/// (decision 14.176), as the App reads that handler's readiness: under PARK
-/// with a bound of one, two parked streams report it HALTED, and an operator's
-/// delete of one letter of two lifts it, the other stream still held. Guards a halt
-/// kept in a memory of the runtime's (the hysteresis that held it until no
-/// letter did).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_halt_lifts_in_readiness_once_the_parked_streams_are_within_the_bound() {
-    let store = MemoryStore::new();
-    let mut registry = registry();
-    let registered = registry.handler_projector(&["table", "player"], Broken);
-    registered.unwrap();
-    let app = App::builder(Arc::new(store.clone()), registry)
-        .spawn_on(current())
-        .on_handler_failure(OnHandlerFailure::Park)
-        .park_bound(NonZeroU32::MIN)
-        .start()
-        .await
-        .expect("it starts");
-    seat(&app, 1).await;
-    let sit = send("player", 2, "test.player.v1.SitDown");
-    app.handle(sit, &sampled(2)).await.expect("handled");
-    app.quiet().await;
-    let ready = app.readiness(BROKEN).await.unwrap().expect("a component");
-    assert!(
-        ready.conditions().any(|c| c == ReadinessCondition::Halted),
-        "two parked past a bound of one: {ready:?}"
-    );
-
-    let kept = store.kept_letters(None, 10).await.unwrap();
-    let players = |kept: &&KeptLetter| kept.letter.stream.aggregate == "player";
-    let player = kept.iter().find(players).expect("the player's").id;
-    let deleted = app.delete_dead_letter(player, &sampled(3)).await;
-    deleted.expect("deleted");
-    app.quiet().await;
-    let ready = app.readiness(BROKEN).await.unwrap().expect("a component");
-    let conditions: Vec<_> = ready.conditions().collect();
-    assert_eq!(conditions, [ReadinessCondition::Degraded], "{ready:?}");
-    app.shutdown(Duration::ZERO).await;
 }

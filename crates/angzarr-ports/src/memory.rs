@@ -41,7 +41,7 @@ use crate::store::{
     ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
     ExportRow, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark,
     Outbox, OutboxEntry, ParkMark, Position, PositionStore, Processed, ReadStore, ReadUnit,
-    ReadUntilTime, Replay, SnapshotStore, Waiting, Watch, Write, Written,
+    ReadUntilTime, SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -52,12 +52,6 @@ type LetterPlace = (Key, DeadLetterAt, String);
 
 fn letter_place(letter: DeadLetterKey<'_>) -> LetterPlace {
     (key(letter.stream), letter.at, letter.component.to_string())
-}
-
-/// Whether a write of `owner`'s removing `ids` removes `kept`: one of the
-/// ids, and `owner`'s letter.
-fn removed_by(kept: &KeptLetter, owner: &str, ids: &[LetterId]) -> bool {
-    ids.contains(&kept.id) && kept.letter.letter.source_component == owner
 }
 
 /// A position's place: the stream, then the handler.
@@ -209,12 +203,10 @@ struct Data {
     /// stream's order; the contract promises none across streams).
     outbox: Arc<Vec<OutboxEntry>>,
     /// Dead letters by their key, ordered as [`DeadLetterKey`] orders
-    /// them: by stream, then place, then component; each with its id and
-    /// its replays.
+    /// them: by stream, then place, then component; each with its id.
     dead_letters: Arc<BTreeMap<LetterPlace, KeptLetter>>,
     /// The feeds the letters park (decision 14.173), by letter id: a
-    /// letter parks its feed while it is kept here and no replay of it
-    /// landed.
+    /// letter parks its feed while it is kept here.
     feed_parks: Arc<BTreeMap<LetterId, FeedParked>>,
     /// The last letter id given: the next letter kept takes the one after,
     /// so no id is ever given twice, a removed letter's included.
@@ -329,11 +321,6 @@ impl Data {
         letters
     }
 
-    /// The kept letter of id `id`.
-    fn letter_of_id(&self, id: LetterId) -> Option<(&LetterPlace, &KeptLetter)> {
-        self.dead_letters.iter().find(|(_, kept)| kept.id == id)
-    }
-
     /// Keep `letter` under `place` unless a letter is kept there already
     /// (keep-first, decision 14.162): a new one takes the next id.
     fn keep_letter(&mut self, place: LetterPlace, letter: DeadLetter) {
@@ -344,7 +331,6 @@ impl Data {
         let kept = KeptLetter {
             id: LetterId(self.last_letter),
             letter,
-            replays: Vec::new(),
             parks: None,
         };
         Arc::make_mut(&mut self.dead_letters).insert(place, kept);
@@ -377,12 +363,6 @@ impl Data {
                 Arc::make_mut(&mut self.feed_parks).insert(id, parked);
             }
         }
-    }
-
-    /// Whether `owner`'s letters of `ids` include one kept: what a write
-    /// removing them removes.
-    fn removes_any(&self, owner: &str, ids: &[LetterId]) -> bool {
-        (self.dead_letters.values()).any(|kept| removed_by(kept, owner, ids))
     }
 
     /// `stream`'s head as read: 0 for one with no event.
@@ -456,7 +436,6 @@ impl Data {
             component: kept.letter.letter.source_component.clone(),
             stored: kept.letter.letter.encode_to_vec(),
             id: kept.id,
-            replays: kept.replays.clone(),
             parks: kept.parks.clone(),
         }));
         rows
@@ -711,38 +690,6 @@ impl MemoryStore {
         self.signal.wrote(&touched);
     }
 
-    /// `replay` recorded as the latest replay of the letter of id `id`
-    /// (`DeadLetterStore::record_replay`), under one lock: unless
-    /// `unlanded` and a replay of it has landed
-    /// (`DeadLetterStore::record_unlanded_replay`).
-    fn recorded(&self, id: LetterId, replay: &Replay, unlanded: bool) -> crate::Unlanded {
-        let mut state = self.lock();
-        let Some((place, kept)) = state.data.letter_of_id(id) else {
-            return crate::Unlanded::NoLetter;
-        };
-        if unlanded && kept.replayed() {
-            return crate::Unlanded::Landed;
-        }
-        let place = place.clone();
-        let data = Arc::make_mut(&mut state.data);
-        let mut let_go = None;
-        if let Some(kept) = Arc::make_mut(&mut data.dead_letters).get_mut(&place) {
-            kept.replays.push(replay.clone());
-            if replay.outcome.landed() {
-                let_go = Some(kept.clone());
-                kept.parks = None;
-            }
-        }
-        if replay.outcome.landed() && data.feed_parks.contains_key(&id) {
-            Arc::make_mut(&mut data.feed_parks).remove(&id);
-        }
-        if let Some(let_go) = let_go {
-            state.release(&let_go);
-        }
-        self.committed(state);
-        crate::Unlanded::Recorded
-    }
-
     /// The store's state, for one operation: every read is made under the
     /// lock, so no read holds the data past it and makes a writer copy it.
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -806,7 +753,6 @@ impl EventStore for MemoryStore {
             && write.cleared.is_empty()
             && write.claimed.is_empty()
             && letters.is_empty()
-            && !state.data.removes_any(write.owner, write.removed_letters)
         {
             return Ok(Written { next_sequence });
         }
@@ -817,9 +763,6 @@ impl EventStore for MemoryStore {
         if let Some((k, snapshot)) = snapshot {
             Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
-        // Before the marks: a write's own mark is the last word on its stream.
-        state.remove_letters(|_, kept| removed_by(kept, write.owner, write.removed_letters));
-        let data = Arc::make_mut(&mut state.data);
         data.land_marks(write.owner, write.marks, reactor_state);
         // Keep-first (decision 14.162): a letter under a key already kept
         // leaves the kept one unchanged.
@@ -1182,10 +1125,10 @@ impl DeadLetterStore for MemoryStore {
         Ok(removed.len() as u64)
     }
 
-    /// One moment: the unreplayed letters counted under the lock.
+    /// One moment: the letters counted under the lock.
     async fn letter_counts(&self) -> Result<crate::LetterCounts, StoreError> {
         let state = self.lock();
-        let letters = (state.data.dead_letters.values()).filter(|kept| !kept.replayed());
+        let letters = state.data.dead_letters.values();
         Ok(crate::LetterCounts::tally(
             letters.map(|kept| &kept.letter.letter),
         ))
@@ -1202,23 +1145,6 @@ impl DeadLetterStore for MemoryStore {
             .collect();
         kept.sort_by_key(|kept| kept.id);
         Ok(kept.into_iter().take(limit).cloned().collect())
-    }
-
-    async fn kept_letter(&self, id: LetterId) -> Result<Option<KeptLetter>, StoreError> {
-        let state = self.lock();
-        Ok(state.data.letter_of_id(id).map(|(_, kept)| kept.clone()))
-    }
-
-    async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
-        Ok(self.recorded(id, replay, false) != crate::Unlanded::NoLetter)
-    }
-
-    async fn record_unlanded_replay(
-        &self,
-        id: LetterId,
-        replay: &Replay,
-    ) -> Result<crate::Unlanded, StoreError> {
-        Ok(self.recorded(id, replay, true))
     }
 
     async fn park_mark(

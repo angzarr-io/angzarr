@@ -121,7 +121,7 @@ use super::policy::{
     Order,
 };
 use super::registry::{PolicyEntry, Registry};
-use super::route::{self, Handed, Rejected};
+use super::route::{self, Rejected};
 use super::settings::Settings;
 use super::snapshot_policy::SnapshotPolicy;
 use super::state_cache::StateCache;
@@ -135,23 +135,11 @@ use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::{Backoff, Time};
-use angzarr_router::cpb::ProjectorService;
-use angzarr_router::Deadline;
-use coded_diagnostic::{Diagnostic as _, Report};
+use coded_diagnostic::Diagnostic as _;
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
 pub use angzarr_coordinator_base::rules::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP};
-
-/// The letter a replay re-delivers (docs/design/dlq-admin.md): its
-/// handler, handed the event its stream is parked at once more, the park
-/// and a halt notwithstanding, that one step alone.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) struct Replaying {
-    pub(crate) handler: String,
-    pub(crate) stream: Cover,
-    pub(crate) position: u64,
-}
 
 /// What the kernel does with a step's retryable failure (decision 14.37:
 /// a failure that is neither a business refusal nor a bug, the kernel's
@@ -239,9 +227,6 @@ pub struct Kernel {
     pub(crate) memory: Arc<RuntimeMemory>,
     /// This store's view of the settings' cache ([`Kernel::of_store`]).
     cache: Option<StateCache>,
-    /// The one letter a replay re-delivers past ([`Replaying`]): none
-    /// but in a replay's own run.
-    pub(crate) replaying: Option<Replaying>,
 }
 
 /// What the kernel measures through until told: the global OpenTelemetry
@@ -260,7 +245,6 @@ impl Kernel {
         Kernel {
             memory: Arc::new(RuntimeMemory::new()),
             cache: settings.cache().cloned(),
-            replaying: None,
             settings,
         }
     }
@@ -936,61 +920,6 @@ impl Kernel {
         }
     }
 
-    /// One committed `book` through the projector `handler`, named `name`,
-    /// its failure by its class ([`project_once`]; decisions 14.37 and
-    /// 14.41): a retryable bug is run again under [`OnRetryable`], then
-    /// dead-lettered with its retry count; any other (a bug, its own
-    /// ABORTED or a panic among them, or a business status, which a
-    /// projector never has a right to) is dead-lettered at once. With
-    /// retrying off, a retryable failure is returned and not
-    /// dead-lettered, as a step's is.
-    async fn project_book(
-        &self,
-        name: &str,
-        handler: &dyn ProjectorService,
-        (book, handed): (&EventBook, &Handed),
-        letters: &CallLetters<'_>,
-    ) -> Result<(), Report> {
-        let request = cpb::ProjectRequest {
-            events: Some(book.clone()),
-            resequenced: false,
-        };
-        let mut retries = 0;
-        loop {
-            let (error, retryable) = match project_once(name, handler, &request, handed).await {
-                Ok(()) => return Ok(()),
-                Err(failed) => failed,
-            };
-            let error = KernelError::Router(error);
-            if !retryable {
-                dead_letter::write(
-                    letters,
-                    Payload::RejectedEvents(book.clone()),
-                    Component::projector(name),
-                    Cause::Kernel(&error),
-                );
-                return Err(Report::of(&error));
-            }
-            if self.retryable().max_retries == 0 {
-                return Err(Report::of(&error));
-            }
-            if retries >= self.retryable().max_retries {
-                write_at_cap(
-                    letters,
-                    Payload::RejectedEvents(book.clone()),
-                    Component::projector(name),
-                    Cause::Kernel(&error),
-                    retries,
-                );
-                return Err(Report::of(&error));
-            }
-            self.time()
-                .backoff(&self.retryable().backoff, retries)
-                .await;
-            retries += 1;
-        }
-    }
-
     /// Step 1 for a `D` stream: the input checked, and naming a `D` stream.
     fn check<D: Aggregate>(&self, input: Input) -> Result<Checked, Failure<Rejected>> {
         let checked = check(input, self.registry().catalog())
@@ -1116,9 +1045,6 @@ struct Run<'k> {
     /// How a step's retryable failure is retried in this run: the kernel's
     /// way, or never ([`Run::driven_by`]).
     retry: OnRetryable,
-    /// Who handed the step: a failure follows its setting only when
-    /// served ([`Driver`](super::driver::Driver)).
-    driver: super::driver::Driver,
     /// Each outbox owner's targets an output of it was left owed to in
     /// this run: its later outputs to one wait behind it, unsent
     /// ([`Run::relay_entries`]).
@@ -1193,29 +1119,6 @@ struct Tries {
     races: u32,
 }
 
-/// `handler`, the projector `name`, handed `request` once, its failure
-/// classed (decisions 14.37 and 14.41): dispatched through
-/// [`guarded_dispatch`](super::sync::guarded_dispatch), so a panic is its
-/// [`ProjectorPanicked`](super::ProjectorPanicked) and its own ABORTED its
-/// bug ([`route::from_handler`]), only a retryable bug
-/// ([`Class::BugRetryable`]) may be run again. The
-/// failure, and whether it may be run again.
-pub(crate) async fn project_once(
-    name: &str,
-    handler: &dyn ProjectorService,
-    request: &cpb::ProjectRequest,
-    handed: &Handed,
-) -> Result<(), (angzarr_router::error::CodedError, bool)> {
-    let at = (handed.clone(), Deadline::NONE);
-    let dispatched = super::sync::guarded_dispatch(name, handler, request, at);
-    let error = match dispatched.await {
-        Ok(_) => return Ok(()),
-        Err(error) => error,
-    };
-    let retryable = class(error.code as i32) == Class::BugRetryable;
-    Err((error, retryable))
-}
-
 /// Whether `failure` is a step given up at a cap, dead-lettered already:
 /// its policy's position does what a bug's does.
 fn given_up(failure: &Failure<Rejected>) -> bool {
@@ -1261,23 +1164,6 @@ impl Unlanded {
     }
 }
 
-/// How far a policy step's failed output moves the policy's position past
-/// its trigger. Ordered: a reaction's outputs together move it as far as
-/// the least of their failures does ([`Run::deliver`]).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Moves {
-    /// Not at all: a failure the kernel would run again.
-    Held,
-    /// As the failure setting says ([`OnHandlerFailure`]): the handler's
-    /// own failure, dead-lettered.
-    BySetting,
-    /// Past, whatever the setting says: what cannot be parsed (a fact its
-    /// destination cannot decode, or a handler's own input), which fails
-    /// the same on every run, and a destination's failure, which is not
-    /// the sender's (decision 14.163).
-    Past,
-}
-
 /// What a step came to.
 enum Stepped {
     /// Its events are on this stream: it wrote them, or found them there
@@ -1297,15 +1183,8 @@ impl<'k> Run<'k> {
             letters,
             recorded: Recorded::default(),
             retry: kernel.retryable(),
-            driver: super::driver::Driver::Call,
             owed_to: Vec::new(),
         }
-    }
-
-    /// The run of a step `driver` handed (see [`super::driver`]).
-    pub(super) fn driven_by(mut self, driver: super::driver::Driver) -> Run<'k> {
-        self.driver = driver;
-        self
     }
 
     /// [`decide`], measured: the input's causation depth for the aggregate
@@ -1564,137 +1443,6 @@ impl<'k> Run<'k> {
             })
     }
 
-    /// `policy`'s step on `event`, a replay of a trigger its position is
-    /// already past (docs/design/dlq-admin.md §4): no position is written.
-    pub(super) async fn react_at<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        policy: &PolicyEntry,
-        event: &EventBook,
-    ) -> Result<(), Failed> {
-        let orders = self
-            .orders(port, policy, event, &[])
-            .await
-            .map_err(|error| (Vec::new(), error))?;
-        self.deliver(port, (policy, event), orders, &[], &[])
-            .await
-            .map_err(|(failed, _)| failed)
-    }
-
-    /// `orders`, `policy`'s outputs for `event` (React's, or its refusal
-    /// callback's), each a step of its own ([`Run::output`]), dispatched
-    /// whatever came of those before it (policies.md §5); `position`
-    /// written with the last, or alone when there is none. A store failure
-    /// whatever failed before it, else the first failure
-    /// ([`keep_failure`]), and how far the failures move the position past
-    /// the trigger ([`Moves`]): as far as the least of them does.
-    pub(super) async fn deliver<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        (policy, event): (&PolicyEntry, &EventBook),
-        orders: Vec<Order>,
-        position: &[Advance<'_>],
-        path: &[Step],
-    ) -> Result<(), (Failed, Moves)> {
-        if orders.is_empty() {
-            let written = port.write_positions(position).await;
-            let store = |e| {
-                (
-                    (path.to_vec(), StepError::Kernel(KernelError::Store(e))),
-                    Moves::Held,
-                )
-            };
-            return written.map_err(store);
-        }
-        let last = orders.len() - 1;
-        // The failure answered (`keep_failure`), at which output the
-        // first failed, and how far every failure so far moves the
-        // position past the trigger.
-        let mut failed: Option<Failed> = None;
-        let mut first = None;
-        let mut moves = Moves::Past;
-        for (index, order) in orders.iter().enumerate() {
-            let mut path = path.to_vec();
-            path.push(Step {
-                stream: order.cover().clone(),
-                cause: order.trigger().clone(),
-            });
-            // The position follows the last output's write, unless an
-            // output before it failed: then it is decided once every
-            // output is dispatched.
-            let positions: &[Advance<'_>] = match index == last && first.is_none() {
-                true => position,
-                false => &[],
-            };
-            let output = (policy, event, order);
-            let stepped = Box::pin(self.output(port, output, positions, &path)).await;
-            if let Err((error, moved)) = stepped {
-                moves = moves.min(moved);
-                first.get_or_insert(index);
-                failed = Some(keep_failure(failed, (path, error)));
-            }
-        }
-        let (Some(first), Some((path, error))) = (first, failed) else {
-            return Ok(());
-        };
-        if first < last {
-            self.moved(port, position, (moves, error.code()))
-                .await
-                .map_err(|e| ((path.clone(), e), Moves::Held))?;
-        }
-        Err(((path, error), moves))
-    }
-
-    /// One output of a reaction (`order`, of `policy`'s answer to `event`)
-    /// as a step of its own, at `path`, `positions` written after it, each
-    /// output dispatched on its own (policies.md §5). Its failure, and how
-    /// far that failure moves the position past the trigger ([`Moves`]):
-    /// a fact its destination cannot decode, and the destination's own
-    /// failure (its bug dead-lettered, or a failure given up at its cap,
-    /// [`Run::unlanded`]), past it whatever the failure setting says; an
-    /// output its destination rejects as the policy's own, and a malformed
-    /// output (a refusal callback's: React's are checked whole,
-    /// [`Run::orders`]), as the setting says ([`Run::held_at_bug`]); a
-    /// failure the kernel would run again (a fact not recorded among them:
-    /// decision 14.120) holds it.
-    async fn output<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        (policy, event, order): (&PolicyEntry, &EventBook, &Order),
-        positions: &[Advance<'_>],
-        path: &[Step],
-    ) -> Result<(), (StepError, Moves)> {
-        let logged = (self.letters as &dyn DeadLetterLog, event, policy.kind);
-        let checked = match order.check_logged(self.kernel.registry().catalog(), logged) {
-            Ok(checked) => checked,
-            Err(m) => {
-                let error = StepError::Kernel(KernelError::Malformed(m));
-                self.held_at_bug(port, positions, error.code())
-                    .await
-                    .map_err(|e| (e, Moves::Held))?;
-                return Err((error, Moves::BySetting));
-            }
-        };
-        let sender = (policy.component(), event);
-        let (error, moves) = match self.sent(port, sender, checked, positions).await {
-            Ok(None) => return Ok(()),
-            // A command sent back goes to the policy's HandleRefusal.
-            Err((returned, delivered)) => {
-                let refused = (&returned, &delivered);
-                return self
-                    .refusal_step(port, (policy, event), refused, positions, path)
-                    .await;
-            }
-            Ok(Some(Unlanded::Held(error))) => return Err((error, Moves::Held)),
-            Ok(Some(Unlanded::SendersBug(error))) => (error, Moves::BySetting),
-            Ok(Some(Unlanded::Unparsed(error) | Unlanded::Done(error))) => (error, Moves::Past),
-        };
-        self.moved(port, positions, (moves, error.code()))
-            .await
-            .map_err(|e| (e, Moves::Held))?;
-        Err((error, moves))
-    }
-
     /// `policy`'s answer to `event` (one stored event): its outputs, addressed and checked
     /// ([`addressed`]) and each stamped under the page its cause names
     /// ([`by_cause`]), its trigger. Its own failure, and a malformed answer
@@ -1747,13 +1495,10 @@ impl<'k> Run<'k> {
 
     /// An event handler's React (`react`), run again while it fails retryably,
     /// under the retry policy ([`Run::retrying`], C-0444): its answer, or its
-    /// failure as the handler's bug, `book`, the events it was handed,
-    /// dead-lettered as rejected_events from `component` (at its retries when
-    /// it was retried), `position` following the bug setting
-    /// ([`Run::held_at_bug`]); what becomes of an input the handler could not
-    /// parse ([`route::is_unparseable`]: its trigger), and of a failure that
-    /// may pass once its retries are spent, is the driver's to say
-    /// (`super::driver`).
+    /// failure. One that may pass has no letter: its work stays where it is,
+    /// tried again. Any other is the handler's bug, `book`, the events it was
+    /// handed, dead-lettered as rejected_events from `component`, `position`
+    /// following the bug setting ([`Run::held_at_bug`]).
     async fn reacted<S: Store, T, Call>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -1771,36 +1516,23 @@ impl<'k> Run<'k> {
             .unwrap_or_default();
         let mut react = react;
         let typed = || route::handing(handed.clone(), &mut react);
-        let (reacted, retries) = self.retrying(typed).await;
+        let (reacted, _) = self.retrying(typed).await;
         let error = match reacted {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
         };
-        let retried = self.policy_retried(&error);
-        let owed = !self.driver.letters_transient() && self.transient(&error);
-        if owed {
-            // Its work stays where it is, tried again: no letter.
-            return Err(match retried {
+        if self.transient(&error) {
+            return Err(match self.policy_retried(&error) {
                 true => StepError::Kernel(KernelError::Router(error)),
                 false => StepError::PolicyFailed(route::report(&error)),
             });
         }
-        let moves = match route::is_unparseable(&error) && self.driver.passes_undecodable() {
-            true => Moves::Past,
-            false => Moves::BySetting,
-        };
         let failure = route::report(&error);
         let error = KernelError::Router(error);
-        let (payload, cause) = (Payload::RejectedEvents(book.clone()), Cause::Kernel(&error));
-        match retried {
-            true => write_at_cap(self.letters, payload, component, cause, retries),
-            false => dead_letter::write(self.letters, payload, component, cause),
-        }
-        self.moved(port, position, (moves, error.code())).await?;
-        Err(match retried {
-            true => StepError::Kernel(error),
-            false => StepError::PolicyFailed(failure),
-        })
+        let payload = Payload::RejectedEvents(book.clone());
+        dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
+        self.held_at_bug(port, position, error.code()).await?;
+        Err(StepError::PolicyFailed(failure))
     }
 
     /// An event handler's own call (`call`: a React or a refusal callback), run
@@ -1876,26 +1608,6 @@ impl<'k> Run<'k> {
             );
         }
         refused
-    }
-
-    /// Write `positions` as far as a failed output `moves` them: past the
-    /// trigger (what cannot be parsed, a destination's failure), as the
-    /// failure setting says for a failure of `code` ([`Run::held_at_bug`]), or
-    /// not at all.
-    async fn moved<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        positions: &[Advance<'_>],
-        (moves, code): (Moves, &str),
-    ) -> Result<(), StepError> {
-        match moves {
-            Moves::Past => port
-                .write_positions(positions)
-                .await
-                .map_err(|e| StepError::Kernel(KernelError::Store(e))),
-            Moves::BySetting => self.held_at_bug(port, positions, code).await,
-            Moves::Held => Ok(()),
-        }
     }
 
     /// Hold `positions` at the trigger once an event handler's own failure is
@@ -2056,40 +1768,6 @@ impl<'k> Run<'k> {
             true => Unlanded::Unparsed(failed),
             false => Unlanded::SendersBug(failed),
         })
-    }
-
-    /// `delivered` sent back (decision 46 #5, the one refusal path): the
-    /// policy's HandleRefusal, handed the trigger, the command as it was
-    /// delivered and what it was sent back with (`returned`), answers as React
-    /// does (decision 14.140), its outputs checked, addressed and stamped
-    /// ([`Run::handle_refusal`]) and delivered as React's are
-    /// ([`Run::deliver`]), `positions` written with the last. HandleRefusal's
-    /// failure, a policy with no callback's `ANGZARR_REASON_NO_REFUSAL_HANDLER`
-    /// and an answer failing its checks included, is the policy's bug: its
-    /// trigger dead-lettered (rejected_events), and `positions` written as the
-    /// failure setting says ([`Run::held_at_bug`]). A failure comes with
-    /// whether it moves the position past the trigger, as [`Run::output`]'s.
-    async fn refusal_step<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        (policy, event): (&PolicyEntry, &EventBook),
-        refused: (&SentBack, &Identified),
-        positions: &[Advance<'_>],
-        path: &[Step],
-    ) -> Result<(), (StepError, Moves)> {
-        let orders = match self.handle_refusal(policy, event, refused).await {
-            Ok(orders) => orders,
-            Err(failed) => {
-                self.held_at_bug(port, positions, failed.code())
-                    .await
-                    .map_err(|e| (e, Moves::Held))?;
-                return Err((failed, Moves::BySetting));
-            }
-        };
-        let delivered = self.deliver(port, (policy, event), orders, positions, path);
-        Box::pin(delivered)
-            .await
-            .map_err(|((_, error), moves)| (error, moves))
     }
 
     /// `policy`'s HandleRefusal of `delivered`, sent for `event` and sent
@@ -2406,10 +2084,6 @@ pub(crate) mod served;
 // The triggered catch-up (decision 14.166).
 #[path = "catch_up.rs"]
 pub(crate) mod catch_up;
-
-// The dead-letter admin: letters listed, read, deleted and replayed.
-#[path = "dlq_admin.rs"]
-pub(crate) mod dlq_admin;
 
 // What a step left owed in the outbox, relayed.
 #[path = "outbox.rs"]

@@ -124,8 +124,8 @@ use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
     ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId,
     ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Position, PositionStore, Processed,
-    ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, StateWrite, Store,
-    Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
+    ReactorState, ReadStore, ReadUnit, ReadUntilTime, StateWrite, Store, Waiting, Watch, Write,
+    Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -2823,8 +2823,7 @@ where
 
 /// Why: a parked stream's events wait for its letter, and no event need
 /// come after them: once the letter goes, nothing but this hand-over starts
-/// them. However it goes: removed by id or by key, drained, or replayed and
-/// landed. A replay that failed leaves it parked. No event was written, and
+/// them. However it goes: removed or drained. No event was written, and
 /// the hand-over says so: a subscriber of what commits is sent nothing.
 pub async fn a_stream_no_longer_parked_is_handed_over<S>(store: S)
 where
@@ -2833,26 +2832,12 @@ where
     let s = main_stream("order", 1);
     let pages: Vec<_> = (0..4).map(|n| page(n, 1)).collect();
     append(&store, s, 0, &pages).await.unwrap();
-    let letters = [0, 1, 2, 3].map(|n| dead_letter(s, DeadLetterAt::Sequence(n), "summary", 1));
+    let letters = [0, 1].map(|n| dead_letter(s, DeadLetterAt::Sequence(n), "summary", 1));
     park_by(&store, "summary", s, &letters).await;
-    let ids = ids_of(&every_kept(&store).await);
     let mut follower = store.follow();
-    let by_id = Write {
-        removed_letters: &ids[..1],
-        ..Write::by("summary")
-    };
-    store.write(by_id).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4..4)], "removed by id");
-    let by_key = [letters[1].key().unwrap()];
+    let by_key = [letters[0].key().unwrap()];
     store.remove_dead_letters(&by_key).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4..4)], "removed by key");
-    let at = Timestamp::default();
-    let failed = Replay::decided(at, ReplayOutcome::Failed);
-    store.record_replay(ids[2], &failed).await.unwrap();
-    assert_handed(&mut follower, &[], "a replay that failed");
-    let applied = Replay::decided(at, ReplayOutcome::Applied);
-    store.record_replay(ids[2], &applied).await.unwrap();
-    assert_handed(&mut follower, &[(s, 4..4)], "a replay that landed");
+    assert_handed(&mut follower, &[(s, 4..4)], "removed");
     store.drain_dead_letters(s).await.unwrap();
     assert_handed(&mut follower, &[(s, 4..4)], "drained");
 }
@@ -2873,7 +2858,7 @@ where
         .unwrap();
     put(&store, parked, 1).await.unwrap();
     let about = main_stream("account", 1);
-    for (n, way) in (0..).zip(["by id", "by key", "replayed", "drained"]) {
+    for (n, way) in (0..).zip(["removed", "drained"]) {
         let letter = dead_letter(about, DeadLetterAt::Sequence(n), parked.handler, 1);
         park_marked(&store, parked, 1, &[letter]).await;
         let id = store
@@ -2892,22 +2877,7 @@ where
 async fn leaves<S: EventStore + DeadLetterStore>(store: &S, kept: &KeptLetter, way: &str) {
     let about = kept.letter.key().unwrap();
     match way {
-        "by id" => {
-            let removal = Write {
-                removed_letters: &[kept.id],
-                ..Write::by(about.component)
-            };
-            store.write(removal).await.map(drop).unwrap();
-        }
-        "by key" => store.remove_dead_letters(&[about]).await.map(drop).unwrap(),
-        "replayed" => {
-            let applied = Replay::decided(Timestamp::default(), ReplayOutcome::Applied);
-            store
-                .record_replay(kept.id, &applied)
-                .await
-                .map(drop)
-                .unwrap();
-        }
+        "removed" => store.remove_dead_letters(&[about]).await.map(drop).unwrap(),
         _ => (store.drain_dead_letters(about.stream).await)
             .map(drop)
             .unwrap(),
@@ -3996,14 +3966,13 @@ async fn every_kept<S: DeadLetterStore>(store: &S) -> Vec<KeptLetter> {
     store.kept_letters(None, usize::MAX).await.unwrap()
 }
 
-/// Why: the DLQ admin addresses a letter by its id and lists the letters of
-/// the whole store (`ListDeadLetters`, decision 14.162; ctxloom's ask), not
+/// Why: an operator is shown the letters of
+/// the whole store (decision 14.162; ctxloom's ask), not
 /// one stream's: every letter kept, on every aggregate, edition and the
 /// no-origin place, is listed once, in id order, the ids growing in the
-/// order the letters were kept; a page after an id takes the letters after
-/// it; and each letter is read back by its id, an id with none answering
-/// none.
-pub async fn kept_letters_are_listed_store_wide_in_id_order_and_read_by_id<S>(store: S)
+/// order the letters were kept; and a page after an id takes the letters
+/// after it.
+pub async fn kept_letters_are_listed_store_wide_in_id_order<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
@@ -4027,19 +3996,10 @@ where
     );
     let ids = ids_of(&kept);
     assert!(ids.windows(2).all(|w| w[0] < w[1]), "ids grow: {ids:?}");
-    assert!(
-        kept.iter().all(|kept| kept.replays.is_empty()),
-        "no replay yet"
-    );
     let page = store.kept_letters(Some(ids[0]), 2).await.unwrap();
     assert_eq!(ids_of(&page), ids[1..3], "a page after the first");
     let rest = store.kept_letters(Some(ids[2]), 10).await.unwrap();
     assert_eq!(ids_of(&rest), ids[3..], "the last page");
-    for kept in &kept {
-        assert_eq!(store.kept_letter(kept.id).await, Ok(Some(kept.clone())));
-    }
-    let unknown = LetterId(ids[3].0 + 1000);
-    assert_eq!(store.kept_letter(unknown).await, Ok(None), "no such id");
     assert_eq!(
         store.dead_letters(NO_ORIGIN).await,
         Ok(vec![letters[3].clone()]),
@@ -4076,155 +4036,10 @@ where
     );
 }
 
-/// Why: the DLQ admin's delete moves the handler's position past the
-/// letter's event and removes the letter in one write (decision 14.163), so
-/// a crash never leaves the event handed again with its letter gone, nor
-/// the letter kept with the position past it. A write removes its owner's
-/// letters by id with its marks, all or nothing, and never another
-/// component's.
-pub async fn a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    append(&store, s, 0, &[page(0, 1), page(1, 2)])
-        .await
-        .unwrap();
-    let k = key("summary", s);
-    put_dead_letters(
-        &store,
-        &[dead_letter(s, DeadLetterAt::Sequence(0), "summary", 1)],
-    )
-    .await;
-    put_dead_letters(
-        &store,
-        &[dead_letter(s, DeadLetterAt::Sequence(0), "auditor", 2)],
-    )
-    .await;
-    let ids = ids_of(&every_kept(&store).await);
-    let stale = [mark(k, 5, 1)];
-    let refused = store
-        .write(Write {
-            marks: &stale,
-            removed_letters: &ids,
-            ..Write::by("summary")
-        })
-        .await;
-    assert!(refused.is_err(), "a stale mark refuses the write");
-    assert_eq!(every_kept(&store).await.len(), 2, "nothing removed");
-    let marks = [mark(k, 0, 1)];
-    store
-        .write(Write {
-            marks: &marks,
-            removed_letters: &ids,
-            ..Write::by("summary")
-        })
-        .await
-        .unwrap();
-    assert_eq!(next_of(&store, k).await, Ok(1), "the mark lands");
-    let left = every_kept(&store).await;
-    assert_eq!(ids_of(&left), ids[1..], "only the owner's letter removed");
-    assert_eq!(left[0].letter.letter.source_component, "auditor");
-}
-
-/// Why: a replay is recorded beside its letter, which never changes
-/// (`dlq-admin.md` §2, keep-first), and a letter whose replay landed no
-/// longer counts against its component (decision 14.165): its readiness is
-/// judged by the letters still unreplayed. A failed replay changes no
-/// count. A replay of an id with no letter records nothing.
-pub async fn a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    use angzarr_proto::v1::angzarr_dead_letter::Why;
-    use angzarr_proto::v1::Diagnostic;
-    let s = main_stream("order", 1);
-    let letter = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1);
-    put_dead_letters(&store, std::slice::from_ref(&letter)).await;
-    let id = every_kept(&store).await[0].id;
-    let at = |seconds| Timestamp { seconds, nanos: 0 };
-    let failed = Replay {
-        replayed_at: at(10),
-        outcome: ReplayOutcome::Failed,
-        outcome_at: Some(at(11)),
-        why: Some(Why::Reason(Diagnostic::with_text_args(
-            "ANGZARR_REASON_HANDLER_UNAVAILABLE",
-            [("component".to_string(), "summary".to_string())],
-        ))),
-    };
-    assert_eq!(store.record_replay(id, &failed).await, Ok(true));
-    assert_eq!(summary_letters(&store).await, 1, "a failed replay counts");
-    let applied = Replay {
-        replayed_at: at(20),
-        outcome: ReplayOutcome::Applied,
-        outcome_at: Some(at(21)),
-        why: None,
-    };
-    assert_eq!(store.record_replay(id, &applied).await, Ok(true));
-    assert_eq!(
-        store.kept_letter(id).await,
-        Ok(Some(KeptLetter {
-            id,
-            letter: letter.clone(),
-            replays: vec![failed, applied.clone()],
-            parks: None,
-        })),
-        "each replay beside the letter, oldest first, the letter unchanged"
-    );
-    assert_eq!(summary_letters(&store).await, 0, "a landed replay stops it");
-    assert_eq!(
-        store.record_replay(LetterId(id.0 + 1000), &applied).await,
-        Ok(false),
-        "no such letter"
-    );
-}
-
-/// Why (decision 14.168): two replays asked of one letter each read it
-/// unreplayed, then record their replay. Recorded unless a replay of it landed, one commit, the second
-/// writer is told it landed and records nothing, so a letter lands once.
-/// A replay that did not land (FAILED) leaves the letter open to the
-/// next; a letter not kept is answered as such.
-pub async fn an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    let letter = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1);
-    put_dead_letters(&store, std::slice::from_ref(&letter)).await;
-    let id = every_kept(&store).await[0].id;
-    let at = |seconds| Timestamp { seconds, nanos: 0 };
-    let failed = Replay::decided(at(10), ReplayOutcome::Failed);
-    let applied = Replay::decided(at(20), ReplayOutcome::Applied);
-    let again = Replay::decided(at(30), ReplayOutcome::Applied);
-    let unlanded = |replay| store.record_unlanded_replay(id, replay);
-    assert_eq!(
-        unlanded(&failed).await,
-        Ok(Unlanded::Recorded),
-        "none landed"
-    );
-    assert_eq!(
-        unlanded(&applied).await,
-        Ok(Unlanded::Recorded),
-        "a FAILED one did not land"
-    );
-    assert_eq!(unlanded(&again).await, Ok(Unlanded::Landed), "one landed");
-    assert_eq!(
-        kept_of(&store, id).await.replays,
-        vec![failed, applied],
-        "the second landing recorded nothing"
-    );
-    assert_eq!(
-        store
-            .record_unlanded_replay(LetterId(id.0 + 1000), &again)
-            .await,
-        Ok(Unlanded::NoLetter),
-        "no such letter"
-    );
-}
-
 /// `store`'s letter of `id`, which must be kept.
 async fn kept_of<S: DeadLetterStore>(store: &S, id: LetterId) -> KeptLetter {
-    store.kept_letter(id).await.unwrap().unwrap()
+    let kept = every_kept(store).await;
+    (kept.into_iter().find(|kept| kept.id == id)).unwrap()
 }
 
 /// A write of `owner`'s keeping `letters` and parking `stream` by each.
@@ -4384,16 +4199,15 @@ where
 }
 
 /// Why: a feed's mark empties when its letter is let go of, which is what
-/// lets its ingester read the feed again (decision 14.173): a FAILED
-/// replay leaves the feed parked; an applied one, a removal by id, a
-/// removal by key and a drain each take their letter out, in the same
+/// lets its ingester read the feed again (decision 14.173): a removal
+/// and a drain each take their letter out, in the same
 /// commit, and the mark is gone with its last letter.
-pub async fn a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark<S>(store: S)
+pub async fn a_removal_takes_its_letter_out_of_its_feed_mark<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
     let owner = "ingester-payments";
-    let letters = [1, 2, 3, 4].map(|n| feed_letter(owner, n));
+    let letters = [1, 2].map(|n| feed_letter(owner, n));
     let at = ("payments-1", None, Some(&[1_u8][..]));
     feed_park_by(&store, owner, at, &letters).await;
     let ids = ids_of(&every_kept(&store).await);
@@ -4402,23 +4216,9 @@ where
         [mark] => mark.letters.clone(),
         more => panic!("one feed parked, not {more:?}"),
     };
-    let at = Timestamp::default();
-    let failed = Replay::decided(at, ReplayOutcome::Failed);
-    assert_eq!(store.record_replay(ids[0], &failed).await, Ok(true));
-    assert_eq!(mark().await, ids, "failed");
-    let applied = Replay::decided(at, ReplayOutcome::Applied);
-    assert_eq!(store.record_replay(ids[0], &applied).await, Ok(true));
-    assert_eq!(mark().await, ids[1..].to_vec(), "applied");
-    let removing = [ids[1]];
-    let by_id = Write {
-        removed_letters: &removing,
-        ..Write::by(owner)
-    };
-    store.write(by_id).await.unwrap();
-    assert_eq!(mark().await, ids[2..].to_vec(), "removed by id");
-    let by_key = [letters[2].key().unwrap()];
+    let by_key = [letters[0].key().unwrap()];
     store.remove_dead_letters(&by_key).await.unwrap();
-    assert_eq!(mark().await, ids[3..].to_vec(), "removed by key");
+    assert_eq!(mark().await, ids[1..].to_vec(), "removed");
     store.drain_dead_letters(NO_ORIGIN).await.unwrap();
     assert_eq!(store.feed_park_marks(owner).await, Ok(vec![]), "drained");
 }
@@ -4510,13 +4310,12 @@ async fn released_by_its_last_letter<S>(
     }
 }
 
-/// Why: the letter that parked a stream lands or is removed, and the
+/// Why: the letter that parked a stream is removed, and the
 /// process dies before the stream is handled on: with the letter gone and
 /// nothing beside the position, no start would find it again. So the store
 /// itself leaves the stream unfinished in the commit that takes the last
-/// letter, by every way a letter leaves: a landed replay, a removal by id,
-/// a removal by key and a drain. A failed replay and a letter that leaves
-/// others behind change nothing. A stream parked with no position of its
+/// letter, by every way a letter leaves: a removal and a drain. A letter
+/// that leaves others behind changes nothing. A stream parked with no position of its
 /// own to stand beside is left waiting at 0, and one that waited for a
 /// target too waits for none.
 pub async fn a_crash_after_the_last_letter_leaves_does_not_lose_the_root<S>(store: S)
@@ -4524,33 +4323,16 @@ where
     S: Store + DeadLetterStore,
 {
     let owner = "summary";
-    let roots = [1, 2, 3, 4, 5].map(|n| main_stream("order", n));
+    let roots = [1, 2, 3].map(|n| main_stream("order", n));
     released_by_its_last_letter(&store, key(owner, roots[0]), async |letter| {
-        for outcome in [ReplayOutcome::Failed, ReplayOutcome::Applied] {
-            let before = store.position(key(owner, roots[0])).await.unwrap();
-            assert_ne!(before.waiting, Some(Waiting::Unfinished), "a failed replay");
-            let replay = Replay::decided(Timestamp::default(), outcome);
-            assert_eq!(store.record_replay(letter.id, &replay).await, Ok(true));
-        }
-    })
-    .await;
-    released_by_its_last_letter(&store, key(owner, roots[1]), async |letter| {
-        let removal = Write {
-            removed_letters: &[letter.id],
-            ..Write::by(owner)
-        };
-        store.write(removal).await.unwrap();
-    })
-    .await;
-    released_by_its_last_letter(&store, key(owner, roots[2]), async |letter| {
         let by_key = [letter.letter.key().unwrap()];
         store.remove_dead_letters(&by_key).await.unwrap();
     })
     .await;
     let target = Some(awaits_target());
-    let targeted = key(owner, roots[4]);
+    let targeted = key(owner, roots[2]);
     put_waiting(&store, targeted, (0, 0), target).await.unwrap();
-    for root in [roots[3], roots[4]] {
+    for root in [roots[1], roots[2]] {
         let letter = dead_letter(root, DeadLetterAt::Sequence(0), owner, 1);
         park_by(&store, owner, root, &[letter]).await;
         store.drain_dead_letters(root).await.unwrap();
@@ -4569,17 +4351,15 @@ async fn released_alone<S>(store: &S, freed: PositionKey<'_>, held: PositionKey<
 where
     S: Store + DeadLetterStore,
 {
+    let letter =
+        |k: PositionKey<'_>| dead_letter(k.stream, DeadLetterAt::Sequence(1), k.handler, 1);
     for k in [freed, held] {
         put(store, k, 1).await.unwrap();
-        let letter = dead_letter(k.stream, DeadLetterAt::Sequence(1), k.handler, 1);
-        park_marked(store, k, 1, &[letter]).await;
+        park_marked(store, k, 1, &[letter(k)]).await;
     }
-    let letter = store.park_mark(freed.handler, freed.stream).await.unwrap();
-    let removal = Write {
-        removed_letters: &letter,
-        ..Write::by(freed.handler)
-    };
-    store.write(removal).await.unwrap();
+    let removing = letter(freed);
+    let by_key = [removing.key().unwrap()];
+    store.remove_dead_letters(&by_key).await.unwrap();
     let left = store.position(freed).await;
     assert_eq!(left, Ok(waits(1, Waiting::Unfinished)), "its last letter");
     let parked = Waiting::Failed("dead-lettered".to_string());
@@ -4652,27 +4432,6 @@ where
     );
 }
 
-/// Why: a write that removes the last letter and moves the handler on to
-/// the end owes nothing, and must be able to say so: its mark is the last
-/// word on its own stream, whatever the letter's going would have left.
-pub async fn a_removing_writes_own_mark_is_the_last_word<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let k = key("summary", main_stream("order", 1));
-    let letter = dead_letter(k.stream, DeadLetterAt::Sequence(0), k.handler, 1);
-    park_marked(&store, k, 0, &[letter]).await;
-    let removing = ids_of(&every_kept(&store).await);
-    let marks = [mark(k, 0, 1)];
-    let write = Write {
-        removed_letters: &removing,
-        ..Write::marks(k.handler, &marks)
-    };
-    store.write(write).await.unwrap();
-    assert_eq!(store.position(k).await, Ok(stands(1)));
-    assert_eq!(store.waiting(k.handler).await, Ok(vec![]));
-}
-
 /// Why: positions outlive a purge, so a mark that quoted the event, or an
 /// error message that did, would keep what the purge was asked to remove.
 /// What a store says of a stream waited on is the failure's code alone, as
@@ -4696,41 +4455,21 @@ where
 }
 
 /// Why: an empty mark releases its stream (event-receivers.md §5), and a
-/// letter leaves the mark when a replay of it lands (APPLIED or
-/// DUPLICATE) or when it is deleted: a FAILED replay leaves the stream
-/// parked; an applied one, a removal by id, a removal by key and a drain
+/// letter leaves the mark when it is deleted: a removal and a drain
 /// each take their letter out, in the same commit, and the mark empties
 /// when its last letter goes.
-pub async fn a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark<S>(store: S)
+pub async fn a_removal_takes_its_letter_out_of_its_mark<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
     let s = main_stream("order", 1);
     let letter = |n| dead_letter(s, DeadLetterAt::Sequence(n), "summary", 1);
-    let letters = [letter(1), letter(2), letter(3), letter(4)];
+    let letters = [letter(1), letter(2)];
     park_by(&store, "summary", s, &letters).await;
     let ids = ids_of(&every_kept(&store).await);
-    let at = Timestamp::default();
-    let failed = Replay::decided(at, ReplayOutcome::Failed);
-    assert_eq!(store.record_replay(ids[0], &failed).await, Ok(true));
-    assert_eq!(
-        store.park_mark("summary", s).await,
-        Ok(ids.clone()),
-        "failed"
-    );
-    let applied = Replay::decided(at, ReplayOutcome::Applied);
-    assert_eq!(store.record_replay(ids[0], &applied).await, Ok(true));
-    assert_eq!(store.park_mark("summary", s).await, Ok(ids[1..].to_vec()));
-    let removing = [ids[1]];
-    let by_id = Write {
-        removed_letters: &removing,
-        ..Write::by("summary")
-    };
-    store.write(by_id).await.unwrap();
-    assert_eq!(store.park_mark("summary", s).await, Ok(ids[2..].to_vec()));
-    let by_key = [letters[2].key().unwrap()];
+    let by_key = [letters[0].key().unwrap()];
     store.remove_dead_letters(&by_key).await.unwrap();
-    assert_eq!(store.park_mark("summary", s).await, Ok(ids[3..].to_vec()));
+    assert_eq!(store.park_mark("summary", s).await, Ok(ids[1..].to_vec()));
     store.drain_dead_letters(s).await.unwrap();
     assert_eq!(store.park_mark("summary", s).await, Ok(vec![]), "drained");
     assert_eq!(store.park_marks("summary").await, Ok(vec![]), "released");
@@ -5139,7 +4878,7 @@ where
 }
 
 /// Every change to the letters kept is a commit: a write of letters
-/// alone, a drain, a removal, a replay recorded and a removal by id each
+/// alone, a drain and a removal each
 /// change the change token, to a token not seen before.
 pub async fn dead_letters_written_drained_and_removed_change_the_change_token<S>(store: S)
 where
@@ -5159,26 +4898,6 @@ where
         .await
         .unwrap();
     seen.push(steady(&store, "a removal").await);
-    put_dead_letters(&store, &[letter(2)]).await;
-    seen.push(steady(&store, "a third write").await);
-    let id = every_kept(&store).await[0].id;
-    let replay = Replay {
-        replayed_at: Timestamp::default(),
-        outcome: ReplayOutcome::Applied,
-        outcome_at: None,
-        why: None,
-    };
-    store.record_replay(id, &replay).await.unwrap();
-    seen.push(steady(&store, "a replay recorded").await);
-    let removing = [id];
-    store
-        .write(Write {
-            removed_letters: &removing,
-            ..Write::by("wallet")
-        })
-        .await
-        .unwrap();
-    seen.push(steady(&store, "a removal by id").await);
     for (i, token) in seen.iter().enumerate() {
         assert!(
             !seen[..i].contains(token),
@@ -6627,39 +6346,26 @@ where
     assert_eq!(store.dead_letters(s).await.unwrap(), [letter]);
 }
 
-/// `letter` as an import lands it: under id `id`, with no replay.
+/// `letter` as an import lands it: under id `id`.
 pub fn kept(letter: DeadLetter, id: u64) -> KeptLetter {
     KeptLetter {
         id: LetterId(id),
         letter,
-        replays: Vec::new(),
         parks: None,
     }
 }
 
 /// Why: a store moved keeps its letters' ids, by which an operator holds
-/// them, and their replays, the record of what was tried (decision 14.165:
-/// replay records are operational state an export carries): an imported
-/// letter is read back and exported under its own id with its replays, and
+/// them: an imported letter is read back and exported under its own id, and
 /// a letter kept after the import is given an id above every imported
 /// one, never one of theirs. Each letter keeps the stream it parks (the
 /// park mark).
-pub async fn an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them<S>(store: S)
+pub async fn an_import_keeps_each_letters_id_and_new_ids_are_above_them<S>(store: S)
 where
     S: Store + Import + Export + DeadLetterStore,
 {
     let s = main_stream("order", 1);
-    let replay = Replay {
-        replayed_at: Timestamp {
-            seconds: 7,
-            nanos: 0,
-        },
-        outcome: ReplayOutcome::Duplicate,
-        outcome_at: None,
-        why: None,
-    };
     let mut first = kept(dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1), 5);
-    first.replays.push(replay);
     first.parks = Some(s.to_cover());
     let second = kept(feed_letter("summary", 2), 9);
     let rows = [
@@ -6667,28 +6373,19 @@ where
         ImportRow::DeadLetter(Box::new(second.clone())),
     ];
     imported(&store, &rows, "two letters").await;
-    assert_eq!(
-        store.kept_letter(LetterId(5)).await,
-        Ok(Some(first.clone()))
-    );
-    assert_eq!(
-        store.kept_letter(LetterId(9)).await,
-        Ok(Some(second.clone()))
-    );
+    assert_eq!(every_kept(&store).await, [first.clone(), second.clone()]);
     assert_eq!(store.park_mark("summary", s).await, Ok(vec![first.id]));
-    type Exported = (LetterId, Vec<Replay>, Option<Cover>);
+    type Exported = (LetterId, Option<Cover>);
     let exported: Vec<Exported> = (store.export().await.unwrap().into_iter())
         .filter_map(|row| match row {
-            ExportRow::DeadLetter {
-                id, replays, parks, ..
-            } => Some((id, replays, parks)),
+            ExportRow::DeadLetter { id, parks, .. } => Some((id, parks)),
             _ => None,
         })
         .collect();
     assert!(
-        exported.contains(&(first.id, first.replays.clone(), first.parks.clone()))
-            && exported.contains(&(second.id, Vec::new(), None)),
-        "exported under their ids with their replays: {exported:?}"
+        exported.contains(&(first.id, first.parks.clone()))
+            && exported.contains(&(second.id, None)),
+        "exported under their ids: {exported:?}"
     );
     put_dead_letters(
         &store,
@@ -7034,22 +6731,18 @@ macro_rules! store_contract {
             letter_counts_tally_every_kept_letter_by_receiver_and_sender,
             a_letter_removed_drained_or_raised_again_counts_as_kept,
             a_store_keeping_dead_letters_offers_their_reads,
-            kept_letters_are_listed_store_wide_in_id_order_and_read_by_id,
+            kept_letters_are_listed_store_wide_in_id_order,
             a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
-            a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
-            a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
             a_park_lands_its_letter_in_its_owners_mark_with_its_write,
-            a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
+            a_removal_takes_its_letter_out_of_its_mark,
             a_stream_waited_on_names_the_letters_that_park_it,
             a_crash_after_the_last_letter_leaves_does_not_lose_the_root,
             a_handler_is_released_whoever_else_is_parked_on_its_stream,
             a_stream_is_released_whatever_parks_its_root_elsewhere,
             a_released_park_needs_no_edition_the_store_holds,
-            a_removing_writes_own_mark_is_the_last_word,
             a_mark_holds_no_content_of_the_event,
             a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
-            a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
-            an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
+            a_removal_takes_its_letter_out_of_its_feed_mark,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {
@@ -7130,7 +6823,7 @@ macro_rules! store_contract {
             export_of_an_import_is_its_rows,
             a_reactors_state_crosses_an_export_and_an_import,
             records_of_an_edition_not_held_cross_an_export_and_an_import,
-            an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
+            an_import_keeps_each_letters_id_and_new_ids_are_above_them,
         );
     };
     (migrations, $(#[$t:meta])+, $f:expr) => {

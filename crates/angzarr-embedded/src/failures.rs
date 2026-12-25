@@ -201,7 +201,7 @@ impl RuntimeMemory {
     }
 
     /// `told` called each time an outbox owner is left owing an output,
-    /// whatever left it owed (a handler's step, a resend, a replay): what a host starts its resend of what is owed
+    /// whatever left it owed (a handler's step, a resend): what a host starts its resend of what is owed
     /// on, on its own clock ([`RuntimeMemory::start_resend`]). None until
     /// given; each call replaces the last. Called with no lock of the
     /// memory's held, so it may read the memory.
@@ -269,12 +269,6 @@ impl RuntimeMemory {
     /// reading, so a change between the read and the wait is not missed.
     pub fn changed(&self) -> CommitWait {
         self.changed.wait()
-    }
-
-    /// Wakes every [`RuntimeMemory::changed`] wait: a feed park mark let
-    /// go of (decision 14.173), which a serve holding the feed waits on.
-    pub(crate) fn feed_released(&self) {
-        self.changed.notify();
     }
 
     /// `handler` runs on tasks of its own, as `runs`.

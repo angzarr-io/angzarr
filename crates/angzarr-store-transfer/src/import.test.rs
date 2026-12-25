@@ -40,51 +40,6 @@ fn a_suspension_is_counted_among_the_records_and_under_no_stream() {
     ));
 }
 
-/// WHY: the file spells an outcome by the name angzarr-ports gives it
-/// (`ReplayOutcome::name`), and the current version's names must decode to
-/// that very outcome: a crossed arm would turn a failed replay into an
-/// applied one, releasing a letter that still holds its component.
-#[test]
-fn each_outcome_name_decodes_to_its_outcome() {
-    let pool = crate::descriptor_pool(&[]).unwrap();
-    let decoder = Decoder::new(&pool).unwrap();
-    for outcome in angzarr_ports::ReplayOutcome::ALL {
-        let replay: ReplayRecord = serde_json::from_value(
-            json!({"replayedAt": "1970-01-01T00:00:01Z", "outcome": outcome.name()}),
-        )
-        .unwrap();
-        let decoded = decoder.replay(&replay, 2).unwrap();
-        assert_eq!(decoded.outcome, outcome);
-        assert_eq!(decoded.replayed_at.seconds, 1);
-    }
-}
-
-/// WHY: what a replay came to is one thing, spelled by a name this build
-/// knows: a file saying two whys, or an outcome of no such
-/// name, is refused by its line, never landed as one of them guessed.
-#[test]
-fn a_replay_with_two_whys_or_an_unknown_name_is_refused() {
-    let pool = crate::descriptor_pool(&[]).unwrap();
-    let decoder = Decoder::new(&pool).unwrap();
-    let refusal = json!({"@type": "/io.angzarr.v1.FactOrigin"});
-    for (key, value) in [
-        ("refusal", refusal),
-        ("outcome", json!("REPLAY_OUTCOME_GUESSED")),
-    ] {
-        let mut replay = json!({"replayedAt": "1970-01-01T00:00:01Z",
-            "outcome": "REPLAY_OUTCOME_FAILED", "reason": {}});
-        let sound: ReplayRecord = serde_json::from_value(replay.clone()).unwrap();
-        decoder.replay(&sound, 2).unwrap();
-        replay[key] = value;
-        let replay: ReplayRecord = serde_json::from_value(replay).unwrap();
-        let refused = decoder.replay(&replay, 2);
-        assert!(
-            matches!(refused, Err(ImportError::Unparsable { line: 2, .. })),
-            "{key}: {refused:?}"
-        );
-    }
-}
-
 /// WHY: a header after the first line is one file joined to another: it is
 /// no stream's record, and must not be passed over.
 #[test]

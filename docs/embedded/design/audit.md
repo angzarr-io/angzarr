@@ -847,7 +847,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   command's and whose produced provenance names the trigger and the
   policy. A policy that does not translate answers a
   bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and its trigger is
-  dead-lettered, `rejected_events`, whose replay runs the whole step again.
+  dead-lettered, `rejected_events`.
   The target recorded nothing.
 - **Resumed by position.** A policy's position on a source stream is the
   next sequence it has yet to handle, in angzarr-ports' `PositionStore`:
@@ -1012,7 +1012,7 @@ host gives the tasks a place to run (`Spawn`) and the time (`Time`).
   it answers. Delivery is at least once.
 - **A failure holds its stream**, marked, and it alone. A transient failure is
   tried again after its delay, for as long as it takes; any other is
-  dead-lettered and parks its stream until the letter is replayed or deleted,
+  dead-lettered and parks its stream until the letter goes,
   or halts the handler, as its failure setting says. Each is reported as it
   happens (`Report::Failed`).
 - **An event the store misses holds its stream** as a failure does: a sequence

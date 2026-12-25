@@ -13,8 +13,8 @@ use super::log;
 use super::store::{Store, StoreError, StorePort};
 
 impl Kernel {
-    /// Whether event handler `handler`, its position at `position` on
-    /// `stream`, is handed nothing there (decision 14.163): its stream
+    /// Whether event handler `handler` is handed nothing on `stream`
+    /// (decision 14.163): its stream
     /// parked, or the handler halted, under its failure setting. What a
     /// call asks before a step.
     pub(crate) async fn stopped<S: Store>(
@@ -22,33 +22,13 @@ impl Kernel {
         store: &S,
         handler: &str,
         stream: &Cover,
-        position: u64,
     ) -> Result<bool, StoreError> {
         let letters = CallLetters::new(self.settings.dead_letters(), None);
         let mut port = self.port(store, &letters);
-        self.stopped_in(&mut port, (handler, stream, position))
-            .await
-    }
-
-    /// Whether `handler`, at `position` on `stream`, is handed nothing
-    /// there, as `port`'s store says ([`Kernel::stopped`]): never at the
-    /// letter a replay re-delivers; its stream parked (its park mark names
-    /// a letter, whatever the setting now: decision 14.168); or the
-    /// handler halted ([`Kernel::halted_in`]).
-    pub(crate) async fn stopped_in<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        (handler, stream, position): (&str, &Cover, u64),
-    ) -> Result<bool, StoreError> {
-        let replays = (self.replaying.as_ref())
-            .is_some_and(|r| r.handler == handler && &r.stream == stream && r.position == position);
-        if replays {
-            return Ok(false);
-        }
         if port.parked(handler, stream).await? {
             return Ok(true);
         }
-        self.halted_in(port, handler).await
+        self.halted_in(&mut port, handler).await
     }
 
     /// Whether event handler `handler` is halted now (decisions 14.163 and

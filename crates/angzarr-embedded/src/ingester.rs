@@ -64,7 +64,7 @@ use std::task::Poll;
 
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_coordinator_base::rules;
-use angzarr_ports::{Arg, BoxFuture, Cause, FeedPark, FeedParkMark, MaybeSync, Store, StoreError};
+use angzarr_ports::{BoxFuture, FeedPark, FeedParkMark, MaybeSync, Store, StoreError};
 use angzarr_proto::v1::{AngzarrReason, Cover, FactOrigin, ReferenceBook};
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
@@ -713,36 +713,6 @@ impl<'h, S: Store> Ingest<'h, S> {
     }
 }
 
-/// `entry` moved past the record its parked feed's letter is about: from
-/// `mark`'s held position to the one past the record
-/// (`IngesterService.Advance`), asked under the store's identity `store`.
-/// What a delete of the letter does first, so the record is never read
-/// again; an ingester at or past it already changes nothing. Nothing is
-/// asked for a mark with no position past its record. Its failure, as the
-/// store's ([`faulted`]).
-pub(crate) async fn pass_parked(
-    entry: &IngesterEntry,
-    mark: &FeedParkMark,
-    store: Option<angzarr_proto::uuid::Uuid>,
-) -> Result<(), StoreError> {
-    let Some(past) = &mark.past else {
-        return Ok(());
-    };
-    let cursor = |bytes: &Vec<u8>| cpb::FeedCursor {
-        cursor: bytes.clone().into(),
-    };
-    let request = cpb::FeedAdvanceRequest {
-        feed: mark.feed.clone(),
-        past: Some(cursor(past)),
-        held: mark.held.as_ref().map(cursor),
-        store: store.as_ref().map(stamp),
-    };
-    match entry.handler.advance(&request, Deadline::NONE).await {
-        Ok(_) => Ok(()),
-        Err(error) => Err(faulted(&error)),
-    }
-}
-
 /// The store's identity as a position ask carries it.
 fn stamp(id: &angzarr_proto::uuid::Uuid) -> angzarr_proto::v1::Uuid {
     angzarr_proto::v1::Uuid::from_bytes(*id.as_bytes())
@@ -756,14 +726,6 @@ fn unanswered(name: &str, error: &CodedError) -> KernelError {
     }
 }
 
-/// `error`, an ingester's answer to an advance, as the store reports it: a
-/// transient failure, so that it is asked again, its cause
-/// [`PositionsUnlisted`].
-fn faulted(error: &CodedError) -> StoreError {
-    let code = ("code", Arg::Str(error.key.clone()));
-    StoreError::transient(Cause::new(UNLISTED, [code]))
-}
-
 /// Whether `error` is one of the sequencing faults an ingester answers: its
 /// position is not where the runtime read it.
 fn is_sequencing(error: &CodedError) -> bool {
@@ -775,34 +737,6 @@ fn is_sequencing(error: &CodedError) -> bool {
                 | AngzarrReason::PositionConflict
         )
     )
-}
-
-/// The code of [`PositionsUnlisted`].
-const UNLISTED: &str = coded_diagnostic::code!("positions-unlisted");
-
-/// An ingester could not move its own position: `code` its own failure's
-/// code. What [`faulted`] reports as its store failure's cause.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct PositionsUnlisted {
-    pub(crate) code: String,
-}
-
-impl std::fmt::Display for PositionsUnlisted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl std::error::Error for PositionsUnlisted {}
-
-impl coded_diagnostic::Diagnostic for PositionsUnlisted {
-    fn code(&self) -> &str {
-        UNLISTED
-    }
-
-    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
-        vec![("code", self.code.as_str().into())]
-    }
 }
 
 /// Every one of `all` run to its end, at once.

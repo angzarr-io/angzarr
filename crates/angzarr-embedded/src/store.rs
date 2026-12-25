@@ -554,36 +554,6 @@ impl<S: Store> StorePort<'_, S> {
         write_owned_letters(self.store, &letters).await
     }
 
-    /// A projector's position moved past the events it was handed:
-    /// `advance`'s mark, conditional on the position it read
-    /// ([`Advance::held`]), with the dead letters its handing raised, in
-    /// its one step write ([`step_write`]); the step's other letters each
-    /// in their component's write, first. A mark another instance covered
-    /// is no failure. A mark refused otherwise is the error, its letters
-    /// kept in a write of their own first: the events stay owed below the
-    /// mark. A failure to keep the other letters is the error before the
-    /// mark is written: the mark and its letters are unwritten, the events
-    /// owed, and every letter is still the call's answer.
-    pub(crate) async fn write_mark(&mut self, advance: &Advance<'_>) -> Result<(), StoreError> {
-        let marks = [advance.mark()?];
-        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) = (self.placed(&[*advance]))
-            .into_iter()
-            .partition(|l| l.letter.source_component == advance.handler);
-        write_owned_letters(self.store, &others).await?;
-        let write = Write {
-            marks: &marks,
-            dead_letters: &own,
-            ..Write::by(advance.handler)
-        };
-        match step_write(self.store, write).await {
-            Ok(_stepped) => Ok(()),
-            Err(refused) => {
-                write_owned_letters(self.store, &own).await?;
-                Err(refused)
-            }
-        }
-    }
-
     /// The dead letters raised since the last write that kept any, in a
     /// write of their own, placed at `trigger` where a letter names no
     /// place of its own: a step that moves no position, a projector's, a

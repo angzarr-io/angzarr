@@ -48,18 +48,3 @@ fn a_handlers_own_setting_is_its_alone() {
     assert_eq!(failures.of("other"), None);
     assert_eq!(HandlerFailures::default().of("summary"), None);
 }
-
-/// A parked feed let go of is not a commit, so the memory signals it: a wait
-/// armed before it resolves, and not until then. Guards a host watching
-/// readiness never woken by it.
-#[test]
-fn a_feed_let_go_of_resolves_a_wait() {
-    use std::future::Future as _;
-    use std::task::{Context, Poll, Waker};
-    let memory = RuntimeMemory::new();
-    let mut wait = std::pin::pin!(memory.changed());
-    let mut cx = Context::from_waker(Waker::noop());
-    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
-    memory.feed_released();
-    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()));
-}

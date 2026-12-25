@@ -4,8 +4,8 @@
 //!
 //! Every event handler (a projector, a policy) reports the set of the
 //! conditions that hold for it, `ComponentReadiness`: DEGRADED (a letter it
-//! failed on as the receiver, unreplayed, or a stream of its held at a
-//! failure), UNDELIVERED (a letter for a command or fact it sent, unreplayed)
+//! failed on as the receiver, or a stream of its held at a
+//! failure), UNDELIVERED (a letter for a command or fact it sent)
 //! and HALTED (stopped whole by its failure setting, decision 14.163), the same
 //! whether it is served by a subscription or run inline (decision 14.166). No
 //! condition hides another, and none says a handler is caught up: whether a
@@ -14,12 +14,9 @@
 //!
 //! The counts are derived from the letters a [`DeadLetterStore`] keeps
 //! ([`DeadLetterStore::letter_counts`]), never from a counter beside them
-//! that could drift: a letter counts while it is kept and unreplayed. It
-//! stops counting once a replay of it lands (recorded APPLIED or
-//! DUPLICATE beside it, [`DeadLetterStore::record_replay`]; decision
-//! 14.165), or when it is removed
-//! ([`DeadLetterStore::remove_dead_letters`], a removal by id in a write,
-//! a drain, or a purge of its stream). Whose a letter is ([`CountsAgainst`]):
+//! that could drift: a letter counts while it is kept. It stops counting
+//! when it is removed ([`DeadLetterStore::remove_dead_letters`], a drain, or
+//! a purge of its stream). Whose a letter is ([`CountsAgainst`]):
 //!
 //! - `rejected_events`: the receiver's, its `source_component`;
 //! - `rejected_command` and `rejected_fact` whose page's provenance is
@@ -39,7 +36,6 @@
 //! [`DeadLetterStore`]: crate::DeadLetterStore
 //! [`DeadLetterStore::letter_counts`]: crate::DeadLetterStore::letter_counts
 //! [`DeadLetterStore::remove_dead_letters`]: crate::DeadLetterStore::remove_dead_letters
-//! [`DeadLetterStore::record_replay`]: crate::DeadLetterStore::record_replay
 
 use std::collections::BTreeMap;
 

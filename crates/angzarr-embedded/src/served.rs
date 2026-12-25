@@ -4,12 +4,11 @@
 //! outputs written to the outbox with its position past the trigger in one
 //! write, then relayed (each a step in its target), each cleared once its step
 //! is done. A handler's hub runs them
-//! ([`EventHandler`](crate::EventHandler)), and so does a letter's replay.
+//! ([`EventHandler`](crate::EventHandler)).
 
 use angzarr_ports::{tombstone, Message, Outbox, OutboxEntry};
 
 use super::*;
-use crate::driver::Driver;
 use crate::store::{Stands, Stepped};
 use angzarr_proto::v1::refused_command::Answer as SentBack;
 
@@ -35,12 +34,12 @@ impl Kernel {
         policy: &PolicyEntry,
         (source, recorded): (&Cover, impl Into<Stands>),
         (page, typed): (&EventPage, Option<&Message>),
-        (sampled, driver): (Sampled, Driver),
+        sampled: Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
-        let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
+        let mut run = Run::new(self, &sampled, &letters);
         let recorded = recorded.into();
         let earlier = run.relay_owed_first(&mut port, policy).await;
         let marked = (source, recorded, page);

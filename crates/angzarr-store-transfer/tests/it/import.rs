@@ -16,8 +16,8 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
     Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park,
-    PositionKey, PositionStore, Replay, ReplayOutcome, SnapshotStore, StoreError, StreamRef,
-    Suspension, Uuid, Waiting, Write, NO_ORIGIN,
+    PositionKey, PositionStore, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Waiting,
+    Write, NO_ORIGIN,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
@@ -587,10 +587,6 @@ async fn a_suspension_into_a_store_keeping_none_is_refused_and_lands_nothing() {
     assert!(empty(&target).await);
 }
 
-fn at(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 0 }
-}
-
 /// A letter of `component` about `stream` at `sequence`, its why a reason.
 fn letter_on(stream: StreamRef<'_>, sequence: u64, component: &str) -> DeadLetter {
     DeadLetter {
@@ -627,11 +623,8 @@ async fn kept(store: &MemoryStore) -> Vec<KeptLetter> {
 
 /// A store of two letters kept in the order other than the file's (the
 /// `wallet` letter first, so its id is the lower, though the file lists
-/// the `tasks` stream first), the `tasks` letter replayed once to each
-/// outcome and with each why: failed with a reason, applied with none,
-/// duplicate with a transport's why, and pending, its outcome undecided,
-/// with a refusal.
-async fn replayed_source() -> MemoryStore {
+/// the `tasks` stream first).
+async fn two_letters() -> MemoryStore {
     let store = MemoryStore::new();
     keep(
         &store,
@@ -641,51 +634,17 @@ async fn replayed_source() -> MemoryStore {
         ],
     )
     .await;
-    let tasks = kept(&store).await[1].id;
-    let failed = Replay {
-        replayed_at: at(100),
-        outcome: ReplayOutcome::Failed,
-        outcome_at: Some(at(101)),
-        why: Some(Why::Reason(Diagnostic::with_text_args(
-            "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
-            [("why".to_string(), "again".to_string())],
-        ))),
-    };
-    let applied = Replay {
-        replayed_at: at(200),
-        outcome: ReplayOutcome::Applied,
-        outcome_at: Some(at(201)),
-        why: None,
-    };
-    let duplicate = Replay {
-        replayed_at: at(300),
-        outcome: ReplayOutcome::Duplicate,
-        outcome_at: Some(at(301)),
-        why: Some(Why::Transport(origin("transport"))),
-    };
-    let pending = Replay {
-        replayed_at: at(400),
-        outcome: ReplayOutcome::Pending,
-        outcome_at: None,
-        why: Some(Why::Refusal(origin("refusal"))),
-    };
-    for replay in [&failed, &applied, &duplicate, &pending] {
-        assert!(store.record_replay(tasks, replay).await.unwrap());
-    }
     store
 }
 
-/// WHY: the DLQ admin addresses a letter by its store-assigned id and
-/// keeps its replays beside it (decision 14.162): a store moved must keep
-/// both, or an operator's id names another letter (or none) after the
-/// move, and a replayed letter's history, and whether it still counts
-/// against its component, is lost. The file says each letter's id and
-/// its replays (times in RFC 3339, the outcome by name, the why through
-/// the descriptors); the import keeps the ids as they were, never
+/// WHY: a letter is named by its store-assigned id (decision 14.162): a
+/// store moved must keep it, or an operator's id names another letter (or
+/// none) after the move. The file says each letter's id; the import keeps
+/// the ids as they were, never
 /// renumbered in file order, and the store exports back to its bytes.
 #[tokio::test]
-async fn a_letters_id_and_replays_cross_with_the_store() {
-    let source = replayed_source().await;
+async fn a_letters_id_crosses_with_the_store() {
+    let source = two_letters().await;
     let original = exported(&source).await;
     let records = lines(&original);
     let letters: Vec<&Value> = (records.iter())
@@ -695,35 +654,10 @@ async fn a_letters_id_and_replays_cross_with_the_store() {
     assert_eq!(letters[0]["cover"]["aggregate"], json!("tasks"));
     assert_eq!(letters[0]["id"], json!(before[1].id.0.to_string()));
     assert_eq!(letters[1]["id"], json!(before[0].id.0.to_string()));
-    assert_eq!(
-        letters[0]["replays"],
-        json!([
-            {"replayedAt": "1970-01-01T00:01:40Z", "outcome": "REPLAY_OUTCOME_FAILED",
-             "outcomeAt": "1970-01-01T00:01:41Z",
-             "reason": {"code": "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
-                 "typedArgs": [{"name": "why", "text": "again"}]}},
-            {"replayedAt": "1970-01-01T00:03:20Z", "outcome": "REPLAY_OUTCOME_APPLIED",
-             "outcomeAt": "1970-01-01T00:03:21Z"},
-            {"replayedAt": "1970-01-01T00:05:00Z", "outcome": "REPLAY_OUTCOME_DUPLICATE",
-             "outcomeAt": "1970-01-01T00:05:01Z",
-             "transport": {"@type": "/io.angzarr.v1.FactOrigin", "description": "test",
-                 "externalId": "transport"}},
-            {"replayedAt": "1970-01-01T00:06:40Z", "outcome": "REPLAY_OUTCOME_PENDING",
-             "refusal": {"@type": "/io.angzarr.v1.FactOrigin", "description": "test",
-                 "externalId": "refusal"}},
-        ])
-    );
-    assert!(letters[1].get("replays").is_none(), "none: absent");
     let target = MemoryStore::new();
     let imported = import(&target, &pool(), original.as_slice()).await.unwrap();
     assert_eq!(imported.dead_letters, 2);
-    for letter in &before {
-        assert_eq!(
-            target.kept_letter(letter.id).await,
-            Ok(Some(letter.clone())),
-            "the letter, its id and its replays, as they were"
-        );
-    }
+    assert_eq!(kept(&target).await, before, "each letter, its id as it was");
     assert_eq!(exported(&target).await, original);
 }
 
@@ -918,7 +852,7 @@ async fn a_letter_about_no_stream_crosses_with_the_store() {
 /// never two letters under one id.
 #[tokio::test]
 async fn a_file_whose_letters_repeat_an_id_is_refused_and_lands_nothing() {
-    let mut whole = lines(&exported(&replayed_source().await).await);
+    let mut whole = lines(&exported(&two_letters().await).await);
     for line in &mut whole {
         if let Some(letter) = line.get_mut("deadLetter") {
             letter["id"] = json!("7");

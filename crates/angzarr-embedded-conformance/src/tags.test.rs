@@ -47,16 +47,12 @@ const NO_CORRELATION_READS: Tag = Tag {
     why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are dropped (ruling 352) and answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
 };
 
-/// The DLQ admin in process: angzarr-embedded answers its calls as the
-/// kernel's (`Kernel::list_dead_letters`, `dead_letter`,
-/// `delete_dead_letter`, `replay_dead_letter`), each with DlqAdminService's
-/// message, but not as the service, so it has no caller to deny, keeps no
-/// publisher's DeadLetterEnvelope (its payload is the kept letter
-/// enveloped, with no captured stack), and pages by id with no filter or
-/// page token to parse.
-const DLQ_ADMIN_IN_PROCESS: Tag = Tag {
-    name: "divergence_dlq_admin_in_process",
-    why: "the DLQ admin is the kernel's, in process, answering DlqAdminService's messages but not as the service: no caller to deny, no publisher's DeadLetterEnvelope (the kept letter enveloped, no stack), no filter or page token (it pages by id)",
+/// Dead letters have no administration: a letter is kept and its line is
+/// the alert, and nothing lists, replays or deletes one. A handler's
+/// failures and their operations take its place (rulings 396, 401).
+const PENDING_DLQ_ADMIN: Tag = Tag {
+    name: "pending_dlq_admin",
+    why: "no administration of dead letters is served; the operations on a handler's failures (rulings 396, 401) are not built yet",
 };
 
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
@@ -180,15 +176,6 @@ const SPACED_PLACEHOLDER: Tag = Tag {
     why: "the outline's step is a placeholder named with a space, which the runner leaves unsubstituted, so no binding can match it",
 };
 
-/// The DLQ admin (decisions 14.132 and 14.162), served in process and
-/// held by angzarr-embedded's own tests (`dlq_admin.test.rs`), not yet
-/// bound to this scenario: its admin store is set up as a distributed
-/// deployment's, by id rows, or its redrive is a step not bound yet.
-const UNBOUND_DLQ_ADMIN: Tag = Tag {
-    name: "unbound_dlq_admin",
-    why: "the in-process DLQ admin (decisions 14.132 and 14.162) is held by angzarr-embedded's dlq_admin tests; this scenario's admin store by id rows, or its redrive step, is not bound yet",
-};
-
 /// A runtime's own liveness and readiness (decision 14.164) asked of its
 /// host's health service and readiness admin: the runtime's conditions are
 /// the App's (`App::runtime_conditions`, set by its start, its shutdown and
@@ -264,8 +251,8 @@ const NO_READINESS_WATCH: Tag = Tag {
 /// Decision 14.167's admin application: a component's registration with
 /// it, its reflection of what each component serves, its forwarding and
 /// its leases, and the embedded host's internal admin API. None is built
-/// in angzarr-embedded yet; its DLQ, readiness and suspension admin are
-/// the kernel's, in process.
+/// in angzarr-embedded yet; its readiness and suspension admin are the
+/// kernel's, in process.
 const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
     name: "unbound_admin_application",
     why: "decision 14.167's admin application (registration, reflection, forwarding, leases) and the embedded host's internal admin API are not built in angzarr-embedded yet",
@@ -273,9 +260,8 @@ const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
 
 /// Decision 14.168's event receiver scenarios (event_receiver.feature): built
 /// in angzarr-embedded (the park mark, release with an immediate catch-up, a
-/// park kept across a restart, a DUPLICATE second replay) and held
-/// to it by angzarr-embedded's own tests (`dlq_admin.test.rs`, `halts.test.rs`,
-/// `event_handler.test.rs`), but their Background (an inventory aggregate
+/// park kept across a restart) and held to it by angzarr-embedded's own
+/// tests (`halts.test.rs`, `event_handler.test.rs`), but their Background (an inventory aggregate
 /// refusing StockShort, an order policy, a fulfillment aggregate and an order
 /// projector) and their steps are not bound by this runner yet.
 const UNBOUND_RECEIVER: Tag = Tag {
@@ -489,15 +475,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1475#3", PENDING_BROKER_FEED),
     ("C-1483", PENDING_BROKER_FEED),
     // dlq_admin.feature
-    ("C-0802", DLQ_ADMIN_IN_PROCESS),
-    ("C-1029", UNBOUND_DLQ_ADMIN),
-    ("C-0804", UNBOUND_DLQ_ADMIN),
-    ("C-1030", DLQ_ADMIN_IN_PROCESS),
-    ("C-1031", UNBOUND_DLQ_ADMIN),
-    ("C-1032", DLQ_ADMIN_IN_PROCESS),
-    ("C-1153", UNBOUND_DLQ_ADMIN),
-    ("C-1154", DLQ_ADMIN_IN_PROCESS),
-    ("C-1155", UNBOUND_DLQ_ADMIN),
+    ("C-0802", PENDING_DLQ_ADMIN),
+    ("C-1029", PENDING_DLQ_ADMIN),
+    ("C-0804", PENDING_DLQ_ADMIN),
+    ("C-1030", PENDING_DLQ_ADMIN),
+    ("C-1031", PENDING_DLQ_ADMIN),
+    ("C-1032", PENDING_DLQ_ADMIN),
+    ("C-1153", PENDING_DLQ_ADMIN),
+    ("C-1154", PENDING_DLQ_ADMIN),
+    ("C-1155", PENDING_DLQ_ADMIN),
     // ended_streams.feature
     ("C-1316", PENDING_PURGE),
     ("C-1066", PENDING_PURGE),
@@ -587,7 +573,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1349", PENDING_PURGE),
     ("C-1713", PENDING_PURGE),
     // policy_facts.feature
-    ("C-1097", UNBOUND_DLQ_ADMIN),
+    ("C-1097", PENDING_DLQ_ADMIN),
     ("C-1494", PENDING_ONE_STEP),
     ("C-1487#1", PENDING_PURGE),
     ("C-1487#2", PENDING_PURGE),

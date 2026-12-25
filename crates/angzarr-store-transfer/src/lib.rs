@@ -21,7 +21,7 @@
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N", "waiting": "...", "target": "..."}}`, `waiting` absent while it waits on nothing, `target` where no aggregate's failure is named | position above 0 or waiting |
 //! | `reactorState` | `{"reactorState": {"cover": Cover, "reactor": "...", "state": Snapshot}}` | reactor's state on a stream |
-//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "replays": [Replay], "parks": Cover}}`, `replays` absent with none, `parks` absent while it parks none | dead letter |
+//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "parks": Cover}}`, `parks` absent while it parks none | dead letter |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "..."}}`, `root` absent for the whole aggregate, `edition` for main | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "reactorStates": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
@@ -30,15 +30,10 @@
 //!   pages by sequence, its snapshot, its positions by handler, its
 //!   reactors' states by reactor, its dead letters in key order; then the suspensions, in their order. The order
 //!   across streams orders nothing.
-//! - **A dead letter keeps its id and its replays** (decision 14.162):
-//!   its `id` is the one its store gave it, what the DLQ admin addresses
-//!   it by; a store landing the file keeps it and gives a letter kept
+//! - **A dead letter keeps its id** (decision 14.162): its `id` is the
+//!   one its store gave it; a store landing the file keeps it and gives a letter kept
 //!   later an id above it, and a file whose letters repeat an id is
-//!   refused. Each replay is `{"replayedAt": Timestamp, "outcome":
-//!   "REPLAY_OUTCOME_...", "outcomeAt": Timestamp, "reason": Diagnostic}`
-//!   (`DeadLetterReplay`), `outcomeAt` absent while pending, and its why,
-//!   absent with none, one of `reason`, `refusal` (an `Any`) or
-//!   `transport` (an `Any`). A letter about no stream (an ingester's fact
+//!   refused. A letter about no stream (an ingester's fact
 //!   with no root) is at angzarr-ports' `NO_ORIGIN`,
 //!   the cover with no aggregate and the nil root, and the `end` counts it
 //!   under that cover.

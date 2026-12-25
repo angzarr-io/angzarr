@@ -12,15 +12,13 @@
 //!   ([`FaultyStore::fail_read_with`], with the error given), and
 //!   [`FaultyStore::fail_clear`] one outbox clear ([`Outbox::clear`],
 //!   through [`EventStore::outbox`] or the store itself).
-//!   [`FaultyStore::fail_replay_record`] fails one replay record
-//!   ([`DeadLetterStore::record_replay`]).
 //! - **A medium that refuses** ([`FaultyStore::refuse_writes`]): every
 //!   write fails, the test write ([`EventStore::probe`]) with them, until
 //!   the test says it takes them again: a full disk, then room.
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
 //!   next write, purge, stream read, read unit's read, position read,
-//!   replay record, or whichever of the first three comes first). [`FaultyStore::after_park_marks`]: what
+//!   or whichever of the first three comes first). [`FaultyStore::after_park_marks`]: what
 //!   happens between a park-marks read and its answer reaching the reader,
 //!   which then holds a stale answer.
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
@@ -94,21 +92,16 @@ pub enum At {
     /// policy's run reads before it reads its stream, so another writer
     /// can run between a commit and the run it sets off.
     Position,
-    /// A dead letter's replay recorded ([`DeadLetterStore::record_replay`],
-    /// [`DeadLetterStore::record_unlanded_replay`]):
-    /// what a replay writes once it has read the letter and
-    /// decided, so another writer's replay can land between the two.
-    ReplayRecord,
     /// Whichever comes first of a write, a purge and a stream read.
     Any,
 }
 
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
-    /// call but a read unit's read, a position read and a replay record;
+    /// call but a read unit's read and a position read;
     /// `at` is a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        let unnamed = matches!(at, At::UnitRead | At::Position | At::ReplayRecord);
+        let unnamed = matches!(at, At::UnitRead | At::Position);
         self == at || (self == At::Any && !unnamed)
     }
 }
@@ -181,9 +174,6 @@ struct Script<S> {
     /// Reads of the store's identity made, and which fail.
     identities: u32,
     failing_identities: BTreeSet<u32>,
-    /// Replay records made, and which fail.
-    replay_records: u32,
-    failing_replay_records: BTreeSet<u32>,
     /// Snapshot writes made, and which fail and with what.
     snapshot_writes: u32,
     failing_snapshot_writes: BTreeMap<u32, StoreError>,
@@ -213,8 +203,6 @@ impl<S> Default for Script<S> {
             failing_clears: BTreeSet::new(),
             identities: 0,
             failing_identities: BTreeSet::new(),
-            replay_records: 0,
-            failing_replay_records: BTreeSet::new(),
             snapshot_writes: 0,
             failing_snapshot_writes: BTreeMap::new(),
             hollow: false,
@@ -335,17 +323,6 @@ impl<S> FaultyStore<S> {
         script.failing_identities.insert(at);
     }
 
-    /// The `nth` replay record from now (1: the next;
-    /// [`DeadLetterStore::record_replay`] or
-    /// [`DeadLetterStore::record_unlanded_replay`]) fails, recording nothing: the
-    /// store could not say. What a crash between a replay's delivery and
-    /// its record leaves.
-    pub fn fail_replay_record(&self, nth: u32) {
-        let mut script = self.script();
-        let at = script.replay_records + nth.max(1) - 1;
-        script.failing_replay_records.insert(at);
-    }
-
     /// The `nth` write carrying a snapshot ([`crate::Append::snapshot`])
     /// from now (1: the next) fails with `error`, landing nothing.
     pub fn fail_snapshot_write_with(&self, nth: u32, error: StoreError) {
@@ -421,22 +398,6 @@ impl<S> FaultyStore<S> {
 
     fn script(&self) -> MutexGuard<'_, Script<S>> {
         locked(&self.script)
-    }
-
-    /// A replay record made (either kind): failed, if the script says it
-    /// fails, else the interleavings due at it run first.
-    fn replay_recorded(&self) -> Result<(), StoreError> {
-        let failed = {
-            let mut script = self.script();
-            let made = script.replay_records;
-            script.replay_records += 1;
-            script.failing_replay_records.remove(&made)
-        };
-        if failed {
-            return Err(unavailable());
-        }
-        self.interleave(At::ReplayRecord);
-        Ok(())
     }
 
     /// How this snapshot write fails, if it does, counting it.
@@ -825,31 +786,6 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         limit: usize,
     ) -> Result<Vec<crate::KeptLetter>, StoreError> {
         self.inner.kept_letters(after, limit).await
-    }
-
-    async fn kept_letter(
-        &self,
-        id: crate::LetterId,
-    ) -> Result<Option<crate::KeptLetter>, StoreError> {
-        self.inner.kept_letter(id).await
-    }
-
-    async fn record_replay(
-        &self,
-        id: crate::LetterId,
-        replay: &crate::Replay,
-    ) -> Result<bool, StoreError> {
-        self.replay_recorded()?;
-        self.inner.record_replay(id, replay).await
-    }
-
-    async fn record_unlanded_replay(
-        &self,
-        id: crate::LetterId,
-        replay: &crate::Replay,
-    ) -> Result<crate::Unlanded, StoreError> {
-        self.replay_recorded()?;
-        self.inner.record_unlanded_replay(id, replay).await
     }
 
     async fn park_mark(

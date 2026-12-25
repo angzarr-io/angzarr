@@ -193,7 +193,6 @@ fn letter(body: u8) -> ImportRow {
                 ..Default::default()
             },
         },
-        replays: Vec::new(),
         parks: None,
     }))
 }
