@@ -101,25 +101,16 @@ async fn a_starting_runtime_is_alive_not_ready_and_serves_all_three_once_started
     running.shutdown().await.unwrap();
 }
 
-/// C-1187, C-1191: a store that cannot be written drains the runtime and
-/// never restarts it (readiness and `""` down, liveness up); a store lost
-/// for good takes liveness down too, and only it of the two.
+/// C-2294: a store in trouble never makes the runtime unready. A full one
+/// takes no status down; one lost until a restart takes liveness down, and
+/// the overall `""` with it, so a supervisor restarts the runtime.
 #[tokio::test]
-async fn unwritable_drains_and_a_lost_store_takes_liveness_down() {
+async fn a_full_store_takes_nothing_down_and_a_lost_one_only_liveness() {
     let conditions = RuntimeConditions::new();
     let (running, channel) = served(&conditions).await;
-    let (mut readiness, first) = watched(&channel, READINESS_SERVICE).await;
-    assert_eq!(first, SERVING);
 
     conditions.set(RuntimeCondition::Unwritable, Some(full()));
-    assert_eq!(
-        readiness.message().await.unwrap().unwrap().status,
-        NOT_SERVING
-    );
-    assert_eq!(
-        statuses(&channel).await,
-        [SERVING, NOT_SERVING, NOT_SERVING]
-    );
+    assert_eq!(statuses(&channel).await, [SERVING, SERVING, SERVING]);
 
     let (mut liveness, first) = watched(&channel, LIVENESS_SERVICE).await;
     assert_eq!(first, SERVING);
@@ -131,9 +122,9 @@ async fn unwritable_drains_and_a_lost_store_takes_liveness_down() {
     );
     assert_eq!(
         statuses(&channel).await,
-        [NOT_SERVING, NOT_SERVING, NOT_SERVING]
+        [NOT_SERVING, SERVING, NOT_SERVING]
     );
-    drop((readiness, liveness));
+    drop(liveness);
     running.shutdown().await.unwrap();
 }
 

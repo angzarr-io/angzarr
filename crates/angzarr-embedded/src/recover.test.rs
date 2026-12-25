@@ -115,8 +115,8 @@ async fn append(store: &Observed<Faulty>, expected: u64) -> Result<(), StoreErro
 }
 
 /// Why: a write refused is answered as it failed and is made again only by
-/// its caller, and a runtime that is drained is sent none. Without test
-/// writes it would stay drained on a disk that has room again. The first is
+/// its caller, who may send none, and the handlers pause meanwhile. Without
+/// test writes they would stay paused on a disk that has room again. The first is
 /// made one wait after the refusal, never at once, and each later one after
 /// a longer wait; the first that lands clears UNWRITABLE, and after it
 /// nothing more is asked of the disk or the timer.
@@ -156,7 +156,7 @@ async fn a_full_disk_is_tested_until_a_test_write_lands() {
 
 /// Why: a test write is small, and may land where the next piece of work
 /// does not. Were the wait to start again from its least at each that
-/// landed, a runtime on a nearly full disk would be ready and drained in
+/// landed, a runtime on a nearly full disk would go on and pause in
 /// turn once a second for good. Only work that lands says the disk is well.
 #[tokio::test]
 async fn a_probe_that_lands_does_not_reset_the_backoff() {

@@ -401,8 +401,8 @@ pub enum Unavailability {
     Transient,
     /// The store's medium refuses: full, an I/O error, read-only, a file
     /// that cannot be opened. A runtime is unwritable while it holds (on a
-    /// write) or its store unreadable (on a read), and drains, never
-    /// restarts: a restart frees no disk.
+    /// write) or its store unreadable (on a read). It stays ready and is
+    /// never restarted for it: a restart frees no disk.
     Unwritable,
 }
 

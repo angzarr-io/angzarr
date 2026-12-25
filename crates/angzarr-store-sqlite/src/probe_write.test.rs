@@ -229,8 +229,8 @@ async fn a_probe_of_a_store_opened_to_read_fails() {
 }
 
 /// Why: a writer holding the store's write lock is contention, not a disk
-/// that refuses: answered as unwritable, a busy store would drain its
-/// runtime.
+/// that refuses: answered as unwritable, a busy store would pause its
+/// runtime's handlers.
 #[tokio::test]
 async fn a_probe_that_meets_another_writers_lock_is_contention() {
     let path = database();

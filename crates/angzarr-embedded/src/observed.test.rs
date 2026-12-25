@@ -77,7 +77,7 @@ fn races_lost() -> [StoreError; 3] {
 /// the disk. The other write that won may have landed before the disk
 /// filled, or the caller may simply hold an old head. Were it to clear
 /// UNWRITABLE, every stale command sent to a full disk would report the
-/// runtime ready, and its next write would drain it again.
+/// store well, and its next write would report it full again.
 #[test]
 fn a_race_lost_on_a_full_disk_leaves_unwritable_as_it_stood() {
     for lost in races_lost() {
@@ -175,7 +175,7 @@ fn a_read_sets_unreadable_and_a_lost_or_damaged_store_stays_so() {
 /// STORE_LOCKED from the outcomes of this process's writes, so a watched
 /// store tells it each: contention (the transient class) continues a run,
 /// a commit ends it and clears STORE_LOCKED. Without the telling, a store
-/// locked by another process would never drain the runtime.
+/// locked by another process would never be reported.
 #[tokio::test]
 async fn a_watched_store_tells_its_watch_of_contention_and_commits() {
     let conditions = RuntimeConditions::new();
@@ -240,8 +240,8 @@ fn a_sure_refusal_whose_rollback_the_medium_refuses_sets_unwritable() {
 
 /// The ruling for STORE_LOCKED (decision 14.164): contention anywhere in a
 /// cascade continues the watch's run of it, as contention alone does, so a
-/// store whose rollbacks meet another process's lock still drains the
-/// runtime.
+/// store whose rollbacks meet another process's lock is still
+/// reported.
 #[tokio::test]
 async fn contention_in_a_cascades_wake_continues_the_watchs_run() {
     let conditions = RuntimeConditions::new();

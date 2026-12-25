@@ -345,11 +345,11 @@ fn class_of(error: &StoreError) -> &'static str {
 
 /// Decision 14.164's table for the reference adapter (`health.md` §5): a
 /// store's failure is classed by SQLite's whole extended result code, so a
-/// runtime drains for a full disk, restarts for a moved file or a failed
+/// runtime pauses its handlers for a full disk, restarts for a moved file or a failed
 /// fsync, alerts for damage, tries a write too large no more, and does nothing
 /// for contention. A class read
 /// from the primary byte alone would restart for nothing (a failed fsync is
-/// an IOERR) and drain for a truncated file.
+/// an IOERR) and wait for room with a truncated file.
 #[test]
 fn a_failure_is_classed_by_sqlites_extended_result_code() {
     let table: &[(u64, &str)] = &[

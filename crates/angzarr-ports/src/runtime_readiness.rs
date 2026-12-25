@@ -8,11 +8,13 @@
 //! - `angzarr-liveness` ([`LIVENESS_SERVICE`]) is NOT_SERVING only while a
 //!   condition a restart mends holds: `STORE_LOST` or `WRITER_WEDGED`
 //!   ([`is_liveness`]).
-//! - `angzarr-readiness` ([`READINESS_SERVICE`]) is NOT_SERVING while any
-//!   condition holds, a liveness one included: the runtime is drained.
+//! - `angzarr-readiness` ([`READINESS_SERVICE`]) is NOT_SERVING only while
+//!   the runtime has not started, stops, or has no component's logic
+//!   ([`drains`]).
 //! - `""`, the overall status, is NOT_SERVING whenever either is.
 //!
-//! No event handler's failure is a condition: one never drains the runtime.
+//! A store in trouble is reported and never drains the runtime, which
+//! answers "try again" meanwhile. No event handler's failure is a condition.
 //!
 //! The handle is shared (`Clone`): the runtime sets and clears conditions,
 //! and whoever serves its health reads them now ([`RuntimeConditions::readiness`])
@@ -34,16 +36,25 @@ use angzarr_proto::v1::{Diagnostic, RuntimeCondition, RuntimeFailure, RuntimeRea
 pub const LIVENESS_SERVICE: &str = "angzarr-liveness";
 
 /// The grpc.health service name of a runtime's readiness: NOT_SERVING
-/// while any of its conditions holds. The child protocol's
+/// while a condition that [`drains`] it holds. The child protocol's
 /// `ChildProtocol.readiness_service`.
 pub const READINESS_SERVICE: &str = "angzarr-readiness";
 
-/// Whether `condition` takes liveness down as well as readiness: a store
-/// lost for good, or a writer of this process wedged (`health.md` §3).
+/// Whether `condition` takes liveness down: a store lost until a restart, or
+/// a writer of this process wedged.
 pub fn is_liveness(condition: RuntimeCondition) -> bool {
     matches!(
         condition,
         RuntimeCondition::StoreLost | RuntimeCondition::WriterWedged
+    )
+}
+
+/// Whether `condition` takes readiness down: the runtime has not started,
+/// stops, or has no component's logic.
+pub fn drains(condition: RuntimeCondition) -> bool {
+    matches!(
+        condition,
+        RuntimeCondition::Starting | RuntimeCondition::Stopping | RuntimeCondition::Unregistered
     )
 }
 
@@ -152,9 +163,10 @@ impl RuntimeConditions {
     /// The three statuses that follow from the conditions now.
     pub fn statuses(&self) -> Statuses {
         let state = self.state();
-        let liveness = !(state.held.keys())
-            .any(|held| RuntimeCondition::try_from(*held).is_ok_and(is_liveness));
-        let readiness = state.held.is_empty();
+        let none = |takes_down: fn(RuntimeCondition) -> bool| {
+            !(state.held.keys()).any(|held| RuntimeCondition::try_from(*held).is_ok_and(takes_down))
+        };
+        let (liveness, readiness) = (none(is_liveness), none(drains));
         Statuses {
             liveness,
             readiness,
