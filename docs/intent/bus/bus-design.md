@@ -152,7 +152,7 @@ the target of its message failed, so a healthy policy may go down because of its
 count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time: an outage mends by itself. A stream counts until its failed event is handled.
 
 It is a suspension like an operator's: it outlives a restart, and only an operator's resume ends it. If
-the cause is still there, the handler goes down again. A few dead letters more than the number may be left by calls that were
+the cause is still there, the handler goes down again. Only streams stopped since the resume count then `[proposed]`, since the old dead letters are still there. A few dead letters more than the number may be left by calls that were
 already running.
 
 ### The DLQ
