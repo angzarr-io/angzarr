@@ -44,10 +44,9 @@ async fn soon<T>(waited: impl std::future::Future<Output = T>) -> T {
 
 /// Why (ruling 77): a handler that connects asks for no history, however much it
 /// has missed: a thousand handlers coming back at once would bring the writer
-/// down. It names its aggregate, in every edition (decision 14.142), and
-/// nothing it knows.
+/// down. It names its aggregate and nothing it knows.
 #[tokio::test]
-async fn it_subscribes_to_every_edition_and_asks_for_no_history() {
+async fn it_subscribes_to_its_aggregate_and_asks_for_no_history() {
     let writer = Writer::default();
     let store = writer.serve().await;
     let _feed = SubscribeFeed::open(&store, "session")

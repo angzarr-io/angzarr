@@ -170,8 +170,8 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let next = position.next;
         // A purge may have deleted the event since the message was sent; and
         // of a marked stream the end has to be known.
-        let carried =
-            page.filter(|page| !cfg!(feature = "purge") && !marked && is_next(stream, page, next));
+        let carried = page
+            .filter(|page| !cfg!(feature = "purge") && !marked && page.plain_sequence() == next);
         let many = self.handler.takes_books();
         // A mark can say that the next event is missing. Finding nothing there
         // is then what it says, and not the stream's end.
@@ -206,7 +206,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         pages: Pages,
     ) -> Result<Stepped<H::Answer>, Stuck> {
         let Pages { pages, next, end } = pages;
-        let handed = !pages.is_empty();
         let whole = next;
         let book = Book {
             stream: stream.clone(),
@@ -219,31 +218,23 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             deadline: task.deadline,
             cancellation: task.cancellation.clone(),
         };
-        let (next, answer) = if handed {
-            match self.handler.handle(book).await {
-                Handled::To { next, answer } if next > expected && next <= whole => {
-                    (next, Some(answer))
-                }
-                // It names no event of its book, or one past it.
-                Handled::To { .. } => return Err(Stuck::Failed(CodedError::unhandled(), None)),
-                Handled::Moved => return Err(Stuck::Moved),
-                Handled::Failed(error) => return Err(Stuck::Failed(error, None)),
-                Handled::TargetFailed { target, error } => {
-                    return Err(Stuck::Failed(error, Some(target)))
-                }
-                Handled::Parked => return Ok((PAUSED, None)),
+        let (next, answer) = match self.handler.handle(book).await {
+            Handled::To { next, answer } if next > expected && next <= whole => (next, answer),
+            // It names no event of its book, or one past it.
+            Handled::To { .. } => return Err(Stuck::Failed(CodedError::unhandled(), None)),
+            Handled::Moved => return Err(Stuck::Moved),
+            Handled::Failed(error) => return Err(Stuck::Failed(error, None)),
+            Handled::TargetFailed { target, error } => {
+                return Err(Stuck::Failed(error, Some(target)))
             }
-        } else {
-            let waiting = book.mark(next).waiting;
-            self.save(&task, stream, (expected, next), waiting).await?;
-            (next, None)
+            Handled::Parked => return Ok((PAUSED, None)),
         };
         let more = next < end;
         let left = match marked && more {
             true => Left::Marked { more },
             false => Left::At(next),
         };
-        Ok(((left, Outcome::At { next, more }), answer))
+        Ok(((left, Outcome::At { next, more }), Some(answer)))
     }
 
     /// The stream is held for `error`: nobody could say where the handler is on
@@ -378,14 +369,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
 fn moved(position: &Position) -> Ended {
     let next = position.next;
     (Left::Moved, Outcome::At { next, more: true })
-}
-
-/// Whether `page` is what a handler at `next` on `stream` is handed next. On
-/// an edition's stream with no position that is not known: where its own
-/// events begin has to be read.
-fn is_next(stream: &StreamKey, page: &EventPage, next: u64) -> bool {
-    let known = next > 0 || stream.at().edition.is_none();
-    known && page.plain_sequence() == next
 }
 
 /// The event at `sequence` is lost, or not there yet.

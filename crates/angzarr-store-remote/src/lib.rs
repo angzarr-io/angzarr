@@ -3,8 +3,8 @@
 //! `docs/design/cross-process-delivery.md`, section 5).
 //!
 //! - [`SubscribeFeed`]: one aggregate's events as a feed of the hub
-//!   ([`angzarr_bus::event_hub`]) over `EventStreamService.Subscribe`, in
-//!   every edition: what commits once it is open. A handler here is fed as
+//!   ([`angzarr_bus::event_hub`]) over `EventStreamService.Subscribe`:
+//!   what commits once it is open. A handler here is fed as
 //!   one in the writer's own process is, by the same hub, which reads what
 //!   the handler missed of a stream at that stream's next event; only the
 //!   feed differs.

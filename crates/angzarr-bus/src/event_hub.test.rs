@@ -7,10 +7,8 @@ use std::time::Duration;
 
 use angzarr_ports::faulty::{At, Fault};
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{CommitNotify, Position, StoreError, StreamRef, Waiting, Write};
-use angzarr_proto::v1::{
-    event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent, Sequence,
-};
+use angzarr_ports::{CommitNotify, Position, StoreError, StreamRef, Waiting};
+use angzarr_proto::v1::Cover;
 
 use super::fixture::{
     append_to, event, failure, key, ledger, now, position_in, put_in, Does, World, UNREAD,
@@ -195,62 +193,6 @@ fn a_stream_has_one_key_and_a_malformed_one_has_none() {
     }
 }
 
-/// The ledger of `root` forked at `sequence`, from main into "trial".
-pub(super) fn forked(store: &MemoryStore, root: u8, sequence: u64) -> Cover {
-    forked_from(store, root, None, "trial", sequence)
-}
-
-/// The ledger of `root` in the edition `parent` forked at `sequence` into
-/// `edition`.
-fn forked_from(
-    store: &MemoryStore,
-    root: u8,
-    parent: Option<&str>,
-    edition: &str,
-    sequence: u64,
-) -> Cover {
-    let stream = Cover {
-        edition: Some(edition.to_string()),
-        ..ledger(root)
-    };
-    let parent = parent.map(str::to_string);
-    let fork = EventPage {
-        sequence: Some(Sequence::at(sequence)),
-        body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated { parent })),
-        })),
-        meta: None,
-    };
-    let at = StreamRef::try_from(&stream).expect("a stream");
-    now(angzarr_ports::EventStore::write(
-        store,
-        Write::append("ledger", at, sequence, &[fork]),
-    ))
-    .expect("forked");
-    stream
-}
-
-/// Why: an edition's stream reads its parent's events below its fork, and
-/// those are the parent's, handed under the parent's name. As the edition's
-/// they would be handled twice (event-receivers.md 1). Its fork is handed to
-/// nobody, and counts as handled: a stream that is nothing but a fork is not
-/// left behind.
-#[test]
-fn an_editions_stream_is_handed_from_its_fork_which_is_not() {
-    let mut world = World::new();
-    world.disk.commit(1, 5);
-    let _hub = world.start(1);
-    let stream = forked(world.disk.plain(), 1, 3);
-    world.run();
-    assert!(world.ledger.books().is_empty());
-    assert_eq!(position_in(world.disk.plain(), &stream), at(4));
-
-    world.disk.commit_to(&stream, 2);
-    world.run();
-    assert_eq!(world.ledger.books(), [(stream.clone(), events(4, 6))]);
-    assert_eq!(position_in(world.disk.plain(), &stream), at(6));
-}
-
 /// Why: the reason a stream waits at a hole reaches an operator as text, so
 /// the crate's catalog has a message for it, using exactly its args.
 #[test]
@@ -280,60 +222,6 @@ fn a_missing_event_holds_its_stream_and_is_never_skipped() {
     assert_eq!(world.disk.position(1), at(2));
 }
 
-/// Why: the same edition with more behind it than one read brings, on either
-/// side of its fork. Looked for in the first events alone, the fork is not
-/// found, or is forgotten by the next read, and the edition's events are
-/// handed to nobody.
-#[test]
-fn an_editions_fork_is_found_however_far_it_is() {
-    for (fork, own) in [(100, 2), (3, 150)] {
-        let mut world = World::new();
-        world.disk.commit(1, 100);
-        let stream = forked(world.disk.plain(), 1, fork);
-        let hub = world.start(1);
-        world.disk.commit_to(&stream, own);
-        world.run();
-        let books = world.ledger.books().into_iter();
-        let handed: Vec<u64> = books.flat_map(|(_, book)| book).collect();
-        assert_eq!(handed, events(fork + 1, fork + 1 + own));
-        drop(hub);
-    }
-}
-
-/// Why: an edition forked from an edition reads that one's fork and events as
-/// well. Its own begin at the last fork; from the first, its parent's would
-/// be handed twice.
-#[test]
-fn an_edition_of_an_edition_is_handed_its_own_events_alone() {
-    let mut world = World::new();
-    world.disk.commit(1, 5);
-    let parent = forked(world.disk.plain(), 1, 3);
-    world.disk.commit_to(&parent, 2);
-    let stream = forked_from(world.disk.plain(), 1, Some("trial"), "retrial", 5);
-    let _hub = world.start(1);
-    world.disk.commit_to(&stream, 1);
-    world.run();
-    assert_eq!(world.ledger.books(), [(stream, vec![6])]);
-}
-
-/// Why: a fork is handed to nobody, and the hub itself moves the position past
-/// it. That write is like a step's: short of the end of a marked stream it
-/// keeps the mark, or a crash there leaves nothing that says the rest is owed.
-#[test]
-fn a_mark_outlives_a_book_that_was_only_a_fork() {
-    let mut world = World::one_a_call();
-    world.disk.commit(1, 5);
-    let stream = forked(world.disk.plain(), 1, 3);
-    world.disk.commit_to(&stream, 1);
-    let owed = Some(Waiting::Unfinished);
-    put_in(world.disk.plain(), &stream, 0, owed);
-    let hub = world.start(1);
-    now(hub.take_up()).expect("read");
-    world.fuse.cut(1);
-    world.run();
-    assert_eq!(position_in(world.disk.plain(), &stream), unfinished(4));
-}
-
 /// Why: an event lost from the middle of a stream, with later ones there. It
 /// is what the gap a purge leaves looks like, and is none: what is before it
 /// is handed, nothing after it, and the mark says which it is.
@@ -347,51 +235,6 @@ fn an_event_missing_in_the_middle_is_never_skipped() {
     world.pass(SECOND);
     assert_eq!(world.ledger.books_of(1), [events(0, 2)]);
     assert_eq!(world.disk.position(1), failed(2, MISSING));
-}
-
-/// Why: a purge keeps an ended edition's `EditionEnded`, so that one may
-/// follow a gap; but only with a tombstone after it. With none, the event
-/// before the end is lost, not purged.
-#[test]
-fn an_editions_end_after_a_lost_event_is_no_purge() {
-    let mut world = World::new();
-    world.disk.commit(1, 5);
-    let stream = forked(world.disk.plain(), 1, 3);
-    world.disk.commit_to(&stream, 2);
-    let _hub = world.start(1);
-    world.disk.lose(&stream, 5);
-    ended(world.disk.plain());
-    world.run();
-    world.pass(SECOND);
-    assert_eq!(world.ledger.books(), [(stream.clone(), vec![4])]);
-    let position = position_in(world.disk.plain(), &stream);
-    assert_eq!(position, failed(5, MISSING));
-}
-
-/// The edition "trial" ended.
-fn ended(store: &MemoryStore) {
-    let meta = angzarr_proto::v1::EventMeta::default();
-    now(angzarr_ports::Editions::end_edition(store, "trial", &meta)).expect("ended");
-}
-
-/// Why: the edition's end that does follow a purge's gap. Taken for a lost
-/// event, the handler would never be handed the purge, and its stream would be
-/// held for ever.
-#[cfg(feature = "purge")]
-#[test]
-fn a_purged_ended_edition_goes_on_from_its_end() {
-    use angzarr_ports::Purge as _;
-    let mut world = World::new();
-    world.disk.commit(1, 5);
-    let stream = forked(world.disk.plain(), 1, 3);
-    world.disk.commit_to(&stream, 2);
-    let _hub = world.start(1);
-    ended(world.disk.plain());
-    let at = StreamRef::try_from(&stream).expect("a stream");
-    now(world.disk.plain().purge(at, 7)).expect("purged");
-    world.run();
-    assert_eq!(world.ledger.books(), [(stream.clone(), events(6, 8))]);
-    assert_eq!(position_in(world.disk.plain(), &stream).next, 8);
 }
 
 /// Why: the mark itself says that an event is missing; then a restart, which

@@ -74,10 +74,8 @@ impl<I: Interceptor + Clone> RemoteStore<I> {
         EventStreamServiceClient::new(self.service()).max_decoding_message_size(usize::MAX)
     }
 
-    /// Subscribe to what commits to every stream of `aggregate`, on every
-    /// timeline (main and each edition, an edition forked after the call
-    /// included; decision 14.142): `EventStreamService.Subscribe`,
-    /// `AggregateFrom` with no `OneEdition`.
+    /// Subscribe to what commits to every stream of `aggregate`:
+    /// `EventStreamService.Subscribe`, `AggregateFrom`.
     pub(crate) async fn subscribe(
         &self,
         aggregate: &str,

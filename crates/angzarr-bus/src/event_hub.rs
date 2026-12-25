@@ -227,7 +227,6 @@ pub struct Book {
     /// The stream.
     pub stream: StreamKey,
     /// Its events, at least one, in order, from the handler's position on.
-    /// An edition's fork is never among them.
     pub pages: Vec<Page>,
     /// The failure this attempt follows, and how many failed in a row; none
     /// on a first attempt, and on the first one after a start.
@@ -255,8 +254,7 @@ impl Book {
         component::left(self.deadline, now)
     }
 
-    /// The position once every page is handled. It can be past the last
-    /// page's: a fork is handed to nobody, and counts as handled.
+    /// The position once every page is handled.
     pub fn next(&self) -> u64 {
         self.next
     }

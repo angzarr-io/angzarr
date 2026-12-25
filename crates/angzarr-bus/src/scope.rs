@@ -1,7 +1,6 @@
 //! What a feed carries ([`Scope`]).
 
-/// Every stream of a set of aggregates, at least one, every edition's streams
-/// as main's. A stream that appears later is in it from its start.
+/// Every stream of a set of aggregates, at least one. A stream that appears later is in it from its start.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scope {
     aggregates: Vec<String>,
