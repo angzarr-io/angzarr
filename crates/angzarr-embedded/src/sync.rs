@@ -203,9 +203,11 @@ impl<'w> Waited<'w> {
     /// whatever failed before it: a store failure is the call's answer
     /// ([`Self::keep`]).
     ///
-    /// It has not applied `book` if the stream was deleted first, but was told
-    /// of the delete: `gone` says whether it was, asked where the projector is
-    /// past more than `book` and nobody saw what it was handed.
+    /// It has not applied `book` if the stream was deleted first, whatever it
+    /// makes of the delete: `gone` says whether it was, asked where the projector
+    /// is past more than `book` and nobody saw what it was handed, and where it
+    /// failed. An accepted cost: a projector that had handled `book` before the
+    /// delete is then answered for as one that had not.
     pub(crate) async fn asked(
         &mut self,
         name: &str,
@@ -254,9 +256,10 @@ impl<'w> Waited<'w> {
                 }
             },
             (Turned::To { .. }, Some(Answered::Nothing) | None) => self.covered(name),
-            (Turned::Away(error) | Turned::Stopped(error), _) => {
-                self.keep_coded(name, book, error);
-            }
+            (Turned::Away(error) | Turned::Stopped(error), _) => match gone.await {
+                Ok(true) => self.deleted(name, cover),
+                _ => self.keep_coded(name, book, error),
+            },
             (Turned::Paused, _) => self.suspended(name, book),
             (Turned::Unread | Turned::HubStopped, _) => {
                 self.stopped(name, book);

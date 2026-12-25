@@ -283,7 +283,7 @@ const PENDING_DELETE_WAITS: Tag = Tag {
 /// The answer to an event whose stream was deleted while its handler worked.
 const PENDING_ANSWER_TO_DELETED: Tag = Tag {
     name: "pending_answer_to_deleted",
-    why: "not built: what a handler answers to an event is sent though the event's stream was deleted meanwhile",
+    why: "the messages that a handler answers an event with are sent though the event's stream was deleted meanwhile, its deletes alone are not: whether the messages are to be dropped too waits for the owner's ruling",
 };
 
 /// What a delete would take, asked for before it.

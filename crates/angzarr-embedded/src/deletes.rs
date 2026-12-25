@@ -139,10 +139,10 @@ impl Kernel {
             let Some(last) = last else {
                 return Ok(Outcome::NoSuchStream(NoSuchStream {}));
             };
-            if tombstone::is(&last) {
-                return Ok(Outcome::Deleted(Deleted::default()));
-            }
-            if expected.is_some_and(|expected| expected != head) {
+            // Then the store is asked all the same: it changes nothing, and
+            // removes what a reader kept it from removing (`Purge::purge`).
+            let already = tombstone::is(&last);
+            if !already && expected.is_some_and(|expected| expected != head) {
                 let next_sequence = Some(Sequence::at(head));
                 return Ok(Outcome::MovedOn(MovedOn { next_sequence }));
             }
@@ -157,6 +157,9 @@ impl Kernel {
             match refused.first() {
                 StoreError::Conflict { .. } => {
                     self.overtaken(stream, &refused, &mut tries).await?;
+                }
+                StoreError::PurgeNotEnabled if already => {
+                    return Ok(Outcome::Deleted(Deleted::default()));
                 }
                 StoreError::PurgeNotEnabled => return Err(not_enabled(stream)),
                 _ => return Err(KernelError::Store(refused)),
@@ -348,7 +351,9 @@ impl Run<'_> {
     /// answered: the stream that the event is on last, and not while another
     /// is not deleted. A build that cannot delete sends none, and logs each: the
     /// handler asked for what this build is not to do, which is no failure of
-    /// its event.
+    /// its event. None is sent either if the event was deleted meanwhile: what a
+    /// delete removes nothing brings back, and the handler goes on from the
+    /// delete that overtook it.
     ///
     /// # Errors
     ///
@@ -366,6 +371,9 @@ impl Run<'_> {
             return Ok(());
         }
         let (last, first): (Vec<_>, Vec<_>) = deletes.partition(own);
+        if (first.is_empty() && last.is_empty()) || self.event_gone(port, turn).await? {
+            return Ok(());
+        }
         for deletes in [first, last] {
             let mut failed = None;
             for delete in &deletes {
@@ -378,8 +386,35 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Whether the event of `turn` was deleted since it was handed on, its
+    /// stream's delete standing after it: asked a few times of a store that
+    /// cannot say.
+    async fn event_gone<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        turn: Turn<'_>,
+    ) -> Result<bool, Ended> {
+        let (Some(stream), Some(event)) = (&turn.event.cover, turn.event.pages.last()) else {
+            return Ok(false);
+        };
+        let mut tries = turn.tries.sending();
+        loop {
+            match last_of(port, stream).await {
+                Ok((_, last)) => {
+                    let after = |last: &EventPage| {
+                        tombstone::is(last) && last.plain_sequence() > event.plain_sequence()
+                    };
+                    return Ok(last.as_ref().is_some_and(after));
+                }
+                Err(error) => tries.again(KernelError::Store(error)).await?,
+            }
+        }
+    }
+
     /// `delete`, tried a few times under its one id: done once its stream is
-    /// deleted, and if there is none.
+    /// deleted, and if there is none. An accepted cost: no mark is left where
+    /// there was no stream, so the event handed again deletes one that was made
+    /// since.
     async fn delete_sent<S: Store + Purge>(
         &self,
         port: &mut StorePort<'_, S>,

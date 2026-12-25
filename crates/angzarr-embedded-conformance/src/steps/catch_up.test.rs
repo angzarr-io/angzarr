@@ -318,6 +318,9 @@ pub(crate) struct Yielding {
     pub(crate) away: bool,
     /// The streams it took a write to, or a purge of, in order.
     pub(crate) written: Arc<Mutex<Vec<Cover>>>,
+    /// Told when a purge is asked for, which is then never made: the process
+    /// ends there.
+    pub(crate) ends: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Yielding {
@@ -338,6 +341,7 @@ impl Yielding {
             store: store.clone(),
             away: false,
             written: Arc::default(),
+            ends: None,
         }
     }
 }
@@ -367,6 +371,10 @@ impl Purge for Yielding {
         meta: &EventMeta,
     ) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
+        if let Some(ends) = &self.ends {
+            ends.notify_one();
+            std::future::pending::<()>().await;
+        }
         let purged = self.store.purge(stream, expected, meta).await;
         self.keep(Some(stream.to_cover()), purged)
     }

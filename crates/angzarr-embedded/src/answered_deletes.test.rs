@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_ports::faulty::{At, Fault};
+use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::{tombstone, Cause, Purge as _};
 use angzarr_proto_transport_distributed::v1::{
     delete_stream_response::Outcome, CatchUpOutcome, DeleteStreamResponse, Deleted,
@@ -184,6 +184,87 @@ async fn a_delete_of_what_is_not_there_is_done() {
     assert_eq!(world.letters(), []);
 }
 
+/// Why (C-1464's rule, for a delete): what a handler makes of an event is
+/// dropped once the event is gone, and a stream deleted by it is gone for good,
+/// whatever its other messages can be compensated for. The delete goes only if
+/// the event is still there; the handler goes on from the delete it was
+/// overtaken by.
+#[tokio::test(start_paused = true)]
+async fn no_delete_goes_for_an_event_that_was_deleted_while_its_handler_worked() {
+    let (order, stock) = (cover("order", 1), cover("stock", 8));
+    let store = Arc::new(std::sync::OnceLock::<Arc<FaultyStore<MemoryStore>>>::new());
+    let (held_by, own, to) = (Arc::clone(&store), order.clone(), stock.clone());
+    let world = World::of([answering(move || {
+        let store = held_by.get().expect("the world's");
+        let meta = EventMeta::default();
+        let purged = store.purge(sref(&own), 1, &meta);
+        purged.ready().expect("deleted");
+        vec![deletes(to.clone())]
+    })]);
+    let _first = store.set(Arc::clone(&world.store));
+    world.records("stock", 8, 5).await;
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 8), [5], "kept");
+    assert_eq!(world.asked(POLICY), [10, GONE]);
+    assert_eq!(world.stands_at(1), 2);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why: a store that cannot say whether the event is still there has not said
+/// that it is. Nothing is deleted on a guess.
+#[tokio::test(start_paused = true)]
+async fn no_delete_goes_while_the_store_cannot_say_whether_its_event_is_there() {
+    let stock = cover("stock", 8);
+    let store = Arc::new(std::sync::OnceLock::<Arc<FaultyStore<MemoryStore>>>::new());
+    let (held_by, to) = (Arc::clone(&store), stock.clone());
+    let calls = Arc::new(Mutex::new(0));
+    let called = Arc::clone(&calls);
+    let world = World::of([answering(move || {
+        let mut calls = called.lock().unwrap();
+        *calls += 1;
+        if *calls == 1 {
+            held_by.get().expect("the world's").fail_read(1);
+        }
+        vec![deletes(to.clone())]
+    })]);
+    let _first = store.set(Arc::clone(&world.store));
+    let at = Arc::new(Mutex::new(Vec::new()));
+    let purged_at = Arc::clone(&at);
+    (world.store).before(At::Purge, move |_| {
+        purged_at.lock().unwrap().push(*calls.lock().unwrap());
+    });
+    world.records("stock", 8, 5).await;
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(*at.lock().unwrap(), [2], "at the call after");
+    assert!(is_gone(&world, &stock));
+}
+
+/// Why: a handler may delete what it keeps of a stream when that stream is
+/// deleted. The event it answers is then the delete, which is there.
+#[tokio::test(start_paused = true)]
+async fn a_delete_answered_to_a_delete_goes() {
+    let rule = Rule::new((POLICY, "order"), |value, _| match value {
+        GONE => vec![deletes(cover("stock", 8))],
+        _ => Vec::new(),
+    });
+    let world = World::of([rule.deleting()]);
+    world.records("stock", 8, 5).await;
+    world.records("order", 1, 10).await;
+    let order = cover("order", 1);
+    let meta = EventMeta::default();
+    let purged = world.store.purge(sref(&order), 1, &meta);
+    purged.ready().expect("deleted");
+    let live = world.started().await;
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+    live.quiet().await;
+    assert!(is_gone(&world, &cover("stock", 8)));
+    assert_eq!(world.letters(), []);
+}
+
 /// Why: a policy may answer a stream's delete with a delete of that stream, as
 /// one that deletes on every last event does. If each made another mark, it
 /// would be handed one for ever.
@@ -349,6 +430,29 @@ async fn an_event_that_went_with_its_stream_leaves_no_letter() {
 #[tokio::test(start_paused = true)]
 async fn a_caller_whose_events_are_deleted_before_they_are_handed_is_told_so() {
     let view = Scripted::default();
+    let world = overtaken_by_its_delete(&view).await;
+    assert_eq!(view.handed(), [1], "the delete alone");
+    assert_eq!(world.letters(), []);
+}
+
+/// Why (C-1550, ruling 431c): that the projector could not take the delete is
+/// not the caller's affair: his command was accepted, and what he waited for is
+/// gone. The projector's failure has its dead letter, as any has.
+#[tokio::test(start_paused = true)]
+async fn a_caller_is_told_so_too_when_the_projector_fails_on_the_delete() {
+    // For good, whoever hands it the delete again; and away for a while.
+    for (code, times, letters) in [(Code::Internal, 9, 1), (Code::Unavailable, 1, 0)] {
+        let fails = CodedError { code, ..away() };
+        let view = Scripted::failing(std::iter::repeat_n(fails, times));
+        let world = overtaken_by_its_delete(&view).await;
+        assert_eq!(world.letters().len(), letters, "{code:?}");
+    }
+}
+
+/// `view` reads the orders. The order 1 is deleted before it is handed the
+/// first event of it, whose caller waits for it, and is told that the stream is
+/// gone.
+async fn overtaken_by_its_delete(view: &Scripted) -> World {
     let mut registry = Registry::new();
     let projector = View(view.clone());
     (registry.handler_projector(&["order"], projector)).expect("registered");
@@ -369,7 +473,7 @@ async fn a_caller_whose_events_are_deleted_before_they_are_handed_is_told_so() {
     let purged = AngzarrReason::StreamPurged.as_str_name();
     assert_eq!(why.code, purged);
     live.quiet().await;
-    assert_eq!(view.handed(), [1], "the delete alone");
+    world
 }
 
 // ------------------------------------------------------ what a delete may say
@@ -460,6 +564,187 @@ async fn refused(rule: Rule) -> World {
     assert_eq!(world.desk.reached(&cover("stock", 7)), []);
     assert_eq!(world.stands_at(1), 0);
     world
+}
+
+// ------------------------------------------------ on the store that hosts use
+
+/// The kernel's deletes over a database file, which guards a stream's head in
+/// SQL and where whoever comes between has a connection of his own.
+mod on_sqlite {
+    use super::super::direct_tests::message;
+    use super::*;
+    use crate::v1::CommandBook;
+    use crate::{CommandBookExt as _, PositionKey};
+    use angzarr_store_sqlite::SqliteStore;
+
+    type File = Arc<FaultyStore<SqliteStore>>;
+
+    fn database() -> test_dir::TestFile {
+        let of = concat!(env!("CARGO_PKG_NAME"), "-deletes-on-sqlite");
+        test_dir::TestFile::new(of, "state.db")
+    }
+
+    async fn open(path: &std::path::Path) -> SqliteStore {
+        let options = Default::default();
+        let open = angzarr_store_sqlite::connect::to_write(path, &options);
+        SqliteStore::over(open.await.expect("open"))
+    }
+
+    async fn opened(file: &test_dir::TestFile) -> File {
+        Arc::new(FaultyStore::new(open(file).await))
+    }
+
+    /// What another process does to `stream`, at 1, in the same file: the call
+    /// it comes before waits for it.
+    fn another_process(
+        file: &test_dir::TestFile,
+        stream: Cover,
+        records: bool,
+    ) -> impl FnOnce(&SqliteStore) + Send + 'static {
+        let path = file.to_path_buf();
+        let does = async move {
+            let theirs = open(&path).await;
+            let at = sref(&stream);
+            if records {
+                let page = angzarr_ports::contract::page(1, 1);
+                let write = Write::append("another", at, 1, std::slice::from_ref(&page));
+                theirs.write(write).await.map(drop).expect("recorded");
+            } else {
+                let meta = EventMeta::default();
+                theirs.purge(at, 1, &meta).await.map(drop).expect("deleted");
+            }
+        };
+        move |_| {
+            let theirs = std::thread::spawn(move || {
+                let mut runtime = tokio::runtime::Builder::new_current_thread();
+                let runtime = runtime.enable_all().build().expect("a runtime");
+                runtime.block_on(does);
+            });
+            theirs.join().expect("done");
+        }
+    }
+
+    async fn stored(store: &File, stream: &Cover) -> Vec<EventPage> {
+        let read = store.read(sref(stream), 0, None).await;
+        read.expect("read").pages
+    }
+
+    /// Why (C-1437): the handler's own stream goes with the event it is on, in a
+    /// write that its position is no part of. It is then handed the mark, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_handler_deletes_the_stream_it_is_on() {
+        let file = database();
+        let store = opened(&file).await;
+        let order = cover("order", 1);
+        let own = order.clone();
+        let rule = answering(move || vec![deletes(own.clone()), notes("stock", 7, 1)]);
+        let world = World::of([rule]);
+        let live = world.started_over(&store).await;
+        world.records_in(&*store, ("order", 1), 10).await;
+        live.quiet().await;
+        let [mark] = &stored(&store, &order).await[..] else {
+            panic!("the mark alone");
+        };
+        assert!(tombstone::is(mark));
+        assert_eq!(mark.plain_sequence(), 1);
+        assert_eq!(stored(&store, &cover("stock", 7)).await.len(), 1);
+        assert_eq!(world.asked(POLICY), [10, GONE]);
+        let key = PositionKey {
+            handler: POLICY,
+            stream: sref(&order),
+        };
+        assert_eq!(store.position(key).await, Ok(2));
+    }
+
+    /// Why (C-0728's rule for a delete): the head is read, and then the delete
+    /// is made on it. What another process records between the two goes too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_that_another_process_recorded_meanwhile_goes_with_the_others() {
+        let file = database();
+        let store = opened(&file).await;
+        let stock = cover("stock", 8);
+        let to = stock.clone();
+        let world = World::of([answering(move || vec![deletes(to.clone())])]);
+        world.records_in(&*store, ("stock", 8), 5).await;
+        store.before(At::Purge, another_process(&file, stock.clone(), true));
+        let live = world.started_over(&store).await;
+        world.records_in(&*store, ("order", 1), 10).await;
+        live.quiet().await;
+        assert!(store.ran(At::Purge), "it came between");
+        let [mark] = &stored(&store, &stock).await[..] else {
+            panic!("the mark alone");
+        };
+        assert!(tombstone::is(mark));
+        assert_eq!(mark.plain_sequence(), 2, "after both");
+    }
+
+    /// Why (C-1316): a command decided on a stream that is deleted before its
+    /// events are written must not bring the stream back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_overtaken_by_a_delete_records_nothing() {
+        let file = database();
+        let store = opened(&file).await;
+        let order = cover("order", 1);
+        let world = World::of([]);
+        world.records_in(&*store, ("order", 1), 10).await;
+        store.before(At::Write, another_process(&file, order.clone(), false));
+        let payload = message("order", "Do", 11);
+        let book = CommandBook::command(order.clone(), payload);
+        let when = crate::toys::at(2000);
+        let refused = world.kernel.handle_any(&*store, book, &when).await;
+        let refused = refused.expect_err("the stream is deleted");
+        assert!(store.ran(At::Write), "it came between");
+        let purged = AngzarrReason::StreamPurged.as_str_name();
+        assert!(format!("{refused:?}").contains(purged), "{refused:?}");
+        let [mark] = &stored(&store, &order).await[..] else {
+            panic!("the mark alone");
+        };
+        assert!(tombstone::is(mark));
+    }
+
+    /// Why (STORE-DELETE-001): whoever reads the file at the instant of a delete
+    /// keeps the log from being emptied, and what was deleted stands in it. The
+    /// person who asks for the delete again, once the reader has left, is
+    /// answered that it is deleted: then its bytes are gone too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delete_asked_for_again_empties_the_log_that_a_reader_kept() {
+        use angzarr_ports::{ReadStore as _, ReadUnit as _};
+        use file_system::Fs as _;
+        let file = database();
+        let store = opened(&file).await;
+        let world = World::of([]);
+        world.records_in(&*store, ("order", 1), 10).await;
+        let order = cover("order", 1);
+        let request = DeleteStreamRequest {
+            stream: Some(order.clone()),
+            request_id: Some(crate::toys::root(7)),
+            ..DeleteStreamRequest::default()
+        };
+        let asked = async || {
+            let answer = world.kernel.delete_stream(&*store, &request).await;
+            answer.expect("answered").outcome
+        };
+        // The real filesystem: the file is a TestFile's, on the disk.
+        let dir = file.parent().expect("a directory");
+        let disk = file_system::Os::new(os::host(), dir).expect("the disk");
+        let logged = || {
+            let mut log = file.as_os_str().to_owned();
+            log.push("-wal");
+            let log = disk.metadata(std::path::Path::new(&log));
+            log.expect("the log").len
+        };
+        let readers = open(&file).await;
+        let mut reader = readers.begin_read().await.expect("begun");
+        reader.head(sref(&order)).await.expect("read");
+        assert!(matches!(asked().await, Some(Outcome::Deleted(_))));
+        assert!(logged() > 0, "the reader keeps it");
+        let left = stored(&store, &order).await;
+        drop(reader);
+        drop(readers);
+        assert!(matches!(asked().await, Some(Outcome::Deleted(_))));
+        assert_eq!(logged(), 0);
+        assert_eq!(stored(&store, &order).await, left);
+    }
 }
 
 // ------------------------------------------------------- a stream elsewhere

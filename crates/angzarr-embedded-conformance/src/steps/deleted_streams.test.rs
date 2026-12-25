@@ -13,9 +13,11 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection};
 use crate::tests::catch_up::{asks_stream, catches_up_behind};
 use crate::tests::deletes::is_gone;
+use crate::tests::handler_failure::handed_to;
 use crate::tests::policies::{reaction, reacts, Header};
-use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
+use crate::tests::policy::{bare, internal, locked, Arm, Reaction, Root};
 use crate::tests::processed::{handed, Projected};
+use crate::tests::projecting::{inline_named, run_inline, Broken};
 use crate::tests::suspension::{is_suspended, resumes, suspended};
 use crate::tests::world::{cause_of, root, sref, Coordinator};
 
@@ -69,7 +71,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Box::pin(async move {
                 let order = holds(w, c.text(0), c.arg(1));
                 projects(w, "OrderSummary", &order, c.arg(1));
+                // One of them fails on the delete: a deleted stream has no next
+                // event, and only its dead letter says that it kept its copies.
+                let totals = run_inline(w, "OrderTotals", "order");
+                let fails = Broken::Fails(internal("TOTALS_BROKEN"));
+                *totals.broken.lock().unwrap() = Some(("StreamDeleted".to_string(), fails));
                 crate::tests::deletes::deletes(w, &order).await;
+                w.dlq.before = w.letters();
+                assert_eq!(w.dlq.before.len(), 1);
+                let totals = inline_named(w, "OrderTotals").expect("a projector");
+                totals.handed.lock().unwrap().clear();
                 let told = [("StreamDeleted".to_string(), c.arg(1))];
                 assert_eq!(events(w, "OrderSummary"), told);
                 let books = &w.projectors["OrderSummary"].books;
@@ -88,6 +99,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^no handler of order "[\w-]+" is handed anything$"#,
         |w, _| {
             assert_eq!(events(w, "OrderSummary"), []);
+            assert_eq!(handed_to(w, "OrderTotals"), []);
+            assert_eq!(w.letters(), w.dlq.before);
             done()
         },
     ),

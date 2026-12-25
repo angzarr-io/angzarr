@@ -11,7 +11,6 @@ use std::num::NonZeroU32;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_router::error::AngzarrReason;
 use angzarr_embedded::v1::dead_letter_failure::Why;
 use angzarr_embedded::v1::{AngzarrDeadLetter, Cover, DeadLetterFailure, EventPage};
 use angzarr_embedded::{list_dead_letters, CodedError, Letter};
@@ -27,7 +26,7 @@ use crate::tests::handler_deletes::delete_on;
 use crate::tests::policies::{quoted, reacts, Header};
 use crate::tests::policy::{internal, locked};
 use crate::tests::projecting::{inline_named, run_inline};
-use crate::tests::world::{root, Coordinator, Remote};
+use crate::tests::world::{Coordinator, Remote};
 
 /// What the operator asked of the dead letters, and was answered.
 #[derive(Default)]
@@ -247,8 +246,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     output: "inventory".to_string(),
                 };
                 reacts(w, &header, delete_on(c.text(1), &stock));
-                let cannot = angzarr_embedded::spec_coded(AngzarrReason::PurgeNotEnabled, []);
-                let remote = Remote::rejecting(root(c.text(4)), cannot);
+                let remote = Remote::holding(&stock, &["StockAdded"]).of_a_plain_build();
                 w.remotes.insert("inventory".to_string(), remote);
                 let order = w.cover("order", c.text(3));
                 let before = c.arg::<usize>(2) - w.pages(&order).len();

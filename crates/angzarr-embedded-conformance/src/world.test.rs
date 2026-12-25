@@ -22,7 +22,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-use angzarr_embedded::testing::{Logged, MemoryStore, Ready as _, Samples};
+use angzarr_embedded::testing::{Fault, FaultyStore, Logged, MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, DeleteStreamRequest,
@@ -31,7 +31,8 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Answer, Any, DeadLetterStore, EventStore, Failure, Input, Kernel, Letter, OnRetryable,
-    PositionKey, PositionStore, Registry, SnapshotStore, StreamRef, Time, Timestamp, Write,
+    PositionKey, PositionStore, Registry, SnapshotStore, StoreError, StreamRef, Time, Timestamp,
+    Write,
 };
 
 use crate::tests::answer::Answered;
@@ -214,6 +215,28 @@ pub(crate) struct Remote {
     rejects: Option<(Uuid, CodedError)>,
     /// Every delete asked of it, in order.
     deletes: Arc<Mutex<Vec<DeleteStreamRequest>>>,
+    /// The streams it has, where a scenario says what becomes of them.
+    holds: Option<Arc<Elsewhere>>,
+}
+
+/// Another process: a kernel over a store of its own.
+pub(crate) struct Elsewhere {
+    kernel: Kernel,
+    store: Arc<FaultyStore<MemoryStore>>,
+}
+
+impl fmt::Debug for Elsewhere {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("another process")
+    }
+}
+
+impl Elsewhere {
+    /// What it holds of `stream`.
+    pub(crate) fn pages(&self, stream: &Cover) -> Vec<EventPage> {
+        let read = self.store.inner().read(sref(stream), 0, None).ready();
+        read.expect("the in-memory store reads").pages
+    }
 }
 
 impl Remote {
@@ -225,7 +248,41 @@ impl Remote {
             takes_none: !takes,
             rejects: None,
             deletes: Arc::default(),
+            holds: None,
         }
+    }
+
+    /// Another process, which holds `events` of `stream`.
+    pub(crate) fn holding(stream: &Cover, events: &[&str]) -> Remote {
+        let mut theirs = Coordinator::empty();
+        theirs.aggregate(&stream.aggregate);
+        theirs.write(stream, events);
+        let holds = Elsewhere {
+            kernel: Kernel::new(Settings::new(theirs.registry())),
+            store: Arc::new(FaultyStore::new(theirs.store)),
+        };
+        Remote {
+            holds: Some(Arc::new(holds)),
+            ..Remote::taking(true)
+        }
+    }
+
+    /// It, of a build that cannot delete: its store refuses each, as that
+    /// build's does.
+    pub(crate) fn of_a_plain_build(self) -> Remote {
+        let cannot = Some(StoreError::PurgeNotEnabled);
+        self.process().store.refuse_writes(cannot);
+        self
+    }
+
+    /// The process that holds its streams.
+    pub(crate) fn process(&self) -> &Elsewhere {
+        self.holds.as_deref().expect("a process of its own")
+    }
+
+    /// It, whether it can be reached (none) or how that fails for `root`.
+    pub(crate) fn away(self, rejects: Option<(Uuid, CodedError)>) -> Remote {
+        Remote { rejects, ..self }
     }
 
     /// One that takes what it is sent, but answers every message to `root`
@@ -335,7 +392,16 @@ impl StreamAdminService for Remote {
         let deleted = DeleteStreamResponse {
             outcome: Some(delete_stream_response::Outcome::Deleted(Default::default())),
         };
-        Box::pin(std::future::ready(refused.map_or(Ok(deleted), Err)))
+        Box::pin(async move {
+            match (refused, &self.holds) {
+                (Some(refused), _) => Err(refused),
+                (None, Some(process)) => {
+                    let call = process.kernel.delete_stream(&process.store, request);
+                    call.await
+                }
+                (None, None) => Ok(deleted),
+            }
+        })
     }
 
     fn end_stream<'a>(
@@ -1113,6 +1179,17 @@ impl Coordinator {
         let kernel = self.kernel(&registry);
         let told = self.logged.during(kernel.told_of(&store, streams)).await;
         told.expect("the streams' heads are read");
+    }
+
+    /// [`Coordinator::hears_of`] over the store in a build that cannot delete:
+    /// the first delete is refused, as that build refuses each.
+    pub(crate) async fn hears_of_in_a_plain_build(&mut self, streams: &[Cover]) {
+        let registry = Arc::new(self.registry());
+        let store = Arc::new(FaultyStore::new(self.store.clone()));
+        store.fail([Fault::Error(StoreError::PurgeNotEnabled)]);
+        let told = self.kernel(&registry).told_of(&store, streams).await;
+        told.expect("the streams' heads are read");
+        assert_eq!(store.attempts(), 2, "the delete, and the letter");
     }
 
     /// The last failure the bus reported: a reaction's, as its step

@@ -525,7 +525,7 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 ///
 /// Answers how many events it removed (a tombstone is no event: a purge of
 /// a stream with nothing after its last tombstone answers 0 and changes
-/// nothing). The tombstone carries `meta`, the delete's own, and its command
+/// nothing, a dead letter about that tombstone included). The tombstone carries `meta`, the delete's own, and its command
 /// id is found on the stream, as any event's is.
 pub trait Purge: MaybeSend + MaybeSync {
     fn purge(

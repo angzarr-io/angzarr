@@ -509,7 +509,7 @@ impl angzarr_ports::Spawn for Process {
 pub(super) struct World {
     pub(super) desk: Arc<Desk>,
     pub(super) store: Arc<FaultyStore<MemoryStore>>,
-    kernel: Kernel,
+    pub(super) kernel: Kernel,
     pub(super) reports: crate::toys::Reports,
     /// What each policy was asked for, by name.
     asked: HashMap<&'static str, Shared<Vec<u64>>>,
@@ -600,7 +600,7 @@ impl World {
     }
 
     /// [`World::started`] over a store that is not the world's.
-    async fn started_over<S>(&self, store: &Arc<S>) -> Live
+    pub(super) async fn started_over<S>(&self, store: &Arc<S>) -> Live
     where
         S: crate::Store + angzarr_ports::Purge + crate::CommitNotify + 'static,
     {
@@ -621,7 +621,7 @@ impl World {
     }
 
     /// [`World::records`] in a store that is not the world's.
-    async fn records_in<S: crate::Store>(
+    pub(super) async fn records_in<S: crate::Store>(
         &self,
         store: &S,
         (aggregate, n): (&str, u128),

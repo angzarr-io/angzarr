@@ -432,10 +432,15 @@ impl Data {
     /// so its command ids), its snapshot, and the reactors' states and the
     /// dead letters on it, never the positions on it (decision 14.68).
     ///
-    /// Each collection is changed only if it holds a row of `k`, so a purge
+    /// A stream that is deleted already keeps all of it. Each collection is
+    /// changed only if it holds a row of `k`, so a purge
     /// copies no collection it leaves as it was.
     #[cfg(feature = "purge")]
     fn purge(&mut self, k: &Key, meta: &EventMeta) -> u64 {
+        let held = self.streams.get(k).filter(|log| !log.is_empty());
+        if held.is_some_and(|log| !log.has_events_after_tombstone()) {
+            return 0;
+        }
         if self.snapshots.contains_key(k) {
             Arc::make_mut(&mut self.snapshots).remove(k);
         }
@@ -445,15 +450,11 @@ impl Data {
         if self.dead_letters.keys().any(|(on, _)| on == k) {
             Arc::make_mut(&mut self.dead_letters).retain(|(on, _), _| on != k);
         }
-        let Some(log) = self.streams.get(k) else {
+        // The stream is kept: its events after the last tombstone are
+        // deleted and a tombstone follows them, at the next sequence.
+        let Some(log) = self.streams.get(k).filter(|log| !log.is_empty()) else {
             return 0;
         };
-        // The stream is kept: its events after the last tombstone are
-        // deleted and a tombstone follows them, if any were, at the next
-        // sequence.
-        if !log.has_events_after_tombstone() {
-            return 0;
-        }
         let head = log.len() as u64;
         let streams = Arc::make_mut(&mut self.streams);
         let log = Arc::make_mut(streams.get_mut(k).expect("held above"));
