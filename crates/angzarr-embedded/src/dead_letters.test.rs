@@ -2,6 +2,7 @@
 //! one back has its handler do, and what he is told. The clock is tokio's,
 //! stopped: it moves only when every task waits.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -96,27 +97,49 @@ fn acts(logged: &Logged) -> Vec<(String, String)> {
 
 // ----------------------------------------------------------- putting back
 
-/// Why (C-1900, MANAGE-REPLAY-001): a stream with no further event waits for
-/// good once its handler failed on it. Repaired, the handler gets the event and
-/// all it missed behind it, in order; given the one alone, it would stand
-/// before the next, and nobody would know.
+/// Why (C-1159, C-1900, MANAGE-REPLAY-001, ruling 455): an operator asks for one
+/// event, and is told of that one. What the stream recorded since comes as a gap
+/// does, in order and once: with the stream's next event, or where somebody asks
+/// for it.
 #[tokio::test(start_paused = true)]
-async fn a_letter_put_back_brings_its_event_and_what_followed_it() {
-    let (view, world, letter) = failed_once([]).await;
-    let _handlers = world.running().await;
-    for which in [
-        Which::Id(id_of(&letter)),
-        Which::Handler(PROJECTOR.to_string()),
-        Which::Stream(account()),
-    ] {
-        let told = put_back(&world, &*world.store, which.clone()).await;
-        match view.handed().len() {
-            3 if matches!(which, Which::Id(_)) => assert_eq!(told, Ok(vec![handled(&letter)])),
-            // It has left, so nothing is left to put back.
-            _ => assert_eq!(told, Ok(vec![]), "{which:?}"),
+async fn a_letter_put_back_gives_its_event_alone() {
+    for by_an_event in [true, false] {
+        let (view, world, letter) = failed_once([]).await;
+        let handlers = world.running().await;
+        for which in [
+            Which::Id(id_of(&letter)),
+            Which::Handler(PROJECTOR.to_string()),
+            Which::Stream(account()),
+        ] {
+            let told = put_back(&world, &*world.store, which.clone()).await;
+            match which {
+                Which::Id(_) => assert_eq!(told, Ok(vec![handled(&letter)])),
+                // It has left, so nothing is left to put back.
+                _ => assert_eq!(told, Ok(vec![]), "{which:?}"),
+            }
+            handlers.quiet().await;
+            assert_eq!(view.handed(), [0], "it alone, once");
+            assert_eq!(world.letters(), []);
         }
-        assert_eq!(view.handed(), [0, 1, 2], "each once, in order");
-        assert_eq!(world.letters(), []);
+        if by_an_event {
+            world.commit(4).await;
+            handlers.quiet().await;
+            assert_eq!(view.handed(), [0, 1, 2, 3]);
+        } else {
+            caught_up(&world).await;
+            handlers.quiet().await;
+            assert_eq!(view.handed(), [0, 1, 2]);
+        }
+    }
+}
+
+/// The view caught up on the account.
+async fn caught_up(world: &World) {
+    let stream = Scope::Stream(account());
+    let caught = (world.kernel).catch_up(&*world.store, PROJECTOR, stream);
+    let mut caught = caught.await.expect("answered");
+    while let Some(one) = caught.next().await {
+        one.expect("caught up");
     }
 }
 
@@ -138,24 +161,64 @@ async fn a_letter_that_fails_again_is_the_same_and_says_why_now() {
     assert_ne!(after.latest, before.latest);
 }
 
+/// Why (C-1159, C-1160): an event recorded while the letter's is given again waits
+/// behind it. If that fails once more, the later one is not given either: it is one
+/// failure more of the same letter, and the stream's next event brings them all.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_came_beside_a_letter_that_fails_again_is_not_given() {
+    let (view, world, before) = failed_once([bug()]).await;
+    let handlers = world.running().await;
+    let gate = busy(&view);
+    let call = put_back(&world, &*world.store, Which::Id(id_of(&before)));
+    let told = beside(&world, &view, call, || gate.notify_one()).await;
+    failed_again(&told.expect("answered"));
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0], "no later one");
+    let after = crate::toys::one_letter(&*world.store);
+    assert_eq!((after.id, after.failures), (before.id, 2));
+
+    world.commit(5).await;
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 0, 1, 2, 3, 4]);
+    assert_eq!(world.letters(), []);
+}
+
+/// `call`, the account's fourth event recorded once `view` is at the letter's,
+/// and let go on by `goes_on`.
+async fn beside<T>(
+    world: &World,
+    view: &Scripted,
+    call: impl Future<Output = T>,
+    goes_on: impl FnOnce(),
+) -> T {
+    let beside = async {
+        // The clock moves once every task waits: the handler is at the event.
+        tokio::time::sleep(HOUR).await;
+        assert_eq!(view.handed(), [0], "in the middle of it");
+        world.commit(4).await;
+        // The event is told of before the handler goes on.
+        tokio::time::sleep(HOUR).await;
+        view.0.lock().unwrap().busy = None;
+        goes_on();
+    };
+    tokio::join!(call, beside).0
+}
+
 /// Why (MANAGE-REPLAY-001): the letter that was asked for is told as handled
-/// though the handler fails on what follows it, which is a letter of its own.
+/// though the handler fails on what waited behind it, which is a letter of its own.
 /// Told as failed again, an operator would mend what is mended.
 #[tokio::test(start_paused = true)]
 async fn a_letter_handled_is_told_so_though_a_later_event_fails() {
     let (view, world, letter) = failed_once([]).await;
-    let _handlers = world.running().await;
+    let handlers = world.running().await;
     let gate = busy(&view);
     let call = put_back(&world, &*world.store, Which::Id(id_of(&letter)));
-    let later = async {
-        // The clock moves once every task waits: the handler is at the event.
-        tokio::time::sleep(HOUR).await;
+    let told = beside(&world, &view, call, || {
         view.0.lock().unwrap().failures.push_back(bug());
-        view.0.lock().unwrap().busy = None;
         gate.notify_one();
-    };
-    let (told, ()) = tokio::join!(call, later);
-    assert_eq!(told, Ok(vec![handled(&letter)]));
+    });
+    assert_eq!(told.await, Ok(vec![handled(&letter)]));
+    handlers.quiet().await;
     let next = crate::toys::one_letter(&*world.store);
     assert_eq!(next.event.plain_sequence(), 1);
     assert_ne!(next.id, letter.id);
@@ -170,24 +233,17 @@ async fn a_letter_put_back_beside_the_next_event_hands_each_once_in_order() {
     let handlers = world.running().await;
     let gate = busy(&view);
     let call = put_back(&world, &*world.store, Which::Id(id_of(&letter)));
-    let beside = async {
-        tokio::time::sleep(HOUR).await;
-        assert_eq!(view.handed(), [0], "in the middle of it");
-        world.commit(4).await;
-        view.0.lock().unwrap().busy = None;
-        gate.notify_one();
-    };
-    let (told, ()) = tokio::join!(call, beside);
+    let told = beside(&world, &view, call, || gate.notify_one()).await;
     assert_eq!(told, Ok(vec![handled(&letter)]));
     handlers.quiet().await;
     assert_eq!(view.handed(), [0, 1, 2, 3]);
 }
 
-/// Why (C-1159): once its event is handled a letter is gone, and nothing else
-/// says that the later events are owed. Were they to end with the operator who
-/// put it back, nobody would ever know of them. No further letter is put back.
+/// Why (C-1159, C-1903): an operator can leave in the middle. The event in hand is
+/// handled all the same, or it would be done and not saved; no further letter is
+/// put back, and the log says that it was not waited for.
 #[tokio::test(start_paused = true)]
-async fn what_followed_a_letter_is_handled_though_the_operator_leaves() {
+async fn the_event_in_hand_is_handled_though_the_operator_leaves() {
     let (view, world, letter) = failed_once([]).await;
     let handlers = world.running().await;
     let gate = busy(&view);
@@ -199,37 +255,11 @@ async fn what_followed_a_letter_is_handled_though_the_operator_leaves() {
     view.0.lock().unwrap().busy = None;
     gate.notify_one();
     handlers.quiet().await;
-    assert_eq!(view.handed(), [0, 1, 2]);
+    assert_eq!(view.handed(), [0]);
+    assert_eq!(world.position(PROJECTOR), 1);
+    assert_eq!(world.letters(), []);
     let said = format!("dead letter {}", letter.id.0);
     assert_eq!(acts(&logged), [(said, "not_done: 1".to_string())]);
-}
-
-/// Why (MANAGE-REPLAY-001): the letter's event is handled and what the next one
-/// needs is away. The operator has to hear of both: asked for again, the letter
-/// is not found, and nobody could tell him that it was handled.
-#[tokio::test(start_paused = true)]
-async fn a_letter_handled_is_told_so_before_what_is_away_for_the_next_event() {
-    let (_, world, letter) = failed_once([]).await;
-    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
-    let _handlers = world.running_over(&store).await;
-    let logged = Logged::new();
-    let call = async {
-        let which = Some(Which::Id(id_of(&letter)));
-        let mut asked = world.kernel.put_back(&*world.store, which).await;
-        let asked = asked.as_mut().expect("answered");
-        let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
-        let lost = crate::StoreError::Lost { cause: gone };
-        let faults = std::iter::repeat_n(Fault::Error(lost), 2);
-        store.fail([Fault::Sound].into_iter().chain(faults));
-        assert_eq!(asked.next().await, Some(Ok(handled(&letter))));
-        let ended = asked.next().await.expect("why").expect_err("away");
-        assert_eq!(ended.key, "ANGZARR_REASON_STORE_LOST");
-        assert!(asked.next().await.is_none(), "it has ended");
-    };
-    logged.during(call).await;
-    let said = format!("dead letter {}", letter.id.0);
-    let outcome = "ANGZARR_REASON_STORE_LOST, handled: 1".to_string();
-    assert_eq!(acts(&logged), [(said, outcome)]);
 }
 
 /// Why: a letter that its stream's next event, or another operator, took off
@@ -247,7 +277,7 @@ async fn a_letter_handled_since_the_call_began_is_told_as_handled() {
     let one = first.next().await.expect("one");
     assert_eq!(one, Ok(handled(&letter)));
     assert!(first.next().await.is_none());
-    assert_eq!(view.handed(), [0, 1, 2], "nothing twice");
+    assert_eq!(view.handed(), [0], "not twice");
 }
 
 /// Why (MANAGE-REPLAY-001): the same where what the stream's next event needs is
@@ -255,29 +285,29 @@ async fn a_letter_handled_since_the_call_began_is_told_as_handled() {
 /// operator could ask nobody again what became of it.
 #[tokio::test(start_paused = true)]
 async fn a_letter_handled_meanwhile_is_told_so_though_the_next_event_is_held() {
-    let (_, world, letter) = failed_once([]).await;
+    let (view, world, letter) = failed_once([]).await;
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     let _handlers = world.running_over(&store).await;
+    let which = Some(Which::Id(id_of(&letter)));
+    let mut waits = world.kernel.put_back(&*world.store, which).await;
+    let waits = waits.as_mut().expect("answered");
     let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
     let lost = crate::StoreError::Lost { cause: gone };
     let faults = std::iter::repeat_n(Fault::Error(lost), 9);
     store.fail([Fault::Sound].into_iter().chain(faults));
-    let which = || Some(Which::Id(id_of(&letter)));
-    let mut waits = world.kernel.put_back(&*world.store, which()).await;
-    let waits = waits.as_mut().expect("answered");
-    let mut first = world.kernel.put_back(&*world.store, which()).await;
-    let first = first.as_mut().expect("answered");
-    assert_eq!(first.next().await, Some(Ok(handled(&letter))));
-    first.next().await.expect("why").expect_err("away");
+    world.commit(4).await;
+    // The clock moves once every task waits: the stream is held.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(view.handed(), [0, 1], "at the next one");
     assert_eq!(waits.next().await, Some(Ok(handled(&letter))));
 }
 
-/// Why (C-1900): who told of the events behind a letter was answered under it.
-/// Once a catch-up clears it nothing stands for them, so they are the stream's
-/// to its end, whether its operator leaves or what the next one needs is away:
-/// else they would wait for an event that may never come, and no list show them.
+/// Why (MANAGE-BACKFILL-001, ruling 455): a catch-up asks for one event after the
+/// other, over a letter as over any. It ends with its caller, or with what the
+/// next event needs being away, and what is done stays done: the rest is the
+/// stream's next event's, or the next catch-up's.
 #[tokio::test(start_paused = true)]
-async fn a_catch_up_that_clears_a_letter_leaves_nothing_behind_it() {
+async fn a_catch_up_that_clears_a_letter_ends_with_its_caller() {
     for leaves in [true, false] {
         let (view, world, _) = failed_once([]).await;
         let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
@@ -301,40 +331,14 @@ async fn a_catch_up_that_clears_a_letter_leaves_nothing_behind_it() {
             caught.next().await.expect("why").expect_err("away");
         }
         handlers.quiet().await;
-        assert_eq!(world.position(PROJECTOR), 3, "leaves: {leaves}");
         assert_eq!(world.letters(), []);
+        assert_eq!(view.handed()[0], 0);
+        if leaves {
+            assert_eq!((view.handed(), world.position(PROJECTOR)), (vec![0], 1));
+        }
+        caught_up(&world).await;
+        assert_eq!(world.position(PROJECTOR), 3, "leaves: {leaves}");
     }
-}
-
-/// Why (C-1900): the same of a letter that came while the catch-up ran: a long
-/// one meets the turns that the stream's new events bring.
-#[tokio::test(start_paused = true)]
-async fn a_catch_up_sees_a_letter_that_came_since_it_began() {
-    let view = Scripted::default();
-    let world = World::projecting(&view);
-    for n in 1..=3 {
-        world.commit(n).await;
-    }
-    let handlers = world.running().await;
-    let store = FaultyStore::new(Arc::clone(&world.store));
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let (shut, at) = (view.clone(), Arc::clone(&gate));
-    store.before_nth(At::Letters, 2, move |store| {
-        failed_on(store, 1);
-        shut.0.lock().unwrap().busy = Some(at);
-    });
-    let stream = Scope::Stream(account());
-    let caught = (world.kernel).catch_up(&store, PROJECTOR, stream).await;
-    let mut caught = caught.expect("answered");
-    let waited = tokio::time::timeout(HOUR, caught.next()).await;
-    assert!(waited.is_err(), "it is at the letter's");
-    assert_eq!(view.handed(), [0, 1]);
-    drop(caught);
-    view.0.lock().unwrap().busy = None;
-    gate.notify_one();
-    handlers.quiet().await;
-    assert_eq!(view.handed(), [0, 1, 2]);
-    assert_eq!(world.letters(), []);
 }
 
 /// Why (C-1153): a handler renamed or removed leaves its letters. Answered as
@@ -538,8 +542,7 @@ async fn a_letter_whose_event_was_deleted_once_handled_is_told_as_handled() {
     let which = Some(Which::Id(id_of(&letter)));
     let mut asked = world.kernel.put_back(&store, which).await;
     let asked = asked.as_mut().expect("answered");
-    // The first is of the stream's head, the next of the event once handled.
-    store.before_nth(At::Read, 2, |store| {
+    store.before(At::Read, |store| {
         deleted(store);
         // Its handler goes on by itself meanwhile.
         let at = crate::toys::position(&**store, PROJECTOR, &account());
