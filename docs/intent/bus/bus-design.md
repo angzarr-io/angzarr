@@ -30,7 +30,8 @@ arrives is later than the one the handler needs next. Reading it for every event
 events grow.
 
 There is no central bus process. Each handler's coordinator does this for its own handler. It keeps the handler's position,
-suspensions and dead letters in a local store of its own, which is not the event store:
+suspensions and dead letters in a local store of its own. That is another role than the event store's, though in one program both may
+be tables of one database:
 
 ```mermaid
 flowchart LR
