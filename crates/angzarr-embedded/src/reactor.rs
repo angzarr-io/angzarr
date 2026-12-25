@@ -229,15 +229,18 @@ fn trigger_key(book: Option<&EventBook>, name: &str) -> Option<Uuid> {
 }
 
 /// The refusal's stable key for reactor `name` (reactors.md §5;
-/// [`ids::callback_key`]): of the command that came back, and of how.
+/// [`ids::callback_key`]): of the command that came back, and of where its
+/// target was found if it had moved.
 fn refusal_key(refused: &RefusedCommand, name: &str) -> Option<Uuid> {
     let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
     let command_id = page.and_then(|page| page.command_id.as_ref())?;
-    let back = match refused.answer {
-        Some(refused_command::Answer::Moved(_)) => ids::SentBack::Moved,
-        _ => ids::SentBack::Refused,
+    let found_at = match &refused.answer {
+        Some(refused_command::Answer::Moved(moved)) => {
+            Some(moved.actual.unwrap_or_default().sequence)
+        }
+        _ => None,
     };
-    ids::callback_key(command_id, back, name).ok()
+    ids::callback_key(command_id, found_at, name).ok()
 }
 
 /// Reactor `component`'s answer of `verdict`, one it may not give

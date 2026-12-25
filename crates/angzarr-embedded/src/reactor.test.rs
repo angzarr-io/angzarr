@@ -780,8 +780,7 @@ async fn a_refusal_is_verdicted_before_its_effect() {
     let compensated = || (booker.seen().iter()).any(|seen| matches!(seen, Seen::Compensated(..)));
     served(&store, &kernel, live, compensated).await;
     let refused = reaction(0).expect("the refused command's id");
-    let refusal_key =
-        crate::ids::callback_key(&refused, crate::ids::SentBack::Refused, BOOKER).ok();
+    let refusal_key = crate::ids::callback_key(&refused, None, BOOKER).ok();
     assert_eq!(
         booker.seen(),
         [

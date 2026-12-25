@@ -309,41 +309,46 @@ pub fn callback_output_id(
     component: &str,
     output: Placed<'_>,
 ) -> Result<v1::Uuid, UuidError> {
-    callback_id(command, back, component, Some(output))
+    let mut name = callback_name(command, component)?;
+    output.named(&mut name)?;
+    if back == SentBack::Moved {
+        netstring(&mut name, MOVED);
+    }
+    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
 
-/// The stable key of the command `command`'s coming back, as `back` says, for
-/// the reactor named `component` (`ReactorRefusal.key`):
-/// [`callback_output_id`]'s name with no output, so it never equals the id of
-/// anything it sends.
+/// The stable key of the command `command`'s coming back, for the reactor named
+/// `component` (`ReactorRefusal.key`): [`callback_output_id`]'s name with no
+/// output, and, where its target had moved, the sequence it was `found_at`
+/// (decimal) after `moved`: each move of one command is another question (ruling
+/// 439). Two netstrings or four, the third `moved` where a [`trigger_key`]'s is
+/// a number: it never equals the id of anything the reactor sends, nor the key
+/// of an event.
 ///
 /// Refuses what [`callback_output_id`] refuses.
 pub fn callback_key(
     command: &v1::Uuid,
-    back: SentBack,
+    found_at: Option<u64>,
     component: &str,
 ) -> Result<v1::Uuid, UuidError> {
-    callback_id(command, back, component, None)
+    let mut name = callback_name(command, component)?;
+    if let Some(at) = found_at {
+        netstring(&mut name, MOVED);
+        netstring(&mut name, at.to_string().as_bytes());
+    }
+    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
 }
 
-/// [`callback_output_id`], or [`callback_key`] with no `output`.
-fn callback_id(
-    command: &v1::Uuid,
-    back: SentBack,
-    component: &str,
-    output: Option<Placed<'_>>,
-) -> Result<v1::Uuid, UuidError> {
+/// What the name of a command whose target had moved says.
+const MOVED: &[u8] = b"moved";
+
+/// What the names of [`callback_output_id`] and [`callback_key`] begin with.
+fn callback_name(command: &v1::Uuid, component: &str) -> Result<Vec<u8>, UuidError> {
     if component.is_empty() {
         return Err(UuidError::EmptyComponent);
     }
     let mut name = Vec::new();
     netstring(&mut name, canonical(command)?.as_bytes());
     netstring(&mut name, component.as_bytes());
-    if let Some(output) = output {
-        output.named(&mut name)?;
-    }
-    if back == SentBack::Moved {
-        netstring(&mut name, b"moved");
-    }
-    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+    Ok(name)
 }

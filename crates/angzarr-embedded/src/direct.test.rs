@@ -243,6 +243,8 @@ pub(super) struct Rule {
     reactor: bool,
     /// How often its verdict was asked.
     pub(super) verdicts: Shared<u32>,
+    /// The key of each command that came back to it, as a reactor.
+    keys: Shared<Vec<Uuid>>,
 }
 
 /// How a handler's own code fails on an event.
@@ -284,6 +286,7 @@ impl Rule {
             fails_told: Shared::default(),
             reactor: false,
             verdicts: Shared::default(),
+            keys: Shared::default(),
         }
     }
 
@@ -392,6 +395,8 @@ impl cpb::ReactorService for Rule {
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
     {
+        let key = req.key.clone().expect("a key");
+        self.keys.lock().unwrap().push(key);
         let refused = req.refusal.as_ref().expect("the refused command");
         Box::pin(std::future::ready(self.told(refused)))
     }
@@ -1137,6 +1142,46 @@ async fn what_stands_beside_a_command_sent_again_is_never_lost() {
         assert_eq!(world.recorded("stock", 7), [10], "{cut:?}");
         assert_eq!(world.stands_at(1), 2, "{cut:?}");
     }
+}
+
+/// Why (ruling 439, reactors.md): a reactor remembers by its key what it has
+/// done outside, and answers a key it knows with what it answered then. Each
+/// move of a target is another question: under one key for all, the reactor
+/// would answer the second as the first, with a sequence long passed, for ever.
+/// The same move told again, because the event was handed again, is the same
+/// question, and must not run the effect twice.
+#[tokio::test(start_paused = true)]
+async fn each_move_of_a_reactors_target_has_a_key_of_its_own_and_keeps_it() {
+    let moving = Moving::new();
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+        10 => vec![hold(0)],
+        _ => Vec::new(),
+    });
+    let (moves, asked) = (moving.moves(2), Shared::<u32>::default());
+    let rule = rule.reactor().refused(move |refused| {
+        let mut asked = asked.lock().unwrap();
+        *asked += 1;
+        // The stock moves on once the event is handled again.
+        if *asked == 2 {
+            moves();
+        }
+        vec![hold(told(refused).1), notes("stock", 8, 99)]
+    });
+    let keys = Arc::clone(&rule.keys);
+    let world = moving.holds(World::of([rule]));
+    world.records("stock", 7, 1).await;
+    world.desk.answers(&cover("stock", 8), [Does::Away]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    world.records("order", 1, 11).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 7), [1, 2, 10]);
+    let keys = keys.lock().unwrap();
+    assert_eq!(keys.len(), 3, "at 1, at 1 again, at 2");
+    assert_eq!(keys[0], keys[1], "the same move");
+    assert_ne!(keys[1], keys[2], "another move");
 }
 
 /// Why (rulings 248 and 439): in one round a policy answers with a fact first,
