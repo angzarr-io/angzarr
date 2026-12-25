@@ -125,7 +125,8 @@ sent.
 
 **We prefer builders where a language has no named arguments.** Every value then stands beside its name, so two of the
 same type cannot be swapped unseen, and a message's fields may be reordered. A language with named arguments, such as
-Python or C#, uses those instead.
+Python or C#, uses those instead. The generator serves many languages, and so a call names the same fields in each of
+them, in the form that is usual there.
 
 **The answer.** A command's answer is accepted, with its events, or refused, with one of the
 refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
