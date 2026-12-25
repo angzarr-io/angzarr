@@ -709,7 +709,8 @@ fn stamped(
     outputs: Vec<(Cover, OutputBody)>,
     id: impl Fn(Placed<'_>) -> Option<Uuid>,
 ) -> Vec<Order> {
-    let correlation_id = trigger_meta.correlation_id.clone().unwrap_or_default();
+    // Absent of a trigger with no meta, a purge's: the message's own id then.
+    let correlation_id = &trigger_meta.correlation_id;
     let produced = Produced {
         causation: Some(trigger.clone()),
         component: policy.to_string(),
@@ -719,7 +720,7 @@ fn stamped(
     (outputs.into_iter())
         .map(|(cover, body)| {
             let id = places.next(&cover, &body, &id);
-            let correlation_id = Some(correlation_id.clone());
+            let correlation_id = correlation_id.clone();
             let input = match body {
                 OutputBody::Command(payload, expected_sequence) => Input::Command(CommandBook {
                     cover: Some(cover),

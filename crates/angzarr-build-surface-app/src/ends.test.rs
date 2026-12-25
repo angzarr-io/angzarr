@@ -212,3 +212,54 @@ fn a_function_nobody_wrote_leaves_the_delete_or_the_end_as_its_dead_letter() {
         assert_eq!(of.position(), 1, "{over:?} waits");
     }
 }
+
+/// A policy that holds one cent more when the buy-in it follows is deleted.
+#[derive(Clone, Debug, Default)]
+struct Settling;
+
+impl BuyInWalletPolicy for Settling {
+    fn buy_in_started(
+        &self,
+        _event: &BuyInStarted,
+        _ctx: &PolicyContext,
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        Ok(Outputs::new())
+    }
+
+    fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        let wallet = Uuid::from_bytes([0x0b; 16]);
+        Ok(Outputs::new().send(Hold { cents: 1, wallet }))
+    }
+
+    fn refused(
+        &self,
+        _command: BuyInWalletPolicyCommand,
+        _refusal: BuyInWalletPolicyRefusal,
+        _ctx: &Refused,
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        Err(Bug::new("surface-untranslated"))
+    }
+}
+
+/// Why (C-2280, C-1728): a policy tells another stream of a delete by a
+/// message. The mark that a purge leaves has no correlation, and a message
+/// sent because of it was refused as malformed: the other stream was never
+/// told. It has the correlation of any message that was given none, its id.
+#[test]
+fn a_message_sent_because_of_a_delete_is_recorded() {
+    let of = OfPolicy::over(Settling, Over::Deleted);
+    assert_eq!(letters(&of.store), []);
+    assert_eq!(of.position(), 2, "past the delete");
+    let wallet = Cover {
+        aggregate: "wallet".to_string(),
+        root: Some(Uuid::from_bytes([0x0b; 16])),
+        edition: None,
+    };
+    let last = pages(&of.store, &wallet).unwrap().pop().unwrap();
+    let recorded = angzarr_embedded::angzarr_router::page_event(&last).cloned();
+    assert_eq!(recorded, Some(any(Held { cents: 1 })));
+    let meta = last.meta.expect("its meta");
+    let cause = meta.causation.as_ref().and_then(|cause| cause.input_id());
+    assert!(cause.is_some());
+    assert_eq!(meta.correlation_id.as_ref(), cause);
+}
