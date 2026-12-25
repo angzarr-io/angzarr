@@ -144,7 +144,7 @@ A process answers two questions of whatever supervises it, by gRPC's standard he
 | Two ports in the supplied program *(planned)* | One port for everything; a check of its own | A network rule can tell ports apart, but not calls. The cost: one more setting. Whoever reaches management may do all of it; a finer check needs a program of your own. |
 
 ## Relies on
-- **Bus**: "How it works", "Two cases to know", "A call given up", "A caller who waits", "Stops and crashes"; BUS-RUN-001 to -003, -005, BUS-FEED-003, BUS-STUCK-002, -003, BUS-CALL-001, -002.
+- **Bus**: "How it works", "Two cases to know", "A call given up", "A caller who waits", "Stops and crashes"; BUS-RUN-001 to -003, -005, BUS-FEED-003, -004, BUS-STUCK-002, -003, BUS-CALL-001, -002.
 - **Aggregates**: "Repeats and conflicts", AGG-REPEAT-001, for ids; "State, snapshots and old events", AGG-STATE-002, for translating.
 - **Handlers**: "Publishing"; "Deletes, ends and shreds", which the logic is told of.
 - **Store**: "A store from another release", STORE-OPEN-002; "When the store fails", STORE-FAIL-001, -002.

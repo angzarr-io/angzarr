@@ -164,7 +164,7 @@ set a start time (Bus).
 last event, in place of the events it had not reached. What angzarr kept for the handler goes with the stream, in the same
 write (Store). If it is kept in another store, it goes when the handler's coordinator hears of the delete. Until then an older event
 may still be given, and a lookup answered; afterwards nothing. An answer that is still being made is sent all the
-same, since its event did happen, but not a delete in it. The cost: a message can take effect for a stream that is gone, until
+same, since its event did happen, but not a delete in it; and a refusal of it is told as always. The cost: a message can take effect for a stream that is gone, until
 the handler's answer to the delete undoes it.
 
 **Sending a delete** is declared like any message. It may be of the stream that the handler answers, a policy's too. It is sent
