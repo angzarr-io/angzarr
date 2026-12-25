@@ -139,10 +139,10 @@ impl Kernel {
             let Some(last) = last else {
                 return Ok(Outcome::NoSuchStream(NoSuchStream {}));
             };
-            if tombstone::is(&last) {
-                return Ok(Outcome::Deleted(Deleted::default()));
-            }
-            if expected.is_some_and(|expected| expected != head) {
+            // Then the store is asked all the same: it changes nothing, and
+            // removes what a reader kept it from removing (`Purge::purge`).
+            let already = tombstone::is(&last);
+            if !already && expected.is_some_and(|expected| expected != head) {
                 let next_sequence = Some(Sequence::at(head));
                 return Ok(Outcome::MovedOn(MovedOn { next_sequence }));
             }
@@ -157,6 +157,9 @@ impl Kernel {
             match refused.first() {
                 StoreError::Conflict { .. } => {
                     self.overtaken(stream, &refused, &mut tries).await?;
+                }
+                StoreError::PurgeNotEnabled if already => {
+                    return Ok(Outcome::Deleted(Deleted::default()));
                 }
                 StoreError::PurgeNotEnabled => return Err(not_enabled(stream)),
                 _ => return Err(KernelError::Store(refused)),
@@ -409,7 +412,9 @@ impl Run<'_> {
     }
 
     /// `delete`, tried a few times under its one id: done once its stream is
-    /// deleted, and if there is none.
+    /// deleted, and if there is none. An accepted cost: no mark is left where
+    /// there was no stream, so the event handed again deletes one that was made
+    /// since.
     async fn delete_sent<S: Store + Purge>(
         &self,
         port: &mut StorePort<'_, S>,

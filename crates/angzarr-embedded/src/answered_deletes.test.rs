@@ -701,6 +701,50 @@ mod on_sqlite {
         };
         assert!(tombstone::is(mark));
     }
+
+    /// Why (STORE-DELETE-001): whoever reads the file at the instant of a delete
+    /// keeps the log from being emptied, and what was deleted stands in it. The
+    /// person who asks for the delete again, once the reader has left, is
+    /// answered that it is deleted: then its bytes are gone too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delete_asked_for_again_empties_the_log_that_a_reader_kept() {
+        use angzarr_ports::{ReadStore as _, ReadUnit as _};
+        use file_system::Fs as _;
+        let file = database();
+        let store = opened(&file).await;
+        let world = World::of([]);
+        world.records_in(&*store, ("order", 1), 10).await;
+        let order = cover("order", 1);
+        let request = DeleteStreamRequest {
+            stream: Some(order.clone()),
+            request_id: Some(crate::toys::root(7)),
+            ..DeleteStreamRequest::default()
+        };
+        let asked = async || {
+            let answer = world.kernel.delete_stream(&*store, &request).await;
+            answer.expect("answered").outcome
+        };
+        // The real filesystem: the file is a TestFile's, on the disk.
+        let dir = file.parent().expect("a directory");
+        let disk = file_system::Os::new(os::host(), dir).expect("the disk");
+        let logged = || {
+            let mut log = file.as_os_str().to_owned();
+            log.push("-wal");
+            let log = disk.metadata(std::path::Path::new(&log));
+            log.expect("the log").len
+        };
+        let readers = open(&file).await;
+        let mut reader = readers.begin_read().await.expect("begun");
+        reader.head(sref(&order)).await.expect("read");
+        assert!(matches!(asked().await, Some(Outcome::Deleted(_))));
+        assert!(logged() > 0, "the reader keeps it");
+        let left = stored(&store, &order).await;
+        drop(reader);
+        drop(readers);
+        assert!(matches!(asked().await, Some(Outcome::Deleted(_))));
+        assert_eq!(logged(), 0);
+        assert_eq!(stored(&store, &order).await, left);
+    }
 }
 
 // ------------------------------------------------------- a stream elsewhere

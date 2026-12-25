@@ -206,7 +206,8 @@ impl<'w> Waited<'w> {
     /// It has not applied `book` if the stream was deleted first, whatever it
     /// makes of the delete: `gone` says whether it was, asked where the projector
     /// is past more than `book` and nobody saw what it was handed, and where it
-    /// failed.
+    /// failed. An accepted cost: a projector that had handled `book` before the
+    /// delete is then answered for as one that had not.
     pub(crate) async fn asked(
         &mut self,
         name: &str,
