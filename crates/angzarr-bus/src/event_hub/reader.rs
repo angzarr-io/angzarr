@@ -47,7 +47,7 @@ pub(super) struct Reader<H, S> {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Through {
     pub(super) head: u64,
-    /// These and no more, one at a time ([`Hub::backfill`](super::Hub::backfill)):
+    /// The next of these and no more ([`Hub::backfill`](super::Hub::backfill)):
     /// the call tells nobody of its stream, so nothing is owed for it.
     pub(super) only: bool,
 }
@@ -309,14 +309,15 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     }
 
     /// Turns of `stream` until what its `task` asks is handled, or one ends
-    /// otherwise. Each reads the store, for whoever asks is owed the rest too.
+    /// otherwise; an operator's is one turn. Each reads the store, for whoever
+    /// asks is owed the rest too.
     async fn through(&self, stream: &StreamKey, task: &Task) -> Stepped<H::Answer> {
         let mut answered = None;
         loop {
             let (ended, answer) = self.turn(stream, task, None).await;
             answered = answer.or(answered);
             match ended {
-                Ended::At { next, .. } if !task.answered(next) => {}
+                Ended::At { next, .. } if !task.only() && !task.answered(next) => {}
                 _ => return (ended, answered),
             }
         }

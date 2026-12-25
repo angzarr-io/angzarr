@@ -388,12 +388,13 @@ impl<H: Handler> Hub<H> {
         self.ask(stream, Through { head, only: false }, deadline)
     }
 
-    /// [`Hub::call`] for an operator who catches a handler up: it is handed the
-    /// events of `stream` below `head`, one at a time, and nothing is owed for
-    /// it. So an operator who leaves ends his backfill with the event in hand,
-    /// which is finished, and one whose handler needs what is away hears so and
-    /// asks again. Whatever else told of the stream has it handled to its end
-    /// all the same.
+    /// [`Hub::call`] for an operator who catches a handler up: it is handed one
+    /// event of `stream`, the one at its position, unless it is past the one at
+    /// `sequence`, and nothing is owed for it. [`Turned::To`] says where it is
+    /// then, and he asks again until that is far enough. So an operator who
+    /// leaves ends his backfill with the event in hand, which is finished, and
+    /// one whose handler needs what is away hears so and asks again. Whatever
+    /// else told of the stream has it handled to its end all the same.
     ///
     /// # Errors
     ///
@@ -401,8 +402,9 @@ impl<H: Handler> Hub<H> {
     pub fn backfill(
         &self,
         stream: &StreamKey,
-        head: u64,
+        sequence: u64,
     ) -> BoxFuture<'static, Result<Called<H::Answer>, CodedError>> {
+        let head = sequence.saturating_add(1);
         self.ask(stream, Through { head, only: true }, Deadline::NONE)
     }
 

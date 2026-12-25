@@ -616,11 +616,11 @@ fn a_backfill_ends_with_its_operator_after_the_event_in_hand() {
         let hub = world.start_fed(1);
         world.disk.commit(1, 4);
         let open = world.ledger.waits_on(1);
-        let mut leaves = hub.backfill(&key(1), 1);
+        let mut leaves = hub.backfill(&key(1), 0);
         assert!(at_once(&mut leaves).is_none());
         world.run();
         // Another who asks for the same event while it is handled.
-        let same = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+        let same = world.pool.spawn_watched(hub.backfill(&key(1), 0));
         drop(leaves);
         world.run();
         drop(open);
@@ -629,10 +629,32 @@ fn a_backfill_ends_with_its_operator_after_the_event_in_hand() {
         assert_eq!(world.disk.position(1), 1, "it counts as handled");
         assert_eq!(answer(&same).turned, Turned::To { next: 1 });
 
-        let more = world.finish(hub.backfill(&key(1), 3));
-        assert_eq!(more.map(|called| called.turned), Ok(Turned::To { next: 3 }));
+        for (sequence, next) in [(1, 2), (2, 3)] {
+            let more = world.finish(hub.backfill(&key(1), sequence));
+            assert_eq!(more.map(|called| called.turned), Ok(Turned::To { next }));
+        }
         assert_eq!(world.ledger.books_of(1), [vec![0], vec![1], vec![2]]);
     }
+}
+
+/// Why: a call is one event of the handler's, wherever that is. One that ran on
+/// to an event far ahead would go on for nobody once its operator has left, and
+/// a stop would wait for it.
+#[test]
+fn a_backfill_hands_one_event_however_far_the_one_asked_for() {
+    let mut world = World::one_a_call();
+    let hub = world.start_fed(1);
+    world.disk.commit(1, 4);
+    let went = world.finish(hub.backfill(&key(1), 3));
+    assert_eq!(went.map(|called| called.turned), Ok(Turned::To { next: 1 }));
+    let open = world.ledger.waits_on(1);
+    let mut leaves = hub.backfill(&key(1), 3);
+    assert!(at_once(&mut leaves).is_none());
+    world.run();
+    drop(leaves);
+    drop(open);
+    world.run();
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![1]]);
 }
 
 /// Why: the bound is the operator's own. A commit, or whoever else tells of the
@@ -651,7 +673,7 @@ fn a_backfill_bounds_nobody_else() {
             drop(hub.tell(&key(1), 1));
         }
         let open = world.ledger.waits_on(1);
-        let asked = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+        let asked = world.pool.spawn_watched(hub.backfill(&key(1), 0));
         world.run();
         drop(shut);
         world.run();
@@ -674,7 +696,7 @@ fn a_backfill_that_finds_what_it_needs_away_leaves_nothing_owed() {
     let hub = world.start_fed(1);
     world.disk.commit(1, 2);
     world.ledger.next_on(1, Does::Away("busy"));
-    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 0));
     world.run();
     assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
     let busy = (Some(0), "busy".to_string(), 1);
@@ -695,7 +717,7 @@ fn a_backfill_that_finds_what_it_needs_away_holds_what_others_are_owed() {
     world.run();
     world.ledger.next_on(1, Does::Away("busy"));
     world.disk.commit(1, 2);
-    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 0));
     world.run();
     drop(shut);
     world.run();

@@ -333,7 +333,7 @@ async fn handed(
 ) -> Result<Option<Turned>, CodedError> {
     let (mut at, mut last) = (from, None);
     while at < head {
-        let turned = runs.backfill(stream, at + 1).await?.turned;
+        let turned = runs.backfill(stream, at).await?.turned;
         let turned = ended(name, turned)?;
         let Turned::To { next } = turned else {
             return Ok(Some(turned));
