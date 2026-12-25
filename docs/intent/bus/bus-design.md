@@ -25,43 +25,51 @@ rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]`, `[in
 ## How it works
 
 **The idea.** The bus pushes events to a handler: in each stream one at a time, and the next only when the last one is
-handled. It keeps no queue of events. The store holds them, and the handler has a position in each stream. The bus is
-only told "something is new in this stream"; it looks where the handler stands, and gives it what comes next.
+handled. An event comes with its message, and the handler is given that. The event store is read only for a **gap**: when the message that
+arrives is later than the one the handler needs next. Reading it for every event would swamp the store as handlers and
+events grow.
 
-There is no central bus process. Each handler's coordinator does this for its own handler:
+There is no central bus process. Each handler's coordinator does this for its own handler. It keeps the handler's position,
+suspensions and dead letters in a local store of its own, which is not the event store:
 
 ```mermaid
 flowchart LR
-  store[(Event store)] -->|"1: something is new in order-1"| co["Coordinator,<br/>at work on order-1"]
-  pos[("Handler's records")] -->|"2: the position"| co
-  store -->|"3: the events after it"| co
+  bus["Bus"] -->|"1: event 5 of order-1"| co["Handler's coordinator"]
+  pos[("Coordinator's<br/>local store")] -->|"2: position, suspended or not"| co
+  store[("Event store")] -.->|"3: only for a gap"| co
   co -->|"4: one event"| handler[Handler]
   handler -->|"5: its answer"| co
   co -->|"6: the new position"| pos
 ```
 
-1. **A stream has something new**, and the coordinator is told so.
-2. It takes up that stream, and reads the handler's **position** in it. It works on a stream only once at a time, and on many
-   streams side by side.
-3. It reads the events after the position.
-4. It gives the handler the **first** of them.
+1. **An event arrives.** The coordinator works on a stream only once at a time, and on many streams side by side.
+2. It reads the handler's **position** in that stream, and whether the handler is suspended there. It does so every time, from its local
+   store, since several consumers may share the work of one handler.
+3. It compares the event with the position:
+   - it is the next one: go on;
+   - the handler is past it: a repeat, which is answered as done and not given again;
+   - it is later than the next one: a gap. The missing events are read from the event store and go first.
+4. It gives the handler the event.
 5. The handler answers: a change to its read model, or messages. The messages are sent, and their targets answer.
-6. The event is **handled**, and the new position is saved. If there are more events, it goes on at 4. If not, it
-   leaves the stream.
+6. The event is **handled**, and the new position is saved.
 
-**An example.** A projector stands at sequence 4 of order-1. Events 5 and 6 are recorded, one just after the other. The
-coordinator gives event 5, saves position 5, gives event 6, saves position 6, and is
-done. If event 5 fails, it goes on the DLQ, the position stays at 4, and event 6 is not given. When event 7 is recorded,
-the coordinator begins with event 5.
+**An example.** A projector stands at sequence 4 of order-1. Event 5 arrives and is given. Events 6 and 7 are recorded meanwhile, and the
+bus holds them. Event 5 is handled, then 6 and 7 follow, and the event store was not read at all. Had event 5 failed, it would go on
+the DLQ, the position would stay at 4, and 6 and 7 would not be given. When event 8 arrives, the coordinator sees the gap, reads 5 to 7
+from the event store, and gives 5, 6, 7 and 8.
 
 Everything else on this page is one of four questions about this loop: what sets it going, what the handler
 is given, what happens when step 4 or 5 fails, and what is left when the process stops.
 
 ### What sets it going
-A commit in the same process, a gRPC message from the process that has the store, a message from a broker, or an
-operator's replay or backfill. All say the same: look at this stream. None is
-trusted to say where the handler stands; the position does. So a hint that comes twice, late or out of order does no
-harm. One that comes while the stream is being worked on is remembered, in memory only.
+A commit in the same process, a gRPC message from the process that has the store, or a message from a broker, each with its
+events; or an operator's replay or backfill. None is
+trusted to say where the handler stands; the position does. So an event that comes twice, late or out of order does no
+harm.
+
+**While the handler is busy** with a stream, that stream's later events stay with the bus. A broker keeps them itself, and
+angzarr holds no copy. The in-process bus keeps them in memory, up to a limit; past it, it drops them, and they are read later as a
+gap. It lets go of them too when the event before them goes on the DLQ `[proposed]`. Nothing is saved for them, since the event store has them.
 
 A **caller who waits** for a handler has that stream taken up next (below).
 
@@ -78,14 +86,11 @@ time**, a fixed date, the same at every start; then a stream begins at the first
 **When it counts as handled.** The handler has answered, and each message it sent was answered by its target, a
 delete too. So a later event's message cannot overtake an earlier one's. After each event the coordinator sees
 to a caller who waits for that stream, if there is one. If something else moved the position meanwhile, the answer is not saved, and the
-coordinator reads again.
+coordinator looks at the position again.
 
-**A short cut** `[proposed]`. An event often arrives with its content, and then step 3 need not read the store. This holds
-only if nothing is at work on the stream, the position is directly before the event, and a projector's entry is at hand. Two
-cases need care:
-- The stream may have been deleted meanwhile. In the same store, the read of the position shows it. A handler
-  elsewhere may still be given the event, and then the delete.
-- A broker *(planned)* may bring an event in an old form, which the generated code would pass over. So the store's copy is given.
+**Two cases to know** of an event that comes with its message:
+- Its stream may have been deleted meanwhile. The handler may still be given the event, and then the delete.
+- A broker *(planned)* may bring an event in an old form. It is brought to its current form before the handler is given it `[proposed]`.
 
 ### When it fails
 **A failure.** A permanent failure puts the event on the DLQ at once. A transient is tried a few times with short pauses, and
@@ -94,7 +99,7 @@ platform says otherwise. The dead letter raises an alert, and the coordinator le
 failed event. A projector's entry that cannot be loaded is a failure of the event that needed it; the dead letter's
 cause names the event on which the load failed.
 
-**What comes next.** The stream's next event finds the handler behind. The failed event is given first, then the
+**What comes next.** The stream's next event finds the handler behind. That is a gap like any other: the failed event is given first, then the
 others in order. So the order holds, and an outage mends itself on every stream that goes on. A quiet stream stays
 behind until an operator acts, or its dead letter is put back by age. An event that fails again counts on the same dead
 letter, and alerts again.
@@ -173,7 +178,8 @@ waits, but nothing shows that any more until the stream's next event has the fai
 **Listing.** The list comes in pages: all dead letters, or those of one handler or one stream. Sensitive values are shown closed.
 
 **Putting back** (a replay). An operator names one dead letter, all of one handler, or all of one stream. The bus gives the
-handler the event once more, in order with all else that it missed on that stream. For each one the
+handler that event once more. The stream's later events come when the bus delivers them: right after it, if they are still queued
+behind it; otherwise with the stream's next event, or by a backfill. So a quiet stream can stay behind after a replay. For each one the
 operator is told that it was handled, that it failed again and why, or that the handler is suspended there and nothing
 was tried. Those of one stream, here and in the list, are the dead letters of its events.
 
@@ -231,7 +237,8 @@ every failed one raises an alert.
 | | The in-process bus | A broker: NATS *(planned)* |
 |---|---|---|
 | Who uses it | A handler beside the store; or one in another process, over a gRPC connection *(planned)* | Handlers in other processes |
-| How a handler hears | Each commit names its stream; over gRPC, the store's owner passes that on | A durable consumer for each handler, named by the platform |
+| How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler, named by the platform |
+| Who keeps events while a handler is busy | The bus, in memory, up to a limit | The broker |
 | Events a handler missed while away | Given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable** *(planned)*: it keeps an event for each handler until that handler's coordinator says "done",
@@ -265,7 +272,8 @@ message to another target is new, and both stand. What makes a message the same 
 | A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an outbox) | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile, or a refused command that is accepted the second time, leaves both messages standing; and a target that is away holds the whole source stream. |
 | A handler in another process may do without a broker *(planned)* | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits for the stream's next event. |
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
-| Read the store from the position | Sort arriving events in memory; a cache of decoded events | One way covers gaps, repeats and order. Each handler that is behind reads and decodes for itself. |
+| Give the event that came with the message, and read the event store only for a gap | Read the event store for every event | Reading each time would swamp the store as handlers and events grow. The cost: the bus has two ways to come by an event, and both must give the same. |
+| Read the position and the suspension each time | Keep them in memory | Several consumers may serve one handler, and an operator may act at any moment. It is the coordinator's local store, not the event store. |
 | The generated code passes over the types that the handler does not name | The coordinator knows the types and leaves the others out | The declaration alone says what a handler follows, and the description need not repeat it. The cost: a call for each unwanted event, which matters only for logic in another process. A release that names more types is given them only from its position on. |
 | In the application's own process, no second call while the first runs | Try again beside it; allow logic only in children | Two calls would overlap. A call that never ends holds its thread until a restart. |
 | A caller goes first | A fair queue | The caller sees his own write soon. A program that calls without pause can starve other streams. |
