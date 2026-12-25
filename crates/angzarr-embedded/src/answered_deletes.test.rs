@@ -430,6 +430,27 @@ async fn an_event_that_went_with_its_stream_leaves_no_letter() {
 #[tokio::test(start_paused = true)]
 async fn a_caller_whose_events_are_deleted_before_they_are_handed_is_told_so() {
     let view = Scripted::default();
+    let world = overtaken_by_its_delete(&view).await;
+    assert_eq!(view.handed(), [1], "the delete alone");
+    assert_eq!(world.letters(), []);
+}
+
+/// Why (C-1550, ruling 431c): that the projector could not take the delete is
+/// not the caller's affair: his command was accepted, and what he waited for is
+/// gone. The projector's failure has its dead letter, as any has.
+#[tokio::test(start_paused = true)]
+async fn a_caller_is_told_so_too_when_the_projector_fails_on_the_delete() {
+    for (code, letters) in [(Code::Internal, 1), (Code::Unavailable, 0)] {
+        let fails = CodedError { code, ..away() };
+        let world = overtaken_by_its_delete(&Scripted::failing([fails])).await;
+        assert_eq!(world.letters().len(), letters, "{code:?}");
+    }
+}
+
+/// `view` reads the orders. The order 1 is deleted before it is handed the
+/// first event of it, whose caller waits for it, and is told that the stream is
+/// gone.
+async fn overtaken_by_its_delete(view: &Scripted) -> World {
     let mut registry = Registry::new();
     let projector = View(view.clone());
     (registry.handler_projector(&["order"], projector)).expect("registered");
@@ -450,7 +471,7 @@ async fn a_caller_whose_events_are_deleted_before_they_are_handed_is_told_so() {
     let purged = AngzarrReason::StreamPurged.as_str_name();
     assert_eq!(why.code, purged);
     live.quiet().await;
-    assert_eq!(view.handed(), [1], "the delete alone");
+    world
 }
 
 // ------------------------------------------------------ what a delete may say
