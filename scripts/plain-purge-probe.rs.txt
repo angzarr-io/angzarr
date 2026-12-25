@@ -6,24 +6,36 @@
 //!
 //! Each purge surface is called on a stream of its own that holds two
 //! events and a snapshot, at the stream's head: the store's own
-//! `Purge::purge`, `Kernel::purge`, `App::purge` and `App::purge_in`. Each
+//! `Purge::purge`, `Kernel::purge`, `App::purge`, `App::purge_in` and
+//! `App::delete_stream` (what `StreamAdminService.DeleteStream` answers). Each
 //! must answer that purge is not enabled (`StoreError::PurgeNotEnabled`)
-//! and leave the stream as it was. Silent on a pass; on a failure, one
-//! line per surface that answered otherwise or changed its stream, and a
-//! non-zero exit.
+//! and leave the stream as it was. A stream that is deleted already is so in
+//! this build too, with nothing changed (C-1813). And a delete that a policy
+//! answers an event with is logged and not sent: its stream is as it was, its
+//! event counts as handled, and nothing is dead-lettered (C-1349). Silent on a
+//! pass; on a failure, one line per surface that answered otherwise or changed
+//! its stream, and a non-zero exit.
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_ports::{Append, Uuid};
+use angzarr_embedded::angzarr_ports::{tombstone, Append, BoxFuture, Uuid};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
+use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::event_meta::Causation;
 use angzarr_embedded::v1::{
-    command_cause, event_page, ClientCause, CommandCause, Cover, EventMeta, EventPage, Sequence,
-    Snapshot,
+    command_cause, component_descriptor, event_page, AggregateDescriptor, ClientCause,
+    CommandBook, CommandCause, CommandDescriptor, ComponentDescriptor, Cover, DeleteStreamRequest,
+    EventMeta, EventPage, PolicyDescriptor, Sequence, Snapshot, StateDescriptor,
 };
 use angzarr_embedded::{
-    Any, EventStore, Failure, Kernel, KernelError, Purge, Registry, Sampled, Settings,
-    SnapshotStore, StoreError, StreamRef, Timestamp, Write,
+    log, Any, CommandBookExt as _, DeadLetterStore as _, EventStore, Failure, Kernel, KernelError,
+    PositionKey, PositionStore as _, Purge, Registry, Sampled, Settings, SnapshotStore, StoreError,
+    StreamRef, Timestamp, Write,
 };
 use angzarr_embedded_host::{App, TokioSpawn};
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -130,12 +142,207 @@ async fn surfaces(
     let kernel = refused(kernel.purge(store, stream(2), HEAD, &sampled).await);
     let one = refused(app.purge(&cover(3), HEAD, &sampled).await);
     let keyed = refused(app.purge_in(&(), &cover(4), HEAD, &sampled).await);
+    let requested = match app.delete_stream(&(), &request(5)).await {
+        Err(error) if error.key == "ANGZARR_REASON_PURGE_NOT_ENABLED" => None,
+        other => Some(format!("{other:?}")),
+    };
     vec![
         ("the store's Purge::purge", stream(1), direct),
         ("Kernel::purge", stream(2), kernel),
         ("App::purge", stream(3), one),
         ("App::purge_in", stream(4), keyed),
+        ("App::delete_stream", stream(5), requested),
     ]
+}
+
+/// A request for the `n`th stream to go.
+fn request(n: u8) -> DeleteStreamRequest {
+    DeleteStreamRequest {
+        stream: Some(stream(n).to_cover()),
+        request_id: Some(angzarr_embedded::v1::Uuid::from_bytes([0x0f; 16])),
+        ..DeleteStreamRequest::default()
+    }
+}
+
+/// The policy's stream: the one it answers every event with a delete of.
+const DELETED_BY_POLICY: u8 = 6;
+/// The stream that is deleted already.
+const GONE: u8 = 7;
+/// The stream that the policy is handed an event of.
+const FOLLOWED: u8 = 8;
+const POLICY: &str = "ProbeEraser";
+
+/// The aggregate's code: whatever it is told happened.
+struct Happens;
+
+impl cpb::CommandHandlerService for Happens {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        let happened = Any {
+            type_url: "/probe.v1.Happened".to_string(),
+            value: Default::default(),
+        };
+        let accepted = cpb::Accepted {
+            events: vec![happened],
+            state: None,
+        };
+        Box::pin(std::future::ready(Ok(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
+            rules_version: "v1".to_string(),
+        })))
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        unreachable!("no fact is sent")
+    }
+}
+
+/// The aggregate, and the policy that follows it.
+fn registry() -> Result<Registry, String> {
+    let described = |name: &str, kind| ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(kind),
+    };
+    let aggregate = component_descriptor::Kind::Aggregate(AggregateDescriptor {
+        aggregate: AGGREGATE.to_string(),
+        state: Some(StateDescriptor {
+            type_name: "probe.v1.State".to_string(),
+        }),
+        commands: vec![CommandDescriptor {
+            type_name: "probe.v1.Happen".to_string(),
+            emits: vec!["probe.v1.Happened".to_string()],
+            ..CommandDescriptor::default()
+        }],
+        ..AggregateDescriptor::default()
+    });
+    let deletes = "io.angzarr.v1.DeleteStreamRequest";
+    let sends = component_descriptor::Kind::Policy(PolicyDescriptor {
+        input_aggregates: vec![AGGREGATE.to_string()],
+        sends: vec![deletes.to_string()],
+    });
+    let eraser = PolicyDispatch::new(POLICY).sending([deletes]).on_event(
+        AGGREGATE,
+        "probe.v1.Happened",
+        move |_, _| {
+            let stream = stream(DELETED_BY_POLICY).to_cover();
+            let request = DeleteStreamRequest {
+                stream: Some(stream.clone()),
+                ..DeleteStreamRequest::default()
+            };
+            let payload = angzarr_embedded::pack(&request);
+            let output = policy::command(stream.root.clone(), payload);
+            Ok(vec![cpb::Output {
+                cover: Some(stream),
+                ..output
+            }])
+        },
+    );
+    let mut registry = Registry::new();
+    (registry.command_handler(AGGREGATE, Happens, described(AGGREGATE, aggregate)))
+        .map_err(text)?;
+    (registry.described_policy(described(POLICY, sends), eraser)).map_err(text)?;
+    Ok(registry)
+}
+
+/// How many deletes the log says were not sent.
+static NOT_SENT: AtomicUsize = AtomicUsize::new(0);
+
+/// The log, of which the deletes not sent are counted.
+struct Log;
+
+struct Reason(bool);
+
+impl tracing::field::Visit for Reason {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0 |= field.name() == log::REASON && value == "ANGZARR_REASON_PURGE_NOT_ENABLED";
+    }
+
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == log::COMMAND
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut reason = Reason(false);
+        event.record(&mut reason);
+        NOT_SENT.fetch_add(usize::from(reason.0), Ordering::SeqCst);
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// What went wrong with a policy's delete, which this build does not make, and
+/// whose stream held `was`.
+async fn policys_delete(app: &App<Arc<SqliteStore>>, was: Held) -> Result<Vec<String>, String> {
+    let store = app.store();
+    let target = stream(DELETED_BY_POLICY);
+    let happen = Any {
+        type_url: "/probe.v1.Happen".to_string(),
+        value: Default::default(),
+    };
+    let sampled = Sampled {
+        now: at(9),
+        command_id: angzarr_embedded::v1::Uuid::from_bytes([0x10; 16]),
+    };
+    let happened = CommandBook::command(stream(FOLLOWED).to_cover(), happen);
+    app.handle(happened, &sampled).await.map_err(text)?;
+    let quiet = tokio::time::timeout(std::time::Duration::from_secs(30), app.quiet());
+    quiet.await.map_err(text)?;
+
+    let mut failures = Vec::new();
+    let mut fails = |what: String| failures.push(format!("plain purge check: {what}"));
+    let now = held(store, target).await.map_err(text)?;
+    if now != was {
+        fails(format!("a policy's delete changed history: {was:?} became {now:?}"));
+    }
+    let key = PositionKey {
+        handler: POLICY,
+        stream: stream(FOLLOWED),
+    };
+    let position = store.position(key).await.map_err(text)?;
+    if position != 1 {
+        fails(format!("the event of a policy's delete is not handled: at {position}"));
+    }
+    let letters = store.letters(None, None, None, usize::MAX).await.map_err(text)?;
+    if !letters.is_empty() {
+        fails(format!("a policy's delete is dead-lettered: {letters:?}"));
+    }
+    let logged = NOT_SENT.load(Ordering::SeqCst);
+    if logged != 1 {
+        fails(format!("a policy's delete is logged {logged} times"));
+    }
+    Ok(failures)
+}
+
+/// What went wrong with a request to delete a stream that is deleted already.
+async fn gone_already(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, String> {
+    let store = app.store();
+    let mark = [tombstone::page(0, Default::default())];
+    let marked = Write::append(AGGREGATE, stream(GONE), 0, &mark);
+    store.write(marked).await.map_err(text)?;
+    let was = held(store, stream(GONE)).await.map_err(text)?;
+    let answered = app.delete_stream(&(), &request(GONE)).await.map_err(text)?;
+    let now = held(store, stream(GONE)).await.map_err(text)?;
+    let done = matches!(answered.outcome, Some(Outcome::Deleted(_))) && now == was;
+    Ok((!done).then(|| format!("plain purge check: a deleted stream was answered {answered:?}")))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -162,15 +369,18 @@ fn text(error: impl std::fmt::Debug) -> String {
 
 /// Every failure, one line each; `Err` if the probe could not set up.
 async fn probe() -> Result<Vec<String>, String> {
+    tracing::subscriber::set_global_default(Log).map_err(text)?;
     let connections = connect::in_memory(&Default::default())
         .await
         .map_err(text)?;
     let store = SqliteStore::over(connections);
     let mut before = Vec::new();
-    for n in 1..=4 {
+    for n in 1..=5 {
         before.push(written(&store, stream(n)).await.map_err(text)?);
     }
-    let app = App::builder(Arc::new(store), Registry::new())
+    let erased = stream(DELETED_BY_POLICY);
+    let erased = written(&store, erased).await.map_err(text)?;
+    let app = App::builder(Arc::new(store), registry()?)
         .spawn_on(Arc::new(TokioSpawn::current()))
         .start()
         .await
@@ -189,6 +399,8 @@ async fn probe() -> Result<Vec<String>, String> {
             ));
         }
     }
+    failures.extend(policys_delete(&app, erased).await?);
+    failures.extend(gone_already(&app).await?);
     app.shutdown(std::time::Duration::ZERO).await;
     Ok(failures)
 }

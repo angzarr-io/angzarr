@@ -15,14 +15,21 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use angzarr_bus::event_hub::{Called, StreamKey, Turned};
 use angzarr_ports::memory::MemoryStore;
+
+use super::{reason, Waited};
+use crate::event_handler::Answered;
+use crate::event_handlers::Runs;
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, opened, registry, slice, AccountCmd, Edit};
 use crate::v1::handler_result::Outcome;
-use crate::v1::{AlreadyHandled, CommandBook, DeliveryOutcome, HandlerAnswer, HandlerResult};
+use crate::v1::{
+    AlreadyHandled, CommandBook, DeliveryOutcome, EventBook, HandlerAnswer, HandlerResult,
+};
 use crate::{
     DeadlinePassed, Failure, Kernel, KernelError, Payload, Recovery, Registry,
     DEFAULT_SYNC_DEADLINE,
@@ -844,4 +851,69 @@ fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     let letter = crate::toys::one_letter(&store);
     assert_eq!(letter.failures, 3, "a crash may pass");
     assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
+}
+
+/// A projector that is past `next` already, whoever asks: it handed the call
+/// nothing.
+struct Past {
+    next: u64,
+}
+
+impl Runs for Past {
+    fn call(
+        &self,
+        _: &StreamKey,
+        _: u64,
+        _: Deadline,
+    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
+        let turned = Turned::To { next: self.next };
+        Box::pin(std::future::ready(Ok(Called {
+            turned,
+            answer: None,
+        })))
+    }
+
+    fn tell(&self, _: &StreamKey, _: u64) -> BoxFuture<'static, Turned> {
+        unreachable!("it is asked alone")
+    }
+
+    fn quiet(&self) -> BoxFuture<'static, u64> {
+        unreachable!("it is asked alone")
+    }
+
+    fn cut(&self) -> Option<angzarr_bus::StopHandle> {
+        None
+    }
+
+    fn stop(&self) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// Why (C-1550, ruling 431c): the commit's own notice may have the projector
+/// told of the delete before the caller asks for it. It is past the call's
+/// events then and nobody saw what it was handed, so the store says whether they
+/// were deleted; a stream that only went on is not read for it.
+#[test]
+fn a_projector_past_a_deleted_streams_events_has_not_handled_them() {
+    let stream = cover("account", 1);
+    let book = EventBook {
+        cover: Some(stream.clone()),
+        pages: vec![angzarr_ports::contract::page(0, 1)],
+        ..EventBook::default()
+    };
+    let handled = Outcome::AlreadyHandled(AlreadyHandled {});
+    let deleted = Outcome::Failed(reason(&crate::coordinator::purged(&stream)));
+    for (next, gone, told) in [
+        (2, Some(true), deleted),
+        (2, Some(false), handled.clone()),
+        (1, None, handled),
+    ] {
+        let wait = crate::Inert;
+        let mut waited = Waited::new(names(&["view"]), None, &wait);
+        let asked = async { Ok(gone.expect("the store is not asked")) };
+        waited.asked("view", &Past { next }, &book, asked).ready();
+        let results = waited.finish().expect("answered");
+        assert_eq!(results, [result("view", told)], "past {next}, {gone:?}");
+    }
 }

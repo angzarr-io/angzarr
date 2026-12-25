@@ -8,7 +8,7 @@ use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
 use angzarr_embedded::testing::{MemoryStore, Samples};
-use angzarr_embedded::v1::{Cover, Uuid};
+use angzarr_embedded::v1::{Cover, DeleteStreamRequest, Uuid};
 use angzarr_embedded::Registry;
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto::google::rpc::Code;
@@ -16,12 +16,14 @@ use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::dead_letter_queue_service_client::DeadLetterQueueServiceClient;
+use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome as DeleteOutcome;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
+use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpBehind, CatchUpOutcome, CatchUpRequest, GetRuntimeReadinessRequest, Handled,
-    ListDeadLettersRequest, ReplayDeadLettersRequest, StreamCatchUp,
+    CatchUpBehind, CatchUpOutcome, CatchUpRequest, EndStreamRequest, GetRuntimeReadinessRequest,
+    Handled, ListDeadLettersRequest, ReplayDeadLettersRequest, StreamCatchUp,
 };
 use tonic::transport::{Channel, Endpoint};
 
@@ -131,6 +133,38 @@ async fn a_backfill_that_cannot_be_done_is_refused_with_its_reason() {
         let refused = from_status(&refused);
         assert_eq!((refused.code, &*refused.key), (code, reason));
     }
+}
+
+/// Why (C-1722): an operator has one stream deleted by its request, on the
+/// wire; the end of a stream is not built, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_is_deleted_by_a_call() {
+    let store = MemoryStore::new();
+    let app = table_app(store.clone()).await;
+    seated(&app, 1).await;
+    let (_running, channel) = administered(&app).await;
+    let mut admin = StreamAdminServiceClient::new(channel);
+    let request = DeleteStreamRequest {
+        stream: Some(cover(1)),
+        request_id: Some(Uuid::from_bytes([7; 16])),
+        ..DeleteStreamRequest::default()
+    };
+    let answer = admin.delete_stream(request).await;
+    let outcome = answer.expect("answered").into_inner().outcome;
+    assert_eq!(outcome, Some(DeleteOutcome::Deleted(Default::default())));
+    let events = app.events(&cover(1)).await.expect("read");
+    let [mark] = &events[..] else {
+        panic!("the mark alone: {events:?}");
+    };
+    assert!(angzarr_embedded::angzarr_ports::tombstone::is(mark));
+
+    let unnamed = DeleteStreamRequest::default();
+    let refused = admin.delete_stream(unnamed).await.expect_err("no stream");
+    let refused = from_status(&refused);
+    assert_eq!(refused.code, Code::InvalidArgument);
+    let ends = admin.end_stream(EndStreamRequest::default()).await;
+    let ends = ends.expect_err("not built");
+    assert_eq!(ends.code(), tonic::Code::Unimplemented);
 }
 
 /// Why: the server answers for the runtime too, so a host serves one

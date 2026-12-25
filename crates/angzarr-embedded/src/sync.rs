@@ -38,6 +38,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -54,6 +55,7 @@ use coded_diagnostic::{code, Arg, Diagnostic, Report};
 use super::answer::Handled;
 use super::attempts::reason;
 use super::error::KernelError;
+use super::event_handler::Answered;
 use super::event_handlers::Runs;
 use super::handle::{keep_failure, Weighed};
 use super::registry::Registry;
@@ -200,7 +202,17 @@ impl<'w> Waited<'w> {
     /// answered the last event of `book` is its result. It is asked
     /// whatever failed before it: a store failure is the call's answer
     /// ([`Self::keep`]).
-    pub(crate) async fn asked(&mut self, name: &str, runs: &dyn Runs, book: &EventBook) {
+    ///
+    /// It has not applied `book` if the stream was deleted first, but was told
+    /// of the delete: `gone` says whether it was, asked where the projector is
+    /// past more than `book` and nobody saw what it was handed.
+    pub(crate) async fn asked(
+        &mut self,
+        name: &str,
+        runs: &dyn Runs,
+        book: &EventBook,
+        gone: impl Future<Output = Result<bool, StoreError>>,
+    ) {
         let (Some(cover), Some(last)) = (&book.cover, book.pages.last()) else {
             return;
         };
@@ -225,15 +237,23 @@ impl<'w> Waited<'w> {
                 return;
             }
         };
-        match (called.turned, called.answer.flatten()) {
-            (Turned::To { .. }, Some(response)) => {
+        match (called.turned, called.answer) {
+            (Turned::To { .. }, Some(Answered::Projected(response))) => {
                 let answer = HandlerAnswer {
                     state: response.state,
                     ..HandlerAnswer::default()
                 };
                 (self.answered).insert(name.to_string(), Outcome::Answered(answer));
             }
-            (Turned::To { .. }, None) => self.covered(name),
+            (Turned::To { .. }, Some(Answered::Deleted)) => self.deleted(name, cover),
+            (Turned::To { next }, None) if next > head => match gone.await {
+                Ok(true) => self.deleted(name, cover),
+                Ok(false) => self.covered(name),
+                Err(error) => {
+                    self.unread(name, book, error);
+                }
+            },
+            (Turned::To { .. }, Some(Answered::Nothing) | None) => self.covered(name),
             (Turned::Away(error) | Turned::Stopped(error), _) => {
                 self.keep_coded(name, book, error);
             }
@@ -292,6 +312,13 @@ impl<'w> Waited<'w> {
     pub(crate) fn unread(&mut self, name: &str, book: &EventBook, error: StoreError) -> Report {
         let cause = Report::of(&KernelError::Store(error));
         Report::of(self.keep(failed_at(name, book, cause), true))
+    }
+
+    /// The named projector `name` was told that `stream` is deleted in place of
+    /// the call's events, which it was not handed: that is its result.
+    fn deleted(&mut self, name: &str, stream: &Cover) {
+        let error = super::coordinator::purged(stream);
+        (self.answered).insert(name.to_string(), Outcome::Failed(reason(&error)));
     }
 
     /// The named projector `name` is suspended, so is handed nothing of

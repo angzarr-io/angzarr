@@ -132,6 +132,17 @@ impl Closable {
     }
 }
 
+impl angzarr_ports::Purge for Closable {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &angzarr_proto::v1::EventMeta,
+    ) -> Result<u64, StoreError> {
+        self.store.purge(stream, expected, meta).await
+    }
+}
+
 impl EventStore for Closable {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         match self.closes() {

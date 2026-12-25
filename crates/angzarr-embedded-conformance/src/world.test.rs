@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-    command_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult,
-    CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
+    command_result, delete_stream_response, Accepted, AcceptedSync,
+    CommandHandlerCoordinatorService, CommandResult, CommandSyncResult, DeleteStreamResponse,
+    EndStreamRequest, EndStreamResponse, HandleSyncRequest, RecordSyncRequest, StreamAdminService,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
@@ -24,9 +25,9 @@ use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::{Logged, MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
-    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, EventMeta, EventPage,
-    FactOrigin, FactPage, PolicyDescriptor, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
-    StateDescriptor, Uuid,
+    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, DeleteStreamRequest,
+    EventMeta, EventPage, FactOrigin, FactPage, PolicyDescriptor, ProjectorDescriptor,
+    ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     Answer, Any, DeadLetterStore, EventStore, Failure, Input, Kernel, Letter, OnRetryable,
@@ -203,6 +204,8 @@ pub(crate) struct Remote {
     takes_none: bool,
     /// The root whose messages it rejects, and what it answers each.
     rejects: Option<(Uuid, CodedError)>,
+    /// Every delete asked of it, in order.
+    deletes: Arc<Mutex<Vec<DeleteStreamRequest>>>,
 }
 
 impl Remote {
@@ -213,6 +216,7 @@ impl Remote {
             taken: Arc::default(),
             takes_none: !takes,
             rejects: None,
+            deletes: Arc::default(),
         }
     }
 
@@ -297,6 +301,36 @@ impl CommandHandlerCoordinatorService for Remote {
         _: Deadline,
     ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
         unreachable!("the kernel forwards by Record")
+    }
+}
+
+impl StreamAdminService for Remote {
+    fn delete_stream<'a>(
+        &'a self,
+        request: &'a DeleteStreamRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<DeleteStreamResponse, CodedError>> {
+        crate::tests::policy::locked(&self.deletes).push(request.clone());
+        let refused = match &self.rejects {
+            Some((root, error)) => {
+                let stream = request.stream.as_ref();
+                (stream.and_then(|stream| stream.root.as_ref()) == Some(root))
+                    .then(|| error.clone())
+            }
+            None => None,
+        };
+        let deleted = DeleteStreamResponse {
+            outcome: Some(delete_stream_response::Outcome::Deleted(Default::default())),
+        };
+        Box::pin(std::future::ready(refused.map_or(Ok(deleted), Err)))
+    }
+
+    fn end_stream<'a>(
+        &'a self,
+        _: &'a EndStreamRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<EndStreamResponse, CodedError>> {
+        unreachable!("nothing here ends a stream")
     }
 }
 
@@ -768,7 +802,7 @@ impl Coordinator {
         self.register_aggregates(&mut registry);
         for (aggregate, remote) in &self.remotes {
             registry
-                .remote(aggregate, remote.clone())
+                .remote(aggregate, remote.clone(), remote.clone())
                 .unwrap_or_else(|e| panic!("{aggregate} registers remote: {e}"));
         }
         for (aggregate, sidecar) in &self.sidecars {
@@ -931,7 +965,11 @@ impl Coordinator {
     /// [`Coordinator::handle`], the kernel's store `store`.
     pub(crate) async fn handle_over<S>(&mut self, store: &S, input: impl Into<Input>)
     where
-        S: angzarr_embedded::Store + angzarr_embedded::CommitNotify + Clone + 'static,
+        S: angzarr_embedded::Store
+            + angzarr_embedded::Purge
+            + angzarr_embedded::CommitNotify
+            + Clone
+            + 'static,
     {
         let input = input.into();
         let registry = Arc::new(self.registry());

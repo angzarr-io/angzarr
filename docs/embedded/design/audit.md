@@ -267,9 +267,7 @@ command is atomic with its effects, with nothing else to keep consistent.
 (KurrentDB deduplicates appends by event id the same way, and Equinox keeps
 processed ids in the stream.)
 
-**Accepted costs** (the first two are angzarr's decision 12.2, the same in
-both runtimes; the third is angzarr-embedded's own, since a stream can be
-purged where its store opts in (the `purge` feature, [the store port](#the-store-port))):
+**Accepted costs** (angzarr's decision 12.2, the same in both runtimes):
 
 - **A decision that produced no events leaves nothing to find**, so a
   redelivery of it is decided again, against the stream as it is then
@@ -278,15 +276,10 @@ purged where its store opts in (the `purge` feature, [the store port](#the-store
 - **A command id reused for a different command goes undetected**: it is
   answered DUPLICATE with the first command's events. Payloads are not
   fingerprinted; a client mints a new id for every new command.
-- **Deduplication lasts as long as the stream.** There is no expiry or
-  retention window, but a `purge` build with a store that opts in can purge a stream (see
-  [the store port](#the-store-port)), and a purge deletes its command
-  ids with its events. A command redelivered after its stream is purged
-  finds nothing, so it is decided again against the stream as it is then;
-  a creating command re-creates the stream, from sequence 0. An
-  application that purges bounds this by purging only streams quiet for
-  longer than any redelivery it expects to see. Pinned by
-  `a_creating_command_redelivered_after_a_purge_creates_its_stream_again`.
+Deduplication lasts as long as the stream: there is no expiry or retention
+window. A deleted stream takes nothing more, whatever is sent to it, so a
+command redelivered after the delete is refused
+(`ANGZARR_REASON_STREAM_PURGED`) and begins nothing again.
 
 Rejections leave nothing, so a rejected command's retry runs again. Each
 reaction takes step 3 too (cheap, and uniform): a step run again after a
@@ -455,7 +448,8 @@ impl Registry {
         -> Result<&mut Self, Misconfigured>;  // written by hand
     pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandlerService + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
-    pub fn remote(&mut self, aggregate: &str, coordinator: impl CommandHandlerCoordinatorService + 'static)
+    pub fn remote(&mut self, aggregate: &str, coordinator: impl CommandHandlerCoordinatorService + 'static,
+        admin: impl StreamAdminService + 'static)
         -> Result<&mut Self, Misconfigured>;
     pub fn catalog(&self) -> &Catalog;                         // what is registered, read-only
 }
@@ -932,9 +926,8 @@ not hold the state of (a hand-written `ProjectorService`, or an
 An aggregate's `had_prior_events` therefore means
 events (or a starting state) SINCE the latest tombstone, as the kernel's
 fold of the stream has it (`angzarr_router::rebuild::Live`, used by the
-rebuild and the command context): a purged stream reads as never written, so
-an aggregate that decides "exists" on it accepts a re-create, with no
-workaround on folded state.
+rebuild and the command context). The aggregate itself is asked nothing of a
+deleted stream: its root is spent.
 
 ### Event handlers
 
@@ -1087,7 +1080,9 @@ its command ids and its dead letters, in one call; the positions on it stay, dec
 all history, and its purge API is visible and refusing (the owner's ruling,
 2026-12-12): the trait, every store's implementation, `Kernel::purge`,
 `App::purge` and `App::purge_in` answer `StoreError::PurgeNotEnabled`,
-removing nothing, and no code that removes history is compiled in
+`DeleteStream` (`App::delete_stream`) answers
+`ANGZARR_REASON_PURGE_NOT_ENABLED`, and a handler's delete is logged and not
+sent, each removing nothing, and no code that removes history is compiled in
 (`just plain-purge` runs them on the plain build); both flavours are built
 and released, and the suites run in both. READING a tombstone is in every
 build, so a default build folds a store a purge build wrote), `ReadStore` (a read-only unit whose reads
@@ -1098,6 +1093,18 @@ from one handle mean nothing was committed between), `ReadUntilTime`,
 its positions per stream, which a purge never touches: what a driver
 compares with the store's listing to find a stream gone) and
 `DeadLetterStore`.
+
+**A delete** is asked for by the host (`Kernel::purge`), by a request
+(`Kernel::delete_stream`, `StreamAdminService.DeleteStream`) or by a policy or a
+reactor (`Outputs::delete`, declared in its `sends`). A handler's goes out after
+everything else of its answer is answered, what its refusal callback sends
+included, and not at all while any of that failed; the stream its event is on
+goes last, for the event, which brings the others about again, goes with it. A
+delete names its stream alone: an expected sequence or a handler to wait for is
+the handler's bug, and a request that names handlers is refused as not built. A
+stream that is not there, or is deleted already, counts as deleted. A caller who
+waits for a projector to have his events is answered
+`ANGZARR_REASON_STREAM_PURGED` for it if the stream is deleted first.
 
 **An edition's name** has its place in every address and store key, and no
 edition exists: an input, a read, a subscription, a purge or an operator's call
@@ -1530,8 +1537,8 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   type URL is the version; a wire form its domain type cannot hold is
   refused.
 - **coordinator.test.rs**: deduplication (**a retry is DUPLICATE with its
-  events**, a zero-event decision is decided again, a creating command
-  redelivered after a purge creates its stream again, dedup is per stream,
+  events**, a zero-event decision is decided again, a deleted root refuses
+  every message before business logic, dedup is per stream,
   a redelivered fact is found by its derived id, a rejection leaves
   nothing, a retry racing its original is never applied twice, **an
   applied retry is DUPLICATE whatever its expected sequence**); the

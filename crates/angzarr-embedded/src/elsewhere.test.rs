@@ -206,7 +206,9 @@ fn registry_with(coordinator: &FakeCoordinator) -> Registry {
     registry
         .command_handler("till", Till, till_descriptor())
         .unwrap();
-    registry.remote("bank", coordinator.clone()).unwrap();
+    registry
+        .remote("bank", coordinator.clone(), crate::toys::Elsewhere)
+        .unwrap();
     registry
 }
 
@@ -242,11 +244,15 @@ fn an_aggregate_is_either_local_or_remote_never_both() {
         })
     };
     assert_eq!(
-        registry.remote("till", coordinator.clone()).err(),
+        registry
+            .remote("till", coordinator.clone(), crate::toys::Elsewhere)
+            .err(),
         taken("till")
     );
     assert_eq!(
-        registry.remote("bank", coordinator.clone()).err(),
+        registry
+            .remote("bank", coordinator.clone(), crate::toys::Elsewhere)
+            .err(),
         taken("bank")
     );
     assert_eq!(
@@ -562,20 +568,26 @@ fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused(
         .dispatch_policy(till_policy("till-till", "till"))
         .unwrap();
     assert_eq!(
-        registry.remote("bank", coordinator.clone()).err(),
+        registry
+            .remote("bank", coordinator.clone(), crate::toys::Elsewhere)
+            .err(),
         Some(Misconfigured::RemoteSource {
             aggregate: "bank".to_string(),
             component: "bank-till".to_string(),
         })
     );
     assert_eq!(
-        registry.remote("ledger", coordinator.clone()).err(),
+        registry
+            .remote("ledger", coordinator.clone(), crate::toys::Elsewhere)
+            .err(),
         Some(Misconfigured::RemoteSource {
             aggregate: "ledger".to_string(),
             component: "quiet".to_string(),
         })
     );
-    assert!(registry.remote("vault", coordinator.clone()).is_ok());
+    assert!(registry
+        .remote("vault", coordinator.clone(), crate::toys::Elsewhere)
+        .is_ok());
     assert!(
         registry.remote_coordinator("bank").is_none(),
         "not routed remote"

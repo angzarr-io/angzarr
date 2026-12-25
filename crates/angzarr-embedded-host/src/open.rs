@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
-    Backoff, CommitNotify, EventHandlers, Kernel, Observed, OnTasks, Settings, Spawn, Store,
+    Backoff, CommitNotify, EventHandlers, Kernel, Observed, OnTasks, Purge, Settings, Spawn, Store,
     WriteWatches,
 };
 use tokio::sync::OnceCell;
@@ -77,7 +77,7 @@ impl Opening {
     ///   ([`wedged::recovering`]).
     pub(crate) fn open<S>(&self, name: &str, kernel: Kernel, store: S) -> Open<S>
     where
-        S: Store + CommitNotify + Send + Sync + 'static,
+        S: Store + Purge + CommitNotify + Send + Sync + 'static,
     {
         let time = || Arc::clone(self.settings.time());
         let watch = self.watches.watch_of(name);

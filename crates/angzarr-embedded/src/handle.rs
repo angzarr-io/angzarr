@@ -66,7 +66,7 @@ use super::book::CommandBookExt;
 use super::catalog::Catalog;
 use super::check::{check, known_edition, Arm, Checked, Identified, Input, Sampled};
 use super::coordinator::{decide, deduplicate, load, read_history, Deduplicated};
-use super::coordinator::{forward, Contextual, Decided, Forwarded};
+use super::coordinator::{forward, router_failure, Contextual, Decided, Forwarded};
 use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelError};
 use super::failures::RuntimeMemory;
 use super::log;
@@ -88,7 +88,7 @@ use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
-use angzarr_ports::{Backoff, Time};
+use angzarr_ports::{Backoff, Purge, Time};
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
@@ -664,17 +664,17 @@ impl Kernel {
                 // A SIMPLE call waits again for the projectors it names;
                 // one past the command's events is handed nothing.
                 let books = std::iter::once(&events).chain(&run.recorded.steps);
-                self.wait_for_projectors(books, waited).await;
+                self.wait_for_projectors(port, books, waited).await;
                 Ok(Handled::Duplicate(events))
             }
             Origin::Forwarded(Forwarded::Duplicate(events)) => Ok(Handled::Duplicate(events)),
             Origin::Forwarded(Forwarded::Applied(events)) => {
                 run.answered(events);
-                (self.wait_for_projectors(run.recorded.steps.iter(), waited)).await;
+                (self.wait_for_projectors(port, run.recorded.steps.iter(), waited)).await;
                 Ok(Handled::Applied(run.recorded))
             }
             Origin::Wrote => {
-                (self.wait_for_projectors(run.recorded.steps.iter(), waited)).await;
+                (self.wait_for_projectors(port, run.recorded.steps.iter(), waited)).await;
                 Ok(Handled::Applied(run.recorded))
             }
         }
@@ -684,8 +684,9 @@ impl Kernel {
     /// what the call committed, a duplicate's own events first: their failure
     /// is in `waited`, the call's own. One that is not running has not
     /// projected them, and fails the call.
-    async fn wait_for_projectors<'b>(
+    async fn wait_for_projectors<'b, S: Store>(
         &self,
+        port: &mut StorePort<'_, S>,
         books: impl Iterator<Item = &'b EventBook> + Clone,
         waited: Option<&mut Waited<'_>>,
     ) {
@@ -704,7 +705,10 @@ impl Kernel {
             let runs = self.memory.on_tasks(&entry.name);
             for book in books.clone().filter(ours) {
                 match &runs {
-                    Some(runs) => waited.asked(&entry.name, &**runs, book).await,
+                    Some(runs) => {
+                        let gone = deletes::is_gone(port, book.cover.as_ref());
+                        waited.asked(&entry.name, &**runs, book, gone).await;
+                    }
                     None => {
                         waited.stopped(&entry.name, book);
                     }
@@ -999,12 +1003,13 @@ impl<'k> Run<'k> {
     /// ([`Run::output`]) whatever came of the others: the messages of one
     /// answer have no order among them (ruling 409). What a refusal callback
     /// answers a command that came back is sent after them, and so on until
-    /// nothing more is answered.
+    /// nothing more is answered. The deletes among them go last
+    /// ([`Run::delete`]), and none goes while anything else failed.
     ///
     /// # Errors
     ///
     /// What came of those that failed, together ([`Ended::and`]).
-    async fn deliver<S: Store>(
+    async fn deliver<S: Store + Purge>(
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
@@ -1012,7 +1017,12 @@ impl<'k> Run<'k> {
     ) -> Result<(), Ended> {
         let mut due = VecDeque::from(due);
         let mut failed: Option<Ended> = None;
+        let mut deletes = Vec::new();
         while let Some(message) = due.pop_front() {
+            if deletes::is_delete(&message.0) {
+                deletes.push(message.0);
+                continue;
+            }
             match self.output(port, turn, message).await {
                 Ok(answered) => {
                     if !answered.is_empty() {
@@ -1022,15 +1032,11 @@ impl<'k> Run<'k> {
                     }
                     due.extend(answered);
                 }
-                Err(met) => {
-                    failed = Some(match failed {
-                        None => met,
-                        Some(before) => before.and(met),
-                    });
-                }
+                Err(met) => failed = Some(Ended::with(failed, met)),
             }
         }
-        failed.map_or(Ok(()), Err)
+        failed.map_or(Ok(()), Err)?;
+        self.delete(port, turn, deletes).await
     }
 
     /// One message of `turn`'s event as a step of its own, sent a few times

@@ -57,7 +57,7 @@ use angzarr_ports::{
     LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, Slice,
     SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write, Written,
 };
-use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
+use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
 use crate::medium::Landed;
 use crate::WriteWatch;
@@ -206,6 +206,22 @@ fn work(write: &Write<'_>) -> Landed {
     match changes {
         true => Landed::Work,
         false => Landed::Nothing,
+    }
+}
+
+impl<S: angzarr_ports::Purge> angzarr_ports::Purge for Observed<S> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        let purged = self.store.purge(stream, expected, meta).await;
+        let landed = match &purged {
+            Ok(1..) => Landed::Work,
+            _ => Landed::Nothing,
+        };
+        self.landed(purged, landed)
     }
 }
 

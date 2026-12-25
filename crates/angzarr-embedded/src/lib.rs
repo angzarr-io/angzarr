@@ -258,6 +258,7 @@ pub use event_handlers::{EventHandlers, OnTasks};
 pub use failures::RuntimeMemory;
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::catch_up::{catch_up_unopened, CatchUp, CatchUpError};
+pub use handle::deletes::delete_unopened;
 pub use handle::{
     hasher_draw, Kernel, OnRetryable, DEFAULT_METRICS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
@@ -362,6 +363,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         named: Some(4),
         handed: 3,
     }));
+    samples.push(Box::new(handle::deletes::Undeletable::Malformed {
+        field: "handlers",
+    }));
+    samples.push(Box::new(handle::deletes::Undeletable::WaitsUnwritten));
     samples.push(Box::new(policy::FactExpectsSequence {
         output_type: "app.v1.Seated".into(),
     }));

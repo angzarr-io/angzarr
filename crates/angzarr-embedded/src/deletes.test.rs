@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use crate::angzarr_router::error::Code;
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, opened, registry, sref};
-use crate::{Failure, Kernel, KernelError, Malformed, Settings};
+use crate::v1::DeleteStreamRequest;
+use crate::{log, Failure, Kernel, KernelError, Malformed, Settings};
 
 /// The account 1 with its two events, and a kernel over `settings`' of them.
 fn kept(settings: impl FnOnce(Settings) -> Settings) -> (MemoryStore, Kernel) {
@@ -32,10 +34,217 @@ fn a_purge_of_a_stream_of_an_edition_is_refused() {
     );
 }
 
+/// A person's request, `id` its own, for the account 1 to go.
+fn asks(id: u8) -> DeleteStreamRequest {
+    DeleteStreamRequest {
+        stream: Some(cover("account", 1)),
+        request_id: Some(crate::v1::Uuid::from_bytes([id; 16])),
+        ..DeleteStreamRequest::default()
+    }
+}
+
+/// Why (C-2281, C-2257, ruling 440): a request that does not say who asks for
+/// what, one for a stream that is not kept here, one for a trial, and one whose
+/// answer is to wait for handlers, which is not built, each remove nothing. In
+/// every build.
+#[test]
+fn a_request_that_is_wrong_removes_nothing_and_says_what_is() {
+    let (store, kernel) = kept(|settings| settings);
+    let before = pages(&store, &cover("account", 1));
+    let short = Some(crate::v1::Uuid {
+        value: vec![1, 2].into(),
+    });
+    let of = |cover: crate::v1::Cover| DeleteStreamRequest {
+        stream: Some(cover),
+        ..asks(9)
+    };
+    let malformed = "angzarr-embedded-malformed-delete";
+    let rows = [
+        (
+            DeleteStreamRequest {
+                request_id: None,
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "request_id"),
+        ),
+        (
+            DeleteStreamRequest {
+                request_id: short.clone(),
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "request_id"),
+        ),
+        (
+            DeleteStreamRequest {
+                correlation_id: short.clone(),
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "correlation_id"),
+        ),
+        (
+            DeleteStreamRequest {
+                stream: None,
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "stream"),
+        ),
+        (
+            of(crate::v1::Cover {
+                root: short,
+                ..cover("account", 1)
+            }),
+            (Code::InvalidArgument, malformed, "stream"),
+        ),
+        (
+            of(crate::v1::Cover {
+                edition: Some("what-if".to_string()),
+                ..cover("account", 1)
+            }),
+            (
+                Code::InvalidArgument,
+                "angzarr-embedded-malformed-unknown-edition",
+                "",
+            ),
+        ),
+        (
+            of(cover("nobodys", 1)),
+            (
+                Code::InvalidArgument,
+                "angzarr-embedded-malformed-unknown-aggregate",
+                "",
+            ),
+        ),
+        (
+            DeleteStreamRequest {
+                handlers: vec!["OrderSummary".to_string()],
+                ..asks(9)
+            },
+            (
+                Code::Unimplemented,
+                "angzarr-embedded-delete-waits-unwritten",
+                "",
+            ),
+        ),
+    ];
+    for (request, (code, key, field)) in rows {
+        let refused = kernel.delete_stream(&store, &request).ready();
+        let refused = refused.expect_err(field);
+        assert_eq!((refused.code, &*refused.key), (code, key), "{request:?}");
+        let named = refused.args.get("field").map_or("", |field| field);
+        assert_eq!(named, field, "{request:?}");
+        assert_eq!(pages(&store, &cover("account", 1)), before);
+    }
+}
+
 #[cfg(feature = "purge")]
 mod deleted {
     use super::*;
-    use crate::v1::{event_meta::Causation, EventMeta, RequestCause};
+    use crate::v1::{event_meta::Causation, EventMeta, RequestCause, Sequence, Uuid};
+    use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
+
+    /// Why (C-1722): one call deletes one stream, and only the one that the
+    /// caller expected; asked again, whatever it expects, it is deleted.
+    #[test]
+    fn a_stream_is_deleted_unless_it_has_moved_on_or_never_was() {
+        let (store, kernel) = kept(|settings| settings);
+        let stream = cover("account", 1);
+        let before = pages(&store, &stream);
+        let expecting = |expected| DeleteStreamRequest {
+            expected_sequence: Some(Sequence::at(expected)),
+            ..asks(7)
+        };
+        let answered = |request: &DeleteStreamRequest| {
+            let answer = kernel.delete_stream(&store, request).ready();
+            answer.expect("answered").outcome.expect("an outcome")
+        };
+
+        let Outcome::MovedOn(moved) = answered(&expecting(1)) else {
+            panic!("it has moved on");
+        };
+        assert_eq!(moved.next_sequence, Some(Sequence::at(2)));
+        assert_eq!(pages(&store, &stream), before);
+
+        assert!(matches!(answered(&expecting(2)), Outcome::Deleted(_)));
+        let left = pages(&store, &stream);
+        assert_eq!(left.len(), 1, "the mark");
+        for again in [asks(8), expecting(2), expecting(5)] {
+            assert!(matches!(answered(&again), Outcome::Deleted(_)));
+            assert_eq!(pages(&store, &stream), left, "one mark, the first");
+        }
+
+        let never = DeleteStreamRequest {
+            stream: Some(cover("account", 9)),
+            ..asks(7)
+        };
+        assert!(matches!(answered(&never), Outcome::NoSuchStream(_)));
+        assert_eq!(pages(&store, &cover("account", 9)), []);
+    }
+
+    /// Why (C-1903): who looks for a stream that is gone finds in the log that
+    /// it was deleted on request, and what every other request came to.
+    #[test]
+    fn each_request_is_told_in_the_log_once() {
+        let (store, kernel) = kept(|settings| settings);
+        let logged = crate::testing::Logged::new();
+        let unnamed = DeleteStreamRequest {
+            request_id: None,
+            ..asks(7)
+        };
+        for request in [unnamed, asks(7)] {
+            let call = kernel.delete_stream(&store, &request);
+            let _answered = logged.during(call).ready();
+        }
+        let acts = logged.of(log::ACTS);
+        let said = |field| -> Vec<_> { acts.iter().map(|act| act.field(field)).collect() };
+        assert_eq!(said(log::ACT), [Some(log::DELETE_STREAM); 2]);
+        let malformed = "angzarr-embedded-malformed-delete";
+        assert_eq!(said(log::OUTCOME), [Some(malformed), Some("deleted: 1")]);
+        let asked = crate::error::cover_text(&cover("account", 1));
+        assert_eq!(said(log::ASKED), [Some(&*asked); 2]);
+    }
+
+    /// Why (C-2280): the request is the delete's cause, by the id that its
+    /// caller gave it, and what follows carries the correlation it asked for,
+    /// else that id.
+    #[test]
+    fn a_persons_delete_names_its_request_and_carries_its_correlation() {
+        let other = Uuid::from_bytes([4; 16]);
+        for (asked, carried) in [
+            (None, Uuid::from_bytes([3; 16])),
+            (Some(other.clone()), other),
+        ] {
+            let (store, kernel) = kept(|settings| settings);
+            let request = DeleteStreamRequest {
+                correlation_id: asked,
+                ..asks(3)
+            };
+            let answer = kernel.delete_stream(&store, &request).ready();
+            answer.expect("deleted");
+            let mark = pages(&store, &cover("account", 1)).remove(0);
+            let meta = mark.meta.expect("meta");
+            assert_eq!(meta.correlation_id, Some(carried));
+            let request_id = request.request_id;
+            let request = Causation::Request(RequestCause { request_id });
+            assert_eq!(meta.causation, Some(request));
+            assert_eq!(meta.rules_version, "");
+        }
+    }
+
+    /// Why: a stream on which something is recorded each time it is to go must
+    /// not hold its caller for ever, and nothing may say that it is gone.
+    #[test]
+    fn a_delete_that_always_loses_the_race_is_given_up() {
+        let (store, kernel) = kept(|settings| settings);
+        let store = angzarr_ports::faulty::FaultyStore::new(store);
+        store.fail(std::iter::repeat_n(
+            angzarr_ports::faulty::Fault::Conflict,
+            1000,
+        ));
+        let refused = kernel.delete_stream(&store, &asks(7)).ready();
+        let refused = refused.expect_err("given up");
+        assert_eq!(refused.key, "ANGZARR_REASON_RETRY_CAP_EXHAUSTED");
+        assert_eq!(pages(store.inner(), &cover("account", 1)).len(), 2);
+    }
 
     /// Why (C-2280): whoever finds a stream gone asks who had it deleted, and
     /// when. The application's own purge is a request of its own: the mark names

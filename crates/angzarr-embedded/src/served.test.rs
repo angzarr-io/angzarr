@@ -34,7 +34,7 @@ use crate::{Kernel, Payload as _, Registry, Time};
 /// account's streams: every failure they told of.
 async fn handed<S>(store: &S, kernel: &Kernel) -> Vec<angzarr_bus::Failed>
 where
-    S: crate::Store + angzarr_ports::CommitNotify + Clone + 'static,
+    S: crate::Store + angzarr_ports::Purge + angzarr_ports::CommitNotify + Clone + 'static,
 {
     let reports = Reports::new();
     let accounts = store.covers("account").await.unwrap();
@@ -119,7 +119,7 @@ fn at_clock() -> crate::Sampled {
 }
 
 /// `served`'s policy asked about `page` of account 1, and what it answers sent.
-async fn stepped<S: crate::Store>(
+async fn stepped<S: crate::Store + angzarr_ports::Purge>(
     store: &S,
     kernel: &Kernel,
     served: &Registry,

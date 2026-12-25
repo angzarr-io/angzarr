@@ -269,12 +269,17 @@ pub(crate) async fn deduplicate<S: Store>(
 /// is, and also one it had before the delete (C-1316).
 fn not_deleted(stream: &Cover, history: &History) -> Result<(), KernelError> {
     match history.pages.last().is_some_and(tombstone::is) {
-        true => Err(KernelError::Router(route::spec_coded(
-            AngzarrReason::StreamPurged,
-            [(args::STREAM.to_string(), cover_text(stream))],
-        ))),
+        true => Err(purged(stream)),
         false => Ok(()),
     }
+}
+
+/// `ANGZARR_REASON_STREAM_PURGED`: `stream` was deleted.
+pub(crate) fn purged(stream: &Cover) -> KernelError {
+    KernelError::Router(route::spec_coded(
+        AngzarrReason::StreamPurged,
+        [(args::STREAM.to_string(), cover_text(stream))],
+    ))
 }
 
 /// What admission decided.

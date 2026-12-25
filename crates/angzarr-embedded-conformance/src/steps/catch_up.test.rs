@@ -15,12 +15,12 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitWait, DynRuntimeStore, EventStore, Follower, Head, ListStreams,
-    PositionKey, PositionStore, Processed, ReactorState, ReadStore, Slice, SnapshotStore, Uuid,
-    Write, WriteLockHook, Written,
+    PositionKey, PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore,
+    Uuid, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
-use angzarr_embedded::v1::{Cover, EventBook, EventPage, Snapshot};
+use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Snapshot};
 use angzarr_embedded::{
     CatchUpError, DeadLetterStore, EventHandlers, Letter, LetterId, OnTasks, StoreError, StreamRef,
 };
@@ -341,6 +341,18 @@ impl DeadLetterStore for Yielding {
             return Err(StoreError::transient(cause));
         }
         self.store.letters(handler, stream, after, limit).await
+    }
+}
+
+impl Purge for Yielding {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        tokio::task::yield_now().await;
+        self.store.purge(stream, expected, meta).await
     }
 }
 

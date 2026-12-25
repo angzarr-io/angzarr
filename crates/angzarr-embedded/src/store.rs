@@ -33,9 +33,7 @@
 //! **Editions**: a stream's key has a place for an edition's name, and no
 //! input or read that names one reaches a store ([`check`](super::check)).
 
-#[cfg(feature = "purge")]
-use angzarr_proto::v1::EventMeta;
-use angzarr_proto::v1::{Cover, EventPage, Sequence, Snapshot, Uuid};
+use angzarr_proto::v1::{Cover, EventMeta, EventPage, Sequence, Snapshot, Uuid};
 
 use std::collections::HashMap;
 
@@ -244,7 +242,9 @@ impl<S: Store> StorePort<'_, S> {
     }
 
     /// [`Purge::purge`] of `stream`, and what a commit leads to: the state kept
-    /// of it is forgotten, and the mark it left published.
+    /// of it is forgotten, and the mark it left published. Without the `purge`
+    /// feature it is refused, the store not asked, and the code that removes
+    /// history is not compiled in.
     #[cfg(feature = "purge")]
     pub(crate) async fn purge(
         &mut self,
@@ -263,6 +263,20 @@ impl<S: Store> StorePort<'_, S> {
             self.published(stream, &[mark]).await;
         }
         Ok(removed)
+    }
+
+    /// Without the `purge` feature: refused, and the store not asked.
+    #[cfg(not(feature = "purge"))]
+    pub(crate) async fn purge(
+        &mut self,
+        _stream: &Cover,
+        _expected: u64,
+        _meta: &EventMeta,
+    ) -> Result<u64, StoreError>
+    where
+        S: Purge,
+    {
+        Err(StoreError::PurgeNotEnabled)
     }
 
     /// `stream`'s head: its next sequence.

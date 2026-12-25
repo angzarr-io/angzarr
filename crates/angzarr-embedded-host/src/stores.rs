@@ -10,7 +10,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use angzarr_embedded::{CommitNotify, EventStore, ListStreams, Processed, Store, StoreError};
+use angzarr_embedded::{
+    CommitNotify, EventStore, ListStreams, Processed, Purge, Store, StoreError,
+};
 
 /// Where an application's streams are kept, by key: an `Arc` of one store
 /// (its key `()`), or the application's own resolver for a store per
@@ -26,10 +28,11 @@ pub trait Stores: Send + Sync {
     /// `DeadLetterStore` keeps the call's dead letters durably. It keeps
     /// the policies' record of what they processed and lists its streams,
     /// so a catch-up tells a policy of a stream purged since (decision
-    /// 14.68).
+    /// 14.68). It deletes a stream that a handler deletes, in a build with the
+    /// `purge` feature ([`Purge`]).
     /// `'static`: a medium that refused a write is tested on tasks of the
     /// host's spawner, which hold the store (decision 14.200).
-    type Store: Store + Processed + ListStreams + CommitNotify + Send + Sync + 'static;
+    type Store: Store + Purge + Processed + ListStreams + CommitNotify + Send + Sync + 'static;
 
     /// The store of `key`, opened (and migrated, backed up first, as every
     /// open of a store does) if it is not open already. Asked once per key:
@@ -75,7 +78,7 @@ pub trait Stores: Send + Sync {
 /// [`App::shutdown`](crate::App::shutdown)).
 impl<S> Stores for Arc<S>
 where
-    S: Store + Processed + ListStreams + CommitNotify + Send + Sync + 'static,
+    S: Store + Purge + Processed + ListStreams + CommitNotify + Send + Sync + 'static,
 {
     type Key = ();
     type Store = Arc<S>;

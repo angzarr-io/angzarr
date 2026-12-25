@@ -41,22 +41,25 @@ use angzarr_proto::ids::{callback_output_id, reaction_id, Placed, SentBack};
 use angzarr_proto::v1::refused_command::Answer;
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
-    EventBook, EventMeta, EventRef, FactPage, Produced, ReferenceBook, RefusedCommand, Sequence,
-    StreamDeleted, StreamEnded, Uuid,
+    DeleteStreamRequest, EventBook, EventMeta, EventRef, FactPage, Produced, ReferenceBook,
+    RefusedCommand, Sequence, StreamDeleted, StreamEnded, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
-use angzarr_router::error::{AngzarrReason, Bug, CodedError};
+use angzarr_router::error::{AngzarrReason, Bug, Code, CodedError};
 use angzarr_router::policy::{PolicyDispatch, RefusalContext, Refused as RefusedBy};
 use angzarr_router::EventMetaExt as _;
+use prost::Name as _;
 
 use super::aggregate::Aggregate;
 use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Identified, Input, Malformed};
+use super::handle::deletes::{is_named, Undeletable};
 use super::hatch::policy_of;
 use super::markup::{DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::payload::{type_name, Payload};
+use crate::DiagnosticToWire as _;
 
 // ---------------------------------------------------------------- policies
 
@@ -158,6 +161,9 @@ pub(crate) struct Declared<'a> {
 /// - **aggregate**: one is known
 ///   (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`).
 ///
+/// A delete ([`DeleteStreamRequest`]) is addressed by the stream in it
+/// ([`delete_address`]).
+///
 /// Its trigger's own stream is a destination as any other. Each passes as the
 /// stream it is for, with its body. Of its Cover only the root is the
 /// handler's: the aggregate is the one here whose declaration takes its type
@@ -200,6 +206,9 @@ fn address(
     use angzarr_proto::v1::reason_args as args;
     let body = output_body(output.body, output.expected_sequence)?;
     let output_type = type_name(&body.payload().type_url).to_string();
+    if output_type == DeleteStreamRequest::full_name() {
+        return delete_address(declared, trigger, (output.cover, body));
+    }
     let named = output.cover.unwrap_or_default();
     let aggregate = catalog.taker(&output_type).unwrap_or(named.aggregate);
     let refused = |reason, first: (&str, String)| {
@@ -218,6 +227,45 @@ fn address(
         return Err(refused(reason, (args::AGGREGATE, aggregate)));
     }
     Ok((cover_in(&aggregate, trigger, &root), body))
+}
+
+/// The delete `body` of an answer to an event of `trigger`, as [`address`] has
+/// an output, declared as one: it is for the stream that its request names,
+/// which its own `cover`, where it has one, names too. A handler states no
+/// expected sequence, in either place, and names no handler to be waited for:
+/// it is told nothing of what became of it ([`Undeletable`]).
+fn delete_address(
+    declared: Declared<'_>,
+    trigger: &Cover,
+    (cover, body): (Option<Cover>, OutputBody),
+) -> Result<(Cover, OutputBody), CodedError> {
+    let delete = DeleteStreamRequest::full_name();
+    angzarr_coordinator_base::rules::output(declared.name, declared.sends, &delete)
+        .map_err(super::route::verdict)?;
+    let malformed = |field| {
+        CodedError::from_diagnostic(Code::Internal, &Undeletable::Malformed { field }.to_wire())
+    };
+    let OutputBody::Command(payload, expected) = &body else {
+        return Err(malformed("body"));
+    };
+    let request = <DeleteStreamRequest as prost::Message>::decode(&payload.value[..]);
+    let request = request.map_err(|_| malformed("body"))?;
+    let stream = request.stream.unwrap_or_default();
+    let faults = [
+        ("stream", !is_named(&stream)),
+        ("stream.edition", stream.unknown_edition().is_some()),
+        ("cover", cover.is_some_and(|cover| cover != stream)),
+        (
+            "expected_sequence",
+            expected.or(request.expected_sequence).is_some(),
+        ),
+        ("handlers", !request.handlers.is_empty()),
+    ];
+    if let Some((field, _)) = faults.iter().find(|(_, fault)| *fault) {
+        return Err(malformed(field));
+    }
+    let root = stream.root.unwrap_or_default();
+    Ok((cover_in(&stream.aggregate, trigger, &root), body))
 }
 
 /// An output's `body` with the sequence it expects: one with neither arm
@@ -709,7 +757,6 @@ fn stamped(
     outputs: Vec<(Cover, OutputBody)>,
     id: impl Fn(Placed<'_>) -> Option<Uuid>,
 ) -> Vec<Order> {
-    // Absent of a trigger with no meta, a purge's: the message's own id then.
     let correlation_id = &trigger_meta.correlation_id;
     let produced = Produced {
         causation: Some(trigger.clone()),

@@ -17,6 +17,7 @@ use angzarr_ports::BoxFuture;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge as _;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
+use prost::Name as _;
 
 use crate::angzarr_router::cpb::handle_response::Answer as Decision;
 use crate::angzarr_router::cpb::{self, CommandHandlerService, PolicyService};
@@ -27,8 +28,9 @@ use crate::event_handler::tests::{Clock, Scripted, View, PROJECTOR, RETRY};
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, emitting, policy_descriptor, recording, root, Named};
 use crate::v1::{
-    component_descriptor, AggregateDescriptor, CommandBook, ComponentDescriptor, Cover,
-    EventDescriptor, EventPage, RefusedCommand, Sequence, StateDescriptor, Uuid,
+    component_descriptor, handler_result, AggregateDescriptor, CommandBook, ComponentDescriptor,
+    Cover, DeleteStreamRequest, EventDescriptor, EventPage, RefusedCommand, Sequence,
+    StateDescriptor, Uuid,
 };
 use crate::{
     Any, CommandBookExt as _, EventHandlers, Kernel, OnRetryable, OnTasks, Registry, Settings,
@@ -52,7 +54,13 @@ fn name_of(aggregate: &str, kind: &str) -> String {
     format!("test.{aggregate}.v1.{kind}")
 }
 
+/// The value of a stream's delete, which holds none.
+pub(super) const GONE: u64 = u64::MAX;
+
 fn value_of(any: &Any) -> u64 {
+    if any.value.is_empty() {
+        return GONE;
+    }
     u64::from_be_bytes(any.value[..].try_into().expect("a value"))
 }
 
@@ -312,6 +320,12 @@ impl Rule {
         }
     }
 
+    /// It, declaring that it sends deletes.
+    pub(super) fn deleting(mut self) -> Rule {
+        self.sends.push(DeleteStreamRequest::full_name());
+        self
+    }
+
     /// What it makes of the one event of `events`.
     fn reacts_to(
         &self,
@@ -458,6 +472,19 @@ pub(super) fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     fact(Some(root(n)), message(aggregate, "Note", value))
 }
 
+/// The delete of `stream`, as [`Outputs::delete`](crate::Outputs::delete)
+/// answers one.
+pub(super) fn deletes(stream: Cover) -> cpb::Output {
+    let request = DeleteStreamRequest {
+        stream: Some(stream.clone()),
+        ..DeleteStreamRequest::default()
+    };
+    cpb::Output {
+        cover: Some(stream),
+        ..command(None, crate::payload::pack(&request))
+    }
+}
+
 /// A policy of the order that notes each of its events in stock 7.
 pub(super) fn noting() -> Rule {
     Rule::new((POLICY, "order"), |value, _| vec![notes("stock", 7, value)])
@@ -528,7 +555,11 @@ impl World {
         World::over(Registry::new(), OnRetryable::default().max_retries, rules)
     }
 
-    fn over(mut registry: Registry, retries: u32, rules: impl IntoIterator<Item = Rule>) -> World {
+    pub(super) fn over(
+        mut registry: Registry,
+        retries: u32,
+        rules: impl IntoIterator<Item = Rule>,
+    ) -> World {
         let desk = Arc::new(Desk::default());
         for name in ["order", "stock"] {
             let handler = OfDesk(Arc::clone(&desk));
@@ -571,7 +602,7 @@ impl World {
     /// [`World::started`] over a store that is not the world's.
     async fn started_over<S>(&self, store: &Arc<S>) -> Live
     where
-        S: crate::Store + crate::CommitNotify + 'static,
+        S: crate::Store + angzarr_ports::Purge + crate::CommitNotify + 'static,
     {
         let process = Process::default();
         let on = OnTasks {
@@ -622,14 +653,17 @@ impl World {
     }
 
     /// [`World::records`] of the order `n`, by a caller who waits until
-    /// [`PROJECTOR`] has seen it.
-    async fn records_and_waits(&self, n: u128, value: u64) {
+    /// [`PROJECTOR`] has seen it: what of it he is told.
+    pub(super) async fn records_and_waits(&self, n: u128, value: u64) -> handler_result::Outcome {
         let book = CommandBook::command(cover("order", n), message("order", "Do", value));
         let (names, when) = ([PROJECTOR.to_string()], at(n as i64));
         let handled = (self.kernel).handle_sync(&*self.store, book, &names, &when);
         let handled = tokio::time::timeout(HOUR, handled).await.expect("answered");
         let accepted = handled.expect("projected").accepted().expect("accepted");
-        assert_eq!(accepted.results.len(), 1);
+        let [result] = &accepted.results[..] else {
+            panic!("one: {:?}", accepted.results);
+        };
+        result.outcome.clone().expect("an outcome")
     }
 
     /// The value of each event of `aggregate`'s stream `n`.
@@ -1382,7 +1416,12 @@ fn to_and_fro() -> [Rule; 2] {
 /// other to be there too, before either target answers.
 async fn chains_that_cross_end<S>(store: Arc<S>)
 where
-    S: crate::Store + crate::CommitNotify + crate::ListStreams + crate::Processed + 'static,
+    S: crate::Store
+        + angzarr_ports::Purge
+        + crate::CommitNotify
+        + crate::ListStreams
+        + crate::Processed
+        + 'static,
 {
     let world = World::of(to_and_fro());
     let streams = [cover("order", 1), cover("stock", 1)];

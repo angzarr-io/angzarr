@@ -133,7 +133,9 @@ fn an_upcaster_for_an_aggregate_not_registered_is_refused() {
 #[test]
 fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     let mut registry = registry();
-    registry.remote("bank", crate::toys::Elsewhere).unwrap();
+    registry
+        .remote("bank", crate::toys::Elsewhere, crate::toys::Elsewhere)
+        .unwrap();
     let catalog = registry.catalog();
     assert_eq!(catalog.remotes().collect::<Vec<_>>(), ["bank"]);
     assert!(!catalog.aggregates().any(|d| d == "bank"));
@@ -167,13 +169,17 @@ fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     assert_eq!(registry.all_policies().count(), 0);
     assert!(registry.projectors().is_empty());
     assert_eq!(
-        registry.remote("account", crate::toys::Elsewhere).err(),
+        registry
+            .remote("account", crate::toys::Elsewhere, crate::toys::Elsewhere)
+            .err(),
         Some(Misconfigured::DuplicateComponent {
             component: "account".to_string()
         })
     );
     assert_eq!(
-        registry.remote("bank", crate::toys::Elsewhere).err(),
+        registry
+            .remote("bank", crate::toys::Elsewhere, crate::toys::Elsewhere)
+            .err(),
         Some(Misconfigured::DuplicateComponent {
             component: "bank".to_string()
         })

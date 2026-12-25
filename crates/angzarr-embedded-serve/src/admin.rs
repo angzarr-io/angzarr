@@ -1,7 +1,9 @@
-//! What an operator calls ([`serve_admin`]): `ReadinessAdminService` and
-//! `DeadLetterQueueService`, over an embedded application. `CatchUp` is
-//! `App::catch_up`, `ListDeadLetters` `App::dead_letters` and
-//! `ReplayDeadLetters` `App::put_back`. A stream of answers has each as it
+//! What an operator calls ([`serve_admin`]): `ReadinessAdminService`,
+//! `DeadLetterQueueService` and `StreamAdminService`, over an embedded
+//! application. `CatchUp` is `App::catch_up`, `ListDeadLetters`
+//! `App::dead_letters`, `ReplayDeadLetters` `App::put_back` and `DeleteStream`
+//! `App::delete_stream`, which a handler of another process calls too;
+//! `EndStream` is not built. A stream of answers has each as it
 //! comes, polled by the connection it goes over, so a caller who leaves drops
 //! it, and the act ends after the event in hand. `GetRuntimeReadiness` is
 //! angzarr-coordinator-grpc's, over the App's own conditions.
@@ -21,10 +23,14 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::dead_letter_queue
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_server::{
     ReadinessAdminService, ReadinessAdminServiceServer,
 };
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_server::{
+    StreamAdminService, StreamAdminServiceServer,
+};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-    CatchUpRequest, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
-    ListComponentReadinessRequest, ListComponentReadinessResponse, ListDeadLettersRequest,
-    ListDeadLettersResponse, ReplayDeadLettersRequest, ReplayedDeadLetter, StreamCatchUp,
+    CatchUpRequest, DeleteStreamResponse, EndStreamRequest, EndStreamResponse,
+    GetComponentReadinessRequest, GetRuntimeReadinessRequest, ListComponentReadinessRequest,
+    ListComponentReadinessResponse, ListDeadLettersRequest, ListDeadLettersResponse,
+    ReplayDeadLettersRequest, ReplayedDeadLetter, StreamCatchUp,
 };
 use angzarr_embedded::{v1, CatchUpError, CodedError, DeadLetterStore};
 use angzarr_embedded_host::{App, Stores};
@@ -48,6 +54,7 @@ where
     server
         .add_service(ReadinessAdminServiceServer::new(readiness))
         .add_service(DeadLetterQueueServiceServer::new(letters))
+        .add_service(StreamAdminServiceServer::new(Streams(Arc::clone(app))))
 }
 
 /// What a call answers one by one, polled by its connection.
@@ -137,6 +144,27 @@ where
             Some((answer.map_err(|error| to_status(&error)), letters))
         });
         Ok(Response::new(Box::pin(answers)))
+    }
+}
+
+/// `App`'s `StreamAdminService`.
+struct Streams<R: Stores>(Arc<App<R>>);
+
+#[tonic::async_trait]
+impl<R: Stores<Key = ()> + 'static> StreamAdminService for Streams<R> {
+    async fn end_stream(
+        &self,
+        _: Request<EndStreamRequest>,
+    ) -> Result<Response<EndStreamResponse>, Status> {
+        Err(Status::unimplemented("end_stream"))
+    }
+
+    async fn delete_stream(
+        &self,
+        request: Request<v1::DeleteStreamRequest>,
+    ) -> Result<Response<DeleteStreamResponse>, Status> {
+        let answered = self.0.delete_stream(&(), request.get_ref()).await;
+        (answered.map(Response::new)).map_err(|error| to_status(&error))
     }
 }
 

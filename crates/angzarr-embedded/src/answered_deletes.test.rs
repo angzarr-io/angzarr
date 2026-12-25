@@ -1,0 +1,592 @@
+//! The deletes that a policy answers an event with (the bus's "Deletes that a
+//! handler sends"): last of the answer, and never beside a failure.
+#![cfg(feature = "purge")]
+
+use std::sync::{Arc, Mutex};
+
+use angzarr_ports::faulty::{At, Fault};
+use angzarr_ports::{tombstone, Cause, Purge as _};
+use angzarr_proto_transport_distributed::v1::{
+    delete_stream_response::Outcome, CatchUpOutcome, DeleteStreamResponse, Deleted,
+    EndStreamRequest, EndStreamResponse, MovedOn, NoSuchStream, StreamAdminService,
+};
+
+use super::direct_tests::{deletes, does, notes, Does, Rule, World, GONE, POLICY};
+use crate::angzarr_router::cpb;
+use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
+use crate::angzarr_router::Deadline;
+use crate::event_handler::tests::{Scripted, View};
+use crate::toys::prelude::*;
+use crate::toys::{cover, sref};
+use crate::v1::{
+    command_cause, event_meta::Causation, handler_result, CommandCause, Cover, DeleteStreamRequest,
+    EventMeta, EventPage, EventRef, Produced, Sequence,
+};
+use crate::{Registry, StoreError};
+
+/// A policy of the order that answers its event 10 with `answers`, and no
+/// other.
+fn answering(answers: impl Fn() -> Vec<cpb::Output> + Send + Sync + 'static) -> Rule {
+    let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+        10 => answers(),
+        _ => Vec::new(),
+    });
+    rule.deleting()
+}
+
+fn held(world: &World, stream: &Cover) -> Vec<EventPage> {
+    pages(world.store.inner(), stream)
+}
+
+/// Whether nothing of `stream` is left but one mark.
+fn is_gone(world: &World, stream: &Cover) -> bool {
+    matches!(&held(world, stream)[..], [mark] if tombstone::is(mark))
+}
+
+/// Why (HANDLER-DELETE-002, C-1437, C-2292): a delete of the handler's own
+/// stream takes the event with it, and what else the answer says would be lost.
+/// So it goes after everything, what the refusal callback answers included,
+/// wherever it stands in the answer; the handler is then handed the delete, and
+/// the mark names the event that it answered.
+#[tokio::test(start_paused = true)]
+async fn a_delete_goes_after_all_else_of_the_answer_and_names_its_event() {
+    let (order, stock) = (cover("order", 1), cover("stock", 7));
+    let own = order.clone();
+    let rule = answering(move || {
+        vec![
+            deletes(own.clone()),
+            does("stock", 7, 1),
+            notes("stock", 8, 2),
+        ]
+    });
+    let world = World::of([rule.refused(|_| vec![notes("stock", 9, 3)])]);
+    world.desk.answers(&stock, [Does::Refuses]);
+    let desk = Arc::clone(&world.desk);
+    let before = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&before);
+    world.store.before(At::Purge, move |_| {
+        let reached = |n| desk.reached(&cover("stock", n)).len();
+        seen.lock()
+            .unwrap()
+            .extend([reached(7), reached(8), reached(9)]);
+    });
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    let event = held(&world, &order).remove(0);
+    live.quiet().await;
+    assert_eq!(*before.lock().unwrap(), [1, 1, 1], "all else was sent");
+    assert_eq!(world.asked(POLICY), [10, GONE]);
+    assert_eq!(world.stands_at(1), 2);
+    assert_eq!(world.letters(), []);
+
+    let [mark] = &held(&world, &order)[..] else {
+        panic!("the mark alone: {:?}", held(&world, &order));
+    };
+    assert!(tombstone::is(mark));
+    let of = event.meta.expect("meta");
+    let meta = mark.meta.clone().expect("meta");
+    assert_eq!(meta.correlation_id, of.correlation_id);
+    assert_eq!(meta.rules_version, "");
+    assert!(meta.recorded_at.is_some());
+    let Some(Causation::Command(CommandCause { provenance, .. })) = meta.causation else {
+        panic!("a handler's: {meta:?}");
+    };
+    let produced = Produced {
+        causation: Some(EventRef {
+            stream: Some(order),
+            sequence: Some(Sequence::at(0)),
+        }),
+        component: POLICY.to_string(),
+        depth: 1,
+    };
+    assert_eq!(
+        provenance,
+        Some(command_cause::Provenance::Produced(produced))
+    );
+}
+
+/// Why (C-1724): an account that could not be closed would never be, once the
+/// customer it is to be closed for is gone. While any message of the answer is
+/// not taken, no delete of it goes, whatever stream it names.
+#[tokio::test(start_paused = true)]
+async fn no_delete_goes_while_a_message_beside_it_failed() {
+    let (order, other) = (cover("order", 1), cover("stock", 8));
+    let both = [order.clone(), other.clone()];
+    let rule = answering(move || {
+        let mut answer: Vec<_> = both.iter().cloned().map(deletes).collect();
+        answer.push(does("stock", 7, 1));
+        answer
+    });
+    let world = World::of([rule]);
+    world.records("stock", 8, 5).await;
+    let stock = cover("stock", 7);
+    world.desk.answers(&stock, [Does::Away]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("order", 1), [10]);
+    assert_eq!(world.recorded("stock", 8), [5]);
+    let (at, _, failures) = world.letter();
+    assert_eq!((at, failures), (0, 1));
+
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+    live.quiet().await;
+    assert!(is_gone(&world, &order) && is_gone(&world, &other));
+    assert_eq!(world.recorded("stock", 7), [1], "once");
+    assert_eq!(world.letters(), [], "gone with its stream");
+}
+
+/// Why: the event is what brings an answer's deletes about again. Were its own
+/// stream deleted while another delete of the answer is still to be done, that
+/// one would never be.
+#[tokio::test(start_paused = true)]
+async fn the_events_own_stream_goes_last_and_not_while_another_is_not_deleted() {
+    let own = cover("order", 1);
+    let first = own.clone();
+    let rule = answering(move || vec![deletes(first.clone()), deletes(cover("bank", 3))]);
+    let bank = Bank::answering([Err(away()), Ok(deleted())]);
+    let world = World::over(with(&bank), 0, [rule]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("order", 1), [10], "not before the other");
+    assert_eq!(world.letter(), (0, "test-away".to_string(), 1));
+
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+    live.quiet().await;
+    assert!(is_gone(&world, &own));
+    assert_eq!(bank.asked().len(), 2);
+}
+
+/// Why (C-1713): a delete asks for a stream to be gone. One that is gone
+/// already, and one that never was, are so; nothing is kept of either, and the
+/// handler is told nothing of it.
+#[tokio::test(start_paused = true)]
+async fn a_delete_of_what_is_not_there_is_done() {
+    let (gone, never) = (cover("stock", 7), cover("stock", 8));
+    let both = [gone.clone(), never.clone()];
+    let rule = answering(move || both.iter().cloned().map(deletes).collect());
+    let world = World::of([rule.refused(|_| panic!("it is not told"))]);
+    world.records("stock", 7, 1).await;
+    (world
+        .store
+        .inner()
+        .purge(sref(&gone), 1, &Default::default())
+        .await)
+        .expect("deleted");
+    let left = held(&world, &gone);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(held(&world, &gone), left, "one mark, the first");
+    assert_eq!(held(&world, &never), []);
+    assert_eq!(world.stands_at(1), 1);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why: a policy may answer a stream's delete with a delete of that stream, as
+/// one that deletes on every last event does. If each made another mark, it
+/// would be handed one for ever.
+#[tokio::test(start_paused = true)]
+async fn a_delete_answered_with_a_delete_ends() {
+    let rule = Rule::new((POLICY, "order"), |_, stream| vec![deletes(stream.clone())]);
+    let world = World::of([rule.deleting()]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10, GONE]);
+    assert!(is_gone(&world, &cover("order", 1)));
+    assert_eq!(world.stands_at(1), 2);
+    assert_eq!(world.letters(), []);
+}
+
+/// The medium takes nothing more.
+fn lost() -> StoreError {
+    StoreError::transient(Cause::new(angzarr_ports::faulty::INJECTED, []))
+}
+
+/// Why (HANDLER-DELETE-002): the process can stop once its own stream is gone
+/// and the position is not saved. The event is not there to be handled again:
+/// the handler goes on from the delete, and sends nothing twice.
+#[tokio::test(start_paused = true)]
+async fn after_a_crash_between_the_delete_and_the_position_the_handler_is_told_of_it() {
+    let order = cover("order", 1);
+    let own = order.clone();
+    let rule = answering(move || vec![deletes(own.clone()), notes("stock", 7, 1)]);
+    let world = World::of([rule]);
+    let store = Arc::clone(&world.store);
+    let writes = Arc::new(tokio::sync::Notify::new());
+    let told = Arc::clone(&writes);
+    world.store.before(At::Purge, move |_| {
+        let medium = Arc::clone(&store);
+        // The delete lands, and nothing after it: the position is the next.
+        store.before(At::Write, move |_| {
+            medium.refuse_writes(Some(lost()));
+            told.notify_one();
+        });
+    });
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    writes.notified().await;
+    live.crash().await;
+    assert!(is_gone(&world, &order));
+    assert_eq!(world.stands_at(1), 0, "not saved");
+
+    world.store.refuse_writes(None);
+    let live = world.started().await;
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY).last(), Some(&GONE));
+    assert_eq!(world.stands_at(1), 2);
+    assert_eq!(world.recorded("stock", 7), [1], "once");
+    assert_eq!(world.letters(), []);
+}
+
+/// Why (C-0728's rule for a delete): an event recorded between the read of the
+/// stream and its delete is of the stream that was to go. The delete is made on
+/// the stream as it is then, and none is left behind it.
+#[tokio::test(start_paused = true)]
+async fn an_event_recorded_meanwhile_goes_with_the_others() {
+    let stock = cover("stock", 7);
+    let to = stock.clone();
+    let world = World::trying(0, [answering(move || vec![deletes(to.clone())])]);
+    world.records("stock", 7, 1).await;
+    let late = held(&world, &stock).remove(0);
+    let meant = stock.clone();
+    world.store.before(At::Purge, move |store| {
+        let late = [EventPage {
+            sequence: Some(Sequence::at(1)),
+            ..late
+        }];
+        let write = Write::append("another", sref(&meant), 1, &late);
+        store.write(write).ready().expect("recorded");
+    });
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    let [mark] = &held(&world, &stock)[..] else {
+        panic!("the mark alone: {:?}", held(&world, &stock));
+    };
+    assert!(tombstone::is(mark));
+    assert_eq!(mark.plain_sequence(), 2, "after both");
+    assert_eq!(world.letters(), []);
+}
+
+/// Why: two copies of a handler answer the same event. The second finds the
+/// stream gone between its read and its delete, and that is what it asked for:
+/// no second mark, and no failure.
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_another_copy_deleted_meanwhile_is_deleted() {
+    let stock = cover("stock", 7);
+    let to = stock.clone();
+    let world = World::of([answering(move || vec![deletes(to.clone())])]);
+    world.records("stock", 7, 1).await;
+    let meant = stock.clone();
+    let others = EventMeta {
+        rules_version: "the other's".to_string(),
+        ..EventMeta::default()
+    };
+    let theirs = others.clone();
+    world.store.before(At::Purge, move |store| {
+        store
+            .purge(sref(&meant), 1, &theirs)
+            .ready()
+            .expect("deleted");
+    });
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(held(&world, &stock), [tombstone::page(1, others)]);
+    assert_eq!(world.stands_at(1), 1);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why: a store can delete and fail to say so. Tried again, the delete finds
+/// what it did.
+#[tokio::test(start_paused = true)]
+async fn a_delete_whose_answer_was_lost_is_done() {
+    let stock = cover("stock", 7);
+    let to = stock.clone();
+    let world = World::trying(1, [answering(move || vec![deletes(to.clone())])]);
+    world.records("stock", 7, 1).await;
+    let live = world.started().await;
+    let store = Arc::clone(&world.store);
+    world
+        .store
+        .before(At::Purge, move |_| store.fail([Fault::LandsThenFails]));
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert!(is_gone(&world, &stock));
+    assert_eq!(world.stands_at(1), 1);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why: a store can delete the event's own stream, fail to say so, and be tried
+/// no more. The event is given up, but it is gone: no letter of an event that is
+/// not there may be left, and the handler goes on from the delete.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_went_with_its_stream_leaves_no_letter() {
+    let own = cover("order", 1);
+    let to = own.clone();
+    let world = World::of([answering(move || vec![deletes(to.clone())])]);
+    let live = world.started().await;
+    let store = Arc::clone(&world.store);
+    world
+        .store
+        .before(At::Purge, move |_| store.fail([Fault::LandsThenFails]));
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert!(is_gone(&world, &own));
+    assert_eq!(world.letters(), []);
+    assert_eq!(world.asked(POLICY), [10, GONE]);
+    assert_eq!(world.stands_at(1), 2);
+}
+
+/// Why (C-1550, ruling 431c): a caller waits for a read model to have his
+/// events, and they are deleted before it is handed them. That it was then told
+/// of the delete is not an answer about them: he is told that the stream is
+/// gone.
+#[tokio::test(start_paused = true)]
+async fn a_caller_whose_events_are_deleted_before_they_are_handed_is_told_so() {
+    let view = Scripted::default();
+    let mut registry = Registry::new();
+    let projector = View(view.clone());
+    (registry.handler_projector(&["order"], projector)).expect("registered");
+    let world = World::over(registry, 0, []);
+    let live = world.started().await;
+    let order = cover("order", 1);
+    let gone = order.clone();
+    // After the commit, and before the projector's first read.
+    world.store.before(At::Position, move |store| {
+        let meta = EventMeta::default();
+        let purged = store.purge(sref(&gone), 1, &meta);
+        purged.ready().expect("deleted");
+    });
+    let told = world.records_and_waits(1, 10).await;
+    let handler_result::Outcome::Failed(why) = told else {
+        panic!("it had not the events: {told:?}");
+    };
+    let purged = AngzarrReason::StreamPurged.as_str_name();
+    assert_eq!(why.code, purged);
+    live.quiet().await;
+    assert_eq!(view.handed(), [1], "the delete alone");
+}
+
+// ------------------------------------------------------ what a delete may say
+
+/// Why (C-0992): one message that is wrong refuses the whole answer, before
+/// anything of it is sent. A handler cannot be told that a stream had moved on,
+/// nor what another handler made of the delete, so it may not ask; and one whose
+/// two names differ says not which stream is to go.
+#[tokio::test(start_paused = true)]
+async fn a_delete_that_says_more_than_its_stream_refuses_the_answer() {
+    type Wrong = fn(&mut DeleteStreamRequest, &mut cpb::Output);
+    let wrongs: [(&str, Wrong); 7] = [
+        ("cover", |_, output| output.cover = Some(cover("stock", 9))),
+        ("expected_sequence", |_, output| {
+            output.expected_sequence = Some(Sequence::at(1));
+        }),
+        ("expected_sequence", |request, _| {
+            request.expected_sequence = Some(Sequence::at(1));
+        }),
+        ("handlers", |request, _| {
+            request.handlers = vec!["OrderSummary".to_string()];
+        }),
+        ("stream", |request, output| {
+            (request.stream, output.cover) = (None, None);
+        }),
+        ("stream.edition", |request, output| {
+            let edition = Some("what-if".to_string());
+            let of = Cover {
+                edition,
+                ..cover("stock", 8)
+            };
+            (request.stream, output.cover) = (Some(of.clone()), Some(of));
+        }),
+        ("body", |_, _| {}),
+    ];
+    for (field, wrong) in wrongs {
+        let answer = move || {
+            let mut request = DeleteStreamRequest {
+                stream: Some(cover("stock", 8)),
+                ..DeleteStreamRequest::default()
+            };
+            let mut output = deletes(cover("stock", 8));
+            wrong(&mut request, &mut output);
+            let request = crate::payload::pack(&request);
+            output.body = Some(match field {
+                "body" => cpb::output::Body::Fact(request),
+                _ => cpb::output::Body::Command(request),
+            });
+            vec![notes("stock", 7, 1), output]
+        };
+        let world = refused(answering(answer)).await;
+        let letter = crate::toys::one_letter(world.store.inner());
+        let why = format!("{:?}", letter.latest);
+        assert!(why.contains("angzarr-embedded-malformed-delete"), "{why}");
+        assert!(why.contains(field), "{field}: {why}");
+    }
+}
+
+/// Why (C-0992, ruling 14.126): a delete is what its handler declares, as any
+/// message: a handler that never said so must not remove a stream.
+#[tokio::test(start_paused = true)]
+async fn a_delete_that_its_handler_did_not_declare_refuses_the_answer() {
+    let answer = |_, _: &Cover| vec![notes("stock", 7, 1), deletes(cover("stock", 8))];
+    let world = refused(Rule::new((POLICY, "order"), answer)).await;
+    let undeclared = AngzarrReason::UndeclaredOutput.as_str_name();
+    assert_eq!(world.letter(), (0, undeclared.to_string(), 1));
+}
+
+/// Why: there is no such stream in an aggregate that nobody has, and a delete of
+/// one that is not there is done. So a misspelt aggregate would read as deleted.
+#[tokio::test(start_paused = true)]
+async fn a_delete_in_an_aggregate_that_nobody_has_refuses_the_answer() {
+    let answer = || vec![notes("stock", 7, 1), deletes(cover("stok", 8))];
+    let world = refused(answering(answer)).await;
+    let unknown = AngzarrReason::PolicyCommandUnknownAggregate.as_str_name();
+    assert_eq!(world.letter(), (0, unknown.to_string(), 1));
+}
+
+/// A world whose `rule` answered the order's first event wrongly: nothing of
+/// the answer was sent, and the stock 8 keeps its event.
+async fn refused(rule: Rule) -> World {
+    let world = World::of([rule]);
+    world.records("stock", 8, 5).await;
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 8), [5]);
+    assert_eq!(world.desk.reached(&cover("stock", 7)), []);
+    assert_eq!(world.stands_at(1), 0);
+    world
+}
+
+// ------------------------------------------------------- a stream elsewhere
+
+/// The process that has the bank's streams.
+#[derive(Clone, Default)]
+struct Bank {
+    answers: Arc<Mutex<Vec<Result<DeleteStreamResponse, CodedError>>>>,
+    asked: Arc<Mutex<Vec<DeleteStreamRequest>>>,
+}
+
+impl Bank {
+    fn answering(
+        answers: impl IntoIterator<Item = Result<DeleteStreamResponse, CodedError>>,
+    ) -> Bank {
+        let bank = Bank::default();
+        bank.answers.lock().unwrap().extend(answers);
+        bank
+    }
+
+    fn asked(&self) -> Vec<DeleteStreamRequest> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl StreamAdminService for Bank {
+    fn delete_stream<'a>(
+        &'a self,
+        request: &'a DeleteStreamRequest,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<DeleteStreamResponse, CodedError>> {
+        self.asked.lock().unwrap().push(request.clone());
+        Box::pin(std::future::ready(self.answers.lock().unwrap().remove(0)))
+    }
+
+    crate::toys::never_called! {
+        end_stream(EndStreamRequest) -> EndStreamResponse,
+    }
+}
+
+fn with(bank: &Bank) -> Registry {
+    let mut registry = Registry::new();
+    (registry.remote("bank", crate::toys::Elsewhere, bank.clone())).expect("registered");
+    registry
+}
+
+fn said(outcome: Outcome) -> DeleteStreamResponse {
+    DeleteStreamResponse {
+        outcome: Some(outcome),
+    }
+}
+
+fn deleted() -> DeleteStreamResponse {
+    said(Outcome::Deleted(Deleted::default()))
+}
+
+fn away() -> CodedError {
+    CodedError {
+        errors: Vec::new(),
+        key: "test-away".to_string(),
+        args: Default::default(),
+        code: Code::Unavailable,
+    }
+}
+
+/// Why (C-1437, C-1713): a policy deletes a stream of another process as it
+/// deletes one here. The one who is asked learns the message's id and its
+/// correlation, so that the same delete sent again is the same request; there
+/// being no such stream is as good.
+#[tokio::test(start_paused = true)]
+async fn a_delete_of_a_stream_elsewhere_is_asked_of_its_process() {
+    for answer in [deleted(), said(Outcome::NoSuchStream(NoSuchStream {}))] {
+        let bank = Bank::answering([Ok(answer)]);
+        let rule = answering(|| vec![deletes(cover("bank", 3))]);
+        let world = World::over(with(&bank), 0, [rule]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        live.quiet().await;
+        let [asked] = &bank.asked()[..] else {
+            panic!("once: {:?}", bank.asked());
+        };
+        let event = held(&world, &cover("order", 1)).remove(0);
+        let correlation = event.meta.expect("meta").correlation_id;
+        assert_eq!(asked.stream, Some(cover("bank", 3)));
+        assert!(asked.request_id.is_some());
+        assert_eq!(asked.correlation_id, correlation);
+        assert_eq!((asked.expected_sequence, &*asked.handlers), (None, &[][..]));
+        assert_eq!(world.stands_at(1), 1);
+        assert_eq!(world.letters(), []);
+    }
+}
+
+/// Why (C-1713, C-1726): nothing may say that a stream is gone that is not. A
+/// process that cannot delete, one that cannot be reached, and one whose answer
+/// says neither, each hold the event back; asked again, it is the same request.
+#[tokio::test(start_paused = true)]
+async fn a_delete_elsewhere_that_is_not_done_holds_its_event_back() {
+    let cannot = CodedError {
+        key: AngzarrReason::PurgeNotEnabled.as_str_name().to_string(),
+        code: Code::FailedPrecondition,
+        ..away()
+    };
+    let unavailable = AngzarrReason::HandlerUnavailable.as_str_name();
+    let moved = said(Outcome::MovedOn(MovedOn::default()));
+    let rows = [
+        (Err(cannot.clone()), cannot.key.as_str()),
+        (Err(away()), "test-away"),
+        (Ok(moved), unavailable),
+        (Ok(DeleteStreamResponse { outcome: None }), unavailable),
+    ];
+    for (answer, why) in rows {
+        let bank = Bank::answering([answer, Ok(deleted())]);
+        let rule = answering(|| vec![deletes(cover("bank", 3))]);
+        let world = World::over(with(&bank), 0, [rule]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        world.records("order", 1, 11).await;
+        live.quiet().await;
+        let (at, last, _) = world.letter();
+        assert_eq!((at, &*last), (0, why));
+        assert_eq!(world.stands_at(1), 0, "{why}");
+        assert!(!world.asked(POLICY).contains(&11), "{why}");
+
+        world.caught_up(1).await;
+        live.quiet().await;
+        assert_eq!(world.stands_at(1), 2, "{why}");
+        let asked = bank.asked();
+        assert_eq!(asked[0], asked[1], "{why}: the same request");
+    }
+}

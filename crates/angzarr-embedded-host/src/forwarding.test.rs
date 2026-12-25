@@ -20,18 +20,22 @@ use crate::served::{
     any, cover, nowhere, serve, table_registry, AGGREGATE, ARRIVE, ARRIVED, SEAT, SEATED, TOKEN,
 };
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
 use std::sync::Arc;
 
-use crate::{App, RemoteCoordinator};
+use crate::{App, RemoteCoordinator, RemoteStreams};
 
 /// The runner: every aggregate it sends to is the coordinator's on
 /// `channel`, over a store of its own; a retryable failure is retried once, at once.
 async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     let mut registry = Registry::new();
     let bearer = BearerInterceptor::new(TOKEN).expect("a visible-ASCII token");
-    let client = CommandHandlerCoordinatorServiceClient::with_interceptor(channel, bearer);
+    let client =
+        CommandHandlerCoordinatorServiceClient::with_interceptor(channel.clone(), bearer.clone());
     let port = RemoteCoordinator::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
-    registry.remote(AGGREGATE, port).expect("routes");
+    let client = StreamAdminServiceClient::with_interceptor(channel, bearer);
+    let streams = RemoteStreams::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
+    (registry.remote(AGGREGATE, port, streams)).expect("routes");
     App::builder(Arc::new(MemoryStore::new()), registry)
         .spawn_on(crate::counted::current())
         .on_retryable(OnRetryable {
