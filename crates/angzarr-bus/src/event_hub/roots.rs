@@ -9,6 +9,10 @@
 //! being told of the stream brings: the letter may be gone by then, and a
 //! crash before the message's own event would leave nothing that brings it.
 //!
+//! A message that does not say its head ([`Notice::head`](super::Notice::head))
+//! stands for all its stream has: it is answered by a turn that began after it
+//! came and reached the end of the store.
+//!
 //! A caller that told of a stream itself ([`Hub::tell`](super::Hub::tell))
 //! waits here too, and hears how each turn ended.
 
@@ -23,6 +27,10 @@ use super::{StreamKey, Turned};
 /// The bytes of events kept for a handler, of all its streams together. Past
 /// it a message's event is dropped, and read from the store in its turn.
 const KEPT: usize = 1 << 20;
+
+/// Where the ticket of a message that does not say its head is kept: after every
+/// one that does.
+const UNNUMBERED: u64 = u64::MAX;
 
 /// One that told of a stream and waits to hear how its turns ended. Dropped,
 /// it hears that the hub stopped.
@@ -79,8 +87,14 @@ impl<T> Roots<T> {
             return;
         }
         let root = self.root(stream);
-        // One that waited when the turn began is the turn's, sent again or not.
-        let tickets = match root.running && !root.tickets.contains_key(&head) {
+        let head = match head {
+            0 => UNNUMBERED,
+            head => head,
+        };
+        // One that waited when the turn began is the turn's, sent again or not;
+        // which is not known of one that names no event.
+        let again = head != UNNUMBERED && root.tickets.contains_key(&head);
+        let tickets = match root.running && !again {
             true => &mut root.since,
             false => &mut root.tickets,
         };
@@ -100,25 +114,34 @@ impl<T> Roots<T> {
     }
 
     /// An instance has `stream` from now on. The event a message carried, if
-    /// one is kept.
+    /// one is kept and stands for all that is owed: who told of the stream and
+    /// did not say its head, or waits for it, has it read to its end.
     pub(super) fn begin(&mut self, stream: &StreamKey) -> Option<EventPage> {
         let root = self.root(stream);
         root.running = true;
         let since = std::mem::take(&mut root.since);
         root.tickets.extend(since);
         let page = root.page.take();
+        let whole = root.tickets.contains_key(&UNNUMBERED) || !root.callers.is_empty();
         self.kept -= page.as_ref().map_or(0, size);
-        page
+        page.filter(|_| !whole)
     }
 
     /// The turn on `stream` ended so. The tickets to answer now.
     pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
         let root = self.root(stream);
         let waiting = match how {
-            Ended::At { next, .. } => {
+            Ended::At { next, more } => {
+                let whole = root.tickets.remove(&UNNUMBERED);
                 let since = std::mem::take(&mut root.since);
                 root.tickets.extend(since);
-                root.tickets.split_off(&(next + 1))
+                let mut waiting = root.tickets.split_off(&(next + 1));
+                match (whole, more) {
+                    (Some(whole), false) => root.tickets.extend([(UNNUMBERED, whole)]),
+                    (Some(whole), true) => drop(waiting.entry(UNNUMBERED).or_insert(whole)),
+                    (None, _) => {}
+                }
+                waiting
             }
             Ended::Stopped { .. } | Ended::Paused | Ended::Away { .. } => BTreeMap::new(),
         };

@@ -125,6 +125,7 @@ pub(crate) struct Disk {
     /// The stream of each letter that landed.
     letters: Mutex<Vec<Cover>>,
     blind: AtomicU32,
+    panicking: AtomicBool,
 }
 
 impl Disk {
@@ -141,6 +142,11 @@ impl Disk {
     /// The hub's next `times` reads of a position fail.
     pub(crate) fn hide_positions(&self, times: u32) {
         self.blind.store(times, Ordering::Relaxed);
+    }
+
+    /// The hub's next read of a position panics.
+    pub(crate) fn panic_at_a_position(&self) {
+        self.panicking.store(true, Ordering::Relaxed);
     }
 
     /// The store itself, as another process has it.
@@ -160,8 +166,7 @@ impl Disk {
 
     /// The head of the ledger of `root`.
     pub(crate) fn head(&self, root: u8) -> u64 {
-        let head = now(EventStore::head(self.plain(), key(root).at()));
-        head.expect("read").next_sequence
+        head_in(self.plain(), &ledger(root))
     }
 
     /// Where the handler stands on the ledger of `root`.
@@ -194,12 +199,17 @@ fn letter_in(store: &MemoryStore, stream: &Cover) -> Option<Letter> {
     letters.into_iter().next()
 }
 
+/// The head of `stream` in `store`.
+fn head_in(store: &MemoryStore, stream: &Cover) -> u64 {
+    let stream = StreamRef::try_from(stream).expect("a stream");
+    let head = now(EventStore::head(store, stream));
+    head.expect("read").next_sequence
+}
+
 /// `count` more events on `stream` of `store`, in one commit.
 pub(crate) fn append_to(store: &MemoryStore, stream: &Cover, count: u64) {
     let at = StreamRef::try_from(stream).expect("a stream");
-    let head = now(EventStore::head(store, at))
-        .expect("read")
-        .next_sequence;
+    let head = head_in(store, stream);
     let pages: Vec<EventPage> = (head..head + count).map(event).collect();
     now(store.write(Write::append(at.aggregate, at, head, &pages))).expect("committed");
 }
@@ -265,6 +275,9 @@ impl EventStore for Disk {
 
 impl PositionStore for Disk {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        if self.panicking.swap(false, Ordering::Relaxed) {
+            panic!("the test's own: a position that panics");
+        }
         let hidden = |times: u32| times.checked_sub(1);
         let order = Ordering::Relaxed;
         if self.blind.fetch_update(order, order, hidden).is_ok() {
@@ -513,6 +526,9 @@ impl Handler for Ledger {
 struct Message {
     stream: Cover,
     head: u64,
+    /// What its stream had when it was made: what one that does not say its
+    /// head stands for.
+    had: u64,
     page: Option<EventPage>,
     /// How many letters had landed on its stream when it was first sent on the
     /// connection there is.
@@ -566,11 +582,13 @@ impl Broker {
     /// know it. Its number.
     pub(crate) fn send_at(&self, stream: &Cover, head: u64, page: Option<EventPage>) -> usize {
         let (number, waiting) = {
+            let had = head_in(self.disk.plain(), stream);
             let mut mail = locked(&self.mail);
             let number = mail.messages.len();
             mail.messages.push(Message {
                 stream: stream.clone(),
                 head,
+                had,
                 page,
                 letters: self.disk.landed_on(stream),
             });
@@ -588,6 +606,11 @@ impl Broker {
         let waiting = {
             let mut mail = locked(&self.mail);
             mail.unsent = mail.unanswered.iter().copied().collect();
+            // As a feed must: one sent again carries no event.
+            let Mail {
+                messages, unsent, ..
+            } = &mut *mail;
+            unsent.iter().for_each(|again| messages[*again].page = None);
             mail.waiting.take()
         };
         waiting.into_iter().for_each(Waker::wake);
@@ -641,10 +664,14 @@ impl Broker {
             return;
         }
         let position = position_in(self.disk.plain(), &message.stream);
+        let due = match message.head {
+            0 => message.had,
+            head => head,
+        };
         assert!(
-            position >= message.head || self.disk.landed_on(&message.stream) > message.letters,
+            position >= due || self.disk.landed_on(&message.stream) > message.letters,
             "answered done to {}, with nothing saved: {position}",
-            message.head
+            due
         );
     }
 }

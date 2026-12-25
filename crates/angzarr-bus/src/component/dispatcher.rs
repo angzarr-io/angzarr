@@ -307,7 +307,8 @@ impl<S: Step> Dispatcher<S> {
         self.give();
         let starts = !self.free.is_empty() && !self.lanes.is_taken(&stream);
         if starts || self.lanes.waiting() < self.waiting {
-            self.lanes.call(stream, call);
+            let owes = self.step.owes(&call.request);
+            self.lanes.call(stream, owes, call);
             self.give();
         } else {
             let busy = refusal(&self.component, AngzarrReason::ComponentBusy);

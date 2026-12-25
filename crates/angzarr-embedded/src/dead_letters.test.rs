@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::faulty::{At, FaultyStore};
+use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::EventStore as _;
 use angzarr_proto::google::rpc::Code;
@@ -183,11 +183,11 @@ async fn a_letter_put_back_beside_the_next_event_hands_each_once_in_order() {
     assert_eq!(view.handed(), [0, 1, 2, 3]);
 }
 
-/// Why (C-2293's rule, of any operator's call): one who sees that putting back
-/// was a mistake leaves, and the handler goes no further than the event it is
-/// at.
+/// Why (C-1159): once its event is handled a letter is gone, and nothing else
+/// says that the later events are owed. Were they to end with the operator who
+/// put it back, nobody would ever know of them. No further letter is put back.
 #[tokio::test(start_paused = true)]
-async fn a_caller_who_leaves_ends_a_putting_back_after_the_event_in_hand() {
+async fn what_followed_a_letter_is_handled_though_the_operator_leaves() {
     let (view, world, letter) = failed_once([]).await;
     let handlers = world.running().await;
     let gate = busy(&view);
@@ -196,11 +196,40 @@ async fn a_caller_who_leaves_ends_a_putting_back_after_the_event_in_hand() {
     let left = async { tokio::time::timeout(HOUR, leaves).await };
     let left = logged.during(left).await;
     assert!(left.is_err(), "it is at the event");
+    view.0.lock().unwrap().busy = None;
     gate.notify_one();
     handlers.quiet().await;
-    assert_eq!(view.handed(), [0]);
+    assert_eq!(view.handed(), [0, 1, 2]);
     let said = format!("dead letter {}", letter.id.0);
     assert_eq!(acts(&logged), [(said, "not_done: 1".to_string())]);
+}
+
+/// Why (MANAGE-REPLAY-001): the letter's event is handled and what the next one
+/// needs is away. The operator has to hear of both: asked for again, the letter
+/// is not found, and nobody could tell him that it was handled.
+#[tokio::test(start_paused = true)]
+async fn a_letter_handled_is_told_so_before_what_is_away_for_the_next_event() {
+    let (_, world, letter) = failed_once([]).await;
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let _handlers = world.running_over(&store).await;
+    let logged = Logged::new();
+    let call = async {
+        let which = Some(Which::Id(id_of(&letter)));
+        let mut asked = world.kernel.put_back(&*world.store, which).await;
+        let asked = asked.as_mut().expect("answered");
+        let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
+        let lost = crate::StoreError::Lost { cause: gone };
+        let faults = std::iter::repeat_n(Fault::Error(lost), 2);
+        store.fail([Fault::Sound].into_iter().chain(faults));
+        assert_eq!(asked.next().await, Some(Ok(handled(&letter))));
+        let ended = asked.next().await.expect("why").expect_err("away");
+        assert_eq!(ended.key, "ANGZARR_REASON_STORE_LOST");
+        assert!(asked.next().await.is_none(), "it has ended");
+    };
+    logged.during(call).await;
+    let said = format!("dead letter {}", letter.id.0);
+    let outcome = "ANGZARR_REASON_STORE_LOST, handled: 1".to_string();
+    assert_eq!(acts(&logged), [(said, outcome)]);
 }
 
 /// Why: a letter that its stream's next event, or another operator, took off
@@ -419,7 +448,9 @@ async fn a_letter_whose_event_was_deleted_once_handled_is_told_as_handled() {
     // The first is of the stream's head, the next of the event once handled.
     store.before_nth(At::Read, 2, |store| {
         deleted(store);
-        passed(store, 1, 4);
+        // Its handler goes on by itself meanwhile.
+        let at = crate::toys::position(&**store, PROJECTOR, &account());
+        passed(store, at, 4);
     });
     let told = asked.next().await.expect("one");
     assert!(store.ran(At::Read));

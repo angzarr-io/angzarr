@@ -99,15 +99,30 @@ impl Run {
         (1..=ROOTS).all(read) && self.broker.unanswered().is_empty()
     }
 
-    /// Tell of every stream until all is handled and answered.
+    /// Wait until all is handled and answered, the messages left unanswered sent
+    /// again. A stream that stands at its letter is told of, at its first head
+    /// alone: whatever else is owed the hub knows, or it has lost it.
     async fn settle(&self, hub: &Hub<Ledger>, attached: &Attached) {
         while !self.is_done() {
-            for root in 1..=ROOTS {
-                drop(hub.tell(&key(root), self.disk.head(root)));
-            }
             self.broker.send_again();
             assert!(!attached.is_finished(), "a promise was broken");
             tokio::time::sleep(Duration::from_millis(1)).await;
+            hub.quiet().await;
+            if self.broker.unanswered().is_empty() {
+                hub.quiet().await;
+                self.tell_of_letters(hub);
+            }
+        }
+    }
+
+    fn tell_of_letters(&self, hub: &Hub<Ledger>) {
+        let disk = &self.disk;
+        for root in 1..=ROOTS {
+            let (position, head) = (disk.position(root), disk.head(root));
+            match disk.letter(root) {
+                Some(_) => drop(hub.tell(&key(root), 1)),
+                None => assert_eq!(position, head, "{root}: owed, and nobody knows"),
+            }
         }
     }
 

@@ -119,7 +119,7 @@ impl<S: Step> Instance<S> {
     }
 
     async fn hand(&self, behind: Behind) {
-        let (head, hold) = (behind.head, behind.hold.clone());
+        let hold = behind.hold.clone();
         let handing = Box::pin(async { self.step.hand(behind).await });
         let how = match ran(handing, self.cut_off()).await {
             Ok(how) => Some(how),
@@ -128,7 +128,6 @@ impl<S: Step> Instance<S> {
                 Some(Outcome::Held {
                     after: RetryPolicy::default().after(failures, self.time.draw()),
                     error: CodedError::panicked(),
-                    head,
                 })
             }
             Err(Cut::Left) => None,

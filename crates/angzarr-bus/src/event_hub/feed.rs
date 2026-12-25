@@ -22,13 +22,16 @@ pub struct Notice<T> {
     /// The stream.
     pub stream: StreamKey,
     /// The stream's head as the message says it: one past its event. 0 where
-    /// the message does not say: the stream is read to its end.
+    /// the message does not say: it is answered once the stream was read to
+    /// its end.
     pub head: u64,
     /// The event the message carried, at `head - 1`. Where it is the next one
     /// and nothing else is owed it is handed as it is, with no look at the
     /// store; so it is the event the store has, not a guess at it. None where
-    /// it carried none, or one that does not decode. With `purge` the store is
-    /// always read.
+    /// it carried none, or one that does not decode, or where the message was
+    /// sent before: the events after it may have been answered since, under the
+    /// letter of this one, and only the store still says that they are owed.
+    /// With `purge` the store is always read.
     pub page: Option<EventPage>,
     /// What the message is answered by; none where the feed expects no
     /// answer. The hub keeps one for each event not yet answered: a message

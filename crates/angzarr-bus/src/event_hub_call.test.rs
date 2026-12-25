@@ -222,9 +222,9 @@ fn a_call_leaves_the_event_a_backfill_waits_for_owed() {
     assert_eq!(told.take(), Some(Turned::To { next: 2 }));
 }
 
-/// Why: a call can be handed the event that a message carried, with no look at
-/// the store, so nothing but what the stream was told of says that it goes on.
-/// The later event's message would never be answered.
+/// Why: the store can lag behind the feed that told of an event. A call that
+/// handles all the store shows has not seen what the message told of: the
+/// stream is still owed that, and is tried for it with no further message.
 #[test]
 fn a_call_leaves_the_event_a_message_told_of_owed() {
     let mut world = World::new();
@@ -235,15 +235,19 @@ fn a_call_leaves_the_event_a_message_told_of_owed() {
     world.disk.commit(2, 1);
     broker.publish(2, 0);
     world.run();
-    world.disk.commit(1, 2);
+    world.disk.commit(1, 1);
     broker.publish_whole(1, 0);
     broker.publish(1, 1);
     let called = call(&world, &hub, 1, 1);
     world.run();
     drop(gate);
     world.run();
-    assert!(called.take().is_some_and(|called| called.is_ok()));
+    assert_eq!(answer(&called), went_to(1));
+    world.disk.commit(1, 1);
+    world.pass(Duration::from_secs(1));
     assert_eq!(world.ledger.books_of(1).concat(), [0, 1]);
+    broker.send_again();
+    world.run();
     assert_eq!(broker.unanswered(), []);
 }
 
@@ -274,6 +278,30 @@ fn a_call_for_what_is_handled_leaves_a_hold_as_it_was() {
     assert_eq!(failures, [1, 2], "and its failures are counted on");
     world.pass(Duration::from_secs(2));
     assert_eq!(world.disk.position(1), 2);
+}
+
+/// Why (C-1159): events were recorded behind one that was given up, each handed
+/// it again, and nothing but its letter says that they are owed. A resent
+/// command asks for the first alone. Its handling takes the letter away: were
+/// the others not handled for it, nobody would ever know of them.
+#[test]
+fn a_call_that_clears_a_letter_leaves_nothing_behind_it() {
+    let mut world = World::one_a_call();
+    let hub = world.start(1);
+    for _ in 0..3 {
+        world.ledger.next_on(1, Does::GivesUp("bad-event"));
+        world.disk.commit(1, 1);
+        world.run();
+    }
+    assert_eq!(world.disk.letter(1).map(|letter| letter.failures), Some(3));
+
+    let resent = call(&world, &hub, 1, 1);
+    world.run();
+
+    assert_eq!(answer(&resent), went_to(1));
+    let handled = &world.ledger.books_of(1)[3..];
+    assert_eq!(handled, [vec![0], vec![1], vec![2]]);
+    assert_eq!(world.disk.letter(1), None);
 }
 
 /// Why: a call can be the only one to tell of events: a resent command, after a
@@ -481,6 +509,31 @@ fn a_caller_that_leaves_before_the_write_leaves_the_stream_as_it_was() {
     assert_eq!(broker.unanswered(), []);
 }
 
+/// Why: a call can be the only one to tell of its events: a resent command,
+/// after a crash. A caller whose deadline passed, or whose step panicked, has
+/// told of them all the same. Forgotten with it, they would wait for the
+/// stream's next event.
+#[test]
+fn what_a_cut_call_asked_for_is_owed_though_nobody_else_told_of_it() {
+    for panics in [false, true] {
+        let mut world = World::one_a_call();
+        world.disk.commit(1, 3);
+        let hub = world.start(1);
+        let shut = (!panics).then(|| world.ledger.waits_on(1));
+        if panics {
+            world.disk.panic_at_a_position();
+        }
+        let late = hub.call(&key(1), 3, Deadline::within(Duration::from_secs(1)));
+        let late = world.pool.spawn_watched(late);
+        world.run();
+        world.pass(Duration::from_secs(1));
+        assert!(late.take().expect("it is answered").is_err());
+        drop(shut);
+        world.pass(Duration::from_secs(1));
+        assert_eq!(world.disk.position(1), 3, "panics: {panics}");
+    }
+}
+
 /// Why: a write cut short may have landed or not, and nobody would know. Once
 /// it has begun, a caller that leaves changes nothing.
 #[test]
@@ -499,6 +552,106 @@ fn a_caller_that_leaves_during_the_write_does_not_stop_it() {
     open.send(()).expect("the step still runs");
     world.run();
     assert_eq!(world.disk.position(1), 1);
+}
+
+// ------------------------------------------------- an operator's backfill
+
+/// Why (C-2293): a person has a long stream caught up an event at a time, and
+/// leaves. Read on to the store's end, a handler that sends would do so for a
+/// thousand events after nobody wants it. The event in hand is finished, for
+/// nobody can take back what it began.
+#[test]
+fn a_backfill_ends_with_its_operator_after_the_event_in_hand() {
+    // One that takes books is given its events one by one here as well.
+    for mut world in [World::one_a_call(), World::new()] {
+        let hub = world.start_fed(1);
+        world.disk.commit(1, 4);
+        let open = world.ledger.waits_on(1);
+        let mut leaves = hub.backfill(&key(1), 1);
+        assert!(at_once(&mut leaves).is_none());
+        world.run();
+        // Another who asks for the same event while it is handled.
+        let same = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+        drop(leaves);
+        world.run();
+        drop(open);
+        world.run();
+        assert_eq!(world.ledger.books_of(1), [vec![0]]);
+        assert_eq!(world.disk.position(1), 1, "it counts as handled");
+        assert_eq!(answer(&same).turned, Turned::To { next: 1 });
+
+        let more = world.finish(hub.backfill(&key(1), 3));
+        assert_eq!(more.map(|called| called.turned), Ok(Turned::To { next: 3 }));
+        assert_eq!(world.ledger.books_of(1), [vec![0], vec![1], vec![2]]);
+    }
+}
+
+/// Why: the bound is the operator's own. A commit, or whoever else tells of the
+/// stream while he waits, before or after, has it handled to its end.
+#[test]
+fn a_backfill_bounds_nobody_else() {
+    for before in [true, false] {
+        let mut world = World::one_a_call();
+        let hub = world.start_fed(1);
+        let shut = world.ledger.waits_on(2);
+        world.disk.commit(2, 1);
+        drop(hub.tell(&key(2), 1));
+        world.run();
+        world.disk.commit(1, 3);
+        if before {
+            drop(hub.tell(&key(1), 1));
+        }
+        let open = world.ledger.waits_on(1);
+        let asked = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+        world.run();
+        drop(shut);
+        world.run();
+        if !before {
+            drop(hub.tell(&key(1), 1));
+        }
+        world.run();
+        drop(open);
+        world.run();
+        assert_eq!(answer(&asked).turned, Turned::To { next: 1 });
+        assert_eq!(world.ledger.books_of(1), [vec![0], vec![1], vec![2]]);
+    }
+}
+
+/// Why: an operator whose handler needs what is away hears so, and asks again.
+/// Tried again by itself, the stream would be handled to its end for nobody.
+#[test]
+fn a_backfill_that_finds_what_it_needs_away_leaves_nothing_owed() {
+    let mut world = World::one_a_call();
+    let hub = world.start_fed(1);
+    world.disk.commit(1, 2);
+    world.ledger.next_on(1, Does::Away("busy"));
+    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+    world.run();
+    assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
+    world.pass(Duration::from_secs(100));
+    assert_eq!(world.ledger.books_of(1), [vec![0]]);
+}
+
+/// Why: where a commit told of the stream as well, it is still owed, and the
+/// target is as much away for it: it waits the delay, and does not send at once
+/// after the operator did.
+#[test]
+fn a_backfill_that_finds_what_it_needs_away_holds_what_others_are_owed() {
+    let mut world = World::one_a_call();
+    let hub = world.start(1);
+    let shut = world.ledger.waits_on(2);
+    world.disk.commit(2, 1);
+    world.run();
+    world.ledger.next_on(1, Does::Away("busy"));
+    world.disk.commit(1, 2);
+    let failed = world.pool.spawn_watched(hub.backfill(&key(1), 1));
+    world.run();
+    drop(shut);
+    world.run();
+    assert_eq!(answer(&failed).turned, Turned::Away(failure("busy")));
+    assert_eq!(world.ledger.books_of(1), [vec![0]]);
+    world.pass(Duration::from_secs(1));
+    assert_eq!(world.ledger.books_of(1), [vec![0], vec![0], vec![1]]);
 }
 
 // ------------------------------------------------------------------ quiet

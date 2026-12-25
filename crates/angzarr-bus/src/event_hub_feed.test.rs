@@ -9,7 +9,7 @@ use std::time::Duration;
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 
-use super::fixture::{key, ledger, Broker, Disk, Does, World, UNREAD};
+use super::fixture::{event, key, ledger, Broker, Disk, Does, World, UNREAD};
 use super::{Answer, Feed, Notice};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -449,6 +449,98 @@ fn a_message_at_no_known_head_has_its_stream_read_to_the_end() {
     world.run();
     assert_eq!(broker.unanswered(), []);
     assert!(world.ledger.books_of(2).is_empty());
+}
+
+/// Why: a message that does not say which event it is of stands for all that
+/// its stream has. Merged with one that names the first, whichever came first,
+/// the higher head must not have the rest forgotten and the message answered.
+#[test]
+fn a_message_at_no_known_head_loses_nothing_beside_a_known_one() {
+    for heads in [[0, 1], [1, 0]] {
+        for carries in [false, true] {
+            let mut world = World::one_a_call();
+            let broker = Broker::new(&world.disk);
+            let hub = world.start_fed(1);
+            let _attached = world.attach(&hub, &broker);
+            let gate = world.ledger.waits_on(2);
+            published(&world, &broker, 2, 1);
+            world.run();
+            world.disk.commit(1, 3);
+            for head in heads {
+                let page = (carries && head == 1).then(|| event(0));
+                broker.send_at(&ledger(1), head, page);
+            }
+            world.run();
+            drop(gate);
+            world.run();
+            assert_eq!(world.ledger.books_of(1), [[0], [1], [2]], "{heads:?}");
+            assert_eq!(broker.unanswered(), []);
+        }
+    }
+}
+
+/// Why: a turn that began before the message came may have looked at the store
+/// before the message's event was there. That it read to the end says nothing of
+/// that event: answered by it, the message is gone, and a crash leaves nobody
+/// who knows of the event. Another such message waited already: the turn answers
+/// for that one alone.
+#[test]
+fn a_message_at_no_known_head_waits_for_a_turn_that_began_after_it() {
+    for another in [false, true] {
+        let mut world = World::one_a_call();
+        let broker = Broker::new(&world.disk);
+        let hub = world.start_fed(1);
+        let _attached = world.attach(&hub, &broker);
+        let first = world.ledger.waits_on(1);
+        let second = world.ledger.waits_on(1);
+        world.disk.commit(1, 1);
+        broker.send_at(&ledger(1), u64::from(!another), None);
+        world.run();
+        world.disk.commit(1, 1);
+        let late = broker.send_at(&ledger(1), 0, None);
+        world.run();
+        drop(first);
+        world.run();
+        assert_eq!(world.disk.position(1), 1);
+        assert!(broker.unanswered().contains(&late));
+        drop(second);
+        world.run();
+        assert_eq!(world.disk.position(1), 2);
+        broker.send_again();
+        world.run();
+        assert_eq!(broker.unanswered(), []);
+    }
+}
+
+/// Why: a stream of a hundred thousand events that one such message tells of
+/// must not keep the others out, nor a stop: each book is a turn of its own.
+#[test]
+fn a_long_stream_told_of_at_no_known_head_takes_its_turns() {
+    let mut world = World::one_a_call();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let attached = world.attach(&hub, &broker);
+    let first = world.ledger.waits_on(1);
+    world.disk.commit(1, 100);
+    broker.send_at(&ledger(1), 0, None);
+    world.run();
+    published(&world, &broker, 2, 1);
+    world.run();
+    let second = world.ledger.waits_on(1);
+    drop(first);
+    world.run();
+    let given: Vec<_> = (world.ledger.books().into_iter())
+        .map(|(stream, _)| stream)
+        .collect();
+    assert_eq!(given, [ledger(1), ledger(2), ledger(1)]);
+
+    let stopping = world.pool.spawn_watched(hub.stop());
+    drop(second);
+    world.run();
+    assert_eq!(stopping.take(), Some(()));
+    assert_eq!(attached.take(), Some(Ok(())));
+    assert_eq!(world.disk.position(1), 2, "the step in hand, and no other");
+    assert_eq!(broker.unanswered(), [0]);
 }
 
 /// Why: a message can overtake the events before it, or bring one whose
