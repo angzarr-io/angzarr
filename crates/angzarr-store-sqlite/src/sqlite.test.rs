@@ -2997,11 +2997,22 @@ async fn a_failure_dropped_inside_its_write_leaves_neither_letter_nor_count() {
 }
 
 /// A stored letter that does not decode is the port's
-/// `DeadLetterUnreadable`, naming its stream: never an empty answer.
+/// `DeadLetterUnreadable`, naming its stream: never an empty answer, nor one
+/// with a value made up for the damaged one, which an operator would act on.
 #[tokio::test]
 async fn an_undecodable_dead_letter_is_unreadable() {
     use angzarr_ports::contract::{fails, put_failure};
-    for column in ["event", "first_at", "latest_why"] {
+    for damaged in [
+        "event = x'ff'",
+        "first_at = x'ff'",
+        "latest_why = x'ff'",
+        "handler_kind = 99",
+        "handler_kind = 1099511627776",
+        "first_why_kind = 'refusal'",
+        "latest_why_kind = 'refusal'",
+        "failures = 4294967296",
+        "id = -1",
+    ] {
         let path = database();
         let s = stream(1);
         {
@@ -3010,7 +3021,7 @@ async fn an_undecodable_dead_letter_is_unreadable() {
             put_failure(&store, "wallet", &failure).await.unwrap();
         }
         let mut conn = raw(&path).await;
-        let damage = format!("UPDATE dead_letters SET {column} = x'ff'");
+        let damage = format!("UPDATE dead_letters SET {damaged}");
         sqlx::query(sqlx::AssertSqlSafe(damage))
             .execute(&mut conn)
             .await
@@ -3018,10 +3029,12 @@ async fn an_undecodable_dead_letter_is_unreadable() {
         conn.close().await.unwrap();
         let store = open(&path).await.unwrap();
         let listed = store.letters(None, None, None, 9).await;
-        let refused = listed.unwrap_err();
+        let Err(refused) = listed else {
+            panic!("{damaged}: {listed:?}");
+        };
         assert!(
             matches!(refused, StoreError::DeadLetterUnreadable { .. }),
-            "{column}: {refused:?}"
+            "{damaged}: {refused:?}"
         );
         assert_eq!(refused.stream(), Some(&s.to_cover()));
     }
