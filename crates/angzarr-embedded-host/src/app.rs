@@ -302,28 +302,6 @@ impl<R: Stores> App<R> {
         off_worker(self.may_block, caught).await
     }
 
-    /// CatchUp from the start, in process (`CatchUpRequest.from_start`;
-    /// decision 14.172, for owner review): a projector that keeps its own
-    /// position, in the store of `key`, told to clear `scope` and caught up
-    /// from sequence 0 ([`Kernel::catch_up_from_start`]); refused for any
-    /// other handler. Only when asked: the host's rebuild of such a
-    /// projector.
-    pub async fn catch_up_from_start(
-        &self,
-        key: &R::Key,
-        component: &str,
-        scope: Scope,
-        sampled: &Sampled,
-    ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
-        let open = self.open_in(key).await;
-        let open = open.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-
-        let caught = open
-            .kernel
-            .catch_up_from_start(&*open.store, component, scope, sampled);
-        off_worker(self.may_block, caught).await
-    }
-
     /// The resumes at start that failed, by the key of their store
     /// ([`AppBuilder::start`]).
     pub fn resumed(&self) -> &[(R::Key, Failure<Infallible>)] {

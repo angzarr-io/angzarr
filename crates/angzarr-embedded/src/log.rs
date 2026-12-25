@@ -66,14 +66,6 @@
 //!   the outbox, logged under [`RELAY`]); `dead_lettered`, dead-lettered with
 //!   its stream held, at error).
 //!
-//! - a sequencing anomaly an event handler tells of
-//!   (`angzarr_bus::Anomaly`; decision 14.172 as amended): a position its
-//!   handler's commit did not move past an event it answered handled. At
-//!   error under [`SEQUENCING`], whatever the host's report callback does
-//!   with it, naming the handler ([`SUBSCRIPTION`]), the stream ([`STREAM`])
-//!   and the anomaly: its code ([`REASON`]) and its code and args
-//!   ([`ERROR`]).
-//!
 //! - a relayed step's own failure (not the store's, nor an upcaster
 //!   unreached, which are answered): a start and the host's
 //!   resend relay what a policy left owed in the outbox, and a step's own failure is answered `Ok`,
@@ -100,13 +92,6 @@
 //!   and, for a failed one, its code ([`REASON`]) and its code and args
 //!   ([`ERROR`]).
 //!
-//! - a self-positioned projector's letters a crash left unsettled (a
-//!   replay it applied, its record lost; decision 14.172) that a
-//!   readiness read could not settle: the store failed, or the projector
-//!   could not say where it is. The letters stay, settled at the next
-//!   ask. At warn under [`LETTER`], naming the projector ([`COMPONENT`])
-//!   and the failure's code ([`REASON`]).
-//!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
 //!   14.164): at error under [`CHILD`], naming the component
@@ -120,16 +105,6 @@
 //!   ([`OUTPUT`]: `stdout` or `stderr`) and the writer's text
 //!   (`ext_err_txt`).
 //!
-//! - a dead letter the store refused to keep where no caller is left to
-//!   answer the refusal (a self-positioned projector's, decision 14.172:
-//!   its position is its own, already past the event, so the letter is
-//!   the event's one record): at error under [`LETTER`], naming the
-//!   component ([`COMPONENT`]), the stream ([`STREAM`]), the letter's
-//!   place ([`SEQUENCE`], or the command's id under `command_id`) and the
-//!   store's failure: its code ([`REASON`]) and its code and args
-//!   ([`ERROR`]). The host's dead-letter log, when it has one, has the
-//!   letter too.
-//!
 //! - a host's child whose kill, the last step of its stop, failed (an
 //!   orphan may be left holding its socket): its stop still ends
 //!   `Killed`. At error under [`CHILD`], naming the component
@@ -138,7 +113,7 @@
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
-use angzarr_bus::{Anomaly, Failed, Outcome};
+use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::Diagnostic;
@@ -161,13 +136,8 @@ pub const PUBLISH: &str = "angzarr_embedded::publish";
 pub const STORE: &str = "angzarr_embedded::store";
 /// The target of what an event handler tells of an event that failed.
 pub const BUS: &str = "angzarr_embedded::bus";
-/// The target of a sequencing anomaly an event handler tells of.
-pub const SEQUENCING: &str = "angzarr_embedded::sequencing";
 /// The target of a relayed owed step's own failure.
 pub const RELAY: &str = "angzarr_embedded::relay";
-/// The target of a dead letter the store refused to keep, with no
-/// caller to answer it.
-pub const LETTER: &str = "angzarr_embedded::letter";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The event handler that tells of it, by name.
@@ -289,18 +259,6 @@ pub(crate) fn halted(handler: &str, bound: u32, parked: usize) {
         park_bound = bound,
         parked = parked,
         "an event handler halted by its failure setting",
-    );
-}
-
-/// `handler`'s letters a crash left unsettled (a replay it applied, its
-/// record lost) not settled now, failing with `failure`: they stay as
-/// they are, settled at the next ask.
-pub(crate) fn replays_unsettled(handler: &str, failure: &dyn Diagnostic) {
-    tracing::warn!(
-        target: LETTER,
-        component = %handler,
-        reason = %failure.code(),
-        "a replay a crash interrupted not settled",
     );
 }
 
@@ -486,19 +444,6 @@ pub fn item_failed(failed: &Failed) {
         reason = %failed.cause.code(),
         error = %failed.cause,
         "an event failed at its handler",
-    );
-}
-
-/// `anomaly`, a sequencing anomaly a handler tells of, at error under
-/// [`SEQUENCING`]: a position that cannot be trusted, never absorbed.
-pub fn anomaly(anomaly: &Anomaly) {
-    tracing::error!(
-        target: SEQUENCING,
-        subscription = %anomaly.subscription,
-        stream = %cover_text(&anomaly.stream),
-        reason = %anomaly.code(),
-        error = %anomaly,
-        "a sequencing anomaly",
     );
 }
 

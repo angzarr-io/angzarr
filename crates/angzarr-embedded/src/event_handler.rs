@@ -19,16 +19,12 @@
 //! - **While the store takes no writes** (`UNWRITABLE`) no step begins
 //!   ([`EventHandler::paused_by`]).
 //!
-//! A projector that keeps its own position (decision 14.172) is asked for it
-//! at each turn, and moves it in its own write; the store holds of it only
-//! what it waits on.
-//!
 //! One event a call, whatever the handler declares.
 
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
-use angzarr_bus::{Anomaly, Failed, Fault, Outcome, Report};
+use angzarr_bus::{Failed, Fault, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{BoxFuture, Codec, Message, Opaque, Outbox, Page, Park, PositionKey, Write};
 use angzarr_proto::v1::{angzarr_dead_letter::Payload, Cover, EventBook, EventPage};
@@ -42,7 +38,6 @@ use super::driver::Driver;
 use super::error::{class, fault_of, fault_of_kernel, Class, KernelError};
 use super::handle::Kernel;
 use super::hatch::Projector;
-use super::kept::{KeptPositions, OwnPositions};
 use super::projector::project_request;
 use super::registry::PolicyEntry;
 use super::route::Handed;
@@ -55,7 +50,7 @@ use crate::DiagnosticToWire;
 pub type Answered = Option<ProjectResponse>;
 
 /// What an event handler tells its host of ([`EventHandler::telling`]):
-/// [`Report::Failed`] and [`Report::Anomaly`].
+/// [`Report::Failed`].
 pub type Telling = Arc<dyn Fn(&Report<'_>) + Send + Sync>;
 
 /// See the module.
@@ -93,7 +88,7 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         all.map(|(receives, sources)| EventHandler {
             kernel: kernel.clone(),
             store: Arc::clone(store),
-            positions: receives.positions(store),
+            positions: positions_of(Arc::clone(store), receives.name()),
             receives,
             sources,
             unwritable: None,
@@ -135,20 +130,6 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
             cause: why.cause,
             status: why.status,
             outcome,
-        }));
-    }
-
-    /// The host told that the projector answered `book` applied, and its
-    /// position is `mark` still.
-    fn unmoved(&self, book: &Book, mark: u64) {
-        let Some(told) = &self.told else {
-            return;
-        };
-        told(&Report::Anomaly(&Anomaly {
-            subscription: self.name().to_string(),
-            stream: book.stream.cover().clone(),
-            sequence: book.next().saturating_sub(1),
-            mark,
         }));
     }
 
@@ -252,14 +233,10 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         let handed = (book.pages.first())
             .map(|page| handed(&events, page))
             .unwrap_or_default();
-        if projector.keeper().is_some() {
-            // Its business code saves the position itself.
-            drop(book.mark(book.next()));
-        }
         match self.shortly(projector, &request, (&handed, book)).await {
-            Ok(answer) => self.applied(projector, book, answer).await,
+            Ok(answer) => self.passed(book, Some(answer)).await,
             Err((error, true)) => Handled::Failed(error),
-            Err((error, false)) => self.given_up(projector, book, (events, error)).await,
+            Err((error, false)) => self.given_up(book, (events, error)).await,
         }
     }
 
@@ -291,39 +268,11 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
         }
     }
 
-    /// `projector` applied `book` and answered `answer`. One that keeps its
-    /// own position has saved it: nothing is written for it but the end of
-    /// its waiting mark, and one that says it applied the book and is not
-    /// past it has failed.
-    async fn applied(
-        &self,
-        projector: &Projector,
-        book: &Book,
-        answer: ProjectResponse,
-    ) -> Handled<Answered> {
-        if projector.keeper().is_none() {
-            return self.passed(book, Some(answer)).await;
-        }
-        match self.positions.position(&book.stream).await {
-            Err(error) => Handled::Failed(self.coded(&error)),
-            Ok(at) if at.next < book.next() => {
-                self.unmoved(book, at.next);
-                Handled::Failed(CodedError::unhandled())
-            }
-            Ok(at) if at.waiting.is_none() => Handled::To {
-                next: book.next(),
-                answer: Some(answer),
-            },
-            Ok(_) => self.passed(book, Some(answer)).await,
-        }
-    }
-
-    /// `projector`'s failure `error` on `events`, `book`'s, which will not
+    /// The projector's failure `error` on `events`, `book`'s, which will not
     /// pass: its letter, which parks the stream at them, and the mark that it
     /// waits there, in one write.
     async fn given_up(
         &self,
-        projector: &Projector,
         book: &Book,
         (events, error): (EventBook, CodedError),
     ) -> Handled<Answered> {
@@ -346,28 +295,17 @@ impl<S: Store + Outbox + 'static> EventHandler<S> {
                 letter,
             })
             .collect();
-        // One that keeps its own position has no mark of the store's to share
-        // its letter's write: the letter first, so that nothing is
-        // parked without it.
-        let keeps = projector.keeper().is_some();
-        let own = [book.parked(&key)];
-        let marks: &[_] = if keeps { &[] } else { &own };
         let write = Write {
-            marks,
+            marks: &[book.parked(&key)],
             dead_letters: &letters,
             parks: &parks,
             ..Write::by(name)
         };
-        let mut wrote = self.store.write(write).await.map(drop);
+        let wrote = self.store.write(write).await.map(drop);
         if wrote.is_ok() {
             let why = fault_of_kernel(&error);
             let at = (&book.stream, Some(first));
             self.failed(at, why, Outcome::DeadLettered);
-        }
-        if keeps && wrote.is_ok() {
-            wrote = self.positions.save(&own).await;
-        }
-        if wrote.is_ok() {
             let none = CallLetters::new(self.kernel.settings().dead_letters(), None);
             let mut port = self.kernel.port(&*self.store, &none);
             self.kernel.alert_halted(&mut port, name).await;
@@ -472,19 +410,6 @@ impl Receives {
             Receives::Reacts(policy) => policy.name(),
         }
     }
-
-    /// Where it stands: in `store`, or, for a projector that keeps its own
-    /// position, with it.
-    fn positions<S: Store + 'static>(&self, store: &Arc<S>) -> Arc<dyn Positions> {
-        let kept = match self {
-            Receives::Projector(projector) => KeptPositions::of(projector.clone()),
-            Receives::Reacts(_) => None,
-        };
-        match kept {
-            Some(kept) => Arc::new(OwnPositions::new(kept, Arc::clone(store))),
-            None => positions_of(Arc::clone(store), self.name()),
-        }
-    }
 }
 
 impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
@@ -521,10 +446,8 @@ impl<S: Store + Outbox + 'static> Handler for EventHandler<S> {
         self.failed((stream, next), why, Outcome::Held);
     }
 
-    /// A projector declared to keep its position that has no call about it is
-    /// a bug, naming the call: no database is away.
     fn coded(&self, error: &StoreError) -> CodedError {
-        super::kept::missing_of(error).unwrap_or_else(|| coded(&KernelError::Store(error.clone())))
+        coded(&KernelError::Store(error.clone()))
     }
 }
 

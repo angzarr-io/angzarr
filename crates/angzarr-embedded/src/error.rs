@@ -251,13 +251,13 @@ pub enum KernelError {
         projector: String,
         cause: Report,
     },
-    /// `projector`, which keeps its own position (decision 14.172), did not
-    /// say where it is: it could not open its store, or its query failed,
-    /// `cause` its own failure. Nothing is handed to it until it answers,
-    /// and its silence is never read as "never seen". angzarr's
+    /// `ingester`, which keeps its own position in its feed (decision
+    /// 14.173), did not say where it is: it could not open its store, or its
+    /// query failed, `cause` its own failure. Nothing is read until it
+    /// answers, and its silence is never read as "never read". angzarr's
     /// UNAVAILABLE, `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`.
     PositionUnanswered {
-        projector: String,
+        ingester: String,
         cause: Report,
     },
 }
@@ -756,8 +756,8 @@ impl KernelError {
                 (args::HANDLER, projector.as_str().into()),
                 (args::CAUSE, Arg::nested(cause)),
             ],
-            KernelError::PositionUnanswered { projector, cause } => vec![
-                (args::COMPONENT, projector.as_str().into()),
+            KernelError::PositionUnanswered { ingester, cause } => vec![
+                (args::COMPONENT, ingester.as_str().into()),
                 (args::CAUSE, Arg::nested(cause)),
             ],
         }

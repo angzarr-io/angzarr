@@ -74,8 +74,8 @@ impl cpb::PolicyService for PolicyDispatch {
     }
 }
 
-/// A projector the runtime keeps the position of: it implements none of
-/// the calls about its own (decision 14.172).
+/// A projector: the runtime keeps its position, so it implements none of
+/// the calls about its own (ruling 194).
 impl<P> cpb::ProjectorService for ProjectorDispatch<P> {
     fn project<'a>(
         &'a self,

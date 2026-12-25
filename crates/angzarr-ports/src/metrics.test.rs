@@ -65,30 +65,6 @@ fn a_recorder_counts_each_publish_given_up_per_aggregate_and_reason() {
     );
 }
 
-/// Why: a test reads an anomaly's count back per handler and
-/// reason, as an operator's dashboard does (decision 14.172), and
-/// measuring nothing takes it without a count.
-#[test]
-fn a_recorder_counts_each_anomaly_per_handler_and_reason() {
-    let recorder = Recorder::new();
-    recorder.serve_failed("projector-order-summary", "x-mark-unmoved");
-    recorder.serve_failed("projector-order-summary", "x-mark-unmoved");
-    recorder.serve_failed("saga-order-fulfillment", "x-mark-unmoved");
-    assert_eq!(
-        recorder.serve_failures("projector-order-summary", "x-mark-unmoved"),
-        2
-    );
-    assert_eq!(
-        recorder.serve_failures("saga-order-fulfillment", "x-mark-unmoved"),
-        1
-    );
-    assert_eq!(
-        recorder.serve_failures("projector-order-summary", "other"),
-        0
-    );
-    Unmeasured.serve_failed("projector-order-summary", "x-mark-unmoved");
-}
-
 /// Why: C-1195, decision 14.164 (`health.md` §7): a halted handler touches
 /// no health status, so its gauge is all an alert rule has; a test reads
 /// back the last value set per component, and measuring nothing takes it.
@@ -322,35 +298,6 @@ mod opentelemetry_api {
                 ]
             )]
         );
-    }
-
-    /// Why: decision 14.172: an anomaly holds no stream, so its count is what
-    /// an operator alerts on, under the documented name and attributes; one
-    /// anomaly is one count, through the global provider too.
-    #[test]
-    fn opentelemetry_counts_an_anomaly_under_the_documented_name() {
-        let taking = Taking::default();
-        let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
-        metrics.serve_failed("projector-order-summary", "x-mark-unmoved");
-        assert_eq!(
-            taking.taken(),
-            [(
-                "angzarr.serve_failed".to_string(),
-                1,
-                vec![
-                    pair("subscription", "projector-order-summary"),
-                    pair("reason", "x-mark-unmoved"),
-                ]
-            )]
-        );
-        let global = Taking::default();
-        let _held = global_provider();
-        opentelemetry::global::set_meter_provider(global.clone());
-        GlobalOpenTelemetry.serve_failed("projector-order-summary", "x-mark-unmoved");
-        let names: Vec<(String, u64)> = (global.taken().into_iter())
-            .map(|(name, value, _)| (name, value))
-            .collect();
-        assert_eq!(names, [("angzarr.serve_failed".to_string(), 1)]);
     }
 
     /// Why: `health.md` §8: a child that fails to come up again shows in

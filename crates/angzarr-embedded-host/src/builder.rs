@@ -108,12 +108,10 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// The host's report callback: told each event a handler failed and what
-    /// became of it, each sequencing anomaly, and what a stop left
+    /// became of it, and what a stop left
     /// ([`crate::report::Report`]). Called on the handler's task, as each
     /// happens: it must not block. Until given, told nothing. Whether given
-    /// or not, each event failed is logged (`angzarr_embedded::log::BUS`; not
-    /// counted), and each anomaly logged (`angzarr_embedded::log::SEQUENCING`)
-    /// and counted (`angzarr.serve_failed`).
+    /// or not, each event failed is logged (`angzarr_embedded::log::BUS`).
     pub fn on_serve_report(
         mut self,
         report: impl Fn(&crate::report::Report<'_>) + Send + Sync + 'static,

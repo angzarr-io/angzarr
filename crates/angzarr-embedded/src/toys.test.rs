@@ -391,19 +391,6 @@ pub trait Named {
     fn sends(&self) -> &[String] {
         &[]
     }
-
-    /// Whether a projector keeps its own position (decision 14.172).
-    fn keeps_position(&self) -> bool {
-        false
-    }
-}
-
-/// `projector` as the registry holds it.
-pub fn held(
-    projector: impl crate::angzarr_router::cpb::ProjectorService + Named + 'static,
-) -> crate::Projector {
-    let (name, keeps) = (projector.name().to_string(), projector.keeps_position());
-    crate::Projector::new(name, projector).keeping_position(keeps)
 }
 
 impl Named for crate::angzarr_router::policy::PolicyDispatch {
@@ -504,13 +491,7 @@ impl Declares for Registry {
         sources: &[&str],
         projector: impl crate::angzarr_router::cpb::ProjectorService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured> {
-        let mut descriptor = projector_descriptor(projector.name(), sources);
-        if let Some(crate::v1::component_descriptor::Kind::Projector(declared)) =
-            &mut descriptor.kind
-        {
-            declared.keeps_position = projector.keeps_position();
-        }
-        self.described_projector(descriptor, projector)
+        self.described_projector(projector_descriptor(projector.name(), sources), projector)
     }
 }
 
@@ -2011,6 +1992,15 @@ pub fn triggered<S: crate::testing::Managed>(
     caught.expect("the catch-up is answered")
 }
 
+/// Account 1's command `n`: its opening for 1, a deposit after.
+pub fn nth(n: u128) -> crate::v1::CommandBook {
+    let payload = match n {
+        1 => AccountCmd::Open,
+        _ => AccountCmd::Deposit(n as i64),
+    };
+    command(cover("account", 1), payload.to_any()).id(n)
+}
+
 /// CatchUp's scope of every stream behind, of every source aggregate.
 pub fn every_behind() -> Scope {
     Scope::Behind(CatchUpBehind { aggregate: None })
@@ -2175,12 +2165,11 @@ impl Reports {
         let kept = Kept::default();
         let keeping = std::sync::Arc::clone(&kept);
         let told = move |report: &angzarr_bus::Report<'_>| {
-            if let angzarr_bus::Report::Failed(failed) = report {
-                let mut kept = keeping
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                kept.push((*failed).clone());
-            }
+            let angzarr_bus::Report::Failed(failed) = report;
+            let mut kept = keeping
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            kept.push((*failed).clone());
         };
         Reports {
             kept,

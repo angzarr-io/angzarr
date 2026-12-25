@@ -291,6 +291,16 @@ fn an_editions_stream_is_handed_from_its_fork_which_is_not() {
     assert_eq!(position_in(world.disk.plain(), &stream), at(6));
 }
 
+/// Why: the reason a stream waits at a hole reaches an operator as text, so
+/// the crate's catalog has a message for it, using exactly its args.
+#[test]
+fn a_missing_event_has_its_message() {
+    let (name, text) = crate::EN_US;
+    let missing = coded_diagnostic::Report::new(MISSING.to_string()).arg("sequence", 4u64);
+    let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> = vec![Box::new(missing)];
+    assert_eq!(coded_diagnostic::catalog::check(name, text, &samples), []);
+}
+
 /// Why: a stream with a hole has lost an event. Handing what follows it would
 /// skip one in silence (bus-interface.md 15.5): the stream is held at the
 /// hole, marked, and tried again, since a store may be restored.
@@ -721,11 +731,9 @@ fn an_event_committed_before_a_crash_is_handed_by_its_streams_next_one() {
     assert_eq!(world.ledger.books_of(1), [events(0, 2)]);
 }
 
-/// Why: a crash between a handler's own commit and the mark's removal (a
-/// projector that keeps its position), or a stop's mark on a stream handled
-/// after all, leaves a mark with nothing behind it. The start reads the stream
-/// once, finds its end, and the mark goes; or every start would read it, and
-/// readiness name it, for ever.
+/// Why: a stop may mark a stream that is handled after all, a mark with
+/// nothing behind it. The start reads the stream once, finds its end, and the
+/// mark goes; or every start would read it, and readiness name it, for ever.
 #[test]
 fn a_mark_on_a_stream_already_read_to_its_end_goes_at_the_first_look() {
     let mut world = World::new();

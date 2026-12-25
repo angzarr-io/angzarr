@@ -977,7 +977,7 @@ runs three ways:
   every stream it is behind on, each from where the projector is on it. The
   running handler is asked for a turn of the stream, so what a commit hands
   it and what a catch-up does never cross. Where it is on a stream is its
-  own record (the store's `Processed`, or the projector's own positions),
+  own record in the store (`Processed`),
   which a purge never touches: a purged stream keeps its sequences, so the
   projector is handed the stream's tombstone, then what follows it.
 

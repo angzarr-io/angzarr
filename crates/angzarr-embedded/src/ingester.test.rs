@@ -10,10 +10,11 @@ use crate::Settings;
 use std::future::Future as _;
 use std::sync::{Arc, Mutex};
 
-use angzarr_ports::{DeadLetterStore as _, LetterId};
+use angzarr_ports::{DeadLetterStore as _, FeedParkMark, LetterId, StoreError};
 
 use angzarr_bus::StopHandle;
 
+use super::pass_parked;
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::cpb::IngesterService;
 use crate::angzarr_router::error::{CodedError, RetryableStatus};
@@ -264,7 +265,7 @@ impl IngesterService for Payments {
 }
 
 /// The ingester's refusal of an advance from `from`, held at `held`:
-/// another instance moved it (decision 14.172's sequencing fault).
+/// another instance moved it.
 fn moved(held: u64, from: u64) -> CodedError {
     CodedError {
         errors: Vec::new(),
@@ -496,8 +497,7 @@ fn a_record_read_again_is_recorded_once() {
     assert_eq!(db.lock().unwrap().held, Some(4));
 }
 
-/// C-1299. WHY: as for a projector that keeps its own position (decision
-/// 14.172), an ingester that cannot say where it is has failed: nothing of
+/// C-1299. WHY: an ingester that cannot say where it is has failed: nothing of
 /// its feed is read, its silence is never taken for "never read" (which
 /// would record the feed again from its start), it is reported unanswered
 /// (UNAVAILABLE ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED, DEGRADED),
@@ -857,8 +857,7 @@ fn a_read_that_fails_holds_the_feed_and_reads_it_again() {
     assert_eq!(recorded(&store), ["pi_4"]);
 }
 
-/// WHY: an advance refused as moved (decision 14.172's sequencing fault,
-/// an ingester's by decision 14.173) says the ingester is not where the
+/// WHY: an advance refused as moved (decision 14.173) says the ingester is not where the
 /// serve read it: the serve asks it where it is and reads on from its
 /// answer, never advancing from a position it no longer holds.
 #[test]
@@ -886,8 +885,37 @@ fn an_advance_refused_as_moved_asks_where_the_ingester_is() {
     assert_eq!(db.held, Some(4));
 }
 
+/// WHY: a parked feed's letter goes only once the ingester is past its
+/// record. One that cannot move now is asked again, so its refusal is the
+/// store's transient failure, naming the ingester's own code.
+#[test]
+fn an_advance_past_a_parked_record_that_fails_may_be_asked_again() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        moved_once: true,
+        ..Db::default()
+    }));
+    let registry = with_payments(&db);
+    let entry = registry.ingester(INGESTER).expect("registered");
+    let mark = FeedParkMark {
+        feed: FEED.to_string(),
+        held: Some(past(3).cursor.to_vec()),
+        past: Some(past(4).cursor.to_vec()),
+        letters: Default::default(),
+    };
+
+    let refused = pass_parked(entry, &mark, None).ready();
+    let moved = angzarr_ports::Arg::Str("ANGZARR_REASON_POSITION_MOVED".to_string());
+    let code = "angzarr-embedded-positions-unlisted";
+    let cause = angzarr_ports::Cause::new(code, [("code", moved)]);
+    assert_eq!(refused, Err(StoreError::transient(cause)));
+
+    assert_eq!(pass_parked(entry, &mark, None).ready(), Ok(()));
+    assert_eq!(db.lock().unwrap().held, Some(4));
+}
+
 /// WHY: every ask of the ingester's position, and every advance, carries
-/// the store's identity (decision 14.172's contract): an ingester holding
+/// the store's identity (decision 14.173): an ingester holding
 /// positions of another store's facts clears them before it answers.
 #[test]
 fn every_ask_carries_the_stores_identity() {

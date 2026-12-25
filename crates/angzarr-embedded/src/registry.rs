@@ -626,22 +626,12 @@ impl Registry {
     /// descriptor, declares it, as its `ProjectorService`
     /// ([`markup::Projected`]): as
     /// [`Registry::described_projector`] registers any projector, and
-    /// refused as it is. Refused too for a descriptor declaring
-    /// `keeps_position` ([`Misconfigured::DescriptorNotItsComponent`]): a
-    /// generated projector answers `Project` alone, so it could never say
-    /// where it is; one that keeps its own position is written by hand and
-    /// registers by [`Registry::described_projector`].
+    /// refused as it is.
     pub fn projector<P: AsyncProjector>(
         &mut self,
         descriptor: ComponentDescriptor,
         projector: P,
     ) -> Result<&mut Self, Misconfigured> {
-        if super::hatch::projector_of(&descriptor)?.keeps_position {
-            return Err(Misconfigured::DescriptorNotItsComponent {
-                component: descriptor.name,
-                kind: ComponentKind::Projector.as_str_name().to_string(),
-            });
-        }
         let projected = markup::Projected::new(projector);
         self.described_projector(descriptor, projected)
     }
@@ -650,9 +640,7 @@ impl Registry {
     /// the host's remote projector; one written by hand, the escape hatch;
     /// a generated one, [`Registry::projector`]), as `descriptor`, its
     /// generated descriptor (found by its proto component name), declares
-    /// it: its name, its sources, at least one, and whether it keeps its
-    /// own position (decision 14.172), in which case the runtime asks its
-    /// service for it and keeps none. It
+    /// it: its name and its sources, at least one. It
     /// is handed each event of them committed, an event at a time, apart
     /// from the call that committed it. A failure does not stop the other projectors, and is reported, never
     /// the caller's (the events stay committed), each by its class
@@ -675,8 +663,7 @@ impl Registry {
         let sources = &declared.input_aggregates;
         (self.catalog).list_reader(&name, ComponentKind::Projector, sources)?;
         self.projectors.push(ProjectorEntry {
-            handler: Projector::new(name.clone(), projector)
-                .keeping_position(declared.keeps_position),
+            handler: Projector::new(name.clone(), projector),
             name,
             sources: declared.input_aggregates,
             accepts_resequenced: declared.accepts_resequenced,

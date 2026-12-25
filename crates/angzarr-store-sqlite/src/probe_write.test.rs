@@ -353,8 +353,8 @@ mod full {
     /// trap, met on the same disk, and what the store's test write must not
     /// do. Where it fails it leaves the store byte for byte as it was: half
     /// way, the identity flipped and not put back, the store would be named
-    /// another's, and every projector that keeps its own position would
-    /// clear itself.
+    /// another's, and every ingester would take its own position in its
+    /// feed to be another history's.
     #[tokio::test]
     async fn a_probe_on_a_full_disk_fails() {
         if let Some(path) = disk_full() {

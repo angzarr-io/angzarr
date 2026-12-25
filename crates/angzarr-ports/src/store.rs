@@ -502,13 +502,13 @@ pub trait EventStore: MaybeSend + MaybeSync {
         UNNAMED_STORE
     }
 
-    /// The store's identity (decision 14.172, for owner review): a UUID
+    /// The store's identity: a UUID
     /// minted when the store was created and minted again by an
     /// [`Import`], so the history under it is told apart from any other
-    /// store's, a fresh one's or an import's. A projector that keeps its
-    /// own position is asked under it, and clears itself when asked under
-    /// another. By default none: a store that keeps no identity answers
-    /// none, and its projectors are asked under none.
+    /// store's, a fresh one's or an import's. An ingester, which keeps its
+    /// own position in its feed, is asked under it. By default none: a
+    /// store that keeps no identity answers none, and its ingesters are
+    /// asked under none.
     fn identity(&self) -> impl Future<Output = Result<Option<Uuid>, StoreError>> + MaybeSend {
         async { Ok(None) }
     }
@@ -1356,8 +1356,7 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
     /// ([`KeptLetter::replayed`]): then nothing is recorded, and the
     /// answer says so. The check and the record are one commit, so of two
     /// writers that each read the letter unreplayed and decided on its
-    /// replay (a replay asked and a readiness read settling it, decision
-    /// 14.172), the first records it and the second is told it landed: a
+    /// replay, the first records it and the second is told it landed: a
     /// letter lands once (decision 14.168).
     fn record_unlanded_replay(
         &self,

@@ -237,16 +237,6 @@ const UNBOUND_SUSPENSION: Tag = Tag {
     why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
 };
 
-/// The runtime asks a projector keeping its own position where it is
-/// before it hands a stream (each stream's, as
-/// the stream's turn comes), so after the coordinator's crash a run the
-/// projector committed is never handed again: the redelivery the
-/// projector would deduplicate does not happen.
-const DIVERGENCE_OWN_POSITION_REDELIVERY: Tag = Tag {
-    name: "divergence_own_position_redelivery",
-    why: "the runtime asks a projector keeping its own position where it is before handing a stream, so a run it committed before the coordinator crashed is never handed again",
-};
-
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. Readiness itself is read through
 /// the host, `App::readiness` (readiness.feature).
@@ -331,13 +321,6 @@ const PENDING_REACTOR_STATE: Tag = Tag {
 const PENDING_PUBLISH_OUTBOX: Tag = Tag {
     name: "pending_publish_outbox",
     why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
-};
-
-/// A projector keeping its own position: its letters' replays settled by the
-/// next operation on them, and the change to and from keeping its own.
-const PENDING_OWN_POSITION: Tag = Tag {
-    name: "pending_own_position",
-    why: "piece C3 (projectors keeping their own position): a replay it applied before a crash is settled only when its position is next asked for, and a change of who keeps the position is not told to the record",
 };
 
 /// Purge as the spec has it: the stream erased but for one StreamClosed, the
@@ -601,7 +584,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1443", PENDING_PURGE),
     ("C-1445", PENDING_PURGE),
     // projector_delivery.feature
-    ("C-1276", DIVERGENCE_OWN_POSITION_REDELIVERY),
+    ("C-1276", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
     ("C-1701", PENDING_ENTRIES),
     ("C-1702", PENDING_ENTRIES),
@@ -629,7 +612,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138", PENDING_HOLDS),
     ("C-1184", UNBOUND_SUSPENSION),
     ("C-1500", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1501", PENDING_OWN_POSITION),
+    ("C-1501", UNBOUND_SUSPENSION),
     ("C-1523", PENDING_HOLDS),
     ("C-1540", PENDING_HOLDS),
     ("C-1544", PENDING_SHRED),

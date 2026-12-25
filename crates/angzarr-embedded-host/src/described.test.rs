@@ -30,11 +30,6 @@ pub(crate) trait Described {
 /// a proto to generate it from.
 pub(crate) trait Named {
     fn name(&self) -> &str;
-
-    /// Whether it keeps its own position (decision 14.172).
-    fn keeps_position(&self) -> bool {
-        false
-    }
 }
 
 impl Described for Registry {
@@ -62,7 +57,7 @@ impl Described for Registry {
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
                 accepts_resequenced: false,
-                keeps_position: projector.keeps_position(),
+                keeps_position: false,
                 per_call: 0,
             })),
         };

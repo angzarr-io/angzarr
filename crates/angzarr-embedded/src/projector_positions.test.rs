@@ -19,11 +19,11 @@ use angzarr_proto::v1::{Cover, Snapshot};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, RetryableStatus};
 use crate::toys::prelude::*;
-use crate::toys::{at, command, cover, no_retries, registry, Account, AccountCmd, Edit as _};
+use crate::toys::{at, cover, no_retries, nth, registry, Account};
 use crate::v1::{CommandBook, EventPage};
 use crate::{
-    DeadLetterStore, Failure, Kernel, KernelError, MemoryDeadLetters, Payload as _, Position,
-    PositionKey, Registry, Slice, StoreError, StreamRef, Written,
+    DeadLetterStore, Failure, Kernel, KernelError, MemoryDeadLetters, Position, PositionKey,
+    Registry, Slice, StoreError, StreamRef, Written,
 };
 
 /// The projector's name: its position's handler.
@@ -190,16 +190,6 @@ fn resumed(
     )
     .resume(store, &at(50))
     .ready()
-}
-
-/// Account 1's command `n`: its opening for 1, a deposit of `n` cents
-/// after.
-fn nth(n: u128) -> CommandBook {
-    let payload = match n {
-        1 => AccountCmd::Open,
-        _ => AccountCmd::Deposit(n as i64),
-    };
-    command(cover("account", 1), payload.to_any()).id(n)
 }
 
 /// Why: a projector registered after its source has history has no

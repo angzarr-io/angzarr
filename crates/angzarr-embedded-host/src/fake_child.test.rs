@@ -1078,47 +1078,33 @@ impl ProjectorService for Fake {
         }))
     }
 
-    // Each position call is logged under its name and answered (decision
-    // 14.172): the streams asked, each at 7.
+    // The runtime asks a projector nothing about its position (ruling 194).
     async fn positions(
         &self,
-        request: Request<cpb::PositionsRequest>,
+        _: Request<cpb::PositionsRequest>,
     ) -> Result<Response<cpb::PositionsResponse>, Status> {
-        let at = |stream| cpb::StreamPosition {
-            stream: Some(stream),
-            sequence: Some(pb::Sequence::at(7)),
-        };
-        let streams = request.into_inner().streams;
-        log("positions");
-        let positions = streams.into_iter().map(at).collect();
-        Ok(Response::new(cpb::PositionsResponse { positions }))
+        Err(Status::unimplemented("positions"))
     }
 
     async fn list_positions(
         &self,
-        request: Request<cpb::ListPositionsRequest>,
+        _: Request<cpb::ListPositionsRequest>,
     ) -> Result<Response<cpb::ListPositionsResponse>, Status> {
-        log("list_positions");
-        Ok(Response::new(cpb::ListPositionsResponse {
-            next_page_token: request.into_inner().page_token,
-            ..Default::default()
-        }))
+        Err(Status::unimplemented("list_positions"))
     }
 
     async fn clear(
         &self,
         _: Request<cpb::ClearRequest>,
     ) -> Result<Response<cpb::ClearResponse>, Status> {
-        log("clear");
-        Ok(Response::new(cpb::ClearResponse {}))
+        Err(Status::unimplemented("clear"))
     }
 
     async fn advance(
         &self,
         _: Request<cpb::AdvanceRequest>,
     ) -> Result<Response<cpb::AdvanceResponse>, Status> {
-        log("advance");
-        Ok(Response::new(cpb::AdvanceResponse {}))
+        Err(Status::unimplemented("advance"))
     }
 }
 

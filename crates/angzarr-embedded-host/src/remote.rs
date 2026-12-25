@@ -492,9 +492,8 @@ impl std::fmt::Debug for RemoteProjectorHandler {
     }
 }
 
-/// Every call of its service, on the child: `Project`, and the four about
-/// the position a projector declaring `keeps_position` keeps itself
-/// (decision 14.172), asked of no other.
+/// `Project`, on the child. The runtime keeps its position, and asks it
+/// nothing else.
 impl ProjectorService for RemoteProjectorHandler {
     fn project<'a>(
         &'a self,
@@ -508,66 +507,6 @@ impl ProjectorService for RemoteProjectorHandler {
                 time,
             );
             client.project(req, deadline).await
-        }))
-    }
-
-    fn positions<'a>(
-        &'a self,
-        req: &'a cpb::PositionsRequest,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
-        Box::pin(self.inner.call(move |name, channel, time| async move {
-            let client = projector_service_grpc::Client::new(
-                name,
-                ProjectorServiceClient::new(channel),
-                time,
-            );
-            client.positions(req, deadline).await
-        }))
-    }
-
-    fn list_positions<'a>(
-        &'a self,
-        req: &'a cpb::ListPositionsRequest,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
-        Box::pin(self.inner.call(move |name, channel, time| async move {
-            let client = projector_service_grpc::Client::new(
-                name,
-                ProjectorServiceClient::new(channel),
-                time,
-            );
-            client.list_positions(req, deadline).await
-        }))
-    }
-
-    fn clear<'a>(
-        &'a self,
-        req: &'a cpb::ClearRequest,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
-        Box::pin(self.inner.call(move |name, channel, time| async move {
-            let client = projector_service_grpc::Client::new(
-                name,
-                ProjectorServiceClient::new(channel),
-                time,
-            );
-            client.clear(req, deadline).await
-        }))
-    }
-
-    fn advance<'a>(
-        &'a self,
-        req: &'a cpb::AdvanceRequest,
-        deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
-        Box::pin(self.inner.call(move |name, channel, time| async move {
-            let client = projector_service_grpc::Client::new(
-                name,
-                ProjectorServiceClient::new(channel),
-                time,
-            );
-            client.advance(req, deadline).await
         }))
     }
 }

@@ -31,11 +31,6 @@
 //!   is halted, which ends the call. This runtime keeps no operator
 //!   suspension (decision 14.163 is unbound here, the conformance tag
 //!   `unbound_suspension`), so it never answers SUSPENDED.
-//! - **From the start** ([`Kernel::catch_up_from_start`]; decision 14.172,
-//!   for owner review): a projector that keeps its own position is told
-//!   to clear the scope (`ProjectorService.Clear`), then caught up from
-//!   sequence 0; any other handler is refused, its positions never moving
-//!   back.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -77,18 +72,6 @@ pub enum CatchUpError {
     /// `ANGZARR_REASON_STORE_DAMAGED`, any other UNAVAILABLE
     /// `ANGZARR_REASON_STORE_UNAVAILABLE`.
     StoreUnavailable { cause: StoreError },
-    /// A projector that keeps its own position (decision 14.172) did not
-    /// say where it is: UNAVAILABLE
-    /// `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`, its own failure the
-    /// `cause`. Nothing was handed.
-    PositionUnanswered {
-        component: String,
-        cause: coded_diagnostic::Report,
-    },
-    /// A projector declared to keep its own position has no such call: its
-    /// bug, INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the call
-    /// named in the `cause`. Nothing was handed, and no retry mends it.
-    PositionCallMissing { cause: coded_diagnostic::Report },
 }
 
 impl CatchUpError {
@@ -106,10 +89,7 @@ impl CatchUpError {
             {
                 Code::DataLoss
             }
-            CatchUpError::StoreUnavailable { .. } | CatchUpError::PositionUnanswered { .. } => {
-                Code::Unavailable
-            }
-            CatchUpError::PositionCallMissing { .. } => Code::Internal,
+            CatchUpError::StoreUnavailable { .. } => Code::Unavailable,
         }
     }
 }
@@ -134,8 +114,6 @@ impl Diagnostic for CatchUpError {
                 StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
                 _ => AngzarrReason::StoreUnavailable,
             },
-            CatchUpError::PositionUnanswered { .. } => AngzarrReason::ProjectorPositionUnanswered,
-            CatchUpError::PositionCallMissing { .. } => AngzarrReason::UnhandledHandlerError,
         };
         reason.as_str_name()
     }
@@ -161,11 +139,6 @@ impl Diagnostic for CatchUpError {
             ],
             CatchUpError::RequestInvalid { field } => vec![(args::FIELD, (*field).into())],
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
-            CatchUpError::PositionCallMissing { cause } => vec![(args::CAUSE, Arg::nested(cause))],
-            CatchUpError::PositionUnanswered { component, cause } => vec![
-                (args::COMPONENT, component.as_str().into()),
-                (args::CAUSE, Arg::nested(cause)),
-            ],
         }
     }
 }
@@ -189,40 +162,7 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
         CatchUpError::StoreUnavailable {
             cause: StoreError::PurgeNotEnabled,
         },
-        CatchUpError::PositionUnanswered {
-            component: "order-summary".to_string(),
-            cause: coded_diagnostic::Report::of(&crate::kept::PositionsUnlisted {
-                code: "order-summary-db-closed".to_string(),
-            }),
-        },
-        CatchUpError::PositionCallMissing {
-            cause: coded_diagnostic::Report::of(&crate::kept::PositionCallMissing {
-                call: angzarr_router::cpb::projector_service_calls::CLEAR.to_string(),
-            }),
-        },
     ]
-}
-
-/// A self-positioned projector's silence, as the call answers it: `error`
-/// is [`KernelError::PositionUnanswered`], its projector and cause kept, or
-/// the bug of one without the call ([`crate::kept::silent`]).
-fn unanswered(error: KernelError) -> CatchUpError {
-    if let KernelError::Router(bug) = &error {
-        if let Some(cause) = crate::kept::call_missing(bug) {
-            return CatchUpError::PositionCallMissing {
-                cause: coded_diagnostic::Report::of(&cause),
-            };
-        }
-    }
-    let component = match &error {
-        KernelError::PositionUnanswered { projector, .. } => projector.clone(),
-        _ => String::new(),
-    };
-    let cause = match error {
-        KernelError::PositionUnanswered { cause, .. } => cause,
-        other => coded_diagnostic::Report::of(&other),
-    };
-    CatchUpError::PositionUnanswered { component, cause }
 }
 
 /// The store's failure, as the call answers it.
@@ -240,54 +180,6 @@ fn key(cover: &Cover) -> Key {
         root.unwrap_or_default(),
         cover.edition.clone(),
     )
-}
-
-/// The event handler a call names.
-#[derive(Clone)]
-pub(super) enum Handler<'r> {
-    Projector(&'r ProjectorEntry),
-    /// A policy or a reactor.
-    Stepped,
-}
-
-impl Handler<'_> {
-    /// The keeper of a projector that keeps its own position (decision
-    /// 14.172); none for any other handler.
-    fn keeper(&self) -> Option<&dyn angzarr_router::cpb::ProjectorService> {
-        match self {
-            Handler::Projector(entry) => entry.handler.keeper(),
-            Handler::Stepped => None,
-        }
-    }
-}
-
-/// The next sequence a self-positioned projector `component` is owed on
-/// each of `listed`'s streams, asked of `keeper` in one batch under the
-/// store's identity (decision 14.172, for owner review): one past the
-/// last sequence it answers; a stream it does not answer is absent (it
-/// holds none).
-async fn kept_positions(
-    component: &str,
-    (keeper, store): (
-        &dyn angzarr_router::cpb::ProjectorService,
-        Option<angzarr_proto::uuid::Uuid>,
-    ),
-    listed: &[(Cover, u64)],
-) -> Result<BTreeMap<Key, u64>, CatchUpError> {
-    let request = angzarr_router::cpb::PositionsRequest {
-        streams: listed.iter().map(|(cover, _)| cover.clone()).collect(),
-        store: store.map(|id| crate::kept::stamp(&id)),
-    };
-    let answered = keeper
-        .positions(&request, angzarr_router::Deadline::NONE)
-        .await
-        .map_err(|error| {
-            let call = angzarr_router::cpb::projector_service_calls::POSITIONS;
-            unanswered(crate::kept::silent(component, error, call))
-        })?;
-    let held = (answered.positions.into_iter())
-        .filter_map(|held| Some((key(&held.stream?), held.sequence?.sequence + 1)));
-    Ok(held.collect())
 }
 
 /// Where one stream's run left its handler.
@@ -308,32 +200,18 @@ impl Kernel {
         component: &str,
         aggregate: Option<&str>,
     ) -> Result<Vec<BehindStream>, CatchUpError> {
-        let handler = self.handler_named(component)?;
+        self.handler_named(component)?;
         let sources = self.sources_read(component, aggregate)?;
-        let keeper = handler.keeper();
-        let positions: BTreeMap<Key, u64> = match keeper {
-            Some(_) => BTreeMap::new(),
-            None => (store
-                .processed(component)
-                .await
-                .map_err(unavailable)?
-                .iter())
+        let processed = store.processed(component).await.map_err(unavailable)?;
+        let positions: BTreeMap<Key, u64> = (processed.iter())
             .map(|(cover, position)| (key(cover), *position))
-            .collect(),
-        };
+            .collect();
         let mut behind = Vec::new();
         for source in &sources {
             let listed = store
                 .list_streams(Some(source))
                 .await
                 .map_err(unavailable)?;
-            let positions = match keeper {
-                Some(keeper) => {
-                    let identity = store.identity().await.map_err(unavailable)?;
-                    kept_positions(component, (keeper, identity), &listed).await?
-                }
-                None => positions.clone(),
-            };
             for (cover, head) in listed {
                 let position = positions.get(&key(&cover)).copied();
                 let at = position.unwrap_or_default();
@@ -364,7 +242,7 @@ impl Kernel {
     where
         S: Store + crate::Outbox + ListStreams + Processed,
     {
-        let handler = self.handler_named(component)?;
+        self.handler_named(component)?;
         let streams: Vec<Cover> = match scope {
             Scope::Stream(cover) => {
                 valid_stream(&cover)?;
@@ -381,7 +259,7 @@ impl Kernel {
         let total = streams.len() as u64;
         let mut answers = Vec::with_capacity(streams.len());
         for (done, cover) in streams.into_iter().enumerate() {
-            let answer = self.caught_up_on(store, (component, handler.clone()), cover, sampled);
+            let answer = self.caught_up_on(store, component, cover, sampled);
             let mut answer = answer.await?;
             (answer.done, answer.total) = (done as u64 + 1, total);
             let halted = answer.outcome() == CatchUpOutcome::Halted;
@@ -393,78 +271,17 @@ impl Kernel {
         Ok(answers)
     }
 
-    /// CatchUp from the start (`CatchUpRequest.from_start`; decision
-    /// 14.172, for owner review): a projector that keeps its own position
-    /// told to clear `scope` (`ProjectorService.Clear`: the named stream;
-    /// every stream of `aggregate`'s; or, behind with no aggregate, all it
-    /// holds),
-    /// under the store's identity, and only once it answered, caught up as
-    /// [`Kernel::catch_up`] does, each stream from sequence 0. Its rebuild:
-    /// angzarr never moves a position back, so a projector that ignores
-    /// what it holds is told to forget it first. Refused
-    /// [`CatchUpError::RequestInvalid`] (`from_start`) for any other
-    /// handler, whose positions angzarr keeps and never moves back, nothing
-    /// handed; a Clear that fails is [`CatchUpError::PositionUnanswered`],
-    /// nothing handed.
-    pub async fn catch_up_from_start<S>(
-        &self,
-        store: &S,
-        component: &str,
-        scope: Scope,
-        sampled: &Sampled,
-    ) -> Result<Vec<StreamCatchUp>, CatchUpError>
-    where
-        S: Store + crate::Outbox + ListStreams + Processed,
-    {
-        let handler = self.handler_named(component)?;
-        let Some(keeper) = handler.keeper() else {
-            return Err(CatchUpError::RequestInvalid {
-                field: "from_start",
-            });
-        };
-        let (streams, all) = match &scope {
-            Scope::Stream(cover) => {
-                valid_stream(cover)?;
-                self.sources_read(component, Some(&cover.aggregate))?;
-                (vec![cover.clone()], false)
-            }
-            Scope::Behind(CatchUpBehind { aggregate: None }) => (Vec::new(), true),
-            Scope::Behind(CatchUpBehind {
-                aggregate: Some(aggregate),
-            }) => {
-                self.sources_read(component, Some(aggregate))?;
-                let listed = store.list_streams(Some(aggregate)).await;
-                let listed = listed.map_err(unavailable)?;
-                (listed.into_iter().map(|(cover, _)| cover).collect(), false)
-            }
-        };
-        let identity = store.identity().await.map_err(unavailable)?;
-        let clear = angzarr_router::cpb::ClearRequest {
-            streams,
-            all,
-            store: identity.map(|id| crate::kept::stamp(&id)),
-        };
-        keeper
-            .clear(&clear, angzarr_router::Deadline::NONE)
-            .await
-            .map_err(|error| {
-                let call = angzarr_router::cpb::projector_service_calls::CLEAR;
-                unanswered(crate::kept::silent(component, error, call))
-            })?;
-        self.catch_up(store, component, scope, sampled).await
-    }
-
-    /// The event handler the registry runs as `component`.
-    pub(super) fn handler_named(&self, component: &str) -> Result<Handler<'_>, CatchUpError> {
+    /// Refused unless the registry runs an event handler as `component`.
+    pub(super) fn handler_named(&self, component: &str) -> Result<(), CatchUpError> {
         if component.is_empty() {
             return Err(CatchUpError::RequestInvalid { field: "component" });
         }
         let named = || component.to_string();
-        let projector = (self.registry().projectors().iter()).find(|entry| entry.name == component);
-        match (self.registry().kind_of(component), projector) {
-            (Some(ComponentKind::Projector), Some(entry)) => Ok(Handler::Projector(entry)),
-            (Some(ComponentKind::Policy | ComponentKind::Reactor), _) => Ok(Handler::Stepped),
-            (Some(ComponentKind::Aggregate), _) => {
+        match self.registry().kind_of(component) {
+            Some(ComponentKind::Projector | ComponentKind::Policy | ComponentKind::Reactor) => {
+                Ok(())
+            }
+            Some(ComponentKind::Aggregate) => {
                 Err(CatchUpError::NotEventHandler { component: named() })
             }
             _ => Err(CatchUpError::ComponentNotFound { component: named() }),
@@ -491,12 +308,12 @@ impl Kernel {
         }
     }
 
-    /// `handler` (named `name`) caught up on `cover`'s stream: its
+    /// Handler `name` caught up on `cover`'s stream: its
     /// answer, numbered by the caller.
     async fn caught_up_on<S>(
         &self,
         store: &S,
-        (name, handler): (&str, Handler<'_>),
+        name: &str,
         cover: Cover,
         sampled: &Sampled,
     ) -> Result<StreamCatchUp, CatchUpError>
@@ -505,21 +322,16 @@ impl Kernel {
     {
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
-        let from = self.handler_at(&mut port, (name, &handler), &cover).await?;
+        let from = port.position(name, &cover).await.map_err(unavailable)?;
         let head = port.head(&cover).await.map_err(unavailable)?;
         let ran = Ran {
             from,
             head,
             lettered: 0,
         };
-        let ran = match &handler {
-            _ if self.memory().on_tasks(name).is_some() => self.told(name, &cover, ran).await,
-            Handler::Projector(_) | Handler::Stepped => Err(CatchUpError::ComponentNotFound {
-                component: name.to_string(),
-            }),
-        }?;
+        let ran = self.told(name, &cover, ran).await?;
         let _unkept = port.write_letters(None).await;
-        let position = self.handler_at(&mut port, (name, &handler), &cover).await?;
+        let position = port.position(name, &cover).await.map_err(unavailable)?;
         let halted = self.halted_in(&mut port, name).await.map_err(unavailable)?;
         let outcome = match () {
             () if halted => CatchUpOutcome::Halted,
@@ -545,7 +357,9 @@ impl Kernel {
     async fn told(&self, name: &str, cover: &Cover, ran: Ran) -> Result<Ran, CatchUpError> {
         let stream = StreamKey::try_from(cover).map_err(unavailable)?;
         let Some(runs) = self.memory().on_tasks(name) else {
-            return Ok(ran);
+            return Err(CatchUpError::ComponentNotFound {
+                component: name.to_string(),
+            });
         };
         if ran.from >= ran.head {
             return Ok(ran);
@@ -553,24 +367,6 @@ impl Kernel {
         // Where it stands afterwards says how that went.
         let _turned = runs.tell(&stream, ran.head).await;
         Ok(ran)
-    }
-
-    /// Where `handler` (named `name`) is on `cover`'s stream: its position
-    /// in the store, or, for a projector keeping its own (decision 14.172),
-    /// its answer.
-    async fn handler_at<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        (name, handler): (&str, &Handler<'_>),
-        cover: &Cover,
-    ) -> Result<u64, CatchUpError> {
-        match handler.keeper() {
-            Some(keeper) => {
-                let store = port.identity().await.map_err(unavailable)?;
-                (crate::kept::next_of(name, (keeper, store), cover).await).map_err(unanswered)
-            }
-            None => port.position(name, cover).await.map_err(unavailable),
-        }
     }
 }
 

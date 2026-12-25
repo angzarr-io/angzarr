@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{start, Events, Hub, Parts, Saved, StreamKey, Turned};
+use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
 use angzarr_bus::Outcome;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{Backoff, BoxFuture, CommitNotify, Opaque, Position, PositionKey, Waiting};
@@ -20,9 +20,8 @@ use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{AngzarrReason, Code, CodedError, PayloadKind, RetryableStatus};
 use crate::angzarr_router::policy::{caused_by, command};
 use crate::angzarr_router::Deadline;
-use crate::kept::tests::{nth, viewing, Viewed, VIEW};
 use crate::toys::prelude::*;
-use crate::toys::{at, cover, ledger, ledger_root, no_retries, registry, Account, Named};
+use crate::toys::{at, cover, ledger, ledger_root, no_retries, nth, registry, Account, Named};
 use crate::v1::{Cover, EventBook, EventPage, RuntimeCondition};
 use crate::{Kernel, OnHandlerFailure, OnRetryable, Registry, Settings};
 
@@ -246,10 +245,9 @@ impl World {
         let handler = handlers.find(|one| one.name() == name).expect("registered");
         let told = Arc::clone(told);
         let telling: super::Telling = Arc::new(move |report: &angzarr_bus::Report<'_>| {
-            if let angzarr_bus::Report::Failed(failed) = report {
-                let said = (failed.stream.clone(), failed.outcome);
-                told.lock().unwrap().push(said);
-            }
+            let angzarr_bus::Report::Failed(failed) = report;
+            let said = (failed.stream.clone(), failed.outcome);
+            told.lock().unwrap().push(said);
         });
         let handler = handler.paused_by(self.unwritable.clone()).telling(telling);
         let parts = Parts {
@@ -487,107 +485,6 @@ async fn no_step_begins_while_the_store_takes_no_writes() {
     assert_eq!(told.await, Turned::To { next: 1 });
 }
 
-// ------------------------------------------ one that keeps its own position
-
-/// Why: its position is its own database's. A copy in the store would
-/// disagree with it after a crash between the two commits, and a write for
-/// each event would be paid for nothing.
-#[tokio::test(start_paused = true)]
-async fn one_that_keeps_its_position_has_nothing_written_for_it_in_normal_running() {
-    let viewed = Viewed::default();
-    let world = World::new(viewing(&viewed), |settings| settings);
-    let hub = world.hub(VIEW);
-    world.commit(1).await;
-    world.commit(2).await;
-    assert_eq!(hub.tell(&key(), 2).await, Turned::To { next: 2 });
-    assert_eq!(viewed.view(&account()), [0, 1]);
-    let kept = angzarr_ports::Processed::processed(&*world.store, VIEW);
-    assert!(kept.ready().expect("read").is_empty(), "no row at all");
-}
-
-/// Why: what it waits on is not its to remember. The store keeps that, at no
-/// position, so that a start asks the projector where it is and goes on.
-#[tokio::test(start_paused = true)]
-async fn one_that_keeps_its_position_is_marked_while_it_is_held() {
-    let viewed = Viewed::default();
-    viewed.db().crash_before_commit = Some(1);
-    let world = World::new(viewing(&viewed), |settings| settings);
-    let hub = world.hub(VIEW);
-    world.commit(1).await;
-    assert_eq!(hub.tell(&key(), 1).await, Turned::To { next: 1 });
-    world.commit(2).await;
-    assert!(matches!(hub.tell(&key(), 2).await, Turned::Held(_)));
-    assert_eq!(world.row(VIEW), failed(0));
-
-    // The process dies; the next one is told of nothing.
-    drop(hub);
-    let hub = world.hub(VIEW);
-    hub.take_up().await.expect("the marks are read");
-    hub.quiet().await;
-    assert_eq!(viewed.view(&account()), [0, 1]);
-    assert_eq!(world.row(VIEW), at_rest(0), "it waits on nothing");
-}
-
-/// Why: a bug of such a projector stops its stream as any other's, though its
-/// position is not the store's to hold back.
-#[tokio::test(start_paused = true)]
-async fn one_that_keeps_its_position_is_parked_with_its_letter() {
-    let viewed = Viewed::default();
-    viewed.db().fails_on = Some(0);
-    let world = World::new(viewing(&viewed), |settings| settings);
-    let hub = world.hub(VIEW);
-    world.commit(1).await;
-    assert_eq!(hub.tell(&key(), 1).await, Turned::Paused);
-    assert_eq!(world.row(VIEW), failed(0));
-    assert_eq!(world.letters().len(), 1);
-
-    viewed.db().fails_on = None;
-    world.delete(&world.letters()[0]).await;
-    hub.take_up().await.expect("the marks are read");
-    hub.quiet().await;
-    assert_eq!(viewed.view(&account()), [0]);
-}
-
-/// Why: a person may delete the letter of a stream the projector has gone past
-/// by itself since, its view rebuilt. The release still says that the stream
-/// waits, and with nothing to hand nothing else would ever clear it: it would
-/// be reported as waiting for good.
-#[tokio::test(start_paused = true)]
-async fn a_release_that_owes_a_self_positioned_projector_nothing_leaves_no_mark() {
-    let viewed = Viewed::default();
-    viewed.db().fails_on = Some(0);
-    let world = World::new(viewing(&viewed), |settings| settings);
-    let hub = world.hub(VIEW);
-    world.commit(1).await;
-    assert_eq!(hub.tell(&key(), 1).await, Turned::Paused);
-
-    let _rebuilt = viewed.clone().applied(&account(), &[0]);
-    world.delete(&world.letters()[0]).await;
-    hub.take_up().await.expect("the marks are read");
-    hub.quiet().await;
-    assert_eq!(world.row(VIEW), at_rest(0));
-    assert_eq!(viewed.view(&account()), [0], "handed nothing again");
-}
-
-/// Why: a projector said to keep its position that has no call for it will not
-/// have one in a minute. Reported as an outage, it sends a person to look at
-/// a database that is well; as a bug naming the call, to the code.
-#[tokio::test(start_paused = true)]
-async fn one_without_the_call_about_its_position_is_a_bug_naming_the_call() {
-    let call = cpb::projector_service_calls::POSITIONS;
-    let viewed = Viewed::default();
-    viewed.db().fault = Some(CodedError::missing(call));
-    let world = World::new(viewing(&viewed), |settings| settings);
-    let hub = world.hub(VIEW);
-    world.commit(1).await;
-    let Turned::Held(error) = hub.tell(&key(), 1).await else {
-        panic!("it is held");
-    };
-    assert_eq!(error.code, Code::Internal);
-    assert_eq!(error.missing_call(), Some(call));
-    assert!(viewed.handed().is_empty());
-}
-
 // --------------------------------------------------------------- a caller
 
 /// Why: a projector in another process works on for a caller that has gone,
@@ -630,37 +527,6 @@ async fn a_caller_is_given_the_projectors_answer() {
 }
 
 // -------------------------------------------- what the host is told
-
-/// Why: a stream is held by more than its handler's own code: here, by a
-/// position nobody can answer. Held in silence it is found by nobody, and
-/// with no mark the next start does not know of it: the event is lost to the
-/// projector until its stream's next one. The mark is the store's to keep,
-/// which is well.
-#[tokio::test(start_paused = true)]
-async fn one_whose_position_cannot_be_read_is_marked_and_told_of() {
-    let viewed = Viewed::default();
-    viewed.db().closed = true;
-    let world = World::new(viewing(&viewed), |settings| settings);
-    let told = Arc::new(Mutex::new(Vec::new()));
-    let hub = world.telling_hub(VIEW, &told);
-    world.commit(1).await;
-    assert!(matches!(hub.tell(&key(), 1).await, Turned::Held(_)));
-    let marked = world.row(VIEW).waiting;
-    assert!(matches!(marked, Some(Waiting::Failed(_))), "{marked:?}");
-    assert_eq!(*told.lock().unwrap(), [(account(), Outcome::Held)]);
-
-    let stopping = hub.stop().await;
-    let left = stopping.mark().await;
-    assert_eq!(left.len(), 1);
-    assert_ne!(left[0].saved, Saved::Not, "the next start knows of it");
-
-    viewed.db().closed = false;
-    let hub = world.hub(VIEW);
-    hub.take_up().await.expect("the marks are read");
-    hub.quiet().await;
-    assert_eq!(viewed.view(&account()), [0]);
-    assert_eq!(world.row(VIEW), at_rest(0));
-}
 
 /// Why: the host is told of what holds a stream by the hub, whoever failed: a
 /// handler that told of its own failure as well would have each counted twice.

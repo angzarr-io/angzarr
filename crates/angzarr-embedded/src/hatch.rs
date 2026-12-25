@@ -66,7 +66,7 @@
 //! ```
 //!
 //! The calls a service gives a default are those the spec asks of some
-//! components alone (a projector's own position, a policy's refusal
+//! components alone (a policy's refusal
 //! callback): one that has to answer such a call and leaves it out is a bug
 //! naming the call, found when it is first asked.
 
@@ -135,8 +135,7 @@ pub(crate) fn policy_of(
 }
 
 /// What `descriptor`, a projector's, declares, as [`policy_of`]: its
-/// sources, whether it accepts resequenced events and whether it keeps its
-/// own position.
+/// sources and whether it accepts resequenced events.
 pub(crate) fn projector_of(
     descriptor: &ComponentDescriptor,
 ) -> Result<ProjectorDescriptor, Misconfigured> {
@@ -147,36 +146,21 @@ pub(crate) fn projector_of(
     Ok(declared.clone())
 }
 
-/// A projector as a runtime runs it: its component name, the service it
+/// A projector as a runtime runs it: its component name and the service it
 /// serves (its generated trait, so one in this process and one in another
-/// are held alike), and whether it keeps its own position (decision
-/// 14.172), as its descriptor declares it. A clone is the same projector.
+/// are held alike). A clone is the same projector.
 #[derive(Clone)]
 pub struct Projector {
     name: String,
     service: Arc<dyn ProjectorService>,
-    keeps_position: bool,
 }
 
 impl Projector {
-    /// The projector `name`, whose position the runtime keeps.
+    /// The projector `name`.
     pub fn new(name: impl Into<String>, service: impl ProjectorService + 'static) -> Projector {
         Projector {
             name: name.into(),
             service: Arc::new(service),
-            keeps_position: false,
-        }
-    }
-
-    /// It, keeping its own position or not (`ProjectorDescriptor`'s
-    /// `keeps_position`): one that does is asked for it, by its service's
-    /// `Positions`, `ListPositions`, `Clear` and `Advance`, and the runtime
-    /// keeps none for it.
-    #[must_use]
-    pub fn keeping_position(self, keeps_position: bool) -> Projector {
-        Projector {
-            keeps_position,
-            ..self
         }
     }
 
@@ -188,11 +172,6 @@ impl Projector {
     /// Its service.
     pub(crate) fn service(&self) -> &dyn ProjectorService {
         &*self.service
-    }
-
-    /// Its service, to ask its position of, if it keeps its own.
-    pub(crate) fn keeper(&self) -> Option<&dyn ProjectorService> {
-        self.keeps_position.then_some(&*self.service)
     }
 }
 

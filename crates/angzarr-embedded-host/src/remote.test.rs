@@ -621,10 +621,6 @@ tells!(PolicyService:
 );
 tells!(ProjectorService:
     project(cpb::ProjectRequest) -> cpb::ProjectResponse,
-    positions(cpb::PositionsRequest) -> cpb::PositionsResponse,
-    list_positions(cpb::ListPositionsRequest) -> cpb::ListPositionsResponse,
-    clear(cpb::ClearRequest) -> cpb::ClearResponse,
-    advance(cpb::AdvanceRequest) -> cpb::AdvanceResponse,
 );
 tells!(UpcasterService: upcast(cpb::UpcastRequest) -> cpb::UpcastResponse);
 
@@ -653,11 +649,11 @@ fn all_of(told: &Arc<Told>) -> tonic::service::Routes {
     routes.routes()
 }
 
-/// Why: each remote component hands on each of its service's calls by hand.
+/// Why: each remote component hands on each call it is asked by hand.
 /// One that drops the deadline, or makes another call than it was asked,
 /// shows only once a caller sets one.
 #[tokio::test]
-async fn every_call_of_every_remote_component_hands_on_its_deadline() {
+async fn every_call_asked_of_a_remote_component_hands_on_its_deadline() {
     let told = Arc::<Told>::default();
     let link = child(all_of(&told)).await;
     let link = || Arc::clone(&link);
@@ -672,10 +668,6 @@ async fn every_call_of_every_remote_component_hands_on_its_deadline() {
     let _ = policy.handle_refusal(&Default::default(), within).await;
     let projector = RemoteProjectorHandler::new(name(), Default::default(), link(), timed(LONG));
     let _ = projector.project(&Default::default(), within).await;
-    let _ = projector.positions(&Default::default(), within).await;
-    let _ = projector.list_positions(&Default::default(), within).await;
-    let _ = projector.clear(&Default::default(), within).await;
-    let _ = projector.advance(&Default::default(), within).await;
     let upcaster = RemoteUpcaster::new(name(), name(), link(), timed(LONG));
     let _ = upcaster.upcast(&Default::default(), within).await;
 
@@ -685,10 +677,6 @@ async fn every_call_of_every_remote_component_hands_on_its_deadline() {
         "react",
         "handle_refusal",
         "project",
-        "positions",
-        "list_positions",
-        "clear",
-        "advance",
         "upcast",
     ];
     assert_eq!(*told.0.lock().unwrap(), made.map(|call| (call, within)));
