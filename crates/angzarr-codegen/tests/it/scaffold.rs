@@ -12,7 +12,7 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Existing, Notes, Owner, ScaffoldFile, UseError, adapters, complete,
+    CodegenError, Existing, MarkupError, Notes, Owner, ScaffoldFile, UseError, adapters, complete,
     markup_domain, scaffold,
 };
 use common::*;
@@ -59,61 +59,34 @@ fn golden(path: &str, actual: &str) {
 }
 
 #[test]
-fn test_scaffold_writes_an_implementation_per_component_and_reports_the_old_interface() {
-    let mut placed: Vec<(String, String, Owner)> = buyin()
-        .into_iter()
-        .map(|f| (f.component, f.path, f.owner))
-        .collect();
-    placed.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    let at = |c: &str, p: &str, o: Owner| (c.to_string(), p.to_string(), o);
+fn test_scaffold_writes_an_implementation_per_component() {
+    let files = buyin();
+    assert!(files.iter().all(|f| f.owner == Owner::User));
+    let mut placed: Vec<(String, String)> =
+        (files.into_iter()).map(|f| (f.component, f.path)).collect();
+    placed.sort();
+    let at = |c: &str, p: &str| (c.to_string(), p.to_string());
     assert_eq!(
         placed,
         [
-            at("buyin.v1.BuyInState", "buy_in_state.rs", Owner::Obsolete),
-            at("buyin.v1.BuyInState", "default_buy_in.rs", Owner::User),
+            at("buyin.v1.BuyIn", "default_buy_in.rs"),
             at(
                 "buyin.v1.BuyInWalletPolicy",
-                "buy_in_wallet_policy.rs",
-                Owner::Obsolete
+                "default_buy_in_wallet_policy.rs"
             ),
-            at(
-                "buyin.v1.BuyInWalletPolicy",
-                "default_buy_in_wallet_policy.rs",
-                Owner::User
-            ),
+            at("buyin.v1.Table", "default_table.rs"),
             at(
                 "buyin.v1.TableBuyInPolicy",
-                "default_table_buy_in_policy.rs",
-                Owner::User
+                "default_table_buy_in_policy.rs"
             ),
-            at(
-                "buyin.v1.TableBuyInPolicy",
-                "table_buy_in_policy.rs",
-                Owner::Obsolete
-            ),
-            at("buyin.v1.TableState", "default_table.rs", Owner::User),
-            at("buyin.v1.TableState", "table_state.rs", Owner::Obsolete),
+            at("buyin.v1.Wallet", "default_wallet.rs"),
             at(
                 "buyin.v1.WalletBuyInPolicy",
-                "default_wallet_buy_in_policy.rs",
-                Owner::User
-            ),
-            at(
-                "buyin.v1.WalletBuyInPolicy",
-                "wallet_buy_in_policy.rs",
-                Owner::Obsolete
-            ),
-            at("buyin.v1.WalletState", "default_wallet.rs", Owner::User),
-            at("buyin.v1.WalletState", "wallet_state.rs", Owner::Obsolete),
-            at(
-                "buyin.v1.WalletTablePolicy",
-                "default_wallet_table_policy.rs",
-                Owner::User
+                "default_wallet_buy_in_policy.rs"
             ),
             at(
                 "buyin.v1.WalletTablePolicy",
-                "wallet_table_policy.rs",
-                Owner::Obsolete
+                "default_wallet_table_policy.rs"
             ),
         ]
     );
@@ -218,7 +191,9 @@ fn test_every_implementation_body_is_todo_and_every_parameter_unused() {
                 _ => None,
             })
             .expect("the trait impl");
-        for f in methods(imp) {
+        // The snapshots are written over the state the scaffold holds.
+        let written = |f: &&syn::ImplItemFn| f.sig.ident != "snapshot" && f.sig.ident != "restore";
+        for f in methods(imp).into_iter().filter(written) {
             assert_eq!(text(&f.block), "{todo!()}");
             for input in &f.sig.inputs {
                 if let syn::FnArg::Typed(t) = input {
@@ -400,7 +375,7 @@ fn test_an_interface_of_one_file_finds_its_policies_owners_and_events_elsewhere(
 fn test_a_decision_returns_its_commands_emits() {
     const TABLE: &str = "io/angzarr/examples/v1/table.proto";
     let source = layer(BLACKJACK, "io.angzarr.examples.v1");
-    let table = &source[source.find("pub trait Table").unwrap()..];
+    let table = &source[source.find("pub trait TableAggregate:").unwrap()..];
     // Every handling returns its input's emits enum (the owner's ruling "R9
     // generated API"), and the table refuses with the choice of its
     // command's refusal types.
@@ -420,7 +395,7 @@ fn test_a_decision_returns_its_commands_emits() {
         );
     }
     let files = scaffold(&descriptors(BLACKJACK), &[TABLE]).unwrap();
-    let state = &file_at(&files, "default_table.rs").source;
+    let state = &file_at(&files, "default_table_aggregate.rs").source;
     assert!(
         state.contains("pub state: crate::wire::TableState,"),
         "{state}"
@@ -512,16 +487,20 @@ fn test_only_an_aggregate_handles_handler_takes_the_window() {
     assert_eq!(add_item.refuses, ["window.v1.OrderClosed"]);
 }
 
-/// A policy of several sources (decision 14.118) reads the events of each:
-/// its adapter names every source aggregate its events come from, in the
-/// order first named.
+/// A policy's events come from one aggregate: joining several is an
+/// aggregate's work, fed with facts (HANDLER-FOLLOW-001).
 #[test]
-fn test_a_policys_adapter_names_each_of_its_sources() {
+fn test_a_policy_of_two_sources_is_refused_naming_both() {
     const MULTI: &[&str] = &["multi/v1/multi.proto"];
-    let source = adapters(&descriptors(MULTI), MULTI, &[]).unwrap();
-    let flat = squash(&source);
-    let declaration = "typeSources=(OrderEvent,ReturnsEvent);";
-    assert!(flat.contains(declaration), "{source}");
+    assert_eq!(
+        adapters(&descriptors(MULTI), MULTI, &[]).unwrap_err(),
+        CodegenError::Markup(MarkupError::TwoInputAggregates {
+            component: "multi.v1.ToInventory".to_string(),
+            kind: "COMPONENT_KIND_POLICY".to_string(),
+            first: "order".to_string(),
+            second: "returns".to_string(),
+        })
+    );
 }
 
 /// A policy sending a command that can refuse has ONE refusal callback,
@@ -535,7 +514,10 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let file = parse_adapters(&source);
     let imp = inherent_impl(&file, "WalletTablePolicy");
-    assert_eq!(method_names(imp), ["captured", "refused"]);
+    assert_eq!(
+        method_names(imp),
+        ["captured", "stream_deleted", "stream_ended", "refused"]
+    );
     assert!(
         squash(&source).contains(&squash(
             "::angzarr_embedded::markup::refusal_answer(\
@@ -543,7 +525,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
         )),
         "{source}"
     );
-    let callback = methods(imp)[1];
+    let callback = methods(imp)[3];
     assert_eq!(
         callback
             .sig
@@ -568,7 +550,10 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     );
     // A policy sending only facts has none.
     let other = inherent_impl(&file, "TableBuyInPolicy");
-    assert_eq!(method_names(other), ["seat_requested"]);
+    assert_eq!(
+        method_names(other),
+        ["seat_requested", "stream_deleted", "stream_ended"]
+    );
 }
 
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
@@ -922,6 +907,14 @@ impl Wallet for DefaultWallet {
         todo!()
     }
 
+    fn snapshot(&self) -> Option<WalletState> {
+        None
+    }
+
+    fn restore(&mut self, _state: WalletState) -> Result<(), Report> {
+        Ok(())
+    }
+
     fn apply_deposited(&mut self, event: &Deposited) {
         self.state.balance += event.cents;
     }
@@ -1026,7 +1019,7 @@ fn default_test_complete_refuses_a_file_without_the_components() {
         ),
         Err(CodegenError::Use(UseError::ScaffoldImplNotFound {
             path: "default_wallet.rs".to_string(),
-            component: "buyin.v1.WalletState".to_string(),
+            component: "buyin.v1.Wallet".to_string(),
         }))
     );
 }

@@ -5,36 +5,37 @@ syntax = "proto3";
 package window.v1;
 import "io/angzarr/v1/options.proto";
 
-message OrderState {
+message Order {
   option (io.angzarr.v1.component) = {
     component_name: "order"
     aggregate: {aggregate: "order"}
   };
+  message Takes {
+    AddItem add_item = 1;
+    AddNote add_note = 2;
+  }
 }
 
 message AddItem {
-  option (io.angzarr.v1.command) = {
-    component: "window.v1.OrderState"
-    emits: "window.v1.ItemAdded"
-    refuses: "window.v1.OrderClosed"
-    conflict: CONFLICT_MODE_AGGREGATE_HANDLES
-  };
+  option (io.angzarr.v1.command) = {conflict: CONFLICT_MODE_AGGREGATE_HANDLES};
+  message Emits {
+    ItemAdded item_added = 1;
+  }
+  message Refuses {
+    OrderClosed order_closed = 1;
+  }
 }
 
 message AddNote {
-  option (io.angzarr.v1.command) = {
-    component: "window.v1.OrderState"
-    emits: "window.v1.NoteAdded"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    NoteAdded note_added = 1;
+  }
 }
 
-message ItemAdded {
-  option (io.angzarr.v1.event) = {component: "window.v1.OrderState"};
-}
+message ItemAdded {}
 
-message NoteAdded {
-  option (io.angzarr.v1.event) = {component: "window.v1.OrderState"};
-}
+message NoteAdded {}
 
 message OrderClosed {
   string reason = 1;

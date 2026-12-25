@@ -81,7 +81,7 @@ fn request() -> crate::angzarr_router::cpb::ProjectRequest {
             }],
             ..EventBook::default()
         }),
-        resequenced: false,
+        state: None,
     }
 }
 

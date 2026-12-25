@@ -10,7 +10,7 @@ use angzarr_coordinator::{
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore as _, StreamRef, Uuid, Write};
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
-use angzarr_embedded::v1::{event_page, Cover, EventPage, Sequence};
+use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence};
 use angzarr_embedded::Spawn;
 use angzarr_embedded_host::TokioSpawn;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
@@ -120,7 +120,6 @@ async fn the_app_is_served_handle_reads_and_subscribe() {
             lower: Some(Sequence::at(0)),
             upper: None,
         })),
-        correlation_id: None,
     };
     let mut books = queries.get_events(query).await.expect("read").into_inner();
     let book = books.message().await.expect("a book").expect("one");
@@ -151,6 +150,8 @@ async fn the_app_is_served_handle_reads_and_subscribe() {
         .await
         .expect("subscribed")
         .into_inner();
+    let connected = followed.message().await.expect("open").expect("an answer");
+    assert_eq!(events(connected), None, "it is connected");
     let seat = crate::served::tests::command(3, "test.table.v1.Seat");
     commands.handle(seat).await.expect("handled");
     let committed = tokio::time::timeout(Duration::from_secs(60), followed.message())
@@ -158,7 +159,20 @@ async fn the_app_is_served_handle_reads_and_subscribe() {
         .expect("in time")
         .expect("open")
         .expect("a book");
+    let committed = events(committed).expect("a book");
     assert_eq!(committed.pages.len(), 1, "the command's one event");
+}
+
+/// The book `answer`, a subscription's, holds: none where it says that it is
+/// connected.
+pub(crate) fn events(
+    answer: angzarr_proto_transport_distributed::v1::SubscribeResponse,
+) -> Option<EventBook> {
+    use angzarr_proto_transport_distributed::v1::subscribe_response::What;
+    match answer.what {
+        Some(What::Events(book)) => Some(book),
+        _ => None,
+    }
 }
 
 /// `table` stream 1 in `store` gains a `Seated` in a retired shape,
@@ -187,7 +201,7 @@ fn append_retired_shape(store: &MemoryStore, sequence: u64) {
 async fn upcasting_app(store: MemoryStore) -> Arc<TableApp> {
     let upcaster = angzarr_embedded::Upcaster::new("table-upcaster", "table").on_event(
         "test.table.v1.SeatedV1",
-        &["test.table.v1.Seated"],
+        "test.table.v1.Seated",
         |old| {
             Ok(angzarr_embedded::Any {
                 type_url: old.type_url.replace("SeatedV1", "Seated"),
@@ -227,7 +241,6 @@ async fn reads_and_subscriptions_hand_current_shapes() {
     let query = Query {
         cover: Some(cover(1)),
         selection: None,
-        correlation_id: None,
     };
     let mut books = queries.get_events(query).await.expect("read").into_inner();
     let book = books.message().await.expect("a book").expect("one");
@@ -244,11 +257,14 @@ async fn reads_and_subscriptions_hand_current_shapes() {
         .await
         .expect("subscribed")
         .into_inner();
+    let connected = followed.message().await.expect("open").expect("an answer");
+    assert_eq!(events(connected), None, "it is connected");
     append_retired_shape(&store, 1);
     let committed = tokio::time::timeout(Duration::from_secs(60), followed.message())
         .await
         .expect("in time")
         .expect("open")
         .expect("a book");
+    let committed = events(committed).expect("a book");
     assert_eq!(types(&committed.pages), current, "Subscribe");
 }

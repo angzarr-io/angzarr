@@ -7,7 +7,7 @@
 //! end the descriptor set does not hold fails the generation.
 
 use crate::error::{CodegenError, MarkupError};
-use crate::model::{self, ALL_KINDS, Component, ComponentKind};
+use crate::model::{self, Component, ComponentKind};
 
 /// A wiring crate's whole generated layer, each file as source.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -37,9 +37,9 @@ pub struct PolicyLayer {
 /// generated, and draw no warning.
 ///
 /// Refused: two policies of one name, which the one wiring layer cannot
-/// hold both of ([`crate::UseError::PolicyNameTaken`]); a policy whose target or
-/// source no aggregate of the descriptor set owns
-/// ([`MarkupError::UnownedAggregate`]); an end whose package `domain` names
+/// hold both of ([`crate::UseError::PolicyNameTaken`]); a policy following
+/// an event that no aggregate of the descriptor set emits
+/// ([`MarkupError::EventWithoutSource`]); an end whose package `domain` names
 /// no path for ([`crate::UseError::NoDomainPath`]).
 pub fn policies(
     descriptor_set: &[u8],
@@ -47,14 +47,14 @@ pub fn policies(
     domain: &[(&str, &str)],
     rules_version: &str,
 ) -> Result<PolicyLayer, CodegenError> {
-    let declared = model::components(descriptor_set, files, ALL_KINDS)?;
+    let declared = model::components(descriptor_set, files)?;
     let pool = model::pool_components(descriptor_set)?;
     let policies: Vec<&Component> = (declared.iter())
         .filter(|c| c.kind == ComponentKind::Policy)
         .collect();
     crate::scaffold::one_policy_of_each_name(&policies)?;
     for policy in &policies {
-        owned_ends(policy, &pool)?;
+        owned_ends(policy)?;
     }
     let paths = crate::Paths::of(&[], domain)?;
     Ok(PolicyLayer {
@@ -64,13 +64,13 @@ pub fn policies(
     })
 }
 
-/// Each of `policy`'s sources owned by an aggregate of `pool`: refused, naming
-/// the first that is not.
-fn owned_ends(policy: &Component, pool: &[Component]) -> Result<(), MarkupError> {
-    match (policy.sources.iter()).find(|source| model::owner(pool, source).is_none()) {
-        Some(aggregate) => Err(MarkupError::UnownedAggregate {
-            policy: policy.anchor.full_name().to_string(),
-            aggregate: aggregate.clone(),
+/// Each event `policy` follows emitted by an aggregate of the descriptor set:
+/// refused at the first that is not.
+fn owned_ends(policy: &Component) -> Result<(), MarkupError> {
+    match policy.elsewhere.first() {
+        Some(event) => Err(MarkupError::EventWithoutSource {
+            component: policy.marker.full_name().to_string(),
+            event: event.full_name().to_string(),
         }),
         None => Ok(()),
     }

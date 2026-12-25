@@ -64,7 +64,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { sent_through(w, c.arg(0), c.arg(1)).await }),
     ),
     then(
-        r"^the answer is accepted, holding the (\w+) event(?: with delivery (\w+))?(?: and no projections)?$",
+        r"^the answer is accepted, holding the (\w+) event(?: with delivery (\w+))?(?: and no results)?$",
         |w, c| {
             accepted_holding(w, c.arg(0), c.arg(1));
             done()
@@ -129,8 +129,8 @@ async fn sent_through(w: &mut Coordinator, name: String, kind: String) {
 }
 
 /// The answer holds the decision's events on the input's stream (the
-/// chain's reactions are on others); in process no projection is
-/// answered with Handle or Record (a `Handled`, never a `HandledSync`).
+/// chain's reactions are on others); in process no handler's
+/// result is answered with Handle or Record (a `Handled`, never a `HandledSync`).
 fn accepted_holding(w: &mut Coordinator, event: String, delivery: String) {
     let (_, result) = w.handled.last().expect("an input was handled");
     let Ok(Answer::Accepted(handled)) = result else {

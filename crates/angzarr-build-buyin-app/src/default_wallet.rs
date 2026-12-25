@@ -1,11 +1,11 @@
-//! DefaultWallet: the scaffold of `WalletState`'s implementation, bodies written.
+//! DefaultWallet: the scaffold of `Wallet`'s implementation, bodies written.
 
 use crate::domain::*;
 
 /// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultWallet {
-    pub state: crate::wire::WalletState,
+    pub state: WalletState,
 }
 
 impl Wallet for DefaultWallet {
@@ -67,6 +67,15 @@ impl Wallet for DefaultWallet {
 
     fn apply_refunded(state: &mut Self, event: &Refunded, _page: &PageContext<'_>) {
         state.state.balance += event.cents;
+    }
+
+    fn snapshot(&self) -> Option<WalletState> {
+        Some(self.state.clone())
+    }
+
+    fn restore(&mut self, state: WalletState) -> Result<(), Report> {
+        self.state = state;
+        Ok(())
     }
 }
 

@@ -1,22 +1,24 @@
 syntax = "proto3";
 
-// A policy reading an aggregate no protos of the descriptor set declare:
-// its event names its source by an override. A generation of policies
+// A policy following an event that no aggregate of the descriptor set emits.
+// A generation of policies
 // alone, whose ends must resolve, refuses it (decision 14.153).
 package wiring.orphan.v1;
 
 import "io/angzarr/v1/options.proto";
+import "wiring/approvals/v1/approvals.proto";
 
 message ElsewherePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-elsewhere-approvals"
-    policy: {sends: ["wiring.approvals.v1.RecordFired"]}
+    policy: {}
   };
+  message Follows {
+    SomethingHappened something_happened = 1;
+  }
+  message Sends {
+    wiring.approvals.v1.RecordFired record_fired = 1;
+  }
 }
 
-message SomethingHappened {
-  option (io.angzarr.v1.event) = {
-    component: "wiring.orphan.v1.ElsewherePolicy"
-    aggregate: "elsewhere"
-  };
-}
+message SomethingHappened {}

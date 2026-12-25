@@ -297,7 +297,7 @@ impl Diagnostic for HostError {
             | HostError::NotRegistered { aggregate: d, kind }
             | HostError::NotListed { aggregate: d, kind } => kinded(d, kind),
             HostError::UpcastsUnregistered { aggregate, .. } => {
-                vec![(core_args::AGGREGATE, aggregate.as_str().into())]
+                vec![component(aggregate)]
             }
             HostError::NoLaunch {
                 aggregate: d,

@@ -25,8 +25,8 @@ use crate::{ids, Failure, Kernel, KernelError, Payload, Recovery};
 
 use crate::toys::{
     accepted, assert_letter, at, command, cover, cover_in, ledger, ledger_root, one_letter, opened,
-    payloads, registry, stored, triggered, two_ledgers, two_ledgers_root, Account, AccountCmd,
-    Bookkeeping, Edit, Ledger, TwoLedgers, Unlucky, LEDGER_LIMIT,
+    payloads, placed, registry, stored, triggered, two_ledgers, two_ledgers_root, Account,
+    AccountCmd, Bookkeeping, Edit, Ledger, TwoLedgers, Unlucky, LEDGER_LIMIT, RECORD,
 };
 
 /// Event `sequence` of `stream`, as a cause names it.
@@ -37,12 +37,18 @@ fn event_ref(stream: crate::v1::Cover, sequence: u64) -> EventRef {
     }
 }
 
-/// The causation of the events of the `index`-th command `component` sent
-/// for `trigger`, `depth` steps from the client: its derived id
-/// (identity-and-streams.md §3.2) and its produced provenance.
-fn produced_cause(trigger: &EventRef, component: &str, index: u32, depth: u32) -> Causation {
+/// The causation of the events of the ledger's first `Record` that
+/// `component` sent to `to` for `trigger`, `depth` steps from the client: its
+/// derived id (identity-and-streams.md §3.2) and its produced provenance.
+fn produced_cause(
+    trigger: &EventRef,
+    component: &str,
+    to: &crate::v1::Cover,
+    depth: u32,
+) -> Causation {
+    let record = placed(to, RECORD, 0);
     Causation::Command(crate::v1::CommandCause {
-        command_id: Some(ids::reaction_id(trigger, component, index).unwrap()),
+        command_id: Some(ids::reaction_id(trigger, component, record).unwrap()),
         provenance: Some(command_cause::Provenance::Produced(Produced {
             causation: Some(trigger.clone()),
             component: component.to_string(),
@@ -108,9 +114,9 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
     let meta: EventMeta = books[1].pages[0].meta.clone().unwrap();
     assert_eq!(
         meta.causation,
-        Some(produced_cause(&trigger, "bookkeeping", 0, 1)),
-        "the direct cause is the command, UUIDv5 of (trigger, component, \
-         index) as angzarr derives it, its provenance the trigger, the \
+        Some(produced_cause(&trigger, "bookkeeping", &ledger_cover(), 1)),
+        "the direct cause is the command, UUIDv5 of the trigger, the \
+         component and the output's place at its stream as angzarr derives it, its provenance the trigger, the \
          policy and one step from the client (decision 13.3)"
     );
     assert_eq!(
@@ -1154,7 +1160,7 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
 }
 
 #[test]
-fn a_triggers_commands_are_indexed_in_target_order() {
+fn a_triggers_commands_to_two_streams_are_identified_by_their_streams() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
@@ -1172,8 +1178,13 @@ fn a_triggers_commands_are_indexed_in_target_order() {
         let pages = pages(&store, &two_ledgers(index));
         assert_eq!(
             pages[0].meta.as_ref().unwrap().causation,
-            Some(produced_cause(&trigger, "two-ledgers", u32::from(index), 1)),
-            "target {index}'s command is the trigger's {index}th"
+            Some(produced_cause(
+                &trigger,
+                "two-ledgers",
+                &two_ledgers(index),
+                1
+            )),
+            "the first command of its type to ledger {index}"
         );
     }
 }
@@ -1559,7 +1570,14 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
     let page = book.page.as_ref().expect("its page");
     assert_eq!(
         page.command_id,
-        Some(ids::reaction_id(&trigger, "answering-bookkeeping", 0).unwrap()),
+        Some(
+            ids::reaction_id(
+                &trigger,
+                "answering-bookkeeping",
+                placed(&ledger_cover(), RECORD, 0)
+            )
+            .unwrap()
+        ),
         "the refused command's derived id"
     );
     let stored = pages(&store, &cover("account", 1))[3].meta.clone().unwrap();
@@ -1613,13 +1631,30 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
         "the deposit, then the refusal fact's event"
     );
     let trigger = event_ref(account.clone(), 2);
-    let refused_id = ids::reaction_id(&trigger, "answering-bookkeeping", 0).unwrap();
+    let refused_id = ids::reaction_id(
+        &trigger,
+        "answering-bookkeeping",
+        placed(&ledger_cover(), RECORD, 0),
+    )
+    .unwrap();
     let Some(Causation::Fact(cause)) = stored[3].meta.clone().unwrap().causation else {
         panic!("a fact's event: {:?}", stored[3]);
     };
     assert_eq!(
         cause.fact_id,
-        Some(ids::refusal_output_id(&refused_id, "answering-bookkeeping", 0).unwrap()),
+        Some(
+            ids::callback_output_id(
+                &refused_id,
+                ids::SentBack::Refused,
+                "answering-bookkeeping",
+                placed(
+                    &account,
+                    &<crate::toys::account::fact::PaymentReceived as prost::Name>::full_name(),
+                    0
+                ),
+            )
+            .unwrap()
+        ),
         "derived from the refused command's id"
     );
     let Some(crate::v1::fact_cause::Provenance::Produced(produced)) = cause.provenance else {
@@ -2327,12 +2362,11 @@ struct Refusal {
 }
 
 /// An output names the handed event that caused it (decision 14.141): one
-/// naming a page the handed book does not hold is never taken as the
-/// first page's; the whole answer is the policy's bug, INTERNAL
-/// ANGZARR_REASON_CAUSE_NOT_IN_BOOK naming the policy, the trigger's stream
-/// and the sequence named, nothing delivered, the trigger dead-lettered.
+/// naming another event is never taken as the handed one's; the whole answer
+/// is the policy's bug, INTERNAL, saying which it named, nothing delivered,
+/// the trigger dead-lettered.
 #[test]
-fn a_policys_output_caused_by_no_page_of_its_book_refuses_its_whole_answer() {
+fn a_policys_output_of_another_event_refuses_its_whole_answer() {
     let refused = unchecked_refusal(|_| {
         vec![
             record_at(ledger_root()),
@@ -2342,24 +2376,20 @@ fn a_policys_output_caused_by_no_page_of_its_book_refuses_its_whole_answer() {
             },
         ]
     });
-    assert_eq!(
-        refused.code,
-        crate::v1::AngzarrReason::CauseNotInBook.as_str_name()
-    );
-    assert_eq!(refused.extras["component"], "unchecked");
-    assert_eq!(refused.extras["sequence"], "5");
-    assert_eq!(
-        refused.extras["stream"],
-        crate::error::cover_text(&cover("account", 1))
-    );
+    assert_eq!(refused.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(refused.extras["cause"], OF_ANOTHER);
+    assert_eq!(refused.extras["cause.named"], "5");
+    assert_eq!(refused.extras["cause.handed"], "0");
 }
 
-/// A refusal callback's output names the triggering event by its page of
-/// the handed book, as React's does (decision 14.141; reason-keys.md
-/// §10.30): one naming no page of it is the policy's bug, nothing of the
+/// The cause of the bug of an output naming another event.
+const OF_ANOTHER: &str = "angzarr-embedded-output-of-another-event";
+
+/// A refusal callback's output names the triggering event as React's does
+/// (decision 14.141): one naming another is the policy's bug, nothing of the
 /// answer delivered, the trigger dead-lettered.
 #[test]
-fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug() {
+fn a_refusal_callbacks_output_of_another_event_is_the_policys_bug() {
     let mut registry = registry();
     registry
         .component_policy(Unchecked {
@@ -2407,10 +2437,8 @@ fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug()
     let crate::Why::Reason(reason) = &letter.latest.why else {
         panic!("a reason: {letter:?}");
     };
-    assert_eq!(
-        reason.code,
-        crate::v1::AngzarrReason::CauseNotInBook.as_str_name()
-    );
+    let flat: std::collections::BTreeMap<_, _> = reason.flat_args().into_iter().collect();
+    assert_eq!(flat["cause"], OF_ANOTHER);
     assert_eq!(letter.event.plain_sequence(), 0, "its trigger's");
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),
@@ -2584,7 +2612,7 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
         let meta = stored[0].meta.clone().unwrap();
         assert_eq!(
             meta.causation,
-            Some(produced_cause(&trigger, "unchecked", index, 1)),
+            Some(produced_cause(&trigger, "unchecked", &ledger, 1)),
             "ledger {index}"
         );
         assert_eq!(meta.correlation_id, Some(crate::toys::correlation(5)));

@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+// A fact in a package of its own, which no aggregate here takes: any
+// aggregate may take it, and the journal does (../../v1/handled.proto).
+package handled.notes.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message RecordNote {
+  option (io.angzarr.v1.fact) = {};
+
+  string text = 1;
+}

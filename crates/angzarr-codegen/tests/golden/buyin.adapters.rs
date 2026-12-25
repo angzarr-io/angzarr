@@ -13,7 +13,7 @@ pub mod adapters {
     };
     #[allow(unused_imports)]
     use crate::domain::*;
-    /// `buyin.v1.WalletState`, delegating to `crate::domain::Wallet` on its implementation, `crate::default_wallet::DefaultWallet` unless another is named.
+    /// `buyin.v1.Wallet`, delegating to `crate::domain::Wallet` on its implementation, `crate::default_wallet::DefaultWallet` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Wallet<I: crate::domain::Wallet = crate::default_wallet::DefaultWallet>(
         pub I,
@@ -227,11 +227,20 @@ pub mod adapters {
     for Wallet<I> {}
     impl<I: crate::domain::Wallet> ::angzarr_embedded::markup::Ingests<RefundCaptured>
     for Wallet<I> {}
-    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
+    /// Its snapshots: the implementation's, as its interface takes them.
     impl<I: crate::domain::Wallet> ::angzarr_embedded::markup::Snapshots for Wallet<I> {
         type Anchor = crate::domain::WalletState;
+        fn snapshot(&self) -> Option<crate::domain::WalletState> {
+            crate::domain::Wallet::snapshot(&self.0)
+        }
+        fn restore(
+            &mut self,
+            anchor: crate::domain::WalletState,
+        ) -> Result<(), ::angzarr_embedded::markup::Report> {
+            crate::domain::Wallet::restore(&mut self.0, anchor)
+        }
     }
-    /// `buyin.v1.BuyInState`, delegating to `crate::domain::BuyIn` on its implementation, `crate::default_buy_in::DefaultBuyIn` unless another is named.
+    /// `buyin.v1.BuyIn`, delegating to `crate::domain::BuyIn` on its implementation, `crate::default_buy_in::DefaultBuyIn` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct BuyIn<I: crate::domain::BuyIn = crate::default_buy_in::DefaultBuyIn>(
         pub I,
@@ -392,11 +401,20 @@ pub mod adapters {
     for BuyIn<I> {}
     impl<I: crate::domain::BuyIn> ::angzarr_embedded::markup::Ingests<RecordHoldRefused>
     for BuyIn<I> {}
-    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
+    /// Its snapshots: the implementation's, as its interface takes them.
     impl<I: crate::domain::BuyIn> ::angzarr_embedded::markup::Snapshots for BuyIn<I> {
         type Anchor = crate::domain::BuyInState;
+        fn snapshot(&self) -> Option<crate::domain::BuyInState> {
+            crate::domain::BuyIn::snapshot(&self.0)
+        }
+        fn restore(
+            &mut self,
+            anchor: crate::domain::BuyInState,
+        ) -> Result<(), ::angzarr_embedded::markup::Report> {
+            crate::domain::BuyIn::restore(&mut self.0, anchor)
+        }
     }
-    /// `buyin.v1.TableState`, delegating to `crate::domain::Table` on its implementation, `crate::default_table::DefaultTable` unless another is named.
+    /// `buyin.v1.Table`, delegating to `crate::domain::Table` on its implementation, `crate::default_table::DefaultTable` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Table<I: crate::domain::Table = crate::default_table::DefaultTable>(
         pub I,
@@ -537,9 +555,18 @@ pub mod adapters {
     for Table<I> {}
     impl<I: crate::domain::Table> ::angzarr_embedded::markup::Decides<SeatPlayer>
     for Table<I> {}
-    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
+    /// Its snapshots: the implementation's, as its interface takes them.
     impl<I: crate::domain::Table> ::angzarr_embedded::markup::Snapshots for Table<I> {
         type Anchor = crate::domain::TableState;
+        fn snapshot(&self) -> Option<crate::domain::TableState> {
+            crate::domain::Table::snapshot(&self.0)
+        }
+        fn restore(
+            &mut self,
+            anchor: crate::domain::TableState,
+        ) -> Result<(), ::angzarr_embedded::markup::Report> {
+            crate::domain::Table::restore(&mut self.0, anchor)
+        }
     }
     /// `buyin.v1.TableBuyInPolicy`, delegating to `crate::domain::TableBuyInPolicy` on its implementation, `crate::default_table_buy_in_policy::DefaultTableBuyInPolicy` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -557,6 +584,18 @@ pub mod adapters {
             ctx: &PolicyContext,
         ) -> ::core::result::Result<Outputs<TableBuyInPolicySends>, Bug> {
             crate::domain::TableBuyInPolicy::seat_requested(&self.0, event, ctx)
+        }
+        fn stream_deleted(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<TableBuyInPolicySends>, Bug> {
+            crate::domain::TableBuyInPolicy::stream_deleted(&self.0, ctx)
+        }
+        fn stream_ended(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<TableBuyInPolicySends>, Bug> {
+            crate::domain::TableBuyInPolicy::stream_ended(&self.0, ctx)
         }
     }
     impl<I: crate::domain::TableBuyInPolicy> ::angzarr_embedded::markup::Policy
@@ -586,7 +625,22 @@ pub mod adapters {
                     );
                 }
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_deleted(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_ended(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
             ::core::result::Result::Ok(::core::option::Option::None)
         }
     }
@@ -606,6 +660,18 @@ pub mod adapters {
             ctx: &PolicyContext,
         ) -> ::core::result::Result<Outputs<WalletBuyInPolicySends>, Bug> {
             crate::domain::WalletBuyInPolicy::held(&self.0, event, ctx)
+        }
+        fn stream_deleted(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<WalletBuyInPolicySends>, Bug> {
+            crate::domain::WalletBuyInPolicy::stream_deleted(&self.0, ctx)
+        }
+        fn stream_ended(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<WalletBuyInPolicySends>, Bug> {
+            crate::domain::WalletBuyInPolicy::stream_ended(&self.0, ctx)
         }
     }
     impl<I: crate::domain::WalletBuyInPolicy> ::angzarr_embedded::markup::Policy
@@ -635,7 +701,22 @@ pub mod adapters {
                     );
                 }
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_deleted(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_ended(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
             ::core::result::Result::Ok(::core::option::Option::None)
         }
     }
@@ -662,6 +743,18 @@ pub mod adapters {
             ctx: &PolicyContext,
         ) -> ::core::result::Result<Outputs<BuyInWalletPolicySends>, Bug> {
             crate::domain::BuyInWalletPolicy::buy_in_held(&self.0, event, ctx)
+        }
+        fn stream_deleted(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<BuyInWalletPolicySends>, Bug> {
+            crate::domain::BuyInWalletPolicy::stream_deleted(&self.0, ctx)
+        }
+        fn stream_ended(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<BuyInWalletPolicySends>, Bug> {
+            crate::domain::BuyInWalletPolicy::stream_ended(&self.0, ctx)
         }
         fn refused(
             &self,
@@ -728,7 +821,22 @@ pub mod adapters {
                     );
                 }
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_deleted(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_ended(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
             ::core::result::Result::Ok(::core::option::Option::None)
         }
     }
@@ -748,6 +856,18 @@ pub mod adapters {
             ctx: &PolicyContext,
         ) -> ::core::result::Result<Outputs<WalletTablePolicySends>, Bug> {
             crate::domain::WalletTablePolicy::captured(&self.0, event, ctx)
+        }
+        fn stream_deleted(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<WalletTablePolicySends>, Bug> {
+            crate::domain::WalletTablePolicy::stream_deleted(&self.0, ctx)
+        }
+        fn stream_ended(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<WalletTablePolicySends>, Bug> {
+            crate::domain::WalletTablePolicy::stream_ended(&self.0, ctx)
         }
         fn refused(
             &self,
@@ -798,7 +918,22 @@ pub mod adapters {
                     );
                 }
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_deleted(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_ended(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
             ::core::result::Result::Ok(::core::option::Option::None)
         }
     }

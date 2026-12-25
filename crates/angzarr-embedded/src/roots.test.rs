@@ -109,6 +109,7 @@ fn descriptor() -> ComponentDescriptor {
                     number: 3,
                     kind: RootKind::Uuid.into(),
                 }),
+                id_parts: Vec::new(),
             }],
             ..AggregateDescriptor::default()
         })),

@@ -41,7 +41,7 @@ fn file<'a>(files: &'a [ScaffoldFile], path: &str) -> &'a ScaffoldFile {
         .unwrap_or_else(|| panic!("no {path}"))
 }
 
-const IMPL: &str = "src/angzarr_player/default_player.py";
+const IMPL: &str = "src/angzarr_player/default_player_aggregate.py";
 const INTERFACE: &str = "src/angzarr_player/_gen/logic.py";
 
 /// The package's root holds the user's files alone, written once; every
@@ -70,7 +70,7 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
         "io/angzarr/__init__.py",
         "io/angzarr/examples/__init__.py",
         "io/angzarr/examples/v1/__init__.py",
-        "io/angzarr/examples/v1/player_angzarr.py",
+        "io/angzarr/examples/v1/player_aggregate_angzarr.py",
         "_descriptor.py",
         "_version.py",
         "domain.py",
@@ -145,17 +145,17 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
     let main = &file(&files, "src/angzarr_player/_gen/main.py").source;
     for expected in [
         "from ._descriptor import DESCRIPTOR\n",
-        "from .logic import Player\n",
-        "new_player_dispatch(player), DESCRIPTOR",
-        "def run(player: Player) -> None:",
+        "from .logic import PlayerAggregate\n",
+        "new_player_aggregate_dispatch(player_aggregate), DESCRIPTOR",
+        "def run(player_aggregate: PlayerAggregate) -> None:",
     ] {
         assert!(main.contains(expected), "{expected}:\n{main}");
     }
     let dunder = &file(&files, "src/angzarr_player/__main__.py").source;
     for expected in [
         "from ._gen.main import run\n",
-        "from .default_player import DefaultPlayer\n",
-        "    run(DefaultPlayer())\n",
+        "from .default_player_aggregate import DefaultPlayerAggregate\n",
+        "    run(DefaultPlayerAggregate())\n",
     ] {
         assert!(dunder.contains(expected), "{expected}:\n{dunder}");
     }
@@ -175,7 +175,7 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
 fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
     let files = player();
     let logic = &file(&files, INTERFACE).source;
-    let abc = &logic[logic.find("class Player(ABC):").expect("the ABC")..];
+    let abc = &logic[logic.find("class PlayerAggregate(ABC):").expect("the ABC")..];
     assert!(
         abc.contains("    @abstractmethod\n    def decide_move("),
         "{abc}"
@@ -189,7 +189,7 @@ fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
     }
     let implementation = &file(&files, IMPL).source;
     assert!(
-        implementation.contains("class DefaultPlayer(Player):"),
+        implementation.contains("class DefaultPlayerAggregate(PlayerAggregate):"),
         "{implementation}"
     );
     for gone in ["on_refused_", "PlayerRefusals", "optional"] {
@@ -479,10 +479,10 @@ from ._gen.domain import (
     MoveDecided,
     PlayerState,
 )
-from ._gen.logic import Player
+from ._gen.logic import PlayerAggregate
 
 
-class DefaultPlayer(Player):
+class DefaultPlayerAggregate(PlayerAggregate):
     def decide_move(self, cmd: DecideMove, state: PlayerState) -> list[MoveDecided]:
         action = MoveAction.HIT if cmd.total < 17 else MoveAction.STAND
         return [MoveDecided(table_root=cmd.table_root, round=cmd.round, seat=cmd.seat, action=action)]  # USER-WRITTEN
@@ -565,7 +565,7 @@ fn test_complete_refuses_a_python_file_without_the_class() {
         ),
         Err(CodegenError::Use(UseError::ScaffoldImplNotFound {
             path: IMPL.to_string(),
-            component: "io.angzarr.examples.v1.PlayerState".to_string(),
+            component: "io.angzarr.examples.v1.PlayerAggregate".to_string(),
         }))
     );
 }
@@ -609,7 +609,7 @@ fn test_reroot_python_moves_framework_imports_and_makes_the_projects_relative() 
 fn test_the_logic_takes_and_returns_the_aggregates_plain_types() {
     let files = player();
     let logic = &file(&files, INTERFACE).source;
-    assert!(logic.contains("class Player(ABC):"), "{logic}");
+    assert!(logic.contains("class PlayerAggregate(ABC):"), "{logic}");
     assert!(
         logic.contains(
             "    def decide_move(\n        self, cmd: DecideMove, state: PlayerState, ctx: CommandContext\n    ) -> list[MoveDecided]: ..."

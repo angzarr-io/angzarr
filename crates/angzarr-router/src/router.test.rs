@@ -214,7 +214,7 @@ fn a_router_runs_its_policy() {
 fn run(aggregate: &str) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
         events: trigger(aggregate).events,
-        resequenced: false,
+        state: None,
     }
 }
 
@@ -228,7 +228,7 @@ fn a_router_answers_its_projectors_projection() {
         .build()
         .expect("build");
     let projection = now(router.dispatch_project(&run("order"))).expect("projection");
-    assert_eq!(projection.projection, Some(any_of_type("test.Projected")));
+    assert_eq!(projection.state, Some(any_of_type("test.Projected")));
 }
 
 // Dispatching a kind the router does not host is a misroute:
@@ -295,7 +295,7 @@ fn boxed_components_build_routers() {
         .expect("build");
     let projection =
         now(router.dispatch_project(&cpb::ProjectRequest::default())).expect("dispatch");
-    assert_eq!(projection.projection, Some(any_of_type("boxed")));
+    assert_eq!(projection.state, Some(any_of_type("boxed")));
 }
 
 /// A hand-written aggregate.
@@ -380,24 +380,7 @@ fn a_held_component_answers_as_itself() {
     let projector: Box<dyn ProjectorService> =
         Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(any_of_type("p"))));
     let projected = now(projector.project(&run("order"), none));
-    assert_eq!(
-        projected.expect("projected").projection,
-        Some(any_of_type("p"))
-    );
-}
-
-// Why: a projector keeps no position of its own (ruling 194).
-// Asked for one, it says so: an empty answer would be taken as a projector
-// that has seen nothing.
-#[test]
-fn a_component_does_not_implement_what_its_kind_has_no_part_in() {
-    let none = Deadline::NONE;
-    let projector: &dyn ProjectorService = &ProjectorDispatch::new("p", || ());
-    let positions = now(projector.positions(&cpb::PositionsRequest::default(), none));
-    assert_eq!(
-        positions.unwrap_err().code,
-        crate::error::Code::Unimplemented
-    );
+    assert_eq!(projected.expect("projected").state, Some(any_of_type("p")));
 }
 
 // --- the registration descriptor (types.proto ComponentDescriptor) -----------

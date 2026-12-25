@@ -88,6 +88,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
+        r#"^the operator asks for "(\w+)"(?:, which does not run here,)? to be caught up(?: on the aggregate "([\w-]+)")?$"#,
+        |w, c| {
+            Box::pin(async move {
+                let aggregate = (!c.text(1).is_empty()).then(|| c.arg(1));
+                let behind = CatchUp::Behind(CatchUpBehind { aggregate });
+                asks_catch_up(w, c.text(0), behind).await;
+            })
+        },
+    ),
+    when(
         r#"^the operator asks for "(\w+)" to be caught up on an order stream whose root is not 16 bytes$"#,
         |w, c| Box::pin(async move { asks_short_root(w, c.arg(0)).await }),
     ),
@@ -122,11 +132,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the diagnostic then answers no stream behind for "(\w+)"$"#,
-        |w, c| Box::pin(async move { none_behind_then(w, c.arg(0)).await }),
+        r#"^the position of "(\w+)" on each of the two is past its last event$"#,
+        |w, c| {
+            let caught = the_caught(w).to_vec();
+            assert_eq!(caught.len(), 2, "{caught:?}");
+            for one in caught {
+                let stream = one.cover.expect("its stream");
+                let events = w.pages(&stream).len() as u64;
+                assert_eq!(w.position(c.text(0), &stream), events, "{stream:?}");
+            }
+            done()
+        },
     ),
     given(
-        r#"^"(\w+)" fails on the event at sequence (\d+) of order "([\w-]+)"$"#,
+        r#"^"(\w+)"(?: has processed nothing, and)? fails on the event at sequence (\d+) of order "([\w-]+)"$"#,
         |w, c| {
             fails_at(w, c.arg(0), c.arg(1), c.arg(2));
             done()
@@ -140,12 +159,31 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the answer reports order "([\w-]+)" (caught up to|held at|failed at) position (\d+)(?:, with (\d+) letters? written)?$"#,
+        r#"^the answer reports order "([\w-]+)" failed at position (\d+)(?:, and order "([\w-]+)" caught up from no position to (\d+))?$"#,
         |w, c| {
-            reports_outcome(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            reports_failed(w, c.text(0), c.arg(1));
+            if !c.text(2).is_empty() {
+                let other = caught_of(w, c.text(2));
+                assert_eq!(other.outcome(), CatchUpOutcome::CaughtUp, "{other:?}");
+                let moved = (other.from_position, other.position);
+                assert_eq!(moved, (None, Some(Sequence::at(c.arg(3)))), "{other:?}");
+            }
             done()
         },
     ),
+    then(r"^one dead letter holds the event that failed$", |w, _| {
+        let letters = w.letters();
+        let failed: Vec<_> = (the_caught(w).iter())
+            .filter(|one| one.outcome() == CatchUpOutcome::Failed)
+            .map(|one| (one.cover.clone(), one.position))
+            .collect();
+        let held: Vec<_> = (letters.iter())
+            .map(|letter| (Some(letter.stream.clone()), letter.event.sequence))
+            .collect();
+        assert_eq!(held.len(), 1, "{letters:?}");
+        assert_eq!(held, failed);
+        done()
+    }),
     then(r"^the call fails (\w+) with reason (\w+)$", |w, c| {
         refused(w, c.arg(0), c.arg(1));
         done()
@@ -478,13 +516,6 @@ fn each_caught_numbered(w: &mut Coordinator) {
     assert_eq!(numbered, [(caught_up, 1, 2), (caught_up, 2, 2)]);
 }
 
-/// Nothing is left to catch up: asked again of everything behind, the
-/// catch-up finds no stream.
-async fn none_behind_then(w: &mut Coordinator, name: String) {
-    asks_behind_all(w, name).await;
-    assert_eq!(the_caught(w), [], "nothing behind");
-}
-
 fn sequence_lettered(w: &mut Coordinator, sequence: u64, order: String) {
     let cover = stream(w, "order", &order);
     let letters = w.letters();
@@ -493,21 +524,14 @@ fn sequence_lettered(w: &mut Coordinator, sequence: u64, order: String) {
     assert!(holds, "{sequence} dead-lettered: {letters:?}");
 }
 
-fn reports_outcome(w: &mut Coordinator, order: String, said: String, at: u64, letters: String) {
-    let caught = caught_of(w, &order);
-    let outcome = match said.as_str() {
-        "caught up to" => CatchUpOutcome::CaughtUp,
-        "held at" | "failed at" => CatchUpOutcome::Held,
-        other => panic!("no outcome {other}"),
-    };
+/// `order`'s catch-up stopped at the event at `at`, which failed.
+fn reports_failed(w: &Coordinator, order: &str, at: u64) {
+    let caught = caught_of(w, order);
     assert_eq!(
         (caught.outcome(), caught.position),
-        (outcome, Some(Sequence::at(at))),
+        (CatchUpOutcome::Failed, Some(Sequence::at(at))),
         "{caught:?}"
     );
-    if let Ok(letters) = letters.parse::<u32>() {
-        assert_eq!(caught.dead_lettered, letters, "{caught:?}");
-    }
 }
 
 fn refused(w: &mut Coordinator, status: String, reason: String) {

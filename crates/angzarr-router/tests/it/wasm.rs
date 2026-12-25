@@ -95,7 +95,7 @@ impl ProjectorService for RcProjector {
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
             Ok(cpb::ProjectResponse {
-                projection: Some(angzarr_proto::Any {
+                state: Some(angzarr_proto::Any {
                     type_url: across_an_await(Rc::clone(&self.0)).await,
                     value: Default::default(),
                 }),
@@ -129,7 +129,7 @@ fn a_router_hosts_components_that_are_not_send() {
         .expect("one projector");
     let answer = now(router.dispatch_project(&cpb::ProjectRequest::default()));
     assert_eq!(
-        answer.expect("answered").projection.map(|p| p.type_url),
+        answer.expect("answered").state.map(|p| p.type_url),
         Some("rc".to_string())
     );
 }

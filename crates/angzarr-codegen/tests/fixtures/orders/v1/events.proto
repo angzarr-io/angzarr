@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+// Two events of the order aggregate, in a file of their own: orders.proto,
+// whose facts emit them, imports it, as shipping.proto does, whose handlers
+// follow them.
+package orders.v1;
+
+message OrderShipped {
+  string customer = 1;
+}
+
+// Its owner is the same, so the shipping policy's source is still the one
+// aggregate.
+message OrderPacked {
+  string customer = 1;
+}

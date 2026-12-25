@@ -62,10 +62,10 @@ pub fn register_scheduler_approvals_policy<I: crate::domain::SchedulerApprovalsP
 const REGISTER_DESCRIPTORS: &[(&str, &[u8])] = &[
     (
         "policy-approvals-scheduler",
-        b"\n\x1Apolicy-approvals-scheduler\x12\x051.0.0\"V\n\tapprovals\x1A\x1Cwiring.scheduler.v1.Schedule\x1A)wiring.approvals.v1.RecordScheduleRefused \x01",
+        b"\n\x1Apolicy-approvals-scheduler\x12\x051.0.0\"T\n\tapprovals\x12\x1Cwiring.scheduler.v1.Schedule\x12)wiring.approvals.v1.RecordScheduleRefused",
     ),
     (
         "policy-scheduler-approvals",
-        b"\n\x1Apolicy-scheduler-approvals\x12\x051.0.0\".\n\tscheduler\x1A\x1Fwiring.approvals.v1.RecordFired \x01",
+        b"\n\x1Apolicy-scheduler-approvals\x12\x051.0.0\",\n\tscheduler\x12\x1Fwiring.approvals.v1.RecordFired",
     ),
 ];

@@ -7,15 +7,15 @@
 //! else (ANGZARR_REASON_UPCASTER_WITH_COMPONENT is the host's). It
 //! describes its rules ([`UpcasterDispatch::descriptor`], decision 14.155):
 //! what the sidecar answers `ComponentService.Describe` with, the upcaster
-//! arm naming its component and aggregate, and each rule, in the order it
-//! was registered, the type it takes and the types it produces. The
+//! arm naming its component, and each rule, in the order it
+//! was registered, the type it takes and the type it produces. The
 //! coordinator checks that description against its component's current
 //! types (two rules taking one type are both described, and refused
 //! ANGZARR_REASON_UPCAST_RULE_DUPLICATE) and sends the sidecar only the
 //! payloads a rule takes.
 //!
-//! A rule brings one old payload type to a newer shape, one of the types
-//! it declares it produces. Each payload is brought through the rule its
+//! A rule brings one old payload type to a newer shape, the type it
+//! declares it produces. Each payload is brought through the rule its
 //! type is taken by (the first registered), then the rule its new type is
 //! taken by, in turn (a v1 to v2 rule, then v2 to v3), and is answered as
 //! is when no rule applies. A rule never takes one of its component's
@@ -49,11 +49,11 @@ use crate::pb;
 /// error `E`.
 pub type RuleFn<E> = Box<dyn Fn(&Any) -> Result<Any, E> + Send + Sync>;
 
-/// A registered rule: the type it takes, the types it declares it
+/// A registered rule: the type it takes, the type it declares it
 /// produces, and what it does.
 struct Declared<E> {
     from_type: String,
-    to_types: Vec<String>,
+    to_type: String,
     rule: RuleFn<E>,
 }
 
@@ -67,17 +67,17 @@ pub struct UpcasterDispatch<E = CodedError> {
 
 impl UpcasterDispatch {
     /// Registers the rule for payloads of the fully-qualified type
-    /// `full_name`, answering a payload of one of `to_types` (fully
+    /// `full_name`, answering a payload of `to_type` (fully
     /// qualified): what its description declares it produces. Its error,
     /// or its panic, is answered as a handler's is.
     pub fn rule(
         self,
         full_name: &str,
-        to_types: &[&str],
+        to_type: &str,
         thunk: impl Fn(&Any) -> Result<Any, HandlerError> + Send + Sync + 'static,
     ) -> Self {
         let rule = move |payload: &Any| call_handler(|| thunk(payload));
-        self.declare(full_name, to_types, Box::new(rule))
+        self.declare(full_name, to_type, Box::new(rule))
     }
 }
 
@@ -92,13 +92,13 @@ impl<E> UpcasterDispatch<E> {
     }
 
     /// Registers `rule` for payloads of the fully-qualified type
-    /// `from_type`, producing payloads of `to_types` (fully qualified),
+    /// `from_type`, producing payloads of `to_type` (fully qualified),
     /// failing with `E` as it is. A second rule for one type is described
     /// beside the first and never runs.
-    pub fn declare(mut self, from_type: &str, to_types: &[&str], rule: RuleFn<E>) -> Self {
+    pub fn declare(mut self, from_type: &str, to_type: &str, rule: RuleFn<E>) -> Self {
         self.rules.push(Declared {
             from_type: from_type.to_string(),
-            to_types: to_types.iter().map(|t| t.to_string()).collect(),
+            to_type: to_type.to_string(),
             rule,
         });
         self
@@ -121,29 +121,31 @@ impl<E> UpcasterDispatch<E> {
             .map(|declared| declared.from_type.as_str())
     }
 
-    /// Its rules as described (decision 14.155): its aggregate, and each
-    /// rule's type and produced types, in registration order.
-    pub fn described(&self) -> pb::UpcasterDescriptor {
-        pb::UpcasterDescriptor {
-            aggregate: self.aggregate.clone(),
-            rules: (self.rules.iter())
-                .map(|declared| pb::UpcastRule {
-                    from_type: declared.from_type.clone(),
-                    to_types: declared.to_types.clone(),
-                })
-                .collect(),
-        }
+    /// Its rules as described (decision 14.155): the type each takes and the
+    /// type it produces, in registration order.
+    pub fn rules(&self) -> Vec<pb::UpcastRule> {
+        (self.rules.iter())
+            .map(|declared| pb::UpcastRule {
+                from_type: declared.from_type.clone(),
+                to_type: declared.to_type.clone(),
+            })
+            .collect()
     }
 
     /// Its description (decision 14.155), as the sidecar answers
     /// `ComponentService.Describe`: the upcaster arm of `component`, the
     /// business process it is part of, under `rules_version`
-    /// ([`Self::described`]).
+    /// ([`Self::rules`]).
     pub fn descriptor(&self, component: &str, rules_version: &str) -> pb::ComponentDescriptor {
         pb::ComponentDescriptor {
             name: component.to_string(),
             rules_version: rules_version.to_string(),
-            kind: Some(pb::component_descriptor::Kind::Upcaster(self.described())),
+            kind: Some(pb::component_descriptor::Kind::Upcaster(
+                pb::UpcasterDescriptor {
+                    component: component.to_string(),
+                    rules: self.rules(),
+                },
+            )),
         }
     }
 
@@ -181,7 +183,7 @@ impl<E> UpcasterDispatch<E> {
             Some(cpb::upcast_request::Input::Pages(pages)) => {
                 let mut answered = Vec::with_capacity(pages.events.len());
                 for page in &pages.events {
-                    if let Some(event) = crate::page_event(page) {
+                    if let Some(event) = crate::stream_event(page) {
                         let at = pb::Sequence::at(page.plain_sequence());
                         answered.push(cpb::Upcasted {
                             key: Some(cpb::upcasted::Key::Sequence(at)),

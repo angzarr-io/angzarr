@@ -11,7 +11,7 @@
 //!   events from the expected sequence to the head); a lost race widens it.
 //! - **COMMUTATIVE**: decided once at the head, accepted only when every
 //!   (window event, answered event) pair of types is declared commuting;
-//!   otherwise ABORTED `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE`.
+//!   otherwise it is the mismatch: its target has moved.
 //! - In every mode an expected sequence ahead of the head, or a window
 //!   longer than the kernel's window cap, is the mismatch.
 //!
@@ -345,22 +345,6 @@ fn coded<R>(failure: &Failure<R>) -> &CodedError {
     }
 }
 
-/// `failure` is ABORTED `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming
-/// `window` and `command` as its args.
-#[track_caller]
-fn assert_not_commutative<R>(failure: &Failure<R>, window: &[&str], command: &[&str]) {
-    let coded = coded(failure);
-    assert_eq!(
-        coded.key,
-        AngzarrReason::ConflictNotCommutative.as_str_name()
-    );
-    assert_eq!(coded.code, Code::Aborted);
-    let arg = |name: &str| coded.args.get(name).cloned().unwrap_or_default();
-    use crate::v1::reason_args;
-    assert_eq!(arg(reason_args::WINDOW_EVENT_TYPES), window.join(", "));
-    assert_eq!(arg(reason_args::COMMAND_EVENT_TYPES), command.join(", "));
-}
-
 // ---------------------------------------------------------------- STRICT
 
 /// C-1008, C-1020: a STRICT command behind or ahead of the head is
@@ -531,10 +515,10 @@ fn a_produced_commands_expected_sequence_is_judged_by_its_commands_mode() {
 }
 
 /// C-1497: a produced COMMUTATIVE command whose events do not commute with
-/// what its target recorded since is answered the ONE key of a stale
-/// expected sequence, EXPECTED_SEQUENCE_MISMATCH {expected, actual}, not a
-/// client's CONFLICT_NOT_COMMUTATIVE: its handler is told one thing, that
-/// the target has moved. Nothing is recorded.
+/// what its target recorded since is answered as a client's is, the ONE key
+/// of a stale expected sequence, EXPECTED_SEQUENCE_MISMATCH {expected,
+/// actual}: its handler is told one thing, that the target has moved.
+/// Nothing is recorded.
 #[test]
 fn a_produced_commands_non_commuting_window_is_the_mismatch() {
     let store = store_at_three();
@@ -640,7 +624,7 @@ fn a_stale_commutative_command_with_an_undeclared_pair_is_aborted() {
     ));
     let failure =
         handled(&registry, &store, expecting(CHANGE_ADDRESS, 1), None).expect_err("a status");
-    assert_not_commutative(&failure, &[ITEM_ADDED, NOTE_ADDED], &[ADDRESS_CHANGED]);
+    assert_eq!(mismatch_of(&failure), Some((1, 3)), "{failure:?}");
     assert_eq!(orders.seen().len(), 1, "business code is invoked once");
     assert_eq!(stored(&store), background_and(&[]));
 }
@@ -672,7 +656,7 @@ fn a_commutative_command_losing_the_race_has_its_pairs_checked_again() {
         ConflictMode::Unspecified,
     ));
     let failure = handled(&registry, &store, expecting(ADD_ITEM, 2), None).expect_err("a status");
-    assert_not_commutative(&failure, &[NOTE_ADDED, ORDER_CANCELLED], &[ITEM_ADDED]);
+    assert_eq!(mismatch_of(&failure), Some((2, 4)), "{failure:?}");
     let heads: Vec<u64> = orders.seen().iter().map(|seen| seen.head).collect();
     assert_eq!(heads, vec![3, 4]);
     assert_eq!(stored(&store), background_and(&[ORDER_CANCELLED]));

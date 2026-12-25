@@ -1,13 +1,13 @@
 //! The logic interface (`_gen/logic.py`: an `abc.ABC` of the required methods
 //! over the plain types), the CLI's, and its implementation
 //! (`default_<component>.py`, every method a TODO), the user's, written once.
-//! Every method is required: an aggregate has no optional refusal handler (the
-//! event handler that sent the command answers its refusal), and a policy's one
-//! refusal callback is required when a command it sends can refuse.
+//! Every method is required, a policy's one refusal callback when a command it
+//! sends can refuse, but a handler's answers to a delete and to an end of a
+//! stream it follows, which fail until they are written.
 
 use std::collections::BTreeSet;
 
-use crate::common::snake;
+use crate::common::{message_name, snake};
 use crate::model::{ComponentKind, Input};
 
 use super::layout::{head, wrap};
@@ -22,11 +22,13 @@ struct Method {
     params: Vec<(String, String)>,
     returns: String,
     todo: String,
+    /// The event a method that the interface does not require answers, a
+    /// delete or an end: until the author writes it, it fails as
+    /// unimplemented (GEN-ANSWER-003).
+    unwritten: Option<&'static str>,
 }
 
-/// The interface's name: its component's stem, as Rust's trait is named (Scheme
-/// A): an aggregate's state less `State` (`PlayerState` as `Player`), a
-/// policy's or projector's anchor as it is.
+/// The interface's name: its component's, as Rust's trait is named.
 pub(super) fn logic_name(unit: &Unit) -> String {
     unit.component.name.clone()
 }
@@ -38,12 +40,12 @@ fn decided(input: &Input) -> String {
     let events = match input.emits.as_slice() {
         [] => "None".to_string(),
         events => {
-            let names: Vec<&str> = events.iter().map(|e| e.name()).collect();
+            let names: Vec<String> = events.iter().map(message_name).collect();
             format!("list[{}]", names.join(" | "))
         }
     };
     std::iter::once(events)
-        .chain(input.refuses.iter().map(|r| r.name().to_string()))
+        .chain(input.refuses.iter().map(message_name))
         .collect::<Vec<_>>()
         .join(" | ")
 }
@@ -59,12 +61,15 @@ fn decided(input: &Input) -> String {
 /// be, and its `RefusalContext`, answering as its reactions do, any command or
 /// fact its `sends` lists (decisions 14.89, 14.140). A projector's: a coroutine
 /// per event from the projection, the event and its page's context, returning
-/// the next projection. All of it in the plain types (`domain.py`).
+/// the next projection. An aggregate that declares no state is handed none and
+/// folds nothing, and a projector that keeps none is handed no projection. All
+/// of it in the plain types (`domain.py`).
 fn methods(unit: &Unit) -> Vec<Method> {
     match unit.kind() {
         ComponentKind::Aggregate => aggregate_methods(unit),
-        ComponentKind::Policy => policy_methods(unit),
         ComponentKind::Projector => projector_methods(unit),
+        ComponentKind::Policy => policy_methods(unit),
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
     }
 }
 
@@ -79,7 +84,7 @@ fn union(messages: &[prost_reflect::MessageDescriptor]) -> String {
         [] => "object".to_string(),
         _ => messages
             .iter()
-            .map(|m| m.name())
+            .map(message_name)
             .collect::<Vec<_>>()
             .join(" | "),
     }
@@ -88,7 +93,6 @@ fn union(messages: &[prost_reflect::MessageDescriptor]) -> String {
 /// An aggregate's methods (see [`methods`]).
 fn aggregate_methods(unit: &Unit) -> Vec<Method> {
     let component = &unit.component;
-    let state = component.fold().name();
     let decisions = component.inputs.iter().map(|input| {
         let ty = input.message.name();
         let (param_name, todo) = if input.fact {
@@ -99,30 +103,32 @@ fn aggregate_methods(unit: &Unit) -> Vec<Method> {
         Method {
             name: snake(ty),
             asynchronous: false,
-            params: vec![
-                param(param_name, ty),
-                param("state", state),
-                param("ctx", "CommandContext"),
-            ],
+            params: std::iter::once(param(param_name, ty))
+                .chain((component.state.iter()).map(|state| param("state", state.name())))
+                .chain([param("ctx", "CommandContext")])
+                .collect(),
             returns: decided(input),
             todo: format!("{todo} {ty}"),
+            unwritten: None,
         }
     });
     decisions.chain(folds(unit)).collect()
 }
 
-/// An aggregate's folds: one per event, from the state to the next state.
+/// An aggregate's folds: one per event, from the state it declares to the next
+/// state.
 fn folds(unit: &Unit) -> impl Iterator<Item = Method> + '_ {
-    let state = unit.component.fold().name();
-    unit.component.events.iter().map(move |event| {
-        let ty = event.name();
-        Method {
-            name: format!("apply_{}", snake(ty)),
-            asynchronous: false,
-            params: vec![param("state", state), param("event", ty)],
-            returns: state.to_string(),
-            todo: format!("fold {ty} into the state"),
-        }
+    let state = unit.component.state.as_ref();
+    let folded = state
+        .into_iter()
+        .flat_map(|state| (unit.component.events.iter()).map(move |event| (state.name(), event)));
+    folded.map(|(state, event)| Method {
+        name: format!("apply_{}", snake(event.name())),
+        asynchronous: false,
+        params: vec![param("state", state), param("event", &message_name(event))],
+        returns: state.to_string(),
+        todo: format!("fold {} into the state", message_name(event)),
+        unwritten: None,
     })
 }
 
@@ -140,6 +146,7 @@ fn callback(unit: &Unit, returns: String) -> Option<Method> {
         params,
         returns,
         todo: "answer the refusal".to_string(),
+        unwritten: None,
     })
 }
 
@@ -147,41 +154,73 @@ fn callback(unit: &Unit, returns: String) -> Option<Method> {
 fn policy_methods(unit: &Unit) -> Vec<Method> {
     let sent = union(&unit.answers_with);
     let reactions = unit.component.events.iter().map(|event| {
-        let ty = event.name();
+        let ty = message_name(event);
         Method {
-            name: snake(ty),
+            name: snake(event.name()),
             asynchronous: false,
             params: vec![
-                param("event", ty),
+                param("event", &ty),
                 param("source", "bytes"),
                 param("ctx", "PageContext"),
             ],
             returns: format!("list[tuple[bytes, {sent}]]"),
             todo: format!("react to {ty}"),
+            unwritten: None,
         }
     });
     let answered = format!("list[tuple[bytes, {}]]", union(&unit.answers_with));
-    reactions.chain(callback(unit, answered)).collect()
+    let params = [param("source", "bytes"), param("ctx", "PageContext")];
+    (reactions.chain(callback(unit, answered.clone())))
+        .chain(end_methods(false, &params, &answered))
+        .collect()
+}
+
+/// A handler's answers to a delete and to an end of a stream it follows, which
+/// it is handed whether its proto names them or not: each a method of
+/// `params`, returning `returns`, that the interface does not require.
+fn end_methods<'a>(
+    asynchronous: bool,
+    params: &'a [(String, String)],
+    returns: &'a str,
+) -> impl Iterator<Item = Method> + 'a {
+    crate::model::ENDS
+        .into_iter()
+        .map(move |(event, name)| Method {
+            name: name.to_string(),
+            asynchronous,
+            params: params.to_vec(),
+            returns: returns.to_string(),
+            todo: String::new(),
+            unwritten: Some(event),
+        })
 }
 
 /// A projector's methods (see [`methods`]).
 fn projector_methods(unit: &Unit) -> Vec<Method> {
-    let projection = unit.component.anchor.name();
+    let kept = unit.component.state.as_ref().map(|state| state.name());
+    let projection: Vec<_> = kept
+        .map(|kept| param("projection", kept))
+        .into_iter()
+        .collect();
+    let returns = kept.unwrap_or("None");
     let projections = unit.component.events.iter().map(|event| {
-        let ty = event.name();
+        let ty = message_name(event);
+        let read = [param("event", &ty), param("ctx", "PageContext")];
         Method {
-            name: format!("project_{}", snake(ty)),
+            name: format!("project_{}", snake(event.name())),
             asynchronous: true,
-            params: vec![
-                param("projection", projection),
-                param("event", ty),
-                param("ctx", "PageContext"),
-            ],
-            returns: projection.to_string(),
+            params: projection.iter().cloned().chain(read).collect(),
+            returns: returns.to_string(),
             todo: format!("project {ty}"),
+            unwritten: None,
         }
     });
-    projections.collect()
+    let params: Vec<_> = (projection.iter().cloned())
+        .chain([param("ctx", "PageContext")])
+        .collect();
+    projections
+        .chain(end_methods(true, &params, returns))
+        .collect()
 }
 
 /// The plain types `methods`' signatures name, each once, sorted: every
@@ -238,6 +277,11 @@ fn signature(indent: usize, method: &Method, tail: &str) -> String {
     )
 }
 
+/// What a handler's logic does with a delete and an end, for its doc.
+const ENDS: &str = " ``stream_deleted`` and ``stream_ended`` answer the delete and the end of a \
+    stream it follows: until it is written, each fails as unimplemented, and leaves a dead \
+    letter.";
+
 /// What the logic does, for the interface's doc, by kind.
 fn duties(unit: &Unit) -> String {
     let refusal = if unit.refusal.is_some() {
@@ -252,35 +296,43 @@ fn duties(unit: &Unit) -> String {
         ComponentKind::Aggregate => "each decision its ``CommandContext`` too, returning its \
              events or one of its typed refusals (or raising ``Bug`` for a defect)."
             .to_string(),
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
         ComponentKind::Policy => format!(
             "each reaction its event's source root and ``PageContext`` too, \
              returning what it sends, each with its target root: a command, or a \
              fact its target declares, which the generated dispatch sends in the \
-             arm the target declares (raising ``Bug`` for a defect).{refusal}"
+             arm the target declares (raising ``Bug`` for a defect).{refusal}{ENDS}"
         ),
-        ComponentKind::Projector => "each projection a coroutine, its event's ``PageContext`` \
-             too (the source aggregate is its cover's), returning the next projection \
-             (raising ``Bug`` for a defect)."
-            .to_string(),
+        ComponentKind::Projector => {
+            let returning = match unit.component.state {
+                Some(_) => ", returning the next projection",
+                None => "",
+            };
+            format!(
+                "each projection a coroutine, its event's ``PageContext`` too (the source \
+                 aggregate is its cover's){returning} (raising ``Bug`` for a defect).{ENDS}"
+            )
+        }
     }
 }
 
-/// `_gen/logic.py`: the ABC of the required methods, each abstract, so an
-/// implementation lacking one fails to instantiate, naming it.
+/// `_gen/logic.py`: the ABC of the methods, each required one abstract, so an
+/// implementation lacking it fails to instantiate, naming it.
 pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     let component = &unit.component;
     let name = logic_name(unit);
     let owner = match unit.kind() {
         ComponentKind::Aggregate => format!("the {} aggregate's logic", app.aggregate),
-        ComponentKind::Policy => format!("the {} policy's logic", unit.name),
         ComponentKind::Projector => format!("the {} projector's logic", unit.name),
+        ComponentKind::Policy => format!("the {} policy's logic", unit.name),
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
     };
     let all = methods(unit);
     let doc = wrap(&format!(
         "\"\"\"{name}: {owner}, for ``{}``, generated from its protos: \
          ``Default{name}`` (``{}.py``, yours) implements it. It takes and returns \
          the plain types (:mod:`.domain`), {}",
-        component.anchor.full_name(),
+        component.marker.full_name(),
         component.default_module(),
         duties(unit),
     ));
@@ -302,10 +354,13 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     );
     out.push_str(&format!("    {}\n    \"\"\"\n", indented(&class_doc)));
     for method in &all {
-        out.push_str(&format!(
-            "\n    @abstractmethod\n{}\n",
-            signature(4, method, " ...")
-        ));
+        out.push_str(&match method.unwritten {
+            None => format!("\n    @abstractmethod\n{}\n", signature(4, method, " ...")),
+            Some(event) => format!(
+                "\n{}\n        raise NotImplementedError({event:?})\n",
+                signature(4, method, "")
+            ),
+        });
     }
     out
 }
@@ -330,7 +385,8 @@ fn indented(text: &str) -> String {
 /// every method.
 pub(super) fn implementation(unit: &Unit) -> String {
     let name = logic_name(unit);
-    let stubs = methods(unit);
+    let mut stubs = methods(unit);
+    stubs.retain(|method| method.unwritten.is_none());
     let mut out = format!(
         "\"\"\"Default{name}: the first implementation of ``{name}``, written once by\n\
          ``angzarr scaffold python`` and yours from then on: ``--missing`` adds the\n\

@@ -157,7 +157,7 @@ async fn events_are_read_through_the_aggregates_upcaster() {
             "player",
             Upcaster::new("player-upcaster", "player").on_event(
                 "test.player.v1.Noted",
-                &["test.player.v1.NotedAgain"],
+                "test.player.v1.NotedAgain",
                 |old| {
                     Ok(Any {
                         type_url: "/test.player.v1.NotedAgain".to_string(),
@@ -207,7 +207,7 @@ async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
             "player",
             Upcaster::new("player-upcaster", "player").on_event(
                 "test.player.v1.Noted",
-                &["test.player.v1.NotedAgain"],
+                "test.player.v1.NotedAgain",
                 move |old| {
                     counted.fetch_add(1, Ordering::SeqCst);
                     Ok(Any {
@@ -258,7 +258,7 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
             "player",
             Upcaster::new("player-upcaster", "player").on_event(
                 "test.player.v1.Noted",
-                &["test.player.v1.NotedAgain"],
+                "test.player.v1.NotedAgain",
                 |_| Err(UpcastError::AnswerKeys),
             ),
         )?;
@@ -302,7 +302,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     let ruled = |rule: fn(&Any) -> Result<Any, UpcastError>| {
         upcast_through(move |registry: &mut Registry| {
             let upcaster = Upcaster::new("player-upcaster", "player");
-            registry.upcast_with("player", upcaster.on_event(NOTED, &[AGAIN], rule))?;
+            registry.upcast_with("player", upcaster.on_event(NOTED, AGAIN, rule))?;
             Ok(())
         })
     };
@@ -355,7 +355,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     let refused = app.upcast_pages("player", pages).await;
     let refused = refused.expect_err("never described");
     assert_eq!(refused.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
-    assert_eq!(refused.args["aggregate"], "player");
+    assert_eq!(refused.args["component"], "player");
     app.shutdown(std::time::Duration::ZERO).await;
 }
 
@@ -1290,11 +1290,11 @@ mod parts {
 
     /// SIMPLE for a command (angzarr's `HandleSync`, decision 14.121): the
     /// App handles it as `handle` does and answers once each named
-    /// projector has projected its events, one projection per name; a
+    /// projector has projected its events, one result per name; a
     /// name listed twice is waited for once, and naming none is refused
     /// before anything runs (decision 14.107).
     #[tokio::test(flavor = "multi_thread")]
-    async fn handle_sync_answers_the_named_projectors_projections() {
+    async fn handle_sync_answers_the_named_projectors_results() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         let counted = Counted::default();
@@ -1312,8 +1312,8 @@ mod parts {
             angzarr_embedded::Answer::Accepted(synced) => synced,
             refused => panic!("accepted: {refused:?}"),
         };
-        let projectors: Vec<_> = (synced.projections.iter())
-            .map(|p| p.projector.as_str())
+        let projectors: Vec<_> = (synced.results.iter())
+            .map(|result| result.handler.as_str())
             .collect();
         assert_eq!(projectors, ["counted"]);
         assert_eq!(synced.handled.books().len(), 1, "left's event");
@@ -1393,8 +1393,8 @@ mod parts {
             let caught = caught.expect("answered");
             answered.extend(caught.iter().map(|c| (key, c.outcome())));
         }
-        use angzarr_proto_transport_distributed::v1::CatchUpOutcome::{CaughtUp, Held};
-        assert_eq!(answered, [("ok", CaughtUp), ("broken", Held)]);
+        use angzarr_proto_transport_distributed::v1::CatchUpOutcome::{CaughtUp, Failed};
+        assert_eq!(answered, [("ok", CaughtUp), ("broken", Failed)]);
         assert_eq!(right("ok").await, 1, "caught up");
     }
 }

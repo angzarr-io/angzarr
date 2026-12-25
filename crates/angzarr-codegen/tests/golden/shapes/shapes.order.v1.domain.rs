@@ -448,10 +448,12 @@ pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
 /// What a policy's reaction returns, built by value: `send` for an
-/// input naming its own stream by its `(root)` field, `send_to` with
+/// input naming its own stream by its `(root)` field; `send_to` with
 /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-/// `natural` from a key) for one naming none. Each compiles only for
-/// what the policy's `sends` lists.
+/// `natural` from a key) for one naming none; `send_to_any` with a
+/// root of any aggregate for a fact that any may take; `delete` with
+/// the root of the stream to delete. Each compiles only for what the
+/// policy's `sends` lists.
 pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
@@ -471,6 +473,9 @@ pub struct Bug {
     /// The status it is retried under, when the handler marks it
     /// retryable; `None`, a bug dead-lettered at once.
     pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
+    /// Whether it says that the author wrote no answer
+    /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
+    unwritten: bool,
 }
 impl Bug {
     /// A bug keyed `key`, with no args yet, not retryable.
@@ -479,7 +484,15 @@ impl Bug {
             key,
             args: Vec::new(),
             retryable: None,
+            unwritten: false,
         }
+    }
+    /// What a handler fails with on an event of type `event_type`
+    /// that its author wrote no answer to: UNIMPLEMENTED, keyed
+    /// `answer-unwritten`, dead-lettered until the answer is written.
+    pub fn unwritten(event_type: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
+        Bug { unwritten: true, ..bug }
     }
     /// This bug with the arg `name` set to `value`.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
@@ -531,6 +544,9 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
 impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     fn from(bug: Bug) -> Self {
         let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+        if bug.unwritten {
+            return ::angzarr_embedded::markup::Bug::unimplemented(bug.key, args);
+        }
         match bug.retryable {
             Some(status) => {
                 ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)
@@ -796,11 +812,11 @@ pub fn codec_messages(
         .message::<OrderPlaced>()
 }
 
-/// Order: the interface of `shapes.order.v1.OrderState`, generated from its
-/// protos: its first implementation, `DefaultOrder`, is yours (`angzarr
-/// scaffold rust` writes it once), and the generated adapter
-/// (`adapters::Order`, generic over its implementation, `DefaultOrder` unless
-/// another is named) carries the markup and calls it.
+/// Order: the interface of `shapes.order.v1.Order`, generated from its protos:
+/// its first implementation, `DefaultOrder`, is yours (`angzarr scaffold rust`
+/// writes it once), and the generated adapter (`adapters::Order`, generic over
+/// its implementation, `DefaultOrder` unless another is named) carries the
+/// markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its

@@ -90,7 +90,7 @@ fn events_named(answered: &str) -> Vec<String> {
             let part = part.trim_start_matches("an ").trim_start_matches("a ");
             match part.split([' ', ',']).next().unwrap_or_default() {
                 // angzarr's own event, no aggregate's.
-                "StreamClosed" => "io.angzarr.v1.StreamClosed".to_string(),
+                "StreamDeleted" => "io.angzarr.v1.StreamDeleted".to_string(),
                 name => name.to_string(),
             }
         })

@@ -2,16 +2,15 @@ syntax = "proto3";
 package bad.v1;
 import "io/angzarr/v1/options.proto";
 
-message ThingState {
+message Thing {
   option (io.angzarr.v1.component) = {
     component_name: "things"
     aggregate: {aggregate: "things"}
   };
+  message Takes {
+    Plain plain = 1;
+  }
 }
 
-message Poke {
-  option (io.angzarr.v1.command) = {
-    component: "bad.v1.ThingState"
-    emits: ["bad.v1.Prodded"]
-  };
-}
+// A message of the set, but neither a command nor a fact.
+message Plain {}

@@ -41,7 +41,7 @@
 //!    A refusal its command does not declare is the handler's bug, INTERNAL
 //!    `ANGZARR_REASON_UNDECLARED_REFUSAL`; a stale COMMUTATIVE command's
 //!    events must be declared commuting with every event of the window, or
-//!    it is ABORTED `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE`.
+//!    it is ABORTED as the mismatch: its target has moved.
 
 use angzarr_proto::v1::{
     event_page, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta, EventPage, Sequence,
@@ -620,11 +620,7 @@ fn emitted(
 /// A stale COMMUTATIVE `command`'s answered `events` against its window
 /// (pipeline.md §5; [`angzarr_coordinator_base::rules::commuting`]): accepted when
 /// every pair of a window event's type and an answered event's type is
-/// declared commuting; otherwise ABORTED
-/// `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming the window's types and
-/// the answered ones, each once, in order; but for an event handler's, the
-/// [`mismatch`], whatever its mode: it is told one thing, that its target
-/// has moved (decision 14.196). An acceptance is logged
+/// declared commuting; otherwise the [`mismatch`]. An acceptance is logged
 /// ([`log::commutative_accepted`]), never recorded on its events. Any other mode, and an empty
 /// window, has nothing to check.
 fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Result<(), KernelError> {
@@ -640,13 +636,11 @@ fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Resul
         &Declares(registry.catalog()),
         command.command.aggregate(),
         command.conflict,
+        (expected, command.head),
         &window,
         &answered,
     )
-    .map_err(|refused| match command.command.is_reaction() {
-        true => mismatch(expected, command.head),
-        false => KernelError::Router(route::verdict(refused)),
-    })?;
+    .map_err(|_| mismatch(expected, command.head))?;
     if let Some(pairs) = checked {
         log::commutative_accepted(command.command.cover(), expected, command.head, &pairs);
     }

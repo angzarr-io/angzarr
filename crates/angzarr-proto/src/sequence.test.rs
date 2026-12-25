@@ -10,11 +10,7 @@ fn an_event_is_its_sequence_alone_on_the_wire() {
     assert_eq!(at.sequence, 7);
     assert_eq!(
         at.encode_to_vec(),
-        v1::Sequence {
-            sequence: 7,
-            ..Default::default()
-        }
-        .encode_to_vec()
+        v1::Sequence { sequence: 7 }.encode_to_vec()
     );
     assert_eq!(at.encode_to_vec(), vec![0x08, 7]);
 }

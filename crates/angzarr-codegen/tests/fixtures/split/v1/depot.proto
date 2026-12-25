@@ -3,19 +3,25 @@ package split.v1;
 import "io/angzarr/v1/options.proto";
 
 // A depot, whose policy (split/policy/v1) is declared in another package.
-message DepotState {
+message Depot {
   option (io.angzarr.v1.component) = {
     component_name: "depot"
     aggregate: {aggregate: "depot"}
   };
+  message Takes {
+    Ship ship = 1;
+    RecordShipRefused record_ship_refused = 2;
+  }
 }
 
 message Ship {
-  option (io.angzarr.v1.command) = {
-    component: "split.v1.DepotState"
-    emits: "split.v1.Shipped"
-    refuses: "split.v1.ShipRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Shipped shipped = 1;
+  }
+  message Refuses {
+    ShipRefused ship_refused = 1;
+  }
 }
 
 // Ship's typed refusal: every command a policy may send names one
@@ -26,19 +32,16 @@ message ShipRefused {
 
 // What RoutePolicy translates a refused Ship into: a fact of its source.
 message RecordShipRefused {
-  option (io.angzarr.v1.fact) = {
-    component: "split.v1.DepotState"
-    emits: "split.v1.ShipRefusalRecorded"
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    ShipRefusalRecorded ship_refusal_recorded = 1;
+  }
+
   string reason = 1;
 }
 
 message ShipRefusalRecorded {
-  option (io.angzarr.v1.event) = {component: "split.v1.DepotState"};
   string reason = 1;
 }
 
-message Shipped {
-  option (io.angzarr.v1.event) = {component: "split.v1.DepotState"};
-  option (io.angzarr.v1.event) = {component: "split.policy.v1.RoutePolicy"};
-}
+message Shipped {}

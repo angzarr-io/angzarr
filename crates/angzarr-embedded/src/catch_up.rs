@@ -20,7 +20,7 @@
 //! [`CatchUpError::ComponentNotFound`]. A stream
 //! ends [`CatchUpOutcome::CaughtUp`] at its head (or past it),
 //! [`CatchUpOutcome::Level`] when nothing was owed, or
-//! [`CatchUpOutcome::Held`] at an event that failed, or where what the
+//! [`CatchUpOutcome::Failed`] at an event that failed, or where what the
 //! handler needs is away (the next stream goes on). This runtime halts no
 //! handler and keeps no operator suspension (decision 14.163 is unbound here, the conformance tag
 //! `unbound_suspension`), so it never answers HALTED or SUSPENDED.
@@ -292,7 +292,7 @@ impl Kernel {
         let outcome = match turned {
             None => CatchUpOutcome::Level,
             Some(_) if position >= head => CatchUpOutcome::CaughtUp,
-            Some(_) => CatchUpOutcome::Held,
+            Some(_) => CatchUpOutcome::Failed,
         };
         Ok(StreamCatchUp {
             cover: Some(cover),

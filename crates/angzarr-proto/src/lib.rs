@@ -11,13 +11,12 @@
 //! `EventPage` (its body an `event` or a
 //! `meta_event`; decision 14.106) and `EventMeta` (its causation a `command`
 //! or a `fact`, each with its input's id and provenance; decisions 14.102
-//! and 14.127), `EventRef`, snapshots, `DeliveryOutcome`, `Projection`,
-//! dead letters (`AngzarrDeadLetter`, with its `why` oneof; decisions 14.101
-//! and 14.107), `ComponentDescriptor` with its per-kind oneof (decision
+//! and 14.127), `EventRef`, snapshots, `DeliveryOutcome`, `HandlerResult`,
+//! dead letters (`AngzarrDeadLetter`, its first and its latest failure), `ComponentDescriptor` with its per-kind oneof (decision
 //! 14.78) and `ComponentKind`, the `options.proto` option messages and
 //! `ConflictMode` (prost skips the `extend` declarations, so option values
-//! are read from descriptors), the meta-events (`MetaEvent`,
-//! `EditionCreated`, `EditionEnded`) and `EditionSummary`, and core's
+//! are read from descriptors), the meta-events (`MetaEvent`'s
+//! `StreamEnded`, and `StreamDeleted`), and core's
 //! reason keys from `reasons.proto`: one enum, `AngzarrReason` (decision
 //! 14.104), a key travelling as its value's full name, `as_str_name()`,
 //! never its number, with its args and its [`ReasonSurface`] generated from
@@ -72,8 +71,8 @@
 //! angzarr-embedded re-export it).
 //!
 //! [`protos`] embeds the `.proto` sources themselves, for dependents whose
-//! own protos import angzarr's (the `component`, `command`, `fact` and
-//! `event` options), and [`FILE_DESCRIPTOR_SET`] their compiled descriptors,
+//! own protos import angzarr's (the `component`, `command` and `fact`
+//! options), and [`FILE_DESCRIPTOR_SET`] their compiled descriptors,
 //! for a gRPC reflection server.
 //!
 //! A dependency leaf (beyond prost, only `bytes`, `uuid` without default

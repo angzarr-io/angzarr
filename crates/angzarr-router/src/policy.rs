@@ -216,8 +216,9 @@ impl PolicyDispatch {
     /// book, in page order, each output naming the event that caused it
     /// ([`caused_by`]), as business code returned them, commands and facts
     /// in one index space and in order (decision 14.69); none for an
-    /// undeclared event type, a meta-event or a book with no page. The
-    /// router guards no envelope (decision 14.42).
+    /// undeclared event type or a book with no page. A stream's delete or its
+    /// end that the policy has no thunk for fails UNIMPLEMENTED. The router
+    /// guards no envelope (decision 14.42).
     pub fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         let mut outputs = Vec::new();
         let Some(book) = req.events.as_ref() else {
@@ -232,7 +233,10 @@ impl PolicyDispatch {
                 .handlers
                 .get(crate::type_name_from_url(&event.type_url))
             else {
-                continue;
+                match crate::unwritten(event) {
+                    Some(unwritten) => return Err(unwritten),
+                    None => continue,
+                }
             };
             let context = PageContext::of(book.cover.as_ref(), page);
             let answered = call_handler(|| thunk(event, &context))?;

@@ -8,11 +8,11 @@ logic here, its dependencies its constructor's arguments, and hand it to
 from __future__ import annotations
 
 from ._gen.main import run
-from .default_player import DefaultPlayer
+from .default_player_aggregate import DefaultPlayerAggregate
 
 
 def main() -> None:
-    run(DefaultPlayer())
+    run(DefaultPlayerAggregate())
 
 
 if __name__ == "__main__":

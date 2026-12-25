@@ -788,7 +788,7 @@ impl Catalog {
             Held::InProcess(routes) => Some(routes.problems(&described.name, &described.current)),
             Held::Sidecar(sidecar) => {
                 let descriptor = sidecar.descriptor.as_ref()?;
-                let refused = upcast_rules::checked(descriptor, aggregate, &component).err();
+                let refused = upcast_rules::checked(descriptor, &component).err();
                 Some(refused.into_iter().collect())
             }
         }
@@ -866,7 +866,7 @@ impl Catalog {
 /// left as it was: an upcaster installed with a rule taking a current type,
 /// or a chain not ending in one, would fail every read of the type.
 fn in_process(listed: &mut Listed, upcaster: Upcaster) -> Result<(), Misconfigured> {
-    let routes = Routes::of(upcaster.descriptor().rules);
+    let routes = Routes::of(upcaster.rules());
     if let Some(refusal) = routes.refusal(&listed.described().component()) {
         return Err(refusal);
     }

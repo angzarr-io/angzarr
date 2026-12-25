@@ -38,7 +38,7 @@
 //! - **RULED(10) Purge** is opt-in, its own call, and deletes a stream's
 //!   events, snapshot, command ids, dead letters and every reactor's state
 //!   on it (spec 14.181) but KEEPS the stream: it
-//!   appends ONE tombstone (`angzarr_ports::tombstone::StreamClosed`) at the
+//!   appends ONE tombstone (`angzarr_ports::tombstone::StreamDeleted`) at the
 //!   next sequence, so sequences never restart, the stream stays listed, a
 //!   later write continues after the tombstone, and readers fold it as an
 //!   ordinary event. A repeat purge removes the events after the last

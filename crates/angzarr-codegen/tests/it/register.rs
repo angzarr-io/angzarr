@@ -197,20 +197,22 @@ fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() 
 }
 
 #[test]
-fn test_register_leaves_out_a_policy_whose_source_is_not_in_the_files() {
-    // The blackjack table and the policies, without the player:
-    // PlayerTablePolicy has no source here.
+fn test_register_leaves_out_a_policy_with_an_end_not_in_the_files() {
+    // The blackjack table, the player and the policies, without the wallet
+    // and the buy-in: what follows them, or sends to them, is left out.
     const FILES: &[&str] = &[
         "io/angzarr/examples/v1/table.proto",
+        "io/angzarr/examples/v1/player.proto",
         "io/angzarr/examples/v1/policies.proto",
     ];
     let source = register(&descriptors(BLACKJACK), FILES, &[], "1.0.0").unwrap();
     assert_eq!(
         registrations(&source),
         [
-            "register_table(registry,<crate::default_table::DefaultTable>::default)?;",
-            "register_table_wallet_policy::<crate::default_table_wallet_policy::DefaultTableWalletPolicy>(registry,::core::default::Default::default())?;",
+            "register_table_aggregate(registry,<crate::default_table_aggregate::DefaultTableAggregate>::default)?;",
+            "register_player_aggregate(registry,<crate::default_player_aggregate::DefaultPlayerAggregate>::default)?;",
             "register_table_player_policy::<crate::default_table_player_policy::DefaultTablePlayerPolicy>(registry,::core::default::Default::default())?;",
+            "register_player_table_policy::<crate::default_player_table_policy::DefaultPlayerTablePolicy>(registry,::core::default::Default::default())?;",
         ]
     );
 }

@@ -1026,10 +1026,7 @@ pub(crate) fn insert_pages<D: Dialect>(
             .meta
             .as_ref()
             .and_then(|m| m.causation.as_ref())
-            .and_then(|causation| match causation {
-                Causation::Command(cause) => cause.command_id.as_ref(),
-                Causation::Fact(cause) => cause.fact_id.as_ref(),
-            })
+            .and_then(Causation::input_id)
             .map(|id| id.value.to_vec());
         let (correlation_id, recorded_at) = meta_columns(page);
         insert
@@ -1086,7 +1083,7 @@ pub(crate) fn delete_events_between<D: Dialect>(
 /// bytes of the tombstone's type URL, the latest first: candidates for its
 /// tombstones, which the caller decodes to be sure.
 pub(crate) fn tombstone_candidates(stream: StreamRef<'_>) -> SelectStatement {
-    let marker = tombstone::StreamClosed::type_url().into_bytes();
+    let marker = tombstone::StreamDeleted::type_url().into_bytes();
     Query::select()
         .columns([Events::Sequence, Events::Page, Events::Wire])
         .from(Events::Table)

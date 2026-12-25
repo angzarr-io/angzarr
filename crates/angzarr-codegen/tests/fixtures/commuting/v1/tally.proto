@@ -4,34 +4,39 @@ syntax = "proto3";
 package commuting.v1;
 import "io/angzarr/v1/options.proto";
 
-message TallyState {
+message Tally {
   option (io.angzarr.v1.component) = {
     component_name: "tally"
     aggregate: {aggregate: "tally"}
   };
+  message Takes {
+    Add add = 1;
+    Note note = 2;
+  }
 }
 
 message Add {
-  option (io.angzarr.v1.command) = {
-    component: "commuting.v1.TallyState"
-    emits: "commuting.v1.Added"
-    conflict: CONFLICT_MODE_COMMUTATIVE
-  };
+  option (io.angzarr.v1.command) = {conflict: CONFLICT_MODE_COMMUTATIVE};
+  message Emits {
+    Added added = 1;
+  }
 }
 
 message Note {
-  option (io.angzarr.v1.command) = {
-    component: "commuting.v1.TallyState"
-    emits: "commuting.v1.Noted"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Noted noted = 1;
+  }
 }
 
 message Added {
-  option (io.angzarr.v1.event) = {component: "commuting.v1.TallyState"};
-  option (io.angzarr.v1.commutes_with) = "commuting.v1.Noted";
+  message CommutesWith {
+    Noted noted = 1;
+  }
 }
 
 message Noted {
-  option (io.angzarr.v1.event) = {component: "commuting.v1.TallyState"};
-  option (io.angzarr.v1.commutes_with) = "commuting.v1.Added";
+  message CommutesWith {
+    Added added = 1;
+  }
 }

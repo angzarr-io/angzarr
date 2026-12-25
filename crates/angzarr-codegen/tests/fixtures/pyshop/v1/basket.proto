@@ -6,12 +6,21 @@ package pyshop.v1;
 import "io/angzarr/v1/options.proto";
 import "pyshop/v1/mood.proto";
 
-message BasketState {
+message Basket {
   option (io.angzarr.v1.component) = {
     component_name: "store"
     aggregate: {aggregate: "store"}
   };
+  message Takes {
+    AddItem add_item = 1;
+    EmptyTheBasketShelves empty_the_basket_shelves = 2;
+  }
+  message Keeps {
+    BasketState basket_state = 1;
+  }
+}
 
+message BasketState {
   string owner = 1;
   double weight = 2;
   float ratio = 3;
@@ -29,10 +38,10 @@ message Item {
 }
 
 message AddItem {
-  option (io.angzarr.v1.command) = {
-    component: "pyshop.v1.BasketState"
-    emits: ["pyshop.v1.ItemAdded"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ItemAdded item_added = 1;
+  }
 
   Item item = 1;
 }
@@ -40,14 +49,12 @@ message AddItem {
 // Named so its dispatch.on_command line is exactly 88 columns: black's
 // limit, at which the call stays on one line.
 message EmptyTheBasketShelves {
-  option (io.angzarr.v1.command) = {
-    component: "pyshop.v1.BasketState"
-    emits: ["pyshop.v1.ItemAdded"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ItemAdded item_added = 1;
+  }
 }
 
 message ItemAdded {
-  option (io.angzarr.v1.event) = {component: "pyshop.v1.BasketState"};
-
   Item item = 1;
 }

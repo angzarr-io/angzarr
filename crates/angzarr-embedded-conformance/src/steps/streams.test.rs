@@ -46,7 +46,7 @@ fn delivery_on(w: &mut Coordinator, aggregate: &str, command: &str, name: &str) 
 }
 
 /// A delivery's correlation id.
-fn correlation(delivered: &Delivered) -> Option<angzarr_embedded::v1::Uuid> {
+pub(crate) fn correlation(delivered: &Delivered) -> Option<angzarr_embedded::v1::Uuid> {
     match delivered.input()? {
         angzarr_embedded::Input::Command(book) => book.page?.correlation_id,
         angzarr_embedded::Input::Fact(book) => book.page?.correlation_id,
@@ -77,7 +77,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^nothing is sent, and the \w+ event is dead-lettered as rejected_events with INTERNAL (\w+), naming (?:aggregate "([\w-]+)" and )?command_type (\w+), its retry_count 0, and an alert is raised$"#,
+        r#"^nothing is sent, and the \w+ event is dead-lettered with INTERNAL (\w+), naming (?:aggregate "([\w-]+)" and )?command_type (\w+), and an alert is raised$"#,
         |w, c| {
             let mut args = vec![("command_type", c.text(2))];
             if !c.text(1).is_empty() {
@@ -95,7 +95,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^a dead letter holds the \w+ event as rejected_events, (?:INTERNAL (\w+) naming (?:(component|aggregate) "([\w-]+)") and (?:(output_type|command_type) (\w+)|an empty output_type)|the letter naming the fault), its retry_count 0, and an alert is raised$"#,
+        r#"^a dead letter holds the \w+ event, (?:INTERNAL (\w+) naming (?:(component|aggregate) "([\w-]+)") and (?:(output_type|command_type) (\w+)|an empty output_type)|the dead letter naming the fault), and an alert is raised$"#,
         |w, c| {
             let last = match c.text(3) {
                 "" => ("output_type", ""),

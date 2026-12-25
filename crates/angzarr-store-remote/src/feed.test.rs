@@ -56,7 +56,6 @@ async fn it_subscribes_to_its_aggregate_and_asks_for_no_history() {
         writer.asked(),
         [Asked::Subscribe(AggregateFrom {
             aggregate: "session".to_string(),
-            ..AggregateFrom::default()
         })]
     );
 }

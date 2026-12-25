@@ -10,11 +10,8 @@ use angzarr_ports::runtime_readiness::{RuntimeConditions, LIVENESS_SERVICE, READ
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminServiceServer;
-use angzarr_proto_transport_distributed::v1::{
-    GetRuntimeReadinessRequest, WatchComponentReadinessRequest, WatchRuntimeReadinessRequest,
-};
+use angzarr_proto_transport_distributed::v1::GetRuntimeReadinessRequest;
 use tonic::transport::Channel;
-use tonic::Code;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
@@ -174,11 +171,10 @@ async fn shutdown_drains_first_and_keeps_liveness_serving_through_it() {
     stopping.await.unwrap().unwrap();
 }
 
-/// C-1200 (`readiness-admin.md` §4): GetRuntimeReadiness answers the
-/// runtime's readiness now, with the failure that set a condition. No feed
-/// of it is served (ruling 403): the watches answer UNIMPLEMENTED.
+/// `readiness-admin.md` §4: GetRuntimeReadiness answers the
+/// runtime's readiness now, with the failure that set a condition.
 #[tokio::test]
-async fn the_runtime_readiness_is_got_and_never_watched_through_the_readiness_admin() {
+async fn the_runtime_readiness_is_got_through_the_readiness_admin() {
     let conditions = RuntimeConditions::new();
     let (running, channel) = served(&conditions).await;
     let mut admin = ReadinessAdminServiceClient::new(channel.clone());
@@ -191,13 +187,5 @@ async fn the_runtime_readiness_is_got_and_never_watched_through_the_readiness_ad
     assert_eq!(next.conditions, vec![RuntimeCondition::Unwritable as i32]);
     assert_eq!(next.failures[0].cause, Some(full()));
 
-    let runtime = admin
-        .watch_runtime_readiness(WatchRuntimeReadinessRequest {})
-        .await;
-    assert_eq!(runtime.unwrap_err().code(), Code::Unimplemented);
-    let component = admin
-        .watch_component_readiness(WatchComponentReadinessRequest::default())
-        .await;
-    assert_eq!(component.unwrap_err().code(), Code::Unimplemented);
     running.shutdown().await.unwrap();
 }

@@ -105,7 +105,7 @@ fn a_stream_held_partway_leaves_the_next_to_be_caught_up() {
             (
                 Some(cover("account", 1)),
                 seq(1),
-                CatchUpOutcome::Held,
+                CatchUpOutcome::Failed,
                 1,
                 2
             ),
@@ -185,14 +185,13 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
     assert_eq!(position(&store, "bookkeeping", &cover("account", 1)), 0);
 }
 
-/// A policy's catch-up of a stream purged since it last ran moves its
-/// position past the tombstone, alone, with no event after it, and never
-/// calls the policy for it. Guards a tombstone left owed for ever on a
-/// destroyed stream (no event follows one to carry the mark), and a
-/// policy called for a tombstone.
+/// Why (ruling 421): a delete is an event of its stream, and a policy whose
+/// author wrote nothing for one fails on it, on a catch-up as on a commit.
+/// Passed over in silence, what the deleted stream led to would stay, and
+/// nobody would be told.
 #[cfg(feature = "purge")]
 #[test]
-fn a_purged_streams_tombstone_is_passed_alone() {
+fn a_delete_nothing_is_written_for_fails_its_policys_catch_up() {
     use angzarr_ports::{ListStreams as _, Purge as _};
     let (registry, store) = behind_on_two();
     let ledgers = || store.list_streams(Some("ledger")).ready().unwrap();
@@ -208,10 +207,14 @@ fn a_purged_streams_tombstone_is_passed_alone() {
     let caught = caught.unwrap();
     assert_eq!(
         (caught[0].outcome(), caught[0].position),
-        (CatchUpOutcome::CaughtUp, seq(3))
+        (CatchUpOutcome::Failed, seq(2))
     );
-    assert_eq!(position(&store, "bookkeeping", &account), 3);
-    assert_eq!(ledgers(), before, "not called for it");
+    assert_eq!(position(&store, "bookkeeping", &account), 2);
+    assert_eq!(ledgers(), before, "it sent nothing");
+    let letter = crate::toys::one_letter(&store);
+    assert_eq!(letter.event.plain_sequence(), 2);
+    let code = crate::toys::last_code(&letter);
+    assert_eq!(code, "angzarr-router-answer-unwritten");
 }
 
 /// A store whose listing and positions are lost for good, or damaged.

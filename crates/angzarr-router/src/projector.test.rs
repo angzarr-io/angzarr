@@ -46,7 +46,7 @@ fn run(aggregate: &str, pages: Vec<pb::EventPage>) -> pb::EventBook {
 fn project(events: pb::EventBook) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
         events: Some(events),
-        resequenced: false,
+        state: None,
     }
 }
 
@@ -65,7 +65,7 @@ fn counted(count: usize) -> Any {
 
 /// The count a counting finisher answered.
 fn count(answer: &cpb::ProjectResponse) -> u64 {
-    let payload = answer.projection.as_ref().expect("a projection");
+    let payload = answer.state.as_ref().expect("an entry");
     String::from_utf8(payload.value.to_vec())
         .unwrap()
         .parse()
@@ -77,7 +77,8 @@ fn count(answer: &cpb::ProjectResponse) -> u64 {
 /// aggregate.
 fn counting_projector(aggregates: Option<&[&str]>) -> ProjectorDispatch<Folded> {
     let mut d = ProjectorDispatch::new("write-model", Folded::default)
-        .on_event(&cover_full_name(), fold_cover);
+        .on_event(&cover_full_name(), fold_cover)
+        .on_event(&tombstone_name(), |_, _, _| Ok(()));
     if let Some(ds) = aggregates {
         d = d.for_aggregates(ds.iter().copied());
     }
@@ -198,9 +199,9 @@ fn a_run_with_no_cover_is_read_with_an_empty_cover() {
 }
 
 // Decision 14.78: without a finisher there is no payload to answer; the
-// coordinator builds the Projection record itself.
+// answer says only that the run is done.
 #[test]
-fn no_finish_answers_no_projection() {
+fn no_finish_answers_no_entry() {
     let proj = ProjectorDispatch::new("write-model", Folded::default)
         .on_event(&cover_full_name(), fold_cover)
         .dispatch(&book("order", cover_pages("order", 3)))
@@ -208,8 +209,8 @@ fn no_finish_answers_no_projection() {
     assert_eq!(
         proj,
         cpb::ProjectResponse {
-            projection: None,
-            preview: None
+            state: None,
+            publish: Vec::new()
         }
     );
 }
@@ -227,14 +228,16 @@ fn finish_answers_its_payload_seeing_the_run() {
         })
         .dispatch(&book("order", cover_pages("order", 2)))
         .expect("dispatch");
-    assert_eq!(proj.projection, Some(cover_any("order,order")));
+    assert_eq!(proj.state, Some(cover_any("order,order")));
 }
 
 #[test]
 fn accessors_report_name_and_registered_types() {
     let d = counting_projector(None);
     assert_eq!(d.name(), "write-model");
-    assert_eq!(d.event_types(), vec![cover_full_name()]);
+    let deleted = "io.angzarr.v1.StreamDeleted".to_string();
+    let types: std::collections::BTreeSet<String> = d.event_types().into_iter().collect();
+    assert_eq!(types, [cover_full_name(), deleted].into());
 }
 
 // Owner ruling 2026-10-19: any fold of accepted events that fails is a
@@ -379,11 +382,10 @@ fn purged_run(before: usize, after: usize) -> Vec<pb::EventPage> {
     pages
 }
 
-/// The tombstone's registered type name: how a projector that keeps state
-/// outside its projection opts into being handed it.
+/// The tombstone's registered type name.
 fn tombstone_name() -> String {
     use prost::Name;
-    angzarr_ports::tombstone::StreamClosed::full_name()
+    angzarr_ports::tombstone::StreamDeleted::full_name()
 }
 
 #[test]
@@ -434,12 +436,34 @@ fn a_projector_with_a_tombstone_handler_is_handed_it_after_the_reset() {
     assert_eq!(count(&proj), 2);
 }
 
+/// Ruling 421: a stream's delete or its end that a projector has no handler
+/// for is never passed over: it fails, once, so that the event is kept as a
+/// dead letter until a handler is written.
 #[test]
-fn a_projector_with_no_tombstone_handler_skips_it_without_a_handler_warning() {
-    let proj = counting_projector(None)
-        .dispatch(&book("order", purged_run(0, 2)))
-        .expect("dispatch");
-    assert_eq!(count(&proj), 2);
+fn a_projector_with_no_handler_for_an_end_fails_unimplemented() {
+    use prost::Name;
+    let ended = pb::EventPage {
+        body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent {
+            kind: Some(pb::meta_event::Kind::Ended(pb::StreamEnded {})),
+        })),
+        ..Default::default()
+    };
+    let ends = [
+        (tombstone_name(), angzarr_ports::tombstone::page(3)),
+        (pb::StreamEnded::full_name(), ended),
+    ];
+    for (name, page) in ends {
+        let unwritten = ProjectorDispatch::new("write-model", Folded::default)
+            .on_event(&cover_full_name(), fold_cover);
+        let failed = unwritten
+            .dispatch(&book("order", vec![page.clone()]))
+            .expect_err("nothing answers it");
+        assert_eq!(failed.code, crate::error::Code::Unimplemented);
+        assert_eq!(failed.key, "angzarr-router-answer-unwritten");
+        assert_eq!(failed.args.get("event_type"), Some(&name));
+        let written = unwritten.on_event(&name, |_, _, _| Ok(()));
+        assert!(written.dispatch(&book("order", vec![page])).is_ok());
+    }
 }
 
 // An incoming type matches by the fully-qualified name after the last `/`,

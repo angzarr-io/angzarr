@@ -88,19 +88,19 @@ const BLACKJACK: &[&str] = &[
 /// The implementations its `src/lib.rs` declares: the scaffold of the
 /// example writes exactly these.
 const BLACKJACK_COMPONENTS: &[&str] = &[
-    "default_buy_in.rs",
+    "default_buy_in_aggregate.rs",
     "default_buy_in_table_policy.rs",
     "default_buy_in_wallet_policy.rs",
-    "default_player.rs",
+    "default_player_aggregate.rs",
     "default_player_table_policy.rs",
-    "default_table.rs",
+    "default_table_aggregate.rs",
     "default_table_buy_in_policy.rs",
-    "default_table_ledger_projection.rs",
+    "default_table_ledger_projector.rs",
     "default_table_player_policy.rs",
     "default_table_wallet_policy.rs",
-    "default_wallet.rs",
+    "default_wallet_aggregate.rs",
     "default_wallet_buy_in_policy.rs",
-    "default_wallet_ledger_projection.rs",
+    "default_wallet_ledger_projector.rs",
 ];
 
 /// The workspace member `name`, a fixture app whose tests run as any
@@ -384,7 +384,7 @@ fn test_an_aggregate_with_no_events_generated_layer_and_scaffold_type_check() {
 }
 
 /// The shapes fixtures' protos: one package of types alone, and two whose
-/// components are anchored on their state.
+/// components are aggregates, one of them keeping a state.
 const SHAPES: &[&str] = &[
     "shapes/common/v1/common.proto",
     "shapes/catalog/v1/catalog.proto",

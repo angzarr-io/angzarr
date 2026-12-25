@@ -5,13 +5,13 @@
 //! sender gave. Facts travel as facts. The types here stand in for what
 //! angzarr-codegen generates of a policy and its target's protos.
 
-use angzarr_proto::ids::{compute_root, UuidError};
+use angzarr_proto::ids::compute_root;
 use angzarr_proto::v1::{Cover, Sequence, Uuid};
 use angzarr_router::cpb::output::Body;
 
 use super::{
-    AggregateRoot, Continuation, Outputs, Rooted, Sendable, Sends, SentCommand, Unrooted,
-    Unsendable,
+    AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable, Sends, SentCommand,
+    SharedFact, Unrooted, Unsendable,
 };
 use crate::markup::DomainMessage;
 use crate::wire::WireError;
@@ -96,8 +96,8 @@ impl Sendable for ReserveStock {
 impl SentCommand for ReserveStock {}
 
 impl Rooted for ReserveStock {
-    fn root(&self) -> Result<Uuid, UuidError> {
-        super::natural_root("inventory", &self.sku)
+    fn root(&self) -> Result<Uuid, RootError> {
+        super::natural_root::<Self>("inventory", "sku", &self.sku)
     }
 }
 
@@ -195,4 +195,107 @@ fn a_continuation_runs_on_the_state_it_is_handed_and_debugs_opaque() {
     assert_eq!(format!("{step:?}"), "..");
     let ctx = crate::markup::Context::default();
     assert_eq!(step.run(&41, &ctx).ok(), Some(42));
+}
+
+/// Why (C-2145): every empty key would name one and the same stream. The
+/// message is not sent, whatever else the reaction sends with it, and the
+/// policy's error says which field of which message was empty.
+#[test]
+fn a_message_whose_root_field_is_empty_is_not_sent() {
+    let empty = || ReserveStock { sku: String::new() };
+    let refused = RootError::Empty {
+        message: "toy.inventory.v1.ReserveStock".to_string(),
+        field: "sku".to_string(),
+    };
+    let sent = Outputs::<Restocking>::new()
+        .send_to(InventoryRoot::of(Uuid::from_bytes([7; 16])), StockCounted)
+        .send(empty());
+    assert_eq!(sent.into_outputs(), Err(refused));
+
+    let answered = crate::markup::policy_answer(Ok::<_, crate::markup::Bug>(
+        Outputs::<Restocking>::new().send(empty()),
+    ));
+    let bug = angzarr_router::error::HandlerError::from(answered.unwrap_err());
+    let angzarr_router::error::HandlerError::Coded(bug) = bug else {
+        panic!("coded: {bug:?}");
+    };
+    assert_eq!(bug.key, "ANGZARR_REASON_ROOT_FIELD_EMPTY");
+    let args: Vec<_> = (bug.args.iter())
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let named = [
+        ("field", "sku"),
+        ("message", "toy.inventory.v1.ReserveStock"),
+    ];
+    assert_eq!(args, named);
+}
+
+/// Why (C-2145): a UUID field names its stream by its own value, and one left
+/// unset names none, as an empty key does.
+#[test]
+fn a_uuid_field_names_its_stream_by_its_value() {
+    let id = Uuid::from_bytes([3; 16]);
+    let root = |id: &Uuid| super::uuid_root::<ReserveStock>("sku", id);
+    assert_eq!(root(&id), Ok(id.clone()));
+    let refused = root(&Uuid::default()).unwrap_err();
+    assert!(matches!(refused, RootError::Empty { field, .. } if field == "sku"));
+}
+
+/// An order's root type, beside the inventory's.
+struct OrderRoot(Uuid);
+
+impl AggregateRoot for OrderRoot {
+    const AGGREGATE: &'static str = "order";
+
+    fn of(uuid: Uuid) -> Self {
+        OrderRoot(uuid)
+    }
+
+    fn uuid(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl SharedFact for StockCounted {}
+impl Sends<angzarr_proto::v1::DeleteStreamRequest> for Restocking {}
+
+/// Why (C-2146): a type that any aggregate may take names none, so its
+/// sender's root does. Sent to its type's own aggregate, it would be recorded
+/// in the wrong stream, or nowhere.
+#[test]
+fn a_fact_any_aggregate_may_take_goes_to_the_aggregate_of_its_root() {
+    let id = Uuid::from_bytes([3; 16]);
+    let outputs = Outputs::<Restocking>::new()
+        .send_to_any(OrderRoot::of(id.clone()), StockCounted)
+        .into_outputs()
+        .expect("a root given");
+    let to = outputs[0].cover.clone().expect("a stream");
+    assert_eq!((to.aggregate.as_str(), to.root), ("order", Some(id)));
+    assert!(matches!(outputs[0].body, Some(Body::Fact(_))));
+}
+
+/// Why: a handler that has a stream deleted names it in the request itself,
+/// which is what its owner reads, and leaves the ids to the coordinator.
+#[test]
+fn a_delete_names_the_stream_of_its_root() {
+    use prost::Message as _;
+    let id = Uuid::from_bytes([3; 16]);
+    let outputs = Outputs::<Restocking>::new()
+        .delete(OrderRoot::of(id.clone()))
+        .into_outputs()
+        .expect("a root given");
+    let Some(Body::Command(any)) = &outputs[0].body else {
+        panic!("a request: {outputs:?}");
+    };
+    let request = angzarr_proto::v1::DeleteStreamRequest::decode(&any.value[..]).unwrap();
+    let wanted = angzarr_proto::v1::DeleteStreamRequest {
+        stream: Some(Cover {
+            aggregate: "order".to_string(),
+            root: Some(id),
+            edition: None,
+        }),
+        ..Default::default()
+    };
+    assert_eq!(request, wanted);
+    assert_eq!(outputs[0].cover, wanted.stream);
 }

@@ -76,12 +76,8 @@ pub(crate) mod queries;
 pub(crate) mod reactors;
 #[path = "steps/refusals.test.rs"]
 pub(crate) mod refusals;
-#[path = "steps/runtime_health.test.rs"]
-pub(crate) mod runtime_health;
 #[path = "steps/script.test.rs"]
 mod script;
-#[path = "steps/store_lost.test.rs"]
-pub(crate) mod store_lost;
 #[path = "steps/streams.test.rs"]
 mod streams;
 #[path = "steps/subscriptions.test.rs"]
@@ -154,9 +150,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         queries::STEPS,
         reactors::STEPS,
         refusals::STEPS,
-        runtime_health::STEPS,
         script::STEPS,
-        store_lost::STEPS,
         streams::STEPS,
         subscriptions::STEPS,
         sync_modes::STEPS,

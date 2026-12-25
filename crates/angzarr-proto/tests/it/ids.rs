@@ -4,9 +4,9 @@
 //! examples documented in the proto.
 
 use angzarr_proto::ids::{
-    compute_root, external_fact_correlation, external_fact_id, reaction_id, refusal_key,
-    refusal_output_id, trigger_key, UuidError, COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE,
-    ROOT_NAMESPACE,
+    callback_key, callback_output_id, compute_root, external_fact_correlation, external_fact_id,
+    reaction_id, trigger_key, Placed, SentBack, UuidError, COMMAND_NAMESPACE,
+    FACT_CORRELATION_NAMESPACE, ROOT_NAMESPACE,
 };
 use angzarr_proto::uuid::Uuid as RustUuid;
 use angzarr_proto::v1::{Cover, EventRef, Sequence, Uuid};
@@ -138,228 +138,224 @@ fn a_external_fact_id_is_its_default_correlation() {
     assert_ne!(id, external_fact_id("pi_1235"));
 }
 
-/// The worked example's trigger: list stream on main, sequence 7.
-fn trigger(edition: Option<&str>) -> EventRef {
+const SCHEDULE: &str = "reminders.v1.ScheduleReminder";
+const CANCEL: &str = "reminders.v1.CancelReminder";
+
+/// The worked example's trigger: the list stream, sequence 7.
+fn trigger() -> EventRef {
     EventRef {
         stream: Some(Cover {
             aggregate: "list".into(),
             root: Some(TEXT.parse().unwrap()),
-            edition: edition.map(Into::into),
+            edition: None,
         }),
         sequence: Some(Sequence::at(7)),
     }
 }
 
+/// The worked example's target root.
+fn target() -> Uuid {
+    "0192a6b0-0000-7000-8000-000000000001".parse().unwrap()
+}
+
+/// The worked example's command: [`trigger`]'s first `ScheduleReminder`.
+fn command() -> Uuid {
+    "873812ef-90f2-55d2-af5f-5382ea3aaacc".parse().unwrap()
+}
+
+/// The message of `type_name` at `place` to the reminder `root`.
+fn placed<'a>(root: &'a Uuid, type_name: &'a str, place: u32) -> Placed<'a> {
+    Placed {
+        aggregate: "reminder",
+        root,
+        type_name,
+        place,
+    }
+}
+
+fn v5(name: &str) -> Uuid {
+    RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()).into()
+}
+
+/// Why: every runtime derives the same id from the same message, or one sent
+/// again by another runtime is recorded twice. The values are the
+/// specification's own (identity-and-streams.md §3.2).
 #[test]
 fn reaction_id_matches_the_documented_worked_examples() {
-    // Expected values computed independently with Python's uuid.uuid5 over
-    // the netstring names (types.proto, derived_ids region).
-    let id = reaction_id(&trigger(None), "reminders", 0).unwrap();
-    assert_eq!(id.to_string(), "45764676-e6e4-56fe-8c80-d782423577ee");
+    let root = target();
+    let id = reaction_id(&trigger(), "reminders", placed(&root, SCHEDULE, 0)).unwrap();
+    assert_eq!(id, command());
     assert_eq!(id.value[6] >> 4, 5);
     assert_eq!(id.value[8] >> 6, 0b10);
 
-    // It is UUIDv5 of exactly the documented 70-byte name.
-    let name = "4:list,0:,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,9:reminders,1:0,";
-    assert_eq!(name.len(), 70);
-    assert_eq!(
-        id,
-        Uuid::from(RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()))
-    );
+    // It is UUIDv5 of exactly the documented 151-byte name.
+    let name = "4:list,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,9:reminders,\
+        8:reminder,36:0192a6b0-0000-7000-8000-000000000001,\
+        29:reminders.v1.ScheduleReminder,1:0,";
+    assert_eq!(name.len(), 151);
+    assert_eq!(id, v5(name));
 
-    for (edition, component, index, expected) in [
-        (None, "reminders", 1, "e45bdfdf-d722-56c8-a4bd-35340c9c3c06"),
+    for (component, type_name, place, expected) in [
         (
-            Some("what-if"),
             "reminders",
+            SCHEDULE,
+            1,
+            "909ab22a-dfdc-5e1d-afdd-6fd131212a5e",
+        ),
+        (
+            "reminders",
+            CANCEL,
             0,
-            "e2321e9e-d55a-5f48-bbe1-b09081c2e445",
+            "1701e540-0851-5fc4-bc9f-b192fa035f3a",
         ),
         // Netstrings: ':' and ',' in a component need no escaping.
-        (None, "a,b:c", 0, "27ccb6bf-e37e-54bd-b0f0-9eac56ff5f93"),
+        ("a,b:c", SCHEDULE, 0, "77efeb47-9c6d-5419-b81f-9d15dbaae45d"),
     ] {
-        assert_eq!(
-            reaction_id(&trigger(edition), component, index)
-                .unwrap()
-                .to_string(),
-            expected,
-            "{edition:?} {component} {index}"
-        );
+        let id = reaction_id(&trigger(), component, placed(&root, type_name, place)).unwrap();
+        assert_eq!(id.to_string(), expected, "{component} {type_name} {place}");
     }
 
-    // Widest values: u64::MAX sequence, u32::MAX index.
-    let mut wide = trigger(None);
+    // Widest values: u64::MAX sequence, u32::MAX place.
+    let mut wide = trigger();
     wide.sequence = Some(Sequence::at(u64::MAX));
-    assert_eq!(
-        reaction_id(&wide, "reminders", u32::MAX)
-            .unwrap()
-            .to_string(),
-        "2803d9f5-d632-58a2-9c28-539bff683295"
-    );
+    let id = reaction_id(&wide, "reminders", placed(&root, SCHEDULE, u32::MAX)).unwrap();
+    assert_eq!(id.to_string(), "237c0328-45e2-5276-812d-4ac35d26416f");
 }
 
-/// A refusal callback's outputs take their ids from the refused command
-/// (decision 14.145, identity-and-streams.md §3.3): under the trigger, the
-/// callback's output i and React's output i of one trigger shared an id, so
-/// a compensation was answered DUPLICATE and never recorded.
+/// A refusal callback's outputs take their ids from the command that came back
+/// (decision 14.145, identity-and-streams.md §3.3): under the trigger, a
+/// compensation of the type and to the stream of React's own output would be
+/// answered DUPLICATE and never recorded.
 #[test]
-fn refusal_output_id_matches_the_documented_worked_examples() {
-    let refused: Uuid = "45764676-e6e4-56fe-8c80-d782423577ee".parse().unwrap();
-    let id = refusal_output_id(&refused, "reminders", 0).unwrap();
-    assert_eq!(id.to_string(), "a5ae614e-e0d8-5fb4-90e6-cf0fdcc152be");
-    // It is UUIDv5 of exactly the documented 56-byte name.
-    let name = "36:45764676-e6e4-56fe-8c80-d782423577ee,9:reminders,1:0,";
-    assert_eq!(name.len(), 56);
-    assert_eq!(
-        id,
-        Uuid::from(RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()))
-    );
-    assert_eq!(
-        refusal_output_id(&refused, "reminders", 1)
-            .unwrap()
-            .to_string(),
-        "05147532-49bb-50af-b73e-efadcb67a96b"
-    );
-    // Never the reaction id of the trigger that caused the refused command.
-    assert_ne!(id, reaction_id(&trigger(None), "reminders", 0).unwrap());
+fn a_refusals_output_id_matches_the_documented_worked_examples() {
+    let (root, refused) = (target(), command());
+    let id = |place| {
+        let output = placed(&root, CANCEL, place);
+        callback_output_id(&refused, SentBack::Refused, "reminders", output).unwrap()
+    };
+    assert_eq!(id(0).to_string(), "e4d8f882-2c8a-5f6a-9cd5-162fa0095f61");
+    assert_eq!(id(1).to_string(), "b22ac24f-8854-5665-85d1-2eaf10d34ee2");
+    // It is UUIDv5 of exactly the documented 138-byte name.
+    let name = "36:873812ef-90f2-55d2-af5f-5382ea3aaacc,9:reminders,\
+        8:reminder,36:0192a6b0-0000-7000-8000-000000000001,\
+        27:reminders.v1.CancelReminder,1:0,";
+    assert_eq!(name.len(), 138);
+    assert_eq!(id(0), v5(name));
 }
 
-/// Why: a reactor hands the stable key of an event, or of a refusal, to the
-/// outside as its idempotency key: the output names with no index
-/// netstring, so the key is never the id of anything the reactor sends,
-/// whatever the index.
+/// Why: a command that came back because its target moved is sent again under
+/// its id, and may then be refused: what the handler answered the move and what
+/// it answers the refusal are two messages, and with one id the second would be
+/// lost.
 #[test]
-fn a_reactors_key_is_its_output_name_without_the_index() {
-    let id = trigger_key(&trigger(None), "reminders").unwrap();
-    let name = "4:list,0:,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,9:reminders,";
+fn a_move_and_a_refusal_of_one_command_share_no_id() {
+    let (root, came_back) = (target(), command());
+    let output = placed(&root, CANCEL, 0);
+    let id = |back| callback_output_id(&came_back, back, "reminders", output).unwrap();
     assert_eq!(
-        id,
-        Uuid::from(RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()))
+        id(SentBack::Moved).to_string(),
+        "685fdc28-6549-560d-b19e-6fe98793cd3f"
     );
-    let refused: Uuid = "45764676-e6e4-56fe-8c80-d782423577ee".parse().unwrap();
-    let refusal = refusal_key(&refused, "reminders").unwrap();
-    let name = "36:45764676-e6e4-56fe-8c80-d782423577ee,9:reminders,";
+    assert_ne!(id(SentBack::Moved), id(SentBack::Refused));
+    let key = |back| callback_key(&came_back, back, "reminders").unwrap();
+    assert_ne!(key(SentBack::Moved), key(SentBack::Refused));
+}
+
+/// Why: a reactor hands the stable key of an event, or of a command that came
+/// back, to the outside as its idempotency key: the output names with no
+/// output, so the key is never the id of anything the reactor sends.
+#[test]
+fn a_reactors_key_is_its_output_name_without_the_output() {
+    let id = trigger_key(&trigger(), "reminders").unwrap();
+    let name = "4:list,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,9:reminders,";
+    assert_eq!(id, v5(name));
+    let refusal = callback_key(&command(), SentBack::Refused, "reminders").unwrap();
+    let name = "36:873812ef-90f2-55d2-af5f-5382ea3aaacc,9:reminders,";
+    assert_eq!(refusal, v5(name));
+    assert_eq!(trigger_key(&trigger(), ""), Err(UuidError::EmptyComponent));
     assert_eq!(
-        refusal,
-        Uuid::from(RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()))
-    );
-    for index in [0, 1, u32::MAX] {
-        assert_ne!(id, reaction_id(&trigger(None), "reminders", index).unwrap());
-        assert_ne!(
-            refusal,
-            refusal_output_id(&refused, "reminders", index).unwrap()
-        );
-    }
-    assert_eq!(
-        trigger_key(&trigger(None), ""),
+        callback_key(&command(), SentBack::Refused, ""),
         Err(UuidError::EmptyComponent)
     );
-    assert_eq!(refusal_key(&refused, ""), Err(UuidError::EmptyComponent));
 }
 
-/// A refused command id that is not 16 bytes, or an empty component, names
-/// no output.
+/// A command id or a target root that is not 16 bytes, or an empty component,
+/// names no output.
 #[test]
-fn refusal_output_id_refuses_a_malformed_command_id_and_an_empty_component() {
-    let refused: Uuid = "45764676-e6e4-56fe-8c80-d782423577ee".parse().unwrap();
+fn an_output_id_refuses_a_malformed_id_and_an_empty_component() {
+    let short = Uuid {
+        value: vec![1; 15].into(),
+    };
+    let (root, came_back) = (target(), command());
+    let of = |command, component, root| {
+        let output = placed(root, CANCEL, 0);
+        callback_output_id(command, SentBack::Refused, component, output)
+    };
+    assert_eq!(of(&short, "reminders", &root), Err(UuidError::Length(15)));
     assert_eq!(
-        refusal_output_id(
-            &Uuid {
-                value: vec![1; 15].into()
-            },
-            "reminders",
-            0
-        ),
+        of(&came_back, "reminders", &short),
         Err(UuidError::Length(15))
     );
+    assert_eq!(of(&came_back, "", &root), Err(UuidError::EmptyComponent));
     assert_eq!(
-        refusal_output_id(&refused, "", 0),
-        Err(UuidError::EmptyComponent)
+        reaction_id(&trigger(), "reminders", placed(&short, CANCEL, 0)),
+        Err(UuidError::Length(15))
     );
 }
 
+/// Why: two different messages of one event with one id are one message to
+/// their target, and the second is lost without a word.
 #[test]
 fn reaction_id_separates_every_input() {
-    let base = reaction_id(&trigger(None), "reminders", 0).unwrap();
-    let mut later = trigger(None);
+    let root = target();
+    let other_root: Uuid = TEXT.parse().unwrap();
+    let first = placed(&root, SCHEDULE, 0);
+    let base = reaction_id(&trigger(), "reminders", first).unwrap();
+    let mut later = trigger();
     later.sequence = Some(Sequence::at(8));
-    let mut other_aggregate = trigger(None);
+    let mut other_aggregate = trigger();
     other_aggregate.stream.as_mut().unwrap().aggregate = "lists".into();
+    let elsewhere = Placed {
+        aggregate: "alarm",
+        ..first
+    };
     for other in [
-        reaction_id(&later, "reminders", 0),
-        reaction_id(&other_aggregate, "reminders", 0),
-        reaction_id(&trigger(Some("x")), "reminders", 0),
-        reaction_id(&trigger(None), "reminder", 0),
-        reaction_id(&trigger(None), "reminders", 1),
+        reaction_id(&later, "reminders", first),
+        reaction_id(&other_aggregate, "reminders", first),
+        reaction_id(&trigger(), "reminder", first),
+        reaction_id(&trigger(), "reminders", elsewhere),
+        reaction_id(&trigger(), "reminders", placed(&other_root, SCHEDULE, 0)),
+        reaction_id(&trigger(), "reminders", placed(&root, CANCEL, 0)),
+        reaction_id(&trigger(), "reminders", placed(&root, SCHEDULE, 1)),
     ] {
         assert_ne!(other.unwrap(), base);
     }
     // Deterministic, and never the fact id or root of the same text.
-    assert_eq!(reaction_id(&trigger(None), "reminders", 0).unwrap(), base);
+    assert_eq!(reaction_id(&trigger(), "reminders", first).unwrap(), base);
     assert_ne!(base, external_fact_id("reminders"));
 }
 
 #[test]
-fn reaction_id_refuses_malformed_triggers() {
+fn a_key_refuses_a_malformed_trigger() {
     assert_eq!(
-        reaction_id(&EventRef::default(), "reminders", 0),
+        trigger_key(&EventRef::default(), "reminders"),
         Err(UuidError::MissingCause)
     );
-    let mut unplaced = trigger(None);
+    let mut unplaced = trigger();
     unplaced.sequence = None;
     assert_eq!(
-        reaction_id(&unplaced, "reminders", 0),
+        trigger_key(&unplaced, "reminders"),
         Err(UuidError::MissingCause)
     );
-    let mut rootless = trigger(None);
+    let mut rootless = trigger();
     rootless.stream.as_mut().unwrap().root = None;
     assert_eq!(
-        reaction_id(&rootless, "reminders", 0),
+        trigger_key(&rootless, "reminders"),
         Err(UuidError::MissingCause)
     );
-    let mut short = trigger(None);
+    let mut short = trigger();
     short.stream.as_mut().unwrap().root = Some(Uuid {
         value: vec![1; 15].into(),
     });
-    assert_eq!(
-        reaction_id(&short, "reminders", 0),
-        Err(UuidError::Length(15))
-    );
-    assert_eq!(
-        reaction_id(&trigger(Some("")), "reminders", 0),
-        Err(UuidError::EmptyEdition)
-    );
-    assert_eq!(
-        reaction_id(&trigger(None), "", 0),
-        Err(UuidError::EmptyComponent)
-    );
-}
-
-/// Decision 14.123: the two parts of a split event each cause their own
-/// outputs, so a part other than 0 is in the name (else one part's outputs
-/// would be deduplicated away as the other's); part 0 is left out, so an
-/// unsplit event and part 0 of a split one keep the ids they always had.
-#[test]
-fn a_reaction_id_names_the_part_of_a_split_cause_other_than_part_0() {
-    let unsplit = reaction_id(&trigger(None), "reminders", 0).unwrap();
-    let mut first = trigger(None);
-    first.sequence = Some(Sequence {
-        sequence: 7,
-        sub: 0,
-        sub_count: Some(2),
-    });
-    assert_eq!(reaction_id(&first, "reminders", 0).unwrap(), unsplit);
-
-    let mut second = trigger(None);
-    second.sequence = Some(Sequence {
-        sequence: 7,
-        sub: 1,
-        sub_count: None,
-    });
-    let name = "4:list,0:,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,1:1,9:reminders,1:0,";
-    assert_eq!(
-        reaction_id(&second, "reminders", 0).unwrap(),
-        Uuid::from(RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()))
-    );
-    assert_ne!(reaction_id(&second, "reminders", 0).unwrap(), unsplit);
+    assert_eq!(trigger_key(&short, "reminders"), Err(UuidError::Length(15)));
 }

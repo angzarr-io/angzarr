@@ -4,19 +4,35 @@ syntax = "proto3";
 // several in order, any number, none, a continuation), a command that
 // refuses with one typed refusal and one that refuses with either of two,
 // a COMMUTATIVE command, and facts recorded, never refused. It declares
-// its anchor its state, so it takes snapshots of it (decision 14.170).
+// its state, so it takes snapshots of it (decision 14.170).
 package surface.v1;
 
 import "google/protobuf/timestamp.proto";
 import "io/angzarr/v1/options.proto";
 import "io/angzarr/v1/types.proto";
 
-message WalletState {
+message Wallet {
   option (io.angzarr.v1.component) = {
     component_name: "wallet"
-    aggregate: {aggregate: "wallet", state: "surface.v1.WalletState"}
+    aggregate: {aggregate: "wallet"}
   };
+  message Takes {
+    Open open = 1;
+    Deposit deposit = 2;
+    Withdraw withdraw = 3;
+    Sweep sweep = 4;
+    Close close = 5;
+    Note note = 6;
+    Hold hold = 7;
+    Payout payout = 8;
+    Gift gift = 9;
+  }
+  message Keeps {
+    WalletState wallet_state = 1;
+  }
+}
 
+message WalletState {
   bool open = 1;
   bool closed = 2;
   bool rewarded = 3;
@@ -31,11 +47,14 @@ message Balance {
 
 // Opening records two events, in order.
 message Open {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.WalletState"
-    emits: ["surface.v1.Opened", "surface.v1.Deposited"]
-    refuses: "surface.v1.WalletRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Opened opened = 1;
+    Deposited deposited = 2;
+  }
+  message Refuses {
+    WalletRefused wallet_refused = 1;
+  }
 
   int64 bonus = 1;
 }
@@ -43,65 +62,78 @@ message Open {
 // A deposit, then a step deciding on the balance after it: a reward, or
 // a refusal of the whole decision.
 message Deposit {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.WalletState"
-    emits: ["surface.v1.Deposited", "surface.v1.Rewarded"]
-    refuses: "surface.v1.WalletRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Deposited deposited = 1;
+    Rewarded rewarded = 2;
+  }
+  message Refuses {
+    WalletRefused wallet_refused = 1;
+  }
 
   int64 cents = 1;
 }
 
 message Withdraw {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.WalletState"
-    emits: "surface.v1.Withdrew"
-    refuses: "surface.v1.WalletRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Withdrew withdrew = 1;
+  }
+  message Refuses {
+    WalletRefused wallet_refused = 1;
+  }
 
   int64 cents = 1;
 }
 
 // The balance in pieces of at most `chunk`: any number of one event.
 message Sweep {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.WalletState"
-    emits: "surface.v1.Withdrew"
-    refuses: "surface.v1.WalletRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Withdrew withdrew = 1;
+  }
+  message Refuses {
+    WalletRefused wallet_refused = 1;
+  }
 
   int64 chunk = 1;
 }
 
 // One event, or none when the wallet is closed already.
 message Close {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.WalletState"
-    emits: "surface.v1.Closed"
-    refuses: "surface.v1.WalletRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Closed closed = 1;
+  }
+  message Refuses {
+    WalletRefused wallet_refused = 1;
+  }
 }
 
 // COMMUTATIVE: a stale Note is accepted at the head, as Noted commutes
 // with Noted.
 message Note {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.WalletState"
-    emits: "surface.v1.Noted"
-    refuses: "surface.v1.WalletRefused"
-    conflict: CONFLICT_MODE_COMMUTATIVE
-  };
+  option (io.angzarr.v1.command) = {conflict: CONFLICT_MODE_COMMUTATIVE};
+  message Emits {
+    Noted noted = 1;
+  }
+  message Refuses {
+    WalletRefused wallet_refused = 1;
+  }
 }
 
 // Refusing either of two typed refusals. Its wallet field is its root
 // (decision 14.150): a hold lands on the wallet it names, and one sent to
 // another wallet's stream is malformed.
 message Hold {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.WalletState"
-    emits: "surface.v1.Held"
-    refuses: ["surface.v1.InsufficientFunds", "surface.v1.WalletClosed"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Held held = 1;
+  }
+  message Refuses {
+    InsufficientFunds insufficient_funds = 1;
+    WalletClosed wallet_closed = 2;
+  }
 
   int64 cents = 1;
   io.angzarr.v1.UUID wallet = 2 [(io.angzarr.v1.root) = true];
@@ -109,19 +141,20 @@ message Hold {
 
 // A payout: recorded either way, as paid out or as its refusal.
 message Payout {
-  option (io.angzarr.v1.fact) = {
-    component: "surface.v1.WalletState"
-    emits: ["surface.v1.PaidOut", "surface.v1.PayoutRefused"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    PaidOut paid_out = 1;
+    PayoutRefused payout_refused = 2;
+  }
 
   int64 cents = 1;
 }
 
 message Gift {
-  option (io.angzarr.v1.fact) = {
-    component: "surface.v1.WalletState"
-    emits: "surface.v1.Deposited"
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    Deposited deposited = 1;
+  }
 
   int64 cents = 1;
 }
@@ -150,55 +183,38 @@ message InsufficientFunds {
 
 message WalletClosed {}
 
-message Opened {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-  option (io.angzarr.v1.event) = {component: "surface.v1.Lights"};
-}
+message Opened {}
 
 message Deposited {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-  option (io.angzarr.v1.event) = {component: "surface.v1.Balances"};
-
   int64 cents = 1;
   google.protobuf.Timestamp at = 2;
 }
 
 message Rewarded {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-
   int64 cents = 1;
 }
 
 message Withdrew {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-
   int64 cents = 1;
 }
 
-message Closed {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-}
+message Closed {}
 
 message Noted {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-  option (io.angzarr.v1.commutes_with) = "surface.v1.Noted";
+  message CommutesWith {
+    Noted noted = 1;
+  }
 }
 
 message Held {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-
   int64 cents = 1;
 }
 
 message PaidOut {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-
   int64 cents = 1;
 }
 
 message PayoutRefused {
-  option (io.angzarr.v1.event) = {component: "surface.v1.WalletState"};
-
   int64 cents = 1;
   int64 short = 2;
 }

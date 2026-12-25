@@ -50,9 +50,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the "order" aggregate has the default snapshot storage policy$"#,
-        |w, _| {
-            default_storage(w);
+        r#"^order "([\w-]+)" holds events at sequences 0 to (\d+), and a snapshot at sequence (\d+)$"#,
+        |w, c| {
+            events_at(w, c.arg(0), 0, c.arg(1));
+            saves_snapshot(w, c.text(0), c.arg(2));
+            done()
+        },
+    ),
+    when(r"^a snapshot of it at sequence (\d+) is saved$", |w, c| {
+        saves_snapshot(w, "order-1", c.arg(0));
+        done()
+    }),
+    then(
+        r#"^order "([\w-]+)" has exactly one snapshot, at sequence (\d+)$"#,
+        |w, c| {
+            let cover = order_named(w, c.text(0));
+            let stored = w.stored_snapshot(&cover).expect("a snapshot");
+            assert_eq!(stored.plain_sequence(), c.arg::<u64>(1));
             done()
         },
     ),
@@ -60,28 +74,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the coordinator delivers (?:an|the next) AddItem command for order "([\w-]+)"$"#,
         |w, c| Box::pin(async move { delivers_add_item(w, c.arg(0)).await }),
     ),
-    when(
-        r#"^business code answers three AddItem commands for order "([\w-]+)"$"#,
-        |w, c| Box::pin(async move { answers_three(w, c.arg(0)).await }),
-    ),
     then(
         r"^business code receives the events at sequences (\d+) (?:and|to) (\d+)$",
         |w, c| {
             receives_events(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^order "([\w-]+)" has exactly one stored snapshot$"#,
-        |w, c| {
-            one_snapshot(w, c.arg(0));
-            done()
-        },
-    ),
-    then(
-        r"^it is the state returned with the third answer$",
-        |w, _| {
-            third_answer_state(w);
             done()
         },
     ),
@@ -123,6 +119,15 @@ fn snapshot_of(
     w.snapshot(&cover, sequence, &state_type, &version);
 }
 
+/// A snapshot of `order` at `sequence`, as its registered aggregate writes one.
+fn saves_snapshot(w: &mut Coordinator, order: &str, sequence: u64) {
+    let cover = order_named(w, order);
+    let registered = w.aggregate("order");
+    let state = format!("/{}", registered.state_type);
+    let version = registered.rules_version.clone();
+    w.snapshot(&cover, sequence, &state, &version);
+}
+
 fn events_at(w: &mut Coordinator, order: String, first: u64, last: u64) {
     let cover = order_named(w, &order);
     assert!(
@@ -132,19 +137,11 @@ fn events_at(w: &mut Coordinator, order: String, first: u64, last: u64) {
     events_up_to(w, &cover, last);
 }
 
-fn default_storage(_w: &mut Coordinator) {}
-
 async fn delivers_add_item(w: &mut Coordinator, order: String) {
     let cover = order_named(w, &order);
     w.begin();
     let book = w.command(&cover, "AddItem");
     w.handle(book).await;
-}
-
-async fn answers_three(w: &mut Coordinator, order: String) {
-    for _ in 0..3 {
-        delivers_add_item(w, order.clone()).await;
-    }
 }
 
 fn receives_events(w: &mut Coordinator, first: u64, last: u64) {
@@ -153,20 +150,4 @@ fn receives_events(w: &mut Coordinator, first: u64, last: u64) {
         e.pages.iter().map(|p| p.plain_sequence()).collect()
     });
     assert_eq!(sequences, (first..=last).collect::<Vec<_>>());
-}
-
-fn one_snapshot(w: &mut Coordinator, order: String) {
-    let cover = order_named(w, &order);
-    assert!(
-        w.stored_snapshot(&cover).is_some(),
-        "the store keeps one snapshot per stream"
-    );
-}
-
-fn third_answer_state(w: &mut Coordinator) {
-    let cover = w.order();
-    let snapshot = w.stored_snapshot(&cover).expect("a snapshot stored");
-    let returned = w.business("order").returned();
-    assert_eq!(returned.len(), 3);
-    assert_eq!(snapshot.state.as_ref(), Some(&returned[2]));
 }

@@ -220,6 +220,16 @@ impl Bug {
         )))
     }
 
+    /// A bug under the handler's own `code` and `args` that answers
+    /// UNIMPLEMENTED: the code to handle the event has not been written.
+    pub fn unimplemented(code: &str, args: impl IntoIterator<Item = (String, String)>) -> Self {
+        Bug(BugRepr::Coded(CodedError::new(
+            Code::Unimplemented,
+            code,
+            args,
+        )))
+    }
+
     /// The bug `err` is, by a deliberate call: a [`CodedError`] keeps its
     /// code, args and status (it is a bug or a router key already; an
     /// undecodable payload stays ANGZARR_REASON_PAYLOAD_UNDECODABLE), and a

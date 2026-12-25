@@ -7,56 +7,63 @@ use angzarr_embedded::Letter;
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::outcomes::{named, reason_of};
+use crate::tests::outcomes::reason_of;
 use crate::tests::policy::{internal, locked};
+use crate::tests::projecting::run_inline;
 use crate::tests::world::Coordinator;
 
-/// The one dead letter kept.
+/// The dead letter of the policy the scenario declared last.
 fn the_letter(w: &Coordinator) -> Letter {
+    let policy = &w.policies.last().expect("a policy").name;
     let letters = w.letters();
-    assert_eq!(letters.len(), 1, "{letters:?}; answered {:?}", w.answers());
-    letters[0].clone()
+    let mut of_it = letters.iter().filter(|letter| letter.handler == *policy);
+    let letter = of_it.next().expect("a dead letter").clone();
+    assert_eq!(of_it.next(), None, "one: {letters:?}");
+    letter
 }
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^a policy "(\w+)" subscribed to "([\w-]+)" whose handler (?:succeeds|fails (\w+) with reason (\w+), its cause (\w+)(.*))$"#,
+        r"^a runtime whose DLQ holds these dead letters:$",
         |w, c| {
-            subscribed(
-                w,
-                c.arg(0),
-                c.arg(1),
-                c.arg(2),
-                c.arg(3),
-                c.arg(4),
-                c.arg(5),
-            );
+            let table = c.step.table.as_ref().expect("a table of dead letters");
+            let rows = table.rows[1..].to_vec();
+            Box::pin(async move {
+                for row in rows {
+                    holds(w, &row).await;
+                }
+            })
+        },
+    ),
+    // What it logs is its own: no error it answers carries it.
+    given(
+        r#"^a policy "(\w+)" that fails on every OrderCreated event with its own code (\w+) and arg (\w+) "([^"]+)", and logs "[^"]+" for itself$"#,
+        |w, c| {
+            let script = w.policy(c.text(0), "order", "inventory");
+            let mut error = internal(c.text(1));
+            error.args = [(c.arg(2), c.arg(3))].into();
+            locked(&script).fails = Some(error);
             done()
         },
     ),
-    when(
-        r#"^an OrderCreated event for "([\w-]+)" is delivered to the policy$"#,
-        |w, c| Box::pin(async move { delivered_to_policy(w, c.arg(0)).await }),
-    ),
+    when(r#"^order "([\w-]+)" records an (\w+) event$"#, |w, c| {
+        Box::pin(async move {
+            let cover = w.cover("order", c.text(0));
+            w.record(&cover, c.text(1), None).await;
+        })
+    }),
     then(
-        r#"^a dead letter is published to "angzarr\.dlq\.([\w-]+)"$"#,
+        r"^the reason of the dead letter is (\w+) with (arg .*)$",
         |w, c| {
-            published(w, c.arg(0));
+            has(reason_of(&the_letter(w)), c.text(0), c.text(1));
             done()
         },
     ),
     then(
-        r"^(?:no dead letter is published|nothing is dead-lettered for the chain's depth)$",
+        r"^nothing is dead-lettered for the chain's depth$",
         |w, _| {
             none_published(w);
-            done()
-        },
-    ),
-    then(
-        r"^the dead letter's why is the reason arm, code (\w+)(.*)$",
-        |w, c| {
-            reason_has(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -69,40 +76,22 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
 ];
 
-fn subscribed(
-    w: &mut Coordinator,
-    name: String,
-    input: String,
-    grpc: String,
-    reason: String,
-    cause: String,
-    rest: String,
-) {
-    let script = w.policy(&name, &input, "inventory");
-    if reason.is_empty() {
-        return;
+/// The dead letters a scenario starts with: each handler fails on its
+/// event for good, or cannot answer now.
+async fn holds(w: &mut Coordinator, row: &[String]) {
+    let words = |text: &str| crate::tests::policies::quoted(text);
+    let mut why = internal(&row[3]);
+    why.code = status("UNAVAILABLE");
+    let handler = &words(&row[1])[0];
+    let order = &words(&row[2])[0];
+    if row[1].starts_with("the policy") {
+        let script = w.policy(handler, "order", "inventory");
+        locked(&script).fails = Some(why);
+    } else {
+        *run_inline(w, handler, "order").every.lock().unwrap() = Some(why);
     }
-    let mut error = internal(&reason);
-    error.code = status(&grpc);
-    error.args = std::iter::once(("cause".to_string(), cause))
-        .chain(
-            named(rest.split(", and logs").next().unwrap_or_default())
-                .into_iter()
-                .map(|(name, value)| (format!("cause.{name}"), value)),
-        )
-        .collect();
-    locked(&script).fails = Some(error);
-}
-
-async fn delivered_to_policy(w: &mut Coordinator, order: String) {
-    w.begin();
-    let cover = w.cover("order", &order);
-    w.record(&cover, "OrderCreated", None).await;
-}
-
-fn published(w: &mut Coordinator, aggregate: String) {
-    assert_eq!(the_letter(w).stream.aggregate, aggregate);
-    assert!(!w.alerts().is_empty(), "alerted");
+    let cover = w.cover("order", order);
+    w.record(&cover, "OrderPlaced", None).await;
 }
 
 fn none_published(w: &mut Coordinator) {
@@ -145,10 +134,6 @@ pub(crate) fn has(diagnostic: Option<&angzarr_embedded::v1::Diagnostic>, code: &
             assert_eq!(given, &value, "{name} of {diagnostic:?}");
         }
     }
-}
-
-fn reason_has(w: &mut Coordinator, code: String, rest: String) {
-    has(reason_of(&the_letter(w)), &code, &rest);
 }
 
 fn no_text(w: &mut Coordinator, text: String) {

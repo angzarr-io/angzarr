@@ -8,12 +8,25 @@ package pyshop.v1;
 import "google/protobuf/timestamp.proto";
 import "io/angzarr/v1/options.proto";
 
-message TillState {
+message Till {
   option (io.angzarr.v1.component) = {
     component_name: "till"
     aggregate: {aggregate: "till"}
   };
+  message Takes {
+    Charge charge = 1;
+    Refund refund = 2;
+    Settle settle = 3;
+    Open open = 4;
+    Close close = 5;
+    CashCounted cash_counted = 6;
+  }
+  message Keeps {
+    TillState till_state = 1;
+  }
+}
 
+message TillState {
   int64 balance = 1;
   map<string, Drawer> drawers = 2;
   map<string, int64> floats = 3;
@@ -26,75 +39,77 @@ enum Drawer {
 
 // Two refusals: the till's codes, and the card's own.
 message Charge {
-  option (io.angzarr.v1.command) = {
-    component: "pyshop.v1.TillState"
-    emits: "pyshop.v1.Charged"
-    refuses: "pyshop.v1.TillRefused"
-    refuses: "pyshop.v1.CardDeclined"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Charged charged = 1;
+  }
+  message Refuses {
+    TillRefused till_refused = 1;
+    CardDeclined card_declined = 2;
+  }
 
   int64 amount = 1;
 }
 
 // A repeat charges nothing.
 message Refund {
-  option (io.angzarr.v1.command) = {
-    component: "pyshop.v1.TillState"
-    emits: "pyshop.v1.Refunded"
-    refuses: "pyshop.v1.TillRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Refunded refunded = 1;
+  }
+  message Refuses {
+    TillRefused till_refused = 1;
+  }
 
   int64 amount = 1;
 }
 
 // Any number of either.
 message Settle {
-  option (io.angzarr.v1.command) = {
-    component: "pyshop.v1.TillState"
-    emits: "pyshop.v1.Charged"
-    emits: "pyshop.v1.Refunded"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Charged charged = 1;
+    Refunded refunded = 2;
+  }
 }
 
 // Both, in order.
 message Open {
-  option (io.angzarr.v1.command) = {
-    component: "pyshop.v1.TillState"
-    emits: "pyshop.v1.Charged"
-    emits: "pyshop.v1.Refunded"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Charged charged = 1;
+    Refunded refunded = 2;
+  }
 }
 
 // Both, or nothing; refused when the count is off.
 message Close {
-  option (io.angzarr.v1.command) = {
-    component: "pyshop.v1.TillState"
-    emits: "pyshop.v1.Charged"
-    emits: "pyshop.v1.Refunded"
-    refuses: "pyshop.v1.Unbalanced"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Charged charged = 1;
+    Refunded refunded = 2;
+  }
+  message Refuses {
+    Unbalanced unbalanced = 1;
+  }
 }
 
 // A fact: recorded as received, flagged by the event it emits.
 message CashCounted {
-  option (io.angzarr.v1.fact) = {
-    component: "pyshop.v1.TillState"
-    emits: "pyshop.v1.Refunded"
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    Refunded refunded = 1;
+  }
 
   int64 counted = 1;
 }
 
 message Charged {
-  option (io.angzarr.v1.event) = {component: "pyshop.v1.TillState"};
-
   int64 amount = 1;
   google.protobuf.Timestamp at = 2;
 }
 
 message Refunded {
-  option (io.angzarr.v1.event) = {component: "pyshop.v1.TillState"};
-
   int64 amount = 1;
 }
 

@@ -4,25 +4,28 @@ syntax = "proto3";
 package wire.v1;
 import "io/angzarr/v1/options.proto";
 
-message VaultState {
+message Vault {
   option (io.angzarr.v1.component) = {
     component_name: "vault"
     aggregate: {aggregate: "vault"}
   };
+  message Takes {
+    Store store = 1;
+  }
 }
 
 message Store {
-  option (io.angzarr.v1.command) = {
-    component: "wire.v1.VaultState"
-    emits: "wire.v1.Stored"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Stored stored = 1;
+  }
+
   bytes blob = 1;
   optional bytes maybe = 2;
   repeated bytes many = 3;
 }
 
 message Stored {
-  option (io.angzarr.v1.event) = {component: "wire.v1.VaultState"};
   map<string, int32> index = 1;
   int32 count = 2;
 }

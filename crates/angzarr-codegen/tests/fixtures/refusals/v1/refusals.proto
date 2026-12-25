@@ -7,25 +7,36 @@ syntax = "proto3";
 package refusals.v1;
 import "io/angzarr/v1/options.proto";
 
-message SeatState {
+message Seat {
   option (io.angzarr.v1.component) = {
     component_name: "seats"
     aggregate: {aggregate: "seats"}
   };
+  message Takes {
+    PlaceBet place_bet = 1;
+  }
+  message Keeps {
+    SeatState seat_state = 1;
+  }
+}
+
+message SeatState {
   int64 stack = 1;
 }
 
 message PlaceBet {
-  option (io.angzarr.v1.command) = {
-    component: "refusals.v1.SeatState"
-    emits: "refusals.v1.BetPlaced"
-    refuses: "refusals.v1.BetRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    BetPlaced bet_placed = 1;
+  }
+  message Refuses {
+    BetRefused bet_refused = 1;
+  }
+
   int64 amount = 1;
 }
 
 message BetPlaced {
-  option (io.angzarr.v1.event) = {component: "refusals.v1.SeatState"};
   int64 amount = 1;
 }
 

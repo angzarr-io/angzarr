@@ -28,18 +28,13 @@ use prost_build::{Config, Method, Service, ServiceGenerator};
 
 /// The calls an implementation may leave out, by service: the spec makes each
 /// conditional on what the component is or declares. A refusal callback is
-/// optional; an idempotent reactor is never asked its verdict; only a projector
-/// declaring `keeps_position` is asked about it.
-const CONDITIONAL: [(&str, &[&str]); 4] = [
+/// optional; an idempotent reactor is never asked its verdict.
+const CONDITIONAL: [(&str, &[&str]); 3] = [
     ("io.angzarr.component.v1.CommandHandlerService", &["Handle"]),
     ("io.angzarr.component.v1.PolicyService", &["HandleRefusal"]),
     (
         "io.angzarr.component.v1.ReactorService",
         &["Verdict", "HandleRefusal"],
-    ),
-    (
-        "io.angzarr.component.v1.ProjectorService",
-        &["Positions", "ListPositions", "Clear", "Advance"],
     ),
 ];
 

@@ -2,15 +2,16 @@
 //! refused. "The protos are linted" is `angzarr lint app`'s reading of
 //! them (`angzarr_codegen::warnings`): a declaration the contract forbids
 //! refused, its exit status non-zero, and its warnings, which leave the
-//! status 0; the tier's warning labels (`ANZ100`) are the crate's codes
+//! status 0; the tier's warning labels (`ANZ102`) are the crate's codes
 //! ([`coded`]). Generating the component's descriptor is the `descriptors`
 //! the build writes.
 
-use angzarr_codegen::{CodegenError, MarkupError, Warning};
+use angzarr_codegen::{CodegenError, Warning};
 use angzarr_proto::v1::component_descriptor::Kind;
 use coded_diagnostic::Diagnostic as _;
 use cucumber::{then, when};
 
+use crate::spec::declarations::quoted;
 use crate::spec::protos::full;
 use crate::spec::world::Generator;
 
@@ -70,12 +71,11 @@ fn warns_of(warning: &Warning, name: &str) -> bool {
         .any(|a| names_in(&a, &full) || names_in(&a, name))
 }
 
-/// The cli's warning for the condition the tier labels `label` (`ANZ100`),
+/// The cli's warning for the condition the tier labels `label` (`ANZ102`),
 /// by its variant.
 fn coded(label: &str) -> fn(&Warning) -> bool {
     match label {
-        "ANZ100" => |w| matches!(w, Warning::UnappliedEmit { .. }),
-        "ANZ102" => |w| matches!(w, Warning::UnproducedSource { .. }),
+        "ANZ102" => |w| matches!(w, Warning::EventElsewhere { .. }),
         "ANZ103" => |w| matches!(w, Warning::Idle { .. }),
         other => panic!("no cli code for the tier's {other}"),
     }
@@ -93,7 +93,7 @@ fn assert_warned(w: &Generator, is: fn(&Warning) -> bool, component: &str, rest:
     assert!(found, "no warning for {component}{rest}: {:?}", w.warnings);
 }
 
-#[then(regex = r#"^lint reports warning (ANZ\d+) naming (?:command )?"([^"]+)"(.*)$"#)]
+#[then(regex = r#"^lint reports warning (ANZ\d+) naming "([^"]+)"(.*)$"#)]
 fn warning_naming(w: &mut Generator, label: String, name: String, rest: String) {
     assert_warned(w, coded(&label), &name, &rest);
 }
@@ -134,73 +134,33 @@ fn warning_cycle(w: &mut Generator, named: String) {
     assert!(warned, "no warning of the cycle {cycle}: {:?}", w.warnings);
 }
 
-/// The one-sided pair's error carries the declaration to add, exactly.
-#[then(regex = r#"^the error gives the declaration to add to "([^"]+)": (option .+;)$"#)]
-fn gives_declaration(w: &mut Generator, other: String, declaration: String) {
-    match w.refused() {
-        CodegenError::Markup(MarkupError::CommutingOneSided {
-            other: o,
-            declaration: d,
-            ..
-        }) => {
-            assert_eq!(*o, full(&other));
-            assert_eq!(*d, declaration);
-        }
-        error => panic!("{error:?} is not a one-sided pair"),
-    }
-}
-
 #[then("lint exits with a non-zero status")]
 fn non_zero(w: &mut Generator) {
     let _ = w.refused();
 }
 
 /// The refusal is the one the scenario describes: refused under its spec
-/// key (decision 14.157), naming each declaration the scenario quotes.
-#[then(
-    regex = r#"^lint reports an error with reason ([A-Z_]+) naming (?:the component_name |the refuses type )?"([^"]+)"(.*)$"#
-)]
-fn error_naming(w: &mut Generator, key: String, name: String, rest: String) {
-    let named = w.named(&name);
+/// key (decision 14.157) where the scenario names one, naming each
+/// declaration that the scenario quotes.
+#[then(regex = r#"^lint reports an error(?: with reason ([A-Z_]+))? naming (.+)$"#)]
+fn error_naming(w: &mut Generator, key: String, naming: String) {
     let error = w.refused();
-    assert_eq!(error.code(), key, "{error:?}");
-    assert!(
-        names(error, &named) || names(error, &name),
-        "{error:?} names no {name}"
-    );
-    for quoted in rest.split('"').skip(1).step_by(2) {
-        let named = w.named(quoted);
+    if !key.is_empty() {
+        assert_eq!(error.code(), key, "{error:?}");
+    }
+    for name in quoted(&naming) {
+        let named = w.named(&name);
         assert!(
-            names(error, &named) || names(error, quoted),
-            "{error:?} names no {quoted}"
+            names(error, &named) || names(error, &name),
+            "{error:?} names no {name}"
         );
     }
 }
 
-#[then(
-    regex = r#"^generation warns that consumer "([^"]+)" of "([^"]+)" is outside this generation and was skipped$"#
-)]
-fn warns_skipped(w: &mut Generator, consumer: String, event: String) {
-    let _ = w.generated();
-    let found = w.warnings.iter().any(|warning| {
-        matches!(warning, Warning::ConsumerSkipped { .. })
-            && warns_of(warning, &consumer)
-            && warns_of(warning, &event)
-    });
-    assert!(found, "no warning of {consumer}: {:?}", w.warnings);
-}
-
-#[then("no handler is generated for that entry")]
-fn no_handler(w: &mut Generator) {
-    // The consumer is no component of the generation: nothing is made for
-    // it (the Rust handlers themselves are the output generators').
-    let made = &w.generated().descriptors;
-    assert!(made.iter().all(|d| !d.component.contains("ShippingPolicy")));
-}
-
-#[then("generation exits with status 0")]
-fn generation_zero(w: &mut Generator) {
-    let _ = w.generated();
+#[then(regex = r#"^it reports nothing of "([^"]+)"$"#)]
+fn reports_nothing_of(w: &mut Generator, name: String) {
+    let error = w.refused();
+    assert!(!names(error, &name), "{error:?}");
 }
 
 #[then(regex = r#"^lint reports no error for "([^"]+)"$"#)]
@@ -255,17 +215,27 @@ fn only_policy(w: &mut Generator) {
 fn arm_is_set(w: &mut Generator, wanted: String, carrying: String) {
     let kind = w.descriptor().kind;
     assert_eq!(arm(&kind), wanted);
-    // A state is carried only where one is declared (decision 14.170):
-    // the rows name it where they expect it.
-    let state = |state: &Option<angzarr_proto::v1::StateDescriptor>| {
-        state.is_some() == carrying.contains("state")
-    };
-    let carried = match kind {
-        Some(Kind::Aggregate(a)) => !a.aggregate.is_empty() && state(&a.state),
-        Some(Kind::Projector(_)) => carrying == "input_aggregates only",
+    let named = quoted(&carrying);
+    match kind {
+        Some(Kind::Aggregate(a)) => {
+            assert_eq!(carrying, "aggregate name");
+            assert_eq!((a.aggregate.as_str(), a.state), ("order", None));
+        }
+        Some(Kind::Projector(p)) => {
+            assert_eq!(p.input_aggregates, named);
+            assert_eq!(p.state, None);
+        }
+        Some(Kind::Reactor(r)) => {
+            let [aggregate, sends, state] = named.as_slice() else {
+                panic!("a row of three names, not {carrying}");
+            };
+            assert_eq!(r.input_aggregates, std::slice::from_ref(aggregate));
+            assert_eq!(r.sends, std::slice::from_ref(sends));
+            assert!(r.idempotent);
+            assert_eq!(r.state.map(|s| s.type_name).as_ref(), Some(state));
+        }
         other => panic!("{other:?}"),
-    };
-    assert!(carried, "{wanted} does not carry {carrying}");
+    }
 }
 
 #[then("no other kind arm is set")]
@@ -289,12 +259,12 @@ fn policy_arm(w: &Generator) -> angzarr_proto::v1::PolicyDescriptor {
 }
 
 #[then(
-    regex = r#"^the descriptor's policy arm carries input_aggregates "([\w-]+)" and sends "([^"]+)"$"#
+    regex = r#"^the descriptor's policy arm carries input_aggregates "([\w-]+)" and sends (.+)$"#
 )]
 fn policy_arm_carries(w: &mut Generator, source: String, sends: String) {
     let policy = policy_arm(w);
     assert_eq!(policy.input_aggregates, [source]);
-    assert_eq!(policy.sends, [full(&sends)]);
+    assert_eq!(policy.sends, quoted(&sends));
 }
 
 pub(crate) fn aggregate_arm_of(w: &Generator) -> angzarr_proto::v1::AggregateDescriptor {

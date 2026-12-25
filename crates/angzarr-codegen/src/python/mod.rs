@@ -50,7 +50,7 @@ use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
 use crate::common::{Arm, local_name, returnable, sent, snake, wire_name};
 use crate::error::{CodegenError, ProtoError, UseError};
-use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input};
+use crate::model::{self, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
 use dispatch::dispatch;
 use domain::domain_py;
@@ -203,8 +203,9 @@ pub fn scaffold_python(
     app: &PythonApp,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let pool = model::pool_components(descriptor_set)?;
-    let components: Vec<Component> = model::components(descriptor_set, files, ALL_KINDS)?
+    let components: Vec<Component> = model::components(descriptor_set, files)?
         .into_iter()
+        .filter(|c| c.kind != ComponentKind::Reactor)
         .filter(|c| c.aggregate == app.aggregate || c.component_name == app.aggregate)
         .collect();
     if components.is_empty() {
@@ -282,7 +283,7 @@ impl<'a> Project<'a> {
     /// A file of the project, of `unit`'s component.
     fn file(&self, unit: &Unit, path: String, source: String, owner: Owner) -> ScaffoldFile {
         ScaffoldFile::new(
-            unit.component.anchor.full_name().to_string(),
+            unit.component.marker.full_name().to_string(),
             path,
             source,
             owner,
@@ -365,7 +366,7 @@ impl<'a> Project<'a> {
     /// plain types and its dispatch.
     fn unit_files(&self, unit: &Unit) -> Vec<ScaffoldFile> {
         let (app, src, gen_dir) = (self.app, &self.src, &self.gen_dir);
-        let dir = module_dir(&unit.component.anchor);
+        let dir = module_dir(&unit.component.marker);
         let stem = snake(&unit.component.name);
         let file =
             |path: String, source: String, owner: Owner| self.file(unit, path, source, owner);
@@ -402,7 +403,7 @@ impl<'a> Project<'a> {
         for unit in self.units {
             let mut path = GEN.to_string();
             packages.insert(path.clone());
-            for part in module_dir(&unit.component.anchor).split('/') {
+            for part in module_dir(&unit.component.marker).split('/') {
                 path = format!("{path}/{part}");
                 packages.insert(path.clone());
             }
@@ -425,7 +426,17 @@ impl<'a> Project<'a> {
 /// `component` with what its kind needs beside it, from the descriptor set's
 /// `pool`: what a policy sends, exactly its `sends` (decision 14.126), and,
 /// when a command it sends can refuse, its refusal path; a projector's sources.
+/// Refused: a policy that sends what the client has no output for.
 fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
+    let delete = component.deletes().then_some(model::DELETE_STREAM);
+    let unaddressed = component.shared.iter().map(MessageDescriptor::full_name);
+    if let Some(sends) = unaddressed.chain(delete).next() {
+        return Err(UseError::PythonUnsendable {
+            component: component.marker.full_name().to_string(),
+            sends: sends.to_string(),
+        }
+        .into());
+    }
     let first_target = match component.kind {
         ComponentKind::Policy => (sent(&component, pool).next())
             .map_or(String::new(), |(target, _)| target.aggregate.clone()),
@@ -439,7 +450,7 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
             // The pinned client hands its callback a typed refusal alone.
             RefusalPath::of(returnable(&component, pool).filter(|i| !i.refuses.is_empty())),
         ),
-        ComponentKind::Aggregate | ComponentKind::Projector => (Vec::new(), None),
+        _ => (Vec::new(), None),
     };
     let mut commands: Vec<MessageDescriptor> = Vec::new();
     let mut sent_facts: Vec<MessageDescriptor> = Vec::new();
@@ -485,8 +496,9 @@ fn aggregate_inputs(pool: &[Component]) -> impl Iterator<Item = &Input> {
 fn served(app: &PythonApp, unit: &Unit) -> String {
     match unit.kind() {
         ComponentKind::Aggregate => format!("the {} aggregate", app.aggregate),
-        ComponentKind::Policy => format!("the {} policy", unit.name),
         ComponentKind::Projector => format!("the {} projector", unit.name),
+        ComponentKind::Policy => format!("the {} policy", unit.name),
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
     }
 }
 
@@ -544,7 +556,7 @@ fn relative_module(from: &[String], module: &[String]) -> String {
 
 /// The package a unit's dispatch is in, by its parts under `_gen`.
 fn dispatch_package(unit: &Unit) -> Vec<String> {
-    module_dir(&unit.component.anchor)
+    module_dir(&unit.component.marker)
         .split('/')
         .filter(|p| !p.is_empty())
         .map(str::to_string)
@@ -565,13 +577,10 @@ fn alias(message: &MessageDescriptor) -> String {
 /// The messages the plain types start from: an aggregate's state, inputs,
 /// what they emit and refuse, and its events; a policy's events; an event
 /// handler's commands and facts it sends and the refusals its callback is
-/// handed; a projector's projection and its events.
+/// handed; a projector's projection, if its proto keeps one, and its events.
 fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
     let component = &unit.component;
-    let mut roots = Vec::new();
-    if component.kind != ComponentKind::Policy {
-        roots.push(component.fold().clone());
-    }
+    let mut roots: Vec<MessageDescriptor> = component.state.iter().cloned().collect();
     for input in &component.inputs {
         roots.push(input.message.clone());
         roots.extend(input.emits.iter().cloned());

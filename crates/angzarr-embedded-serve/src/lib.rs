@@ -1,6 +1,6 @@
 //! Serves an embedded kernel over the coordinator edges:
 //! angzarr-coordinator-grpc's `CommandHandlerCoordinatorService` (`Handle`,
-//! `HandleSync`, `Record`, `RecordSync`), `EditionAdminService` (UNIMPLEMENTED),
+//! `HandleSync`, `Record`, `RecordSync`),
 //! `EventQueryService` (`GetEvents`, `ListStreams`) and `EventStreamService`
 //! (`Subscribe`), behind the application's [`Gate`], over angzarr-embedded's
 //! kernel and its store.
@@ -18,7 +18,7 @@
 //!   aggregate as far as the [`Exposure`] it is given says: the App's.
 //! - [`coded`]: a kernel failure as the edge answers it.
 //! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
-//!   command-handler, edition-admin, event-query and event-stream services
+//!   command-handler, event-query and event-stream services
 //!   to a [`Server`].
 //!
 //! Its dependencies, each with why, are in its Cargo.toml:
@@ -81,7 +81,7 @@ pub fn edge<C, Q, G: Gate>(
     )
 }
 
-/// `server`, serving `edge` as the command-handler, edition-admin,
+/// `server`, serving `edge` as the command-handler,
 /// event-query and event-stream services on every listener.
 pub fn serve<C, Q, G>(server: Server, edge: Edge<C, Q, G>) -> Server
 where

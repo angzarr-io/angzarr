@@ -14,7 +14,7 @@ pub mod adapters {
     };
     #[allow(unused_imports)]
     use crate::domain::*;
-    /// `kinds.v1.LedgerState`, delegating to `crate::domain::Ledger` on its implementation, `crate::default_ledger::DefaultLedger` unless another is named.
+    /// `kinds.v1.Ledger`, delegating to `crate::domain::Ledger` on its implementation, `crate::default_ledger::DefaultLedger` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Ledger<I: crate::domain::Ledger = crate::default_ledger::DefaultLedger>(
         pub I,
@@ -415,16 +415,7 @@ pub mod adapters {
         }
     }
     impl<I: crate::domain::Ledger> ::angzarr_embedded::State for Ledger<I> {
-        type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
-        fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
-            ::angzarr_embedded::markup::snapshot_wire(self)
-        }
-        fn restore(
-            &mut self,
-            anchor: Self::Anchor,
-        ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
-            ::angzarr_embedded::markup::restore_wire(self, anchor)
-        }
+        type Anchor = ();
     }
     impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<Post>
     for Ledger<I> {}
@@ -444,11 +435,7 @@ pub mod adapters {
     for Ledger<I> {}
     impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Ingests<Swept>
     for Ledger<I> {}
-    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
-    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Snapshots for Ledger<I> {
-        type Anchor = crate::domain::LedgerState;
-    }
-    /// `kinds.v1.AuditState`, delegating to `crate::domain::Audit` on its implementation, `crate::default_audit::DefaultAudit` unless another is named.
+    /// `kinds.v1.Audit`, delegating to `crate::domain::Audit` on its implementation, `crate::default_audit::DefaultAudit` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Audit<I: crate::domain::Audit = crate::default_audit::DefaultAudit>(
         pub I,
@@ -530,23 +517,10 @@ pub mod adapters {
         }
     }
     impl<I: crate::domain::Audit> ::angzarr_embedded::State for Audit<I> {
-        type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
-        fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
-            ::angzarr_embedded::markup::snapshot_wire(self)
-        }
-        fn restore(
-            &mut self,
-            anchor: Self::Anchor,
-        ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
-            ::angzarr_embedded::markup::restore_wire(self, anchor)
-        }
+        type Anchor = ();
     }
     impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Decides<RunAudit>
     for Audit<I> {}
-    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
-    impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Snapshots for Audit<I> {
-        type Anchor = crate::domain::AuditState;
-    }
     /// `kinds.v1.LedgerView`, delegating to `crate::domain::LedgerView` on its implementation, `crate::default_ledger_view::DefaultLedgerView` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct LedgerView<
@@ -571,6 +545,22 @@ pub mod adapters {
             ctx: &ProjectionContext,
         ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::LedgerView::audited(&mut self.0, event, ctx)
+                .await
+                .map_err(Into::into)
+        }
+        async fn stream_deleted(
+            &mut self,
+            ctx: &ProjectionContext,
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
+            crate::domain::LedgerView::stream_deleted(&mut self.0, ctx)
+                .await
+                .map_err(Into::into)
+        }
+        async fn stream_ended(
+            &mut self,
+            ctx: &ProjectionContext,
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
+            crate::domain::LedgerView::stream_ended(&mut self.0, ctx)
                 .await
                 .map_err(Into::into)
         }
@@ -620,7 +610,24 @@ pub mod adapters {
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::core::option::Option::Some(
+                    ::angzarr_embedded::markup::projecting(async move {
+                        Self::stream_deleted(self, ctx).await
+                    }),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::core::option::Option::Some(
+                    ::angzarr_embedded::markup::projecting(async move {
+                        Self::stream_ended(self, ctx).await
+                    }),
+                );
+            }
             ::core::option::Option::None
         }
     }
@@ -646,6 +653,22 @@ pub mod adapters {
             ctx: &ProjectionContext,
         ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::Tally::noted(&mut self.0, event, ctx)
+                .await
+                .map_err(Into::into)
+        }
+        async fn stream_deleted(
+            &mut self,
+            ctx: &ProjectionContext,
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
+            crate::domain::Tally::stream_deleted(&mut self.0, ctx)
+                .await
+                .map_err(Into::into)
+        }
+        async fn stream_ended(
+            &mut self,
+            ctx: &ProjectionContext,
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
+            crate::domain::Tally::stream_ended(&mut self.0, ctx)
                 .await
                 .map_err(Into::into)
         }
@@ -695,7 +718,24 @@ pub mod adapters {
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::core::option::Option::Some(
+                    ::angzarr_embedded::markup::projecting(async move {
+                        Self::stream_deleted(self, ctx).await
+                    }),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::core::option::Option::Some(
+                    ::angzarr_embedded::markup::projecting(async move {
+                        Self::stream_ended(self, ctx).await
+                    }),
+                );
+            }
             ::core::option::Option::None
         }
     }
@@ -715,6 +755,18 @@ pub mod adapters {
             ctx: &PolicyContext,
         ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
             crate::domain::LedgerAuditPolicy::noted(&self.0, event, ctx)
+        }
+        fn stream_deleted(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
+            crate::domain::LedgerAuditPolicy::stream_deleted(&self.0, ctx)
+        }
+        fn stream_ended(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
+            crate::domain::LedgerAuditPolicy::stream_ended(&self.0, ctx)
         }
         fn refused(
             &self,
@@ -765,7 +817,22 @@ pub mod adapters {
                     );
                 }
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_deleted(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_ended(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
             ::core::result::Result::Ok(::core::option::Option::None)
         }
     }

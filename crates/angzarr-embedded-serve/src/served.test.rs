@@ -152,6 +152,7 @@ fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
                 type_name: ARRIVE.to_string(),
                 emits: vec![ARRIVED.to_string()],
                 root: None,
+                id_parts: Vec::new(),
             }],
         })),
     }
@@ -165,9 +166,7 @@ fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: aggregates.iter().map(|a| a.to_string()).collect(),
-            accepts_resequenced: false,
-            keeps_position: false,
-            per_call: 0,
+            state: None,
         })),
     }
 }
@@ -347,18 +346,18 @@ async fn a_decision_with_no_events_answers_the_addressed_stream_empty() {
     assert_eq!(answered.events, Some(empty));
 }
 
-/// The projectors `projections` name, in order.
-fn projectors(projections: &[angzarr_embedded::v1::Projection]) -> Vec<&str> {
-    projections.iter().map(|p| p.projector.as_str()).collect()
+/// The projectors `results` name, in order.
+fn projectors(results: &[angzarr_embedded::v1::HandlerResult]) -> Vec<&str> {
+    results.iter().map(|one| one.handler.as_str()).collect()
 }
 
 /// Why: HandleSync is served (decision 14.121): handled as Handle, and
 /// answered once each named projector has projected the events, one
-/// projection per name (a name listed twice waited for once); a refused
+/// result per name (a name listed twice waited for once); a refused
 /// command waits for nothing; naming none is INVALID_ARGUMENT
 /// ANGZARR_REASON_SYNC_NO_HANDLERS before anything runs (14.107).
 #[tokio::test(flavor = "multi_thread")]
-async fn handle_sync_answers_the_named_projectors_projections() {
+async fn handle_sync_answers_the_named_projectors_results() {
     let app = table_app(MemoryStore::new()).await;
     let (served, _) = served(Arc::clone(&app));
     let twice = vec![SUMMARY.to_string(), SUMMARY.to_string()];
@@ -370,7 +369,7 @@ async fn handle_sync_answers_the_named_projectors_projections() {
     assert_eq!(synced.answered.delivery, DeliveryOutcome::Applied);
     let events = synced.answered.events.expect("the stream's events");
     assert_eq!(types(&events.pages), [any(SEATED).type_url]);
-    assert_eq!(projectors(&synced.projections), [SUMMARY]);
+    assert_eq!(projectors(&synced.results), [SUMMARY]);
 
     let refused = served.handle_sync(command(2, OVERFILL), twice).await;
     assert_eq!(refused.expect("answered"), Answer::Refused(any(TABLE_FULL)));
@@ -383,9 +382,9 @@ async fn handle_sync_answers_the_named_projectors_projections() {
 }
 
 /// Why: RecordSync is served: recorded as Record, and answered with the
-/// named projectors' projections.
+/// named projectors' results.
 #[tokio::test(flavor = "multi_thread")]
-async fn record_sync_answers_the_named_projectors_projections() {
+async fn record_sync_answers_the_named_projectors_results() {
     let app = table_app(MemoryStore::new()).await;
     let (served, _) = served(Arc::clone(&app));
     let synced = served
@@ -395,5 +394,5 @@ async fn record_sync_answers_the_named_projectors_projections() {
     assert_eq!(synced.answered.delivery, DeliveryOutcome::Applied);
     let events = synced.answered.events.expect("the stream's events");
     assert_eq!(types(&events.pages), [any(ARRIVED).type_url]);
-    assert_eq!(projectors(&synced.projections), [SUMMARY]);
+    assert_eq!(projectors(&synced.results), [SUMMARY]);
 }

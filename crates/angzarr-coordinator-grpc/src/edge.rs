@@ -130,9 +130,8 @@ impl crate::Server {
 
 #[cfg(all(feature = "commands", feature = "reads"))]
 impl crate::Server {
-    /// Serve `edge` as the command-handler coordinator service, the
-    /// event-query service and the edition-admin service, on every
-    /// listener.
+    /// Serve `edge` as the command-handler coordinator service and the
+    /// event-query service, on every listener.
     pub fn add_edge<C, R, G>(self, edge: Edge<C, R, G>) -> crate::Server
     where
         C: angzarr_coordinator::Commands + angzarr_coordinator::Served + 'static,
@@ -140,10 +139,8 @@ impl crate::Server {
         G: Gate + 'static,
     {
         use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
-        use angzarr_proto_transport_distributed::v1::edition_admin_service_server::EditionAdminServiceServer;
         use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryServiceServer;
         self.add_service(CommandHandlerCoordinatorServiceServer::new(edge.clone()))
-            .add_service(EditionAdminServiceServer::new(edge.clone()))
             .add_service(EventQueryServiceServer::new(edge))
     }
 }

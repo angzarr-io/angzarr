@@ -21,7 +21,8 @@ use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, opened, registry, slice, AccountCmd, Edit};
-use crate::v1::{CommandBook, DeliveryOutcome, Projection};
+use crate::v1::handler_result::Outcome;
+use crate::v1::{AlreadyHandled, CommandBook, DeliveryOutcome, HandlerAnswer, HandlerResult};
 use crate::{
     DeadlinePassed, Failure, Kernel, KernelError, Payload, Recovery, Registry,
     DEFAULT_SYNC_DEADLINE,
@@ -143,8 +144,8 @@ impl angzarr_router::cpb::ProjectorService for View {
             let count = sequences.len();
             self.seen.lock().unwrap().extend(sequences);
             Ok(cpb::ProjectResponse {
-                projection: Some(counted(self.name, count)),
-                preview: None,
+                state: Some(counted(self.name, count)),
+                ..cpb::ProjectResponse::default()
             })
         })
     }
@@ -156,13 +157,20 @@ impl crate::toys::Named for View {
     }
 }
 
-/// The projection `view` answers for the account's deposit at sequence 2.
-fn deposit_projection(name: &str) -> Projection {
-    Projection {
-        cover: Some(cover("account", 1)),
-        projector: name.to_string(),
-        next_sequence: Some(crate::v1::Sequence::at(3)),
-        projection: Some(counted(name, 1)),
+/// The result of the projector `name` handed the account's deposit alone.
+fn deposit_projection(name: &str) -> HandlerResult {
+    let answer = HandlerAnswer {
+        state: Some(counted(name, 1)),
+        ..HandlerAnswer::default()
+    };
+    result(name, Outcome::Answered(answer))
+}
+
+/// The projector `name`'s result `outcome`.
+fn result(name: &str, outcome: Outcome) -> HandlerResult {
+    HandlerResult {
+        handler: name.to_string(),
+        outcome: Some(outcome),
     }
 }
 
@@ -277,7 +285,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     assert_eq!(books.len(), 1);
     assert_eq!(books[0].cover, Some(cover("account", 1)));
     assert_eq!(books[0].pages.len(), 1);
-    assert_eq!(synced.projections, [deposit_projection("balances")]);
+    assert_eq!(synced.results, [deposit_projection("balances")]);
     assert_eq!(
         timer.asked(),
         [DEFAULT_SYNC_DEADLINE],
@@ -300,13 +308,9 @@ fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_on
         .unwrap()
         .accepted()
         .expect("accepted");
-    let answered: Vec<_> = (synced.projections.iter())
-        .map(|one| (one.projector.as_str(), one.next_sequence))
-        .collect();
-    let next = Some(crate::v1::Sequence::at(3));
     assert_eq!(
-        answered,
-        [("balances", next), ("audit", next)],
+        synced.results,
+        [deposit_projection("balances"), deposit_projection("audit")],
         "in the order first named, not registered"
     );
     assert_eq!(balances.seen(), [2], "projected once");
@@ -327,7 +331,7 @@ fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
         .unwrap()
         .accepted()
         .expect("accepted");
-    assert_eq!(synced.projections, [deposit_projection("balances")]);
+    assert_eq!(synced.results, [deposit_projection("balances")]);
     assert_eq!(other.seen(), [2], "run, as every registered one is");
 }
 
@@ -364,14 +368,14 @@ fn a_duplicate_redelivery_answers_the_same_events_and_a_projection_covering_them
         first.handled.books(),
         "the same events"
     );
-    assert_eq!(first.projections, [deposit_projection("balances")]);
+    assert_eq!(first.results, [deposit_projection("balances")]);
     assert_eq!(
-        again.projections,
-        [Projection {
-            projection: None,
-            ..deposit_projection("balances")
-        }],
-        "covering the events by position, with no answer"
+        again.results,
+        [result(
+            "balances",
+            Outcome::AlreadyHandled(AlreadyHandled {})
+        )],
+        "past the events by position, with no answer"
     );
     assert_eq!(view.seen(), [2], "never handed the command's events again");
     assert_eq!(
@@ -567,7 +571,7 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
         .accepted()
         .expect("accepted");
     assert_eq!(again.handled.delivery(), DeliveryOutcome::Duplicate);
-    assert_eq!(again.projections, [deposit_projection("balances")]);
+    assert_eq!(again.results, [deposit_projection("balances")]);
     assert_eq!(view.seen(), [2]);
     assert_eq!(account_sequences(&store), [0, 1, 2]);
     assert_eq!(crate::toys::letters(&store), [], "handled");
@@ -633,7 +637,7 @@ fn a_failure_met_outside_a_named_projectors_run_fails_the_call() {
     let unupcast = Report::new("toy-not-upcast");
     let mut waited = super::Waited::new(named.clone(), None, &timer);
     waited.fail("balances", &book, unupcast.clone());
-    let alone = waited.finish(&stream).err();
+    let alone = waited.finish().err();
     assert_eq!(alone, Some(failed("balances", unupcast.clone())), "alone");
 
     let down = || crate::StoreError::transient(angzarr_ports::Cause::new("toy-down", []));
@@ -643,7 +647,7 @@ fn a_failure_met_outside_a_named_projectors_run_fails_the_call() {
     let answered = waited.unread("statements", &book, down());
     assert_eq!(answered, Report::of(&failed("statements", stored.clone())));
     waited.fail("audit", &book, unupcast);
-    let kept = waited.finish(&stream).err();
+    let kept = waited.finish().err();
     assert_eq!(kept, Some(failed("statements", stored)), "the store's");
 }
 
@@ -669,7 +673,7 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
         panic!("answered once the projector applied");
     };
     assert_eq!(
-        answered.unwrap().accepted().expect("accepted").projections,
+        answered.unwrap().accepted().expect("accepted").results,
         [deposit_projection("balances")]
     );
     assert_eq!(timer.asked(), [] as [Duration; 0], "no timer at all");
@@ -719,13 +723,11 @@ fn a_decision_that_records_nothing_answers_an_empty_projection_for_each_name() {
     assert_eq!(synced.handled.delivery(), DeliveryOutcome::Applied);
     assert_eq!(synced.handled.books(), []);
     assert_eq!(
-        synced.projections,
-        [Projection {
-            cover: Some(cover("account", 1)),
-            projector: "balances".to_string(),
-            next_sequence: Some(crate::v1::Sequence::at(0)),
-            projection: None,
-        }]
+        synced.results,
+        [result(
+            "balances",
+            Outcome::Answered(HandlerAnswer::default())
+        )]
     );
     assert_eq!(view.seen(), [] as [u64; 0], "handed nothing");
 }
@@ -744,7 +746,7 @@ fn handle_sync_is_a_send_future_over_a_send_store() {
         .unwrap()
         .accepted()
         .expect("accepted");
-    assert_eq!(synced.projections.len(), 1);
+    assert_eq!(synced.results.len(), 1);
 }
 
 #[test]

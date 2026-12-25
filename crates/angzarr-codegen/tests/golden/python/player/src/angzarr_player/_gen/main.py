@@ -15,25 +15,25 @@ from angzarr_client.child import run_child
 
 from ._descriptor import DESCRIPTOR
 from ._version import __version__
-from .io.angzarr.examples.v1.player_angzarr import (
-    new_player_dispatch,
+from .io.angzarr.examples.v1.player_aggregate_angzarr import (
+    new_player_aggregate_dispatch,
 )
-from .logic import Player
+from .logic import PlayerAggregate
 
 
-def register(host: ComponentHost, player: Player) -> ComponentHost:
-    """The Player on ``host``, over the logic given."""
+def register(host: ComponentHost, player_aggregate: PlayerAggregate) -> ComponentHost:
+    """The PlayerAggregate on ``host``, over the logic given."""
     return host.add_aggregate(
-        new_player_dispatch(player), DESCRIPTOR
+        new_player_aggregate_dispatch(player_aggregate), DESCRIPTOR
     )
 
 
-def host(player: Player) -> ComponentHost:
+def host(player_aggregate: PlayerAggregate) -> ComponentHost:
     """The child's host, reporting ``_version`` as its rules_version."""
-    return register(ComponentHost(rules_version=__version__), player)
+    return register(ComponentHost(rules_version=__version__), player_aggregate)
 
 
-def run(player: Player) -> None:
+def run(player_aggregate: PlayerAggregate) -> None:
     """Serves the logic as the child: what ``__main__.py`` calls."""
     configure_logging()
-    run_child(host(player))
+    run_child(host(player_aggregate))

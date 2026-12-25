@@ -8,7 +8,7 @@
 //! of its description takes ([`Routes`], decision 14.155), and hold the
 //! answer to the contract (upcasting.md sections 5 to 8): every
 //! requested event answered with exactly one, nothing else answered, each
-//! of a type the rules produce from the type sent. Anything else is the
+//! of the type the rules produce from the type sent. Anything else is the
 //! upcaster's rule bug.
 //!
 //! [`UpcastPages`] is what a reader outside the coordinator (the read engine)
@@ -93,29 +93,21 @@ impl Routes {
         self.rule(name).is_some()
     }
 
-    /// The types `from`'s chain ends in: each type reached from it through
-    /// the rules that no rule takes. An answer to a payload of `from` of any
-    /// other type (`from` itself among them) is the upcaster's rule bug.
-    pub fn ends(&self, from: &str) -> BTreeSet<String> {
-        let mut ends = BTreeSet::new();
-        let mut seen = BTreeSet::from([from.to_string()]);
-        let mut next: Vec<&str> = self.rule(from).map_or(Vec::new(), to_types);
-        while let Some(at) = next.pop() {
-            match self.rule(at) {
-                None => {
-                    ends.insert(at.to_string());
-                }
-                Some(rule) if seen.insert(at.to_string()) => next.extend(to_types(rule)),
-                Some(_) => {}
+    /// The type `from`'s chain ends in: the one reached from it through the
+    /// rules that no rule takes. An answer to a payload of `from` of any other
+    /// type (`from` itself among them) is the upcaster's rule bug. `None` for a
+    /// type no rule takes, and for a chain that never ends.
+    pub fn end(&self, from: &str) -> Option<&str> {
+        let mut seen = BTreeSet::new();
+        let mut rule = self.rule(from)?;
+        while seen.insert(rule.from_type.as_str()) {
+            match self.rule(&rule.to_type) {
+                None => return Some(&rule.to_type),
+                Some(next) => rule = next,
             }
         }
-        ends
+        None
     }
-}
-
-/// `rule`'s produced types.
-fn to_types(rule: &UpcastRule) -> Vec<&str> {
-    rule.to_types.iter().map(String::as_str).collect()
 }
 
 /// Why a payload could not be upcast.
@@ -207,7 +199,7 @@ pub(crate) fn samples() -> Vec<UpcastError> {
 /// `aggregate` (decision 14.39) when a rule of `routes` takes its type, else
 /// as sent, with no call (decision 14.155): sent alone, with no page and no
 /// sequence, and answered as one payload keyed `NoSequence` (C-0820;
-/// decision 14.97) of a type its chain ends in.
+/// decision 14.97) of the type its chain ends in.
 pub async fn upcast_input(
     upcaster: &dyn UpcasterService,
     routes: &Routes,
@@ -313,11 +305,11 @@ fn routed<'p>(routes: &Routes, page: &'p EventPage) -> Option<&'p str> {
 }
 
 /// Refused unless `answered`, the upcaster's answer to a payload of type
-/// `from`, is of a type `from`'s chain ends in (decision 14.155): any other
+/// `from`, is of the type `from`'s chain ends in (decision 14.155): any other
 /// (`from` unchanged among them) is the rule's bug.
 fn produced(routes: &Routes, from: &str, answered: &Any) -> Result<(), UpcastError> {
     let answered = type_name(answered);
-    match routes.ends(from).contains(answered) {
+    match routes.end(from) == Some(answered) {
         true => Ok(()),
         false => Err(UpcastError::Type {
             from_type: from.to_string(),

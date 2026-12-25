@@ -6,13 +6,16 @@ package naming.elsewhere.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message ShelfState {
+message Shelf {
   option (io.angzarr.v1.component) = {
     component_name: "shelves"
     aggregate: {aggregate: "shelves"}
   };
+  message Takes {
+    ShelveBook shelve_book = 1;
+  }
 }
 
 message ShelveBook {
-  option (io.angzarr.v1.command) = {component: "naming.elsewhere.v1.ShelfState"};
+  option (io.angzarr.v1.command) = {};
 }

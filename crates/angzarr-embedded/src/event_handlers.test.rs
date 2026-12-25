@@ -13,6 +13,7 @@ use crate::event_handler::tests::{
 };
 use crate::toys::prelude::*;
 use crate::toys::{at, ledger_root, nth, registry};
+use crate::v1::handler_result::Outcome;
 use crate::v1::Cover;
 use crate::KernelError;
 
@@ -108,11 +109,17 @@ async fn a_sync_call_is_answered_by_the_projector_it_names_which_sees_each_event
     let handlers = world.running().await;
     for n in 1..=3 {
         let handled = world.commit_sync(n).await.expect("projected");
-        let [projection] = &handled.projections[..] else {
+        let [result] = &handled.results[..] else {
             panic!("one for each name");
         };
-        let next = projection.next_sequence.map(|next| next.sequence);
-        assert_eq!(next, Some(u64::try_from(n).unwrap()));
+        let Some(Outcome::Answered(answer)) = &result.outcome else {
+            panic!("what it made of the event: {result:?}");
+        };
+        let made = crate::toys::ledger::Record {
+            source_sequence: u64::try_from(n).unwrap() - 1,
+            cents: 0,
+        };
+        assert_eq!(answer.state, Some(crate::pack(&made)));
     }
     handlers.quiet().await;
     assert_eq!(view.handed(), [0, 1, 2]);
@@ -166,7 +173,7 @@ async fn a_start_hands_nothing_until_an_event_or_a_catch_up() {
     let world = World::projecting(&view);
     let handlers = world.running().await;
     world.commit(1).await;
-    assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::Held]);
+    assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::Failed]);
     drop(handlers);
 
     let handlers = world.running().await;

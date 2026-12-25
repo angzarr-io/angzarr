@@ -9,7 +9,7 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::model::{Component, Input};
+use crate::model::{Component, ENDS, Input};
 use crate::rust::{ident, root};
 
 /// The head of each of an adapter's impls: generic over the implementation
@@ -71,7 +71,7 @@ pub(crate) fn aggregate(
     };
     let aggregate = &component.aggregate;
     let arms = component.events.iter().map(|e| {
-        let v = ident(e.name());
+        let v = ident(&crate::common::message_name(e));
         let apply = format_ident!("apply_{}", crate::common::snake(e.name()));
         quote!(#event::#v(event) => #interface::#apply(&mut state.0, event, page),)
     });
@@ -118,20 +118,7 @@ pub(crate) fn aggregate(
             }
         },
     );
-    let state = head.implement(
-        quote!(#root::State),
-        quote! {
-            type Anchor = <<Self as #m::Snapshots>::Anchor as #m::DomainMessage>::Wire;
-
-            fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
-                #m::snapshot_wire(self)
-            }
-
-            fn restore(&mut self, anchor: Self::Anchor) -> ::core::result::Result<(), #m::Report> {
-                #m::restore_wire(self, anchor)
-            }
-        },
-    );
+    let state = head.implement(quote!(#root::State), state(component));
     let decides = decides.map(|ty| head.implement(quote!(#m::Decides<#ty>), quote!()));
     let ingests = ingests.map(|ty| head.implement(quote!(#m::Ingests<#ty>), quote!()));
     quote! {
@@ -140,6 +127,29 @@ pub(crate) fn aggregate(
         #state
         #(#decides)*
         #(#ingests)*
+    }
+}
+
+/// The body of an adapter's `State`: the snapshots its `markup::Snapshots`
+/// takes over its declared state; or, declaring none, no snapshot, its anchor
+/// a message that holds nothing (decision 14.170).
+fn state(component: &Component) -> TokenStream {
+    let m = markup();
+    if component.state.is_none() {
+        return quote!(
+            type Anchor = ();
+        );
+    }
+    quote! {
+        type Anchor = <<Self as #m::Snapshots>::Anchor as #m::DomainMessage>::Wire;
+
+        fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
+            #m::snapshot_wire(self)
+        }
+
+        fn restore(&mut self, anchor: Self::Anchor) -> ::core::result::Result<(), #m::Report> {
+            #m::restore_wire(self, anchor)
+        }
     }
 }
 
@@ -183,22 +193,20 @@ fn route(input: &Input) -> TokenStream {
     }
 }
 
-/// A policy adapter's (`head`'s) `markup::Policy`: its sources, each the
-/// domain layer's type naming it (`<Aggregate>Event`), each event it reacts to decoded as its type in `events` (as its layer
-/// names it) and handed to its inherent reaction, and its one refusal
-/// callback, when it has one.
+/// A policy adapter's (`head`'s) `markup::Policy`: its source, the domain
+/// layer's type naming it (`<Aggregate>Event`), each event it reacts to decoded
+/// as its type in `events` (as its layer names it) and handed to its inherent
+/// reaction, a delete and an end of a stream to theirs, and its one refusal
+/// callback, when it has one. Every other event it answers by itself: nothing
+/// to do.
 pub(crate) fn policy(
     component: &Component,
     head: &Head,
-    sources: &[TokenStream],
+    source: &TokenStream,
     events: &[TokenStream],
     refused: bool,
 ) -> TokenStream {
     let m = markup();
-    let sources = match sources {
-        [one] => quote!(#one),
-        several => quote!((#(#several,)*)),
-    };
     let reactions = component.events.iter().zip(events).map(|(e, ty)| {
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
         quote! {
@@ -215,6 +223,14 @@ pub(crate) fn policy(
             }
         }
     });
+    let ends = ENDS.map(|(event, method)| {
+        let method = ident(method);
+        quote! {
+            if event.type_url().rsplit('/').next() == ::core::option::Option::Some(#event) {
+                return #m::policy_answer(Self::#method(self, ctx).map_err(#m::Bug::from));
+            }
+        }
+    });
     let callback = refused.then(|| {
         quote! {
             fn on_refused(&self, refused: &#m::Refused, by: &#m::RefusedBy) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Bug> {
@@ -223,7 +239,7 @@ pub(crate) fn policy(
         }
     });
     head.implement(quote!(#m::Policy), quote! {
-            type Sources = #sources;
+            type Sources = #source;
 
             #callback
 
@@ -233,7 +249,7 @@ pub(crate) fn policy(
                 ctx: &#m::PolicyContext,
             ) -> ::core::result::Result<::core::option::Option<::std::vec::Vec<#m::Output>>, #m::Bug> {
                 #(#reactions)*
-                let _ = (event, ctx);
+                #(#ends)*
                 ::core::result::Result::Ok(::core::option::Option::None)
             }
     })
@@ -241,7 +257,8 @@ pub(crate) fn policy(
 
 /// A projector adapter's (`head`'s) `markup::AsyncProjector`: each event it
 /// projects decoded as its type in `events` (as its layer names it) and
-/// handed to its inherent projection.
+/// handed to its inherent projection, a delete and an end of a stream to
+/// theirs. Every other event it answers by itself: nothing to do.
 pub(crate) fn projector(component: &Component, head: &Head, events: &[TokenStream]) -> TokenStream {
     let m = markup();
     let projections = component.events.iter().zip(events).map(|(e, ty)| {
@@ -262,6 +279,16 @@ pub(crate) fn projector(component: &Component, head: &Head, events: &[TokenStrea
             }
         }
     });
+    let ends = ENDS.map(|(event, method)| {
+        let method = ident(method);
+        quote! {
+            if event.type_url().rsplit('/').next() == ::core::option::Option::Some(#event) {
+                return ::core::option::Option::Some(#m::projecting(async move {
+                    Self::#method(self, ctx).await
+                }));
+            }
+        }
+    });
     head.implement(
         quote!(#m::AsyncProjector),
         quote! {
@@ -271,7 +298,7 @@ pub(crate) fn projector(component: &Component, head: &Head, events: &[TokenStrea
                     ctx: &'a #m::ProjectionContext,
                 ) -> ::core::option::Option<#m::Projecting<'a>> {
                     #(#projections)*
-                    let _ = (event, ctx);
+                    #(#ends)*
                     ::core::option::Option::None
                 }
         },

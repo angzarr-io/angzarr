@@ -15,8 +15,8 @@ use angzarr_proto_transport_distributed::v1::event_stream_service_server::{
     EventStreamService, EventStreamServiceServer,
 };
 use angzarr_proto_transport_distributed::v1::{
-    query, subscribe_request, AggregateFrom, CorrelationQuery, ListStreamsRequest, Query,
-    SequenceRange, StreamHead, SubscribeRequest,
+    query, subscribe_request, subscribe_response, AggregateFrom, Connected, ListStreamsRequest,
+    Query, SequenceRange, StreamHead, SubscribeRequest, SubscribeResponse,
 };
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use tonic::transport::server::TcpIncoming;
@@ -75,7 +75,8 @@ impl Writer {
         self.held.lock().unwrap().streams.push((stream, pages));
     }
 
-    /// The next `Subscribe` answers `books`, then goes on as `then`.
+    /// The next `Subscribe` is opened and answers `books`, then goes on as
+    /// `then`.
     pub fn answers(&self, books: Vec<EventBook>, then: Then) {
         self.held.lock().unwrap().script.push_back((books, then));
     }
@@ -194,15 +195,6 @@ impl EventQueryService for Writer {
         Ok(Response::new(answering(vec![book], Then::End)))
     }
 
-    type GetCorrelatedEventsStream = Answers<EventBook>;
-
-    async fn get_correlated_events(
-        &self,
-        _: Request<CorrelationQuery>,
-    ) -> Result<Response<Self::GetCorrelatedEventsStream>, Status> {
-        Err(Status::unimplemented("not a subscriber's call"))
-    }
-
     type ListStreamsStream = Answers<StreamHead>;
 
     async fn list_streams(
@@ -215,7 +207,7 @@ impl EventQueryService for Writer {
             .filter(|(cover, _)| aggregate.as_ref().is_none_or(|d| *d == cover.aggregate))
             .map(|(cover, pages)| StreamHead {
                 cover: Some(cover.clone()),
-                next_sequence: Some(Sequence::at(pages.len() as u64)),
+                last_sequence: (pages.last()).map(|page| Sequence::at(page.plain_sequence())),
             })
             .collect();
         Ok(Response::new(answering(heads, Then::End)))
@@ -224,7 +216,7 @@ impl EventQueryService for Writer {
 
 #[tonic::async_trait]
 impl EventStreamService for Writer {
-    type SubscribeStream = Answers<EventBook>;
+    type SubscribeStream = Answers<SubscribeResponse>;
 
     async fn subscribe(
         &self,
@@ -238,7 +230,13 @@ impl EventStreamService for Writer {
         let next = self.held.lock().unwrap().script.pop_front();
         match next.unwrap_or((Vec::new(), Then::Hold)) {
             (_, Then::Refuse) => Err(Status::permission_denied("no longer yours")),
-            (books, then) => Ok(Response::new(answering(books, then))),
+            (books, then) => {
+                let connected = subscribe_response::What::Connected(Connected {});
+                let books = books.into_iter().map(subscribe_response::What::Events);
+                let answers = std::iter::once(connected).chain(books);
+                let answers = answers.map(|what| SubscribeResponse { what: Some(what) });
+                Ok(Response::new(answering(answers.collect(), then)))
+            }
         }
     }
 }

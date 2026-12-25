@@ -8,11 +8,20 @@ syntax = "proto3";
 package keywords.type.v1;
 import "io/angzarr/v1/options.proto";
 
-message MatchState {
+message Match {
   option (io.angzarr.v1.component) = {
     component_name: "match"
     aggregate: {aggregate: "match"}
   };
+  message Takes {
+    Move move = 1;
+  }
+  message Keeps {
+    MatchState match_state = 1;
+  }
+}
+
+message MatchState {
   string self = 1;
 }
 
@@ -26,10 +35,11 @@ message Self {
 }
 
 message Move {
-  option (io.angzarr.v1.command) = {
-    component: "keywords.type.v1.MatchState"
-    emits: "keywords.type.v1.Moved"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Moved moved = 1;
+  }
+
   string type = 1;
   string self = 2;
   Self super = 3;
@@ -37,6 +47,5 @@ message Move {
 }
 
 message Moved {
-  option (io.angzarr.v1.event) = {component: "keywords.type.v1.MatchState"};
   string type = 1;
 }

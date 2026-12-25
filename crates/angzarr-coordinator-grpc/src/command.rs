@@ -6,8 +6,7 @@
 
 use angzarr_coordinator::{Commands, Gate, Served, Synced};
 use angzarr_coordinator_base::{Answer, Answered};
-use angzarr_proto::v1::handler_result::Outcome;
-use angzarr_proto::v1::{AlreadyHandled, CommandBook, HandlerResult, Projection, ReferenceBook};
+use angzarr_proto::v1::{CommandBook, ReferenceBook};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService;
 use angzarr_proto_transport_distributed::v1::{
     command_result, command_sync_result, Accepted, AcceptedSync, CommandResult, CommandSyncResult,
@@ -31,20 +30,7 @@ fn accepted_sync(synced: Synced) -> AcceptedSync {
     AcceptedSync {
         events: synced.answered.events,
         delivery: synced.answered.delivery.into(),
-        results: synced.projections.into_iter().map(result_of).collect(),
-    }
-}
-
-/// A named projector's projection as its result on the wire: what it
-/// answered, or, with no body, that it had handled the events before.
-fn result_of(projection: Projection) -> HandlerResult {
-    let outcome = match projection.projection {
-        Some(entry) => Outcome::Answered(entry),
-        None => Outcome::AlreadyHandled(AlreadyHandled {}),
-    };
-    HandlerResult {
-        handler: projection.projector,
-        outcome: Some(outcome),
+        results: synced.results,
     }
 }
 

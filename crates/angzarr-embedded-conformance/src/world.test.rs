@@ -147,8 +147,10 @@ pub(crate) struct Coordinator {
     pub(crate) remotes: BTreeMap<String, Remote>,
     /// What the kernel's log seam recorded during the scenario's calls.
     pub(crate) logged: Logged,
-    /// The projections the last synchronous call answered.
-    pub(crate) projections: Vec<angzarr_embedded::v1::Projection>,
+    /// The input a Given words, its name and kind, that a When sends.
+    pub(crate) accepting: Option<(String, String)>,
+    /// The handlers' results the last synchronous call answered.
+    pub(crate) results: Vec<angzarr_embedded::v1::HandlerResult>,
     /// What the kernel measured through the metrics port.
     pub(crate) metrics: Arc<angzarr_embedded::angzarr_ports::metrics::Recorder>,
     /// The kernel's store served to subscribers, and what they received.
@@ -165,9 +167,6 @@ pub(crate) struct Coordinator {
     /// The projectors a scenario's Givens register, each doing what they
     /// say.
     pub(crate) projecting: Vec<crate::tests::projecting::Projecting>,
-    /// What a runtime-health scenario's store refuses, and what its start
-    /// came to.
-    pub(crate) started: crate::tests::runtime_health::Started,
     /// What catch_up.feature's arrivals, start and operator calls came to
     /// (decision 14.166).
     pub(crate) caught: crate::tests::catch_up::Caught,
@@ -328,6 +327,17 @@ pub(crate) fn package(aggregate: &str) -> String {
     format!("{}.v1.", plural.replace('-', ""))
 }
 
+/// The first output to `to` of the type named `type_name` in one answer, as
+/// its id is derived.
+pub(crate) fn placed<'a>(to: &'a Cover, type_name: &'a str) -> angzarr_embedded::ids::Placed<'a> {
+    angzarr_embedded::ids::Placed {
+        aggregate: &to.aggregate,
+        root: to.root.as_ref().expect("a rooted stream"),
+        type_name,
+        place: 0,
+    }
+}
+
 /// `name` in upper camel case: `buy-in` is `BuyIn`.
 pub(crate) fn camel(name: &str) -> String {
     name.split(['-', ' ', '_'])
@@ -408,7 +418,8 @@ impl Coordinator {
             kept_readiness: None,
             clock: None,
             remotes: BTreeMap::new(),
-            projections: Vec::new(),
+            accepting: None,
+            results: Vec::new(),
             logged: Logged::new(),
             metrics: Default::default(),
             subscribed: None,
@@ -416,7 +427,6 @@ impl Coordinator {
             queried: Default::default(),
             dropped: Vec::new(),
             projecting: Vec::new(),
-            started: Default::default(),
             caught: Default::default(),
             configured: Default::default(),
             reactors: Default::default(),
@@ -789,7 +799,6 @@ impl Coordinator {
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: def.inputs.clone(),
                 sends,
-                per_call: 0,
             })),
         };
         let policy = Policy {
@@ -939,7 +948,7 @@ impl Coordinator {
 
     /// `input` sent through HandleSync or RecordSync naming `projectors`,
     /// the scenario's projectors registered for the call,
-    /// kept with its answer as Handle's and Record's are, its projections
+    /// kept with its answer as Handle's and Record's are, its results
     /// apart.
     pub(crate) async fn handle_sync(&mut self, input: impl Into<Input>, projectors: &[String]) {
         let input = input.into();
@@ -957,21 +966,21 @@ impl Coordinator {
                     let answer = kernel.handle_sync(&store, book, projectors, &sampled).await;
                     answer.map(|answer| match answer {
                         Answer::Accepted(synced) => {
-                            (Answer::Accepted(synced.handled), synced.projections)
+                            (Answer::Accepted(synced.handled), synced.results)
                         }
                         Answer::Refused(refused) => (Answer::Refused(refused), Vec::new()),
                     })
                 }
                 Input::Fact(book) => (kernel.record_sync(&store, book, projectors, &sampled).await)
-                    .map(|synced| (Answer::Accepted(synced.handled), synced.projections)),
+                    .map(|synced| (Answer::Accepted(synced.handled), synced.results)),
             }
         };
         let result = self.logged.during(call).await;
-        let (result, projections) = match result {
-            Ok((answer, projections)) => (Ok(answer), projections),
+        let (result, results) = match result {
+            Ok((answer, results)) => (Ok(answer), results),
             Err(failure) => (Err(failure), Vec::new()),
         };
-        self.projections = projections;
+        self.results = results;
         self.handled.push((input, result));
     }
 
@@ -984,9 +993,7 @@ impl Coordinator {
                 rules_version: "conformance".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: projected.aggregates.clone(),
-                    accepts_resequenced: false,
-                    keeps_position: false,
-                    per_call: projected.per_call as i32,
+                    state: None,
                 })),
             };
             registry
@@ -1145,6 +1152,7 @@ pub(crate) fn cause_of(
             };
             (cause.fact_id.clone(), origin)
         }
+        Some(Causation::Request(cause)) => (cause.request_id.clone(), None),
         None => (None, None),
     }
 }

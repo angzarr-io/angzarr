@@ -35,7 +35,7 @@ fn test_descriptors_writes_into_out_dir_with_the_crates_version() {
                 source.contains(&format!("{:?}", env!("CARGO_PKG_VERSION"))),
                 "{source}"
             );
-            assert!(source.contains("projector-audit-trail-view"), "{source}");
+            assert!(source.contains("projector-order-summary-view"), "{source}");
             // The bytes: every component's `rules_version` (field 2, a string) is
             // the version, not an empty one.
             let version = env!("CARGO_PKG_VERSION");

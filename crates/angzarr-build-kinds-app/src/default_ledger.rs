@@ -4,11 +4,8 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold: the anchor's domain type.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultLedger {
-    pub state: LedgerState,
-}
+pub struct DefaultLedger;
 
 impl Ledger for DefaultLedger {
     /// Always refused: over the limit, with every kind of arg set.

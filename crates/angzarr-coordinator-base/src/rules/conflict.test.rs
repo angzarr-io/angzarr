@@ -78,7 +78,7 @@ fn only_a_commutative_command_with_a_window_is_checked() {
     let answered = names(&["A"]);
     for mode in [ConflictMode::Unspecified, ConflictMode::AggregateHandles] {
         assert_eq!(
-            commuting(&declared, "agg", mode, &window, &answered),
+            commuting(&declared, "agg", mode, (1, 3), &window, &answered),
             Ok(None)
         );
     }
@@ -88,6 +88,7 @@ fn only_a_commutative_command_with_a_window_is_checked() {
             &declared,
             "agg",
             ConflictMode::Commutative,
+            (1, 3),
             &empty,
             &answered
         ),
@@ -107,14 +108,14 @@ fn a_commutative_answer_whose_every_pair_commutes_is_accepted() {
         &declared,
         "agg",
         ConflictMode::Commutative,
+        (1, 3),
         &names(&["W1", "W2"]),
         &names(&["A"]),
     );
     assert_eq!(checked, Ok(Some(vec![pair("W1", "A"), pair("W2", "A")])));
 }
 
-/// One pair not declared commuting: CONFLICT_NOT_COMMUTATIVE naming the
-/// window's types and the answered ones.
+/// One pair not declared commuting: the mismatch, as a STRICT command's.
 #[test]
 fn a_commutative_answer_with_a_pair_not_declared_is_refused() {
     let declared = Declared {
@@ -125,19 +126,11 @@ fn a_commutative_answer_with_a_pair_not_declared_is_refused() {
         &declared,
         "agg",
         ConflictMode::Commutative,
+        (1, 3),
         &names(&["W1", "W2"]),
         &names(&["A", "B"]),
     );
-    assert_eq!(
-        checked,
-        Err(Verdict::of(
-            AngzarrReason::ConflictNotCommutative,
-            [
-                (args::WINDOW_EVENT_TYPES, "W1, W2".to_string()),
-                (args::COMMAND_EVENT_TYPES, "A, B".to_string()),
-            ],
-        ))
-    );
+    assert_eq!(checked, Err(mismatch(1, 3)));
 }
 
 /// Pairs are another aggregate's declarations only if it declares them.
@@ -150,7 +143,7 @@ fn pairs_are_judged_on_the_command_s_own_aggregate() {
     let window = names(&["W"]);
     let answered = names(&["A"]);
     let mode = ConflictMode::Commutative;
-    assert!(commuting(&declared, "other", mode, &window, &answered).is_err());
+    assert!(commuting(&declared, "other", mode, (1, 3), &window, &answered).is_err());
 }
 
 /// Each name once, first occurrence first: the verdict names each type

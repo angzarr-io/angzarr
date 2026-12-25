@@ -9,7 +9,7 @@
 //!   and answers `HandleResponse`, accepted with its events or refused with
 //!   a typed refusal (decision 14.124); `Record` takes a fact and answers
 //!   accepted only (decision 14.121).
-//! - **Policy**: `React` on one stream's events answers `Output`s (a root,
+//! - **Policy**: `React` on one stream's events answers `Output`s (a stream,
 //!   a command or fact arm, and the event that caused it); `HandleRefusal`, the
 //!   one refusal callback, answers a fact.
 //! - **Reactor** (decision 14.173): `Verdict` on one trigger or refusal

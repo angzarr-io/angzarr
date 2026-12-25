@@ -161,7 +161,6 @@ fn every_order() -> SubscribeRequest {
     SubscribeRequest {
         target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
             aggregate: "order".to_string(),
-            ..AggregateFrom::default()
         })),
     }
 }
@@ -376,13 +375,16 @@ fn run_until_it_waits(task: &mut BoxFuture<'static, ()>) {
     assert!(task.as_mut().poll(&mut cx).is_pending(), "it follows on");
 }
 
-/// The next book the subscriber's stream holds, if it holds one now.
-fn taken(stream: &mut Books) -> Option<EventBook> {
+/// The next book the subscriber's stream holds, if it holds one now, past
+/// the answer that it is connected.
+fn taken(stream: &mut super::Answers) -> Option<EventBook> {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match stream.as_mut().poll_next(&mut cx) {
-        std::task::Poll::Ready(Some(book)) => Some(book.expect("a book")),
-        _ => None,
+    while let std::task::Poll::Ready(Some(answer)) = stream.as_mut().poll_next(&mut cx) {
+        if let Some(subscribe_response::What::Events(book)) = answer.expect("an answer").what {
+            return Some(book);
+        }
     }
+    None
 }
 
 /// A buffer of one book, and patience that never runs out in a test.
@@ -486,7 +488,7 @@ struct Subscribed<G: Gate> {
     edge: Edge<(), Paged, G>,
     time: Arc<ByHand>,
     commits: CommitSignal,
-    stream: Books,
+    stream: super::Answers,
     task: BoxFuture<'static, ()>,
 }
 
@@ -613,7 +615,11 @@ async fn a_caller_revoked_during_a_long_commit_is_cut() {
     let mut sent = 0;
     let ended = loop {
         match subscriber.stream.as_mut().poll_next(&mut cx) {
-            std::task::Poll::Ready(Some(Ok(book))) => sent += book.pages.len() as u64,
+            std::task::Poll::Ready(Some(Ok(answer))) => {
+                if let Some(subscribe_response::What::Events(book)) = answer.what {
+                    sent += book.pages.len() as u64;
+                }
+            }
             std::task::Poll::Ready(Some(Err(status))) => break Some(status.code()),
             _ => break None,
         }

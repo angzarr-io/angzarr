@@ -6,11 +6,7 @@ use crate::v1;
 impl v1::Sequence {
     /// The event at `sequence`.
     pub fn at(sequence: u64) -> Self {
-        Self {
-            sequence,
-            sub: 0,
-            sub_count: None,
-        }
+        Self { sequence }
     }
 }
 

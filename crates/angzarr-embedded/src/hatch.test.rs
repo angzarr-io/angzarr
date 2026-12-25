@@ -87,7 +87,6 @@ fn policy_descriptor(name: &str, sends: &[&str]) -> ComponentDescriptor {
         rules_version: GENERATED.to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: names(["account"]),
-            per_call: 0,
             sends: names(sends.iter().copied()),
         })),
     }
@@ -100,9 +99,7 @@ fn projector_descriptor(name: &str, sources: &[&str]) -> ComponentDescriptor {
         rules_version: GENERATED.to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: names(sources.iter().copied()),
-            accepts_resequenced: false,
-            keeps_position: false,
-            per_call: 0,
+            state: None,
         })),
     }
 }

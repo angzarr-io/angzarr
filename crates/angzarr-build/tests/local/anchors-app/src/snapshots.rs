@@ -5,28 +5,14 @@
 
 #[cfg(test)]
 mod tests {
-    use angzarr_embedded::markup::DomainMessage;
     use angzarr_embedded::v1::{Sequence, Snapshot, Uuid};
     use angzarr_embedded::{NotSnapshotted, Registry, State, pack};
 
     use crate::adapters;
-    use crate::default_catalog::DefaultCatalog;
     use crate::default_order::DefaultOrder;
-    use crate::domain::catalog::{CatalogState, Item};
-    use crate::domain::common::Money;
     use crate::domain::order::{CustomerId, OrderState};
+    use crate::wire::shapes::common::v1 as common_wire;
     use crate::wire::shapes::order::v1 as order_wire;
-
-    fn item(sku: &str) -> Item {
-        Item {
-            sku: sku.to_string(),
-            price: Money {
-                cents: 5,
-                currency: "EUR".to_string(),
-            },
-            note: None,
-        }
-    }
 
     /// The orders after one order of two of `a` and one of `b`.
     fn placed() -> adapters::Order {
@@ -39,16 +25,6 @@ mod tests {
                 skus: ["a", "b", "a"].map(String::from).to_vec(),
                 counts: [("a".to_string(), 2), ("b".to_string(), 1)].into(),
                 customer: Some(CustomerId(Uuid::from_bytes([7; 16]))),
-            },
-        })
-    }
-
-    /// The catalog after listing one `a`.
-    fn listed() -> adapters::Catalog {
-        adapters::Catalog(DefaultCatalog {
-            state: CatalogState {
-                items: vec![item("a")],
-                stock: [("a".to_string(), 1)].into(),
             },
         })
     }
@@ -92,26 +68,17 @@ mod tests {
     }
 
     /// The catalog declares no state: it offers no snapshot, and refuses
-    /// to restore one. A wire value its anchor's domain type
-    /// cannot hold (an item without its required price) is refused first,
-    /// naming the field; either way the state is kept.
+    /// to restore one.
     #[test]
     fn an_aggregate_declaring_no_state_takes_no_snapshot() {
-        let mut catalog = listed();
+        let mut catalog = adapters::Catalog(crate::default_catalog::DefaultCatalog);
         assert_eq!(State::snapshot(&catalog), None);
-        let before = catalog.state.clone();
-        let wire = catalog.state.to_wire();
         assert_eq!(
-            State::restore(&mut catalog, wire.clone()),
+            State::restore(&mut catalog, ()),
             Err(angzarr_embedded::markup::Report::of(&NotSnapshotted {
-                anchor: "shapes.catalog.v1.CatalogState".to_string()
+                anchor: "google.protobuf.Empty".to_string()
             }))
         );
-        let mut priceless = wire;
-        priceless.items[0].price = None;
-        let refused = State::restore(&mut catalog, priceless).expect_err("no price");
-        assert!(format!("{refused:?}").contains("price"), "{refused:?}");
-        assert_eq!(catalog.state, before);
     }
 
     /// Registered by register(), the orders' snapshot is usable at their
@@ -130,7 +97,7 @@ mod tests {
         };
         let orders = snapshot(pack(&State::snapshot(&placed()).expect("it offers one")));
         assert!(catalog.snapshot_usable("orders", &orders));
-        let other = snapshot(pack(&listed().state.to_wire()));
+        let other = snapshot(pack(&common_wire::Money::default()));
         assert!(!catalog.snapshot_usable("orders", &other));
     }
 }

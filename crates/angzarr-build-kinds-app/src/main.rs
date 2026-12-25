@@ -77,7 +77,7 @@ fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {
 #[tokio::main]
 async fn main() {
     let ctx = Context::new(Timestamp::default());
-    let Err(Failed::Rejected(rejection)) = DefaultLedger::default().post(&Post {}, &ctx) else {
+    let Err(Failed::Rejected(rejection)) = DefaultLedger.post(&Post {}, &ctx) else {
         panic!("post refuses");
     };
     println!("{}", line(&*rejection));

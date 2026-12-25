@@ -8,7 +8,7 @@ use angzarr_embedded::{Timestamp, WireError};
 use proptest::prelude::*;
 use prost::Message;
 
-use crate::domain::catalog::{CatalogState, Item, ItemListed, ListItem, ListingId};
+use crate::domain::catalog::{Item, ItemListed, ListItem, ListingId, Stock};
 use crate::domain::common::Money;
 use crate::domain::order::{
     CustomerId, OrderPlaced, OrderState, PlaceOrder, PlaceOrderGift, PlaceOrderGiftWrap,
@@ -100,11 +100,11 @@ prop_compose! {
 }
 
 prop_compose! {
-    fn catalog_state()(
+    fn stock()(
         items in proptest::collection::vec(item(), 0..3),
-        stock in proptest::collection::btree_map(".*", any::<u32>(), 0..3),
-    ) -> CatalogState {
-        CatalogState { items, stock }
+        counts in proptest::collection::btree_map(".*", any::<u32>(), 0..3),
+    ) -> Stock {
+        Stock { items, counts }
     }
 }
 
@@ -136,15 +136,10 @@ proptest! {
     }
 
     #[test]
-    fn catalog_state_round_trips(value in catalog_state()) {
-        prop_assert_eq!(through_the_wire(&value), Ok(value));
-    }
-
-    #[test]
-    fn list_item_and_item_listed_round_trip(item in item(), listing in uuid()) {
+    fn list_item_and_item_listed_round_trip(item in item(), listing in uuid(), stock in stock()) {
         let list = ListItem { item: item.clone(), listing: ListingId(listing.clone()) };
         prop_assert_eq!(through_the_wire(&list), Ok(list));
-        let listed = ItemListed { item, listing: ListingId(listing) };
+        let listed = ItemListed { item, listing: ListingId(listing), stock };
         prop_assert_eq!(through_the_wire(&listed), Ok(listed));
     }
 }
@@ -218,7 +213,7 @@ fn what_the_aggregate_cannot_hold_is_refused() {
     );
 }
 
-/// An anchor's `Default` is the empty state, and an id newtype's text
+/// A state's `Default` is the empty state, and an id newtype's text
 /// is its UUID's.
 #[test]
 fn a_state_defaults_empty_and_an_id_reads_as_its_uuid() {

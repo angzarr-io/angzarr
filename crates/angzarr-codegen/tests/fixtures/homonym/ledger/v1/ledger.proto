@@ -1,7 +1,7 @@
 syntax = "proto3";
 
-// A projector and a policy each consuming orders' and payments' `Created`:
-// each would take the handler `created` twice.
+// A projector following orders' and payments' `Created`: it would take the
+// handler `created` twice.
 package homonym.ledger.v1;
 
 import "io/angzarr/v1/options.proto";
@@ -13,11 +13,8 @@ message LedgerView {
     component_name: "projector-ledger"
     projector: {}
   };
-}
-
-message CreatedPolicy {
-  option (io.angzarr.v1.component) = {
-    component_name: "policy-created-orders"
-    policy: {sends: ["homonym.orders.v1.Create"]}
-  };
+  message Follows {
+    homonym.orders.v1.Created order_created = 1;
+    homonym.payments.v1.Created payment_created = 2;
+  }
 }

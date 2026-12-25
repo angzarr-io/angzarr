@@ -3,7 +3,6 @@
 
 mod build_support;
 mod diagnostics;
-mod editions;
 mod ids;
 mod messages;
 mod options;

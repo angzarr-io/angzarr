@@ -49,14 +49,6 @@ const PENDING_CLIENT_ANSWER: Tag = Tag {
     why: "the generator emits no client surface (no generated code sends a command or reads its answer); the handler's per-command refusal choice is generated",
 };
 
-/// A purge as an output (decision 14.174): the runtime takes none yet, so
-/// no generated choice offers one. What else the scenario says, each choice
-/// exactly the `sends`, is held by the goldens and tests/it/refusals.rs.
-const PENDING_PURGE_OUTPUT: Tag = Tag {
-    name: "pending_purge_output",
-    why: "no handler can send a purge: the runtime takes the purge meta-event with piece C4",
-};
-
 /// A reactor's code (decision 14.173): the generator emits none, a reactor
 /// being registered by hand over its descriptor.
 const PENDING_REACTOR: Tag = Tag {
@@ -64,26 +56,40 @@ const PENDING_REACTOR: Tag = Tag {
     why: "no reactor's interface is generated; a policy's callback, generated, does take the moved target",
 };
 
-/// A policy following two aggregates refused (rule GEN-FOLLOW-001): the
-/// generator takes a policy of several sources.
-const PENDING_ONE_SOURCE: Tag = Tag {
-    name: "pending_one_source",
-    why: "a policy of several sources is generated, not refused: the limit of one is not built",
+/// Files left as they were by a refused generation: angzarr-codegen writes
+/// none, it answers text or an error. angzarr-build writes them, once all is
+/// generated; its tests hold it.
+const UNBOUND_FILES: Tag = Tag {
+    name: "unbound_files_written",
+    why: "angzarr-codegen writes no file: angzarr-build does, and its tests hold that a refused generation writes none",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
-    ("C-1042#1", PENDING_PURGE_OUTPUT),
-    ("C-1042#2", PENDING_REACTOR),
-    ("C-1044", PENDING_PURGE_OUTPUT),
-    ("C-0861#2", PENDING_REACTOR),
+    ("C-2140", UNBOUND_FILES),
     ("C-1047", PENDING_CLIENT_ANSWER),
-    ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
-    ("C-1078", PENDING_PURGE_OUTPUT),
-    ("C-1730#1", PENDING_ONE_SOURCE),
-    ("C-1730#2", PENDING_REACTOR),
+    ("C-1042#2", PENDING_REACTOR),
+    ("C-0861#2", PENDING_REACTOR),
+    ("C-2143", UNBOUND_BUILT),
+    ("C-2141#6", PENDING_REACTOR),
+    ("C-2141#7", UNBOUND_BUILT),
+    ("C-2141#8", UNBOUND_BUILT),
+    ("C-2141#9", UNBOUND_BUILT),
+    ("C-2141#10", UNBOUND_BUILT),
+    ("C-2142#2", PENDING_REACTOR),
+    ("C-2144#1", UNBOUND_BUILT),
+    ("C-2144#2", UNBOUND_BUILT),
+    ("C-2144#3", PENDING_REACTOR),
+    ("C-2144#4", UNBOUND_BUILT),
+    ("C-2144#5", UNBOUND_BUILT),
+    ("C-2144#6", PENDING_REACTOR),
+    ("C-2145#1", PENDING_CLIENT_ANSWER),
+    ("C-2145#2", PENDING_CLIENT_ANSWER),
+    ("C-2145#3", UNBOUND_BUILT),
+    ("C-2146", UNBOUND_BUILT),
+    ("C-2147", UNBOUND_BUILT),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
 ];

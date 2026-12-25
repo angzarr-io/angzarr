@@ -1,4 +1,4 @@
-//! DefaultBuyIn: the scaffold of `BuyInState`'s implementation, bodies
+//! DefaultBuyIn: the scaffold of `BuyIn`'s implementation, bodies
 //! written: an integration aggregate, which joins the table and the wallet.
 //! The policies feed it its facts and send what follows its events; it
 //! records what it is told.
@@ -8,7 +8,7 @@ use crate::domain::*;
 /// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultBuyIn {
-    pub state: crate::wire::BuyInState,
+    pub state: BuyInState,
 }
 
 impl BuyIn for DefaultBuyIn {
@@ -54,6 +54,15 @@ impl BuyIn for DefaultBuyIn {
 
     fn apply_buy_in_failed(state: &mut Self, _event: &BuyInFailed, _page: &PageContext<'_>) {
         state.state.failed = true;
+    }
+
+    fn snapshot(&self) -> Option<BuyInState> {
+        Some(self.state.clone())
+    }
+
+    fn restore(&mut self, state: BuyInState) -> Result<(), Report> {
+        self.state = state;
+        Ok(())
     }
 }
 

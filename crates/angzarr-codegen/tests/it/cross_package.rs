@@ -202,12 +202,13 @@ fn test_an_ordinary_generation_refuses_two_policies_of_one_name() {
 /// 14.154).
 #[test]
 fn test_a_command_or_fact_outside_its_aggregates_package_is_refused() {
-    for (input, message, kind) in [
-        ("command", "homeless.ledger.v1.HoldFunds", "command"),
-        ("fact", "homeless.ledger.v1.FundsDeposited", "fact"),
+    for (marker, input, message) in [
+        ("wallet", "command", "homeless.ledger.v1.HoldFunds"),
+        ("purse", "fact", "homeless.ledger.v1.FundsDeposited"),
     ] {
+        let marker = format!("homeless/wallet/v1/{marker}.proto");
         let input = format!("homeless/ledger/v1/{input}.proto");
-        let files = ["homeless/wallet/v1/wallet.proto", input.as_str()];
+        let files = [marker.as_str(), input.as_str()];
         let set = descriptors(&files);
         let domain = [
             ("homeless.wallet.v1", "crate::domain::wallet"),
@@ -215,9 +216,8 @@ fn test_a_command_or_fact_outside_its_aggregates_package_is_refused() {
         ];
         assert_eq!(
             adapters_with(&set, &files, &[], &domain).unwrap_err(),
-            CodegenError::Markup(MarkupError::ForeignInput {
+            CodegenError::Markup(MarkupError::OutsidePackage {
                 message: message.to_string(),
-                kind: kind.to_string(),
                 package: "homeless.ledger.v1".to_string(),
                 aggregate_package: "homeless.wallet.v1".to_string(),
             })

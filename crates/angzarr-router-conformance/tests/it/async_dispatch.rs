@@ -131,11 +131,11 @@ fn recorded_with(label: &str) -> cpb::RecordResponse {
 
 fn projected(label: &str) -> cpb::ProjectResponse {
     cpb::ProjectResponse {
-        projection: Some(angzarr_router::angzarr_proto::Any {
+        state: Some(angzarr_router::angzarr_proto::Any {
             type_url: angzarr_router::type_url(label),
             value: Default::default(),
         }),
-        preview: None,
+        publish: Vec::new(),
     }
 }
 

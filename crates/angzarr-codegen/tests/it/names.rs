@@ -32,22 +32,22 @@ fn test_component_names_are_the_blackjack_spec_names() {
     };
     let s = |v: &str| v.to_string();
     assert_eq!(
-        at("TableState"),
+        at("TableAggregate"),
         &(
-            s("io.angzarr.examples.v1.TableState"),
+            s("io.angzarr.examples.v1.TableAggregate"),
             NameKind::Aggregate,
             s("table"),
             s("table")
         )
     );
     // The name is the declared one, not a formula of the kind and aggregates.
-    assert_eq!(at("BuyInState").2, "buy-in");
-    assert_eq!(at("BuyInState").1, NameKind::Aggregate);
+    assert_eq!(at("BuyInAggregate").2, "buy-in");
+    assert_eq!(at("BuyInAggregate").1, NameKind::Aggregate);
     assert_eq!(at("TablePlayerPolicy").2, "policy-table-player");
     assert_eq!(at("TablePlayerPolicy").3, "");
-    assert_eq!(at("WalletLedgerProjection").2, "projector-wallet-ledger");
-    assert_eq!(at("TableLedgerProjection").2, "projector-table-ledger");
-    assert_eq!(at("TableLedgerProjection").1, NameKind::Projector);
+    assert_eq!(at("WalletLedgerProjector").2, "projector-wallet-ledger");
+    assert_eq!(at("TableLedgerProjector").2, "projector-table-ledger");
+    assert_eq!(at("TableLedgerProjector").1, NameKind::Projector);
 }
 
 #[test]
@@ -57,7 +57,7 @@ fn test_generation_refuses_a_malformed_component_name() {
         markup_domain(&descriptors(&[FILE]), &[FILE], &[("bad.v1", "crate::wire")])
             .expect_err("refused"),
         CodegenError::Markup(MarkupError::ComponentName {
-            component: "bad.v1.ThingState".to_string(),
+            component: "bad.v1.Thing".to_string(),
             name: "Things_1".to_string(),
         })
     );
@@ -77,26 +77,18 @@ fn refused_name(file: &str, component: &str, name: &str) {
 
 #[test]
 fn test_a_component_declaring_no_name_is_refused_with_no_default() {
-    refused_name("bad/v1/component_name_empty.proto", "bad.v1.ThingState", "");
+    refused_name("bad/v1/component_name_empty.proto", "bad.v1.Thing", "");
 }
 
 #[test]
 fn test_a_name_is_lower_case_letters_digits_and_dashes_from_a_letter() {
     refused_name(
         "bad/v1/component_name_digit.proto",
-        "bad.v1.ThingState",
+        "bad.v1.Thing",
         "1-thing",
     );
-    refused_name(
-        "bad/v1/component_name_case.proto",
-        "bad.v1.ThingState",
-        "Thing",
-    );
-    refused_name(
-        "bad/v1/component_name.proto",
-        "bad.v1.ThingState",
-        "Things_1",
-    );
+    refused_name("bad/v1/component_name_case.proto", "bad.v1.Thing", "Thing");
+    refused_name("bad/v1/component_name.proto", "bad.v1.Thing", "Things_1");
 }
 
 #[test]

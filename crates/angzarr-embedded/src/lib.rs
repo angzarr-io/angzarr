@@ -343,7 +343,11 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(misconfigured_samples()));
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(handle::catch_up::catch_up_samples()));
-    samples.push(Box::new(markup::UnderivedRoot {
+    samples.push(Box::new(markup::RootError::Empty {
+        message: "toy.wallet.v1.Hold".to_string(),
+        field: "wallet".to_string(),
+    }));
+    samples.push(Box::new(markup::RootError::Underived {
         input_type: "toy.wallet.v1.Hold".to_string(),
         ext_err_txt: "an aggregate never contains ':'".to_string(),
     }));
@@ -351,6 +355,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
     samples.push(Box::new(policy::OutputNoBody));
+    samples.push(Box::new(policy::OutputOfAnotherEvent {
+        named: Some(4),
+        handed: 3,
+    }));
     samples.push(Box::new(policy::FactExpectsSequence {
         output_type: "app.v1.Seated".into(),
     }));
@@ -653,9 +661,7 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
         },
         Misconfigured::UpcasterNotItsComponent {
             component: component(),
-            aggregate: component(),
             described_component: "ledger".to_string(),
-            described_aggregate: "ledger".to_string(),
         },
         Misconfigured::UpcastFromCurrentType {
             component: component(),

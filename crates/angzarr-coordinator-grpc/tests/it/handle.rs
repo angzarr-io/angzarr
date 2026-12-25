@@ -19,7 +19,8 @@ use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use counter::{
     bearing, command, command_of, commands, counted, cover, events, fact_of, from_sequence,
-    presenting, serve, AGGREGATE, LIMIT_REACHED, OTHER, OVERFLOW, READER, SEVEN, WRITER,
+    presenting, serve, since_a_time, AGGREGATE, LIMIT_REACHED, OTHER, OVERFLOW, READER, SEVEN,
+    WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -451,8 +452,8 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
                 .expect("streamed")
                 .into_iter()
                 .map(|head| {
-                    let next = head.next_sequence.map(|at| at.sequence);
-                    (head.cover.unwrap_or_default(), next)
+                    let last = head.last_sequence.map(|at| at.sequence);
+                    (head.cover.unwrap_or_default(), last)
                 })
                 .collect();
             heads.sort_by_key(|(cover, _)| cover.root.clone().unwrap_or_default().value);
@@ -460,11 +461,15 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
         }
     };
 
-    let both = [(cover(7), Some(1)), (cover(8), Some(1))];
-    assert_eq!(list(None, WRITER).await, both, "each with its head");
+    let both = [(cover(7), Some(0)), (cover(8), Some(0))];
+    assert_eq!(
+        list(None, WRITER).await,
+        both,
+        "each with its last sequence"
+    );
     assert_eq!(list(Some(AGGREGATE), WRITER).await, both);
     assert_eq!(list(Some("payment"), WRITER).await, []);
-    assert_eq!(list(None, SEVEN).await, [(cover(7), Some(1))]);
+    assert_eq!(list(None, SEVEN).await, [(cover(7), Some(0))]);
     let mut q = EventQueryServiceClient::new(channel.clone());
     let denied = q
         .list_streams(bearing(ListStreamsRequest { aggregate: None }, READER))
@@ -522,17 +527,12 @@ async fn a_filtered_listing_is_not_audited_and_a_refused_one_is() {
 /// operation), never answering as if they had run.
 #[tokio::test]
 async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
-    use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
     use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
-    use angzarr_proto_transport_distributed::v1::{
-        CorrelationQuery, EndEditionRequest, ForkStreamRequest, ListEditionsRequest,
-    };
 
     let dir = TestDir::new("unimplemented");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
     let mut q = EventQueryServiceClient::new(channel.clone());
-    let mut admin = EditionAdminServiceClient::new(channel.clone());
 
     let statuses = [
         (
@@ -542,29 +542,8 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
                 .unwrap_err(),
         ),
         (
-            "get_correlated_events",
-            q.get_correlated_events(bearing(CorrelationQuery::default(), WRITER))
-                .await
-                .unwrap_err(),
-        ),
-        (
-            "fork_stream",
-            admin
-                .fork_stream(bearing(ForkStreamRequest::default(), WRITER))
-                .await
-                .unwrap_err(),
-        ),
-        (
-            "list_editions",
-            admin
-                .list_editions(bearing(ListEditionsRequest::default(), WRITER))
-                .await
-                .unwrap_err(),
-        ),
-        (
-            "end_edition",
-            admin
-                .end_edition(bearing(EndEditionRequest::default(), WRITER))
+            "get_events_from_time",
+            q.get_events(bearing(since_a_time(7), WRITER))
                 .await
                 .unwrap_err(),
         ),

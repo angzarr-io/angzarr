@@ -41,6 +41,7 @@ malformed-fact-id-not-derived = the fact's id is not the one derived from its ex
 malformed-misplaced-expected-sequence = the command names a client as its sender and an expected sequence on its page: a client states its own in its handling
 
 sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
+output-of-another-event = an output names { $named } as its cause, not the event it was answered to, { $handed }
 policy-output-no-body = an output holds neither a command nor a fact
 fact-output-expects-sequence = a fact output of type { $output_type } expects a sequence, which only a command may
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }

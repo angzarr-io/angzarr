@@ -4,29 +4,29 @@
 
 use crate::domain::*;
 
-/// The projection the methods update.
+/// How many events this instance has seen.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultLedgerView {
-    pub state: crate::wire::LedgerView,
+    pub seen: i64,
 }
 
 impl LedgerView for DefaultLedgerView {
     async fn posted(&mut self, _event: &Posted, ctx: &ProjectionContext) -> Result<(), Bug> {
-        self.state.seen += 1;
+        self.seen += 1;
         println!(
             "view: Posted from {} ({})",
             ctx.stream().aggregate,
-            self.state.seen
+            self.seen
         );
         Ok(())
     }
 
     async fn audited(&mut self, _event: &Audited, ctx: &ProjectionContext) -> Result<(), Bug> {
-        self.state.seen += 1;
+        self.seen += 1;
         println!(
             "view: Audited from {} ({})",
             ctx.stream().aggregate,
-            self.state.seen
+            self.seen
         );
         Ok(())
     }

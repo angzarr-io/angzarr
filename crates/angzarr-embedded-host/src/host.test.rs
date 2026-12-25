@@ -1162,13 +1162,10 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
         pb::ComponentKind::Policy => Kind::Policy(pb::PolicyDescriptor {
             input_aggregates: vec!["order".to_string()],
             sends: Vec::new(),
-            per_call: 0,
         }),
         pb::ComponentKind::Projector => Kind::Projector(pb::ProjectorDescriptor {
             input_aggregates: vec!["order".to_string()],
-            accepts_resequenced: false,
-            keeps_position: false,
-            per_call: 0,
+            state: None,
         }),
         _ => Kind::Aggregate(pb::AggregateDescriptor {
             aggregate: "order".to_string(),
@@ -1240,7 +1237,7 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             Aggregate,
             |d| {
                 d.kind = Some(Kind::Upcaster(pb::UpcasterDescriptor {
-                    aggregate: "order".to_string(),
+                    component: "order".to_string(),
                     rules: Vec::new(),
                 }));
             },
@@ -1336,9 +1333,7 @@ fn a_restarted_child_must_describe_the_same_component() {
     let more = pb::ComponentDescriptor {
         kind: Some(Kind::Projector(pb::ProjectorDescriptor {
             input_aggregates: vec!["order".to_string(), "cart".to_string()],
-            accepts_resequenced: false,
-            keeps_position: false,
-            per_call: 0,
+            state: None,
         })),
         ..projector.clone()
     };

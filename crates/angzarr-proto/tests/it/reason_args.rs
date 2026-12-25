@@ -61,17 +61,10 @@ fn a_keys_args_are_its_options() {
         AngzarrReason::UndeclaredRefusal.args(),
         &[reason_args::COMMAND_TYPE, reason_args::REFUSAL_TYPE]
     );
-    // Decision 14.122's three ABORTED keys name what was stale.
+    // Decision 14.122: a stale command names what was expected and found.
     assert_eq!(
         AngzarrReason::ExpectedSequenceMismatch.args(),
         &[reason_args::EXPECTED, reason_args::ACTUAL]
-    );
-    assert_eq!(
-        AngzarrReason::ConflictNotCommutative.args(),
-        &[
-            reason_args::WINDOW_EVENT_TYPES,
-            reason_args::COMMAND_EVENT_TYPES
-        ]
     );
     // Decision 14.156: a busy or stopped component names it, and a passed
     // deadline names the instant it fell, whichever runtime answers.
@@ -103,7 +96,6 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         (R::ComponentNotDeclared, &[COMPONENT]),
         (R::DescriptorUndecodable, &[COMPONENT, EXT_ERR_TXT]),
         (R::DescriptorNotItsComponent, &[COMPONENT, COMPONENT_KIND]),
-        (R::PositionsNotAtomic, &[COMPONENT]),
         (R::AggregateNotRegistered, &[AGGREGATE]),
         (R::NoExecutor, &[]),
         (R::ConfigInvalid, &[PATH, CAUSE]),
@@ -117,12 +109,10 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         (R::ListenerSocketNoDirectory, &[PATH]),
         (R::BearerNotText, &[]),
         (R::InputAggregateAbsent, &[COMPONENT, AGGREGATE]),
-        (R::OutputAggregateAbsent, &[COMPONENT, AGGREGATE]),
         (R::TypeReferenceUnresolved, &[MESSAGE, TYPE_NAME]),
         (R::RootFieldUnusable, &[MESSAGE, FIELD]),
         (R::ComponentNameInvalid, &[MESSAGE, COMPONENT_NAME]),
         (R::EventHandlerNoEvent, &[COMPONENT, COMPONENT_KIND]),
-        (R::OverrideOnOwnedEvent, &[EVENT_TYPE, COMPONENT, AGGREGATE]),
         (R::EventFoldedTwice, &[EVENT_TYPE, FIRST, SECOND]),
         (R::EventSourceUnknown, &[COMPONENT, EVENT_TYPE]),
         (R::CommandAndFact, &[MESSAGE]),
@@ -132,7 +122,6 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         ),
         (R::SendsNotInput, &[COMPONENT, OUTPUT_TYPE]),
         (R::CommutingNotOwnEvent, &[EVENT_TYPE, OTHER_TYPE]),
-        (R::CommutingOneSided, &[EVENT_TYPE, OTHER_TYPE, DECLARATION]),
         (R::GeneratedNameTaken, &[NAME, FIRST, SECOND]),
         (R::NameReserved, &[MESSAGE, NAME]),
         (R::FlattenFieldUnusable, &[MESSAGE, FIELD]),
@@ -141,9 +130,9 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         (R::StateNameWithoutSuffix, &[MESSAGE, SUGGESTED_NAME]),
         (R::HandlerKindMismatch, &[MESSAGE, INPUT_KIND, HANDLER_KIND]),
     ];
-    assert_eq!(pinned.len(), 37, "the thirty-seven core keys");
+    assert_eq!(pinned.len(), 33, "the thirty-three core keys");
     for (n, (key, args)) in pinned.iter().enumerate() {
-        assert_eq!(*key as i32, 54 + i32::try_from(n).unwrap(), "{key:?}");
+        assert_eq!(*key as i32, 46 + i32::try_from(n).unwrap(), "{key:?}");
         assert_eq!(key.args(), *args, "{key:?}");
         assert_eq!(
             key.surface(),
@@ -193,15 +182,12 @@ fn every_declared_name_has_its_constant() {
         reason_args::ATTEMPTS,
         reason_args::CAP,
         reason_args::CAUSE,
-        reason_args::COMMAND_EVENT_TYPES,
         reason_args::COMMAND_TYPE,
         reason_args::COMPONENT,
         reason_args::COMPONENT_KIND,
         reason_args::AGGREGATE,
         reason_args::DEADLINE,
-        reason_args::DESCRIBED_AGGREGATE,
         reason_args::DESCRIBED_COMPONENT,
-        reason_args::EDITION,
         reason_args::EVENT_TYPE,
         reason_args::EXPECTED,
         reason_args::EXT_ERR_TXT,
@@ -224,17 +210,14 @@ fn every_declared_name_has_its_constant() {
         reason_args::STATE_TYPE,
         reason_args::STATE_TYPE_URL,
         reason_args::STREAM,
-        reason_args::SUB_COUNT,
         reason_args::TO_TYPE,
         reason_args::TYPE_URL,
         reason_args::UPCAST_TYPE_URL,
         reason_args::UPCASTER,
-        reason_args::WINDOW_EVENT_TYPES,
         // Decision 14.157's misconfigurations.
         reason_args::ADDRESS,
         reason_args::AGGREGATE_PACKAGE,
         reason_args::COMPONENT_NAME,
-        reason_args::DECLARATION,
         reason_args::ENUM_NAME,
         reason_args::FIRST,
         reason_args::HANDLER_KIND,
@@ -250,14 +233,11 @@ fn every_declared_name_has_its_constant() {
         reason_args::VALUE,
         // Decision 14.160's payload kind.
         reason_args::KIND,
-        // Decision 14.168's resequencing check.
+        // Which check refused an import.
         reason_args::CHECK,
-        // Decision 14.172 as amended: what a discontinuous position found.
-        reason_args::FOUND,
         // Decision 14.173: the verdict an invalid one answered.
         reason_args::VERDICT,
-        // The editions that keep a main stream from its purge.
-        reason_args::EDITIONS,
+        reason_args::TABLES,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }
@@ -328,19 +308,6 @@ fn a_keys_surface_is_its_options() {
             AngzarrReason::ExpectedSequenceMismatch,
             status(Code::Aborted),
         ),
-        (AngzarrReason::ConflictNotCommutative, status(Code::Aborted)),
-        (
-            AngzarrReason::EditionEnded,
-            status(Code::FailedPrecondition),
-        ),
-        (
-            AngzarrReason::DeadLetterStoreUnavailable,
-            status(Code::Unavailable),
-        ),
-        (
-            AngzarrReason::EditionNotForked,
-            status(Code::FailedPrecondition),
-        ),
         (AngzarrReason::SyncHandlerFailed, status(Code::Unavailable)),
         (AngzarrReason::SyncNoHandlers, status(Code::InvalidArgument)),
         (
@@ -387,20 +354,13 @@ fn a_key_of_one_stream_names_it_first() {
     for key in [
         AngzarrReason::StreamEnded,
         AngzarrReason::RetryCapExhausted,
-        AngzarrReason::EditionEnded,
-        AngzarrReason::SplitIncomplete,
         AngzarrReason::HandlerUnavailable,
         AngzarrReason::RulesVersionMismatch,
-        AngzarrReason::EditionNotForked,
         AngzarrReason::StateTypeMismatch,
         AngzarrReason::SyncHandlerFailed,
     ] {
         assert_eq!(key.args().first(), Some(&reason_args::STREAM), "{key:?}");
     }
-    assert_eq!(
-        AngzarrReason::EditionNotForked.args(),
-        &[reason_args::STREAM, reason_args::EDITION]
-    );
 }
 
 /// The vendored `google/rpc/code.proto`, as the real set holds it: every

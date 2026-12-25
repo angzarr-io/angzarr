@@ -7,10 +7,7 @@
 
 use crate::common;
 
-use angzarr_codegen::{
-    CodegenError, MarkupError, adapters_with, descriptors as generate_descriptors,
-    markup_domain_with, scaffold_with,
-};
+use angzarr_codegen::{adapters_with, markup_domain_with, scaffold_with};
 use common::{described, descriptors, squash};
 
 /// The ledger: a marker anchor in `stateapart.ledger.v1`, its state in
@@ -108,20 +105,6 @@ fn test_the_scaffold_holds_and_snapshots_the_declared_state() {
             ledger.source
         );
     }
-}
-
-/// A `state` naming no message is refused, naming the component and the
-/// state: a type reference resolves or generation fails.
-#[test]
-fn test_a_state_naming_no_message_is_refused() {
-    let set = descriptors(&["stateapart/ledger/v1/ledger.proto"]);
-    assert_eq!(
-        generate_descriptors(&set, &["stateapart/ledger/v1/ledger.proto"], "1.0.0"),
-        Err(CodegenError::Markup(MarkupError::UnknownState {
-            component: "stateapart.ledger.v1.Ledger".to_string(),
-            state: "stateapart.ledger.state.v1.LedgerState".to_string(),
-        }))
-    );
 }
 
 /// A component declaring no state is never snapshotted: its descriptor

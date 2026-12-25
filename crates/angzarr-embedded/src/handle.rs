@@ -16,7 +16,7 @@
 //!   nothing is kept of it (decisions 14.85 and 14.120). A handler's bug or
 //!   crash is told to an operator too ([`log::HANDLER`]).
 //! - **A SIMPLE call** ([`Kernel::handle_sync`], [`super::sync`]) is this
-//!   call, answering the projections of the projectors it names, whose
+//!   call, answering the results of the projectors it names, whose
 //!   failure (or deadline) is its caller's.
 //!
 //! An event handler is handed every event of its sources from its own position
@@ -52,7 +52,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use angzarr_proto::v1::{
-    CommandBook, Cover, EventBook, EventPage, EventRef, ReferenceBook, Sequence, TargetMoved, Uuid,
+    CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook, Sequence,
+    TargetMoved, Uuid,
 };
 use angzarr_router::cpb;
 
@@ -70,8 +71,7 @@ use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelE
 use super::failures::RuntimeMemory;
 use super::log;
 use super::policy::{
-    addressed, answered, by_cause, cause_not_in_book, moved_answered, page_of, refusal_answered,
-    refusal_request, Order,
+    addressed, answered, moved_answered, refusal_answered, refusal_request, Order,
 };
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
@@ -614,7 +614,6 @@ impl Kernel {
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
         let names = super::sync::named(projectors, checked.aggregate(), self.registry())
             .map_err(Failure::Kernel)?;
-        let stream = checked.cover().clone();
         let mut waited = Waited::new(names, self.sync_deadline(), self.time());
         let handled = self
             .handle_checked(store, checked, sampled, Some(&mut waited))
@@ -624,10 +623,10 @@ impl Kernel {
         // "store wins" (sync_modes.feature, C-0677: such a call fails
         // SYNC_HANDLER_FAILED, and no mode waits for reactions). Its
         // caller resends, which waits on the named projectors again.
-        let projections = waited.finish(&stream).map_err(Failure::Kernel)?;
+        let results = waited.finish().map_err(Failure::Kernel)?;
         Ok(super::HandledSync {
             handled: handled?,
-            projections,
+            results,
         })
     }
 
@@ -904,7 +903,7 @@ struct Turn<'a> {
 }
 
 /// One message a handler's event led to, sound ([`Run::sound`]): and the first
-/// command of the chain it goes on with ([`Order::chain`]).
+/// command of the chain it is in ([`Order::chain`]).
 type Due = (Checked, Option<Uuid>);
 
 impl<'k> Run<'k> {
@@ -1051,7 +1050,8 @@ impl<'k> Run<'k> {
     /// ([`Run::output`]) whatever came of the others: the messages of one
     /// answer have no order among them. What a refusal callback answers a
     /// command that came back is sent after them, and so on until nothing more
-    /// is answered.
+    /// is answered. A message that already waits under its id is not queued
+    /// again: what is held stays bounded however often a target moves.
     ///
     /// # Errors
     ///
@@ -1072,7 +1072,13 @@ impl<'k> Run<'k> {
                         // whatever else has this thread, gets its turn.
                         Yielded::default().await;
                     }
-                    due.extend(answered);
+                    for (message, chain) in answered {
+                        let waits =
+                            |(waiting, _): &Due| waiting.command_id() == message.command_id();
+                        if !due.iter().any(waits) {
+                            due.push_back((message, chain));
+                        }
+                    }
                 }
                 Err(met) => {
                     failed = Some(match failed {
@@ -1109,8 +1115,8 @@ impl<'k> Run<'k> {
     }
 
     /// `turn`'s answer to its event (one stored event), tried a few times: its
-    /// outputs, addressed and checked ([`addressed`]) and each stamped under
-    /// the page its cause names ([`by_cause`]), its trigger. An answer that is
+    /// outputs, addressed and checked ([`addressed`]) and each stamped, the
+    /// event its trigger. An answer that is
     /// malformed (decision 14.141 among them, and an output the kernel would
     /// refuse as any input, [`Run::sound`]: one for an aggregate it cannot
     /// route, C-0736) is refused whole, a failure of the call as any other,
@@ -1173,13 +1179,13 @@ impl<'k> Run<'k> {
     }
 
     /// The refusal callback of `turn`'s policy (decision 46 #5, the one
-    /// refusal path) for `delivered`, sent for its event, going on with `chain`
+    /// refusal path) for `delivered`, sent for its event, of the chain `chain`
     /// ([`Order::chain`]), and sent back with `returned`, tried a few times:
     /// its outputs, checked and addressed ([`addressed`]) and stamped as
     /// React's, their ids the refused command's (decision 14.145;
     /// [`refusal_answered`]), or those of the chain where its target moved
     /// ([`moved_answered`]). Its failure is the event's, as React's is, and so
-    /// is an answer its checks refuse (its cause not in the handed book among
+    /// is an answer its checks refuse (its cause another event among
     /// them): the letter holds the trigger, never the refusal (C-1521).
     async fn handle_refusal(
         &self,
@@ -1210,7 +1216,7 @@ impl<'k> Run<'k> {
 
     /// `answer`, `policy`'s HandleRefusal of `delivered` for `event`, as
     /// orders: each output checked and addressed
-    /// ([`addressed`]), its trigger the page of `event` that
+    /// ([`addressed`]), its trigger the event that
     /// caused the refused command, stamped with ids from the refused
     /// command ([`refusal_answered`]), or from the first of its chain where its
     /// target moved ([`moved_answered`]).
@@ -1221,29 +1227,15 @@ impl<'k> Run<'k> {
         (returned, delivered, chain): (&SentBack, &Identified, Option<&Uuid>),
         answer: cpb::HandleRefusalResponse,
     ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
-        let trigger = delivered.causation().cloned().unwrap_or_default();
-        let source = trigger.stream.clone().unwrap_or_default();
+        let (trigger, meta) = trigger_of(event);
         let catalog = self.kernel.registry().catalog();
-        // Each output names the triggering event by its page of the handed
-        // book (decision 14.141).
-        for output in &answer.outputs {
-            if page_of(event, output.cause.as_ref()).is_none() {
-                return Err(cause_not_in_book(
-                    policy.name(),
-                    event,
-                    output.cause.as_ref(),
-                ));
-            }
-        }
-        let addressed = addressed(policy.declared(), catalog, &source, answer.outputs)?;
-        let meta = (event.pages.iter())
-            .find(|page| page.sequence == trigger.sequence)
-            .and_then(|page| page.meta.clone())
-            .unwrap_or_default();
+        let addressed = addressed(policy.declared(), catalog, &trigger, answer.outputs)?;
         let (id, trigger) = (delivered.command_id(), (&trigger, &meta));
         Ok(match returned {
             SentBack::Refusal(_) => refusal_answered(policy.name(), id, trigger, addressed),
-            SentBack::Moved(_) => moved_answered(policy.name(), (id, chain), trigger, addressed),
+            SentBack::Moved(_) => {
+                moved_answered(policy.name(), chain.unwrap_or(id), trigger, addressed)
+            }
         })
     }
 
@@ -1345,27 +1337,28 @@ pub(crate) mod served;
 #[path = "catch_up.rs"]
 pub(crate) mod catch_up;
 
-/// `policy`'s React `outputs` for `event`, grouped under the page each
-/// names ([`by_cause`]), checked ([`addressed`]) and stamped
-/// ([`answered`]) with that page as its trigger.
+/// `policy`'s React `outputs` for `event`, a book of one event, their
+/// trigger: checked ([`addressed`]) and stamped ([`answered`]).
 fn checked_orders(
     policy: &PolicyEntry,
     catalog: &Catalog,
     event: &EventBook,
     outputs: Vec<cpb::Output>,
 ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
-    let source = event.cover.clone().unwrap_or_default();
-    let mut orders = Vec::new();
-    for (page, outputs) in by_cause(policy.name(), event, outputs)? {
-        let addressed = addressed(policy.declared(), catalog, &source, outputs)?;
-        let trigger = EventRef {
-            stream: Some(source.clone()),
-            sequence: page.sequence,
-        };
-        let meta = page.meta.clone().unwrap_or_default();
-        orders.extend(answered(policy.name(), &trigger, &meta, addressed));
-    }
-    Ok(orders)
+    let (trigger, meta) = trigger_of(event);
+    let addressed = addressed(policy.declared(), catalog, &trigger, outputs)?;
+    Ok(answered(policy.name(), &trigger, &meta, addressed))
+}
+
+/// The one event of `event`, as its handler's outputs name it, and its meta.
+fn trigger_of(event: &EventBook) -> (EventRef, EventMeta) {
+    let page = event.pages.first();
+    let trigger = EventRef {
+        stream: event.cover.clone(),
+        sequence: page.and_then(|page| page.sequence),
+    };
+    let meta = page.and_then(|page| page.meta.clone());
+    (trigger, meta.unwrap_or_default())
 }
 
 #[cfg(test)]

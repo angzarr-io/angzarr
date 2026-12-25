@@ -24,10 +24,8 @@ use angzarr_ports::runtime_readiness::{
 };
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminService;
 use angzarr_proto_transport_distributed::v1::{
-    BehindStream, CatchUpRequest, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
-    ListBehindStreamsRequest, ListComponentReadinessRequest, ListComponentReadinessResponse,
-    ListHeldStreamsRequest, ListHeldStreamsResponse, StreamCatchUp, WatchComponentReadinessRequest,
-    WatchRuntimeReadinessRequest,
+    CatchUpRequest, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
+    ListComponentReadinessRequest, ListComponentReadinessResponse, StreamCatchUp,
 };
 use tokio::sync::watch;
 use tonic::{Request, Response, Status};
@@ -141,8 +139,8 @@ pub(crate) async fn follow(served: Arc<Served>, mut seen: u64, mut stop: watch::
 /// `ReadinessAdminService` answering the runtime's own readiness, from
 /// `conditions`: `GetRuntimeReadiness` its readiness now. A
 /// component's readiness (`ListComponentReadiness`,
-/// `GetComponentReadiness`) and the watches (`WatchComponentReadiness`,
-/// `WatchRuntimeReadiness`) are UNIMPLEMENTED here, with a typed status.
+/// `GetComponentReadiness`) and a catch-up (`CatchUp`) are UNIMPLEMENTED
+/// here, with a typed status.
 #[derive(Clone, Debug)]
 pub struct RuntimeReadiness {
     conditions: RuntimeConditions,
@@ -154,18 +152,6 @@ impl RuntimeReadiness {
         RuntimeReadiness { conditions }
     }
 }
-
-/// The empty stream a component's watch is answered with: never, since the
-/// call is UNIMPLEMENTED.
-type NoComponents = tokio_stream::Empty<Result<angzarr_proto::v1::ComponentReadiness, Status>>;
-
-/// The empty stream a watch of the runtime is answered with: never, since
-/// the call is UNIMPLEMENTED.
-type NoRuntime = tokio_stream::Empty<Result<angzarr_proto::v1::RuntimeReadiness, Status>>;
-
-/// The empty stream a receiver's behind streams are answered with: never,
-/// since the call is UNIMPLEMENTED here.
-type NoBehind = tokio_stream::Empty<Result<BehindStream, Status>>;
 
 /// The empty stream a receiver's catch-up is answered with: never, since
 /// the call is UNIMPLEMENTED here.
@@ -187,38 +173,11 @@ impl ReadinessAdminService for RuntimeReadiness {
         Err(unimplemented("get_component_readiness"))
     }
 
-    async fn list_held_streams(
-        &self,
-        _request: Request<ListHeldStreamsRequest>,
-    ) -> Result<Response<ListHeldStreamsResponse>, Status> {
-        Err(unimplemented("list_held_streams"))
-    }
-
-    type WatchComponentReadinessStream = NoComponents;
-
-    async fn watch_component_readiness(
-        &self,
-        _request: Request<WatchComponentReadinessRequest>,
-    ) -> Result<Response<NoComponents>, Status> {
-        Err(unimplemented("watch_component_readiness"))
-    }
-
     async fn get_runtime_readiness(
         &self,
         _request: Request<GetRuntimeReadinessRequest>,
     ) -> Result<Response<angzarr_proto::v1::RuntimeReadiness>, Status> {
         Ok(Response::new(self.conditions.readiness()))
-    }
-
-    type ListBehindStreamsStream = NoBehind;
-
-    /// Not answered: nobody is told which streams a receiver is behind on
-    /// (ruling 419).
-    async fn list_behind_streams(
-        &self,
-        _request: Request<ListBehindStreamsRequest>,
-    ) -> Result<Response<NoBehind>, Status> {
-        Err(unimplemented("list_behind_streams"))
     }
 
     type CatchUpStream = NoCatchUp;
@@ -230,14 +189,5 @@ impl ReadinessAdminService for RuntimeReadiness {
         _request: Request<CatchUpRequest>,
     ) -> Result<Response<NoCatchUp>, Status> {
         Err(unimplemented("catch_up"))
-    }
-
-    type WatchRuntimeReadinessStream = NoRuntime;
-
-    async fn watch_runtime_readiness(
-        &self,
-        _request: Request<WatchRuntimeReadinessRequest>,
-    ) -> Result<Response<NoRuntime>, Status> {
-        Err(unimplemented("watch_runtime_readiness"))
     }
 }

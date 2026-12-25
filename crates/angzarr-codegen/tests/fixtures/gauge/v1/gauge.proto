@@ -1,7 +1,7 @@
 // An aggregate whose state's domain type has no `Default` (a singular
 // enum field, closed: its zero is no value), so its scaffold holds the
 // state's wire type; and an aggregate whose state does. Each declares its
-// anchor its state, so each is snapshotted (decision 14.170).
+// state, so each is snapshotted (decision 14.170).
 syntax = "proto3";
 package gauge.v1;
 import "io/angzarr/v1/options.proto";
@@ -11,41 +11,54 @@ enum Mode {
   MODE_ON = 1;
 }
 
-message GaugeState {
+message Gauge {
   option (io.angzarr.v1.component) = {
     component_name: "gauge"
-    aggregate: {aggregate: "gauge", state: "gauge.v1.GaugeState"}
+    aggregate: {aggregate: "gauge"}
   };
+  message Takes {
+    SwitchOn switch_on = 1;
+  }
+  message Keeps {
+    GaugeState gauge_state = 1;
+  }
+}
+
+message GaugeState {
   Mode mode = 1;
 }
 
 message SwitchOn {
-  option (io.angzarr.v1.command) = {
-    component: "gauge.v1.GaugeState"
-    emits: "gauge.v1.SwitchedOn"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    SwitchedOn switched_on = 1;
+  }
 }
 
-message SwitchedOn {
-  option (io.angzarr.v1.event) = {component: "gauge.v1.GaugeState"};
+message SwitchedOn {}
+
+message Reading {
+  option (io.angzarr.v1.component) = {
+    component_name: "reading"
+    aggregate: {aggregate: "reading"}
+  };
+  message Takes {
+    TakeReading take_reading = 1;
+  }
+  message Keeps {
+    ReadingState reading_state = 1;
+  }
 }
 
 message ReadingState {
-  option (io.angzarr.v1.component) = {
-    component_name: "reading"
-    aggregate: {aggregate: "reading", state: "gauge.v1.ReadingState"}
-  };
-
   uint32 readings = 1;
 }
 
 message TakeReading {
-  option (io.angzarr.v1.fact) = {
-    component: "gauge.v1.ReadingState"
-    emits: "gauge.v1.ReadingTaken"
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    ReadingTaken reading_taken = 1;
+  }
 }
 
-message ReadingTaken {
-  option (io.angzarr.v1.event) = {component: "gauge.v1.ReadingState"};
-}
+message ReadingTaken {}

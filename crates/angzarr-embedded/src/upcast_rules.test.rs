@@ -1,7 +1,7 @@
 //! An upcaster's description (decision 14.155): the checks it is held to,
 //! the readiness of a sidecar described or not, and the routing it gives:
 //! only payloads a rule takes go to the upcaster, and each answer is held
-//! to the types the rules produce.
+//! to the type the rules produce.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -21,10 +21,10 @@ use crate::v1::{
 use crate::{Misconfigured, Registry, UpcastError, UpcasterReadiness};
 
 /// A rule from `from` to `to`.
-fn rule(from: &str, to: &[&str]) -> UpcastRule {
+fn rule(from: &str, to: &str) -> UpcastRule {
     UpcastRule {
         from_type: from.to_string(),
-        to_types: to.iter().map(|t| t.to_string()).collect(),
+        to_type: to.to_string(),
     }
 }
 
@@ -41,21 +41,18 @@ fn described(rules: Vec<UpcastRule>) -> ComponentDescriptor {
         name: "order".to_string(),
         rules_version: "s1".to_string(),
         kind: Some(Kind::Upcaster(UpcasterDescriptor {
-            aggregate: "order".to_string(),
+            component: "order".to_string(),
             rules,
         })),
     }
 }
 
 /// The routes the kernel holds for the order's rules: V1 to current, and
-/// a V0 to a V1 or a note.
+/// a V0 to a V1.
 fn routes() -> Routes {
     Routes::of(vec![
-        rule(
-            "orders.v0.OrderPlaced",
-            &["orders.v1.OrderPlacedV1", "orders.v1.OrderNoted"],
-        ),
-        rule("orders.v1.OrderPlacedV1", &["orders.v1.OrderPlaced"]),
+        rule("orders.v0.OrderPlaced", "orders.v1.OrderPlacedV1"),
+        rule("orders.v1.OrderPlacedV1", "orders.v1.OrderPlaced"),
     ])
 }
 
@@ -69,11 +66,11 @@ fn a_sidecar_description_is_refused_for_each_fault_under_its_key() {
         current: &current,
     };
     let check = |descriptor: ComponentDescriptor| {
-        checked(&descriptor, "order", &component).map_err(|refusal| refusal.code().to_string())
+        checked(&descriptor, &component).map_err(|refusal| refusal.code().to_string())
     };
     let sound = described(vec![rule(
         "orders.v1.OrderPlacedV1",
-        &["orders.v1.OrderPlaced"],
+        "orders.v1.OrderPlaced",
     )]);
     assert!(check(sound.clone()).is_ok());
     let unversioned = ComponentDescriptor {
@@ -88,7 +85,7 @@ fn a_sidecar_description_is_refused_for_each_fault_under_its_key() {
         kind: None,
         ..sound.clone()
     };
-    let no_aggregate = ComponentDescriptor {
+    let no_component = ComponentDescriptor {
         kind: Some(Kind::Upcaster(UpcasterDescriptor::default())),
         ..sound.clone()
     };
@@ -96,9 +93,9 @@ fn a_sidecar_description_is_refused_for_each_fault_under_its_key() {
         name: "invoice".to_string(),
         ..sound.clone()
     };
-    let other_aggregate = ComponentDescriptor {
+    let other_part = ComponentDescriptor {
         kind: Some(Kind::Upcaster(UpcasterDescriptor {
-            aggregate: "invoice".to_string(),
+            component: "invoice".to_string(),
             rules: Vec::new(),
         })),
         ..sound
@@ -107,35 +104,32 @@ fn a_sidecar_description_is_refused_for_each_fault_under_its_key() {
         (unversioned, "ANGZARR_REASON_MISSING_RULES_VERSION"),
         (aggregate_kind, "ANGZARR_REASON_DESCRIPTOR_NO_KIND"),
         (no_kind, "ANGZARR_REASON_DESCRIPTOR_NO_KIND"),
-        (no_aggregate, "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE"),
+        (no_component, "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT"),
         (other_component, "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT"),
-        (other_aggregate, "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT"),
+        (other_part, "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT"),
         (
-            described(vec![rule(
-                "orders.v1.OrderPlaced",
-                &["orders.v1.OrderNoted"],
-            )]),
+            described(vec![rule("orders.v1.OrderPlaced", "orders.v1.OrderNoted")]),
             "ANGZARR_REASON_UPCAST_FROM_CURRENT_TYPE",
         ),
         (
             described(vec![
-                rule("orders.v0.OrderPlaced", &["orders.v1.OrderPlaced"]),
-                rule("orders.v0.OrderPlaced", &["orders.v1.OrderNoted"]),
+                rule("orders.v0.OrderPlaced", "orders.v1.OrderPlaced"),
+                rule("orders.v0.OrderPlaced", "orders.v1.OrderNoted"),
             ]),
             "ANGZARR_REASON_UPCAST_RULE_DUPLICATE",
         ),
         (
-            described(vec![rule("orders.v0.OrderPlaced", &[])]),
+            described(vec![rule("orders.v0.OrderPlaced", "")]),
             "ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT",
         ),
         (
-            described(vec![rule("orders.v0.OrderPlaced", &["orders.v9.Unknown"])]),
+            described(vec![rule("orders.v0.OrderPlaced", "orders.v9.Unknown")]),
             "ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT",
         ),
         (
             described(vec![
-                rule("orders.v0.OrderPlaced", &["orders.v0.OrderPlacedV1"]),
-                rule("orders.v0.OrderPlacedV1", &["orders.v0.OrderPlaced"]),
+                rule("orders.v0.OrderPlaced", "orders.v0.OrderPlacedV1"),
+                rule("orders.v0.OrderPlacedV1", "orders.v0.OrderPlaced"),
             ]),
             "ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT",
         ),
@@ -162,21 +156,18 @@ fn a_chain_not_ending_in_current_types_names_where_it_goes_wrong() {
         to_type: to.to_string(),
     };
     assert_eq!(
-        problem(vec![rule("orders.v0.A", &[])]),
+        problem(vec![rule("orders.v0.A", "")]),
         [not_current("orders.v0.A", "")]
     );
     assert_eq!(
-        problem(vec![rule(
-            "orders.v0.A",
-            &["orders.v1.OrderPlaced", "orders.v9.B"]
-        )]),
+        problem(vec![rule("orders.v0.A", "orders.v9.B")]),
         [not_current("orders.v0.A", "orders.v9.B")],
         "a produced type that ends nowhere"
     );
     assert_eq!(
         problem(vec![
-            rule("orders.v0.A", &["orders.v0.B"]),
-            rule("orders.v0.B", &["orders.v0.A"]),
+            rule("orders.v0.A", "orders.v0.B"),
+            rule("orders.v0.B", "orders.v0.A"),
         ]),
         [
             not_current("orders.v0.A", "orders.v0.A"),
@@ -185,16 +176,16 @@ fn a_chain_not_ending_in_current_types_names_where_it_goes_wrong() {
     );
     assert_eq!(
         problem(vec![
-            rule("orders.v0.A", &["orders.v0.B"]),
-            rule("orders.v0.B", &["orders.v1.OrderPlaced"]),
+            rule("orders.v0.A", "orders.v0.B"),
+            rule("orders.v0.B", "orders.v1.OrderPlaced"),
         ]),
         [],
         "v0 to v0.B to current finishes"
     );
     assert_eq!(
         problem(vec![
-            rule("orders.v0.A", &["orders.v1.OrderPlaced"]),
-            rule("orders.v1.OrderPlaced", &["orders.v1.OrderPlaced"]),
+            rule("orders.v0.A", "orders.v1.OrderPlaced"),
+            rule("orders.v1.OrderPlaced", "orders.v1.OrderPlaced"),
         ]),
         [Misconfigured::UpcastFromCurrentType {
             component: "order".to_string(),
@@ -211,8 +202,8 @@ fn a_chain_not_ending_in_current_types_names_where_it_goes_wrong() {
 fn each_problem_is_named_once_and_the_first_refuses() {
     let current = current();
     let twice = Routes::of(vec![
-        rule("orders.v0.A", &["orders.v9.B"]),
-        rule("orders.v0.A", &["orders.v9.B"]),
+        rule("orders.v0.A", "orders.v9.B"),
+        rule("orders.v0.A", "orders.v9.B"),
     ]);
     let dead_end = Misconfigured::UpcastChainNotCurrent {
         component: "order".to_string(),
@@ -398,7 +389,7 @@ fn a_sidecar_is_unreachable_until_described_and_again_once_withdrawn() {
     ));
     assert!(sidecar.requests().is_empty(), "asked nothing undescribed");
 
-    let rules = vec![rule("orders.v0.OrderPlaced", &["orders.v1.OrderPlaced"])];
+    let rules = vec![rule("orders.v0.OrderPlaced", "orders.v1.OrderPlaced")];
     upcaster.replace(described(rules.clone())).unwrap();
     assert_eq!(
         catalog.upcaster_readiness("order"),
@@ -417,7 +408,7 @@ fn a_sidecar_is_unreachable_until_described_and_again_once_withdrawn() {
         "asked nothing until described again"
     );
     let mut more = rules;
-    more.push(rule("orders.v0.OrderNoted", &["orders.v1.OrderNoted"]));
+    more.push(rule("orders.v0.OrderNoted", "orders.v1.OrderNoted"));
     upcaster.replace(described(more)).unwrap();
     assert_eq!(upcaster.readiness(), UpcasterReadiness::Ready);
     let noted = ready(catalog.upcast_pages("order", vec![page(0, "orders.v0.OrderNoted")]));
@@ -433,10 +424,7 @@ fn a_sidecar_is_unreachable_until_described_and_again_once_withdrawn() {
 #[test]
 fn a_refused_description_leaves_the_sidecar_unreachable() {
     let (registry, _, upcaster) = registered(Recording::default());
-    let taking_current = described(vec![rule(
-        "orders.v1.OrderPlaced",
-        &["orders.v1.OrderNoted"],
-    )]);
+    let taking_current = described(vec![rule("orders.v1.OrderPlaced", "orders.v1.OrderNoted")]);
     let refused = upcaster.replace(taking_current).unwrap_err();
     assert_eq!(refused.code(), "ANGZARR_REASON_UPCAST_FROM_CURRENT_TYPE");
     assert_eq!(upcaster.readiness(), UpcasterReadiness::Refused(refused));
@@ -449,10 +437,7 @@ fn a_refused_description_leaves_the_sidecar_unreachable() {
         Err(UpcastError::Unavailable { .. })
     ));
     assert!(registry.check().is_err(), "the check names its refusal");
-    let sound = described(vec![rule(
-        "orders.v0.OrderPlaced",
-        &["orders.v1.OrderPlaced"],
-    )]);
+    let sound = described(vec![rule("orders.v0.OrderPlaced", "orders.v1.OrderPlaced")]);
     upcaster.replace(sound).unwrap();
     assert_eq!(upcaster.readiness(), UpcasterReadiness::Ready);
     assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
@@ -468,7 +453,7 @@ fn the_component_described_again_checks_the_sidecars_rules_again() {
     upcaster
         .replace(described(vec![rule(
             "orders.v0.OrderPlaced",
-            &["orders.v1.OrderPlaced"],
+            "orders.v1.OrderPlaced",
         )]))
         .unwrap();
     business.replace(order(&["orders.v1.OrderNoted"])).unwrap();
@@ -493,7 +478,7 @@ fn only_what_a_rule_takes_is_sent_to_the_sidecar() {
     upcaster
         .replace(described(vec![rule(
             "orders.v0.OrderPlaced",
-            &["orders.v1.OrderPlaced"],
+            "orders.v1.OrderPlaced",
         )]))
         .unwrap();
     let catalog = registry.catalog();
@@ -540,7 +525,7 @@ fn an_answer_of_a_type_its_rules_do_not_produce_is_the_rules_bug() {
         upcaster
             .replace(described(vec![rule(
                 "orders.v0.OrderPlaced",
-                &["orders.v1.OrderPlaced"],
+                "orders.v1.OrderPlaced",
             )]))
             .unwrap();
         let catalog = registry.catalog();

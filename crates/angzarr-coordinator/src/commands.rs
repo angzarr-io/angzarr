@@ -3,16 +3,16 @@
 
 use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
-use angzarr_proto::v1::{CommandBook, Cover, Projection, ReferenceBook};
+use angzarr_proto::v1::{CommandBook, Cover, HandlerResult, ReferenceBook};
 
 use crate::{Exposure, Served, Unimplemented};
 
-/// What a sync form answers when accepted: the input's [`Answered`] and the
-/// named projectors' projections, one per projector named.
+/// What a sync form answers when accepted: the input's [`Answered`] and what
+/// each named projector made of its events, one result per projector named.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Synced {
     pub answered: Answered,
-    pub projections: Vec<Projection>,
+    pub results: Vec<HandlerResult>,
 }
 
 /// The command half of a coordinator, the server direction of its input RPCs

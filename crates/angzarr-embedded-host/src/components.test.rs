@@ -39,8 +39,8 @@ use super::Host;
 use crate::config::{ComponentConfig, ComponentKindConfig};
 use crate::error::HostError;
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, AGGREGATE_ENV, CONTROL_ENV, HEALTH_ENV, HOLD,
-    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS,
+    aggregate, config, health, kind, mode, CONTROL_ENV, HEALTH_ENV, HOLD, HOLD_TOO_MUCH, INPUT_ENV,
+    KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS,
 };
 use crate::hooks::Hooks;
 use test_dir::TestFile;
@@ -804,7 +804,7 @@ fn a_policy_child_with_no_input_aggregate_is_refused_at_start() {
 fn upcaster_aggregate() -> ComponentConfig {
     let mut upcaster = with_env(
         aggregate("table-upcaster", "Table", mode::SERVE),
-        &[(KIND_ENV, kind::UPCASTER), (AGGREGATE_ENV, "table")],
+        &[(KIND_ENV, kind::UPCASTER)],
     );
     upcaster.kind = ComponentKindConfig::Upcaster;
     upcaster.upcasts = Some("table".to_string());

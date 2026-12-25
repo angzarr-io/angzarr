@@ -338,7 +338,7 @@ pub(crate) fn depth(page: &angzarr_embedded::v1::EventPage) -> u32 {
             Some(fact_cause::Provenance::Produced(produced)) => produced.depth,
             _ => 0,
         },
-        None => 0,
+        Some(event_meta::Causation::Request(_)) | None => 0,
     }
 }
 

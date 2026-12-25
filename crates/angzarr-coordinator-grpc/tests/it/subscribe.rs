@@ -26,7 +26,8 @@ use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, AggregateFrom, CorrelationFrom, OneEdition, StreamFrom, SubscribeRequest,
+    subscribe_request, subscribe_response, AggregateFrom, Connected, StreamFrom, SubscribeRequest,
+    SubscribeResponse,
 };
 use angzarr_reads::{Query, ReadError, Reads};
 use counter::{
@@ -288,11 +289,7 @@ impl Following {
             .expect("appended");
     }
 
-    async fn subscribe(
-        &self,
-        token: &str,
-        request: SubscribeRequest,
-    ) -> Result<Streaming<EventBook>, Status> {
+    async fn subscribe(&self, token: &str, request: SubscribeRequest) -> Result<Books, Status> {
         subscribe_on(&self.channel, token, request).await
     }
 }
@@ -301,12 +298,32 @@ async fn subscribe_on(
     channel: &Channel,
     token: &str,
     request: SubscribeRequest,
-) -> Result<Streaming<EventBook>, Status> {
+) -> Result<Books, Status> {
     let mut client = EventStreamServiceClient::new(channel.clone());
-    Ok(client
-        .subscribe(bearing(request, token))
-        .await?
-        .into_inner())
+    let answers = client.subscribe(bearing(request, token)).await?;
+    let mut books = Books(answers.into_inner());
+    let first = tokio::time::timeout(PATIENCE, books.0.message()).await;
+    let first = first.expect("answered at once")?.expect("open").what;
+    let connected = subscribe_response::What::Connected(Connected {});
+    assert_eq!(first, Some(connected), "told first that it is connected");
+    Ok(books)
+}
+
+/// What a subscription is sent once it is connected.
+#[derive(Debug)]
+struct Books(Streaming<SubscribeResponse>);
+
+impl Books {
+    /// The next book; none where the stream is closed.
+    async fn message(&mut self) -> Result<Option<EventBook>, Status> {
+        let Some(answer) = self.0.message().await? else {
+            return Ok(None);
+        };
+        match answer.what {
+            Some(subscribe_response::What::Events(book)) => Ok(Some(book)),
+            other => panic!("connected once, and then books: {other:?}"),
+        }
+    }
 }
 
 /// A subscription to `stream`.
@@ -322,7 +339,7 @@ fn to_cover(cover: Option<Cover>) -> SubscribeRequest {
 
 /// The next `count` sequences delivered, each book checked to be the
 /// stream's; a test fails if they do not come in time.
-async fn sequences(books: &mut Streaming<EventBook>, count: usize) -> Vec<u64> {
+async fn sequences(books: &mut Books, count: usize) -> Vec<u64> {
     let mut got = Vec::new();
     while got.len() < count {
         let book = tokio::time::timeout(PATIENCE, books.message())
@@ -341,14 +358,14 @@ async fn sequences(books: &mut Streaming<EventBook>, count: usize) -> Vec<u64> {
 }
 
 /// Nothing is delivered for `QUIET`.
-async fn quiet(books: &mut Streaming<EventBook>, what: &str) {
+async fn quiet(books: &mut Books, what: &str) {
     if let Ok(got) = tokio::time::timeout(QUIET, books.message()).await {
         panic!("{what}: {got:?} came");
     }
 }
 
 /// The stream's next item, an error, in time.
-async fn ended_with(books: &mut Streaming<EventBook>) -> Status {
+async fn ended_with(books: &mut Books) -> Status {
     match tokio::time::timeout(PATIENCE, books.message()).await {
         Ok(Err(status)) => status,
         Ok(Ok(got)) => panic!("not ended: {got:?}"),
@@ -399,7 +416,6 @@ async fn a_subscription_is_sent_what_commits_once_it_is_open_and_nothing_older()
     asked.take();
     for (what, request) in [
         ("one stream", to(1)),
-        ("main's streams by name", on_timeline(None)),
         ("every stream of the aggregate", every_stream()),
     ] {
         let mut books = served.subscribe(WRITER, request).await.unwrap();
@@ -466,24 +482,13 @@ fn every_stream() -> SubscribeRequest {
     SubscribeRequest {
         target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
             aggregate: AGGREGATE.to_string(),
-            edition: None,
         })),
     }
 }
 
-/// As [`every_stream`], the timeline said: `edition`, or main (`None`).
-fn on_timeline(edition: Option<&str>) -> SubscribeRequest {
-    let mut request = every_stream();
-    if let Some(subscribe_request::Target::Aggregate(from)) = request.target.as_mut() {
-        let name = edition.map(str::to_string);
-        from.edition = Some(OneEdition { name });
-    }
-    request
-}
-
 /// The next `count` pages, keyed by their stream's root byte, each
 /// stream's in the order they came.
-async fn by_stream(books: &mut Streaming<EventBook>, count: usize) -> BTreeMap<u8, Vec<u64>> {
+async fn by_stream(books: &mut Books, count: usize) -> BTreeMap<u8, Vec<u64>> {
     let mut got: BTreeMap<u8, Vec<u64>> = BTreeMap::new();
     let mut seen = 0;
     while seen < count {
@@ -881,8 +886,8 @@ async fn an_aggregate_subscriptions_filter_is_not_audited_and_a_refusal_is() {
 
 /// Why: what the spec refuses is refused at the call, keyed as the reads
 /// engine keys it: no target, a cover with no aggregate, no root or a root
-/// that is not 16 bytes, an edition, one stream's or an aggregate's (C-2291:
-/// none is known; open, the subscription would wait for ever); a correlation subscription is not served.
+/// that is not 16 bytes, an edition (C-2291:
+/// none is known; open, the subscription would wait for ever).
 #[tokio::test]
 async fn malformed_subscriptions_are_refused_at_the_call() {
     let served = serve("sub-refused", pushed()).await;
@@ -927,11 +932,9 @@ async fn malformed_subscriptions_are_refused_at_the_call() {
             edition: Some(edition.to_string()),
             ..cover(1)
         };
-        for request in [to_cover(Some(named)), on_timeline(Some(edition))] {
-            let status = refused(request).await.unwrap_err();
-            assert_eq!(status.code(), Code::InvalidArgument, "{edition:?}");
-            assert_eq!(reason(&status), "angzarr-reads-unknown-edition");
-        }
+        let status = refused(to_cover(Some(named))).await.unwrap_err();
+        assert_eq!(status.code(), Code::InvalidArgument, "{edition:?}");
+        assert_eq!(reason(&status), "angzarr-reads-unknown-edition");
     }
 
     let mut no_aggregate = every_stream();
@@ -941,14 +944,6 @@ async fn malformed_subscriptions_are_refused_at_the_call() {
     let status = refused(no_aggregate).await.unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(reason(&status), "angzarr-reads-no-aggregate");
-
-    let correlation = SubscribeRequest {
-        target: Some(subscribe_request::Target::Correlation(
-            CorrelationFrom::default(),
-        )),
-    };
-    let status = refused(correlation).await.unwrap_err();
-    assert_eq!(status.code(), Code::Unimplemented);
 }
 
 // ------------------------------------------------- cut; slow; gone; failed

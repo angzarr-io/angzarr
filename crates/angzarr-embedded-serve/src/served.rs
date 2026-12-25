@@ -52,11 +52,11 @@ fn failed(failure: &Failure<Infallible>) -> CodedError {
 }
 
 /// `synced`, as `HandleSync` and `RecordSync` answer it: as [`answered`],
-/// with the named projectors' projections.
+/// with the named projectors' results.
 fn synced_of(synced: HandledSync, cover: Option<Cover>) -> Synced {
     Synced {
         answered: answered(&synced.handled, cover),
-        projections: synced.projections,
+        results: synced.results,
     }
 }
 

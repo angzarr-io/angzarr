@@ -316,7 +316,7 @@ impl<R> Failure<R> {
 impl UpcastError {
     /// This failure for `aggregate`, as a coordinator answers it: an
     /// upcaster that cannot be reached
-    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate`, and its failure
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`component`, and its failure
     /// as `cause` and `cause.<arg>`), any other the upcaster's bug, INTERNAL
     /// under its own code.
     pub fn coded(&self, aggregate: &str) -> angzarr_router::error::CodedError {
@@ -324,7 +324,7 @@ impl UpcastError {
         match self {
             UpcastError::Unavailable { .. } => super::route::spec_coded(
                 AngzarrReason::UpcasterUnavailable,
-                std::iter::once((reason_args::AGGREGATE.to_string(), aggregate.to_string()))
+                std::iter::once((reason_args::COMPONENT.to_string(), aggregate.to_string()))
                     .chain(flat_args(self)),
             ),
             bug => angzarr_router::error::CodedError::from_diagnostic(
@@ -345,7 +345,7 @@ impl KernelError {
     /// UNAVAILABLE (decision 14.49). A store's error is answered as every
     /// coordinator answers it ([`angzarr_coordinator_base::store`], the one
     /// table), and an upcaster sidecar that could not be reached is
-    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate` and `cause`),
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`component` and `cause`),
     /// UNAVAILABLE, so that when the retries are spent the key is what is
     /// reported (decision 14.51).
     pub fn as_coded(&self) -> Option<angzarr_router::error::CodedError> {

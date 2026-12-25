@@ -2,12 +2,12 @@
 //! subscriptions.
 
 use angzarr_ports::{Arg, Cause, EventRead, ListStreams, Slice, StoreError, StreamRef};
-use angzarr_proto::v1::{Cover, EventBook, Sequence};
+use angzarr_proto::v1::{Cover, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    query, subscribe_request, AggregateFrom, ListStreamsRequest, Query, SequenceRange,
-    SubscribeRequest,
+    query, subscribe_request, subscribe_response, AggregateFrom, ListStreamsRequest, Query,
+    SequenceRange, SubscribeRequest, SubscribeResponse,
 };
 use tonic::service::interceptor::InterceptedService;
 use tonic::service::Interceptor;
@@ -75,24 +75,31 @@ impl<I: Interceptor + Clone> RemoteStore<I> {
     }
 
     /// Subscribe to what commits to every stream of `aggregate`:
-    /// `EventStreamService.Subscribe`, `AggregateFrom`.
+    /// `EventStreamService.Subscribe`, `AggregateFrom`. Answered once the
+    /// writer has said that the subscription is open (`Connected`).
     pub(crate) async fn subscribe(
         &self,
         aggregate: &str,
-    ) -> Result<Streaming<EventBook>, StoreError> {
+    ) -> Result<Streaming<SubscribeResponse>, StoreError> {
         let request = Request::new(SubscribeRequest {
             target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
                 aggregate: aggregate.to_string(),
-                ..AggregateFrom::default()
             })),
         });
-        Ok(self
-            .streams()
-            .subscribe(request)
-            .await
-            .map_err(|status| unavailable(&status))?
-            .into_inner())
+        let answers = self.streams().subscribe(request).await;
+        let mut answers = answers.map_err(|status| unavailable(&status))?.into_inner();
+        let first = answers.message().await;
+        let first = first.map_err(|status| unavailable(&status))?;
+        match first.and_then(|answer| answer.what) {
+            Some(subscribe_response::What::Connected(_)) => Ok(answers),
+            _ => Err(ended()),
+        }
     }
+}
+
+/// The writer ended the subscription, or never opened it, and did not say why.
+pub(crate) fn ended() -> StoreError {
+    StoreError::transient(Cause::new("angzarr-store-remote-ended", []))
 }
 
 impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
@@ -114,7 +121,7 @@ impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
             .await
             .map_err(|status| unavailable(&status))?
         {
-            let next = head.next_sequence.map_or(0, |at| at.sequence);
+            let next = head.last_sequence.map_or(0, |at| at.sequence + 1);
             listed.push((head.cover.unwrap_or_default(), next));
         }
         Ok(listed)
@@ -134,7 +141,6 @@ impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
                 lower: Some(Sequence::at(from)),
                 upper: to.map(Sequence::at),
             })),
-            correlation_id: None,
         });
         let mut books = self
             .queries()

@@ -27,6 +27,7 @@ use tonic::{Request, Status};
 
 use angzarr_embedded_serve::{edge, reads};
 
+use crate::tests::answer::Answered;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::queries::Allowed;
 use crate::tests::queries::{app_of, served_to_all};
@@ -74,13 +75,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         payment_has_events(w, c.arg(0));
         done()
     }),
-    given(
-        r#"^payment "([\w-]+)" has events at sequences 0 and (\d+)$"#,
-        |w, c| {
-            payment_has_events_to(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
     given(r"^the caller is not allowed to list streams$", |w, _| {
         not_allowed_to_list(w);
         done()
@@ -130,7 +124,7 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         done()
     }),
     then(
-        r#"^the entry for (order|payment) "([\w-]+)" has next_sequence (\d+)$"#,
+        r#"^the entry for (order|payment) "([\w-]+)" has last sequence (\d+)(?:, that of its end)?$"#,
         |w, c| {
             entry_has_head(w, c.arg(0), c.arg(1), c.arg(2));
             done()
@@ -165,11 +159,6 @@ pub(crate) struct Listing {
 fn payment_has_events(w: &mut World, payment: String) {
     let cover = w.cover("payment", &payment);
     w.write(&cover, &["PaymentNoted", "PaymentNoted"]);
-}
-
-fn payment_has_events_to(w: &mut World, payment: String, last: usize) {
-    let cover = w.cover("payment", &payment);
-    w.write(&cover, &vec!["PaymentNoted"; last + 1]);
 }
 
 fn not_allowed_to_list(w: &mut World) {
@@ -263,7 +252,6 @@ fn aggregate_from(aggregate: &str) -> SubscribeRequest {
     SubscribeRequest {
         target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
             aggregate: aggregate.to_string(),
-            edition: None,
         })),
     }
 }
@@ -337,7 +325,7 @@ fn entry_has_head(w: &mut World, aggregate: String, root: String, head: u64) {
     let entry = (heads.iter())
         .find(|entry| entry.cover.as_ref() == Some(&cover))
         .expect("the stream listed");
-    assert_eq!(entry.next_sequence, Some(Sequence::at(head)), "{entry:?}");
+    assert_eq!(entry.last_sequence, Some(Sequence::at(head)), "{entry:?}");
 }
 
 /// C-1220: the listing read no event: its heads are the store's.
@@ -414,6 +402,13 @@ fn try_open(w: &mut World, request: SubscribeRequest) {
     w.subscribed = Some(Subscribed {
         refused: answered.err(),
     });
+}
+
+/// What a subscription to the stream `cover` is refused with.
+pub(crate) fn refused_stream(w: &mut World, cover: Cover) -> Answered {
+    try_open(w, stream_from(cover));
+    let subscribed = w.subscribed.take().expect("subscribed");
+    Answered::of_status(&subscribed.refused.expect("the subscription is refused"))
 }
 
 fn subscribes_with(w: &mut World, request: String) {

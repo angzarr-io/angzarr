@@ -18,10 +18,11 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventRead, EventStore, StoreError, StreamRef, Write};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
+use angzarr_proto::v1::handler_result::Outcome;
 use angzarr_proto::v1::{
     command_page, event_page, fact_cause, fact_page, ClientProvenance, CommandBook, CommandCause,
     CommandPage, Cover, EventBook, EventMeta, EventPage, FactCause, FactOrigin, FactPage,
-    Projection, ReferenceBook, Sequence,
+    HandlerAnswer, HandlerResult, ReferenceBook, Sequence,
 };
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
@@ -139,27 +140,23 @@ fn internal(e: StoreError) -> CodedError {
     )
 }
 
-/// One projection per named projector, each at the stream's head after the
-/// input, its body the projector's name (so a test sees the names reached
-/// the endpoint, in order).
+/// One result per named projector, its entry the projector's name (so a test
+/// sees the names reached the endpoint, in order).
 fn projected(answered: Answered, projectors: Vec<String>) -> Synced {
-    let events = answered.events.clone().unwrap_or_default();
-    let projections = projectors
+    let results = projectors
         .into_iter()
-        .map(|projector| Projection {
-            cover: events.cover.clone(),
-            next_sequence: events.next_sequence,
-            projection: Some(Any {
-                type_url: PROJECTED.to_string(),
-                value: projector.clone().into_bytes().into(),
-            }),
-            projector,
+        .map(|handler| HandlerResult {
+            outcome: Some(Outcome::Answered(HandlerAnswer {
+                state: Some(Any {
+                    type_url: PROJECTED.to_string(),
+                    value: handler.clone().into_bytes().into(),
+                }),
+                ..HandlerAnswer::default()
+            })),
+            handler,
         })
         .collect();
-    Synced {
-        answered,
-        projections,
-    }
+    Synced { answered, results }
 }
 
 impl Commands for Counter {
@@ -545,7 +542,14 @@ pub fn from_sequence(n: u8, from: u64) -> Query {
             lower: Some(Sequence::at(from)),
             upper: None,
         })),
-        correlation_id: None,
+    }
+}
+
+/// The query for stream `n`'s events recorded at a time or later.
+pub fn since_a_time(n: u8) -> Query {
+    Query {
+        cover: Some(cover(n)),
+        selection: Some(query::Selection::FromTime(Default::default())),
     }
 }
 

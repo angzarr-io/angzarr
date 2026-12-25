@@ -10,12 +10,11 @@
 //!   `CommandHandlerCoordinatorService` (`Handle` and
 //!   `HandleSync` for commands, `Record` and `RecordSync` for facts, each
 //!   input of either provenance, through the gate; a business refusal is an
-//!   OK answer carrying the typed refusal, never a status) and an
-//!   `EditionAdminService` (every RPC UNIMPLEMENTED, keyed); with `reads`, an
+//!   OK answer carrying the typed refusal, never a status); with `reads`, an
 //!   `EventQueryService` (`GetEvents`, and `ListStreams` with its aggregate
 //!   filter, each stream one the caller may list, a caller that may not
-//!   list refused PERMISSION_DENIED; the other RPCs are UNIMPLEMENTED,
-//!   keyed). On every request the arrival is
+//!   list refused PERMISSION_DENIED; `GetEventBook` and a query from a
+//!   time are UNIMPLEMENTED, keyed). On every request the arrival is
 //!   the one its listener declared ([`arrival_of`]) and the credential is
 //!   the `authorization` bearer ([`bearer`]), handed to the gate's
 //!   `identify`; a refused request is the status the gate's contract names
@@ -29,9 +28,8 @@
 //!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
 //!   every stream of one aggregate (`AggregateFrom`), served by
 //!   [`Server::add_event_stream`] for a read half that [`Follows`].
-//!   `CorrelationFrom` is UNIMPLEMENTED.
-//!   - **It is live only.** A subscriber is sent what commits once its call
-//!     is answered, and nothing older: connecting asks the store for nothing,
+//!   - **It is live only.** A subscriber is told first that it is connected,
+//!     then sent what commits once its call is answered, and nothing older: connecting asks the store for nothing,
 //!     and no request names a place to begin at. History is `GetEvents`'. A
 //!     subscriber that was away finds a stream's events past its own position
 //!     when that stream is next written, and reads what it missed of it; one
@@ -86,7 +84,7 @@
 //!   any other name's status while it runs.
 //! - [`RuntimeReadiness`]: `ReadinessAdminService`'s `GetRuntimeReadiness`
 //!   over the same conditions, for the host to add as a service; a
-//!   component's readiness and the watches are UNIMPLEMENTED there. [`Server::bind`] gives a
+//!   component's readiness and a catch-up are UNIMPLEMENTED there. [`Server::bind`] gives a
 //!   [`Running`] server, its [`Bound`] endpoints reported, stopped by
 //!   [`Running::shutdown`] (graceful, unbounded), by
 //!   [`Running::shutdown_within`] (graceful for a grace, then every
@@ -157,8 +155,6 @@ mod status;
 #[cfg(unix)]
 mod uds;
 
-#[cfg(feature = "commands")]
-mod admin;
 #[cfg(feature = "commands")]
 mod command;
 #[cfg(feature = "reads")]

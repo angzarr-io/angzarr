@@ -27,6 +27,10 @@ pub enum UseError {
     /// The protos declare no component of the aggregate, or of the name,
     /// asked for.
     PythonNoAggregate { aggregate: String },
+    /// A policy asked for in Python whose Sends names a fact that any
+    /// aggregate may take, or a delete: the Python client has no output that
+    /// names the aggregate.
+    PythonUnsendable { component: String, sends: String },
     /// The user's file for a component holds no decorated impl of it, so
     /// `--missing` has nowhere to add stubs; the file is left as it is.
     ScaffoldImplNotFound { path: String, component: String },
@@ -67,6 +71,7 @@ impl Diagnostic for UseError {
             UseError::UnparsablePath { .. } => code!("unparsable-path"),
             UseError::NoDomainPath { .. } => code!("no-domain-path"),
             UseError::PythonNoAggregate { .. } => code!("python-no-aggregate"),
+            UseError::PythonUnsendable { .. } => code!("python-unsendable"),
             UseError::ScaffoldImplNotFound { .. } => code!("scaffold-impl-not-found"),
             UseError::InputMismatch { .. } => AngzarrReason::HandlerKindMismatch.as_str_name(),
             UseError::PolicyNameTaken { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
@@ -81,6 +86,7 @@ impl Diagnostic for UseError {
             E::UnparsablePath { package, path } => texts![package, path],
             E::NoDomainPath { package, message } => texts![package, message],
             E::PythonNoAggregate { aggregate } => texts![aggregate],
+            E::PythonUnsendable { component, sends } => texts![component, sends],
             E::ScaffoldImplNotFound { path, component } => texts![path, component],
             E::InputMismatch {
                 message,
@@ -126,6 +132,10 @@ pub(super) fn samples() -> Vec<UseError> {
         },
         E::PythonNoAggregate {
             aggregate: text("aggregate"),
+        },
+        E::PythonUnsendable {
+            component: text("component"),
+            sends: text("sends"),
         },
         E::ScaffoldImplNotFound {
             path: text("path"),

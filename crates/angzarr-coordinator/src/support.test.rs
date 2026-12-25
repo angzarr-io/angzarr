@@ -449,7 +449,7 @@ mod endpoint {
                 self.synced.lock().unwrap().push(projectors);
                 Ok(self.decide(book).map(|answered| Synced {
                     answered,
-                    projections: Vec::new(),
+                    results: Vec::new(),
                 }))
             })
         }
@@ -467,7 +467,7 @@ mod endpoint {
                 self.synced.lock().unwrap().push(projectors);
                 Ok(Synced {
                     answered: self.take(book),
-                    projections: Vec::new(),
+                    results: Vec::new(),
                 })
             })
         }

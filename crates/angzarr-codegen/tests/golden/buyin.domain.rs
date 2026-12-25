@@ -544,10 +544,12 @@ pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
 /// What a policy's reaction returns, built by value: `send` for an
-/// input naming its own stream by its `(root)` field, `send_to` with
+/// input naming its own stream by its `(root)` field; `send_to` with
 /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-/// `natural` from a key) for one naming none. Each compiles only for
-/// what the policy's `sends` lists.
+/// `natural` from a key) for one naming none; `send_to_any` with a
+/// root of any aggregate for a fact that any may take; `delete` with
+/// the root of the stream to delete. Each compiles only for what the
+/// policy's `sends` lists.
 pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
@@ -567,6 +569,9 @@ pub struct Bug {
     /// The status it is retried under, when the handler marks it
     /// retryable; `None`, a bug dead-lettered at once.
     pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
+    /// Whether it says that the author wrote no answer
+    /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
+    unwritten: bool,
 }
 impl Bug {
     /// A bug keyed `key`, with no args yet, not retryable.
@@ -575,7 +580,15 @@ impl Bug {
             key,
             args: Vec::new(),
             retryable: None,
+            unwritten: false,
         }
+    }
+    /// What a handler fails with on an event of type `event_type`
+    /// that its author wrote no answer to: UNIMPLEMENTED, keyed
+    /// `answer-unwritten`, dead-lettered until the answer is written.
+    pub fn unwritten(event_type: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
+        Bug { unwritten: true, ..bug }
     }
     /// This bug with the arg `name` set to `value`.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
@@ -627,6 +640,9 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
 impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     fn from(bug: Bug) -> Self {
         let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+        if bug.unwritten {
+            return ::angzarr_embedded::markup::Bug::unimplemented(bug.key, args);
+        }
         match bug.retryable {
             Some(status) => {
                 ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)
@@ -1976,8 +1992,8 @@ pub fn codec_messages(
         .message::<Seated>()
 }
 
-/// Wallet: the interface of `buyin.v1.WalletState`, generated from its protos:
-/// its first implementation, `DefaultWallet`, is yours (`angzarr scaffold rust`
+/// Wallet: the interface of `buyin.v1.Wallet`, generated from its protos: its
+/// first implementation, `DefaultWallet`, is yours (`angzarr scaffold rust`
 /// writes it once), and the generated adapter (`adapters::Wallet`, generic over
 /// its implementation, `DefaultWallet` unless another is named) carries the
 /// markup and calls it.
@@ -1988,6 +2004,10 @@ pub fn codec_messages(
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
+///
+/// `snapshot` and `restore` are its snapshots, its state as its declared
+/// state's domain type, which angzarr-embedded stores as that type's wire type
+/// and resumes a fresh implementation from (`markup::Snapshots`).
 #[allow(clippy::result_large_err)]
 pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn deposit(
@@ -2013,10 +2033,14 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
     fn apply_captured(state: &mut Self, event: &Captured, page: &PageContext<'_>);
 
     fn apply_refunded(state: &mut Self, event: &Refunded, page: &PageContext<'_>);
+
+    fn snapshot(&self) -> Option<WalletState>;
+
+    fn restore(&mut self, state: WalletState) -> Result<(), Report>;
 }
 
-/// BuyIn: the interface of `buyin.v1.BuyInState`, generated from its protos:
-/// its first implementation, `DefaultBuyIn`, is yours (`angzarr scaffold rust`
+/// BuyIn: the interface of `buyin.v1.BuyIn`, generated from its protos: its
+/// first implementation, `DefaultBuyIn`, is yours (`angzarr scaffold rust`
 /// writes it once), and the generated adapter (`adapters::BuyIn`, generic over
 /// its implementation, `DefaultBuyIn` unless another is named) carries the
 /// markup and calls it.
@@ -2027,6 +2051,10 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
+///
+/// `snapshot` and `restore` are its snapshots, its state as its declared
+/// state's domain type, which angzarr-embedded stores as that type's wire type
+/// and resumes a fresh implementation from (`markup::Snapshots`).
 #[allow(clippy::result_large_err)]
 pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn record_seat_requested(
@@ -2048,10 +2076,14 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     fn apply_buy_in_held(state: &mut Self, event: &BuyInHeld, page: &PageContext<'_>);
 
     fn apply_buy_in_failed(state: &mut Self, event: &BuyInFailed, page: &PageContext<'_>);
+
+    fn snapshot(&self) -> Option<BuyInState>;
+
+    fn restore(&mut self, state: BuyInState) -> Result<(), Report>;
 }
 
-/// Table: the interface of `buyin.v1.TableState`, generated from its protos:
-/// its first implementation, `DefaultTable`, is yours (`angzarr scaffold rust`
+/// Table: the interface of `buyin.v1.Table`, generated from its protos: its
+/// first implementation, `DefaultTable`, is yours (`angzarr scaffold rust`
 /// writes it once), and the generated adapter (`adapters::Table`, generic over
 /// its implementation, `DefaultTable` unless another is named) carries the
 /// markup and calls it.
@@ -2062,6 +2094,10 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
+///
+/// `snapshot` and `restore` are its snapshots, its state as its declared
+/// state's domain type, which angzarr-embedded stores as that type's wire type
+/// and resumes a fresh implementation from (`markup::Snapshots`).
 #[allow(clippy::result_large_err)]
 pub trait Table: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn join_table(
@@ -2079,6 +2115,10 @@ pub trait Table: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     fn apply_seat_requested(state: &mut Self, event: &SeatRequested, page: &PageContext<'_>);
 
     fn apply_seated(state: &mut Self, event: &Seated, page: &PageContext<'_>);
+
+    fn snapshot(&self) -> Option<TableState>;
+
+    fn restore(&mut self, state: TableState) -> Result<(), Report>;
 }
 
 /// What TableBuyInPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
@@ -2098,17 +2138,22 @@ for TableBuyInPolicySends {}
 /// `Outputs`: what it sends its target, a command or a fact the target
 /// declares, each sent in the arm the target declares and to the root its type
 /// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
-/// with a root of the target's aggregate for one naming none. `Outputs` take
-/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
-/// defect, since a policy reacts to events the application's own aggregates
-/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
-/// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when it sends a command, takes the command that came
-/// back, a choice of exactly those commands, and why, a refusal, a choice of
-/// exactly those there can be, or that the target has moved past the sequence
-/// the command expected (a missing arm does not compile), and answers as a
-/// reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it
-/// cannot decline.
+/// with a root of the target's aggregate for one naming none, `send_to_any`
+/// with a root of any aggregate for a fact that any may take, `delete` with the
+/// root of a stream to delete. `Outputs` take only what its `sends` lists:
+/// anything else does not compile. Or its `Bug`: a defect, since a policy
+/// reacts to events the application's own aggregates recorded, dead-lettered at
+/// once, or, marked `retryable` (a dependency down for now), reacted to again
+/// with capped backoff first. Its one `refused` callback, required when it
+/// sends a command, takes the command that came back, a choice of exactly those
+/// commands, and why, a refusal, a choice of exactly those there can be, or
+/// that the target has moved past the sequence the command expected (a missing
+/// arm does not compile), and answers as a reaction does, its `Outputs` of what
+/// its `sends` lists, or its `Bug`: it cannot decline.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait TableBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn seat_requested(
@@ -2116,6 +2161,16 @@ pub trait TableBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync 
         event: &SeatRequested,
         ctx: &PolicyContext,
     ) -> Result<Outputs<TableBuyInPolicySends>, Bug>;
+
+    fn stream_deleted(&self, ctx: &PolicyContext) -> Result<Outputs<TableBuyInPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamDeleted"))
+    }
+
+    fn stream_ended(&self, ctx: &PolicyContext) -> Result<Outputs<TableBuyInPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamEnded"))
+    }
 }
 
 /// What WalletBuyInPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
@@ -2135,17 +2190,22 @@ for WalletBuyInPolicySends {}
 /// `Outputs`: what it sends its target, a command or a fact the target
 /// declares, each sent in the arm the target declares and to the root its type
 /// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
-/// with a root of the target's aggregate for one naming none. `Outputs` take
-/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
-/// defect, since a policy reacts to events the application's own aggregates
-/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
-/// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when it sends a command, takes the command that came
-/// back, a choice of exactly those commands, and why, a refusal, a choice of
-/// exactly those there can be, or that the target has moved past the sequence
-/// the command expected (a missing arm does not compile), and answers as a
-/// reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it
-/// cannot decline.
+/// with a root of the target's aggregate for one naming none, `send_to_any`
+/// with a root of any aggregate for a fact that any may take, `delete` with the
+/// root of a stream to delete. `Outputs` take only what its `sends` lists:
+/// anything else does not compile. Or its `Bug`: a defect, since a policy
+/// reacts to events the application's own aggregates recorded, dead-lettered at
+/// once, or, marked `retryable` (a dependency down for now), reacted to again
+/// with capped backoff first. Its one `refused` callback, required when it
+/// sends a command, takes the command that came back, a choice of exactly those
+/// commands, and why, a refusal, a choice of exactly those there can be, or
+/// that the target has moved past the sequence the command expected (a missing
+/// arm does not compile), and answers as a reaction does, its `Outputs` of what
+/// its `sends` lists, or its `Bug`: it cannot decline.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait WalletBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn held(
@@ -2153,6 +2213,16 @@ pub trait WalletBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         event: &Held,
         ctx: &PolicyContext,
     ) -> Result<Outputs<WalletBuyInPolicySends>, Bug>;
+
+    fn stream_deleted(&self, ctx: &PolicyContext) -> Result<Outputs<WalletBuyInPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamDeleted"))
+    }
+
+    fn stream_ended(&self, ctx: &PolicyContext) -> Result<Outputs<WalletBuyInPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamEnded"))
+    }
 }
 
 /// What BuyInWalletPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
@@ -2264,17 +2334,22 @@ impl BuyInWalletPolicyRefusal {
 /// `Outputs`: what it sends its target, a command or a fact the target
 /// declares, each sent in the arm the target declares and to the root its type
 /// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
-/// with a root of the target's aggregate for one naming none. `Outputs` take
-/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
-/// defect, since a policy reacts to events the application's own aggregates
-/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
-/// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when it sends a command, takes the command that came
-/// back, a choice of exactly those commands, and why, a refusal, a choice of
-/// exactly those there can be, or that the target has moved past the sequence
-/// the command expected (a missing arm does not compile), and answers as a
-/// reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it
-/// cannot decline.
+/// with a root of the target's aggregate for one naming none, `send_to_any`
+/// with a root of any aggregate for a fact that any may take, `delete` with the
+/// root of a stream to delete. `Outputs` take only what its `sends` lists:
+/// anything else does not compile. Or its `Bug`: a defect, since a policy
+/// reacts to events the application's own aggregates recorded, dead-lettered at
+/// once, or, marked `retryable` (a dependency down for now), reacted to again
+/// with capped backoff first. Its one `refused` callback, required when it
+/// sends a command, takes the command that came back, a choice of exactly those
+/// commands, and why, a refusal, a choice of exactly those there can be, or
+/// that the target has moved past the sequence the command expected (a missing
+/// arm does not compile), and answers as a reaction does, its `Outputs` of what
+/// its `sends` lists, or its `Bug`: it cannot decline.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn buy_in_started(
@@ -2295,6 +2370,16 @@ pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug>;
+
+    fn stream_deleted(&self, ctx: &PolicyContext) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamDeleted"))
+    }
+
+    fn stream_ended(&self, ctx: &PolicyContext) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamEnded"))
+    }
 }
 
 /// What WalletTablePolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
@@ -2404,17 +2489,22 @@ impl WalletTablePolicyRefusal {
 /// `Outputs`: what it sends its target, a command or a fact the target
 /// declares, each sent in the arm the target declares and to the root its type
 /// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
-/// with a root of the target's aggregate for one naming none. `Outputs` take
-/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
-/// defect, since a policy reacts to events the application's own aggregates
-/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
-/// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when it sends a command, takes the command that came
-/// back, a choice of exactly those commands, and why, a refusal, a choice of
-/// exactly those there can be, or that the target has moved past the sequence
-/// the command expected (a missing arm does not compile), and answers as a
-/// reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it
-/// cannot decline.
+/// with a root of the target's aggregate for one naming none, `send_to_any`
+/// with a root of any aggregate for a fact that any may take, `delete` with the
+/// root of a stream to delete. `Outputs` take only what its `sends` lists:
+/// anything else does not compile. Or its `Bug`: a defect, since a policy
+/// reacts to events the application's own aggregates recorded, dead-lettered at
+/// once, or, marked `retryable` (a dependency down for now), reacted to again
+/// with capped backoff first. Its one `refused` callback, required when it
+/// sends a command, takes the command that came back, a choice of exactly those
+/// commands, and why, a refusal, a choice of exactly those there can be, or
+/// that the target has moved past the sequence the command expected (a missing
+/// arm does not compile), and answers as a reaction does, its `Outputs` of what
+/// its `sends` lists, or its `Bug`: it cannot decline.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait WalletTablePolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn captured(
@@ -2429,4 +2519,14 @@ pub trait WalletTablePolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         refusal: WalletTablePolicyRefusal,
         ctx: &Refused,
     ) -> Result<Outputs<WalletTablePolicySends>, Bug>;
+
+    fn stream_deleted(&self, ctx: &PolicyContext) -> Result<Outputs<WalletTablePolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamDeleted"))
+    }
+
+    fn stream_ended(&self, ctx: &PolicyContext) -> Result<Outputs<WalletTablePolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamEnded"))
+    }
 }

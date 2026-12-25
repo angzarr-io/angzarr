@@ -175,7 +175,6 @@ pub fn counter_projector(aggregates: &[&str]) -> ProjectorDispatch<u32> {
 /// projector's delivery.
 pub fn delivery(aggregate: &str, n: u32) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
-        resequenced: false,
         events: Some(pb::EventBook {
             cover: Some(pb::Cover {
                 aggregate: aggregate.to_string(),
@@ -186,6 +185,7 @@ pub fn delivery(aggregate: &str, n: u32) -> cpb::ProjectRequest {
                 .collect(),
             ..Default::default()
         }),
+        state: None,
     }
 }
 
@@ -438,12 +438,12 @@ pub fn ledger_command_over(label: &str, sequences: &[u64]) -> cpb::HandleRequest
 /// A run of Increased events of "counter" root `label` at `sequences`.
 pub fn tracked_book(label: &str, sequences: &[u64]) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
-        resequenced: false,
         events: Some(pb::EventBook {
             cover: Some(cover_of("counter", label)),
             pages: sequences.iter().map(|s| increased_page(*s)).collect(),
             ..Default::default()
         }),
+        state: None,
     }
 }
 

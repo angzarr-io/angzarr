@@ -2,24 +2,34 @@ syntax = "proto3";
 package bad.v1;
 import "io/angzarr/v1/options.proto";
 
+// The interface of the component `ShelfKind` is the domain layer's trait
+// `ShelfKind`, which the enum nested here as `Kind` already is.
 message Shelf {
-  option (io.angzarr.v1.event) = {component: "bad.v1.ShelfState"};
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_TALL = 1;
+  }
+
+  Kind kind = 1;
 }
 
-message ShelfState {
+message ShelfKind {
   option (io.angzarr.v1.component) = {
     component_name: "shelves"
     aggregate: {aggregate: "shelves"}
   };
+  message Takes {
+    Stock stock = 1;
+  }
 }
 
-// The shelf's interface is the domain layer's trait `Shelf`,
-// which a message here already is: one of its events.
 message Stock {
-  option (io.angzarr.v1.command) = {
-    component: "bad.v1.ShelfState"
-    emits: "bad.v1.Shelf"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Stocked stocked = 1;
+  }
 }
 
-
+message Stocked {
+  Shelf shelf = 1;
+}

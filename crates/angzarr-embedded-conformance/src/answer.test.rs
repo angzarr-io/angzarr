@@ -105,6 +105,16 @@ impl Answered {
         }
     }
 
+    /// A call's gRPC status: its code, its reason and args.
+    pub(crate) fn of_status(status: &tonic::Status) -> Answered {
+        let info = angzarr_proto_status::from_status(status);
+        Answered::Failed {
+            status: info.code,
+            reason: info.key,
+            args: info.args,
+        }
+    }
+
     /// The status, `None` when OK (accepted or refused).
     pub(crate) fn delivery(&self) -> Option<&'static str> {
         match self {

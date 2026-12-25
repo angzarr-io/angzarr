@@ -383,7 +383,7 @@ impl cpb::ReactorService for Rule {
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
         *self.verdicts.lock().unwrap() += 1;
         Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
-            verdicts: vec![cpb::ReactorVerdict::Deliver.into()],
+            verdict: cpb::ReactorVerdict::Deliver.into(),
             ..Default::default()
         })))
     }
@@ -589,7 +589,7 @@ impl World {
         let handled = (self.kernel).handle_sync(&*self.store, book, &names, &when);
         let handled = tokio::time::timeout(HOUR, handled).await.expect("answered");
         let accepted = handled.expect("projected").accepted().expect("accepted");
-        assert_eq!(accepted.projections.len(), 1);
+        assert_eq!(accepted.results.len(), 1);
     }
 
     /// The value of each event of `aggregate`'s stream `n`.
@@ -656,7 +656,7 @@ async fn an_earlier_events_messages_are_answered_before_a_later_event_is_handed(
     let live = world.started().await;
     world.records("order", 1, 10).await;
     world.records("order", 1, 11).await;
-    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
     assert!(!world.asked(POLICY).contains(&11), "the later one waits");
     assert_eq!(world.stands_at(1), 0);
 
@@ -690,7 +690,7 @@ async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
     let away = std::iter::repeat_n(Does::Away, 9);
     (world.desk).answers(&order, std::iter::once(Does::Takes).chain(away));
     world.records("order", 1, 10).await;
-    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
     assert_eq!(world.stands_at(1), 0, "not past the order's event");
 
     world.desk.answers(&order, []);
@@ -749,7 +749,7 @@ async fn after_a_crash_before_the_position_is_saved_nothing_is_recorded_twice() 
     let mut faults = vec![Fault::Sound];
     faults.extend(std::iter::repeat_n(Fault::Unavailable, 9));
     world.store.fail(faults);
-    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held);
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
     live.crash().await;
     world.store.fail([]);
     assert_eq!(world.recorded("stock", 7), [10]);
@@ -815,7 +815,7 @@ async fn a_status_is_no_answer_to_a_command_and_its_event_is_not_handled() {
         world.desk.answers(&stock, [Does::Fails(status, key); 9]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
-        assert_eq!(world.caught_up(1).await, CatchUpOutcome::Held, "{key}");
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed, "{key}");
         assert_eq!(world.stands_at(1), 0, "{key}");
         assert_eq!(world.recorded("stock", 7), [], "{key}");
         world.desk.answers(&stock, []);
@@ -982,25 +982,115 @@ async fn a_command_sent_again_after_its_target_moved_is_recorded_once_over_two_r
     assert_eq!(world.stands_at(1), 2);
 }
 
-/// Why (ruling 437, C-1495): an answer to a moved target may hold more than one
-/// command, and the second can find its target moved too. Taking the id of the
-/// first would make it a repeat of that one, which its stream already has: it
-/// would be dropped, and nobody told.
+/// Why (rulings 248 and 437, C-1364): what a policy answers a target that
+/// moved, and what it answers a refusal, are named apart. Here a command
+/// answered to a move finds its own target moved, is sent again, and is then
+/// refused: the answer to that move and the answer to the refusal each send
+/// the same type to the same stream. Were the two under one name, the second
+/// would be dropped as a repeat of the first, and nobody told.
 #[tokio::test(start_paused = true)]
-async fn each_command_of_an_answer_to_a_moved_target_keeps_an_id_of_its_own() {
-    let hold = |sequence, value| expecting(sequence, does("stock", 7, value));
-    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9, 10)]);
+async fn what_answers_a_move_and_what_answers_a_refusal_both_arrive() {
+    use crate::v1::refused_command::Answer;
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9)]);
+    let rule = rule.refused(move |refused| match &refused.answer {
+        Some(Answer::Moved(_)) => match told(refused).0 {
+            9 => vec![notes("stock", 8, 1), hold(8)],
+            _ => vec![hold(0), notes("stock", 9, 30)],
+        },
+        _ => vec![notes("stock", 8, 2), notes("stock", 9, 40)],
+    });
+    let world = World::of([rule]);
+    world.desk.answers(&cover("stock", 7), [Does::Refuses]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.recorded("stock", 7), [], "refused");
+    assert_eq!(world.recorded("stock", 8), [1, 2]);
+    assert_eq!(world.recorded("stock", 9), [30, 40]);
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// Why (ruling 437, C-1495): a policy answers each move of its target with a
+/// fact and the command again. The event is handed again, and then the target
+/// has moved another number of times. Named by the command that last came back,
+/// the fact and the command would be under new ids each time, and each would
+/// be recorded once more.
+#[tokio::test(start_paused = true)]
+async fn a_fact_beside_a_command_sent_again_is_recorded_once_whatever_the_moves() {
+    let moving = Moving::new();
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    let rule = following(
+        move |value, _| match value {
+            10 => vec![hold(0), notes("stock", 8, 10)],
+            _ => Vec::new(),
+        },
+        moving.moves(2),
+        move |actual| vec![notes("stock", 9, 99), hold(actual)],
+    );
+    let world = moving.holds(World::of([rule]));
+    world.records("stock", 7, 1).await;
+    world.desk.answers(&cover("stock", 8), [Does::Away]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    world.records("order", 1, 11).await;
+    live.quiet().await;
+    assert_eq!(world.asked(POLICY), [10, 10, 11], "two rounds");
+    assert_eq!(world.recorded("stock", 7), [1, 2, 10], "held once");
+    assert_eq!(world.recorded("stock", 9), [99], "noted once");
+    assert_eq!(world.stands_at(1), 2);
+}
+
+/// Why (rulings 248 and 437): in one round a policy answers with a fact first,
+/// in the next with a command in that place, to the same stream. Were an id
+/// made of the place in the answer, the command would be dropped as a repeat
+/// of the fact.
+#[tokio::test(start_paused = true)]
+async fn two_types_at_one_place_in_two_rounds_both_arrive() {
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    let rule = Rule::new((POLICY, "order"), move |_, _| vec![hold(9)]);
     let rule = rule.refused(move |refused| match told(refused) {
-        // The first moves the target on, so the second finds it moved.
-        (9, at) => vec![hold(at, 10), hold(at, 20)],
-        (_, at) => vec![hold(at, 20)],
+        // The fact moves the stock on, so the command finds it moved again.
+        (9, at) => vec![notes("stock", 7, 20), hold(at)],
+        (_, at) => vec![hold(at)],
     });
     let world = World::of([rule]);
     let live = world.started().await;
     world.records("order", 1, 10).await;
     live.quiet().await;
-    assert_eq!(world.recorded("stock", 7), [10, 20]);
+    assert_eq!(world.recorded("stock", 7), [20, 10]);
     assert_eq!(world.stands_at(1), 1);
+}
+
+/// Why (ruling 437): a policy answers each of two moved targets with a command
+/// to both. Each answer queued whole would leave more waiting with every move,
+/// until the process has no memory left. A command that already waits is not
+/// queued again, so the policy is told of a move no more often than there are
+/// moves.
+#[tokio::test(start_paused = true)]
+async fn a_message_that_already_waits_is_not_queued_again() {
+    const ROUNDS: u64 = 50;
+    let both = |at| [7, 8].map(|n| expecting(at, does("stock", n, 10))).to_vec();
+    let left = Shared::<u64>::new(Mutex::new(ROUNDS));
+    let times = Shared::<u64>::default();
+    let heard = Arc::clone(&times);
+    let rule = Rule::new((POLICY, "order"), move |_, _| vec![both(ROUNDS)[0].clone()]);
+    let rule = rule.refused(move |_| {
+        let mut left = left.lock().unwrap();
+        *left = left.saturating_sub(1);
+        *heard.lock().unwrap() += 1;
+        both(*left)
+    });
+    let world = World::of([rule]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    for n in [7, 8] {
+        assert_eq!(world.recorded("stock", n), [10], "stock {n}");
+    }
+    let times = *times.lock().unwrap();
+    assert!(times <= ROUNDS + 2, "told {times} times");
 }
 
 // ---------------------------------------------------------------- the stop

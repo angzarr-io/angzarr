@@ -5,11 +5,8 @@
 
 use crate::domain::catalog::*;
 
-/// The state the `apply_` methods fold: its domain type.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultCatalog {
-    pub state: CatalogState,
-}
+pub struct DefaultCatalog;
 
 impl Catalog for DefaultCatalog {
     fn list_item(

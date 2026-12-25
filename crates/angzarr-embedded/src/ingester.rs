@@ -399,17 +399,10 @@ fn unanswered(name: &str, error: &CodedError) -> KernelError {
     }
 }
 
-/// Whether `error` is one of the sequencing faults an ingester answers: its
+/// Whether `error` is an ingester's sequencing fault: its
 /// position is not where the runtime read it.
 fn is_sequencing(error: &CodedError) -> bool {
-    matches!(
-        AngzarrReason::from_str_name(&error.key),
-        Some(
-            AngzarrReason::PositionMoved
-                | AngzarrReason::PositionDiscontinuous
-                | AngzarrReason::PositionConflict
-        )
-    )
+    error.key == AngzarrReason::PositionMoved.as_str_name()
 }
 
 /// `work`'s output, or `None` once `stop` has fired first.

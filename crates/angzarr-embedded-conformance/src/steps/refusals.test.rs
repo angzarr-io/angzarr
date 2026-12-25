@@ -13,6 +13,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, Delivered, Refusal};
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, internal, locked, payload, Root, Translation};
+use crate::tests::policy_facts::the_events_letter;
 use crate::tests::world::Coordinator;
 
 /// The refusal object a wallet refuses with, as the wire carries it:
@@ -91,11 +92,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the policy "(\w+)" answers (\w+) with a HoldFunds command of 100 for wallet "([\w-]+)" and then one of 500$"#,
+        r#"^the policy "(\w+)" answers (\w+) with a HoldFunds command of 100 for wallet "([\w-]+)" and one of 500 for wallet "([\w-]+)"$"#,
         |w, c| {
             let mut script = locked(&named_policy(w, c.text(0)).script);
-            let hold = reaction(c.text(1), "wallet", "HoldFunds", Root::Named(c.arg(2)));
-            script.reactions = vec![hold.clone(), hold];
+            let hold = |to| reaction(c.text(1), "wallet", "HoldFunds", Root::Named(to));
+            script.reactions = vec![hold(c.arg(2)), hold(c.arg(3))];
             done()
         },
     ),
@@ -111,9 +112,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    // The first hold taken, the second finds what it left.
-    given(r#"^wallet "[\w-]+" has 220 available$"#, |w, _| {
-        let refusal = Refusal::Typed(insufficient_funds(120, 500));
+    // The first hold is taken, and the second asks for more than there is.
+    given(r"^each of the two wallets has 220 available$", |w, _| {
+        let refusal = Refusal::Typed(insufficient_funds(220, 500));
         w.business("wallet")
             .declare_refusal("HoldFunds", "InsufficientFunds");
         w.business("wallet")
@@ -131,12 +132,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^wallet "([\w-]+)" records the hold of 100 and nothing of the 500$"#,
+        r#"^wallet "([\w-]+)" records the hold of 100, and wallet "([\w-]+)" nothing of the 500$"#,
         |w, c| {
-            let cover = w.cover("wallet", c.text(0));
-            let recorded = events_of(w, &cover);
-            let holds = recorded.iter().filter(|event| *event == "HoldFunds");
-            assert_eq!(holds.count(), 1, "{recorded:?}");
+            for (name, held) in [(c.text(0), 1), (c.text(1), 0)] {
+                let recorded = events_of(w, &w.cover("wallet", name));
+                let holds = recorded.iter().filter(|event| *event == "HoldFunds");
+                assert_eq!(holds.count(), held, "{name}: {recorded:?}");
+            }
             done()
         },
     ),
@@ -149,7 +151,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^(?:"([\w-]+)" root|(wallet)) "([^"]+)" records (\w+)(?:, delivery APPLIED, not taken for a repeat of the first HoldFunds)? once, its provenance produced, naming the (\w+) event and the policy "(\w+)", under that correlation, and no other stream records anything because of the refusal$"#,
+        r#"^(?:"([\w-]+)" root|(wallet)) "([^"]+)" records (\w+)(?:, delivery APPLIED, not taken for a repeat of the refused HoldFunds)? once, its provenance produced, naming the (\w+) event and the policy "(\w+)", under that correlation, and no other stream records anything because of the refusal$"#,
         |w, c| {
             let aggregate = format!("{}{}", c.text(0), c.text(1));
             answer_recorded(
@@ -195,6 +197,17 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             };
             w.business("wallet")
                 .every(|answer| answer.refuse = Some(error.into()));
+            done()
+        },
+    ),
+    then(
+        r"^the (\w+) is not sent again, a dead letter holds the (\w+) event, its reason (\w+), and an alert is raised$",
+        |w, c| {
+            let sent = w.business("wallet").delivered();
+            let sent = (sent.iter()).filter_map(Delivered::command);
+            assert_eq!(sent.count(), 1, "{} sent once", c.text(0));
+            the_events_letter(w, c.text(1), c.text(2));
+            assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
             done()
         },
     ),

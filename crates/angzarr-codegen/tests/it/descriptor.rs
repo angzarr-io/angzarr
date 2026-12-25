@@ -114,12 +114,6 @@ fn a_projector_descriptor_lists_the_aggregates_of_the_events_it_names() {
     assert_eq!(summary.input_aggregates, ["order"]);
 }
 
-#[test]
-fn a_projector_descriptor_takes_an_unowned_events_aggregate_from_the_entrys_override() {
-    let audit = projector(descriptor("projector-audit-trail-view"));
-    assert_eq!(audit.input_aggregates, ["audit"]);
-}
-
 /// shipping.proto's descriptors: its components' sources are derived from
 /// owners declared in orders.proto and fulfillment.proto.
 fn shipping() -> Vec<ComponentDescriptor> {
@@ -156,26 +150,6 @@ fn a_projectors_sources_are_each_owners_aggregate_once_and_an_unowned_event_none
     assert_eq!(board.input_aggregates, ["order", "fulfillment"]);
 }
 
-/// Decision 14.168: a projector's resequenced replay is opt-in, read by
-/// every runtime from its descriptor, so the declaration's
-/// `accepts_resequenced` is copied into it; one that does not declare it
-/// is refused a resequenced replay.
-#[test]
-fn a_projector_descriptor_carries_whether_it_accepts_resequenced_events() {
-    assert!(projector(shipped("projector-shipping-board")).accepts_resequenced);
-    assert!(!projector(descriptor("projector-order-summary-view")).accepts_resequenced);
-}
-
-/// Decision 14.172: who keeps a projector's position is read from its
-/// descriptor alone, so the declaration's `keeps_position` is copied into
-/// it: dropped, the runtime would keep a second position for a projector
-/// that keeps its own, and never ask it.
-#[test]
-fn a_projector_descriptor_carries_whether_it_keeps_its_own_position() {
-    assert!(projector(shipped("projector-shipping-board")).keeps_position);
-    assert!(!projector(descriptor("projector-order-summary-view")).keeps_position);
-}
-
 #[test]
 fn only_the_files_asked_for_are_described() {
     let names: Vec<String> = shipping().into_iter().map(|d| d.name).collect();
@@ -191,11 +165,10 @@ fn every_component_has_one_descriptor_in_declaration_order() {
     assert_eq!(
         all,
         s(&[
-            ("orders.v1.OrderState", "order"),
+            ("orders.v1.Order", "order"),
             ("orders.v1.OrderToInventoryPolicy", "policy-order-inventory"),
             ("orders.v1.OrderSummaryView", "projector-order-summary-view"),
-            ("orders.v1.AuditTrailView", "projector-audit-trail-view"),
-            ("fulfillment.FulfillmentState", "fulfillment"),
+            ("fulfillment.Fulfillment", "fulfillment"),
         ])
     );
 }
@@ -258,7 +231,6 @@ fn the_rust_build_layer_leaves_a_remote_aggregate_to_its_process() {
         [
             "policy-order-inventory",
             "projector-order-summary-view",
-            "projector-audit-trail-view",
             "fulfillment"
         ]
     );
@@ -268,13 +240,10 @@ fn the_rust_build_layer_leaves_a_remote_aggregate_to_its_process() {
 /// name, as a remote aggregate is by its aggregate.
 #[test]
 fn the_rust_build_layer_leaves_a_child_policy_or_projector_to_its_process() {
-    let remote = ["policy-order-inventory", "projector-audit-trail-view"];
+    let remote = ["policy-order-inventory", "projector-order-summary-view"];
     let source = descriptors_rs(&descriptors_set(), FILES, &remote, VERSION).unwrap();
     let names: Vec<String> = rust_entries(&source).into_iter().map(|e| e.0).collect();
-    assert_eq!(
-        names,
-        ["order", "projector-order-summary-view", "fulfillment"]
-    );
+    assert_eq!(names, ["order", "fulfillment"]);
 }
 
 fn order_app() -> PythonApp {

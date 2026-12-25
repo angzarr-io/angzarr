@@ -216,6 +216,7 @@ fn everything(kept: &[&Component], rules_version: &str, coded: bool) -> TokenStr
             ComponentKind::Policy | ComponentKind::Projector => {
                 quote!(#function::<#first>(registry, ::core::default::Default::default())?;)
             }
+            ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
         }
     });
     // Every aggregate remote leaves the body empty: the registry is still
@@ -243,7 +244,7 @@ fn everything(kept: &[&Component], rules_version: &str, coded: bool) -> TokenStr
     }
 }
 
-/// `register_<component>`, its name the component's stem in snake case.
+/// `register_<component>`, its name the component's in snake case.
 fn function(component: &Component) -> syn::Ident {
     format_ident!("register_{}", snake(&component.name))
 }
@@ -259,7 +260,7 @@ fn one(component: &Component, layer: &str, rules_version: &str) -> TokenStream {
     let table = format_ident!("{TABLE}");
     let component_name = &component.component_name;
     let descriptor = quote!(#root::GeneratedDescriptors::descriptor(#table, #component_name)?);
-    let anchor = component.anchor.full_name();
+    let marker = component.marker.full_name();
     let adapter = quote!(crate::adapters::#name);
     let interface = quote!(#layer::#name).to_string().replace(' ', "");
     let (parameter, registration, built) = match component.kind {
@@ -274,13 +275,18 @@ fn one(component: &Component, layer: &str, rules_version: &str) -> TokenStream {
                     .to_string(),
             ],
         ),
-        ComponentKind::Policy | ComponentKind::Projector => (
+        kind => (
             quote!(implementation: I),
-            match component.kind {
+            match kind {
                 ComponentKind::Policy => {
                     quote!(registry.policy(#descriptor, #adapter(implementation))?;)
                 }
-                _ => quote!(registry.projector(#descriptor, #adapter(implementation))?;),
+                ComponentKind::Projector => {
+                    quote!(registry.projector(#descriptor, #adapter(implementation))?;)
+                }
+                ComponentKind::Aggregate | ComponentKind::Reactor => {
+                    unreachable!("no code is generated for a reactor")
+                }
             },
             [
                 format!(" adapter over `implementation`, an implementation of `{interface}`,"),
@@ -290,7 +296,7 @@ fn one(component: &Component, layer: &str, rules_version: &str) -> TokenStream {
     };
     let [over, built] = built;
     let doc = [
-        format!(" Registers `{component_name}` (`{anchor}`) with {RUNTIME}: its"),
+        format!(" Registers `{component_name}` (`{marker}`) with {RUNTIME}: its"),
         over,
         built,
         format!(" Its descriptor is the generated one, at {rules_version:?}. Refused as the"),

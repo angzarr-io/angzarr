@@ -54,11 +54,6 @@ pub enum ProtoError {
         name: String,
         command: String,
     },
-    /// What an aggregate's events fold into, `message`, in its anchor's
-    /// package, does not end in `State`: its component's interface, named for
-    /// its anchor less that suffix, would take its name. `name` is the one to
-    /// give it.
-    StateName { message: String, name: String },
     /// A domain type `message` takes `name`, which the generated domain
     /// layer gives `component`'s interface or its facts' choice.
     InterfaceName {
@@ -87,7 +82,6 @@ impl Diagnostic for ProtoError {
             ProtoError::WellKnownType { .. } => AngzarrReason::WellKnownTypeUnmapped.as_str_name(),
             ProtoError::EnumZero { .. } => AngzarrReason::EnumZeroNotUnspecified.as_str_name(),
             ProtoError::ReservedName { .. } => AngzarrReason::NameReserved.as_str_name(),
-            ProtoError::StateName { .. } => AngzarrReason::StateNameWithoutSuffix.as_str_name(),
         }
     }
 
@@ -122,10 +116,6 @@ impl Diagnostic for ProtoError {
             } => texts![message, field, type_name],
             E::EnumZero { enum_name, value } => texts![enum_name, value],
             E::ReservedName { message, name } => texts![message, name],
-            E::StateName { message, name } => vec![
-                (args::MESSAGE, message.as_str().into()),
-                (args::SUGGESTED_NAME, name.as_str().into()),
-            ],
         }
     }
 }
@@ -168,10 +158,6 @@ pub(super) fn samples() -> Vec<ProtoError> {
             message: text("first"),
             name: text("name"),
             component: text("second"),
-        },
-        E::StateName {
-            message: text("message"),
-            name: text("suggested_name"),
         },
     ]
 }
