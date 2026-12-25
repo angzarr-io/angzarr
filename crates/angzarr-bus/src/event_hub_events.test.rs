@@ -10,10 +10,10 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_ports::{CommitNotify as _, CommitSignal, Follower, Touched};
-use angzarr_proto::v1::{Cover, Uuid};
+use angzarr_proto::v1::{Cover, EventPage, Uuid};
 use futures_channel::oneshot;
 
-use super::fixture::{failure, key, Broker, Does, World};
+use super::fixture::{event, failure, key, Broker, Does, World};
 use super::{Hub, Turned};
 use crate::component::fixture::poll_once;
 use crate::component::Deadline;
@@ -263,6 +263,31 @@ fn a_call_for_an_event_let_go_is_answered_by_the_failure() {
     assert_eq!(world.ledger.books_of(1), [[5]]);
 }
 
+/// Why (C-2296): what was let go behind a letter is given once the letter's event
+/// is handled, whatever has it given again. Told of late, or sent a second time,
+/// that event is in memory alone: taken for all the stream has, it would settle
+/// the letter and leave those behind it waiting, with nothing to show for them.
+#[test]
+fn an_event_that_comes_again_after_its_letter_has_those_behind_it_given() {
+    for mut world in kinds() {
+        world.ledger.next_on(1, Does::GivesUp("bad-event"));
+        world.disk.commit(1, 8);
+        world.disk.put(1, 5);
+        let told = CommitSignal::new();
+        let _hub = world.start_with(1, told.follow(), &world.disk);
+        let wrote = |pages: &[EventPage]| Touched::wrote(key(1).cover().clone(), pages);
+        told.wrote(&[wrote(&[event(5), event(6), event(7)])]);
+        world.run();
+        assert!(world.disk.letter(1).is_some());
+        let again = world.ledger.books_of(1).len();
+        told.wrote(&[wrote(&[event(5)])]);
+        world.run();
+        let books = world.ledger.books_of(1)[again..].concat();
+        assert_eq!(books, [5, 6, 7]);
+        assert_eq!(world.disk.position(1), 8);
+    }
+}
+
 // -------------------------------------------------------- the limit
 
 /// Why (C-2297): the memory for what waits has a limit, whoever holds it when
@@ -311,12 +336,13 @@ fn there_is_room_again_once_events_are_handled() {
 
 /// Why (ruling 443): events wait in memory, the position does not. One that
 /// another copy or a person moved holds at the next event: what it went past is
-/// not given, and what it was put back before is read.
+/// not given, and what it was put back before is. The events are read then: what
+/// refused the write may have taken them from the store as well.
 #[test]
 fn a_position_moved_meanwhile_holds_at_the_next_event() {
     for (moved, given, read) in [
-        (7, vec![5, 7], vec![]),
-        (3, vec![5, 3, 4, 5, 6, 7], vec![3, 4]),
+        (7, vec![5, 7], vec![7]),
+        (3, vec![5, 3, 4, 5, 6, 7], vec![3, 4, 5, 6, 7]),
     ] {
         for mut world in kinds() {
             let gate = world.ledger.waits_on(1);
@@ -521,7 +547,9 @@ fn an_event_that_the_store_no_longer_has_is_not_given_again() {
             world.pass(SECOND);
             let books = world.ledger.books_of(1).concat();
             let given = books.iter().filter(|sequence| **sequence == 5).count();
-            assert_eq!(given, 1 + usize::from(held), "calls: {calls}");
+            // A call goes first, before its message is taken: it asks the store.
+            let times = usize::from(held) + usize::from(held || !calls);
+            assert_eq!(given, times, "calls: {calls}, held: {held}");
             assert_eq!(books.get(given), Some(&6), "the delete, next");
             assert!(called.is_none_or(|called| called.take().is_some()));
         }
