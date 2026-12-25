@@ -14,7 +14,7 @@ use crate::event_handler::tests::{
 };
 use crate::toys::prelude::*;
 use crate::toys::{at, ledger_root, nth, registry};
-use crate::v1::handler_result::Outcome;
+use crate::v1::handler_result;
 use crate::v1::Cover;
 use crate::{KernelError, OnRetryable};
 
@@ -118,7 +118,7 @@ async fn a_sync_call_is_answered_by_the_projector_it_names_which_sees_each_event
         let [result] = &handled.results[..] else {
             panic!("one for each name");
         };
-        let Some(Outcome::Answered(answer)) = &result.outcome else {
+        let Some(handler_result::Outcome::Answered(answer)) = &result.outcome else {
             panic!("what it made of the event: {result:?}");
         };
         let made = crate::toys::ledger::Record {

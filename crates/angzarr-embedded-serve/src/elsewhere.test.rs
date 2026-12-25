@@ -86,7 +86,6 @@ async fn a_policys_command_is_tried_by_its_sender_alone() {
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec![DOOR.to_string()],
             sends: vec![SEAT.to_string()],
-            per_call: 0,
         })),
     };
     sending.described_policy(descriptor, ushers).unwrap();
