@@ -902,47 +902,9 @@ struct Turn<'a> {
     tries: &'a Attempts<'a>,
 }
 
-/// One message that answers a handler's event, and what it led to
-/// ([`Run::deliver`]).
-struct Line {
-    /// What is still to be sent, the next one last. A command sent again has
-    /// the failures there were when it was answered.
-    waiting: Vec<(Checked, Option<usize>)>,
-    /// How many of its messages have failed.
-    failures: usize,
-}
-
-impl Line {
-    fn of(message: Checked) -> Line {
-        Line {
-            waiting: vec![(message, None)],
-            failures: 0,
-        }
-    }
-
-    /// The next message to send. A command sent again is not, once something
-    /// answered beside it has failed.
-    fn next(&mut self) -> Option<Checked> {
-        while let Some((message, before)) = self.waiting.pop() {
-            if before.is_none_or(|before| before == self.failures) {
-                return Some(message);
-            }
-        }
-        None
-    }
-
-    /// `answered`, what `sent` was answered with when it came back: the command
-    /// sent again under its id, if there is one, after all the others and what
-    /// they lead to.
-    fn led_to(&mut self, sent: Option<&Uuid>, answered: Vec<Checked>) {
-        let (again, beside): (Vec<_>, Vec<_>) =
-            (answered.into_iter()).partition(|message| message.command_id() == sent);
-        let again = again.into_iter().map(|one| (one, Some(self.failures)));
-        self.waiting.extend(again);
-        let beside = beside.into_iter().rev().map(|one| (one, None));
-        self.waiting.extend(beside);
-    }
-}
+/// One message a handler's event led to, sound ([`Run::sound`]), and its
+/// [`Order::cause`].
+type Due = (Checked, Option<Uuid>);
 
 impl<'k> Run<'k> {
     fn new(kernel: &'k Kernel, sampled: &'k Sampled) -> Run<'k> {
@@ -1090,13 +1052,9 @@ impl<'k> Run<'k> {
 
     /// `due`, the messages of `turn`'s event, each sent as a step of its own
     /// ([`Run::output`]) whatever came of the others: the messages of one
-    /// answer have no order among them, and they take turns, each with what it
-    /// leads to ([`Line`]), until nothing more is answered.
-    ///
-    /// One alone waits for others: a command sent again to a target that moved,
-    /// under its own id, for all that its handler answered beside it. Once its
-    /// target has it, the event handed again finds it recorded, and the
-    /// handler is not asked for the others any more.
+    /// answer have no order among them (ruling 409). What a refusal callback
+    /// answers a command that came back is sent after them, and so on until
+    /// nothing more is answered.
     ///
     /// # Errors
     ///
@@ -1105,15 +1063,11 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
-        due: Vec<Checked>,
+        due: Vec<Due>,
     ) -> Result<(), Ended> {
-        let mut lines: VecDeque<Line> = due.into_iter().map(Line::of).collect();
+        let mut due = VecDeque::from(due);
         let mut failed: Option<Ended> = None;
-        while let Some(mut line) = lines.pop_front() {
-            let Some(message) = line.next() else {
-                continue;
-            };
-            let sent = message.command_id().cloned();
+        while let Some(message) = due.pop_front() {
             match self.output(port, turn, message).await {
                 Ok(answered) => {
                     if !answered.is_empty() {
@@ -1121,17 +1075,15 @@ impl<'k> Run<'k> {
                         // whatever else has this thread, gets its turn.
                         Yielded::default().await;
                     }
-                    line.led_to(sent.as_ref(), answered);
+                    due.extend(answered);
                 }
                 Err(met) => {
-                    line.failures += 1;
                     failed = Some(match failed {
                         None => met,
                         Some(before) => before.and(met),
                     });
                 }
             }
-            lines.push_back(line);
         }
         failed.map_or(Ok(()), Err)
     }
@@ -1144,8 +1096,8 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
-        checked: Checked,
-    ) -> Result<Vec<Checked>, Ended> {
+        (checked, cause): Due,
+    ) -> Result<Vec<Due>, Ended> {
         let delivered = checked.identify(self.sampled);
         let mut tries = turn.tries.sending();
         let returned = loop {
@@ -1155,7 +1107,8 @@ impl<'k> Run<'k> {
                 Err(error) => tries.again(error).await?,
             }
         };
-        self.handle_refusal(turn, (&returned, &delivered)).await
+        self.handle_refusal(turn, (&returned, &delivered, cause.as_ref()))
+            .await
     }
 
     /// `turn`'s answer to its event (one stored event), tried a few times: its
@@ -1169,7 +1122,7 @@ impl<'k> Run<'k> {
         &self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
-    ) -> Result<Vec<Checked>, Ended> {
+    ) -> Result<Vec<Due>, Ended> {
         let Turn { policy, event, .. } = turn;
         let request = &cpb::ReactRequest {
             events: Some(event.clone()),
@@ -1223,24 +1176,24 @@ impl<'k> Run<'k> {
     }
 
     /// The refusal callback of `turn`'s policy (decision 46 #5, the one
-    /// refusal path) for `delivered`, sent for its event and sent back with
-    /// `returned`, tried a few times:
+    /// refusal path) for `delivered`, sent for its event, its [`Order::cause`]
+    /// `cause`, and sent back with `returned`, tried a few times:
     /// its outputs, checked and addressed ([`addressed`]) and stamped as
     /// React's, their ids made of the refused command's (decision 14.145;
-    /// [`refusal_answered`]), or of the one whose target moved
+    /// [`refusal_answered`]), or as an answer to a move has them
     /// ([`moved_answered`]). Its failure is the event's, as React's is, and so
     /// is an answer its checks refuse (its cause another event among
     /// them): the letter holds the trigger, never the refusal (C-1521).
     async fn handle_refusal(
         &self,
         turn: Turn<'_>,
-        (returned, delivered): (&SentBack, &Identified),
-    ) -> Result<Vec<Checked>, Ended> {
+        (returned, delivered, cause): (&SentBack, &Identified, Option<&Uuid>),
+    ) -> Result<Vec<Due>, Ended> {
         let Turn { policy, event, .. } = turn;
         let request = &refusal_request(returned, event, delivered.to_command());
         let refused = || async move {
             let answer = policy.handle_refusal(request).await.map_err(handlers_own)?;
-            let orders = self.refusal_orders(policy, event, (returned, delivered), answer);
+            let orders = self.refusal_orders(policy, event, (returned, delivered, cause), answer);
             self.sound(orders.map_err(KernelError::Router)?)
         };
         turn.tries.trying(refused).await
@@ -1248,11 +1201,12 @@ impl<'k> Run<'k> {
 
     /// `orders`, an answer's, checked as the kernel checks any input: the first
     /// it would refuse is its handler's bug, and nothing of the answer is sent.
-    fn sound(&self, orders: Vec<Order>) -> Result<Vec<Checked>, KernelError> {
+    fn sound(&self, orders: Vec<Order>) -> Result<Vec<Due>, KernelError> {
         let catalog = self.kernel.registry().catalog();
         let sound = orders.into_iter().map(|order| {
             let checked = order.check(catalog);
-            checked.map_err(|malformed| malformed_output(&order.input, malformed))
+            let checked = checked.map_err(|malformed| malformed_output(&order.input, malformed))?;
+            Ok((checked, order.cause))
         });
         sound.collect()
     }
@@ -1261,13 +1215,13 @@ impl<'k> Run<'k> {
     /// orders: each output checked and addressed
     /// ([`addressed`]), its trigger the event that
     /// caused the refused command, stamped with ids from the refused
-    /// command ([`refusal_answered`]), or from the one whose target moved
+    /// command ([`refusal_answered`]), or as an answer to a move has them
     /// ([`moved_answered`]).
     fn refusal_orders(
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
-        (returned, delivered): (&SentBack, &Identified),
+        (returned, delivered, cause): (&SentBack, &Identified, Option<&Uuid>),
         answer: cpb::HandleRefusalResponse,
     ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
         let (trigger, meta) = trigger_of(event);
@@ -1278,7 +1232,9 @@ impl<'k> Run<'k> {
             SentBack::Refusal(_) => {
                 refusal_answered(policy.name(), delivered.command_id(), trigger, addressed)
             }
-            SentBack::Moved(_) => moved_answered(policy.name(), delivered, trigger, addressed),
+            SentBack::Moved(_) => {
+                moved_answered(policy.name(), (delivered, cause), trigger, addressed)
+            }
         })
     }
 

@@ -346,49 +346,67 @@ fn an_outputs_id_does_not_depend_on_its_place_in_the_answer() {
     );
 }
 
-/// Rulings 248, 438 and 439: a command whose target moved is sent again under
-/// its own id, and every other message a policy answers an event, a refusal or
-/// a move has an id that none of the others has. Guards an answer to a refusal
-/// dropped as a repeat of an answer to a move, and a second command dropped as
-/// a repeat of the one sent again.
+/// Rulings 248, 438 and 440: every message a policy answers an event, a refusal
+/// or a move has an id that none of the others has. Guards an answer to a
+/// refusal dropped as a repeat of an answer to a move, and a second command
+/// dropped as a repeat of the one sent again.
 #[test]
 fn the_three_answers_name_their_messages_apart() {
     let (trigger, meta) = (trigger_at(4), recorded_by(2));
     let trigger = (&trigger, &meta);
-    let outputs = || {
-        vec![
-            (elsewhere(), OutputBody::Fact(record())),
-            (ledger_in(None), OutputBody::Command(record(), None)),
-            (ledger_in(None), OutputBody::Command(record(), None)),
-        ]
-    };
-    let reacted = answered("bookkeeping", trigger.0, trigger.1, outputs());
-    let sent = reacted[1].check(crate::toys::registry().catalog()).unwrap();
-    let sent = sent.identify(&crate::toys::at(1));
-    let id = sent.command_id().clone();
-    let refused = super::refusal_answered("bookkeeping", &id, trigger, outputs());
-    let moved = ids_of(&super::moved_answered(
-        "bookkeeping",
-        &sent,
-        trigger,
-        outputs(),
-    ));
-    assert_eq!(moved[1], Some(id.clone()), "the command sent again");
-    let to = ledger_in(None);
-    let beside = crate::toys::placed(&to, crate::toys::RECORD, 0);
-    let back = crate::ids::SentBack::Moved;
-    assert_eq!(
-        moved[2],
-        crate::ids::callback_output_id(&id, back, "bookkeeping", beside).ok(),
-        "its rank counted without the one sent again"
-    );
-    let all: std::collections::BTreeSet<_> = [ids_of(&reacted), ids_of(&refused), moved]
+    let reacted = answered("bookkeeping", trigger.0, trigger.1, three());
+    let sent = identified(&reacted[1]);
+    let refused = super::refusal_answered("bookkeeping", sent.command_id(), trigger, three());
+    let moved = super::moved_answered("bookkeeping", (&sent, None), trigger, three());
+    let all: std::collections::BTreeSet<_> = [ids_of(&reacted), ids_of(&refused), ids_of(&moved)]
         .into_iter()
         .flatten()
         .flatten()
         .map(|id| id.value.to_vec())
         .collect();
-    assert_eq!(all.len(), 8, "nine messages, one of them sent twice");
+    assert_eq!(all.len(), 9);
+}
+
+/// A note, and the same command twice to one stream.
+fn three() -> Vec<(Cover, OutputBody)> {
+    vec![
+        (elsewhere(), OutputBody::Fact(record())),
+        (ledger_in(None), OutputBody::Command(record(), None)),
+        (ledger_in(None), OutputBody::Command(record(), None)),
+    ]
+}
+
+/// `order`, as it is sent.
+fn identified(order: &super::Order) -> crate::check::Identified {
+    let checked = order.check(crate::toys::registry().catalog());
+    checked.unwrap().identify(&crate::toys::at(1))
+}
+
+/// Ruling 440: however often a target moves, each message of the answers has
+/// one id. The command sent again and what stood beside it keep theirs in the
+/// next answer; the second command, moving on its own, keeps its id too, and
+/// what is answered beside it is of its own. Guards a message recorded twice
+/// because its target moved once more, and one dropped as a repeat of another.
+#[test]
+fn no_id_depends_on_how_often_a_target_moves() {
+    let (trigger, meta) = (trigger_at(4), recorded_by(2));
+    let trigger = (&trigger, &meta);
+    let sent = identified(&answered("bookkeeping", trigger.0, trigger.1, three())[1]);
+    let first = super::moved_answered("bookkeeping", (&sent, None), trigger, three());
+    let moves_again = |order: &super::Order| {
+        let command = identified(order);
+        let moved = (&command, order.cause.as_ref());
+        super::moved_answered("bookkeeping", moved, trigger, three())
+    };
+    let ids = ids_of(&first);
+    let again = moves_again(&first[1]);
+    assert_eq!(ids_of(&again), ids, "the command sent again");
+    assert_eq!(ids_of(&moves_again(&again[1])), ids, "and once more");
+    let beside = moves_again(&first[2]);
+    let of_beside = ids_of(&beside);
+    assert_eq!(of_beside[1], ids[2], "it is itself");
+    assert!(!ids.contains(&of_beside[0]) && !ids.contains(&of_beside[2]));
+    assert_eq!(ids_of(&moves_again(&beside[1])), of_beside, "and once more");
 }
 
 /// A trigger a client's command recorded is depth 0: its outputs are

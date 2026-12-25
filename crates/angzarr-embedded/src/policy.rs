@@ -619,11 +619,9 @@ pub trait Policy: Send + Sync + 'static {
     /// compensation to its source among them), which the kernel addresses by
     /// the declaration of each one's type and identifies from the refused
     /// command's id (decision 14.145). To a target that moved, the first of the
-    /// command's own type to its own stream is that command sent again, under
-    /// its id (ruling 439), and is sent once the others are answered: once it
-    /// is recorded, the callback is not asked for them again. Every other one
-    /// is a message of its own, so the callback answers for the command that
-    /// came back, not for what else its event led to. There is no pass-through: by default a
+    /// command's own type to its own stream is that command sent again, and
+    /// every other one is a message of its own: the callback answers for the
+    /// command that came back, not for what else its event led to. There is no pass-through: by default a
     /// policy translates nothing, a bug ([`no_refusal_handler`],
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
     /// handle is its bug, as `on_event`'s error is. Either way, and for an
@@ -644,6 +642,9 @@ pub trait Policy: Send + Sync + 'static {
 pub struct Order {
     pub(crate) input: Input,
     pub(crate) trigger: EventRef,
+    /// Of an answer to a move: what the ids of an answer to a move of its own
+    /// are made of ([`callback_output_id`]'s `command`).
+    pub(crate) cause: Option<Uuid>,
 }
 
 impl Order {
@@ -744,6 +745,7 @@ fn stamped(
             Order {
                 input,
                 trigger: trigger.clone(),
+                cause: None,
             }
         })
         .collect()
@@ -798,36 +800,36 @@ pub(crate) fn refusal_answered(
 }
 
 /// [`refusal_answered`], for the command `moved` whose target had moved past
-/// the sequence it expected (ruling 439). The target recorded nothing of it, so
-/// one sent again is the same message: the first output of its type to its
-/// stream has its id. Every other output's comes from it, as an answer to a
-/// refusal's does, in a name space of its own, its rank counted without that
-/// first. How often a target moves differs each time the event is handed, and
-/// no id depends on it (C-1495).
+/// the sequence it expected, its [`Order::cause`] `cause`: the ids, and the
+/// cause of each order, as [`callback_output_id`] says.
 pub(crate) fn moved_answered(
     component: &str,
-    moved: &Identified,
+    (moved, cause): (&Identified, Option<&Uuid>),
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
-    let of_moved = (
-        moved.aggregate(),
-        moved.root(),
-        type_name(&moved.payload().type_url),
-    );
-    let beside = |placed: Placed<'_>| {
-        callback_output_id(moved.command_id(), SentBack::Moved, component, placed).ok()
+    let of_moved = Placed {
+        aggregate: moved.aggregate(),
+        root: moved.root(),
+        type_name: type_name(&moved.payload().type_url),
+        place: 0,
     };
-    let id = |placed: Placed<'_>| {
-        if (placed.aggregate, placed.root, placed.type_name) != of_moved {
-            return beside(placed);
-        }
-        match placed.place.checked_sub(1) {
-            None => Some(moved.command_id().clone()),
-            Some(place) => beside(Placed { place, ..placed }),
-        }
+    let of = cause.unwrap_or(moved.command_id());
+    let id = |placed: Placed<'_>| match cause {
+        Some(_) if placed == of_moved => Some(moved.command_id().clone()),
+        _ => callback_output_id(of, SentBack::Moved, component, placed).ok(),
     };
-    stamped(component, (trigger, trigger_meta), outputs, id)
+    let again = id(of_moved);
+    let orders = stamped(component, (trigger, trigger_meta), outputs, id);
+    let caused = orders.into_iter().map(|order| {
+        let own = order.input.id();
+        let cause = match own == again.as_ref() {
+            true => Some(of.clone()),
+            false => own.cloned(),
+        };
+        Order { cause, ..order }
+    });
+    caused.collect()
 }
 
 /// The aggregate and full name of each event a policy is handed of each of

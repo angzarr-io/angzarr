@@ -988,7 +988,7 @@ impl Moving {
     }
 }
 
-/// Why (C-1495, ruling 439): the target moves twice while its hold is sent, and
+/// Why (C-1495, ruling 440): the target moves twice while its hold is sent, and
 /// the event is handed again because of another message. In the second round
 /// the target has moved once more, by the hold itself: the policy is told so
 /// one step sooner than in the first. If each answer took its id from the
@@ -1027,7 +1027,7 @@ fn came_back(refused: &RefusedCommand) -> u64 {
     value_of(payload.expect("a payload"))
 }
 
-/// Why (ruling 439, C-1495): an answer to a moved target may hold two commands
+/// Why (ruling 440, C-1495): an answer to a moved target may hold two commands
 /// of one type to one stream, and the first that lands moves the target on
 /// under the other, which is told so and sent again alone. It is the same
 /// message still. Named by its place in the last answer, it would take the id
@@ -1080,7 +1080,7 @@ async fn what_answers_a_move_and_what_answers_a_refusal_both_arrive() {
     assert_eq!(world.stands_at(1), 1);
 }
 
-/// Why (ruling 439, C-1495): a policy answers each move of its target with a
+/// Why (ruling 440, C-1495): a policy answers each move of its target with a
 /// fact and the command again. The event is handed again, and then the target
 /// has moved another number of times. Named by the command that last came back,
 /// the fact and the command would be under new ids each time, and each would
@@ -1111,26 +1111,37 @@ async fn a_fact_beside_a_command_sent_again_is_recorded_once_whatever_the_moves(
     assert_eq!(world.stands_at(1), 2);
 }
 
-/// Why (C-1495, ruling 439): what a policy answers a move beside the command
-/// sent again is asked for only while that command is not recorded: the target
-/// that has it answers so, and the policy is not told of a move. Were the
-/// command recorded first, and the fact beside it then failed or cut off by a
-/// crash, the event handed again would be handled without the fact, and nobody
-/// told.
+/// Why (C-1495, C-2289, rulings 409 and 440): a policy answers a move with the
+/// command again and a fact beside it, and the fact fails, or a crash cuts it
+/// off. The command goes out all the same, whichever stands first. The event
+/// handed again finds it recorded, and the policy has to be asked about the
+/// move once more, or the fact would be lost and its event count as handled.
 #[tokio::test(start_paused = true)]
 async fn what_stands_beside_a_command_sent_again_is_never_lost() {
     let hold = |sequence| expecting(sequence, does("stock", 7, 10));
-    for cut in [Does::Away, Does::Hangs] {
+    for (cut, last) in [(Does::Away, true), (Does::Away, false), (Does::Hangs, true)] {
         let rule = Rule::new((POLICY, "order"), move |value, _| match value {
-            10 => vec![hold(9)],
+            10 => vec![hold(0)],
             _ => Vec::new(),
         });
-        let rule = rule.refused(move |refused| vec![hold(told(refused).1), notes("stock", 8, 99)]);
+        let rule = rule.refused(move |refused| {
+            let (again, beside) = (hold(told(refused).1), notes("stock", 8, 99));
+            match last {
+                true => vec![again, beside],
+                false => vec![beside, again],
+            }
+        });
         let world = World::of([rule]);
+        world.records("stock", 7, 1).await;
         world.desk.answers(&cover("stock", 8), [cut]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
         let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
+        assert_eq!(
+            world.recorded("stock", 7),
+            [1, 10],
+            "{cut:?}: not held back"
+        );
         assert_eq!(world.recorded("stock", 8), [], "{cut:?}");
         assert_eq!(world.stands_at(1), 0, "{cut:?}");
         live.crash().await;
@@ -1139,12 +1150,59 @@ async fn what_stands_beside_a_command_sent_again_is_never_lost() {
         world.records("order", 1, 11).await;
         live.quiet().await;
         assert_eq!(world.recorded("stock", 8), [99], "{cut:?}");
-        assert_eq!(world.recorded("stock", 7), [10], "{cut:?}");
+        assert_eq!(world.recorded("stock", 7), [1, 10], "{cut:?}");
         assert_eq!(world.stands_at(1), 2, "{cut:?}");
     }
 }
 
-/// Why (ruling 439, reactors.md): a reactor remembers by its key what it has
+/// Why (C-1495, ruling 440): a crash cuts off an answer to a move, one fact of
+/// it recorded, one on its way and the command not yet sent. Handed again, the
+/// event finds the target moving twice where it had moved once. Were an id made
+/// of the number of moves, or of the command that last came back, what was
+/// recorded before the crash would be recorded once more.
+#[tokio::test(start_paused = true)]
+async fn everything_stands_once_though_the_target_moves_more_often_after_a_crash() {
+    let moving = Moving::new();
+    let hold = |sequence| expecting(sequence, does("stock", 7, 10));
+    let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+        10 => vec![hold(0)],
+        _ => Vec::new(),
+    });
+    let (moves, moved) = (moving.moves(2), Shared::<Vec<u64>>::default());
+    let heard = Arc::clone(&moved);
+    let rule = rule.refused(move |refused| {
+        let (_, actual) = told(refused);
+        let mut heard = heard.lock().unwrap();
+        heard.push(actual);
+        // The stock moves on once more after the crash.
+        if heard.len() == 2 {
+            moves();
+        }
+        let beside = [("stock", 8, 98), ("stock", 9, 99)];
+        let beside = beside.map(|(to, n, value)| notes(to, n, value));
+        beside.into_iter().chain([hold(actual)]).collect()
+    });
+    let world = moving.holds(World::of([rule]));
+    world.records("stock", 7, 1).await;
+    world.desk.answers(&cover("stock", 9), [Does::Hangs]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
+    assert_eq!(world.recorded("stock", 8), [98]);
+    assert_eq!(world.recorded("stock", 7), [1], "cut off before it");
+    live.crash().await;
+
+    let live = world.started().await;
+    world.records("order", 1, 11).await;
+    live.quiet().await;
+    assert_eq!(*moved.lock().unwrap(), [1, 1, 2], "once, and then twice");
+    assert_eq!(world.recorded("stock", 7), [1, 2, 10]);
+    assert_eq!(world.recorded("stock", 8), [98]);
+    assert_eq!(world.recorded("stock", 9), [99]);
+    assert_eq!(world.stands_at(1), 2);
+}
+
+/// Why (reactors.md): a reactor remembers by its key what it has
 /// done outside, and answers a key it knows with what it answered then. Each
 /// move of a target is another question: under one key for all, the reactor
 /// would answer the second as the first, with a sequence long passed, for ever.
@@ -1158,33 +1216,38 @@ async fn each_move_of_a_reactors_target_has_a_key_of_its_own_and_keeps_it() {
         10 => vec![hold(0)],
         _ => Vec::new(),
     });
-    let (moves, asked) = (moving.moves(2), Shared::<u32>::default());
+    let (moves, asked) = ([moving.moves(2), moving.moves(3)], Shared::<u32>::default());
     let rule = rule.reactor().refused(move |refused| {
         let mut asked = asked.lock().unwrap();
         *asked += 1;
-        // The stock moves on once the event is handled again.
-        if *asked == 2 {
-            moves();
+        // The stock moves on twice once the event is handled again.
+        match *asked {
+            2 => moves[0](),
+            3 => moves[1](),
+            _ => (),
         }
-        vec![hold(told(refused).1), notes("stock", 8, 99)]
+        vec![notes("stock", 8, 99), hold(told(refused).1)]
     });
     let keys = Arc::clone(&rule.keys);
     let world = moving.holds(World::of([rule]));
     world.records("stock", 7, 1).await;
-    world.desk.answers(&cover("stock", 8), [Does::Away]);
+    world.desk.answers(&cover("stock", 8), [Does::Hangs]);
     let live = world.started().await;
     world.records("order", 1, 10).await;
-    live.quiet().await;
+    let _ = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
+    live.crash().await;
+
+    let live = world.started().await;
     world.records("order", 1, 11).await;
     live.quiet().await;
-    assert_eq!(world.recorded("stock", 7), [1, 2, 10]);
+    assert_eq!(world.recorded("stock", 7), [1, 2, 3, 10]);
     let keys = keys.lock().unwrap();
-    assert_eq!(keys.len(), 3, "at 1, at 1 again, at 2");
+    assert_eq!(keys.len(), 4, "at 1, at 1 again, sent again at 2 and at 3");
     assert_eq!(keys[0], keys[1], "the same move");
-    assert_ne!(keys[1], keys[2], "another move");
+    assert_ne!(keys[2], keys[3], "one command, moved twice");
 }
 
-/// Why (rulings 248 and 439): in one round a policy answers with a fact first,
+/// Why (rulings 248 and 440): in one round a policy answers with a fact first,
 /// in the next with a command in that place, to the same stream. Were an id
 /// made of the place in the answer, the command would be dropped as a repeat
 /// of the fact.

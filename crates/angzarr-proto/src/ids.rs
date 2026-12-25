@@ -289,17 +289,32 @@ pub enum SentBack {
 
 /// The id of the message `output` that the refusal callback of the event
 /// handler named `component` answers for a command that came back as `back`
-/// says (decision 14.145; identity-and-streams.md §3.3). `command` is that
-/// command. Of an answer to a target that moved, the first message of the
-/// command's own type to its own stream is the command sent again: it has the
-/// command's id, not one of these, and `output`'s place is counted without it
-/// (ruling 439). It is
-/// UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings of the
-/// command's id (canonical lowercase text), `component` and `output`'s four,
-/// and, for a target that moved, `moved`. Six or seven netstrings where a
+/// says (decision 14.145; identity-and-streams.md §3.3): UUIDv5
+/// ([`COMMAND_NAMESPACE`], name), where name is the netstrings of the id of
+/// `command` (canonical lowercase text), `component` and `output`'s four, and,
+/// for a target that moved, `moved`. Six or seven netstrings where a
 /// [`reaction_id`]'s name has eight, so no two coincide: a compensation never
 /// shares an id with the trigger's own reaction, nor what follows a refusal
 /// with what followed a move of the same command.
+///
+/// `command` is the refused command. Where a target moved, how often it does
+/// differs each time an event is handed, and no id may depend on it (ruling
+/// 440):
+/// - A command that the handler sent for the event itself, or to answer a
+///   refusal, is the `command` of everything in the answer to its move, the
+///   command sent again among them.
+/// - One that was itself in an answer to a move, and moves again, keeps its id:
+///   the first message of its type to its stream in the new answer has it. For
+///   the rest, `command` stays the same if it was the command sent again (the
+///   first of its type to its stream), and is itself if it stood beside that.
+///
+/// What stands beside a command sent again is asked for once more, after a
+/// crash or a failure, because the first command was never recorded, and a
+/// STRICT command found stale is found stale again. Two costs, of a failure at
+/// that very moment. Of a COMMUTATIVE command, whose business logic is asked
+/// although its number is stale, the target may answer the first otherwise once
+/// it holds the one sent again: the handler is then told of no move, and what
+/// stood beside is lost. So it is where the target's stream is over by then.
 ///
 /// Refuses a malformed command id or root ([`UuidError::Length`]) and an
 /// empty component.
@@ -320,8 +335,8 @@ pub fn callback_output_id(
 /// The stable key of the command `command`'s coming back, for the reactor named
 /// `component` (`ReactorRefusal.key`): [`callback_output_id`]'s name with no
 /// output, and, where its target had moved, the sequence it was `found_at`
-/// (decimal) after `moved`: each move of one command is another question (ruling
-/// 439). Two netstrings or four, the third `moved` where a [`trigger_key`]'s is
+/// (decimal) after `moved`: each move of one command is another question. Two
+/// netstrings or four, the third `moved` where a [`trigger_key`]'s is
 /// a number: it never equals the id of anything the reactor sends, nor the key
 /// of an event.
 ///

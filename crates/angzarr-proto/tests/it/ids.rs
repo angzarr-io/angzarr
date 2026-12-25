@@ -259,7 +259,7 @@ fn a_move_and_a_refusal_of_one_command_share_no_id() {
     assert_ne!(id(SentBack::Moved), id(SentBack::Refused));
 }
 
-/// Why (ruling 439): a reactor answers a key it knows as it answered before.
+/// Why (reactors.md): a reactor answers a key it knows as it answered before.
 /// Each move of its target is another question, told apart by where the target
 /// was found; the same one asked again is the same key.
 #[test]
