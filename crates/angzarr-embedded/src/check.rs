@@ -234,7 +234,11 @@ fn drawn_bits(draw: f64) -> u32 {
 #[derive(Clone, PartialEq, Debug)]
 pub enum CommandFrom {
     /// A client's command.
-    Client,
+    Client {
+        /// The stream's next sequence it decided against, when it states one
+        /// in its Handling.
+        expected_sequence: Option<u64>,
+    },
     /// An event handler's.
     Produced(Produced),
 }
@@ -253,13 +257,7 @@ pub enum FactFrom {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Body {
     /// Asks the aggregate to decide; may be refused.
-    Command {
-        payload: Any,
-        from: CommandFrom,
-        /// The stream's next sequence its sender decided against, when it
-        /// states one: a client's alone, in its Handling.
-        expected_sequence: Option<u64>,
-    },
+    Command { payload: Any, from: CommandFrom },
     /// Records something that already happened; never refused.
     Fact { payload: Any, from: FactFrom },
 }
@@ -312,9 +310,10 @@ impl Body {
     pub fn expected_sequence(&self) -> Option<u64> {
         match self {
             Body::Command {
-                expected_sequence, ..
+                from: CommandFrom::Client { expected_sequence },
+                ..
             } => *expected_sequence,
-            Body::Fact { .. } => None,
+            _ => None,
         }
     }
 
@@ -322,14 +321,9 @@ impl Body {
     /// provenance kept.
     pub(crate) fn with_payload(&self, payload: Any) -> Body {
         match self {
-            Body::Command {
-                from,
-                expected_sequence,
-                ..
-            } => Body::Command {
+            Body::Command { from, .. } => Body::Command {
                 payload,
                 from: from.clone(),
-                expected_sequence: *expected_sequence,
             },
             Body::Fact { from, .. } => Body::Fact {
                 payload,
@@ -396,17 +390,18 @@ fn command_body(page: CommandPage) -> Result<(Body, Option<Uuid>, Option<Uuid>),
         command_id,
         correlation_id,
     } = page;
-    let (from, expected) = match provenance.ok_or(Malformed::NoProvenance)? {
+    let from = match provenance.ok_or(Malformed::NoProvenance)? {
         command_page::Provenance::Client(client) => {
             let stated = client.handling.and_then(|h| h.expected_sequence);
-            (CommandFrom::Client, stated)
+            CommandFrom::Client {
+                expected_sequence: stated.map(|at| at.sequence),
+            }
         }
-        command_page::Provenance::Produced(produced) => (CommandFrom::Produced(produced), None),
+        command_page::Provenance::Produced(produced) => CommandFrom::Produced(produced),
     };
     let body = Body::Command {
         payload: payload.ok_or(Malformed::NoPayload)?,
         from,
-        expected_sequence: expected.map(|at| at.sequence),
     };
     Ok((body, command_id, correlation_id))
 }
@@ -701,13 +696,9 @@ impl Identified {
         let correlation_id = Some(self.correlation_id.clone());
         let payload = Some(self.body.payload().clone());
         match &self.body {
-            Body::Command {
-                from,
-                expected_sequence,
-                ..
-            } => {
+            Body::Command { from, .. } => {
                 let provenance = match from {
-                    CommandFrom::Client => {
+                    CommandFrom::Client { expected_sequence } => {
                         let handling = expected_sequence.map(|at| Handling {
                             expected_sequence: Some(Sequence::at(at)),
                         });
