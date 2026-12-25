@@ -216,8 +216,8 @@ impl<R: Stores> App<R> {
     /// shared, as [`AppBuilder::runtime_conditions`] handed them: STOPPING
     /// from [`App::shutdown`]; UNWRITABLE, STORE_UNREADABLE, STORE_LOST,
     /// STORE_DAMAGED and STORE_LOCKED as its calls' store outcomes say
-    /// ([`Observed`](angzarr_embedded::Observed)); WRITER_WEDGED by each store's wedge watch, naming the store. A
-    /// component's conditions are never here ([`App::readiness`]).
+    /// ([`Observed`](angzarr_embedded::Observed)); WRITER_WEDGED by each store's wedge watch, naming the store.
+    /// No event handler's failure is a condition.
     pub fn runtime_conditions(&self) -> RuntimeConditions {
         self.opening.conditions.clone()
     }
@@ -493,7 +493,7 @@ impl<R: Stores> App<R> {
 
 /// What a stop left undone, told: one warning for each component of the
 /// streams the stop itself marked or could not mark, and all of it to the
-/// host's report callback. Readiness has been naming the rest.
+/// host's report callback. The host was told of the rest as each failed.
 fn reported(pending: &[Pending], host: &crate::report::OnReport) {
     let mut components: Vec<&str> = Vec::new();
     for one in pending.iter().filter(|one| !one.known) {

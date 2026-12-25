@@ -24,7 +24,7 @@
 //!   on the host's curve with no further call. At the first failure the
 //!   stream's waiting mark is saved, the failure's code alone. A later one
 //!   writes nothing.
-//! - **A handler that is paused on a stream** (parked, halted, suspended:
+//! - **A handler that is paused on a stream** (parked, suspended:
 //!   [`Handler::paused`]) is not handed it. The mark is saved, THEN the pause
 //!   is looked at again, and only then is the stream let go. What ends the
 //!   pause does the reverse: it ends it, then asks for the marks
@@ -143,7 +143,7 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     fn takes_books(&self) -> bool;
 
     /// Whether something keeps it from `stream` now, which a release ends: a
-    /// letter that parks the stream, a halt of the handler, a suspension.
+    /// letter that parks the stream, a suspension.
     /// Read where each is kept, never remembered: the hub asks again after it
     /// saved the stream's mark, and a release in between has to show.
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>>;
@@ -201,7 +201,7 @@ pub enum Turned {
     /// An attempt failed for this. The stream is held, and tried again
     /// whoever asks.
     Held(CodedError),
-    /// A letter, a halt or a suspension keeps the handler from the stream
+    /// A letter or a suspension keeps the handler from the stream
     /// until its release.
     Paused,
     /// The handler does not read the stream.
@@ -374,7 +374,7 @@ impl<H: Handler> Hub<H> {
     ///
     /// Asked at a start, and by whatever released a stream, after the release
     /// is saved: a commit names only a stream with an event in its own store,
-    /// and the end of a halt or of a whole aggregate's suspension names none.
+    /// and the end of a whole aggregate's suspension names none.
     /// A position reset is the same: a reset leaves the mark
     /// [`Waiting::Unfinished`], and this finds it.
     ///
@@ -439,7 +439,7 @@ impl<H: Handler> Hub<H> {
     /// calling can keep those waiting.
     ///
     /// A stream that is held is tried at once, and that attempt's failure is
-    /// the call's answer. One a letter, a halt or a suspension keeps the
+    /// the call's answer. One a letter or a suspension keeps the
     /// handler from is answered [`Turned::Paused`] at once. A caller that
     /// leaves, or whose `deadline` passes, cuts the step short unless its
     /// write has begun; the events stay owed.

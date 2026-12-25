@@ -1,6 +1,5 @@
 //! [`AppBuilder`]: an application being built from its parts, and its start.
 
-use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,8 +7,8 @@ use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
-    Backoff, DeadLetterLog, EventHandlers, HandlerFailures, Misconfigured, OnHandlerFailure,
-    OnRetryable, Publishes, Settings, SnapshotPolicy, Spawn, StateCache, Time, WriteWatches,
+    Backoff, DeadLetterLog, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings,
+    SnapshotPolicy, Spawn, StateCache, Time, WriteWatches,
 };
 use angzarr_proto::v1::RuntimeCondition;
 use coded_diagnostic::Report;
@@ -156,30 +155,6 @@ impl<R: Stores> AppBuilder<R> {
     /// as any future is, with no thread handed work.
     pub fn business_may_block(mut self, may_block: bool) -> AppBuilder<R> {
         self.may_block = may_block;
-        self
-    }
-
-    /// What an event handler's own failure does once dead-lettered, for
-    /// every handler not given its own setting
-    /// ([`Settings::on_handler_failure`]; decision 14.163).
-    pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> AppBuilder<R> {
-        self.settings = self.settings.on_handler_failure(mode);
-        self
-    }
-
-    /// How many streams one event handler may park before a failure halts
-    /// it, for every handler not given its own setting
-    /// ([`Settings::park_bound`]).
-    pub fn park_bound(mut self, bound: NonZeroU32) -> AppBuilder<R> {
-        self.settings = self.settings.park_bound(bound);
-        self
-    }
-
-    /// Each handler `failures` names follows its own failure setting
-    /// there, in place of the application's ([`Settings::handler_failures`];
-    /// decision 14.163). None by default.
-    pub fn handler_failures(mut self, failures: HandlerFailures) -> AppBuilder<R> {
-        self.settings = self.settings.handler_failures(failures);
         self
     }
 

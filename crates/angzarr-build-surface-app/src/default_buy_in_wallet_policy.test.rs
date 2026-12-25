@@ -482,7 +482,7 @@ fn a_retryable_bug_fails_the_step_at_the_cap() {
     assert!(!held(&store), "nothing sent");
 }
 
-/// Why: a plain `Bug` keeps its meaning, a defect, under `OnHandlerFailure`:
+/// Why: a plain `Bug` keeps its meaning, a defect:
 /// with retrying on it is still reacted once, never waited on, and its
 /// trigger dead-lettered.
 #[test]

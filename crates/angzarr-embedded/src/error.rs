@@ -97,8 +97,7 @@ pub enum StepError {
     /// events the application's own aggregates recorded, so an error is a
     /// bug. Its report (code and args) is the `cause` of the dead letter's
     /// reason, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, and the
-    /// policy's position does as its failure setting says
-    /// ([`OnHandlerFailure`](super::OnHandlerFailure)).
+    /// policy's stream is parked.
     PolicyFailed(Report),
 }
 
@@ -850,18 +849,11 @@ impl fmt::Display for PayloadError {
 
 impl std::error::Error for PayloadError {}
 
-impl PayloadError {
-    /// [`PayloadError::Decode`]'s code: what the kernel tells a handler's
-    /// input that does not decode by, as the cause of the handler's bug
-    /// ([`route::is_unparseable`](super::route::is_unparseable)).
-    pub(crate) const DECODE: &'static str = code!("payload-decode");
-}
-
 impl Diagnostic for PayloadError {
     fn code(&self) -> &str {
         match self {
             PayloadError::UnknownType { .. } => code!("payload-unknown-type"),
-            PayloadError::Decode { .. } => PayloadError::DECODE,
+            PayloadError::Decode { .. } => code!("payload-decode"),
             PayloadError::Invalid { .. } => code!("payload-invalid"),
         }
     }

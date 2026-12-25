@@ -526,34 +526,6 @@ impl<S: Store> StorePort<'_, S> {
         self.park_letters(trigger, None).await
     }
 
-    /// The dead letters raised since the last write that kept any, placed
-    /// where each names (none is raised on a trigger), `owner`'s parking
-    /// `feed` in the same write (decision 14.173: an ingester's PARK is
-    /// state written with the failure's letter): another component's each
-    /// in its own write first.
-    pub(crate) async fn park_feed(
-        &mut self,
-        owner: &str,
-        feed: angzarr_ports::FeedPark<'_>,
-    ) -> Result<(), StoreError> {
-        let letters = self.letters.place(None);
-        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
-            (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
-        write_owned_letters(self.store, &others).await?;
-        if own.is_empty() {
-            return Ok(());
-        }
-        let parks: Vec<angzarr_ports::FeedPark<'_>> = (0..own.len())
-            .map(|letter| angzarr_ports::FeedPark { letter, ..feed })
-            .collect();
-        let write = Write {
-            dead_letters: &own,
-            feed_parks: &parks,
-            ..Write::by(owner)
-        };
-        self.store.write(write).await.map(drop)
-    }
-
     /// [`StorePort::write_letters`], the letters of `park`'s handler
     /// parking its stream in the same write (decision 14.168).
     pub(crate) async fn park_letters(
@@ -563,36 +535,6 @@ impl<S: Store> StorePort<'_, S> {
     ) -> Result<(), StoreError> {
         let letters = self.letters.place(trigger);
         write_parking_letters(self.store, &letters, park).await
-    }
-
-    /// Whether `handler`'s stream `stream` is parked: its park mark names
-    /// a letter (decision 14.168; `angzarr_ports::parked`). Never, on a
-    /// store that keeps no letters ([`EventStore::letter_reads`]).
-    pub(crate) async fn parked(
-        &mut self,
-        handler: &str,
-        stream: &Cover,
-    ) -> Result<bool, StoreError> {
-        let Some(letters) = self.store.letter_reads() else {
-            return Ok(false);
-        };
-        let stream = StreamRef::try_from(stream)?;
-        angzarr_ports::parked(letters, handler, stream).await
-    }
-
-    /// The streams of `sources` `handler` has parked
-    /// (`angzarr_ports::held_by_marks`): none, on a store that keeps no
-    /// letters.
-    pub(crate) async fn held_streams(
-        &mut self,
-        handler: &str,
-        sources: &[String],
-    ) -> Result<Vec<Cover>, StoreError> {
-        let Some(letters) = self.store.letter_reads() else {
-            return Ok(Vec::new());
-        };
-        let sources = sources.iter().map(String::as_str);
-        angzarr_ports::held_by_marks(letters, handler, sources).await
     }
 }
 

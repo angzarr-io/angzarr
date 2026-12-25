@@ -14,7 +14,7 @@ pub enum Outcome {
     /// the stream goes on. Its failure is dead-lettered.
     Passed,
     /// Dead-lettered, and its stream parked at it: it is not handed again
-    /// until its letter is replayed or deleted.
+    /// until its letter is removed.
     DeadLettered,
 }
 

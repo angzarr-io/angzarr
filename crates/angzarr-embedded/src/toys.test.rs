@@ -1205,7 +1205,7 @@ impl Toy for Account {
     /// A payment is recorded whether or not the account is open (never
     /// refused), with what the context says about it. A payment of a
     /// negative amount is a provider bug this toy does not handle: it
-    /// panics, standing in for a fact handler's bug.
+    /// panics, standing in for a fact handler's crash.
     fn ingest(s: &AccountState, fact: &AccountFact, ctx: &ToyCtx<'_, Self>) -> Vec<AccountEvent> {
         let AccountFact::PaymentReceived(cents) = *fact;
         assert!(cents >= 0, "toy ingest bug: a negative payment");
@@ -1889,53 +1889,6 @@ pub fn streams(store: &MemoryStore) -> Vec<Cover> {
     listed.into_iter().map(|(cover, _)| cover).collect()
 }
 
-/// The position just past the events `letter` holds.
-pub fn letter_past(letter: &crate::angzarr_ports::KeptLetter) -> u64 {
-    use crate::v1::angzarr_dead_letter::Payload;
-    let Some(Payload::RejectedEvents(book)) = &letter.letter.letter.payload else {
-        panic!("events: {letter:?}");
-    };
-    book.pages.last().expect("an event").plain_sequence() + 1
-}
-
-/// `letter` of `owner`'s kept again under a new id, parking nothing, and
-/// `marks` written with it.
-pub fn unparked(
-    store: &(impl EventStore + crate::DeadLetterStore),
-    owner: &str,
-    letter: &crate::angzarr_ports::KeptLetter,
-    marks: &[crate::angzarr_ports::Mark<'_>],
-) {
-    let keys = [letter.letter.key().expect("a key")];
-    let removed = crate::DeadLetterStore::remove_dead_letters(store, &keys);
-    removed.ready().expect("the parking letter removed");
-    let letters = [letter.letter.clone()];
-    let write = crate::Write {
-        marks,
-        dead_letters: &letters,
-        ..crate::Write::by(owner)
-    };
-    EventStore::write(store, write).ready().expect("kept");
-}
-
-/// `letter` of `owner`'s left below its position, parking nothing
-/// ([`unparked`]): what a failure found after the step's own write leaves
-/// once its park is lifted.
-pub fn moved_past(
-    store: &(impl EventStore + PositionStore + crate::DeadLetterStore),
-    owner: &str,
-    letter: &crate::angzarr_ports::KeptLetter,
-) {
-    let stream = &letter.letter.stream;
-    let mark = crate::angzarr_ports::Mark {
-        stream: StreamRef::try_from(stream).expect("a stream"),
-        expected: position(store, owner, stream),
-        next: letter_past(letter),
-        waiting: None,
-    };
-    unparked(store, owner, letter, &[mark]);
-}
-
 /// `handler`'s position on `stream`.
 pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u64 {
     let stream = StreamRef::try_from(stream).expect("a well-formed cover");
@@ -1973,20 +1926,6 @@ pub fn nth(n: u128) -> crate::v1::CommandBook {
 /// CatchUp's scope of every stream behind, of every source aggregate.
 pub fn every_behind() -> Scope {
     Scope::Behind(CatchUpBehind { aggregate: None })
-}
-
-/// DeleteDeadLetter's answer for a letter removed.
-pub fn removed() -> DeleteDeadLetterResponse {
-    DeleteDeadLetterResponse {
-        outcome: Some(Outcome::Removed(DeadLetterRemoved {})),
-    }
-}
-
-/// DeleteDeadLetter's answer for an id with no letter.
-pub fn no_entry() -> DeleteDeadLetterResponse {
-    DeleteDeadLetterResponse {
-        outcome: Some(Outcome::NoEntry(NoDeadLetter {})),
-    }
 }
 
 /// A position or a head on the admin wire: plain sequence `n`.
@@ -2222,11 +2161,7 @@ pub fn assert_letter(
 /// What every kernel test over a store uses: the store, the helpers that
 /// read it, and the ports' traits, so their methods are in scope.
 pub use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
 pub use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
-use angzarr_proto_transport_distributed::v1::{
-    DeadLetterRemoved, DeleteDeadLetterResponse, NoDeadLetter,
-};
 
 pub mod prelude {
     pub use super::Declares as _;

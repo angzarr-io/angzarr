@@ -124,7 +124,7 @@ fn a_line_shows_each_arm_of_its_why() {
 }
 
 /// A fact whose handler panics is never dead-lettered (decision 14.120):
-/// the router catches the panic, a handler's bug (cause
+/// the router catches the panic, a crash of its handler (cause
 /// ANGZARR_REASON_HANDLER_PANICKED; decision 14.37), and the kernel answers
 /// its sender with it, keyed, never the panic's English, so the sender
 /// retries; nothing is written and no letter is placed.
@@ -148,7 +148,7 @@ fn a_panicking_ingest_is_answered_to_its_sender_and_never_dead_lettered() {
         .err()
         .expect("its sender is answered");
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
-        panic!("the handler's bug, answered: {failure:?}");
+        panic!("the crash, answered: {failure:?}");
     };
     assert_eq!(coded.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(
@@ -229,46 +229,6 @@ fn a_dead_letters_typed_args_are_flattened_in_its_line() {
     );
 }
 
-/// A step whose retryable failure outlasted its retries is dead-lettered
-/// with its command, its failure's own key and args as its why, with how
-/// many retries it had; its line shows the count.
-#[test]
-fn a_retried_steps_dead_letter_holds_its_command_failure_and_retry_count() {
-    use crate::angzarr_router::error::{CodedError, RetryableStatus};
-    let book = deposit_book();
-    let error = KernelError::Router(CodedError::retryable_bug(
-        RetryableStatus::Unavailable,
-        "toy-down",
-        [("seat".to_string(), "3".to_string())],
-    ));
-    let letter = super::at_cap(
-        angzarr_dead_letter::Payload::RejectedCommand(book.clone()),
-        ACCOUNT,
-        Cause::Kernel(&error),
-        3,
-    );
-    assert_eq!(
-        letter.payload,
-        Some(angzarr_dead_letter::Payload::RejectedCommand(book))
-    );
-    assert_eq!(
-        letter.why,
-        Some(reason(
-            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
-            &[("cause", "toy-down"), ("cause.seat", "3")],
-        ))
-    );
-    assert_eq!(letter.retry_count, 3);
-    assert_eq!(letter.source_component, "account");
-    let line = dead_letter_line(&letter);
-    assert!(
-        line.contains(
-            "account: ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=toy-down cause.seat=3 retry_count=3 command_id="
-        ),
-        "{line}"
-    );
-}
-
 /// A command given up at the race re-run cap counts its retries, the runs
 /// after the first (decision 14.48).
 #[test]
@@ -302,7 +262,7 @@ const BOOKKEEPING: Component<'static> = Component {
 };
 
 /// A letter names the component that could not take its payload, and its
-/// kind (`source_component`, `source_component_kind`), retried or not: a
+/// kind (`source_component`, `source_component_kind`): a
 /// policy, a projector, or an aggregate of the kind the registry holds it as.
 #[test]
 fn a_letter_names_its_component_and_its_kind() {
@@ -316,13 +276,9 @@ fn a_letter_names_its_component_and_its_kind() {
         Component::projector("balances"),
         Component::aggregate(registry().catalog(), "account"),
     ] {
-        for letter in [
-            super::letter(payload(), component, Cause::Kernel(&error)),
-            super::at_cap(payload(), component, Cause::Kernel(&error), 2),
-        ] {
-            assert_eq!(letter.source_component, component.name);
-            assert_eq!(letter.source_component_kind(), component.kind);
-        }
+        let letter = super::letter(payload(), component, Cause::Kernel(&error));
+        assert_eq!(letter.source_component, component.name);
+        assert_eq!(letter.source_component_kind(), component.kind);
     }
     assert_eq!(
         Component::projector("balances").kind,

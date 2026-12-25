@@ -518,22 +518,21 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// application's own aggregates created, so an `Err` from [`Policy::on_event`]
 /// is a bug. It fails the step as
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), a defect,
-/// dead-lettered by its code and args, its position as its failure setting says
-/// ([`Settings::on_handler_failure`](super::Settings::on_handler_failure)); one
+/// dead-lettered by its code and args, its stream parked; one
 /// the policy marks retryable (a dependency down for now:
 /// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted to
 /// again with capped backoff ([`OnRetryable`](super::OnRetryable)), and at the
 /// cap dead-lettered the same way. A fact is recorded by its target and never
-/// refused: one that fails holds the policy's position, whatever the failure
-/// setting, so it is sent again (decision 14.120), and so does a command its
+/// refused: one that fails holds the policy's position,
+/// so it is sent again (decision 14.120), and so does a command its
 /// target cannot answer; one its destination refuses as
 /// malformed is the policy's bad output, its trigger dead-lettered and its
-/// position moved as the bug setting says. Each command is decided by its
+/// stream parked. Each command is decided by its
 /// target and may be refused with a typed refusal: the policy's ONE
 /// HandleRefusal callback ([`Policy::on_refused`]) answers it as React answers
 /// an event, with outputs (decision 14.140), a compensation to its source among
 /// them; a policy that does not answer one answers a bug, and the event is
-/// dead-lettered (rejected_events), so a replay runs the whole step again.
+/// dead-lettered (rejected_events).
 ///
 /// **Each output commits on its own, and all hold their event.**
 /// A policy's outputs for one event have no order among them: each is a step
@@ -591,7 +590,7 @@ pub trait Policy: Send + Sync + 'static {
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
     /// handle is its bug, as `on_event`'s error is. Either way, and for an
     /// answer that fails the kernel's checks, the trigger's book is
-    /// dead-lettered as rejected_events, so a replay runs the whole step again.
+    /// dead-lettered as rejected_events.
     /// A bug it marks retryable is run again with capped backoff first
     /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is, and at the
     /// cap dead-lettered under its status with its retries.

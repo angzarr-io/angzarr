@@ -7,7 +7,7 @@ use angzarr_embedded::v1::EventBook;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::locked;
-use crate::tests::readiness::event_names;
+use crate::tests::projecting::event_names;
 use crate::tests::world::Coordinator;
 
 /// The policy the feature's Background registers.

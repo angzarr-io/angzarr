@@ -345,7 +345,7 @@ impl Ledger {
         open
     }
 
-    /// It is halted, or suspended, on the ledger of `root`, or no more.
+    /// It is suspended on the ledger of `root`, or no more.
     pub(crate) fn pause(&self, root: u8, paused: bool) {
         let mut streams = locked(&self.paused);
         let root = root_of(&ledger(root));
@@ -438,9 +438,9 @@ impl Handler for Ledger {
             if self.pauses_hidden.load(Ordering::Relaxed) {
                 return Err(unreadable());
             }
-            let halted = locked(&self.paused).contains(&root_of(stream.cover()));
+            let suspended = locked(&self.paused).contains(&root_of(stream.cover()));
             let letters = self.disk.plain().park_mark(COMPONENT, stream.at()).await?;
-            Ok(halted || !letters.is_empty())
+            Ok(suspended || !letters.is_empty())
         })
     }
 

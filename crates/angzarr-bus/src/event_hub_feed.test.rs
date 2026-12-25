@@ -339,10 +339,10 @@ fn a_failure_under_a_standing_mark_asks_for_no_message_again() {
     }
 }
 
-/// Why: B3. A parked, halted or suspended stream's messages are answered, so
+/// Why: B3. A parked or suspended stream's messages are answered, so
 /// that none is sent again however long it waits for its person.
 #[test]
-fn a_parked_and_a_halted_streams_messages_are_not_sent_again() {
+fn a_parked_and_a_suspended_streams_messages_are_not_sent_again() {
     let mut world = World::new();
     let broker = Broker::new(&world.disk);
     let hub = world.start_fed(1);

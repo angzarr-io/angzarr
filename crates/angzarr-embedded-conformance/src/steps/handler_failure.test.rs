@@ -1,22 +1,17 @@
 //! handler_failure.feature (decision 14.163): an event handler's own
-//! failure under its own setting, PARK or HALT, each handler's in
-//! `Coordinator::failures` (`Settings::handler_failures`). The policies and
+//! failure, which parks its stream. The policies and
 //! projectors here run beside their trigger's command, so an event a
 //! Given records is handed to them as it is recorded; a When that hands
 //! them the events of a stream is a resume, which hands them what is owed.
-//! A halt is read as a host reads it: the streams its park marks hold,
-//! counted from the store, against its failure setting (`Kernel::halted`;
-//! decision 14.176). A restart is a fresh memory and a resume, as a host's
-//! start runs one. A letter is cleared and replayed
-//! through the kernel's DLQ admin (`Kernel::delete_dead_letter`,
-//! `Kernel::replay_dead_letter`), as an operator's call reaches it.
+//! A restart is a fresh memory and a resume, as a host's
+//! start runs one.
 
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::Cover;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::locked;
-use crate::tests::readiness::{event_names, inline_named, run_inline};
+use crate::tests::projecting::{event_names, inline_named, run_inline};
 use crate::tests::world::Coordinator;
 
 /// The events, by stream and bare type name, the policy `name` was handed.
@@ -44,12 +39,12 @@ fn handed(w: &Coordinator, name: &str) -> Vec<(Cover, String)> {
 }
 
 /// `name` fails no more on `order`'s events (on every order's, with
-/// none): its business code fixed.
+/// none; a registered projector on none at all): its business code fixed.
 fn mended(w: &Coordinator, name: &str, order: Option<&str>) {
     let cover = order.map(|order| w.cover("order", order));
     let keeps = |(stream, _): &(Cover, String)| cover.as_ref().is_some_and(|c| c != stream);
     if let Some(projector) = inline_named(w, name) {
-        projector.fails_on.lock().unwrap().retain(keeps);
+        *projector.every.lock().unwrap() = None;
         return;
     }
     let def = (w.policies.iter()).find(|def| def.name == name);
@@ -149,7 +144,7 @@ fn projects(w: &mut Coordinator, name: String, event: String, order: String) {
 
 /// The scenario's one handler: its registered projector, or else its policy.
 pub(crate) fn the_handler(w: &Coordinator) -> String {
-    match w.readied.inline.first() {
+    match w.projecting.first() {
         Some(projector) => projector.name.clone(),
         None => w.policies.last().expect("a handler").name.clone(),
     }

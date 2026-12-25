@@ -115,15 +115,9 @@ pub(crate) struct Coordinator {
     pub(crate) absent: BTreeSet<String>,
     /// The window cap, if not the kernel's default.
     pub(crate) window_cap: Option<u64>,
-    /// What the kernel does with a policy's position at its bug: the
-    /// kernel's default unless a scenario sets its failure setting.
-    pub(crate) failure_setting: angzarr_embedded::OnHandlerFailure,
     /// What the runtime holds of its handlers' failures in memory
     /// (decision 14.165): a restart starts a fresh one.
     pub(crate) memory: std::sync::Arc<angzarr_embedded::RuntimeMemory>,
-    /// The handlers a scenario gives a failure setting of their own
-    /// (decision 14.163).
-    pub(crate) failures: angzarr_embedded::HandlerFailures,
     /// Each component's aggregate, by the name a scenario gives it.
     pub(crate) names: BTreeMap<String, String>,
     /// The correlation an order's events are recorded under when a when
@@ -167,8 +161,9 @@ pub(crate) struct Coordinator {
     /// The inputs whose callers dropped their calls before an answer, in
     /// order.
     pub(crate) dropped: Vec<Input>,
-    /// What a readiness scenario set up, and what its read came to.
-    pub(crate) readied: crate::tests::readiness::Readied,
+    /// The projectors a scenario's Givens register, each doing what they
+    /// say.
+    pub(crate) projecting: Vec<crate::tests::projecting::Projecting>,
     /// What a runtime-health scenario's store refuses, and what its start
     /// came to.
     pub(crate) started: crate::tests::runtime_health::Started,
@@ -404,9 +399,7 @@ impl Coordinator {
             policies: Vec::new(),
             absent: BTreeSet::new(),
             window_cap: None,
-            failure_setting: angzarr_embedded::OnHandlerFailure::default(),
             memory: std::sync::Arc::default(),
-            failures: angzarr_embedded::HandlerFailures::new(),
             names: BTreeMap::new(),
             order_correlation: None,
             projectors: BTreeMap::new(),
@@ -423,7 +416,7 @@ impl Coordinator {
             listing: None,
             queried: Default::default(),
             dropped: Vec::new(),
-            readied: Default::default(),
+            projecting: Vec::new(),
             started: Default::default(),
             lost: Default::default(),
             caught: Default::default(),
@@ -768,7 +761,9 @@ impl Coordinator {
         for (aggregate, sidecar) in &self.sidecars {
             crate::tests::upcasting::register(&mut registry, aggregate, sidecar);
         }
-        self.readied.register_inline(&mut registry);
+        for projector in &self.projecting {
+            projector.register(&mut registry);
+        }
         if self.caught.inline || self.configured.registered {
             self.register_projectors(&mut registry);
         }
@@ -777,9 +772,6 @@ impl Coordinator {
             desk.register(&mut registry);
         }
         for def in &self.policies {
-            if self.readied.on_app_alone(&def.name) {
-                continue;
-            }
             let (descriptor, policy) = self.policy_parts(&def.name);
             registry
                 .described_policy(descriptor, policy)
@@ -1013,8 +1005,6 @@ impl Coordinator {
             .metrics(self.metrics.clone())
             .log_with(self.log.clone())
             .on_retryable(self.retry)
-            .on_handler_failure(self.failure_setting)
-            .handler_failures(self.failures.clone())
             .time_with(self.waits.clone())
             // Every wait is over at once here, and no scenario's call
             // outlasts its deadline.
@@ -1062,8 +1052,7 @@ impl Coordinator {
         let registry = Arc::new(self.registry());
         let names: Vec<String> = (self.policies.iter())
             .map(|def| def.name.clone())
-            .filter(|name| !self.readied.on_app_alone(name))
-            .chain(self.readied.inline.iter().map(|p| p.name.clone()))
+            .chain(self.projecting.iter().map(|p| p.name.clone()))
             .collect();
         let sampled = self.samples.next_sample();
         let store = self.store.clone();

@@ -12,8 +12,7 @@
 //!   condition holds, a liveness one included: the runtime is drained.
 //! - `""`, the overall status, is NOT_SERVING whenever either is.
 //!
-//! A component's conditions (BEHIND, DEGRADED, HALTED, ...) are never
-//! here: they never drain the runtime ([`crate::readiness`]).
+//! No event handler's failure is a condition: one never drains the runtime.
 //!
 //! The handle is shared (`Clone`): the runtime sets and clears conditions,
 //! and whoever serves its health reads them now ([`RuntimeConditions::readiness`])

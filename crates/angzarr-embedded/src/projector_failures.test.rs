@@ -1,13 +1,10 @@
-//! A projector's own failure under its failure setting
-//! (decision 14.163): PARK, the default, holds that stream at the run, its
-//! later events waiting while its other streams flow; HALT, or a park past
-//! the bound, stops it on every stream. A retryable failure holds the
+//! A projector's own failure (decision 14.163) holds that stream at the run,
+//! its later events waiting while its other streams flow. A retryable failure holds the
 //! stream, marked as waiting, with no letter.
 
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::Settings;
-use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
 use coded_diagnostic::Diagnostic as _;
@@ -20,7 +17,7 @@ use crate::toys::{
     at, command, cover, no_retries, opened, registry, Account, AccountCmd, Edit as _,
 };
 use crate::v1::{CommandBook, Cover};
-use crate::{Kernel, MemoryDeadLetters, OnHandlerFailure, Payload as _, Registry};
+use crate::{Kernel, MemoryDeadLetters, Payload as _, Registry};
 
 /// How [`Fails`] fails a book of a stream it is told to.
 #[derive(Clone, Copy)]
@@ -112,17 +109,16 @@ fn with(projector: &Fails) -> Registry {
 
 /// Accounts 1 and 2 opened (sequences 0 and 1, before the projector is
 /// watched) and handed a deposit each (sequence 2), then account 1 a
-/// second (sequence 3), through a kernel doing `setting`: the projector
+/// second (sequence 3), through one kernel: the projector
 /// fails every book of account 1, each run from its position.
-fn after_account_1_fails(setting: OnHandlerFailure, how: How) -> (Fails, MemoryStore, usize) {
+fn after_account_1_fails(how: How) -> (Fails, MemoryStore, usize) {
     let projector = Fails::on(&[cover("account", 1)], how);
     let registry = Arc::new(with(&projector));
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(setting),
+            .on_retryable(no_retries()),
     ));
     let store = MemoryStore::new();
     let plain = Arc::new(registry_without());
@@ -146,13 +142,13 @@ fn registry_without() -> Registry {
     registry()
 }
 
-/// Decision 14.163, PARK (the default): a projector's bug on one stream
+/// Decision 14.163: a projector's bug on one stream
 /// is dead-lettered, its position stays at the run it failed, and the
 /// stream's later event waits behind it, while its other streams flow.
 /// Guards a projector that moves past every failure (C-1158).
 #[test]
-fn under_park_a_projectors_failure_parks_its_stream() {
-    let (projector, store, letters) = after_account_1_fails(OnHandlerFailure::Park, How::Bug);
+fn a_projectors_failure_parks_its_stream() {
+    let (projector, store, letters) = after_account_1_fails(How::Bug);
     assert_eq!(
         letters, 1,
         "dead-lettered once, the later event never handed"
@@ -164,20 +160,6 @@ fn under_park_a_projectors_failure_parks_its_stream() {
     );
     assert!(projector.seen_on(&cover("account", 1)).is_empty());
     assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2], "flows");
-}
-
-/// Decision 14.163, HALT: the projector's first failure stops it on every
-/// stream: account 2's deposit is not projected. Guards HALT taken as
-/// PARK (C-1163's halt, C-1161's for a projector).
-#[test]
-fn under_halt_a_projectors_failure_stops_it_on_every_stream() {
-    let (projector, store, letters) = after_account_1_fails(OnHandlerFailure::Halt, How::Bug);
-    assert_eq!(letters, 1);
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 0);
-    assert!(
-        projector.seen_on(&cover("account", 2)).is_empty(),
-        "halted: account 2 not projected"
-    );
 }
 
 /// A projector's failure that may pass writes no letter: its stream is
@@ -223,34 +205,7 @@ fn a_retryable_failure_marks_the_stream_with_no_letter() {
     assert!(!is_waiting(&store), "a run that lands leaves no mark");
 }
 
-/// A projector's own failure setting, apart from the application's.
-/// Guards a projector's setting ignored for the application's.
-#[test]
-fn a_projector_follows_its_own_setting() {
-    let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = Arc::new(with(&projector));
-    let log = Arc::new(MemoryDeadLetters::new());
-    let halt = crate::FailureSetting {
-        mode: OnHandlerFailure::Halt,
-        park_bound: NonZeroU32::MIN,
-    };
-    let own = crate::HandlerFailures::new().component("summary", halt);
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_retryable(no_retries())
-            .handler_failures(own.clone()),
-    ));
-    let store = MemoryStore::new();
-    opened(&store, &Arc::new(registry_without()), 1, 0);
-    let _ = kernel
-        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
-        .ready();
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 0, "held");
-    assert!(kernel.halted("summary", 1));
-}
-
-/// Decision 14.163, PARK: a stream parked for a projector is handed
+/// Decision 14.163: a stream parked for a projector is handed
 /// nothing until its letter is cleared, through a SIMPLE call naming the
 /// projector too. The call cannot answer that projection and gives no
 /// partial answer (sync_modes.feature), so it fails as a named projector
@@ -259,15 +214,14 @@ fn a_projector_follows_its_own_setting() {
 /// projector handed a parked stream's book, out of the park's order.
 #[test]
 fn a_simple_call_does_not_hand_its_named_projector_a_parked_stream() {
-    let (projector, store, _) = after_account_1_fails(OnHandlerFailure::Park, How::Bug);
+    let (projector, store, _) = after_account_1_fails(How::Bug);
     projector.mended();
     let registry = Arc::new(with(&projector));
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = Kernel::new(
         Settings::new(registry.clone())
             .log_with(log.clone())
-            .on_retryable(no_retries())
-            .on_handler_failure(OnHandlerFailure::Park),
+            .on_retryable(no_retries()),
     );
     let named = ["summary".to_string()];
     let answered = kernel

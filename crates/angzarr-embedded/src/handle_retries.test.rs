@@ -386,8 +386,7 @@ fn a_policy_failing_retryably_to_its_cap_fails_its_step() {
 }
 
 /// With retrying off (a retry budget of zero) the policy is called once,
-/// its failure reported and its stream then under its setting (parked,
-/// the default), never run again.
+/// its failure reported and its stream then parked, never run again.
 #[test]
 fn a_policy_failing_retryably_with_retrying_off_is_called_once() {
     let (reported, _, calls, _) = through_policy(usize::MAX, crate::toys::no_retries());
@@ -511,7 +510,7 @@ fn a_kernel_answers_the_snapshot_policy_it_was_given() {
 }
 
 /// A policy answering the first account's events with a fact the account
-/// handler cannot take (a negative payment: its ingest panics, a bug).
+/// handler cannot take (a negative payment: its ingest panics).
 struct NegativePayment;
 
 impl angzarr_router::cpb::PolicyService for NegativePayment {
@@ -558,12 +557,12 @@ impl crate::toys::Named for NegativePayment {
     }
 }
 
-/// A well-formed fact its destination cannot record because of its own bug
-/// (the account's ingest panics: INTERNAL) is not recorded, so the policy's
+/// A well-formed fact its destination crashes on (the account's ingest
+/// panics: UNAVAILABLE) is not recorded, so the policy's
 /// position stays at the trigger, to send it again on the bus's curve, and
 /// nothing is dead-lettered.
 #[test]
-fn a_policys_fact_its_destinations_bug_fails_holds_the_policy() {
+fn a_policys_fact_its_destination_crashes_on_holds_the_policy() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.component_policy(NegativePayment).unwrap();

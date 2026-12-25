@@ -190,11 +190,12 @@ fn an_unclassified_handler_errors_text_never_leaves_the_handler() {
 }
 
 // A panic's cause is ANGZARR_REASON_HANDLER_PANICKED; its message stays in the handler's
-// log (decision 14.37).
+// log (decision 14.37). It is UNAVAILABLE: a crash may pass, so the sender is
+// told that the same message sent again may help (C-0786).
 #[test]
 fn a_panic_is_unhandled_handler_error_caused_by_handler_panicked() {
     let err = CodedError::panicked();
-    assert_eq!(err.code, Code::Internal);
+    assert_eq!(err.code, Code::Unavailable);
     assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(
         err.args,
@@ -352,22 +353,20 @@ fn status_of(reason: AngzarrReason) -> Option<Code> {
 }
 
 // Decision 14.65: each key travels under the status its (reason) option
-// declares, generated into angzarr-proto, never one typed here.
+// declares, generated into angzarr-proto, never one typed here; but for the
+// key that is only ever a cause.
 #[test]
 fn every_router_key_travels_under_its_declared_status() {
     for reason in ROUTER_KEYS {
         let declared = status_of(reason);
         assert!(declared.is_some(), "{reason:?} travels as a status");
-        let carrier = match reason {
-            // A cause only: it travels as the bug it is the cause of.
-            AngzarrReason::HandlerPanicked => AngzarrReason::UnhandledHandlerError,
-            _ => reason,
+        let travels = match reason {
+            // A cause only, under the status a crash has (reason-keys.md
+            // section 8.2).
+            AngzarrReason::HandlerPanicked => Some(Code::Unavailable),
+            _ => declared,
         };
-        assert_eq!(
-            Some(answered(reason).code),
-            status_of(carrier),
-            "{reason:?}"
-        );
+        assert_eq!(Some(answered(reason).code), travels, "{reason:?}");
     }
 }
 

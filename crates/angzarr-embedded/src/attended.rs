@@ -12,18 +12,16 @@ use angzarr_bus::event_hub::StreamKey;
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, Follower, LetterId, ListStreams, Processed, Spawn, Time,
-    Touched, UnixTime,
+    Backoff, BoxFuture, CommitNotify, Follower, ListStreams, Processed, Spawn, Time, Touched,
+    UnixTime,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::{
-    DeleteDeadLetterResponse, ReplayDeadLetterResponse, StreamCatchUp,
-};
+use angzarr_proto_transport_distributed::v1::StreamCatchUp;
 
 use crate::v1::{CommandBook, Cover, ReferenceBook};
 use crate::{
-    Aggregate, Answer, CatchUpError, DeadLetterStore, DlqAdminError, EventHandlers, Failure,
-    Handled, HandledSync, Kernel, OnTasks, Sampled, Store, StoreError, StreamRef, Telling,
+    Aggregate, Answer, CatchUpError, EventHandlers, Failure, Handled, HandledSync, Kernel, OnTasks,
+    Sampled, Store, StoreError, StreamRef, Telling,
 };
 
 /// A kernel and its event handlers, as an application's App runs them, but on
@@ -285,28 +283,6 @@ impl Attended {
         sampled: &Sampled,
     ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
         let call = self.kernel.catch_up(store, component, scope, sampled);
-        self.during(store, call).await
-    }
-
-    /// [`Kernel::delete_dead_letter`], and what it leads to.
-    pub async fn delete_dead_letter<S: Managed + DeadLetterStore>(
-        &self,
-        store: &S,
-        id: LetterId,
-        sampled: &Sampled,
-    ) -> Result<DeleteDeadLetterResponse, DlqAdminError> {
-        let call = self.kernel.delete_dead_letter(store, id, sampled);
-        self.during(store, call).await
-    }
-
-    /// [`Kernel::replay_dead_letter`], and what it leads to.
-    pub async fn replay_dead_letter<S: Managed + DeadLetterStore>(
-        &self,
-        store: &S,
-        id: LetterId,
-        sampled: &Sampled,
-    ) -> Result<ReplayDeadLetterResponse, DlqAdminError> {
-        let call = self.kernel.replay_dead_letter(store, id, sampled);
         self.during(store, call).await
     }
 }

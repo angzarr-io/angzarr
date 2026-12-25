@@ -6,13 +6,10 @@
 use std::collections::BTreeMap;
 use std::io::BufRead;
 
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
-use angzarr_ports::angzarr_proto::v1::{
-    AngzarrDeadLetter, Cover, Diagnostic, EventPage, Snapshot, Uuid,
-};
+use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot, Uuid};
 use angzarr_ports::{
     DeadLetter, DeadLetterAt, Import, ImportRow, Imported, KeptLetter, LetterId, Migrations,
-    Position, Replay, ReplayOutcome, StreamRef, Suspension, Waiting,
+    Position, StreamRef, Suspension, Waiting,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -20,8 +17,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::ImportError;
-use crate::export::{differing, TIMESTAMP};
-use crate::record::{At, Count, PositionRecord, Record, ReplayRecord, SuspensionRecord};
+use crate::export::differing;
+use crate::record::{At, Count, PositionRecord, Record, SuspensionRecord};
 use crate::{FORMAT, SCHEMA_VERSION};
 
 /// A file read and checked, landing nothing: what it says of its source,
@@ -253,8 +250,6 @@ pub(crate) struct Decoder<'p> {
     snapshot: MessageDescriptor,
     letter: MessageDescriptor,
     uuid: MessageDescriptor,
-    timestamp: MessageDescriptor,
-    diagnostic: MessageDescriptor,
 }
 
 impl<'p> Decoder<'p> {
@@ -271,8 +266,6 @@ impl<'p> Decoder<'p> {
             snapshot: get(Snapshot::full_name())?,
             letter: get(AngzarrDeadLetter::full_name())?,
             uuid: get(Uuid::full_name())?,
-            timestamp: get(TIMESTAMP.to_string())?,
-            diagnostic: get(Diagnostic::full_name())?,
         })
     }
 
@@ -325,9 +318,6 @@ impl<'p> Decoder<'p> {
                     },
                     letter: self.message(&self.letter, &d.letter, line)?,
                 },
-                replays: (d.replays.iter())
-                    .map(|replay| self.replay(replay, line))
-                    .collect::<Result<_, _>>()?,
                 parks: match &d.parks {
                     Some(cover) => Some(self.cover(cover, line)?),
                     None => None,
@@ -354,35 +344,6 @@ impl<'p> Decoder<'p> {
             let stream = StreamRef::try_from(&cover)?;
             Ok(Suspension::of_stream(stream, &s.component))
         }
-    }
-
-    /// A letter's replay, its times and its why through the pool.
-    fn replay(&self, replay: &ReplayRecord, line: u64) -> Result<Replay, ImportError> {
-        let time = |t: &Value| self.message(&self.timestamp, t, line);
-        let unknown = |name: &String| unparsable(line, format!("unknown name `{name}`"));
-        Ok(Replay {
-            replayed_at: time(&replay.replayed_at)?,
-            outcome: ReplayOutcome::named(&replay.outcome)
-                .ok_or_else(|| unknown(&replay.outcome))?,
-            outcome_at: replay.outcome_at.as_ref().map(time).transpose()?,
-            why: self.why(replay, line)?,
-        })
-    }
-
-    /// Why `replay` came to its outcome: at most one of its three keys.
-    fn why(&self, replay: &ReplayRecord, line: u64) -> Result<Option<Why>, ImportError> {
-        Ok(Some(
-            match (&replay.reason, &replay.refusal, &replay.transport) {
-                (None, None, None) => return Ok(None),
-                (Some(r), None, None) => Why::Reason(self.message(&self.diagnostic, r, line)?),
-                (None, Some(a), None) => Why::Refusal(self.any(a, line)?),
-                (None, None, Some(a)) => Why::Transport(self.any(a, line)?),
-                _ => {
-                    let two = "more than one of `reason`, `refusal` and `transport`";
-                    return Err(unparsable(line, two.to_string()));
-                }
-            },
-        ))
     }
 
     /// A `UUID` in proto3 JSON, as the build's 16 bytes.

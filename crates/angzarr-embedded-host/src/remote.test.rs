@@ -583,7 +583,9 @@ async fn a_child_answers_as_the_service_it_serves() {
         assert_eq!(there, here, "{aggregate}");
     }
     let panicked = handler.react(&book_of("panics"), Deadline::NONE).await;
-    assert_eq!(panicked, Err(CodedError::panicked()));
+    let panicked = panicked.expect_err("a crash");
+    assert_eq!(panicked, CodedError::panicked());
+    assert_eq!(panicked.code, rpc::Code::Unavailable, "it is tried again");
     let refused = pb::RefusedCommand::default();
     let here = toy.handle_refusal(&refused, Deadline::NONE).await;
     let there = handler.handle_refusal(&refused, Deadline::NONE).await;

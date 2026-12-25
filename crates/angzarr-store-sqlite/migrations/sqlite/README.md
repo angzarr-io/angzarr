@@ -51,7 +51,7 @@ as the refusal's message says.
 | 0015 | Each follower's place in the change feed (`feed_cursors`). |
 | 0016 | The park marks (`park_marks`): the letters that park a receiver's stream, beside its position. |
 | 0017 | The store's identity (`store_identity`), made again by an import. |
-| 0018 | The feed park marks (`feed_park_marks`): the letters that park an ingester's feed, with where it holds the feed and the position past the failing record. |
+| 0018 | The feed park marks (`feed_park_marks`): the letters that park an ingester's feed, with where it holds the feed and the position past the failing record. Neither written nor read. |
 | 0019 | Each reactor's state on each stream it reacts to (`reactor_states`), with the version its next write expects, stamped with its wire version as `snapshots` rows are. |
 | 0020 | What a handler waits on beside its position (`positions.waiting`, and `positions.target`, the aggregate whose failure it is), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
 | 0021 | No change feed: its table, its identity and its followers' places. |
@@ -63,18 +63,14 @@ unchanged (keep-first, decision 14.162; `put_dead_letter` in
 one; the table it makes holds either, and the store keeps the first.
 
 Migration 0014 makes `dead_letters` again with `id`, an `AUTOINCREMENT` row
-number, so a letter is addressed by an id never given twice (angzarr-ports'
-`LetterId`; the DLQ admin's `StoredDeadLetter.id`), its key still unique: a
+number, so a letter has an id never given twice (angzarr-ports'
+`LetterId`), its key still unique: a
 letter raised again under it is that letter, under its id. The letters kept
 before it are copied in key order and numbered from 1. A letter about no
 stream is kept at the empty aggregate and edition
-and the nil root, at the entry's id. `dead_letter_replays` keeps each
-replay of a letter beside it, oldest first: when requested and decided
-(encoded `Timestamp`s), the outcome by its name (`REPLAY_OUTCOME_APPLIED`)
-and the failure it came to (`why_kind`, `why`); a trigger removes a
-letter's replays with it, however it is removed. A letter one of whose
-replays landed (APPLIED or DUPLICATE) is no longer counted. Migration 0016's
-columns `warnings`, `preview` and `held_by` are neither written nor read.
+and the nil root, at the entry's id. `dead_letter_replays` is neither
+written nor read; a trigger removes a letter's rows there with it, however
+it is removed.
 
 Migration 0009 stamps the wire package that wrote each page and snapshot
 (decision 14.113): a `wire` column on `events` and `snapshots`, a one-row

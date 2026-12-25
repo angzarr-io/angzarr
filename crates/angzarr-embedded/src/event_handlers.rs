@@ -64,9 +64,6 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
 
-    /// Its halt gauged as the marks have it.
-    fn gauge_halt(&self) -> BoxFuture<'_, Result<(), StoreError>>;
-
     /// Its tasks ended: a step that runs finishes, and no other begins. What
     /// it owes is then to be marked. Nothing, once it was stopped.
     fn stop(&self) -> BoxFuture<'static, Option<Marking>>;
@@ -76,9 +73,8 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 /// named ([`Stopping::mark`]).
 pub(crate) type Marking = BoxFuture<'static, Vec<Unhandled>>;
 
-/// A handler, and its hub until it is stopped.
+/// A handler's hub, until it is stopped.
 struct Running<S: Store + 'static> {
-    handler: Arc<EventHandler<S>>,
     hub: Mutex<Option<Hub<EventHandler<S>>>>,
 }
 
@@ -118,10 +114,6 @@ impl<S: Store + 'static> Runs for Running<S> {
 
     fn quiet(&self) -> BoxFuture<'static, u64> {
         self.hub(|hub| Box::pin(hub.quiet()), now(0))
-    }
-
-    fn gauge_halt(&self) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.handler.gauge_halt())
     }
 
     fn stop(&self) -> BoxFuture<'static, Option<Marking>> {
@@ -313,8 +305,8 @@ impl EventHandlers {
                     .telling(Arc::clone(&on.told)),
             );
             let parts = Parts {
-                handler: Arc::clone(&handler),
                 positions: handler.positions(),
+                handler,
                 events: Arc::clone(&events),
                 commits: store.follow(),
                 instances: INSTANCES,
@@ -322,7 +314,7 @@ impl EventHandlers {
             };
             let hub = event_hub::start(&name, parts, on.spawn, Arc::clone(&time));
             let hub = Mutex::new(Some(hub));
-            let runs: Arc<dyn Runs> = Arc::new(Running { handler, hub });
+            let runs: Arc<dyn Runs> = Arc::new(Running { hub });
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));
         }
@@ -331,15 +323,13 @@ impl EventHandlers {
 
     /// Every handler going on with the streams its waiting marks name: at the
     /// start, and after whatever let handlers go on that no commit tells of.
-    /// It waits for none of them. A handler whose marks halt it goes on with
-    /// none, and its halt is gauged (`angzarr.handler_halted`).
+    /// It waits for none of them.
     ///
     /// # Errors
     ///
     /// The marks cannot be read; the handlers before the failure have gone on.
     pub async fn take_up(&self) -> Result<(), StoreError> {
         for (_, runs) in &self.running {
-            runs.gauge_halt().await?;
             runs.take_up().await?;
         }
         Ok(())

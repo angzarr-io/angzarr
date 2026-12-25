@@ -3751,39 +3751,3 @@ async fn every_file_the_store_touches_is_on_the_filesystem_the_host_gives() {
     assert!(rooted.exists(&copy).unwrap(), "on the host's filesystem");
     assert!(!exists(&copy), "and not on the real disk");
 }
-
-/// Why: readiness counts every component's letters in one call
-/// (`letter_counts`), so one letter whose bytes no longer decode must not
-/// fail the count of every other: each component's readiness would be
-/// unanswerable. It is counted against the component it is kept under, as
-/// the receiver, and every other letter counted as ever.
-#[tokio::test]
-async fn one_undecodable_letter_never_fails_the_letter_counts() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Write};
-    let path = database();
-    let s = stream(1);
-    {
-        let store = open(&path).await.unwrap();
-        let letters = [
-            dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1),
-            dead_letter(s, DeadLetterAt::Sequence(1), "wallet", 2),
-        ];
-        store
-            .write(Write {
-                dead_letters: &letters,
-                ..Write::by("wallet")
-            })
-            .await
-            .unwrap();
-    }
-    let mut conn = raw(&path).await;
-    sqlx::query("UPDATE dead_letters SET letter = x'ff' WHERE at = x'0000000000000000'")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    let counts = store.letter_counts().await.expect("counted");
-    assert_eq!(counts.of("wallet").unreplayed_letters, 2, "both counted");
-}

@@ -321,8 +321,8 @@ pub fn own_status(error: CodedError) -> CodedError {
     CodedError::bug(cause, args).with_errors(error.errors)
 }
 
-/// Runs a business handler, answering its panic as a bug
-/// (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause ANGZARR_REASON_HANDLER_PANICKED; decision 14.37) and
+/// Runs a business handler, answering its panic as a failure that may pass
+/// (UNAVAILABLE, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause ANGZARR_REASON_HANDLER_PANICKED; decision 14.37) and
 /// mapping its error ([`map_handler_error`]). The panic's message stays in
 /// the handler's own log; the router answers rather than unwinding into its
 /// host.

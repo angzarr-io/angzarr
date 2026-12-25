@@ -21,7 +21,7 @@
 //! | [`ReadUntilTime`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`EventStore::runtime_store`] | opt-in |
-//! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), listed store-wide and read by their [`LetterId`], their replays recorded, and counted per component for its readiness ([`LetterCounts`]) | opt-in |
+//! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), and listed store-wide in the order of their [`LetterId`]s | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
 //! | [`Backup`] | a copy of the store as one moment, never overwriting | opt-in |
 //! | [`Export`] | every row the store keeps, as stored, at one moment: for carrying a store across a proto generation | opt-in |
@@ -90,7 +90,7 @@
 //! [`UnixTime`], angzarr's own instant. [`time::Inert`] is what a part
 //! given none runs on.
 //!
-//! [`runtime_readiness::RuntimeConditions`] is a runtime's own readiness
+//! [`runtime_readiness::RuntimeConditions`] is a runtime's readiness
 //! (decision 14.164): the conditions that drain it or restart it, and the
 //! three `grpc.health.v1` statuses that follow from them, shared by the
 //! runtime that sets them and the server that serves them.
@@ -102,7 +102,6 @@ pub mod jitter;
 pub mod message;
 mod notify;
 mod page;
-mod readiness;
 mod runtime_store;
 mod send;
 mod store;
@@ -132,19 +131,15 @@ pub use migrate::{
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
 pub use page::{Opaque, Page, PageBody};
-pub use readiness::{
-    held_at_failure, held_by_marks, parked, Against, CountsAgainst, HeldCovers, Holds, LetterCount,
-    LetterCounts,
-};
 pub use runtime_store::{RuntimeStore, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventRead,
-    EventStore, Export, ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter,
-    LetterId, ListStreams, Mark, Park, ParkMark, Position, PositionStore, Processed, ReactorState,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, SnapshotStore, StateWrite, Store,
-    Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN, UNNAMED_STORE,
+    EventStore, Export, ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams,
+    Mark, Park, Position, PositionStore, Processed, ReactorState, ReadStore, ReadUnit,
+    ReadUntilTime, SnapshotStore, StateWrite, Store, Waiting, Watch, Write, Written, NO_ORIGIN,
+    UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};

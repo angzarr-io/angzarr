@@ -2,12 +2,11 @@
 //! it answers sent as a step of its own in its target
 //! ([`Run::deliver`]), and its position moved past the event once every
 //! message is answered. A handler's hub runs it
-//! ([`EventHandler`](crate::EventHandler)), and so does a letter's replay.
+//! ([`EventHandler`](crate::EventHandler)).
 
 use angzarr_ports::{tombstone, Message};
 
 use super::*;
-use crate::driver::Driver;
 use crate::store::Stands;
 
 impl Kernel {
@@ -30,12 +29,12 @@ impl Kernel {
         policy: &PolicyEntry,
         (source, recorded): (&Cover, impl Into<Stands>),
         (page, typed): (&EventPage, Option<&Message>),
-        (sampled, driver): (Sampled, Driver),
+        sampled: Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = CallLetters::new(self.settings.dead_letters(), Some(sampled.now));
         let mut port = self.port(store, &letters);
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
-        let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
+        let mut run = Run::new(self, &sampled, &letters);
         let recorded = recorded.into();
         let position = Advance {
             handler: policy.name(),
@@ -92,7 +91,8 @@ impl Kernel {
 
 impl Run<'_> {
     /// `policy`'s step on `page`, and `position` moved past it once every
-    /// message is answered, or as far as the failure moves it.
+    /// message is answered; failed, it stays, its stream parked when the
+    /// failure is its own ([`Moves`]).
     async fn react<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -115,7 +115,10 @@ impl Run<'_> {
         let Err(((path, error), moves)) = answered else {
             return port.write_mark(position).await.map_err(store_failed);
         };
-        let moved = self.moved(port, position, (moves, error.code())).await;
+        let moved = match moves {
+            Moves::Held => Ok(()),
+            Moves::Parked => self.held_at_bug(port, position, error.code()).await,
+        };
         Err(downstream(match moved {
             Ok(()) => (path, error),
             Err(e) => (path, StepError::Kernel(KernelError::Store(e))),

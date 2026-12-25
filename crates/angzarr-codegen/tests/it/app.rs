@@ -894,10 +894,10 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         ),
         (
             "schema_version: 7\
-             \nhandlers:\
-             \n  on_handler_failure: ignore\
+             \nretry:\
+             \n  max_race_runs: 0\
              \n",
-            "handlers.on_handler_failure",
+            "retry.max_race_runs",
         ),
         // A component with no kind (the owner's ruling: kind is required).
         (

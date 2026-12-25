@@ -192,16 +192,17 @@ fn a_method_the_server_does_not_have_is_named() {
     assert_eq!(passed_on, other, "what the service itself was answered");
 }
 
-/// Why: a service in this process that panics answers a fatal bug. Over
-/// gRPC the panic took the call's task down with it, which reads as a
-/// connection lost: retried, though every run panics. One that panics
-/// before its first await is the same.
+/// Why: a service that panics is tried again, and its caller must be told
+/// what failed. Over gRPC the panic would take the call's task down with it,
+/// which reads as a connection lost, never as the service's crash. One that
+/// panics before its first await is the same.
 #[test]
 fn a_panicking_service_is_answered_as_one_in_this_process_is() {
     let mut served: BoxFuture<'_, _> = Box::pin(answered(async { panic!("a service's bug") }));
     let Poll::Ready(answer) = poll::<Result<Response<()>, Status>>(&mut served) else {
         panic!("answered at once")
     };
-    let status = answer.expect_err("a bug");
+    let status = answer.expect_err("a crash");
+    assert_eq!(status.code(), tonic::Code::Unavailable);
     assert_eq!(failed(REACT, &status), CodedError::panicked());
 }

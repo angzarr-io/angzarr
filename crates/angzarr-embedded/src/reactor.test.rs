@@ -17,7 +17,7 @@ use crate::toys::Edit as _;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
 use crate::v1::{refused_command, ComponentKind, Cover, EventBook, EventRef, Sequence};
 use crate::DeadLetterStore as _;
-use crate::{Kernel, Misconfigured, OnHandlerFailure, Payload as _, Registry};
+use crate::{Kernel, Misconfigured, Payload as _, Registry};
 
 /// The reactor every test registers.
 const BOOKER: &str = "booker";
@@ -578,42 +578,33 @@ async fn an_undeclared_output_a_skip_carries_is_refused() {
 
 /// Decision 14.173: a verdict that fails (the outside system unreachable)
 /// is the step's failure: the effect not run and the position held at the
-/// trigger, with no letter whatever the failure setting, for the outside
+/// trigger, with no letter, for the outside
 /// system may come back.
 #[tokio::test]
 async fn a_failed_verdict_holds_the_position_at_its_trigger() {
-    for mode in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let store = MemoryStore::new();
-        let booker = Booker::new(|_| {
-            let unreachable = RetryableStatus::Unavailable;
-            Err(CodedError::retryable_bug(
-                unreachable,
-                "toy-carrier-unreachable",
-                [],
-            ))
-        });
-        let registry = Arc::new(with(&booker));
-        let kernel = Kernel::new(
-            Settings::new(registry.clone())
-                .on_retryable(crate::toys::no_retries())
-                .on_handler_failure(mode),
-        );
-        let settled = || !booker.seen().is_empty();
-        served(&store, &kernel, || opened_plainly(&store), settled).await;
-        assert_eq!(booker.booked(), [0u64; 0], "{mode:?}: no effect run");
-        assert_eq!(ledger_records(&store), [], "{mode:?}: nothing sent");
-        assert_eq!(
-            position(&store, BOOKER, &account()),
-            0,
-            "{mode:?}: the position held"
-        );
-        assert_eq!(letters(&store), [], "{mode:?}: it may pass");
-    }
+    let store = MemoryStore::new();
+    let booker = Booker::new(|_| {
+        let unreachable = RetryableStatus::Unavailable;
+        Err(CodedError::retryable_bug(
+            unreachable,
+            "toy-carrier-unreachable",
+            [],
+        ))
+    });
+    let registry = Arc::new(with(&booker));
+    let kernel =
+        Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
+    let settled = || !booker.seen().is_empty();
+    served(&store, &kernel, || opened_plainly(&store), settled).await;
+    assert_eq!(booker.booked(), [0u64; 0], "no effect run");
+    assert_eq!(ledger_records(&store), [], "nothing sent");
+    assert_eq!(position(&store, BOOKER, &account()), 0, "the position held");
+    assert_eq!(letters(&store), [], "it may pass");
 }
 
 /// Decision 14.173: a verdict left unset, or a DELIVER carrying outputs, is
 /// the reactor's bug, INTERNAL ANGZARR_REASON_REACTOR_VERDICT_INVALID: the
-/// effect not run, the trigger dead-lettered and, under the default PARK,
+/// effect not run, the trigger dead-lettered and
 /// its stream held at it. Neither is ever read as DELIVER or SKIP.
 #[tokio::test]
 async fn an_invalid_verdict_is_the_reactors_bug() {

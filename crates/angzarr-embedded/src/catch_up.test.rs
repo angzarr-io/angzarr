@@ -13,7 +13,7 @@ use crate::toys::prelude::*;
 use crate::toys::{at, cover, opened, registry, Bookkeeping};
 use crate::toys::{every_behind, seq, CatchUpOutcome, Scope};
 use crate::toys::{position, Declares as _, Unlucky};
-use crate::{CatchUpError, Kernel, MemoryDeadLetters, OnHandlerFailure, Registry};
+use crate::{CatchUpError, Kernel, MemoryDeadLetters, Registry};
 
 /// `bookkeeping` registered over accounts 1 and 2 (an opening and a
 /// deposit each) that it has never been handed, and account 3 it is level
@@ -81,12 +81,11 @@ fn a_named_stream_is_caught_up_alone_then_level() {
     assert_eq!(outcomes, [CatchUpOutcome::Level]);
 }
 
-/// Under HALT a failure partway halts the handler: its stream answers
-/// halted, at the failure, one letter written, and the call ends there,
-/// the next stream left behind. Guards a halted handler handed the rest
-/// of a catch-up.
+/// A failure partway holds its stream alone: it answers held, at the
+/// failure, one letter written, and the next stream is caught up. Guards a
+/// catch-up that ends at the first stream that fails.
 #[test]
-fn a_halt_partway_ends_the_call() {
+fn a_stream_held_partway_leaves_the_next_to_be_caught_up() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
@@ -96,9 +95,7 @@ fn a_halt_partway_ends_the_call() {
     opened(&store, &plain, 2, 5);
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Halt),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let behind = every_behind();
     let caught = (kernel.catch_up(&store, "unlucky", behind, &at(30))).ready();
@@ -107,16 +104,24 @@ fn a_halt_partway_ends_the_call() {
         .collect();
     assert_eq!(
         answered,
-        [(
-            Some(cover("account", 1)),
-            seq(1),
-            CatchUpOutcome::Halted,
-            1,
-            2
-        )]
+        [
+            (
+                Some(cover("account", 1)),
+                seq(1),
+                CatchUpOutcome::Held,
+                1,
+                2
+            ),
+            (
+                Some(cover("account", 2)),
+                seq(2),
+                CatchUpOutcome::CaughtUp,
+                2,
+                2
+            )
+        ]
     );
     assert_eq!(log.letters().len(), 1);
-    assert_eq!(position(&store, "unlucky", &cover("account", 2)), 0);
 }
 
 /// What it cannot answer is refused under its key, nothing handed: a

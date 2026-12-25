@@ -33,8 +33,8 @@ use crate::toys::{
 use crate::v1::event_meta::Causation;
 use crate::v1::{CommandBook, ComponentKind, Cover};
 use crate::{
-    Answer, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnHandlerFailure,
-    OnRetryable, Payload, Recovery, Registry, StepError, Upcaster,
+    Answer, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnRetryable, Payload,
+    Recovery, Registry, StepError, Upcaster,
 };
 
 /// A handler boxed as `dyn`, as a registry takes one it knows only by
@@ -612,37 +612,34 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
 /// As a policy's step, the same: retried up to the cap, then
 /// held. A destination unreachable to the cap is the
 /// destination's failure, never the sender's (decision 14.163), and has not
-/// answered: the event is not handled, whatever the policy's setting, and
+/// answered: the event is not handled, and
 /// nothing is dead-lettered.
 #[test]
 fn a_policy_steps_retryable_failure_holds_its_event_after_the_cap() {
-    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let (registry, calls) = recovering(usize::MAX);
-        let store = MemoryStore::new();
-        let log = Arc::new(MemoryDeadLetters::new());
-        let waits = Arc::new(Waits::default());
-        let reports = crate::toys::Reports::new();
-        let kernel = crate::testing::Attended::new(Kernel::new(
-            Settings::new(registry.clone())
-                .log_with(log.clone())
-                .on_retryable(capped())
-                .time_with(waits.clone())
-                .on_handler_failure(setting),
-        ))
-        .told(reports.told());
-        let held = open_then_deposit(&kernel, &store, &reports);
-        assert_eq!(
-            held.status,
-            Some(angzarr_proto::google::rpc::Code::Unavailable),
-            "the policy's step is unreachable: {held:?}"
-        );
-        assert_eq!(calls.load(SeqCst), 4, "{setting:?}");
-        assert_eq!(waits.micros(), [10_000, 30_000, 50_000], "{setting:?}");
-        assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
-        let account = cover("account", 1);
-        let position = crate::toys::position(&store, "account-ledger", &account);
-        assert_eq!(position, 1, "{setting:?}: at the deposit");
-    }
+    let (registry, calls) = recovering(usize::MAX);
+    let store = MemoryStore::new();
+    let log = Arc::new(MemoryDeadLetters::new());
+    let waits = Arc::new(Waits::default());
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(capped())
+            .time_with(waits.clone()),
+    ))
+    .told(reports.told());
+    let held = open_then_deposit(&kernel, &store, &reports);
+    assert_eq!(
+        held.status,
+        Some(angzarr_proto::google::rpc::Code::Unavailable),
+        "the policy's step is unreachable: {held:?}"
+    );
+    assert_eq!(calls.load(SeqCst), 4);
+    assert_eq!(waits.micros(), [10_000, 30_000, 50_000]);
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    let account = cover("account", 1);
+    let position = crate::toys::position(&store, "account-ledger", &account);
+    assert_eq!(position, 1, "at the deposit");
 }
 
 /// A retryable failure that clears within the cap writes nothing extra: no
@@ -826,7 +823,7 @@ fn a_handlers_keyless_status_is_its_cause() {
 
 /// The router's own INVALID_ARGUMENT keys are the runtime's answer, not a
 /// handler's (decision 14.163): a key of `AngzarrReason` passes as
-/// answered, the sender's malformed output for it to follow its setting.
+/// answered, the sender's malformed output, which parks the sender's stream.
 #[test]
 fn the_routers_own_invalid_argument_is_not_remapped() {
     let routers = CodedError {
@@ -838,6 +835,35 @@ fn the_routers_own_invalid_argument_is_not_remapped() {
         code: Code::InvalidArgument,
     };
     assert_eq!(crate::route::from_handler(routers.clone()), routers);
+}
+
+/// Why: a crash may pass (C-0786), so an aggregate whose logic crashes is
+/// asked again, for a client's command and for a policy's alike, then answered
+/// as one that cannot be asked now. Given up at the first crash, a moment's
+/// trouble would need a person.
+#[test]
+fn an_aggregate_that_crashes_is_asked_again() {
+    let settings = |registry: &Arc<Registry>| {
+        Settings::new(Arc::clone(registry))
+            .on_retryable(capped())
+            .time_with(Arc::new(Waits::default()))
+    };
+    let (registry, calls) = failing_with(CodedError::panicked());
+    let failed = Kernel::new(settings(&registry))
+        .handle_any(&MemoryStore::new(), record_to_ledger(3), &at(9))
+        .ready();
+    let Err(Failure::Kernel(KernelError::Router(coded))) = failed else {
+        panic!("the crash, answered: {failed:?}");
+    };
+    assert_eq!(coded, CodedError::panicked());
+    assert_eq!(calls.load(SeqCst), 4, "a client's command");
+
+    let (registry, calls) = failing_with(CodedError::panicked());
+    let reports = crate::toys::Reports::new();
+    let kernel =
+        crate::testing::Attended::new(Kernel::new(settings(&registry))).told(reports.told());
+    open_then_deposit(&kernel, &MemoryStore::new(), &reports);
+    assert_eq!(calls.load(SeqCst), 4, "a policy's");
 }
 
 /// A bug of the fatal kind (INTERNAL, UNKNOWN, DATA_LOSS) is dead-lettered
@@ -1015,7 +1041,7 @@ fn decode_error() -> prost::DecodeError {
 }
 
 /// Bad parsing never retries, it is dead-lettered (the owner's ruling,
-/// 2026-12-14) and follows the handler's failure setting as its every other
+/// 2026-12-14) and parks the stream as the handler's every other
 /// failure does (ruling 44): a policy's React that cannot parse its input,
 /// one that answers its own INTERNAL error, and one that answers a bug each
 /// park the stream at the trigger, the reason as answered.
@@ -1044,8 +1070,7 @@ fn a_policys_unparseable_input_and_its_own_bug_park_alike() {
         let kernel = crate::testing::Attended::new(Kernel::new(
             Settings::new(registry.clone())
                 .log_with(log.clone())
-                .on_retryable(no_retries())
-                .on_handler_failure(OnHandlerFailure::Park),
+                .on_retryable(no_retries()),
         ))
         .told(reports.told());
         let failed = open_then_deposit(&kernel, &store, &reports);
@@ -1169,21 +1194,18 @@ fn open() -> CommandBook {
 /// setting (the fact is not the policy's bug), and nothing is dead-lettered.
 #[test]
 fn a_refusal_fact_its_source_fails_on_with_its_bug_holds_the_event() {
-    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
-        let log = Arc::new(MemoryDeadLetters::new());
-        let kernel = crate::testing::Attended::new(Kernel::new(
-            Settings::new(registry.clone())
-                .log_with(log.clone())
-                .on_retryable(no_retries())
-                .on_handler_failure(setting),
-        ));
-        let _ = kernel.handle_any(&store, open(), &at(9)).ready();
-        assert!(log.letters().is_empty(), "{setting:?}: {:?}", log.letters());
-        let account = cover("account", 1);
-        let position = crate::toys::position(&store, "account-ledger", &account);
-        assert_eq!(position, 0, "{setting:?}: held");
-    }
+    let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
+    let log = Arc::new(MemoryDeadLetters::new());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone())
+            .log_with(log.clone())
+            .on_retryable(no_retries()),
+    ));
+    let _ = kernel.handle_any(&store, open(), &at(9)).ready();
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    let account = cover("account", 1);
+    let position = crate::toys::position(&store, "account-ledger", &account);
+    assert_eq!(position, 0, "held");
 }
 
 /// A refusal fact its source fails on with a retryable bug is retried to

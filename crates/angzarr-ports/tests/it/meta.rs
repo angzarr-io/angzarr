@@ -22,19 +22,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::angzarr_proto::ids::external_fact_id;
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::fact_cause;
-use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Sequence, Snapshot};
 use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey,
     DeadLetterStore, EventStore, Export, ExportRow, Follower, Head, Import, ImportRow, Imported,
-    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Position, PositionKey, PositionStore,
-    Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, Slice, SnapshotStore,
-    StateWrite, StoreError, StreamRef, Touched, Unlanded, Uuid, Waiting, Watch, Write, Written,
+    KeptLetter, LetterId, ListStreams, Mark, Position, PositionKey, PositionStore, Processed,
+    ReactorState, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError,
+    StreamRef, Touched, Uuid, Waiting, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -115,8 +114,6 @@ enum Bug {
     ReleaseAwaitsEveryEdition,
     /// A letter on another aggregate's stream of the root is taken for its own.
     ReleaseAwaitsEveryAggregate,
-    /// A removed letter's release lands over the same write's mark.
-    ReleaseOutranksTheMark,
     /// A mark written with a letter quotes why the letter was kept.
     MarkQuotesItsLetter,
     /// A write lands another component's letters.
@@ -307,36 +304,13 @@ enum Bug {
     RefusedPurgeTakesLetters,
     /// Its change token counts events only, not dead letters' changes.
     LettersUnwatched,
-    /// It counts every letter against its `source_component` as the
-    /// receiver's, a sent command's included.
-    CountsBySource,
-    /// It counts main's letters only, not an edition's.
-    CountsMainOnly,
     /// The store-wide listing ignores the id it is to list after.
     KeptLettersIgnoreAfter,
     /// A letter's id is its place in the listing, so a removed letter's id
     /// is given to the next.
     IdsArePositions,
-    /// A write removes the letters of its ids whoever's they are.
-    RemovalByIdIgnoresOwner,
-    /// A write's removals land even when the write is refused.
-    RemovalByIdUnconditional,
-    /// A replayed letter still counts.
-    CountsReplayed,
-    /// A replay recorded is answered, and dropped.
-    ReplayDropped,
-    /// A replay recorded unless one landed is recorded whether or not one
-    /// did: a letter lands twice.
-    LandsTwice,
     /// A write's parks are dropped: its letters kept, parking nothing.
     ParkDropped,
-    /// A replay that lands leaves its letter in the park mark.
-    LandedReplayKeepsPark,
-    /// A write's feed parks are dropped: its letters kept, parking no
-    /// feed.
-    FeedParkDropped,
-    /// A replay that lands leaves its letter in its feed's park mark.
-    LandedReplayKeepsFeedPark,
     // ---- the order a write is judged in
     /// It judges a write's expected length before all else.
     LengthJudgedFirst,
@@ -347,10 +321,8 @@ enum Bug {
     StateJudgedFirst,
     /// It judges a write's letters before all else.
     LettersJudgedFirst,
-    /// An import drops each letter's replays.
-    ImportDropsReplays,
-    /// A letter removed or drained still counts.
-    CountsRemoved,
+    /// An import drops the stream each letter parks.
+    ImportDropsParks,
     // ---- export
     /// The export gives a stream's snapshot twice.
     ExportSnapshotTwice,
@@ -440,8 +412,6 @@ struct Shared {
     /// Every stream ever purged.
     #[cfg(feature = "purge")]
     purged_ever: Mutex<Vec<Cover>>,
-    /// Every letter removed or drained.
-    removed: Mutex<Vec<DeadLetter>>,
     /// Every reactor's state, for the bugs that keep them otherwise than
     /// the store underneath: (reactor, stream, state), as the bug keys it.
     states: Mutex<Vec<(String, Owned, Snapshot)>>,
@@ -537,36 +507,6 @@ impl Broken {
         Ok(letters)
     }
 
-    /// A write's letter removals, as the bug bends them: removed at once,
-    /// before the write is judged, those of `owner`'s or, with
-    /// [`Bug::RemovalByIdIgnoresOwner`], those of others too.
-    async fn bent_removed(
-        &self,
-        owner: &str,
-        ids: &[LetterId],
-    ) -> Result<Vec<LetterId>, StoreError> {
-        let early = match self.bug {
-            Bug::RemovalByIdUnconditional => true,
-            Bug::RemovalByIdIgnoresOwner => false,
-            _ => return Ok(ids.to_vec()),
-        };
-        for id in ids {
-            let Some(kept) = self.inner.kept_letter(*id).await? else {
-                continue;
-            };
-            let of = kept.letter.letter.source_component.as_str();
-            if early || of != owner {
-                let one = [*id];
-                let write = Write {
-                    removed_letters: &one,
-                    ..Write::by(of)
-                };
-                self.inner.write(write).await?;
-            }
-        }
-        Ok(ids.to_vec())
-    }
-
     /// Every letter kept, with [`Bug::IdsArePositions`] each numbered by
     /// its place in the listing.
     async fn listed(&self) -> Result<Vec<KeptLetter>, StoreError> {
@@ -612,9 +552,7 @@ struct Bent<'a> {
     pages: Vec<EventPage>,
     positions: Vec<Mark<'a>>,
     letters: Vec<DeadLetter>,
-    removed: Vec<LetterId>,
     parks: Vec<angzarr_ports::Park<'a>>,
-    feed_parks: Vec<angzarr_ports::FeedPark<'a>>,
     snapshot: Option<&'a Snapshot>,
     reactor_state: Option<StateWrite<'a>>,
 }
@@ -632,9 +570,7 @@ impl Bent<'_> {
             }),
             marks: &self.positions,
             dead_letters: &self.letters,
-            removed_letters: &self.removed,
             parks: &self.parks,
-            feed_parks: &self.feed_parks,
             reactor_state: self.reactor_state,
         }
     }
@@ -1125,11 +1061,6 @@ impl EventStore for Broken {
             true => Vec::new(),
             false => write.parks.to_vec(),
         };
-        let feed_parks =
-            match self.is(Bug::FeedParkDropped) || letters.len() != write.dead_letters.len() {
-                true => Vec::new(),
-                false => write.feed_parks.to_vec(),
-            };
         let letters = match self.bug {
             Bug::ForeignRowsTaken => (letters.into_iter())
                 .filter(|l| l.letter.source_component == owner)
@@ -1142,11 +1073,7 @@ impl EventStore for Broken {
             pages,
             positions,
             letters,
-            removed: self
-                .bent_removed(write.owner, write.removed_letters)
-                .await?,
             parks,
-            feed_parks,
             snapshot: self.bent_snapshot(&write).await?,
             reactor_state: self.bent_state(&write).await?,
         };
@@ -1349,7 +1276,6 @@ impl Broken {
                 | Bug::ReleaseAwaitsEveryHandler
                 | Bug::ReleaseAwaitsEveryEdition
                 | Bug::ReleaseAwaitsEveryAggregate
-                | Bug::ReleaseOutranksTheMark
         )
     }
 
@@ -1412,7 +1338,6 @@ impl Broken {
                 Bug::ReleaseKeepsTheCode if left == 0 => before.waiting,
                 _ if awaits => before.waiting,
                 Bug::ReleaseClearsTheWait if left == 0 => None,
-                Bug::ReleaseOutranksTheMark if left == 0 => Some(Waiting::Unfinished),
                 Bug::AnyLetterReleases if left < letters => Some(Waiting::Unfinished),
                 _ => continue,
             };
@@ -1753,22 +1678,6 @@ impl Processed for Broken {
     }
 }
 
-impl Broken {
-    /// The letter of `id` and the feed mark it is in, if it parks a feed.
-    async fn feed_parked(
-        &self,
-        id: LetterId,
-    ) -> Result<Option<(DeadLetter, angzarr_ports::FeedParkMark)>, StoreError> {
-        let Some(kept) = self.inner.kept_letter(id).await? else {
-            return Ok(None);
-        };
-        let owner = &kept.letter.letter.source_component;
-        let marks = self.inner.feed_park_marks(owner).await?;
-        let mark = marks.into_iter().find(|mark| mark.letters.contains(&id));
-        Ok(mark.map(|mark| (kept.letter, mark)))
-    }
-}
-
 impl DeadLetterStore for Broken {
     async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
         let mut letters = match self.bug {
@@ -1836,11 +1745,6 @@ impl DeadLetterStore for Broken {
         &self,
         stream: StreamRef<'_>,
     ) -> Result<Vec<DeadLetter>, StoreError> {
-        if self.is(Bug::CountsRemoved) {
-            let drained = self.inner.drain_dead_letters(stream).await?;
-            self.shared.removed.lock().unwrap().extend(drained.clone());
-            return Ok(drained);
-        }
         match self.bug {
             Bug::DrainKeeps => self.inner.dead_letters(stream).await,
             Bug::DrainTakesTheAggregate => {
@@ -1868,13 +1772,6 @@ impl DeadLetterStore for Broken {
                 self.inner.remove_dead_letters(keys).await?;
                 Ok(keys.len() as u64)
             }
-            Bug::CountsRemoved => {
-                for key in keys {
-                    let letter = self.inner.dead_letter(*key).await?;
-                    self.shared.removed.lock().unwrap().extend(letter);
-                }
-                self.inner.remove_dead_letters(keys).await
-            }
             _ => {
                 let waited = self.waits().await?;
                 let removed = self.inner.remove_dead_letters(keys).await?;
@@ -1897,122 +1794,12 @@ impl DeadLetterStore for Broken {
             .collect())
     }
 
-    async fn kept_letter(&self, id: LetterId) -> Result<Option<KeptLetter>, StoreError> {
-        Ok(self.listed().await?.into_iter().find(|kept| kept.id == id))
-    }
-
-    async fn record_unlanded_replay(
-        &self,
-        id: LetterId,
-        replay: &Replay,
-    ) -> Result<Unlanded, StoreError> {
-        if !self.is(Bug::LandsTwice) {
-            return self.inner.record_unlanded_replay(id, replay).await;
-        }
-        match self.record_replay(id, replay).await? {
-            true => Ok(Unlanded::Recorded),
-            false => Ok(Unlanded::NoLetter),
-        }
-    }
-
-    async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
-        if self.is(Bug::ReplayDropped) {
-            return Ok(self.inner.kept_letter(id).await?.is_some());
-        }
-        let parked = match self.is(Bug::LandedReplayKeepsPark) {
-            true => self.inner.kept_letter(id).await?,
-            false => None,
-        };
-        let feed_parked = match self.is(Bug::LandedReplayKeepsFeedPark) {
-            true => self.feed_parked(id).await?,
-            false => None,
-        };
-        let waited = self.waits().await?;
-        let recorded = self.inner.record_replay(id, replay).await?;
-        self.released(waited).await?;
-        if let Some((letter, mark)) = feed_parked {
-            let parks = [angzarr_ports::FeedPark {
-                feed: &mark.feed,
-                held: mark.held.as_deref(),
-                past: mark.past.as_deref(),
-                letter: 0,
-            }];
-            let write = Write {
-                dead_letters: std::slice::from_ref(&letter),
-                feed_parks: &parks,
-                ..Write::by(&letter.letter.source_component)
-            };
-            self.inner.write(write).await?;
-        }
-        if let Some(KeptLetter {
-            letter,
-            parks: Some(stream),
-            ..
-        }) = parked
-        {
-            let parks = [angzarr_ports::Park {
-                stream: StreamRef::try_from(&stream)?,
-                letter: 0,
-            }];
-            let write = Write {
-                dead_letters: std::slice::from_ref(&letter),
-                parks: &parks,
-                ..Write::by(&letter.letter.source_component)
-            };
-            self.inner.write(write).await?;
-        }
-        Ok(recorded)
-    }
-
     async fn park_mark(
         &self,
         owner: &str,
         stream: StreamRef<'_>,
     ) -> Result<Vec<LetterId>, StoreError> {
         self.inner.park_mark(owner, stream).await
-    }
-
-    async fn park_marks(&self, owner: &str) -> Result<Vec<angzarr_ports::ParkMark>, StoreError> {
-        self.inner.park_marks(owner).await
-    }
-
-    async fn feed_park_marks(
-        &self,
-        owner: &str,
-    ) -> Result<Vec<angzarr_ports::FeedParkMark>, StoreError> {
-        self.inner.feed_park_marks(owner).await
-    }
-
-    async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
-        if self.is(Bug::CountsReplayed) {
-            let kept = self.inner.kept_letters(None, usize::MAX).await?;
-            return Ok(LetterCounts::tally(kept.iter().map(|k| &k.letter.letter)));
-        }
-        let bent = [Bug::CountsBySource, Bug::CountsMainOnly, Bug::CountsRemoved];
-        if !bent.contains(&self.bug) {
-            return self.inner.letter_counts().await;
-        }
-        // The checks' letters are all about "order" streams.
-        let mut kept = Vec::new();
-        for cover in self.inner.dead_lettered("order").await? {
-            if cover.edition.is_some() && self.is(Bug::CountsMainOnly) {
-                continue;
-            }
-            kept.extend(
-                self.inner
-                    .dead_letters(StreamRef::try_from(&cover)?)
-                    .await?,
-            );
-        }
-        kept.extend(self.shared.removed.lock().unwrap().iter().cloned());
-        let mut counts = LetterCounts::default();
-        for mut letter in kept.into_iter().map(|l| l.letter) {
-            if self.is(Bug::CountsBySource) {
-                letter.payload = Some(Payload::RejectedEvents(EventBook::default()));
-            }
-            counts.count(&letter);
-        }
-        Ok(counts)
     }
 }
 
@@ -2341,10 +2128,10 @@ fn target_dropped(waiting: &Option<Waiting>) -> Option<Waiting> {
     (waiting.as_ref()).map(|waiting| Waiting::of(waiting.code(), None))
 }
 
-/// `row` with no replay, if it is a letter: what ImportDropsReplays lands.
-fn replays_dropped(row: &mut ImportRow) {
+/// `row` parking no stream, if it is a letter: what ImportDropsParks lands.
+fn parks_dropped(row: &mut ImportRow) {
     if let ImportRow::DeadLetter(kept) = row {
-        kept.replays.clear();
+        kept.parks = None;
     }
 }
 
@@ -2365,7 +2152,7 @@ impl Broken {
     fn bent_import(&self, rows: &[ImportRow]) -> Result<Vec<ImportRow>, StoreError> {
         let mut rows = rows.to_vec();
         match self.bug {
-            Bug::ImportDropsReplays => rows.iter_mut().for_each(replays_dropped),
+            Bug::ImportDropsParks => rows.iter_mut().for_each(parks_dropped),
             Bug::ImportAcceptsAGap => {
                 rows = renumbered(rows, |pages| {
                     if pages.iter().any(|p| angzarr_ports::tombstone::is(p)) {
@@ -2770,11 +2557,6 @@ fn the_parked_stream_checks_catch_a_release_that_loses_the_stream() {
         ReleaseAwaitsEveryEdition,
         ReleaseAwaitsEveryAggregate,
         ReleaseKeepsTheCode,
-    );
-    catches!(
-        a_removing_writes_own_mark_is_the_last_word,
-        broken,
-        ReleaseOutranksTheMark
     );
     catches!(
         a_mark_holds_no_content_of_the_event,
@@ -3405,19 +3187,12 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         dead_lettered_lists_an_aggregates_streams_holding_letters,
         a_dead_letter_on_a_malformed_stream_refuses_its_write,
         a_write_holding_another_components_letter_is_refused,
-        letter_counts_tally_every_kept_letter_by_receiver_and_sender,
-        a_letter_removed_drained_or_raised_again_counts_as_kept,
         dead_letters_written_drained_and_removed_change_the_change_token,
-        kept_letters_are_listed_store_wide_in_id_order_and_read_by_id,
+        kept_letters_are_listed_store_wide_in_id_order,
         a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
-        a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
-        a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
         a_park_lands_its_letter_in_its_owners_mark_with_its_write,
-        a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
-        a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
-        a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
-        an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
-        an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
+        a_removal_takes_its_letter_out_of_its_mark,
+        an_import_keeps_each_letters_id_and_new_ids_are_above_them,
     );
 }
 
@@ -4243,16 +4018,14 @@ fn a_dead_letter_is_read_by_its_key_catches_a_key_without_its_component() {
     );
 }
 
-/// Why: the DLQ admin's checks (decision 14.162) each catch the store
-/// that gets their part wrong: a listing that ignores its page, ids that
-/// are places in a listing (a removed letter's id given again), a removal
-/// by id that takes another's letter or lands with a refused write, a
-/// replayed letter still counted or its replay dropped, and an import that
-/// drops replays.
+/// Why: the checks of a letter's id (decision 14.162) and of the parks each
+/// catch the store that gets their part wrong: a listing that ignores its
+/// page, ids that are places in a listing (a removed letter's id given
+/// again), a park dropped, and an import that drops one.
 #[test]
-fn the_letter_id_and_replay_checks_catch_their_bugs() {
+fn the_letter_id_and_park_checks_catch_their_bugs() {
     catches!(
-        kept_letters_are_listed_store_wide_in_id_order_and_read_by_id,
+        kept_letters_are_listed_store_wide_in_id_order,
         broken,
         KeptLettersIgnoreAfter,
     );
@@ -4262,21 +4035,9 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         IdsArePositions,
     );
     catches!(
-        a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
+        an_import_keeps_each_letters_id_and_new_ids_are_above_them,
         broken,
-        RemovalByIdIgnoresOwner,
-        RemovalByIdUnconditional,
-    );
-    catches!(
-        a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
-        broken,
-        CountsReplayed,
-        ReplayDropped,
-    );
-    catches!(
-        an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
-        broken,
-        ImportDropsReplays,
+        ImportDropsParks,
     );
     catches!(
         a_park_lands_its_letter_in_its_owners_mark_with_its_write,
@@ -4284,26 +4045,9 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         ParkDropped,
     );
     catches!(
-        a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
+        a_removal_takes_its_letter_out_of_its_mark,
         broken,
         ParkDropped,
-        LandedReplayKeepsPark,
-    );
-    catches!(
-        a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
-        broken,
-        FeedParkDropped,
-    );
-    catches!(
-        a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
-        broken,
-        FeedParkDropped,
-        LandedReplayKeepsFeedPark,
-    );
-    catches!(
-        an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
-        broken,
-        LandsTwice,
     );
 }
 
@@ -4333,24 +4077,6 @@ fn a_drain_takes_one_streams_dead_letters_catches_too_much_or_nothing() {
         broken,
         DrainTakesTheAggregate,
         DrainKeeps,
-    );
-}
-
-/// Why: a readiness read from a count that misattributes a sent command,
-/// misses an edition's letters or keeps a removed letter reports a handler
-/// degraded, undelivered or clear wrongly (decision 14.159).
-#[test]
-fn letter_counts_catch_a_misattributed_missed_or_removed_letter() {
-    catches!(
-        letter_counts_tally_every_kept_letter_by_receiver_and_sender,
-        broken,
-        CountsBySource,
-        CountsMainOnly,
-    );
-    catches!(
-        a_letter_removed_drained_or_raised_again_counts_as_kept,
-        broken,
-        CountsRemoved,
     );
 }
 

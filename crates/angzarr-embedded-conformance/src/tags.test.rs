@@ -47,16 +47,20 @@ const NO_CORRELATION_READS: Tag = Tag {
     why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are dropped (ruling 352) and answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
 };
 
-/// The DLQ admin in process: angzarr-embedded answers its calls as the
-/// kernel's (`Kernel::list_dead_letters`, `dead_letter`,
-/// `delete_dead_letter`, `replay_dead_letter`), each with DlqAdminService's
-/// message, but not as the service, so it has no caller to deny, keeps no
-/// publisher's DeadLetterEnvelope (its payload is the kept letter
-/// enveloped, with no captured stack), and pages by id with no filter or
-/// page token to parse.
-const DLQ_ADMIN_IN_PROCESS: Tag = Tag {
-    name: "divergence_dlq_admin_in_process",
-    why: "the DLQ admin is the kernel's, in process, answering DlqAdminService's messages but not as the service: no caller to deny, no publisher's DeadLetterEnvelope (the kept letter enveloped, no stack), no filter or page token (it pages by id)",
+/// Dead letters have no administration: a letter is kept and its line is
+/// the alert, and nothing lists, replays or deletes one. A handler's
+/// failures and their operations take its place (rulings 396, 401).
+const PENDING_DLQ_ADMIN: Tag = Tag {
+    name: "pending_dlq_admin",
+    why: "no administration of dead letters is served; the operations on a handler's failures (rulings 396, 401) are not built yet",
+};
+
+/// An ingester's fact that fails is reported and stops its feed until the
+/// next serve, the ingester's position left before the record: nothing is
+/// kept of it, neither a dead letter nor a park mark (ruling 430).
+const NO_INGESTER_LETTER: Tag = Tag {
+    name: "divergence_no_ingester_letter",
+    why: "no fact has a dead letter and no feed a park mark (ruling 430): a fact that fails is reported and stops its feed until the next serve, held by angzarr-embedded's ingester.test.rs",
 };
 
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
@@ -180,15 +184,6 @@ const SPACED_PLACEHOLDER: Tag = Tag {
     why: "the outline's step is a placeholder named with a space, which the runner leaves unsubstituted, so no binding can match it",
 };
 
-/// The DLQ admin (decisions 14.132 and 14.162), served in process and
-/// held by angzarr-embedded's own tests (`dlq_admin.test.rs`), not yet
-/// bound to this scenario: its admin store is set up as a distributed
-/// deployment's, by id rows, or its redrive is a step not bound yet.
-const UNBOUND_DLQ_ADMIN: Tag = Tag {
-    name: "unbound_dlq_admin",
-    why: "the in-process DLQ admin (decisions 14.132 and 14.162) is held by angzarr-embedded's dlq_admin tests; this scenario's admin store by id rows, or its redrive step, is not bound yet",
-};
-
 /// A runtime's own liveness and readiness (decision 14.164) asked of its
 /// host's health service and readiness admin: the runtime's conditions are
 /// the App's (`App::runtime_conditions`, set by its start, its shutdown and
@@ -207,18 +202,18 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
 /// writes again (C-1188: `Observed::recover`, a task of the App's), which
 /// leaves nothing in the store (C-1502: angzarr-store-sqlite's
 /// `probe_write.test.rs`) and backs off until work lands (C-1503), no new
-/// delivery while unwritable (C-1190: `EventHandlers`), the gauge of
-/// halted handlers (C-1195), and a store damaged alerted and conditioned
+/// delivery while unwritable (C-1190: `EventHandlers`), a stuck
+/// handler that never drains the runtime (C-1195), and a store damaged alerted and conditioned
 /// by the App's store (`Observed`) and never dead-lettered for, its step
 /// held to be run again (C-1192:
 /// `handle_retries.test.rs`, `served.test.rs`), each proved by
 /// angzarr-embedded's and angzarr-embedded-host's own tests
 /// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`,
-/// `handlers.test.rs`, `failures.test.rs`); this runner drives the kernel over a store and
+/// `handlers.test.rs`); this runner drives the kernel over a store and
 /// binds no App, meter or alert.
 const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_app_runtime_health",
-    why: "decision 14.164's test write after a refused one, delivery pause while unwritable, halted-handler gauge and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
+    why: "decision 14.164's test write after a refused one, delivery pause while unwritable, undrained runtime beside a stuck handler and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -238,11 +233,11 @@ const UNBOUND_SUSPENSION: Tag = Tag {
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
-/// A1): built in its own unit of work. Readiness itself is read through
-/// the host, `App::readiness` (readiness.feature).
+/// A1): built in its own unit of work. No call answers how a handler
+/// stands.
 const UNBOUND_READINESS_ADMIN: Tag = Tag {
     name: "unbound_readiness_admin_service",
-    why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
+    why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; no call answers how a handler stands",
 };
 
 /// A suspension names its handler: none holds every handler at once (ruling
@@ -264,8 +259,8 @@ const NO_READINESS_WATCH: Tag = Tag {
 /// Decision 14.167's admin application: a component's registration with
 /// it, its reflection of what each component serves, its forwarding and
 /// its leases, and the embedded host's internal admin API. None is built
-/// in angzarr-embedded yet; its DLQ, readiness and suspension admin are
-/// the kernel's, in process.
+/// in angzarr-embedded yet; its suspension admin is the
+/// kernel's, in process.
 const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
     name: "unbound_admin_application",
     why: "decision 14.167's admin application (registration, reflection, forwarding, leases) and the embedded host's internal admin API are not built in angzarr-embedded yet",
@@ -273,9 +268,8 @@ const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
 
 /// Decision 14.168's event receiver scenarios (event_receiver.feature): built
 /// in angzarr-embedded (the park mark, release with an immediate catch-up, a
-/// park kept across a restart, a DUPLICATE second replay) and held
-/// to it by angzarr-embedded's own tests (`dlq_admin.test.rs`, `halts.test.rs`,
-/// `event_handler.test.rs`), but their Background (an inventory aggregate
+/// park kept across a restart) and held to it by angzarr-embedded's own
+/// tests (`handle.test.rs`, `event_handler.test.rs`), but their Background (an inventory aggregate
 /// refusing StockShort, an order policy, a fulfillment aggregate and an order
 /// projector) and their steps are not bound by this runner yet.
 const UNBOUND_RECEIVER: Tag = Tag {
@@ -287,8 +281,8 @@ const UNBOUND_RECEIVER: Tag = Tag {
 /// stream at a failure that may pass, for as long as it takes, and holds it
 /// at an event that does not decode; what it waited on is marked in its
 /// position and gone on with at a start; its start time; HandleSync through
-/// the same entry; a stop that says what was left; and a held stream's
-/// reason in its readiness. An App runs them so; this runner starts them
+/// the same entry; a stop that says what was left; and a letter counted
+/// until its event is dealt with. An App runs them so; this runner starts them
 /// beside one call and stops them after it.
 const UNBOUND_HANDLERS_ON_TASKS: Tag = Tag {
     name: "unbound_handlers_on_tasks",
@@ -497,15 +491,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1475#3", PENDING_BROKER_FEED),
     ("C-1483", PENDING_BROKER_FEED),
     // dlq_admin.feature
-    ("C-0802", DLQ_ADMIN_IN_PROCESS),
-    ("C-1029", UNBOUND_DLQ_ADMIN),
-    ("C-0804", UNBOUND_DLQ_ADMIN),
-    ("C-1030", DLQ_ADMIN_IN_PROCESS),
-    ("C-1031", UNBOUND_DLQ_ADMIN),
-    ("C-1032", DLQ_ADMIN_IN_PROCESS),
-    ("C-1153", UNBOUND_DLQ_ADMIN),
-    ("C-1154", DLQ_ADMIN_IN_PROCESS),
-    ("C-1155", UNBOUND_DLQ_ADMIN),
+    ("C-0802", PENDING_DLQ_ADMIN),
+    ("C-1029", PENDING_DLQ_ADMIN),
+    ("C-0804", PENDING_DLQ_ADMIN),
+    ("C-1030", PENDING_DLQ_ADMIN),
+    ("C-1031", PENDING_DLQ_ADMIN),
+    ("C-1032", PENDING_DLQ_ADMIN),
+    ("C-1153", PENDING_DLQ_ADMIN),
+    ("C-1154", PENDING_DLQ_ADMIN),
+    ("C-1155", PENDING_DLQ_ADMIN),
     // ended_streams.feature
     ("C-1316", PENDING_PURGE),
     ("C-1066", PENDING_PURGE),
@@ -568,6 +562,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1183", UNBOUND_SUSPENSION),
     ("C-1210", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),
+    // ingester_delivery.feature
+    ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
     ("C-1317", PENDING_PURGE),
     ("C-1728", PENDING_PURGE),
@@ -595,7 +591,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1349", PENDING_PURGE),
     ("C-1713", PENDING_PURGE),
     // policy_facts.feature
-    ("C-1097", UNBOUND_DLQ_ADMIN),
+    ("C-1097", PENDING_DLQ_ADMIN),
     ("C-1487#1", PENDING_PURGE),
     ("C-1487#2", PENDING_PURGE),
     ("C-1487#3", PENDING_PURGE),

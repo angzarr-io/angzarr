@@ -45,8 +45,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r#"^the event at sequence (\d+) of (order|payment) "([\w-]+)" arrives for "(\w+)"$"#,
         |w, c| {
-            let (sequence, aggregate, root, name) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
-            Box::pin(async move { arrives_for(w, sequence, (aggregate, root), name).await })
+            let (sequence, aggregate, root) = (c.arg(0), c.arg(1), c.arg(2));
+            Box::pin(async move { arrives(w, sequence, aggregate, root).await })
         },
     ),
     given(
@@ -140,7 +140,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the answer reports order "([\w-]+)" (caught up to|held at|halted at|failed at) position (\d+)(?:, with (\d+) letters? written)?$"#,
+        r#"^the answer reports order "([\w-]+)" (caught up to|held at|failed at) position (\d+)(?:, with (\d+) letters? written)?$"#,
         |w, c| {
             reports_outcome(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
@@ -368,22 +368,6 @@ async fn arrives(w: &mut Coordinator, sequence: u64, aggregate: String, root: St
     assert!(answer.is_ok(), "the event is recorded: {answer:?}");
 }
 
-/// The event arrives for `name`: in the chain of the command that
-/// records it; for a projector a readiness scenario serves on the App's
-/// bus, delivered to it there.
-async fn arrives_for(
-    w: &mut Coordinator,
-    sequence: u64,
-    (aggregate, root): (String, String),
-    name: String,
-) {
-    if crate::tests::readiness::projector_named(w, &name).is_some() {
-        crate::tests::readiness::arrives_served(w, &name, sequence, &root).await;
-        return;
-    }
-    arrives(w, sequence, aggregate, root).await;
-}
-
 /// A future the in-memory store answers at once.
 fn futures_ready<T>(future: impl std::future::Future<Output = Result<T, StoreError>>) -> T {
     angzarr_embedded::testing::block_on_ready(future).expect("the in-memory store")
@@ -532,7 +516,6 @@ fn reports_outcome(w: &mut Coordinator, order: String, said: String, at: u64, le
     let outcome = match said.as_str() {
         "caught up to" => CatchUpOutcome::CaughtUp,
         "held at" | "failed at" => CatchUpOutcome::Held,
-        "halted at" => CatchUpOutcome::Halted,
         other => panic!("no outcome {other}"),
     };
     assert_eq!(

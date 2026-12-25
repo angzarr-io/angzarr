@@ -59,9 +59,6 @@ pub enum SqlError {
     /// A dead letter's stored place, of `kind` and `length` bytes: neither
     /// a sequence (kind 0, eight bytes) nor a command id (kind 1, sixteen).
     BadDeadLetterPlace { kind: u64, length: usize },
-    /// A dead letter's replay whose stored outcome names no
-    /// `ReplayOutcome`.
-    BadReplayOutcome { outcome: String },
     /// The migration ledger's `installed_on` of migration `version`, not
     /// SQLite's `YYYY-MM-DD HH:MM:SS`.
     BadInstalledOn { version: u64, installed_on: String },
@@ -81,7 +78,6 @@ impl SqlError {
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadIdentity { .. } => code!("bad-identity"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
-            SqlError::BadReplayOutcome { .. } => code!("bad-replay-outcome"),
             SqlError::BadInstalledOn { .. } => code!("bad-installed-on"),
         }
     }
@@ -112,9 +108,6 @@ impl SqlError {
                 ("kind", Arg::Uint(*kind)),
                 ("length", Arg::Uint(*length as u64)),
             ],
-            SqlError::BadReplayOutcome { outcome } => {
-                vec![("outcome", Arg::Str(outcome.clone()))]
-            }
             SqlError::BadInstalledOn {
                 version,
                 installed_on,
@@ -251,9 +244,6 @@ pub fn errors() -> Vec<SqlError> {
         SqlError::BadRoot { length: 3 },
         SqlError::BadIdentity { length: 3 },
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
-        SqlError::BadReplayOutcome {
-            outcome: "REPLAY_OUTCOME_LOST".to_string(),
-        },
         SqlError::BadInstalledOn {
             version: 4,
             installed_on: "yesterday".to_string(),

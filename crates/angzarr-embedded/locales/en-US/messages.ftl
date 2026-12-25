@@ -73,15 +73,8 @@ upcast-rule = the upcast rule from { $source } failed: { $error }
 upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, or one unsequenced payload for a lone one
 upcast-answer-type = the upcaster answered a { $from_type } with a { $answered }, which its rules do not produce from it
 upcaster-undescribed = aggregate { $aggregate }'s upcaster sidecar is not described yet: it upcasts nothing until it is
-handler-stopped = { $handler } is handed nothing of { $stream }: its stream is parked, or it is halted, by its failure setting
+handler-stopped = { $handler } is handed nothing of { $stream }: its stream is parked
 writer-wedged = a write to the store { $store } has held its write lock past the wedge bound
 
-## The dead-letter admin (handle::dlq_admin).
-
-dead-letter-not-replayable = dead letter { $id } holding { $payload } is not what its handler is owed next, and a replay is always in order: replay it when its handler stands at it, or delete it
-
-## An ingester's own position in its feed (ingester.rs; decision 14.173).
-
-positions-unlisted = the ingester, which keeps its own position, could not move it: { $code }
 stopped-unwritable = the runtime stopped while its store took no writes
 unfinished-at-shutdown = { $component } stopped with { $count } streams still owed, { $saved } of them kept for the next start. The first: { $streams }

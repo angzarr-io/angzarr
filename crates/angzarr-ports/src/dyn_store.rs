@@ -16,9 +16,7 @@ use prost_types::Timestamp;
 use crate::error::StoreError;
 use crate::runtime_store::{RuntimeStore, Suspension};
 use crate::send::{MaybeSend, MaybeSync};
-use crate::store::{
-    DeadLetter, DeadLetterKey, DeadLetterStore, FeedParkMark, LetterId, ParkMark, ReadUntilTime,
-};
+use crate::store::{DeadLetter, DeadLetterKey, DeadLetterStore, LetterId, ReadUntilTime};
 use crate::stream::{Slice, StreamRef};
 use angzarr_proto::v1::Cover;
 
@@ -58,14 +56,6 @@ pub trait DynLetterReads: MaybeSend + MaybeSync {
         owner: &'a str,
         stream: StreamRef<'a>,
     ) -> BoxFuture<'a, Result<Vec<LetterId>, StoreError>>;
-    /// As [`DeadLetterStore::park_marks`].
-    fn park_marks<'a>(&'a self, owner: &'a str)
-        -> BoxFuture<'a, Result<Vec<ParkMark>, StoreError>>;
-    /// As [`DeadLetterStore::feed_park_marks`].
-    fn feed_park_marks<'a>(
-        &'a self,
-        owner: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<FeedParkMark>, StoreError>>;
 }
 
 /// [`RuntimeStore`], object-safe: the runtime's operational state, as
@@ -120,18 +110,6 @@ impl<T: DeadLetterStore> DynLetterReads for T {
         stream: StreamRef<'a>,
     ) -> BoxFuture<'a, Result<Vec<LetterId>, StoreError>> {
         Box::pin(DeadLetterStore::park_mark(self, owner, stream))
-    }
-    fn park_marks<'a>(
-        &'a self,
-        owner: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ParkMark>, StoreError>> {
-        Box::pin(DeadLetterStore::park_marks(self, owner))
-    }
-    fn feed_park_marks<'a>(
-        &'a self,
-        owner: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<FeedParkMark>, StoreError>> {
-        Box::pin(DeadLetterStore::feed_park_marks(self, owner))
     }
 }
 

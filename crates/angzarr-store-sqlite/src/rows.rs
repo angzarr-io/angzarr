@@ -1,14 +1,9 @@
 //! Stored values read back: what a backend's rows decode to.
 
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
-use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, Diagnostic, EventPage, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
-use angzarr_ports::angzarr_proto::Any;
-use angzarr_ports::{
-    DeadLetter, DeadLetterAt, Replay, ReplayOutcome, StoreError, SuspendedStream, Suspension,
-};
+use angzarr_ports::{DeadLetter, DeadLetterAt, StoreError, SuspendedStream, Suspension};
 use prost::Message;
-use prost_types::Timestamp;
 
 use crate::error::{bad_root, undecodable, undecodable_text, SqlError};
 use crate::Dialect;
@@ -140,60 +135,6 @@ pub(crate) fn letter_place(
             .cause(),
         )),
     }
-}
-
-/// A replay's why as its columns hold it: its kind (`reason`, `refusal`
-/// or `transport`) and its encoded message, both none for none.
-pub(crate) fn stored_why(why: Option<&Why>) -> (Option<&'static str>, Option<Vec<u8>>) {
-    match why {
-        None => (None, None),
-        Some(Why::Reason(reason)) => (Some("reason"), Some(reason.encode_to_vec())),
-        Some(Why::Refusal(any)) => (Some("refusal"), Some(any.encode_to_vec())),
-        Some(Why::Transport(any)) => (Some("transport"), Some(any.encode_to_vec())),
-    }
-}
-
-/// A replay's stored columns about the letter on `cover`, decoded: when
-/// requested, its outcome's name, when decided and its why's kind and bytes.
-/// One that does not decode is
-/// [`StoreError::DeadLetterUnreadable`].
-pub(crate) fn replay(
-    cover: &Cover,
-    replayed_at: &[u8],
-    outcome: &str,
-    outcome_at: Option<Vec<u8>>,
-    why: (Option<String>, Option<Vec<u8>>),
-) -> Result<Replay, StoreError> {
-    let unreadable = |reason| StoreError::dead_letter_unreadable(cover.clone(), reason);
-    let time = |bytes: &[u8]| Timestamp::decode(bytes).map_err(|e| unreadable(undecodable(e)));
-    let named = ReplayOutcome::named(outcome).ok_or_else(|| {
-        unreadable(
-            SqlError::BadReplayOutcome {
-                outcome: outcome.to_string(),
-            }
-            .cause(),
-        )
-    })?;
-    let why = match why {
-        (Some(kind), Some(bytes)) => Some(match kind.as_str() {
-            "reason" => Why::Reason(
-                Diagnostic::decode(bytes.as_slice()).map_err(|e| unreadable(undecodable(e)))?,
-            ),
-            "refusal" => {
-                Why::Refusal(Any::decode(bytes.as_slice()).map_err(|e| unreadable(undecodable(e)))?)
-            }
-            _ => Why::Transport(
-                Any::decode(bytes.as_slice()).map_err(|e| unreadable(undecodable(e)))?,
-            ),
-        }),
-        _ => None,
-    };
-    Ok(Replay {
-        replayed_at: time(replayed_at)?,
-        outcome: named,
-        outcome_at: outcome_at.as_deref().map(time).transpose()?,
-        why,
-    })
 }
 
 /// A suspension's stored row: its aggregate, its stream's edition (`''` for

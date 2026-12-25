@@ -240,10 +240,6 @@ async fn export_writes_header_records_then_end() {
         records[6]["deadLetter"]["id"], "1",
         "the store's id, a uint64 as a string"
     );
-    assert!(
-        records[6]["deadLetter"].get("replays").is_none(),
-        "no replay: none written"
-    );
 
     let end = &records[7]["end"];
     assert_eq!(end["records"], "6");

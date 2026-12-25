@@ -27,10 +27,7 @@ fn failing(n: usize, fault: Fault) -> Vec<Fault> {
 use crate::toys::prelude::*;
 use crate::v1::angzarr_dead_letter::Payload;
 use crate::v1::{CommandBook, Cover};
-use crate::{
-    DeadLetterAt, DeadLetterStore, Failure, Kernel, MemoryDeadLetters, OnHandlerFailure,
-    Payload as _,
-};
+use crate::{DeadLetterAt, DeadLetterStore, Failure, Kernel, MemoryDeadLetters, Payload as _};
 use angzarr_router::error::CodedError;
 
 use crate::toys::{
@@ -118,8 +115,8 @@ fn a_policys_bug_is_kept_in_the_write_that_holds_its_position_at_it() {
 }
 
 /// A refused command of a policy that translates no refusals is kept as its
-/// trigger's events (`RejectedEvents`), at the trigger's place, so a replay
-/// runs the whole step again; in one write with the mark that the policy waits
+/// trigger's events (`RejectedEvents`), at the trigger's place;
+/// in one write with the mark that the policy waits
 /// there, its position not past the trigger.
 #[test]
 fn an_unanswered_refusal_is_kept_as_its_trigger_which_holds_its_policy() {
@@ -166,20 +163,18 @@ fn an_unanswered_refusal_is_kept_as_its_trigger_which_holds_its_policy() {
     assert_eq!(carrying[0].positions, [held]);
 }
 
-/// Under [`OnHandlerFailure::Park`], the position stays, so the letter's write
+/// The position stays, so the letter's write
 /// moves nothing and says beside it that the handler waits, and the letter parks the stream (decision
 /// 14.163).
 #[test]
-fn under_park_a_policys_bug_is_kept_alone() {
+fn a_policys_bug_is_kept_alone_and_never_run_again() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let registry = Arc::new(registry);
     let log = Arc::new(MemoryDeadLetters::new());
     let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .log_with(log.clone())
-            .on_handler_failure(OnHandlerFailure::Park),
+        Settings::new(registry.clone()).log_with(log.clone()),
     ));
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);

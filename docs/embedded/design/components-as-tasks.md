@@ -103,9 +103,6 @@ angzarr code starts its own runtime.
     call runs through that kernel; its event handlers hold a clone of it.
   - `off_worker` wraps a call in `tokio::task::block_in_place` when
     `business_may_block`.
-  - `App::readiness` is each component's readiness (BEHIND from its
-    positions, DEGRADED and UNDELIVERED from the store's marks and letter
-    counts), never its health, which stays SERVING.
   - **`AppBuilder::start` returns `Result<App, Misconfigured>`.**
   - `App::exposure` says who may reach each aggregate from outside
     (angzarr-coordinator's `Exposure`, built from the config): every edge
@@ -321,8 +318,7 @@ Each is shown to the owner before it lands.
    - the reason keys `COMPONENT_BUSY` (Q4), `DEADLINE_PASSED` (Q12) and
      `COMPONENT_STOPPED` (Q13);
    - the HandleSync and Handle answer wording in embedded's tags.
-9. `OnHandlerFailure` moves to the policy task's config.
-10. New dependency: `futures-channel` in angzarr-bus.
+9. New dependency: `futures-channel` in angzarr-bus.
 
 **The spec decision for Q4, drafted** (for angzarr-project; its number is
 the next free decision, the key's the next free value of `AngzarrReason`):
@@ -570,8 +566,7 @@ Remains:
   - `App::handle_in` and the other verbs call its local client;
     angzarr-embedded-serve is the gRPC server of the same trait.
 - **Removed:**
-  - a target decided in the owner's future (`Run::attempt` through `coordinator::decide`);
-  - `OnHandlerFailure` moves to the policy task's config.
+  - a target decided in the owner's future (`Run::attempt` through `coordinator::decide`).
 - **Tags:** `divergence_in_process_chain` is
   removed or re-justified per scenario; C-0616 is bound.
 - **Acceptance tests (sketches):**
@@ -594,7 +589,7 @@ which is why S6 comes after S5.
 - In the policy tasks: delayed retries with growing
   backoff and jitter.
   - Defaults: a 24 h window, each delay at most 15 min.
-  - The task's config sits beside `on_handler_failure`.
+  - The task's config sits beside `retry`.
   - A window not longer than the short bound is refused at start, with a
     coded error.
 - The first-failure time is persisted, so the window survives a restart: a
@@ -631,7 +626,7 @@ crates, plus the conformance crates.
 | Row / part | Relation |
 |---|---|
 | hydrated-fiftieth (1): a sync call moves the position; the bus re-delivery is dropped | **Is S4.** Registering and sync-calling a host projector work (`Registry::described_projector`), and the call moves the named projector's mark; the dropped re-delivery comes with projectors on the bus. |
-| hydrated-fiftieth (2): a per-subscription caught-up signal | In place, as readiness beside health (decision 14.159): the handler's marks (held streams), `DeadLetterStore::letter_counts` (degraded, undelivered), `App::readiness`. |
+| hydrated-fiftieth (2): a per-subscription caught-up signal | Not built: no call says how a handler stands. |
 | crested-wrongness: owner-scoped `Write`, conditional marks, catch-up then bus handover, every reader's position through one `step_write` | In place. S4 and S5 build on them. |
 | crested-wrongness, the rest: projectors moved onto the bus, Handle answering its own stream | **In S4 and S5** (D5). |
 | unsent-transfer (1) `Any.value` as `Bytes`; (2) no clone of pages no upcast rule names | In place. Fan-out of one `EventBook` to N task inboxes shares each payload's one allocation. |

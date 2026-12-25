@@ -121,7 +121,3 @@ impl<S> Open<S> {
         pending
     }
 }
-
-#[cfg(test)]
-#[path = "open.test.rs"]
-mod tests;

@@ -9,17 +9,14 @@ use std::time::Duration;
 
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
-    Catalog, FailureSetting, HandlerFailures, KernelError, Misconfigured, OnRetryable, Registry,
-    SnapshotPolicy, Spawn, StoreError,
+    Catalog, KernelError, Misconfigured, OnRetryable, Registry, SnapshotPolicy, Spawn, StoreError,
 };
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
 use file_system::Fs;
 
 use crate::app::{App, AppBuilder, Shutdown};
-use crate::config::{
-    exposure, handler_failures, on_retryable, snapshot_policy, HostConfig, Languages,
-};
+use crate::config::{exposure, on_retryable, snapshot_policy, HostConfig, Languages};
 use crate::error::HostError;
 use crate::host::{ChildExit, Host};
 use crate::stores::Stores;
@@ -183,8 +180,6 @@ pub struct Configured {
     host: Host,
     registry: Registry,
     exposure: Exposure,
-    failure: FailureSetting,
-    failures: HandlerFailures,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
     wedged_write_factor: u32,
@@ -198,9 +193,6 @@ impl Configured {
         App::builder(stores, self.registry)
             .host(self.host)
             .exposed(self.exposure)
-            .on_handler_failure(self.failure.mode)
-            .park_bound(self.failure.park_bound)
-            .handler_failures(self.failures)
             .on_retryable(self.retry)
             .snapshot_policy(self.snapshots)
             .wedged_write_factor(self.wedged_write_factor)
@@ -386,8 +378,7 @@ impl App {
     /// held to the in-process `component` entries by name and kind (one
     /// listed and not registered, [`HostError::NotRegistered`]; one
     /// registered and not listed, [`HostError::NotListed`]); the kernel's settings the config's
-    /// (`handlers` and each component's own failure setting, `retry` and
-    /// `store.snapshots`). On a refusal the host's children are
+    /// (`retry` and `store.snapshots`). On a refusal the host's children are
     /// stopped. The store is the caller's: [`Configured::stores`].
     pub async fn from_config(
         config: &HostConfig,
@@ -395,14 +386,11 @@ impl App {
         host: Host,
         register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
     ) -> Result<Configured, HostError> {
-        let (failure, failures) = handler_failures(config);
         match registered(config, languages, &host, register) {
             Ok(registry) => Ok(Configured {
                 host,
                 registry,
                 exposure: exposure(config),
-                failure,
-                failures,
                 retry: on_retryable(&config.retry),
                 snapshots: snapshot_policy(&config.store.snapshots),
                 wedged_write_factor: config.store.wedged_write_factor,
