@@ -463,9 +463,6 @@ async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
         outcome: ReplayOutcome::Applied,
         outcome_at: None,
         why: None,
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     assert_eq!(store.record_replay(LetterId(2), &replay).await, Ok(true));
     let after = dead_letter(s, DeadLetterAt::Sequence(3), "summary", 3);

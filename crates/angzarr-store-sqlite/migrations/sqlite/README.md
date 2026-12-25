@@ -73,7 +73,8 @@ replay of a letter beside it, oldest first: when requested and decided
 (encoded `Timestamp`s), the outcome by its name (`REPLAY_OUTCOME_APPLIED`)
 and the failure it came to (`why_kind`, `why`); a trigger removes a
 letter's replays with it, however it is removed. A letter one of whose
-replays landed (APPLIED or DUPLICATE) is no longer counted.
+replays landed (APPLIED or DUPLICATE) is no longer counted. Migration 0016's
+columns `warnings`, `preview` and `held_by` are neither written nor read.
 
 Migration 0012 adds the outbox's `trigger` column, the io.angzarr.v1.EventRef
 its writer's step ran on, where a letter about an entry whose message does

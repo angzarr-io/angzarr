@@ -956,7 +956,7 @@ pub struct LetterId(pub u64);
 /// transport's `ReplayOutcome`, as a store keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ReplayOutcome {
-    /// Requested, not yet decided.
+    /// Not decided, as a stored replay says it.
     Pending,
     /// The replay was handled: the component took it.
     Applied,
@@ -1012,31 +1012,17 @@ pub struct Replay {
     /// Why a failed replay failed: the replayed delivery's own failure, a
     /// reason or a refusal.
     pub why: Option<angzarr_dead_letter::Why>,
-    /// What the operator is warned of, set when it is requested (decision
-    /// 14.168): [`ReplayWarning::Resequenced`] on a replay whose event is
-    /// below its receiver's position.
-    pub warnings: Vec<ReplayWarning>,
-    /// A resequenced replay to a projector: its own account of the change
-    /// (`ProjectResponse.preview`), opaque, as it gave it.
-    pub preview: Option<Any>,
-    /// A resequenced replay HELD by a park, while it is
-    /// [`ReplayOutcome::Pending`]: a letter that parks its stream (the
-    /// oldest in the mark). `None` when nothing holds it.
-    pub held_by: Option<LetterId>,
 }
 
 impl Replay {
     /// A replay requested at `replayed_at` that came to `outcome` then,
-    /// with no why, warning, preview or hold.
+    /// with no why.
     pub fn decided(replayed_at: Timestamp, outcome: ReplayOutcome) -> Replay {
         Replay {
             replayed_at,
             outcome,
             outcome_at: (outcome != ReplayOutcome::Pending).then_some(replayed_at),
             why: None,
-            warnings: Vec::new(),
-            preview: None,
-            held_by: None,
         }
     }
 }
@@ -1050,30 +1036,6 @@ pub enum Unlanded {
     Landed,
     /// No letter of its id is kept: nothing recorded.
     NoLetter,
-}
-
-/// What a replay warns its operator of (the distributed transport's
-/// `ReplayWarning`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ReplayWarning {
-    /// Its event is below its receiver's position: it is resequenced,
-    /// handled out of order on the receiver's current state
-    /// (event-receivers.md §4.1).
-    Resequenced,
-}
-
-impl ReplayWarning {
-    /// Its name, the distributed transport's enum value's.
-    pub fn name(self) -> &'static str {
-        match self {
-            ReplayWarning::Resequenced => "REPLAY_WARNING_RESEQUENCED",
-        }
-    }
-
-    /// The warning named `name` ([`ReplayWarning::name`]).
-    pub fn named(name: &str) -> Option<ReplayWarning> {
-        (name == "REPLAY_WARNING_RESEQUENCED").then_some(ReplayWarning::Resequenced)
-    }
 }
 
 /// A letter as the store keeps it: its id, the letter, its replays,
@@ -1167,9 +1129,7 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Option<KeptLetter>, StoreError>> + MaybeSend;
 
     /// Record `replay` as the latest replay of the letter of id `id`: a
-    /// commit. A latest replay still [`ReplayOutcome::Pending`] is replaced
-    /// by it (a held replay decided), any other is kept and `replay` added
-    /// after it. `false`, and nothing recorded, when no letter of that id
+    /// commit. Those before it are kept, and it is added after them. `false`, and nothing recorded, when no letter of that id
     /// is kept. The letter itself is never changed (keep-first). A replay
     /// that lands ([`ReplayOutcome::landed`]) takes the letter out of the
     /// park mark it is in, in the same commit (event-receivers.md §5).

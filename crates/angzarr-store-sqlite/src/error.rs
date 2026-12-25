@@ -62,9 +62,6 @@ pub enum SqlError {
     /// A dead letter's replay whose stored outcome names no
     /// `ReplayOutcome`.
     BadReplayOutcome { outcome: String },
-    /// A dead letter's replay whose stored warnings name `warning`, no
-    /// `ReplayWarning`.
-    BadReplayWarning { warning: String },
     /// The migration ledger's `installed_on` of migration `version`, not
     /// SQLite's `YYYY-MM-DD HH:MM:SS`.
     BadInstalledOn { version: u64, installed_on: String },
@@ -85,7 +82,6 @@ impl SqlError {
             SqlError::BadIdentity { .. } => code!("bad-identity"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
             SqlError::BadReplayOutcome { .. } => code!("bad-replay-outcome"),
-            SqlError::BadReplayWarning { .. } => code!("bad-replay-warning"),
             SqlError::BadInstalledOn { .. } => code!("bad-installed-on"),
         }
     }
@@ -118,9 +114,6 @@ impl SqlError {
             ],
             SqlError::BadReplayOutcome { outcome } => {
                 vec![("outcome", Arg::Str(outcome.clone()))]
-            }
-            SqlError::BadReplayWarning { warning } => {
-                vec![("warning", Arg::Str(warning.clone()))]
             }
             SqlError::BadInstalledOn {
                 version,
@@ -260,9 +253,6 @@ pub fn errors() -> Vec<SqlError> {
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
         SqlError::BadReplayOutcome {
             outcome: "REPLAY_OUTCOME_LOST".to_string(),
-        },
-        SqlError::BadReplayWarning {
-            warning: "REPLAY_WARNING_LOST".to_string(),
         },
         SqlError::BadInstalledOn {
             version: 4,

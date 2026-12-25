@@ -98,9 +98,6 @@ pub(crate) enum DeadLetterReplays {
     OutcomeAt,
     WhyKind,
     Why,
-    Warnings,
-    Preview,
-    HeldBy,
 }
 
 /// The park marks (migration 0016): a row per letter in a receiver's mark

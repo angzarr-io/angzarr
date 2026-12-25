@@ -124,8 +124,8 @@ use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
     ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId,
     ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Position, PositionStore, Processed,
-    ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning,
-    StateWrite, Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
+    ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, StateWrite, Store,
+    Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -4151,9 +4151,6 @@ where
             "ANGZARR_REASON_HANDLER_UNAVAILABLE",
             [("component".to_string(), "summary".to_string())],
         ))),
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     assert_eq!(store.record_replay(id, &failed).await, Ok(true));
     assert_eq!(summary_letters(&store).await, 1, "a failed replay counts");
@@ -4162,9 +4159,6 @@ where
         outcome: ReplayOutcome::Applied,
         outcome_at: Some(at(21)),
         why: None,
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     assert_eq!(store.record_replay(id, &applied).await, Ok(true));
     assert_eq!(
@@ -4742,56 +4736,6 @@ where
     assert_eq!(store.park_marks("summary").await, Ok(vec![]), "released");
 }
 
-/// Why: a resequenced replay HELD by a park is recorded PENDING, with the
-/// letter that holds it, and decided when the stream is released
-/// (decision 14.168): its decision replaces the pending record, so a
-/// letter shows one record per replay, never a pending one beside its
-/// outcome. A replay's warnings and preview are kept as given. A replay
-/// after a decided one is added after it.
-pub async fn a_held_replay_is_decided_in_place_with_its_warnings_and_preview<S>(store: S)
-where
-    S: Store + DeadLetterStore,
-{
-    let s = main_stream("order", 1);
-    put_dead_letters(
-        &store,
-        &[
-            dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1),
-            dead_letter(s, DeadLetterAt::Sequence(2), "summary", 2),
-        ],
-    )
-    .await;
-    let ids = ids_of(&every_kept(&store).await);
-    let at = Timestamp {
-        seconds: 5,
-        nanos: 0,
-    };
-    let held = Replay {
-        warnings: vec![ReplayWarning::Resequenced],
-        held_by: Some(ids[0]),
-        ..Replay::decided(at, ReplayOutcome::Pending)
-    };
-    assert_eq!(store.record_replay(ids[1], &held).await, Ok(true));
-    assert_eq!(kept_of(&store, ids[1]).await.replays, vec![held]);
-    let decided = Replay {
-        warnings: vec![ReplayWarning::Resequenced],
-        preview: Some(Any {
-            type_url: "/summary.Preview".to_string(),
-            value: vec![1, 2].into(),
-        }),
-        ..Replay::decided(at, ReplayOutcome::Applied)
-    };
-    assert_eq!(store.record_replay(ids[1], &decided).await, Ok(true));
-    assert_eq!(
-        kept_of(&store, ids[1]).await.replays,
-        vec![decided.clone()],
-        "the decision in the pending record's place, as given"
-    );
-    let again = Replay::decided(at, ReplayOutcome::Duplicate);
-    assert_eq!(store.record_replay(ids[1], &again).await, Ok(true));
-    assert_eq!(kept_of(&store, ids[1]).await.replays, vec![decided, again]);
-}
-
 /// Q5 (owner, 2026-10-31): a dead letter lands in the same atomic write
 /// as the position its step moved past, or not at all.
 pub async fn a_dead_letter_lands_with_its_write_or_not_at_all<S>(store: S)
@@ -5223,9 +5167,6 @@ where
         outcome: ReplayOutcome::Applied,
         outcome_at: None,
         why: None,
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     };
     store.record_replay(id, &replay).await.unwrap();
     seen.push(steady(&store, "a replay recorded").await);
@@ -6702,7 +6643,7 @@ pub fn kept(letter: DeadLetter, id: u64) -> KeptLetter {
 /// letter is read back and exported under its own id with its replays, and
 /// a letter kept after the import is given an id above every imported
 /// one, never one of theirs. Each letter keeps the stream it parks (the
-/// park mark) and each replay its warnings, preview and hold.
+/// park mark).
 pub async fn an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them<S>(store: S)
 where
     S: Store + Import + Export + DeadLetterStore,
@@ -6716,18 +6657,6 @@ where
         outcome: ReplayOutcome::Duplicate,
         outcome_at: None,
         why: None,
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
-    };
-    let replay = Replay {
-        warnings: vec![ReplayWarning::Resequenced],
-        preview: Some(Any {
-            type_url: "/summary.Preview".to_string(),
-            value: vec![3].into(),
-        }),
-        held_by: Some(LetterId(9)),
-        ..replay
     };
     let mut first = kept(dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1), 5);
     first.replays.push(replay);
@@ -7120,7 +7049,6 @@ macro_rules! store_contract {
             a_mark_holds_no_content_of_the_event,
             a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
             a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
-            a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
             an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
         );
     };

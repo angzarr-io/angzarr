@@ -12,7 +12,7 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 use angzarr_ports::{
     DeadLetter, DeadLetterAt, Import, ImportRow, Imported, KeptLetter, LetterId, Migrations,
-    Position, Replay, ReplayOutcome, ReplayWarning, StreamRef, Suspension, Waiting,
+    Position, Replay, ReplayOutcome, StreamRef, Suspension, Waiting,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -366,13 +366,6 @@ impl<'p> Decoder<'p> {
                 .ok_or_else(|| unknown(&replay.outcome))?,
             outcome_at: replay.outcome_at.as_ref().map(time).transpose()?,
             why: self.why(replay, line)?,
-            warnings: (replay.warnings.iter())
-                .map(|name| ReplayWarning::named(name).ok_or_else(|| unknown(name)))
-                .collect::<Result<_, _>>()?,
-            preview: (replay.preview.as_ref())
-                .map(|a| self.any(a, line))
-                .transpose()?,
-            held_by: replay.held_by.map(|Count(id)| LetterId(id)),
         })
     }
 

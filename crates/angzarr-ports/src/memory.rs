@@ -41,7 +41,7 @@ use crate::store::{
     ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, Export,
     ExportRow, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark,
     Outbox, OutboxEntry, ParkMark, Position, PositionStore, Processed, ReadStore, ReadUnit,
-    ReadUntilTime, Replay, ReplayOutcome, SnapshotStore, Waiting, Watch, Write, Written,
+    ReadUntilTime, Replay, SnapshotStore, Waiting, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -727,13 +727,6 @@ impl MemoryStore {
         let data = Arc::make_mut(&mut state.data);
         let mut let_go = None;
         if let Some(kept) = Arc::make_mut(&mut data.dead_letters).get_mut(&place) {
-            let held = kept
-                .replays
-                .last()
-                .is_some_and(|last| last.outcome == ReplayOutcome::Pending);
-            if held {
-                kept.replays.pop();
-            }
             kept.replays.push(replay.clone());
             if replay.outcome.landed() {
                 let_go = Some(kept.clone());

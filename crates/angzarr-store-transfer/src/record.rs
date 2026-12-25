@@ -107,10 +107,7 @@ pub struct DeadLetterRecord {
 /// One replay of a dead letter (`DeadLetterReplay`): when it was requested
 /// (a `Timestamp`), its outcome by name (`REPLAY_OUTCOME_APPLIED`), when
 /// the outcome left pending, and why: at most one of `reason` (a
-/// `Diagnostic`), `refusal` and `transport` (each an `Any`, expanded); its
-/// warnings by name (`REPLAY_WARNING_RESEQUENCED`), a projector's
-/// `preview` (an `Any`, expanded) and the id of the letter holding it
-/// while pending (`heldBy`), each absent with none.
+/// `Diagnostic`), `refusal` and `transport` (each an `Any`, expanded).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReplayRecord {
@@ -124,12 +121,6 @@ pub struct ReplayRecord {
     pub refusal: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held_by: Option<Count>,
 }
 
 /// A suspension: its aggregate, its stream's root (a `UUID` in proto3 JSON)

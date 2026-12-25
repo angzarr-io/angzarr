@@ -615,8 +615,8 @@ fn stored_id(id: LetterId) -> i64 {
     i64::try_from(id.0).unwrap_or(i64::MAX)
 }
 
-/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why,
-/// warnings, preview, held_by)`: the replays of the letters of `ids`, each
+/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why)`:
+/// the replays of the letters of `ids`, each
 /// letter's oldest first.
 pub(crate) fn replays_of(ids: &[LetterId]) -> SelectStatement {
     let ids: Vec<i64> = ids.iter().map(|id| stored_id(*id)).collect();
@@ -625,8 +625,8 @@ pub(crate) fn replays_of(ids: &[LetterId]) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why,
-/// warnings, preview, held_by)`: every replay, each letter's oldest first.
+/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why)`:
+/// every replay, each letter's oldest first.
 /// An export's.
 pub(crate) fn export_replays() -> SelectStatement {
     replay_rows()
@@ -642,9 +642,6 @@ fn replay_rows() -> SelectStatement {
             DeadLetterReplays::OutcomeAt,
             DeadLetterReplays::WhyKind,
             DeadLetterReplays::Why,
-            DeadLetterReplays::Warnings,
-            DeadLetterReplays::Preview,
-            DeadLetterReplays::HeldBy,
         ])
         .from(DeadLetterReplays::Table)
         .order_by(DeadLetterReplays::Letter, Order::Asc)
@@ -669,9 +666,6 @@ pub(crate) fn put_replay(
             DeadLetterReplays::OutcomeAt,
             DeadLetterReplays::WhyKind,
             DeadLetterReplays::Why,
-            DeadLetterReplays::Warnings,
-            DeadLetterReplays::Preview,
-            DeadLetterReplays::HeldBy,
         ])
         .values([
             stored_id(id).into(),
@@ -681,32 +675,20 @@ pub(crate) fn put_replay(
             replay.outcome_at.map(|at| at.encode_to_vec()).into(),
             why_kind.into(),
             why.into(),
-            rows::stored_warnings(&replay.warnings).into(),
-            replay.preview.as_ref().map(Message::encode_to_vec).into(),
-            replay.held_by.map(stored_id).into(),
         ])
         .map_err(unavailable)?
         .to_owned())
 }
 
-/// Row `(n, outcome)`: the latest replay of the letter of id `id`, if it
+/// Row `(n)`: the latest replay of the letter of id `id`, if it
 /// has one.
 pub(crate) fn latest_replay(id: LetterId) -> SelectStatement {
     Query::select()
-        .columns([DeadLetterReplays::N, DeadLetterReplays::Outcome])
+        .columns([DeadLetterReplays::N])
         .from(DeadLetterReplays::Table)
         .cond_where(Expr::col(DeadLetterReplays::Letter).eq(stored_id(id)))
         .order_by(DeadLetterReplays::N, Order::Desc)
         .limit(1)
-        .to_owned()
-}
-
-/// Delete the letter of id `id`'s replay at place `n`.
-pub(crate) fn remove_replay(id: LetterId, n: u64) -> DeleteStatement {
-    Query::delete()
-        .from_table(DeadLetterReplays::Table)
-        .cond_where(Expr::col(DeadLetterReplays::Letter).eq(stored_id(id)))
-        .cond_where(Expr::col(DeadLetterReplays::N).eq(i64::try_from(n).unwrap_or(i64::MAX)))
         .to_owned()
 }
 

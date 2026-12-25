@@ -3722,7 +3722,6 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
         a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
-        a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
         an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
         an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
     );
@@ -4611,11 +4610,6 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
         broken,
         ClaimUnchecked,
-    );
-    catches!(
-        a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
-        broken,
-        ReplayDropped,
     );
     catches!(
         an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,

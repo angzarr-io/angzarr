@@ -38,10 +38,7 @@
 //!   "REPLAY_OUTCOME_...", "outcomeAt": Timestamp, "reason": Diagnostic}`
 //!   (`DeadLetterReplay`), `outcomeAt` absent while pending, and its why,
 //!   absent with none, one of `reason`, `refusal` (an `Any`) or
-//!   `transport` (an `Any`), with its `warnings` by name
-//!   (`REPLAY_WARNING_RESEQUENCED`), a projector's `preview` (an `Any`)
-//!   and `heldBy`, the id of the letter holding it while pending, each
-//!   absent with none. A letter about no stream (an ingester's fact
+//!   `transport` (an `Any`). A letter about no stream (an ingester's fact
 //!   with no root) is at angzarr-ports' `NO_ORIGIN`,
 //!   the cover with no aggregate and the nil root, and the `end` counts it
 //!   under that cover.

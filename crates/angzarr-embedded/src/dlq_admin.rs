@@ -796,9 +796,6 @@ fn landed(outcome: ReplayOutcome, sampled: &Sampled) -> Replay {
         outcome,
         outcome_at: Some(sampled.now),
         why: None,
-        held_by: None,
-        preview: None,
-        warnings: Vec::new(),
     }
 }
 

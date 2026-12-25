@@ -145,8 +145,8 @@ pub use store::{
     EventStore, Export, ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter,
     LetterId, ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Position, PositionStore,
     Processed, ReactorState, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome,
-    ReplayWarning, SnapshotStore, StateWrite, Store, Unlanded, Waiting, Watch, Write, Written,
-    NO_ORIGIN, UNNAMED_STORE,
+    SnapshotStore, StateWrite, Store, Unlanded, Waiting, Watch, Write, Written, NO_ORIGIN,
+    UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};

@@ -38,9 +38,9 @@ use angzarr_ports::{
     DeadLetterStore, EventStore, Export, ExportRow, FeedParkMark, Follower, Head, Import,
     ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
     OutboxEntry, ParkMark, Position, PositionKey, PositionStore, Processed, ReactorState,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore,
-    StateWrite, StoreError, StreamRef, Suspension, Touched, Unlanded, Uuid, Waiting, Watch,
-    WireStamp, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, Replay, RuntimeStore, Slice, SnapshotStore, StateWrite,
+    StoreError, StreamRef, Suspension, Touched, Unlanded, Uuid, Waiting, Watch, WireStamp, Write,
+    Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -1144,22 +1144,15 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(Unlanded::Recorded)
     }
 
-    /// The place the letter of id `id`'s next replay takes: its latest's,
-    /// removed, while that is pending (a held replay decided), else after
-    /// it.
+    /// The place the letter of id `id`'s next replay takes: one past its
+    /// latest's.
     async fn replay_place(&mut self, id: LetterId) -> Result<u64, StoreError> {
         let latest = self.rows(statements::latest_replay(id)).await?;
         let Some(row) = latest.first() else {
             return Ok(0);
         };
         let n: i64 = row.try_get(0).map_err(unavailable)?;
-        let outcome: String = row.try_get(1).map_err(unavailable)?;
-        let n = n.unsigned_abs();
-        if outcome != ReplayOutcome::Pending.name() {
-            return Ok(n + 1);
-        }
-        self.execute(statements::remove_replay(id, n)).await?;
-        Ok(n)
+        Ok(n.unsigned_abs() + 1)
     }
 
     /// Keep `letter`, unless a letter is kept under its key (keep-first).
@@ -1284,19 +1277,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             let outcome_at: Option<Vec<u8>> = row.try_get(4).map_err(unavailable)?;
             let why_kind: Option<String> = row.try_get(5).map_err(unavailable)?;
             let why: Option<Vec<u8>> = row.try_get(6).map_err(unavailable)?;
-            let extras = rows::StoredReplayExtras {
-                warnings: row.try_get(7).map_err(unavailable)?,
-                preview: row.try_get(8).map_err(unavailable)?,
-                held_by: row.try_get(9).map_err(unavailable)?,
-            };
-            let replay = rows::replay(
-                &cover,
-                &replayed_at,
-                &outcome,
-                outcome_at,
-                (why_kind, why),
-                extras,
-            )?;
+            let replay = rows::replay(&cover, &replayed_at, &outcome, outcome_at, (why_kind, why))?;
             replays.entry(id).or_default().push(replay);
         }
         Ok(replays)
