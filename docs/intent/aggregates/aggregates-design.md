@@ -69,8 +69,8 @@ would be stuck if that were refused. So an id must never be used for a second me
 and the message is not looked at.
 
 The recorded events are the only memory of ids. A message that was refused, or that recorded nothing, is decided afresh
-when it comes again. So a late copy of a refused command may be accepted; a sender that must not have that states the
-expected sequence.
+when it comes again. So a late copy of a refused command may be accepted; a client that must not have that states the
+expected sequence. For a handler's command it is accepted as a cost.
 
 | Message | Its id |
 |---|---|
@@ -90,8 +90,13 @@ if a price change is known by the new price alone, a later return to an earlier 
 **A client's command without an id** is refused as malformed, before anything is stored, with an error that says why. So
 is a fact with neither an id nor marked fields that hold something.
 
-**A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a command may state the
-expected sequence. A number ahead of the stream is always a sequence error. For an outdated command, its type says what
+**Sequences are control logic, not data.** They order a stream, tell a handler's place in it, and show that a view is old.
+A mismatch says only that something was recorded since, not what, so no business meaning is drawn from it, and no
+sequence stands in a payload. What a decision rests on, such as a balance or a deposit that must still stand, the aggregate
+checks in its own state.
+
+**A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a client's command may state the
+expected sequence; a handler's states none (Handlers). A number ahead of the stream is always a sequence error. For an outdated command, its type says what
 happens:
 
 | Conflict mode | What an outdated command meets |

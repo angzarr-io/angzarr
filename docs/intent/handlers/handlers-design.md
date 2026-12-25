@@ -34,11 +34,11 @@ between them.
 a delete goes last; what depends on something having happened follows the event that records it. Any aggregate may be the target. It
 follows from the message's type; if several aggregates take the type, or it is unknown here, the cover names which one. The
 coordinator adds the rest: the id (Aggregates), the correlation, the cause, and how many reactions led to this message.
-angzarr counts them, so that an endless ring can be seen, but never stops one. A command may state the sequence that its
-handler expects, and should when the handler knows it.
+angzarr counts them, so that an endless ring can be seen, but never stops one. A handler states no expected
+sequence: sequences are for control, not data (Aggregates). The target decides on its present state.
 
-**A wrong message is a permanent failure.** A handler declares the types it sends. A type not declared, a missing root, or a fact that
-states a sequence is found before any of the answer is sent. A message that its target cannot read or does not know is the
+**A wrong message is a permanent failure.** A handler declares the types it sends. A type not declared or a missing
+root is found before any of the answer is sent. A message that its target cannot read or does not know is the
 handler's error too, not a refusal; what other targets took stands. A policy may send
 to any stream, the one whose event it answers included. angzarr does not look for messages that go round in circles; the author
 sees to that.
@@ -46,10 +46,10 @@ sees to that.
 **A fact that any aggregate may take**, such as the scheduler's alarm, is different: if its target does not take it, there
 is an alert, no dead letter, and the event counts as handled. One such target must not stop a handler that serves all.
 
-**A refusal comes back.** Only the sender knows what to do instead. So the handler that sent the command is called once,
-with the event, the command and the refusal, and its answer is sent like any other. The same call is made for a sequence
-error, because angzarr never corrects the number, and for a command that its target cannot record because the subject of a
-value was shredded (Sealing). It has no limit: a handler that sends again and again to a stream that keeps moving
+**A refusal comes back.** The handler that sent the command is called once, with the event, the command and the refusal,
+and its answer is sent like any other. A policy translates here too: it reports the refusal, usually as a fact for the
+aggregate whose event led to the command, and that aggregate decides what follows. The same call is made for a command that its target cannot record because the subject of a
+value was shredded (Sealing). It has no limit: a handler that answers each refusal with a command that is refused again
 holds its own stream, and no dead letter or alert shows it. If this call fails, the whole event is handled again later. The refusal may then be told
 twice, or the command be accepted the second time and stand beside what was sent to undo it. The logic is not told that the
 target stream has ended or was deleted; that raises an alert, and the event counts as handled (Bus). Nor is it told of a
