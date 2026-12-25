@@ -57,7 +57,8 @@ since it holds only components that made themselves known.
 | **Shred** | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
 
 **Replay.** The letter's event goes back on the bus, which gives the handler that event alone. What came after it on that stream comes with the
-stream's next event, or with a backfill. A letter about a message has that message sent again. A processed letter runs nothing. The operator waits for the outcome, so nothing is left half done after a crash `[proposed]`.
+stream's next event, or with a backfill. A letter about a message has that message sent again. A processed letter runs nothing. The operator
+waits for the outcome, so nothing is left half done after a crash `[proposed]`.
 A replay of all the letters of a handler leaves out rejected facts, and says how many: each concerns a shredded subject, so an operator decides on
 each by itself `[proposed]`.
 
