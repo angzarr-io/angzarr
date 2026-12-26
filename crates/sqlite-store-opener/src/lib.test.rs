@@ -519,12 +519,13 @@ fn test_reading_an_existing_database_opens_it_read_only() {
 // (`<file>.pre-<applied level>-<UTC time>`); a store newer than the build,
 // and one from before the embedded store, are refused and left as they were.
 
-/// A store as an earlier build wrote one (migrations 1 to 4 applied, so 5
-/// is pending here), with two application streams beside its schema stream,
-/// closed so the file holds everything (its log empty).
-const BEFORE_0005: &[u8] = include_bytes!("../testdata/before-0005.db");
+/// A store as an earlier build wrote one (migrations 1 to 9 applied, so 10
+/// is pending here), noting the older format of its rows, with two application
+/// streams beside its schema stream, closed so the file holds everything (its
+/// log empty).
+const BEFORE_0010: &[u8] = include_bytes!("../testdata/before-0010.db");
 
-/// A store newer than this build: [`BEFORE_0005`] with a migration this
+/// A store newer than this build: one with migrations 1 to 4 and one that this
 /// build does not have (version 99) recorded as applied, added with
 /// Python's sqlite3 and closed (its log checkpointed and removed).
 const NEWER: &[u8] = include_bytes!("../testdata/newer.db");
@@ -595,7 +596,7 @@ fn seeded(home: &Home, path: &Path, bytes: &[u8]) {
 fn test_reading_a_store_with_a_migration_pending_migrates_it_and_reads_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    seeded(&home, &path, BEFORE_0005);
+    seeded(&home, &path, BEFORE_0010);
     let store = block_on(to_read(&home.opener(), &path))
         .expect("migrated, not refused")
         .expect("found");
@@ -611,14 +612,14 @@ fn test_reading_a_store_with_a_migration_pending_migrates_it_and_reads_it() {
 fn test_a_read_backs_a_pending_store_up_as_it_was_before_migrating_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    seeded(&home, &path, BEFORE_0005);
+    seeded(&home, &path, BEFORE_0010);
     block_on(to_read(&home.opener(), &path))
         .expect("migrated")
         .expect("found");
-    let backup = the_backup(&home, &path, 4);
+    let backup = the_backup(&home, &path, 9);
     assert_eq!(
         ledger(&home, &backup),
-        [1, 2, 3, 4],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
         "the store before migrating"
     );
 }
@@ -627,11 +628,11 @@ fn test_a_read_backs_a_pending_store_up_as_it_was_before_migrating_it() {
 fn test_a_write_backs_a_pending_store_up_before_migrating_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    seeded(&home, &path, BEFORE_0005);
+    seeded(&home, &path, BEFORE_0010);
     let store = block_on(to_write(&home.opener(), &path)).expect("migrated");
     assert_eq!(block_on(streams(&store)), 3);
-    let backup = the_backup(&home, &path, 4);
-    assert_eq!(ledger(&home, &backup), [1, 2, 3, 4]);
+    let backup = the_backup(&home, &path, 9);
+    assert_eq!(ledger(&home, &backup), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 }
 
 #[test]
@@ -813,9 +814,13 @@ fn test_a_check_that_cannot_run_fails_with_the_stores_error() {
 fn test_checking_an_older_store_migrates_nothing_and_backs_nothing_up() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    seeded(&home, &path, BEFORE_0005);
+    seeded(&home, &path, BEFORE_0010);
     assert_eq!(checked(&home, &path), Ok(Checked::Intact));
-    assert_eq!(ledger(&home, &path), [1, 2, 3, 4], "not migrated");
+    assert_eq!(
+        ledger(&home, &path),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "not migrated"
+    );
     assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
 }
 
