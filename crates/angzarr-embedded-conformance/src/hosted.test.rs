@@ -81,7 +81,7 @@ const HANGS: &str = "hangs";
 const NOW: Duration = Duration::from_secs(1_700_000_000);
 
 /// How long a platform waits for a stop.
-const TEN_SECONDS: Duration = Duration::from_secs(10);
+pub(crate) const TEN_SECONDS: Duration = Duration::from_secs(10);
 
 /// The App's store: the file's, failing what a step says.
 pub(crate) type Store = FaultyStore<SqliteStore>;
@@ -308,14 +308,19 @@ async fn store_on(
 }
 
 /// Waits until `holds`, or fails the scenario naming `what`.
-pub(crate) fn until(what: &str, mut holds: impl FnMut() -> bool) {
-    for _ in 0..SAFETY_NET.as_millis() {
+pub(crate) fn until(what: &str, holds: impl FnMut() -> bool) {
+    assert!(comes_within(SAFETY_NET, holds), "never happened: {what}");
+}
+
+/// Waits until `holds`, `net` at most: whether it does.
+pub(crate) fn comes_within(net: Duration, mut holds: impl FnMut() -> bool) -> bool {
+    for _ in 0..net.as_millis() {
         if holds() {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    panic!("never happened: {what}");
+    false
 }
 
 /// [`until`], a second passing on `clock` between two looks.
@@ -709,7 +714,7 @@ impl Running {
     /// [`Hosted::stops_its_clock`], of this run.
     fn stops_its_clock(&mut self) {
         if let Some(ticking) = self.ticking.take() {
-            self.block_on("the clock's stop", ticking.stops());
+            self.runtime.block_on(ticking.stops());
         }
     }
 

@@ -38,7 +38,7 @@ use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Streaming;
 
-use crate::tests::hosted::SAFETY_NET;
+use crate::tests::hosted::{SAFETY_NET, TEN_SECONDS};
 use crate::tests::policy::locked;
 use crate::tests::queries::Allowed;
 use crate::tests::world::Coordinator;
@@ -313,11 +313,11 @@ impl Subscription {
         sent
     }
 
-    /// The App's server stops, and the client reads on to the end: what it is told
+    /// The App's server stops, as a host stops it within ten seconds, and the client reads on to the end: what it is told
     /// last. `runs` is what the server runs on.
     pub(crate) fn stopped(self, runs: &crate::tests::hosted::Running) -> tonic::Status {
         let Subscription { served, mut told } = self;
-        let stopping = runs.begin(served.shutdown());
+        let stopping = runs.begin(served.shutdown_within(TEN_SECONDS));
         let last = runs.block_on("the subscription", async {
             loop {
                 match told.message().await {

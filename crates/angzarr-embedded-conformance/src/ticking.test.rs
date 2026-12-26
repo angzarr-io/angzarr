@@ -2,6 +2,7 @@
 //! run and stopped as a host does it, on the scenario's time, and seen at each of
 //! its looks, so that a step moves the time and goes on once the clock has looked.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,8 +26,36 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::tests::clock::ManualClock;
-use crate::tests::hosted::{until, Store};
+use crate::tests::hosted::{comes_within, Store, SAFETY_NET};
 use crate::tests::policy::locked;
+
+/// Whether the clock was waited for in vain in this run of the tier.
+static IN_VAIN: AtomicBool = AtomicBool::new(false);
+
+/// How long a wait for the clock lasts before it fails the scenario: the runner's
+/// [`SAFETY_NET`], until one lasted that long. The run fails then, and a clock that
+/// does not wake or does not stop would hold up each scenario after it as long: many
+/// minutes together, which whoever runs the tier takes for a run that hangs.
+fn net() -> Duration {
+    match IN_VAIN.load(Ordering::SeqCst) {
+        true => Duration::from_secs(1),
+        false => SAFETY_NET,
+    }
+}
+
+/// Fails the scenario: `what` was waited for in vain.
+#[track_caller]
+fn in_vain(what: &str) -> ! {
+    IN_VAIN.store(true, Ordering::SeqCst);
+    panic!("never happened: {what}")
+}
+
+#[track_caller]
+fn until(what: &str, holds: impl FnMut() -> bool) {
+    if !comes_within(net(), holds) {
+        in_vain(what);
+    }
+}
 
 /// The clock, on its task.
 pub(crate) struct Ticking {
@@ -242,6 +271,8 @@ impl Ticking {
     /// The host's stop of it.
     pub(crate) async fn stops(self) {
         self.stop.fire();
-        self.task.await.expect("the clock ends");
+        let ended = tokio::time::timeout(net(), self.task).await;
+        let ended = ended.unwrap_or_else(|_| in_vain("the scheduler's clock stops"));
+        ended.expect("the clock does not panic");
     }
 }
