@@ -18,7 +18,7 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 
 | Family | Crates | What it is |
 |--------|--------|------------|
-| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordination`, `-coordinator*`, `-reads`, `-yaml`, `-store-transfer`, `-scenario-tags` | the wire contract, the storage and bus ports and their adapters (NATS JetStream, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries, and the spec tiers' scenario tags (test-only) |
+| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordination`, `-coordinator*`, `-reads`, `-yaml`, `-store-transfer`, `-scenario-tags` | the wire contract, the storage and bus ports and their adapters (NATS, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries, and the spec tiers' scenario tags (test-only) |
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
 | build | `angzarr-build`, `angzarr-codegen`, `angzarr-build-*-app` | build-script helpers, the generator core, and the fixture apps generated and run against the tree |
@@ -83,7 +83,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of three crates, run |
 | `archlint` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams |
-| `angzarr-bus-nats` | the NATS JetStream adapter: the publish side and an event hub's feed (native only) |
+| `angzarr-bus-nats` | the NATS adapter: the command bus, and over JetStream the publish side and an event hub's feed (native only) |
 <!-- END licences.sh -->
 
 ## Building

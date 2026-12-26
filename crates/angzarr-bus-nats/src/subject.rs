@@ -2,6 +2,9 @@
 //! subject per stream, so an aggregate's subjects are `<prefix>.<aggregate>.>` and JetStream
 //! keeps a stream's messages in its order.
 //!
+//! On the command bus the call's name follows, `<prefix>.<aggregate>.<edition>.<root>.<call>`,
+//! under a prefix of its own (`commands.rs`).
+//!
 //! Each token is reversible, so a delivery names its stream from its subject
 //! alone:
 //!
@@ -30,6 +33,22 @@ pub(crate) fn of(prefix: &str, stream: &Cover) -> String {
 /// Every subject of `aggregate`'s streams under `prefix`.
 pub(crate) fn of_aggregate(prefix: &str, aggregate: &str) -> String {
     format!("{prefix}.{}.>", text(aggregate))
+}
+
+/// The subject of the call whose gRPC path is `path`, for `stream`, on the
+/// command bus under `prefix`.
+pub(crate) fn of_call(prefix: &str, stream: &Cover, path: &str) -> String {
+    format!("{}.{}", of(prefix, stream), call(path))
+}
+
+/// The subjects of every call for `stream` under `prefix`.
+pub(crate) fn of_calls(prefix: &str, stream: &Cover) -> String {
+    format!("{}.*", of(prefix, stream))
+}
+
+/// The name in its service of the call whose gRPC path is `path`.
+pub(crate) fn call(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The stream `subject` names under `prefix`; `None` for a subject this

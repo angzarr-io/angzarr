@@ -1,8 +1,81 @@
-//! angzarr's NATS JetStream adapter: the publish side ([`Publish`]) and the
-//! feed that tells an event handler's hub of another process's events
-//! ([`DurableFeed`], opened by [`NatsTransport::feed`]).
+//! angzarr over NATS. An aggregate has two buses there:
+//! - its **command bus** in ([`CommandSender`], [`CommandReceiver`]): a command
+//!   or a fact is carried to the process that has the stream, and its answer
+//!   back. NATS keeps neither;
+//! - its **event bus** out, over JetStream: the publish side ([`Publish`]) and
+//!   the feed that tells an event handler's hub of another process's events
+//!   ([`DurableFeed`], opened by [`NatsTransport::feed`]).
+//!
 //! Native only: an application wires it in; `angzarr-embedded`'s core does
-//! not depend on it, and stays wasm-clean.
+//! not depend on it, and stays wasm-clean. The host connects to the server, runs
+//! what is to be run and gives the time.
+//!
+//! # The command bus
+//!
+//! The program that sends registers the aggregate as elsewhere:
+//!
+//! ```
+//! # use std::sync::Arc;
+//! # use angzarr_embedded::{Misconfigured, Registry, Remote, Time};
+//! use angzarr_bus_nats::CommandSender;
+//!
+//! # fn registered(nats: async_nats::Client, time: Arc<dyn Time>) -> Result<Registry, Misconfigured> {
+//! let mut registry = Registry::new();
+//! registry.remote("run", Remote::new(CommandSender::new(nats, time)))?;
+//! # Ok(registry)
+//! # }
+//! ```
+//!
+//! The one that has the streams listens for its whole aggregate, or for each
+//! stream that it holds, and runs what it is given on a task of its own. `app`
+//! is its `Arc<App>`, `stop` whatever ends when the program is to stop:
+//!
+//! ```
+//! # use std::future::Future;
+//! # use angzarr_bus_nats::NatsError;
+//! # use angzarr_embedded::{CommandHandlerCoordinatorService, v1::Cover};
+//! use angzarr_bus_nats::CommandReceiver;
+//!
+//! # async fn received(
+//! #     nats: async_nats::Client,
+//! #     app: impl CommandHandlerCoordinatorService + 'static,
+//! #     run: Cover,
+//! #     stop: impl Future<Output = ()> + Send + 'static,
+//! # ) -> Result<(), NatsError> {
+//! let receiver = CommandReceiver::new(nats, app);
+//! let commands = receiver.stream(&run).await?;
+//! let serving = tokio::spawn(commands.serve(stop));
+//! # let _ended = serving.await;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! What a caller is told of each failure is [`CommandSender`]'s table.
+//!
+//! **Which one receiver.** Receivers of one stream share it: the server gives
+//! each message to one of them, whichever. So while two programs hold one
+//! stream's store in turn, the new one listens once the old one has stopped.
+//!
+//! **Who may send.** The command bus asks for no credential of its own: whoever
+//! may publish on a stream's subjects may command that stream, under any
+//! provenance. The server's permissions are its only gate, and hold because a
+//! message that names another stream than its subject is refused. The subject is
+//! `angzarr-commands.<aggregate>.<edition>.<root>.<call>`: `~` before the
+//! aggregate's name (each byte but a letter, a digit or `-` as `_` and two
+//! lowercase hex digits), `_` for no edition, `~` before the root's lowercase
+//! hex, and `Handle`, `HandleSync`, `Record` or `RecordSync`. A connection needs:
+//! - **to send**: to publish on `angzarr-commands.~seat.>`, or on
+//!   `angzarr-commands.~seat._.~<root>.*` for one stream; and to subscribe to its
+//!   inbox, `_INBOX.>`. Give each connection an inbox prefix of its own
+//!   (`ConnectOptions::custom_inbox_prefix`), or one reads another's answers;
+//! - **to receive**: to subscribe to the same subjects, in the queue `angzarr`;
+//!   and to publish its answers: `allow_responses`, its `expires` (two minutes
+//!   unless it is set) longer than a call may take.
+//!
+//! **Size.** The server's `max_payload`, 1 MiB unless its host raises it, holds
+//! for a message and for its answer.
+//!
+//! # The event bus
 //!
 //! **Positions are angzarr's, never the broker's.** Where a handler is in a
 //! stream is its own position, kept with it. A durable consumer remembers only
@@ -33,7 +106,7 @@
 //! [`TERMINATED`], naming its subject (`subject`) and the JetStream stream
 //! (`stream`).
 //!
-//! # What a handler can miss
+//! ## What a handler can miss
 //!
 //! The stream keeps a message for [`Settings::max_age`], an hour by default,
 //! whether or not every consumer has had it. One that goes first is never told
@@ -51,21 +124,30 @@
 //!
 //! # Dependencies
 //!
+//! - `angzarr-proto-transport-distributed`: `CommandHandlerCoordinatorService`,
+//!   which the command bus is asked by and calls, and its messages;
+//!   `angzarr-proto-status`: how an error crosses, as over gRPC;
+//!   `angzarr-coordinator-base`: this crate's errors as coded ones.
+//! - `tonic` (its codegen alone, no transport): the status in which
+//!   `angzarr-proto-status` has an error.
 //! - `async-nats`, NATS's official Rust client (owner ruling 2026-12-09:
 //!   JetStream is embedded's bus), on its `jetstream` feature, TLS by
 //!   `ring`.
 //! - `tokio` (`sync`): the feed's lock over the consumer's messages;
 //!   async-nats runs on tokio already.
-//! - `futures-util`: `StreamExt::next` over the consumer's messages, which
-//!   async-nats yields as a `futures` stream.
-//! - `prost`: an event page's protobuf bytes, the message payload.
+//! - `futures-util`: `StreamExt::next` over the messages that async-nats
+//!   yields as a `futures` stream, and the calls that a receiver has under way.
+//! - `prost`: the protobuf bytes of what a message carries.
 //! - `tracing` (the workspace's): a message on the feed's subjects that it
 //!   cannot read is terminated with no caller to answer, so the
 //!   termination is a `tracing` event under [`TERMINATED`], for whatever
 //!   subscriber the application installs (none, no output).
 
+mod commands;
 mod durable;
 mod error;
+mod receiver;
+mod sender;
 mod subject;
 
 use std::time::Duration;
@@ -81,6 +163,8 @@ use prost::Message as _;
 
 pub use durable::{DurableFeed, Ticket};
 pub use error::NatsError;
+pub use receiver::{CommandReceiver, Commands};
+pub use sender::CommandSender;
 
 /// This crate's en-US messages, its name first: what an edge's catalog
 /// embeds to render its diagnostics.

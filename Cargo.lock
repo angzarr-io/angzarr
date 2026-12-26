@@ -176,15 +176,19 @@ name = "angzarr-bus-nats"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus",
+ "angzarr-coordinator-base",
  "angzarr-embedded",
  "angzarr-ports",
  "angzarr-proto",
+ "angzarr-proto-status",
+ "angzarr-proto-transport-distributed",
  "async-nats",
  "coded-diagnostic",
  "futures-util",
  "prost",
  "test-dir",
  "tokio",
+ "tonic",
  "tracing",
 ]
 

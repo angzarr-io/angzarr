@@ -3,7 +3,7 @@ name = "angzarr-bus-nats"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "angzarr's NATS JetStream adapter: the publish side, and the feed that tells an event handler's hub of another process's events, native only"
+description = "angzarr's NATS adapter: the command bus, which carries a command or a fact to another process and its answer back, and over JetStream the publish side and the feed that tells an event handler's hub of another process's events, native only"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
@@ -15,12 +15,16 @@ publish = false
 # Each dependency's reason is in the crate's docs (src/lib.rs, "Dependencies").
 [dependencies]
 angzarr-bus = { path = "../angzarr-bus" }
+angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 angzarr-proto = { path = "../angzarr-proto" }
+angzarr-proto-status = { path = "../angzarr-proto-status" }
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 coded-diagnostic = { workspace = true }
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 prost = "0.14"
 tokio = { version = "1", features = ["sync"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen"] }
 tracing = { workspace = true }
 
 [build-dependencies]
