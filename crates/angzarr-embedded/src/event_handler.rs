@@ -22,7 +22,8 @@
 //!   the stream, and whoever has it looked at again is told so. A caller's own
 //!   deadline ends his wait alone.
 //! - **While the store takes no writes** (`UNWRITABLE`) no step begins
-//!   ([`EventHandler::paused_by`]).
+//!   ([`EventHandler::paused_by`]), and one that it kept from being saved is
+//!   made again as soon as it takes them.
 //!
 //! One event a call, whatever the handler declares.
 
@@ -32,7 +33,7 @@ use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, St
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{tombstone, BoxFuture, FailedEvent, Purge, Write};
-use angzarr_proto::v1::{ComponentKind, Cover, EventPage};
+use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
 use angzarr_router::cpb::ProjectResponse;
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
@@ -164,6 +165,31 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                 return Err(StoreError::unwritable(cause));
             }
             conditions.changed(seen).await;
+        }
+    }
+
+    /// Whether the store's medium refused what a step met `error` at, and still
+    /// does ([`Self::paused_by`]).
+    fn refused(&self, error: &CodedError) -> bool {
+        let unwritable = crate::v1::RuntimeCondition::Unwritable;
+        let refuses = |conditions: &RuntimeConditions| conditions.holds(unwritable);
+        error.key == AngzarrReason::StoreUnavailable.as_str_name()
+            && self.unwritable.as_ref().is_some_and(refuses)
+    }
+
+    /// The step on `page`, which its store's medium refused to save, made again
+    /// with the first write that lands, whoever makes it, and not at its next
+    /// delay. What was refused may have landed: the position says.
+    async fn once_writable(
+        &self,
+        book: &Book,
+        page: &EventPage,
+        (error, tries): (CodedError, u32),
+    ) -> Handled<Answered> {
+        self.held(&book.stream, Some(page.plain_sequence()), &error, tries);
+        match self.writable().await {
+            Ok(()) => Handled::Moved,
+            Err(stopped) => Handled::Away(self.coded(&stopped), 1),
         }
     }
 
@@ -376,9 +402,14 @@ impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
                 return Handled::Moved;
             };
             book.begun();
-            match self.held_by_a_call(&book, page) {
-                Some(held) => held,
-                None => self.stepped(&book, page).await,
+            if let Some(held) = self.held_by_a_call(&book, page) {
+                return held;
+            }
+            match self.stepped(&book, page).await {
+                Handled::Away(error, tries) if self.refused(&error) => {
+                    self.once_writable(&book, page, (error, tries)).await
+                }
+                handled => handled,
             }
         })
     }
