@@ -8,7 +8,7 @@ use crate::toys::Declares as _;
 use crate::v1::Snapshot;
 use crate::{pack, Misconfigured, Registry, Upcaster};
 
-use crate::toys::{account, registry, shelf, Account};
+use crate::toys::{account, cover, registry, shelf, Account};
 
 #[test]
 fn registration_fills_the_state_descriptor_from_the_generated_impl() {
@@ -622,21 +622,24 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
         rules_version: rules.to_string(),
     };
     let restored = snapshot(pack(&account::AccountState::default()), "v2");
-    assert!(registry.snapshot_usable("account", &restored), "typed");
+    assert!(
+        registry.snapshot_usable(&cover("account", 1), &restored),
+        "typed"
+    );
     let hello = crate::Any {
         type_url: "/toy.hello.v1.State".to_string(),
         value: Default::default(),
     };
     assert!(
-        registry.snapshot_usable("hello", &snapshot(hello.clone(), "h1")),
+        registry.snapshot_usable(&cover("hello", 1), &snapshot(hello.clone(), "h1")),
         "hand-written, under the catalog's rules"
     );
     assert!(
-        !registry.snapshot_usable("hello", &snapshot(hello.clone(), "h2")),
+        !registry.snapshot_usable(&cover("hello", 1), &snapshot(hello.clone(), "h2")),
         "hand-written, another rules version"
     );
     assert!(
-        !registry.snapshot_usable("bank", &snapshot(hello, "h1")),
+        !registry.snapshot_usable(&cover("bank", 1), &snapshot(hello, "h1")),
         "remote"
     );
 }

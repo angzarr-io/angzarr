@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use angzarr_ports::Codec;
-use angzarr_proto::v1::ComponentDescriptor;
+use angzarr_proto::v1::{ComponentDescriptor, Cover};
 use angzarr_proto::v1::{ComponentKind, ReactorDescriptor, RefusedCommand};
 use angzarr_proto_transport_distributed::v1::{
     CommandHandlerCoordinatorService, StreamAdminService,
@@ -32,9 +32,11 @@ use angzarr_router::cpb::{
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 
-use super::aggregate::{Aggregate, State};
+use super::aggregate::{restored, Aggregate};
 use super::catalog::{aggregate_of, Catalog, Description};
+use super::error::PayloadError;
 use super::hatch::Projector;
+use super::log;
 use super::markup::{self, AsyncProjector};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
@@ -47,11 +49,13 @@ use super::upcast_rules::UpcasterDescription;
 struct Typed {
     /// Every fresh `D::State`: a `Factory<D::State>`, boxed.
     fresh: Box<dyn AnyType + Send + Sync>,
-    /// Whether a snapshot's state, of the anchor's type, is one a fresh
-    /// `D::State` restores ([`State::restore`]): a state that takes no
-    /// snapshots restores none.
-    restores: Box<dyn Fn(&angzarr_proto::Any) -> bool + Send + Sync>,
+    /// Why a fresh `D::State` does not restore a snapshot's state, if it does
+    /// not ([`restored`]): a state that takes no snapshots restores none.
+    restores: Box<Restores>,
 }
+
+/// Why a snapshot's state is not restored, if it is not.
+type Restores = dyn Fn(&angzarr_proto::Any) -> Result<(), PayloadError> + Send + Sync;
 
 /// A factory of `S`.
 type Factory<S> = Arc<dyn Fn() -> S + Send + Sync>;
@@ -276,13 +280,7 @@ impl Registry {
         self.catalog.list_aggregate(descriptor, current, upcaster)?;
         let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
-        let restores = move |any: &angzarr_proto::Any| {
-            use prost::Message;
-            let anchor = <<D::State as State>::Anchor as prost::Name>::full_name();
-            super::payload::type_name(&any.type_url) == anchor
-                && <D::State as State>::Anchor::decode(any.value.clone())
-                    .is_ok_and(|wire| probe().restore(wire).is_ok())
-        };
+        let restores = move |any: &angzarr_proto::Any| restored(probe(), any).map(drop);
         let handler = Handler {
             dispatch: Box::new(route::Offering(handlers(table))),
             typed: Some(Typed {
@@ -659,29 +657,32 @@ impl Registry {
         Ok(self)
     }
 
-    /// Whether a load of an `aggregate` stream may start from `snapshot`
+    /// Whether a load of `stream` may start from its `snapshot`
     /// (docs/design/snapshots.md section 3): the catalog's rules (its
     /// state type and rules version, [`Catalog::snapshot_usable`]), and,
     /// for a typed aggregate, its state restores it ([`State::restore`]), so
     /// a snapshot its state does not restore (a state that takes no
-    /// snapshots restores none) is not offered: the stream is replayed from
-    /// its first event. Any other aggregate listed here (one a hand-written
+    /// snapshots restores none) is logged ([`log::snapshot_unread`]) and not
+    /// offered: the stream is replayed from its first event. Any other aggregate listed here (one a hand-written
     /// handler takes, in this process or a child's) is held to the
     /// catalog's rules alone; one not listed here (a remote aggregate, an
     /// unknown one) has no usable snapshot.
     pub(crate) fn snapshot_usable(
         &self,
-        aggregate: &str,
+        stream: &Cover,
         snapshot: &angzarr_proto::v1::Snapshot,
     ) -> bool {
-        let restores = || match self.handlers.get(aggregate).and_then(|h| h.typed.as_ref()) {
-            Some(typed) => snapshot
-                .state
-                .as_ref()
-                .is_some_and(|any| (typed.restores)(any)),
-            None => true,
-        };
-        self.catalog.snapshot_usable(aggregate, snapshot) && restores()
+        let handler = self.handlers.get(&stream.aggregate);
+        let typed = handler.and_then(|handler| handler.typed.as_ref());
+        if !(self.catalog).snapshot_usable(&stream.aggregate, snapshot) {
+            return false;
+        }
+        let read = (typed.zip(snapshot.state.as_ref())).map(|(typed, any)| (typed.restores)(any));
+        let unread = read.and_then(Result::err);
+        if let Some(why) = &unread {
+            log::snapshot_unread(stream, why);
+        }
+        unread.is_none()
     }
 
     /// A fresh `D` state: the factory `D` was registered with, else

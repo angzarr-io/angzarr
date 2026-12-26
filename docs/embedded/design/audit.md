@@ -355,8 +355,8 @@ store, business-blind like angzarr's: they see covers, pages and the
 registry. There is no service and nothing is sent.
 
 **The load.** The newest snapshot, if usable (its state's type is the
-registered state's and its rules version compatible with the registered
-one, [Snapshots](#snapshots); otherwise it is not offered and the stream
+registered state's and its rules version the very one registered,
+[Snapshots](#snapshots); otherwise it is not offered and the stream
 is replayed from 0, never migrated), then the events after it to the head.
 
 **The conflict modes** (decision 14.122; angzarr's `pipeline.md` §5). A
@@ -1144,10 +1144,8 @@ step, nothing landing. A state that offers none has none written. `Stream::snaps
 one from a stream run in memory, for the application to write. On
 load the coordinator uses it only if `Catalog::snapshot_usable` (the
 state's type, by the full name its type URL ends in, is the registered
-state's, decision 14.101; and its rules version passes types.proto's
-default rule against the registered version: one leading `v` or `V`
-stripped from each, equal SemVer major and minor, or, when either is not
-SemVer, the versions equal as recorded), a typed aggregate's state restores
+state's, decision 14.101; and its rules version is the registered one, to
+the letter, ruling 249), a typed aggregate's state restores
 it (`Registry::snapshot_usable`: a state that takes no snapshots restores
 none) and its sequence is below the head (one at or past it claims events
 the stream does not hold: a purge left it, or it was written ahead of
@@ -1551,8 +1549,9 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   command whose expected sequence is not the head is answered ABORTED
   `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` before business code; the rules version and
   state type an answer reports (stamped in full, refused when not the
-  registered one); snapshots (one under an incompatible rules version or
-  another state type is not offered, one at or past the head is not used).
+  registered one); snapshots (one under another rules version or
+  another state type is not offered, one at or past the head is not used,
+  one that cannot be read is logged and not used).
 - **aggregate.test.rs**: ingest reads a read-only context; a fact is never
   refused and is stamped at the head; decide reads the rules version,
   stream, instant and ids.

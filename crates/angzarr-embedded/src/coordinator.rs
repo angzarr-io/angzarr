@@ -10,8 +10,8 @@
 //! owns the business rules (docs/design/pipeline.md §2):
 //!
 //! 3. [`deduplicate`]: **load the stream first** (the newest usable
-//!    snapshot, of the registered state type and its rules version
-//!    compatible with the registered one,
+//!    snapshot, of the registered state type and made under the
+//!    registered rules version,
 //!    [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable), and that
 //!    its state restores (the registry's check), below
 //!    the head, then the events after it),
@@ -53,7 +53,7 @@ use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::Deadline;
 
-use angzarr_ports::{tombstone, Message};
+use angzarr_ports::{tombstone, Message, StoreError};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::{
@@ -341,7 +341,7 @@ pub(crate) async fn read<S: Store>(
     command: &Identified,
 ) -> Result<Loaded, KernelError> {
     let current = upcast(registry, command).await;
-    let usable = |s: &Snapshot| registry.snapshot_usable(command.aggregate(), s);
+    let usable = |s: &Snapshot| registry.snapshot_usable(command.cover(), s);
     let snapshotted = registry.catalog().snapshotted(command.aggregate());
     let (history, head) = read_history(port, command.cover(), snapshotted, usable).await?;
     Ok(Loaded {
@@ -358,7 +358,8 @@ pub(crate) async fn read<S: Store>(
 /// neither the cache nor the store is asked, and its stream is read from
 /// its first event. A snapshot
 /// at or past the head is not usable: the stream is read from 0, and the
-/// cache forgets it. A usable snapshot the store answered is kept in the
+/// cache forgets it. One that the store cannot read is logged and is none.
+/// A usable snapshot the store answered is kept in the
 /// cache (filled on demand, decision 14.166).
 pub(crate) async fn read_history<S: Store>(
     port: &mut StorePort<'_, S>,
@@ -371,8 +372,13 @@ pub(crate) async fn read_history<S: Store>(
         Some(cached) => Some(cached),
         None if !snapshotted => None,
         None => {
-            let stored = port.read_snapshot(stream).await;
-            let stored = stored.map_err(KernelError::Store)?.filter(|s| usable(s));
+            let stored = match port.read_snapshot(stream).await {
+                Err(unread @ StoreError::Unreadable { .. }) => {
+                    log::snapshot_unread(stream, &unread);
+                    None
+                }
+                read => read.map_err(KernelError::Store)?.filter(|s| usable(s)),
+            };
             let stored = stored.map(|s| (s.plain_sequence(), s));
             if let Some((at, stored)) = &stored {
                 port.keep_state(stream, Some(stored), Some(*at));

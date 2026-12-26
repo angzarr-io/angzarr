@@ -1,9 +1,11 @@
 //! What the kernel knows of an aggregate's types: its state and how its events
 //! fold into it.
 
+use angzarr_proto::Any;
 use coded_diagnostic::Diagnostic;
 
-use super::payload::Payload;
+use super::error::PayloadError;
+use super::payload::{type_name, Payload};
 use angzarr_router::PageContext;
 
 /// An aggregate's state: a domain type, registered as its component's anchor
@@ -43,8 +45,8 @@ pub trait State: Default + Clone + Send + 'static {
     /// builds a fresh instance, then restores it. A wire value need not be
     /// a valid state (a required field absent, an enum value the aggregate
     /// does not define, a broken invariant), so a restore may refuse it: a
-    /// snapshot the state refuses is not offered (docs/design/snapshots.md
-    /// section 3), and the load replays the stream from its first event.
+    /// snapshot the state refuses is logged and not offered
+    /// (docs/design/snapshots.md section 3), and the load replays the stream from its first event.
     /// The default refuses every snapshot ([`NotSnapshotted`]), so a state
     /// that takes none always replays. ([`Stream::resume`](super::Stream::resume),
     /// handed a snapshot directly, reports a refusal as the snapshot
@@ -53,6 +55,27 @@ pub trait State: Default + Clone + Send + 'static {
         Err(coded_diagnostic::Report::of(&NotSnapshotted::of::<
             Self::Anchor,
         >()))
+    }
+}
+
+/// `fresh` [restored](State::restore) from `any`, a snapshot's state.
+pub(crate) fn restored<S: State>(mut fresh: S, any: &Any) -> Result<S, PayloadError> {
+    use prost::{Message, Name};
+    let type_url = || any.type_url.clone();
+    if type_name(&any.type_url) != S::Anchor::full_name() {
+        let type_url = type_url();
+        return Err(PayloadError::UnknownType { type_url });
+    }
+    let anchor = S::Anchor::decode(any.value.clone()).map_err(|error| PayloadError::Decode {
+        type_url: type_url(),
+        error,
+    })?;
+    match fresh.restore(anchor) {
+        Ok(()) => Ok(fresh),
+        Err(reason) => Err(PayloadError::Invalid {
+            type_url: type_url(),
+            reason,
+        }),
     }
 }
 

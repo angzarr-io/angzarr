@@ -5,13 +5,12 @@ use angzarr_ports::tombstone;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventPage, FactOrigin, Snapshot, Uuid};
 use coded_diagnostic::Report;
-use prost::{Message, Name};
 use prost_types::Timestamp;
 
-use super::aggregate::{Aggregate, State};
+use super::aggregate::{restored, Aggregate, State};
 use super::check::{known_edition, Malformed};
-use super::error::{unreadable, KernelError, PayloadError, ReplayError};
-use super::payload::{pack, type_name, Payload};
+use super::error::{unreadable, KernelError, ReplayError};
+use super::payload::{pack, Payload};
 use super::registry::Registry;
 use angzarr_router::PageContext;
 
@@ -444,28 +443,8 @@ impl<D: Aggregate> Stream<D> {
     ) -> Result<Stream<D>, KernelError> {
         Self::check_aggregate(&cover)?;
         let any = snapshot.state.clone().unwrap_or_default();
-        let state = if type_name(&any.type_url) == <D::State as State>::Anchor::full_name() {
-            <D::State as State>::Anchor::decode(any.value.clone())
-                .map_err(|error| PayloadError::Decode {
-                    type_url: any.type_url.clone(),
-                    error,
-                })
-                .and_then(|wire| {
-                    let mut state = registry.fresh::<D>();
-                    state
-                        .restore(wire)
-                        .map(|()| state)
-                        .map_err(|reason| PayloadError::Invalid {
-                            type_url: any.type_url.clone(),
-                            reason,
-                        })
-                })
-        } else {
-            Err(PayloadError::UnknownType {
-                type_url: any.type_url.clone(),
-            })
-        }
-        .map_err(|e| unreadable(&cover, snapshot.plain_sequence(), Report::of(&e)))?;
+        let state = restored(registry.fresh::<D>(), &any)
+            .map_err(|e| unreadable(&cover, snapshot.plain_sequence(), Report::of(&e)))?;
         let mut stream = Stream {
             cover,
             first: snapshot.plain_sequence() + 1,

@@ -59,6 +59,12 @@
 //!   the store's refusal: its code ([`REASON`]) and its code and args
 //!   ([`ERROR`]).
 //!
+//! - a snapshot that could not be read, its bytes damaged or its state one
+//!   that the aggregate refuses, so that the stream is read from its events
+//!   (AGG-STATE-002): at warn under [`STORE`], naming the stream ([`STREAM`])
+//!   and why: the code ([`REASON`]) and its code and args ([`ERROR`]). One of
+//!   another rules version or state type is not used either, and is not told.
+//!
 //! - what an event handler tells of an event that failed
 //!   (`angzarr_bus::Report`), whatever the host's report callback does with
 //!   it: under [`BUS`], naming the handler ([`SUBSCRIPTION`]), the failure's
@@ -375,6 +381,18 @@ pub(crate) fn snapshot_left_out(stream: &Cover, refused: &StoreError) {
         reason = %refused.code(),
         error = %refused,
         "a snapshot too large for the store is left out",
+    );
+}
+
+/// The stored snapshot of `stream` that could not be read, for `why`: the
+/// stream is read from its events.
+pub(crate) fn snapshot_unread(stream: &Cover, why: &dyn Diagnostic) {
+    tracing::warn!(
+        target: STORE,
+        stream = %cover_text(stream),
+        reason = %why.code(),
+        error = %why,
+        "a snapshot could not be read, and the events are read in its place",
     );
 }
 

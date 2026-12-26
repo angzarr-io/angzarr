@@ -281,60 +281,6 @@ pub(crate) fn aggregate_of(descriptor: &ComponentDescriptor) -> Option<&str> {
     }
 }
 
-/// types.proto's default snapshot compatibility rule: strip ONE leading
-/// "v" or "V" from each version; if both then parse as SemVer 2.0.0, their
-/// major and minor numbers are equal (patch, pre-release and build
-/// metadata ignored); otherwise the versions, as recorded, are equal.
-pub(crate) fn compatible(snapshot: &str, registered: &str) -> bool {
-    let stripped = |v: &str| v.strip_prefix(['v', 'V']).unwrap_or(v).to_string();
-    match (
-        major_minor(&stripped(snapshot)),
-        major_minor(&stripped(registered)),
-    ) {
-        (Some(a), Some(b)) => a == b,
-        _ => snapshot == registered,
-    }
-}
-
-/// `version`'s major and minor numbers, if it is a SemVer 2.0.0 version:
-/// `MAJOR.MINOR.PATCH`, each a number with no leading zero, then an
-/// optional `-` pre-release and an optional `+` build, each of
-/// dot-separated non-empty `[0-9A-Za-z-]` identifiers (a numeric
-/// pre-release identifier with no leading zero).
-fn major_minor(version: &str) -> Option<(u64, u64)> {
-    let (rest, build) = match version.split_once('+') {
-        Some((rest, build)) => (rest, Some(build)),
-        None => (version, None),
-    };
-    let (core, pre) = match rest.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (rest, None),
-    };
-    let identifier =
-        |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    let numeric = |n: &str| {
-        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && (n == "0" || !n.starts_with('0'))
-    };
-    if let Some(build) = build {
-        if !build.split('.').all(identifier) {
-            return None;
-        }
-    }
-    if let Some(pre) = pre {
-        let valid =
-            |id: &str| identifier(id) && (!id.bytes().all(|b| b.is_ascii_digit()) || numeric(id));
-        if !pre.split('.').all(valid) {
-            return None;
-        }
-    }
-    let mut parts = core.split('.');
-    let (major, minor, patch) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() || ![major, minor, patch].into_iter().all(numeric) {
-        return None;
-    }
-    Some((major.parse().ok()?, minor.parse().ok()?))
-}
-
 /// Every component an application runs, by name, as its descriptor
 /// describes it: its aggregates (handled here, or by a coordinator elsewhere),
 /// its readers (policies, reactors and projectors).
@@ -802,8 +748,9 @@ impl Catalog {
 
     /// Whether a load may start from `snapshot` of an `aggregate` stream
     /// (docs/design/snapshots.md §3): its state's type, by the name its
-    /// type URL ends in, is the registered state's (decision 14.101), and its rules version passes the default
-    /// compatibility rule against the registered one ([`compatible`]). A
+    /// type URL ends in, is the registered state's (decision 14.101), and its rules version is the very one
+    /// registered: any other build may work the state out differently
+    /// (ruling 249), so versions are never compared. A
     /// snapshot that fails is not offered: the stream is replayed from its
     /// events, never migrated. None of an aggregate declaring no state is
     /// usable (decision 14.170).
@@ -812,7 +759,7 @@ impl Catalog {
             return false;
         };
         let described = listed.described();
-        compatible(&snapshot.rules_version, &described.rules_version)
+        snapshot.rules_version == described.rules_version
             && snapshot
                 .state
                 .as_ref()
