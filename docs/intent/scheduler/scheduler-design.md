@@ -21,18 +21,29 @@ feature files, as `@SCHED-...`. What `[proposed]`, `[open]`, `[inferred]` and *(
 
 ## What the author does
 1. **The aggregate puts the deadline in its own event**, worked out from the time its command was accepted.
-2. **A policy** that follows the aggregate answers that event with `ArmAlarm`, and the event that settles the matter
-   with `CancelAlarm`.
+2. **A policy** that follows the aggregate sets the alarm at that event, and cancels it at the event that settles the matter.
+   The package has one function for each. It is given the target once, and makes from it both the scheduler's stream and the
+   message (`ArmAlarm`, `CancelAlarm`), so the two cannot disagree.
 3. **The aggregate takes the fact** `RecordAlarm`, and compares it with its own state:
 
 ```python
+PAYMENT = "payment"                                 # the alarm's name, written once
+
+# in the policy
+alarm(order, PAYMENT, event.pay_by)
+cancel_alarm(order, PAYMENT)
+
+# in the aggregate
 def record_alarm(self, fact: RecordAlarm, state: OrderState):
-    if state.awaiting_payment and fact.alarm_id == "payment" and fact.at == state.pay_by:
+    if state.awaiting_payment and fact.alarm_id == PAYMENT and fact.at == state.pay_by:
         return [OrderCancelled()]
     return []                                       # an old alarm: nothing is recorded
 ```
 
 `OrderCancelled` is also emitted by a command or a fact of the order's own, since `RecordAlarm` names no events (Code generation).
+
+**The name is a constant** that the policy and the aggregate share. Written twice, one misspelling would let the alarm fire and
+never be recognised.
 
 **The comparison is always needed**, since a cancel or a move can cross a firing. Without it, an order that was given
 more time would be cancelled by the alarm for the old deadline.
