@@ -380,8 +380,8 @@ async fn blocking<T: Send + 'static>(
     spawn: &dyn Spawn,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, HostError> {
-    let ended = crate::spawn::spawned(spawn, async move { work() }).ended();
-    ended.await.ok_or(HostError::RuntimeGone)
+    let mut work = crate::spawn::spawned(spawn, async move { work() });
+    work.ended().await.ok_or(HostError::RuntimeGone)
 }
 
 /// `error`, once `host`'s children are stopped.

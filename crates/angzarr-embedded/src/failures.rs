@@ -4,14 +4,16 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{Cover, EventPage};
 
+use crate::event_handler::Answered;
 use crate::event_handlers::Runs;
+use crate::sync::Listening;
 
 /// What a runtime holds about its components in memory, never in its
 /// store (decision 14.165), so a restart starts with an empty one: which event
-/// handlers run on tasks of their own, and which calls of business logic were
-/// given up and still run.
+/// handlers run on tasks of their own, which calls of business logic were given
+/// up and still run, and which synchronous calls listen for their answers.
 ///
 /// One per store, shared by every kernel the application builds over that
 /// store ([`Kernel::remember_in`](crate::Kernel::remember_in)).
@@ -23,6 +25,8 @@ pub struct RuntimeMemory {
     on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
     /// The calls nobody waits for any more that still run (`crate::watched`).
     given_up: Mutex<Vec<GivenUp>>,
+    /// The synchronous calls under way.
+    listening: Mutex<Vec<Weak<Listening>>>,
 }
 
 /// A call of `component`'s logic about `stream`, given up.
@@ -58,6 +62,27 @@ impl RuntimeMemory {
     pub(crate) fn on_tasks(&self, handler: &str) -> Option<Arc<dyn Runs>> {
         let on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
         on_tasks.get(handler)?.upgrade()
+    }
+
+    /// `listening` hears of what is handled for as long as it is held.
+    pub(crate) fn listens(&self, listening: &Arc<Listening>) {
+        let mut all = (self.listening.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.retain(|one| one.strong_count() > 0);
+        all.push(Arc::downgrade(listening));
+    }
+
+    /// `handler` has handled `stream`'s event `page`, and answered it this.
+    pub(crate) fn handled(
+        &self,
+        handler: &str,
+        stream: &Cover,
+        page: &EventPage,
+        answer: &Answered,
+    ) {
+        let all = (self.listening.lock()).unwrap_or_else(PoisonError::into_inner);
+        for listening in all.iter().filter_map(Weak::upgrade) {
+            listening.hear(handler, stream, page, answer);
+        }
     }
 
     /// `component`'s call about `stream` was given up, `running` for as long as

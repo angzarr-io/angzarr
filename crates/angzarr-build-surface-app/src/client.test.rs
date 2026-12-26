@@ -21,8 +21,9 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
 };
 use angzarr_embedded::markup::{AggregateRoot as _, type_url_of};
 use angzarr_embedded::testing::MemoryStore;
+use angzarr_embedded::v1::diagnostic_arg::Value;
 use angzarr_embedded::v1::handler_result::Outcome;
-use angzarr_embedded::v1::{CommandBook, Cover, DeliveryOutcome, ReferenceBook, Uuid};
+use angzarr_embedded::v1::{CommandBook, Cover, DeliveryOutcome, HandlerResult, ReferenceBook, Uuid};
 use angzarr_embedded::{
     CodedError, CommandHandlerCoordinatorService, Deadline,
     KernelError, Recovery, Registry, Remote, Time, UnixTime,
@@ -34,6 +35,7 @@ use tokio::sync::watch;
 use tonic::transport::{Channel, Endpoint, Uri};
 
 use crate::alarms::RecordAlarm;
+use crate::default_balances::{BalancePort, DefaultBalances};
 use crate::domain::*;
 
 /// Longer than any call here takes.
@@ -93,10 +95,15 @@ async fn application(registry: Registry, time: Arc<dyn Time>) -> Arc<Application
 
 /// The wallet, its projector and the market.
 fn shop() -> Registry {
+    shop_writing_to(&BalancePort::default())
+}
+
+/// The shop, whose projector writes to `port`.
+fn shop_writing_to(port: &BalancePort) -> Registry {
     let mut registry = Registry::new();
     let r = &mut registry;
     crate::register_wallet(r, crate::default_wallet::DefaultWallet::default).unwrap();
-    crate::register_balances(r, crate::default_balances::DefaultBalances::default()).unwrap();
+    crate::register_balances(r, DefaultBalances::writing_to(port)).unwrap();
     crate::register_market(r, crate::default_market::DefaultMarket::default).unwrap();
     registry
 }
@@ -185,6 +192,8 @@ enum Reached {
 struct Program {
     app: Arc<Application>,
     calls: Arc<Calls>,
+    /// Where the shop's projector writes.
+    port: BalancePort,
     /// What each call's limit is measured on.
     time: Arc<Hurried>,
     _served: Option<Running>,
@@ -193,13 +202,15 @@ struct Program {
 impl Program {
     async fn reached(by: Reached) -> Program {
         let time = Arc::<Hurried>::default();
+        let port = BalancePort::default();
+        let shop = shop_writing_to(&port);
         let (app, calls, served) = match by {
             Reached::Here => {
-                let app = application(shop(), time.clone()).await;
+                let app = application(shop, time.clone()).await;
                 (app.clone(), Calls::to(app), None)
             }
             Reached::Elsewhere => {
-                let app = application(shop(), Arc::new(TokioTime::new())).await;
+                let app = application(shop, Arc::new(TokioTime::new())).await;
                 let (running, channel) = served(&app).await;
                 let calls = Calls::to(coordinator("wallet", channel, time.clone()));
                 (app, calls, Some(running))
@@ -208,6 +219,7 @@ impl Program {
         Program {
             app,
             calls,
+            port,
             time,
             _served: served,
         }
@@ -456,6 +468,48 @@ async fn the_handlers_named_are_waited_for() {
             args.iter().any(|(_, value)| value == "projector-of-none"),
             "{args:?}"
         );
+    })
+    .await;
+}
+
+/// Why (test 6, C-0811): what was recorded was recorded, whatever a handler made
+/// of it: its caller has the events, and beside them, as that handler's own
+/// result, that it failed and by what. The others' are theirs.
+#[tokio::test]
+async fn a_handler_that_fails_is_told_of_beside_what_was_recorded() {
+    of_both(async |program: Program| {
+        program.port.fail.store(true, Ordering::SeqCst);
+        let wallet = program.opened(id(1)).await;
+        let gift = wallet.gift(WalletRoot::of(id(1))).cents(5);
+        let gifted = gift.wait_for(["projector-balances"]).send("one", LIMIT);
+        let gifted = gifted.await.expect("recorded");
+        let deposited = gifted.events().unwrap();
+        assert!(matches!(
+            &deposited[..],
+            [WalletEvent::Deposited(Deposited { cents: 5, .. })]
+        ));
+
+        let hold = wallet.hold().wallet(id(1)).cents(5);
+        let held = hold.wait_for(["projector-balances"]).send(id(2), LIMIT);
+        let held = held.await.expect("recorded").accepted().expect("accepted");
+        assert_eq!(
+            held.events().unwrap(),
+            [WalletEvent::Held(Held { cents: 5 })]
+        );
+
+        for results in [gifted.results(), held.results()] {
+            let [HandlerResult { handler, outcome }] = results else {
+                panic!("one was named: {results:?}")
+            };
+            assert_eq!(handler, "projector-balances");
+            let Some(Outcome::Failed(why)) = outcome else {
+                panic!("its port is down: {outcome:?}")
+            };
+            assert_eq!(why.code, "ANGZARR_REASON_SYNC_HANDLER_FAILED");
+            let by = why.typed_args.iter().find(|arg| arg.name == "cause.cause");
+            let own = Value::Text("surface-balances-down".to_string());
+            assert_eq!(by.and_then(|arg| arg.value.clone()), Some(own), "{why:?}");
+        }
     })
     .await;
 }

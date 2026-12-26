@@ -40,7 +40,6 @@ malformed-produced-without-id = the produced input has no id: its sender's coord
 malformed-empty-external-id = the fact has no id: its external id is empty, and it holds none of the fields that its type marks as the parts of one
 malformed-fact-id-not-derived = the fact's id is not the one derived from its external id or, without one, from the fields that its type marks as the parts of its id
 
-sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
 compensation-no-fact-of = a refusal is compensated with { $payload_type }, which is no fact of { $aggregate }, the aggregate whose event caused the refused command
 output-of-another-event = an output names { $named } as its cause, not the event it was answered to, { $handed }
 reactor-state-not-kept = reactor { $component } declares a state, and no reactor's state is kept yet: declare none

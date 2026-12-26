@@ -30,8 +30,10 @@ use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
+use angzarr_embedded::v1::{Cover, EventPage};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{Answer, Failure, Input, OnRetryable, Registry, Spawn, Time, Timestamp};
+use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -45,15 +47,16 @@ use tokio::task::JoinHandle;
 
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
+use crate::tests::processed::Midway;
 use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
-    "C-0569", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0880", "C-1120", "C-1124#1",
-    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1504", "C-1538",
-    "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106",
-    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264", "C-2306",
-    "C-2307", "C-2308",
+    "C-0569", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0880", "C-1120", "C-1124",
+    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1504", "C-1531",
+    "C-1538", "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105",
+    "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264",
+    "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -89,6 +92,9 @@ pub(crate) struct Hosted {
     pub(crate) component_within: Option<(String, Option<Duration>)>,
     /// How long the platform waits for a coordinator elsewhere, if it says.
     pub(crate) elsewhere_within: Option<Duration>,
+    /// The projector that goes on to what a call recorded, from where it is held,
+    /// before the call takes up its wait, if a Given says.
+    pub(crate) overtakes: Option<(String, Arc<Midway>)>,
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
     /// Whether the App contains the scheduler (angzarr-scheduler), its list in
@@ -144,6 +150,39 @@ impl Spawn for Tasks {
             let _living = living;
             logged.during(running).await;
         }));
+    }
+}
+
+/// The App's broker, which a call publishes to between its write and its wait:
+/// it takes what follows a stream's first event once `projector`, let go from
+/// where it is `held`, has handled it.
+struct Overtaken {
+    projector: String,
+    held: Arc<Midway>,
+    store: Arc<Store>,
+}
+
+impl Publishes for Overtaken {
+    fn publish_committed<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
+        Box::pin(async move {
+            let last = pages.last().expect("an event").plain_sequence();
+            if last == 0 {
+                return Ok(());
+            }
+            self.held.goes_on.notify_one();
+            let key = PositionKey {
+                handler: &self.projector,
+                stream: StreamRef::try_from(stream).expect("a stream"),
+            };
+            while self.store.position(key).await.expect("a position") <= last {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -225,6 +264,7 @@ impl Hosted {
             logic_within: None,
             component_within: None,
             elsewhere_within: None,
+            overtakes: None,
             next_hangs: None,
             scheduled: false,
             file,
@@ -505,6 +545,14 @@ impl Coordinator {
         };
         let builder = match hosted.logic_within {
             Some(limit) => builder.logic_within(Some(limit)),
+            None => builder,
+        };
+        let builder = match hosted.overtakes.clone() {
+            Some((projector, held)) => builder.publish_to(Arc::new(Overtaken {
+                projector,
+                held,
+                store: Arc::clone(&store),
+            })),
             None => builder,
         };
         let builder = match hosted.component_within.clone() {

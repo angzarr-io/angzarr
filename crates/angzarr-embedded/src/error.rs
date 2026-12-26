@@ -38,8 +38,7 @@ pub enum Failure<R> {
     Rejected(R),
     /// The book was malformed, or the kernel or the store failed at the
     /// originating stream, its write included (a conflict). Nothing was
-    /// committed, but for a SIMPLE call's named projector that failed
-    /// ([`KernelError::SyncProjectionFailed`]): its decision committed.
+    /// committed.
     Kernel(KernelError),
 }
 
@@ -174,18 +173,6 @@ pub enum KernelError {
     SyncProjectorNotSubscribed {
         aggregate: String,
         projector: String,
-    },
-    /// A SIMPLE call's named `projector` failed to project the events of
-    /// `stream` the command committed, or was still running when the
-    /// call's deadline passed: `cause` its failure's key, or
-    /// [`DeadlinePassed`](super::DeadlinePassed). The decision stays
-    /// committed; the call is answered with no projection at all: its caller resends it with the same command id,
-    /// a DUPLICATE that waits on the projectors again (decision 14.105).
-    /// angzarr's UNAVAILABLE, `ANGZARR_REASON_SYNC_HANDLER_FAILED`.
-    SyncProjectionFailed {
-        stream: Box<Cover>,
-        projector: String,
-        cause: Report,
     },
     /// `ingester`, which keeps its own position in its feed (decision
     /// 14.173), did not say where it is: it could not open its store, or its
@@ -387,7 +374,6 @@ impl KernelError {
             KernelError::HandlerUnavailable { .. } => Spec(K::HandlerUnavailable),
             KernelError::SyncNoProjectors => Spec(K::SyncNoHandlers),
             KernelError::SyncProjectorNotSubscribed { .. } => Spec(K::SyncHandlerNotSubscribed),
-            KernelError::SyncProjectionFailed { .. } => Spec(K::SyncHandlerFailed),
             KernelError::PositionUnanswered { .. } => Spec(K::ProjectorPositionUnanswered),
             KernelError::UnknownType { .. } => Own(code!("unknown-type")),
             KernelError::InvalidPayload { .. } => Own(code!("invalid-payload")),
@@ -416,7 +402,6 @@ impl KernelError {
             // (C-1011).
             KernelError::HandlerUnavailable { .. }
             | KernelError::RetryCapExhausted { .. }
-            | KernelError::SyncProjectionFailed { .. }
             | KernelError::PositionUnanswered { .. }
             | KernelError::Upcast {
                 error: UpcastError::Unavailable { .. },
@@ -533,8 +518,7 @@ impl KernelError {
             | KernelError::WrongAggregate { stream, .. }
             | KernelError::BeforeSnapshot { stream, .. }
             | KernelError::Unreadable { stream, .. }
-            | KernelError::HandlerUnavailable { stream, .. }
-            | KernelError::SyncProjectionFailed { stream, .. } => Some(stream),
+            | KernelError::HandlerUnavailable { stream, .. } => Some(stream),
             KernelError::Malformed(_)
             | KernelError::SyncNoProjectors
             | KernelError::SyncProjectorNotSubscribed { .. }
@@ -614,12 +598,6 @@ impl KernelError {
             } => vec![
                 (args::AGGREGATE, aggregate.as_str().into()),
                 (args::HANDLER, projector.as_str().into()),
-            ],
-            KernelError::SyncProjectionFailed {
-                projector, cause, ..
-            } => vec![
-                (args::HANDLER, projector.as_str().into()),
-                (args::CAUSE, Arg::nested(cause)),
             ],
             KernelError::PositionUnanswered { ingester, cause } => vec![
                 (args::COMPONENT, ingester.as_str().into()),

@@ -17,7 +17,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::{page_event, Deadline};
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest};
 use angzarr_embedded::{Answer, Failure, Handled, KernelError, Registry, Spawn};
-use angzarr_embedded::{PositionKey, PositionStore as _, StreamRef};
+use angzarr_embedded::{PositionKey, PositionStore as _, ReadStore as _, StreamRef};
 use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_store_sqlite::SqliteStore;
 
@@ -29,19 +29,19 @@ use crate::described::Described as _;
 use crate::stores::tests::Opening;
 use crate::stores::Stores;
 
-const MEET: &str = "/test.meet.v1.Meet";
-const BUSY: &str = "ANGZARR_REASON_COMPONENT_BUSY";
-const STOPPED: &str = "ANGZARR_REASON_COMPONENT_STOPPED";
+pub(crate) const MEET: &str = "/test.meet.v1.Meet";
+pub(crate) const BUSY: &str = "ANGZARR_REASON_COMPONENT_BUSY";
+pub(crate) const STOPPED: &str = "ANGZARR_REASON_COMPONENT_STOPPED";
 /// How long a test waits for what it has set off, before it fails.
 const SAFETY_NET: Duration = Duration::from_secs(20);
 
-const fn seconds(many: u64) -> Duration {
+pub(crate) const fn seconds(many: u64) -> Duration {
     Duration::from_secs(many)
 }
 
 /// Where logic waits until the test lets it go.
 #[derive(Default)]
-struct Gate {
+pub(crate) struct Gate {
     state: Mutex<Waiting>,
     changed: Condvar,
 }
@@ -56,7 +56,7 @@ struct Waiting {
 
 impl Gate {
     /// Logic is here, and blocks its thread.
-    fn pass(&self) {
+    pub(crate) fn pass(&self) {
         let mut state = self.state.lock().unwrap();
         state.came += 1;
         let mine = state.came;
@@ -67,13 +67,13 @@ impl Gate {
     }
 
     /// The first `many` that come may go on.
-    fn let_go(&self, many: usize) {
+    pub(crate) fn let_go(&self, many: usize) {
         self.state.lock().unwrap().may_go = many;
         self.changed.notify_all();
     }
 
     /// Wait until `many` have come.
-    fn came(&self, many: usize) {
+    pub(crate) fn came(&self, many: usize) {
         let state = self.state.lock().unwrap();
         let fewer = |state: &mut Waiting| state.came < many;
         let (state, waited) = (self.changed)
@@ -107,14 +107,14 @@ impl CommandHandlerService for Gated {
 }
 
 /// A gate that lets everybody through.
-fn open() -> Arc<Gate> {
+pub(crate) fn open() -> Arc<Gate> {
     let gate = Arc::<Gate>::default();
     gate.let_go(usize::MAX);
     gate
 }
 
 /// The aggregates, each at its gate.
-fn gated(aggregates: &[(&str, &Arc<Gate>)]) -> Registry {
+pub(crate) fn gated(aggregates: &[(&str, &Arc<Gate>)]) -> Registry {
     let mut registry = Registry::new();
     for (name, gate) in aggregates {
         let logic = Gated(Arc::clone(gate));
@@ -123,19 +123,23 @@ fn gated(aggregates: &[(&str, &Arc<Gate>)]) -> Registry {
     registry
 }
 
-fn over<R: Stores>(stores: R, registry: Registry, clock: &Arc<ManualClock>) -> AppBuilder<R> {
+pub(crate) fn over<R: Stores>(
+    stores: R,
+    registry: Registry,
+    clock: &Arc<ManualClock>,
+) -> AppBuilder<R> {
     App::builder(stores, registry, Arc::clone(clock)).spawn_on(crate::counted::current())
 }
 
-type Answered = Result<Answer, Failure<std::convert::Infallible>>;
+pub(crate) type Answered = Result<Answer, Failure<std::convert::Infallible>>;
 
 /// Command `n` to `order`'s stream 1.
-fn order(n: u8) -> CommandBook {
+pub(crate) fn order(n: u8) -> CommandBook {
     book("order", 1, n, MEET)
 }
 
 /// `book` sent on a task of its own.
-fn sent<R>(app: &Arc<App<R>>, book: CommandBook) -> tokio::task::JoinHandle<Answered>
+pub(crate) fn sent<R>(app: &Arc<App<R>>, book: CommandBook) -> tokio::task::JoinHandle<Answered>
 where
     R: Stores<Key = ()> + 'static,
 {
@@ -145,7 +149,9 @@ where
 
 /// The reason that `answered` failed for, which may pass, and the component it
 /// names.
-fn turned_away<T>(answered: Result<T, Failure<std::convert::Infallible>>) -> (String, String) {
+pub(crate) fn turned_away<T>(
+    answered: Result<T, Failure<std::convert::Infallible>>,
+) -> (String, String) {
     match answered {
         Err(Failure::Kernel(KernelError::Router(refused))) => {
             assert_eq!(refused.code, Code::Unavailable);
@@ -156,11 +162,11 @@ fn turned_away<T>(answered: Result<T, Failure<std::convert::Infallible>>) -> (St
     }
 }
 
-fn turned(reason: &str, component: &str) -> (String, String) {
+pub(crate) fn turned(reason: &str, component: &str) -> (String, String) {
     (reason.to_string(), component.to_string())
 }
 
-fn applied(answered: Answered) {
+pub(crate) fn applied(answered: Answered) {
     match answered {
         Ok(Answer::Accepted(Handled::Applied(_))) => {}
         Ok(Answer::Accepted(_)) => panic!("recorded before"),
@@ -170,12 +176,12 @@ fn applied(answered: Answered) {
 }
 
 /// `work` polled once: whether it goes on.
-async fn goes_on<F: Future>(work: &mut Pin<Box<F>>) -> bool {
+pub(crate) async fn goes_on<F: Future>(work: &mut Pin<Box<F>>) -> bool {
     std::future::poll_fn(|cx| std::task::Poll::Ready(work.as_mut().poll(cx).is_pending())).await
 }
 
 /// How many events `cover`'s stream has.
-async fn events<R: Stores<Key = ()>>(app: &App<R>, cover: &Cover) -> usize {
+pub(crate) async fn events<R: Stores<Key = ()>>(app: &App<R>, cover: &Cover) -> usize {
     let pages = app.events(cover).await.expect("read");
     pages
         .iter()
@@ -401,9 +407,13 @@ async fn writing(
 async fn a_write_that_has_begun_is_finished_though_its_caller_leaves() {
     let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
     let (app, call) = writing(&clock, &gate, crate::counted::current()).await;
+    // It has the one connection of a store in memory, so the write is not made
+    // before the caller has left.
+    let reads = app.store().begin_read().await.expect("a unit");
     call.abort();
     gate.let_go(usize::MAX);
     assert!(call.await.expect_err("dropped").is_cancelled());
+    drop(reads);
     // Once its place is free it has ended.
     app.door.until(|inside| inside.calls.is_empty()).await;
     assert_eq!(events(&app, &cover("order", 1)).await, 1);
@@ -430,7 +440,7 @@ async fn a_stop_waits_for_a_write_that_has_begun() {
     gate.let_go(usize::MAX);
     stop.await;
     assert_eq!(events(&app, &cover("order", 1)).await, 1);
-    drop(call);
+    applied(call.await.expect("answered"));
 }
 
 /// Why: a write that lost its race leaves nothing to finish, and its caller is

@@ -4,7 +4,7 @@
 //! [`App`](crate::App), so what it does for one store is built and tested
 //! over that store alone; an App holds one per key ([`Slot`]).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -12,7 +12,7 @@ use angzarr_embedded::{
     Backoff, CommitNotify, EventHandlers, Kernel, Observed, OnTasks, Purge, Settings, Spawn, Store,
     WriteWatches,
 };
-use tokio::sync::OnceCell;
+use tokio::sync::Mutex;
 
 use crate::spawn::OffWorker;
 use crate::wedged::{self, Watching};
@@ -44,7 +44,9 @@ pub(crate) struct Opening {
 /// the store itself, opened once.
 pub(crate) struct Slot<S> {
     pub(crate) kernel: Kernel,
-    pub(crate) open: OnceCell<Arc<Open<S>>>,
+    /// Held by the one call that opens the store.
+    pub(crate) opening: Mutex<()>,
+    pub(crate) open: OnceLock<Arc<Open<S>>>,
 }
 
 /// One open store. See the module.
@@ -108,15 +110,14 @@ impl Opening {
 
 impl<S> Open<S> {
     /// What runs beside it stopped, each awaited: its handlers first, handed
-    /// what is pending for no longer than `within`.
+    /// what is pending for no longer than `within`. Dropped before its end, it is
+    /// finished by the next.
     pub(crate) async fn stopped(&self, within: Duration) {
         self.handlers.shutdown(within).await;
-        let beside = {
-            let mut beside = self.beside.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::take(&mut *beside)
-        };
-        for watching in beside {
+        let mut beside = self.beside.lock().await;
+        while let Some(watching) = beside.last_mut() {
             watching.stopped().await;
+            beside.pop();
         }
     }
 }

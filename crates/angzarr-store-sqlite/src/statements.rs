@@ -863,11 +863,11 @@ pub(crate) fn insert_stamp(current: i64) -> Result<InsertStatement, StoreError> 
 }
 
 /// Row `(oldest, newest)`: the store's stamp; its newest NULL where the stamp
-/// took it from a damaged row.
+/// took it from a damaged row. Its columns are named as [`format()`]'s are.
 pub(crate) fn wire_stamp() -> SelectStatement {
     Query::select()
-        .column(WireStamp::Oldest)
-        .expr(numbered(Expr::col(WireStamp::Newest)))
+        .column((WireStamp::Table, WireStamp::Oldest))
+        .expr(numbered(Expr::col((WireStamp::Table, WireStamp::Newest))))
         .from(WireStamp::Table)
         .to_owned()
 }
@@ -987,19 +987,21 @@ pub(crate) fn ledger_made() -> SelectStatement {
 }
 
 /// Rows `(version, description, installed_on, success, checksum,
-/// execution_time)`: sqlx's ledger, in version order.
+/// execution_time)`: sqlx's ledger, in version order. Its columns are named as
+/// [`format()`]'s are.
 pub(crate) fn ledger() -> SelectStatement {
+    let columns = [
+        SqlxMigrations::Version,
+        SqlxMigrations::Description,
+        SqlxMigrations::InstalledOn,
+        SqlxMigrations::Success,
+        SqlxMigrations::Checksum,
+        SqlxMigrations::ExecutionTime,
+    ];
     Query::select()
-        .columns([
-            SqlxMigrations::Version,
-            SqlxMigrations::Description,
-            SqlxMigrations::InstalledOn,
-            SqlxMigrations::Success,
-            SqlxMigrations::Checksum,
-            SqlxMigrations::ExecutionTime,
-        ])
+        .columns(columns.map(|column| (SqlxMigrations::Table, column)))
         .from(SqlxMigrations::Table)
-        .order_by(SqlxMigrations::Version, Order::Asc)
+        .order_by((SqlxMigrations::Table, SqlxMigrations::Version), Order::Asc)
         .to_owned()
 }
 

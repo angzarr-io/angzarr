@@ -220,6 +220,73 @@ async fn a_call_that_panics_or_is_dropped_is_a_crash() {
     assert_eq!(dropped, Err(CodedError::panicked()));
 }
 
+/// Why: whatever the logic holds is dropped with it, and a destructor may panic.
+/// Whoever asked is told of a crash, and one who left of nothing: a panic that
+/// went through him would end his own task.
+#[tokio::test]
+async fn a_call_whose_destructor_panics_is_a_crash_and_reaches_nobody() {
+    struct Panics;
+    impl Drop for Panics {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                panic!("a toy's destructor");
+            }
+        }
+    }
+    let (host, tasks) = (Host::default(), Arc::new(Kept::default()));
+    let settings = host.within(LIMIT, Settings::new(registry()));
+    let kernel = Kernel::new(settings.spawn_on(tasks.clone()));
+    let stream = cover("account", 1);
+    let kept = Panics;
+    let answers = move || async move {
+        let _kept = &kept;
+        Ok(())
+    };
+    let answered: Result<(), _> = watched(None, &stream, answers).await;
+    assert_eq!(answered, Err(CodedError::panicked()), "in place");
+
+    let waits = || async {
+        let _panics = Panics;
+        std::future::pending::<Result<(), CodedError>>().await
+    };
+    let watch = || kernel.watch("account");
+    let mut given_up = pin!(watched(watch(), &stream, waits));
+    assert!(now(given_up.as_mut()).await.is_none());
+    assert_eq!(tasks.turn().await, 1, "it waits");
+    host.time.pass(LIMIT);
+    assert_eq!(given_up.await, Err(CodedError::panicked()));
+
+    {
+        let mut left = pin!(watched(watch(), &stream, waits));
+        assert!(now(left.as_mut()).await.is_none());
+        assert_eq!(tasks.turn().await, 1, "it waits");
+    }
+    assert_eq!(tasks.turn().await, 0, "ended");
+
+    // Left while its thread is in the logic, which the host's executor then drops.
+    let [entered, gone] = [(); 2].map(|()| Arc::new(std::sync::Barrier::new(2)));
+    let inside = [&entered, &gone].map(Arc::clone);
+    let blocks = move || async move {
+        let _panics = Panics;
+        std::future::poll_fn(|_| {
+            for met in &inside {
+                met.wait();
+            }
+            std::task::Poll::<Result<(), CodedError>>::Pending
+        })
+        .await
+    };
+    let mut left = Box::pin(watched(watch(), &stream, blocks));
+    assert!(now(left.as_mut()).await.is_none());
+    std::thread::scope(|threads| {
+        threads.spawn(|| crate::testing::block_on_ready(tasks.turn()));
+        entered.wait();
+        drop(left);
+        gone.wait();
+    });
+    assert_eq!(tasks.turn().await, 0, "ended, and its panic with it");
+}
+
 /// Why (ctxloom's StillHeld): an application that is answered may close what its
 /// logic holds, so nothing of the call holds the logic by then.
 #[tokio::test]

@@ -2158,6 +2158,19 @@ pub fn one_letter(store: &impl crate::DeadLetterStore) -> crate::Letter {
     letters.into_iter().next().unwrap()
 }
 
+/// Why `result`'s handler did not handle a synchronous call's events, by arg:
+/// its own error, UNAVAILABLE, that names it.
+#[track_caller]
+pub fn why_failed(result: &crate::v1::HandlerResult) -> std::collections::BTreeMap<String, String> {
+    let Some(crate::v1::handler_result::Outcome::Failed(failed)) = &result.outcome else {
+        panic!("an error of its own: {result:?}");
+    };
+    assert_eq!(failed.code, "ANGZARR_REASON_SYNC_HANDLER_FAILED");
+    let args: std::collections::BTreeMap<_, _> = failed.flat_args().into_iter().collect();
+    assert_eq!(args["handler"], result.handler);
+    args
+}
+
 /// The key of the reason `letter`'s event last failed for.
 #[track_caller]
 pub fn last_code(letter: &crate::Letter) -> &str {

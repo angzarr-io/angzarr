@@ -21,9 +21,7 @@ use crate::angzarr_router::error::{CodedError, RetryableStatus};
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, letters, no_retries, nth, one_letter, registry, Account};
 use crate::v1::{CommandBook, EventPage};
-use crate::{
-    Failure, Kernel, KernelError, PositionKey, Registry, Slice, StoreError, StreamRef, Written,
-};
+use crate::{Failure, Kernel, PositionKey, Registry, Slice, StoreError, StreamRef, Written};
 
 /// The projector's name: its position's handler.
 const SEEN: &str = "projector-account-seen";
@@ -577,24 +575,17 @@ fn a_simple_call_catches_its_named_projector_up_from_its_mark_first() {
 
 /// Why: when the store cannot say where a named projector is, handing it
 /// the call's events could hand them before the ones below its mark; they
-/// stay owed instead, and the call, which
-/// waits on that projector, fails as its failure would (its decision
-/// committed): the caller resends, and the stream's next commit hands
+/// stay owed instead, and that is what the call is told of the
+/// projector: the caller resends, or the stream's next commit hands
 /// them from the mark, in order.
 #[test]
-fn a_position_the_store_cannot_read_fails_a_simple_call_its_events_owed() {
+fn a_position_the_store_cannot_read_is_the_projectors_failure_its_events_owed() {
     let seen = Sequences::default();
     let (store, ours) = behind_a_gap(&seen);
     store.at_seen(AtSeen::Fails);
-    let failure = synced(&store, &ours, nth(3), 3).err().expect("failed");
-    assert!(
-        matches!(
-            &failure,
-            Failure::Kernel(KernelError::SyncProjectionFailed { projector, .. })
-                if projector == SEEN
-        ),
-        "{failure:?}"
-    );
+    let answered = synced(&store, &ours, nth(3), 3).expect("accepted");
+    let why = crate::toys::why_failed(&answered.results[0]);
+    assert_eq!(why["cause"], "ANGZARR_REASON_STORE_UNAVAILABLE");
     assert_eq!(seen.books(), [vec![0]], "nothing handed out of order");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
@@ -630,15 +621,11 @@ impl crate::toys::Named for Down {
     }
 }
 
-/// Why: of a SIMPLE call's named projectors' failures, a store failure is
-/// the call's answer, whatever failed before it (owner's ruling "store
-/// wins everywhere", 2026-12-12): here the first named projector fails on
-/// its own, and the store cannot say where the second is. Guards the
-/// store's failure lost behind the projector's own, the caller told its
-/// view is down while the store is. The answer names the second, its cause
-/// the store's, and it is handed nothing.
+/// Why (C-0677): each named projector says its own: here the first fails on its
+/// own, and the store cannot say where the second is, which is handed nothing.
+/// Guards one's failure lost behind the other's.
 #[test]
-fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
+fn a_projectors_own_failure_and_the_stores_are_each_told() {
     let store = Faulted::default();
     let seen = Sequences::default();
     let mut ours = registry();
@@ -650,24 +637,24 @@ fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(ours.clone()).on_retryable(no_retries()),
     ));
-    let failure = kernel
+    let answered = kernel
         .handle_sync(&store, nth(1), &named, at(1))
         .ready()
-        .err();
-    let Some(Failure::Kernel(KernelError::SyncProjectionFailed {
-        projector, cause, ..
-    })) = &failure
-    else {
-        panic!("a sync projection failure: {failure:?}");
+        .unwrap()
+        .accepted()
+        .expect("accepted");
+    let [down, unread] = &answered.results[..] else {
+        panic!("one of each: {:?}", answered.results);
     };
-    assert_eq!(projector, SEEN, "the second's");
-    let code = coded_diagnostic::Diagnostic::code(cause);
-    assert_eq!(code, "ANGZARR_REASON_STORE_UNAVAILABLE", "the store's");
+    let own = crate::toys::why_failed(down);
+    assert_eq!(own["cause.cause"], "toy-view-down");
+    let stores = crate::toys::why_failed(unread);
+    assert_eq!(stores["cause"], "ANGZARR_REASON_STORE_UNAVAILABLE");
     assert!(seen.books().is_empty(), "nothing handed");
 }
 
 /// Why: a named projector's mark the store refuses leaves the call's
-/// events owed below it, so it has not applied them and the call fails; the
+/// events owed below it, so it has not applied them, which its caller is told; the
 /// stream's next commit hands the events again, in order (at least once,
 /// never a gap).
 #[test]
@@ -679,7 +666,8 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     store.at_seen(AtSeen::Then(Box::new(|faulty| {
         faulty.fail([Fault::Unavailable]);
     })));
-    synced(&store, &ours, nth(2), 2).err().expect("unmarked");
+    let answered = synced(&store, &ours, nth(2), 2).expect("accepted");
+    crate::toys::why_failed(&answered.results[0]);
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
 
@@ -688,7 +676,7 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     assert_eq!(position(store.memory(), SEEN, &stream), 3);
 }
 
-/// Why: a named projector's failure is the caller's, and its event's letter is
+/// Why: a named projector's failure is told to the caller, and its event's letter is
 /// kept as any other's: its mark must not move past the events. The
 /// caller's resend (a DUPLICATE) hands them again and marks them; the
 /// stream's next commit then hands only its own.
@@ -697,7 +685,8 @@ fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).retryable().once();
     let ours = Arc::new(projecting(&seen));
-    synced(&store, &ours, nth(1), 1).err().expect("failed");
+    let answered = synced(&store, &ours, nth(1), 1).expect("accepted");
+    crate::toys::why_failed(&answered.results[0]);
     assert_eq!(one_letter(store.memory()).failures, 1);
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
