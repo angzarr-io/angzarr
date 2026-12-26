@@ -240,3 +240,36 @@ fn self_patterns_stand_for_the_source_module() {
         vec![("r".to_string(), "core_crate::a::secret".to_string())]
     );
 }
+
+/// Why: a rules file emptied, by a bad merge or a wrong path, would hold the
+/// workspace to nothing and pass.
+#[test]
+fn a_file_with_no_rule_is_refused() {
+    for empty in ["", "# only a comment\n"] {
+        let err = parse(empty).unwrap_err();
+        assert!(err.contains("no rule"), "{err}");
+    }
+}
+
+/// Why: a denied pattern that no path can match denies nothing, and says
+/// nothing of it.
+#[test]
+fn a_denied_pattern_that_no_path_can_match_is_refused() {
+    let denying = |pattern: &str| {
+        parse(&format!(
+            "[[rule]]\nname='r'\nwhy='w'\nfrom=['a']\ndeny=['{pattern}']\n"
+        ))
+    };
+    for never in ["", "std:time", "std::time::Instant::now()", "std.time"] {
+        let err = denying(never).unwrap_err();
+        assert!(err.contains(&format!("`{never}`")), "{err}");
+    }
+    for may in [
+        "std::ffi::**",
+        "std::thread::sleep*",
+        "a::test#it",
+        "a::bin#my-tool",
+    ] {
+        assert!(denying(may).is_ok(), "{may}");
+    }
+}

@@ -643,3 +643,79 @@ fn mid_path_aliases_count_toward_the_depth_bound() {
     );
     assert!(!reaches(&mid_path_alias_chain(ALIAS_DEPTH - 1)));
 }
+
+/// Library code that reads a clock or waits by itself, in each spelling that
+/// Rust has for it.
+const TIMES_ITSELF: &[&str] = &[
+    "fn f() { std::time::Instant::now(); }",
+    "use std::time; fn f() { time::SystemTime::now(); }",
+    "use std::time::*; fn f() { Instant::now(); }",
+    "use std::*; fn f() { time::Instant::now(); }",
+    "fn f() { use std::time::SystemTime; SystemTime::now(); }",
+    "type Clock = std::time::SystemTime; fn f() { Clock::now(); }",
+    "use std::time::SystemTime; fn f() { <SystemTime>::now(); }",
+    "use std::time::UNIX_EPOCH; fn f() { UNIX_EPOCH.elapsed(); }",
+    "fn f() { std::thread::sleep(SPAN); }",
+    "use std::thread; fn f() { thread::sleep(SPAN); }",
+    "use std::thread::*; fn f() { sleep(SPAN); }",
+    "use std::thread::sleep as nap; fn f() { nap(SPAN); }",
+    "fn f() { use std::thread as t; t::sleep(SPAN); }",
+    "fn f() { std::thread::park_timeout(SPAN); }",
+    "use std::sync::Condvar; fn f(c: &Condvar) { c.wait_timeout(HELD, SPAN); }",
+    "use std::sync::*; fn f(c: &Condvar) { c.wait_timeout(HELD, SPAN); }",
+    "fn f(r: &std::sync::mpsc::Receiver<()>) { r.recv_timeout(SPAN); }",
+    "async fn f() { tokio::time::sleep(SPAN).await; }",
+    "async fn f() { tokio::select! { _ = tokio::time::sleep(SPAN) => {} } }",
+    "fn f() { uuid::Uuid::now_v7(); }",
+];
+
+/// Library code that waits for nothing: spans, threads and channels.
+const TIMES_NOTHING: &[&str] = &[
+    "use std::time::Duration; const SPAN: Duration = Duration::from_secs(1);",
+    "fn f() { std::thread::spawn(f); }",
+    "use std::sync::{Arc, Mutex}; fn f(m: &Mutex<()>) { m.lock(); }",
+    "use tokio::sync::mpsc; async fn f(r: &mut mpsc::Receiver<()>) { r.recv().await; }",
+];
+
+/// The rules of the workspace's own `archlint-time.toml`, without the modules
+/// that they except, which no planted source holds.
+fn time_rules() -> crate::rules::RulesFile {
+    let mut file = crate::rules::parse(include_str!("../../../archlint-time.toml")).unwrap();
+    for rule in &mut file.rules {
+        rule.except.clear();
+    }
+    file
+}
+
+/// Why (rulings 494 and 495): one clock of angzarr's own is time that no host
+/// can move, and a check that a glob or an alias gets past does not hold.
+#[test]
+fn code_that_times_itself_is_refused_however_it_is_spelled() {
+    let rules = time_rules();
+    let broken = |line: &str| {
+        let (model, _) = scan_lib(&[("src/lib.rs", line)], &["std", "tokio", "uuid"]);
+        crate::rules::check(&rules, &model).len()
+    };
+    let past: Vec<&&str> = (TIMES_ITSELF.iter())
+        .filter(|line| broken(line) == 0)
+        .collect();
+    assert!(past.is_empty(), "let through: {past:#?}");
+    for line in TIMES_NOTHING {
+        assert_eq!(broken(line), 0, "{line}");
+    }
+}
+
+/// Why: archlint knows no crate's contents, so a name misspelled in the rules
+/// would deny nothing and say nothing. Every name denied is shown to refuse one
+/// of the lines above.
+#[test]
+fn every_name_that_the_time_rules_deny_refuses_something() {
+    let (model, _) = scan_lib(
+        &[("src/lib.rs", &TIMES_ITSELF.join("\n"))],
+        &["std", "tokio", "uuid"],
+    );
+    for denied in time_rules().rules.iter().flat_map(|rule| &rule.deny) {
+        let refuses = |edge: &crate::model::Edge| crate::rules::matches(denied, &edge.to);
+        assert!(model.edges.iter().any(refuses), "{denied}");
+    }
+}
