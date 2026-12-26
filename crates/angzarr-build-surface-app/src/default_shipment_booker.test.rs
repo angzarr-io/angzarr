@@ -463,3 +463,37 @@ fn an_author_tests_a_reactor_with_a_key_of_their_choosing() {
     assert_eq!(booker.carrier.books().booked[0].0, key);
     assert!(matches!(verdict(), Ok(Verdict::Skip(_))));
 }
+
+/// Why (C-0994, component-options.md section 4): the order records more than a
+/// reactor names. The generated code answers for it: there is no act, so its
+/// verdict skips, with nothing to send, and none of the author's functions is
+/// called.
+#[test]
+fn an_event_that_a_reactor_does_not_name_is_skipped_without_its_author() {
+    use angzarr_embedded::Deadline;
+    use angzarr_embedded::angzarr_router::cpb::{
+        ReactorService as _, ReactorTrigger, ReactorVerdict, VerdictRequest, verdict_request,
+    };
+    let store = Mem::new();
+    place(&store, &with(Watched::default()), 1, "Elm Street 1");
+    let pages = pages(&store, &order()).expect("the booking is recorded");
+    let unnamed = ReactorTrigger {
+        trigger: Some(angzarr_embedded::v1::EventBook {
+            cover: Some(order()),
+            pages: pages[1..].to_vec(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let watched = Watched::default();
+    let reactor = adapters::ShipmentBooker(watched.clone());
+    let request = VerdictRequest {
+        cause: Some(verdict_request::Cause::Trigger(unnamed.clone())),
+    };
+    let verdict = block_on_ready(reactor.verdict(&request, Deadline::NONE)).unwrap();
+    assert_eq!(verdict.verdict(), ReactorVerdict::Skip);
+    assert_eq!(verdict.outputs, []);
+    let acted = block_on_ready(reactor.react(&unnamed, Deadline::NONE)).unwrap();
+    assert_eq!(acted.outputs, []);
+    assert_eq!(watched.calls(), []);
+}

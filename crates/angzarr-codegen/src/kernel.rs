@@ -196,11 +196,12 @@ fn route(input: &Input) -> TokenStream {
 /// The body that answers an event `component` is handed: each it follows, read
 /// as its type in `events` (as its layer names it), and a delete and an end of a
 /// stream, by returning what `answer` writes of its method's name and of what
-/// that takes before its context; any other with nothing to do.
+/// that takes before its context; any other with `other`.
 fn answering(
     component: &Component,
     events: &[TokenStream],
     answer: impl Fn(&str, TokenStream) -> TokenStream,
+    other: &TokenStream,
 ) -> TokenStream {
     let m = markup();
     let reactions = component.events.iter().zip(events).map(|(e, ty)| {
@@ -228,7 +229,7 @@ fn answering(
     quote! {
         #(#reactions)*
         #(#ends)*
-        ::core::result::Result::Ok(::core::option::Option::None)
+        ::core::result::Result::Ok(#other)
     }
 }
 
@@ -246,10 +247,15 @@ pub(crate) fn policy(
     refused: bool,
 ) -> TokenStream {
     let (root, m) = (root(), markup());
-    let answers = answering(component, events, |method, event| {
-        let method = format_ident!("{method}");
-        quote!(#m::policy_answer(Self::#method(self, #event ctx).map_err(#m::Bug::from)))
-    });
+    let answers = answering(
+        component,
+        events,
+        |method, event| {
+            let method = format_ident!("{method}");
+            quote!(#m::policy_answer(Self::#method(self, #event ctx).map_err(#m::Bug::from)))
+        },
+        &quote!(::core::option::Option::None),
+    );
     let callback = refused.then(|| {
         quote! {
             fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<::core::option::Option<#root::Any>, #m::Bug> {
@@ -284,6 +290,7 @@ pub(crate) fn reactor(
 ) -> TokenStream {
     let (root, m) = (root(), markup());
     let judged = !component.idempotent;
+    let nothing = quote!(::core::option::Option::None);
     // What each function answers on any event it is handed.
     let on_event = |name: &str, answers: TokenStream| {
         let name = format_ident!("{name}");
@@ -297,16 +304,26 @@ pub(crate) fn reactor(
             }
         }
     };
-    let acts = answering(component, events, |method, event| {
-        let method = format_ident!("{method}");
-        quote!(#m::policy_answer(Self::#method(self, #event ctx).await.map_err(#m::Bug::from)))
-    });
+    let acts = answering(
+        component,
+        events,
+        |method, event| {
+            let method = format_ident!("{method}");
+            quote!(#m::policy_answer(Self::#method(self, #event ctx).await.map_err(#m::Bug::from)))
+        },
+        &nothing,
+    );
     let acts = on_event("on_event", acts);
     let verdicts = judged.then(|| {
-        let verdicts = answering(component, events, |method, event| {
-            let method = format_ident!("{}", crate::scaffold::verdict_of(method));
-            quote!(Self::#method(self, #event ctx).await)
-        });
+        let verdicts = answering(
+            component,
+            events,
+            |method, event| {
+                let method = format_ident!("{}", crate::scaffold::verdict_of(method));
+                quote!(Self::#method(self, #event ctx).await)
+            },
+            &quote!(::core::option::Option::Some(::std::vec::Vec::new())),
+        );
         on_event("on_event_verdict", verdicts)
     });
     let inherent = head.inherent(quote! {
@@ -358,8 +375,9 @@ pub(crate) fn reactor(
 }
 
 /// The `Verdict` of [`reactor`]'s service. A verdict to skip brings the outputs
-/// to send; one to act, and one on what the reactor has no act for, brings none
-/// and is DELIVER.
+/// to send, none on an event that the reactor does not name; one to act brings
+/// none, and so does one on a refusal that it has no callback for, which its
+/// coordinator then finds.
 fn verdict(refused: bool) -> TokenStream {
     let (root, m) = (root(), markup());
     let cpb = quote!(#root::angzarr_router::cpb);
