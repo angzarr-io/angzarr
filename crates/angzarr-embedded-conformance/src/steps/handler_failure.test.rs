@@ -10,6 +10,7 @@ use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::Cover;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::policies::of_its_rows_kind;
 use crate::tests::policy::{internal, locked};
 use crate::tests::projecting::{event_names, inline_named, run_inline};
 use crate::tests::world::Coordinator;
@@ -88,23 +89,27 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Box::pin(async move { recorded_after(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await })
         },
     ),
-    given(r#"^"(\w+)"'s business code was fixed$"#, |w, c| {
-        business_fixed(w, c.arg(0));
-        done()
-    }),
+    given(
+        r#"^the projector "(\w+)"'s business code was fixed$"#,
+        |w, c| {
+            business_fixed(w, c.arg(0));
+            done()
+        },
+    ),
     when(
         r#"^"(\w+)" is handed the events of orders? "([\w-]+)"(?: and "([\w-]+)")?$"#,
         |w, c| Box::pin(async move { handed_the_events(w, c.arg(0), c.arg(1), c.arg(2)).await }),
     ),
     then(
-        r#"^"(\w+)" projects the (\w+) event of order "([\w-]+)"$"#,
+        r#"^(?:"(\w+)" projects|the projector "(\w+)" handles) the (\w+) event of order "([\w-]+)"$"#,
         |w, c| {
-            projects(w, c.arg(0), c.arg(1), c.arg(2));
+            let name = format!("{}{}", c.text(0), c.text(1));
+            projects(w, name, c.arg(2), c.arg(3));
             done()
         },
     ),
     given(
-        r#"^an application whose platform (?:names no number of tries|sets the tries to (five)), with a projector "(\w+)" of aggregate "([\w-]+)" that answers UNAVAILABLE to every event$"#,
+        r#"^an application whose platform (?:names no number of tries|sets the tries to (five)), with the projector "(\w+)" of aggregate "([\w-]+)" that answers UNAVAILABLE to every event$"#,
         |w, c| {
             if c.text(0) == "five" {
                 w.retry.max_retries = 4;
@@ -114,7 +119,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" is handed the event (three|five) times, and then one dead letter holds it$"#,
+        r#"^the projector "(\w+)" is handed the event (three|five) times, and then one dead letter holds it$"#,
         |w, c| {
             let tries = if c.text(1) == "three" { 3 } else { 5 };
             let handed = handed_to(w, c.text(0));
@@ -130,7 +135,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that failed on the (\w+) event of order "([\w-]+)", its dead letter kept$"#,
+        r#"^the projector "(\w+)" of aggregate "([\w-]+)" that failed on the (\w+) event of order "([\w-]+)", its dead letter kept$"#,
         |w, c| {
             Box::pin(async move {
                 unavailable(w, c.text(0), c.text(1));
@@ -140,7 +145,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^the operator asks for "(\w+)" to be caught up on it$"#,
+        r#"^the operator asks for the handler to be caught up on it$"#,
         |w, _| {
             Box::pin(async move {
                 w.catch_up_all().await;
@@ -148,7 +153,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" projects (\w+(?:(?:, \w+)* and \w+)?) of order "([\w-]+)", in that order, each once$"#,
+        r#"^the projector "(\w+)" handles (\w+(?:(?:, \w+)* and \w+)?) of order "([\w-]+)", in that order, each once$"#,
         |w, c| {
             let order = w.cover("order", c.text(2));
             let said = c.text(1).replace(" and ", ", ");
@@ -175,7 +180,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { sent_awaiting(w, c.arg(0), c.arg(1)).await }),
     ),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose business code fails INTERNAL on the (\w+) event of order "([\w-]+)"$"#,
+        r#"^the projector "(\w+)" of aggregate "([\w-]+)" whose business code fails INTERNAL on the (\w+) event of order "([\w-]+)"$"#,
         |w, c| {
             let at = (w.cover("order", c.text(3)), c.arg(2));
             let projector = run_inline(w, c.text(0), c.text(1));
@@ -194,7 +199,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" is handed the (\w+) event of order "([\w-]+)" again for (\w+), and never (\w+)$"#,
+        r#"^the projector "(\w+)" is handed the (\w+) event of order "([\w-]+)" again for (\w+), and never (\w+)$"#,
         |w, c| {
             let order = w.cover("order", c.text(2));
             let handed = handed_to(w, c.text(0)).into_iter();
@@ -205,7 +210,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^exactly one dead letter holds that event, naming "(\w+)" and counting two failures, an alert raised each time$"#,
+        r#"^exactly one dead letter holds that event, naming the projector "(\w+)" and counting two failures, an alert raised each time$"#,
         |w, c| {
             let letters = w.letters();
             let [letter] = &letters[..] else {
@@ -234,12 +239,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    when(r#"^"\w+" is handed that event$"#, |w, _| {
-        Box::pin(async move {
-            let (order, event) = w.trigger.clone().expect("its event");
-            records(w, &order, &event).await;
-        })
-    }),
+    given(
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order"$"#,
+        |w, c| {
+            w.policy(c.text(0), "order", "inventory");
+            of_its_rows_kind(w);
+            done()
+        },
+    ),
+    when(
+        r#"^the (?:policy|reactor) "\w+" is handed that event$"#,
+        |w, _| {
+            Box::pin(async move {
+                let (order, event) = w.trigger.clone().expect("its event");
+                records(w, &order, &event).await;
+            })
+        },
+    ),
     then(
         r"^exactly one dead letter holds the (\w+) event, its reason (\w+), counting one failure, and an alert is raised once$",
         |w, c| {
@@ -254,14 +270,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)"'s business code is asked for the event once$"#,
+        r#"^the (?:policy|reactor) "(\w+)"'s business code is asked for the event once$"#,
         |w, c| {
             assert_eq!(handed_to(w, c.text(0)).len(), 1);
             done()
         },
     ),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)", whose business code answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+)$"#,
+        r#"^the projector "(\w+)" of aggregate "([\w-]+)", whose business code answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+)$"#,
         |w, c| {
             projector_answers_status(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
@@ -276,7 +292,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     when(
-        r#"^an? (\w+) event for "([\w-]+)" is delivered to the projector$"#,
+        r#"^an? (\w+) event for "([\w-]+)" is delivered to it$"#,
         |w, c| Box::pin(async move { delivered_to_projector(w, c.arg(0), c.arg(1)).await }),
     ),
 ];

@@ -307,6 +307,7 @@ dependencies = [
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
  "angzarr-scenario-tags",
+ "angzarr-scheduler",
  "angzarr-store-sqlite",
  "angzarr-store-transfer",
  "cucumber",
@@ -402,7 +403,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=073c1b5a094beaec4a73c9b4b151552581805170#073c1b5a094beaec4a73c9b4b151552581805170"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=af83174720608b1879a85d18537e20b0aa05fbb7#af83174720608b1879a85d18537e20b0aa05fbb7"
 
 [[package]]
 name = "angzarr-proto"
@@ -536,6 +537,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-scheduler"
+version = "0.1.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-project",
+ "angzarr-proto",
+ "angzarr-store-sqlite",
+ "coded-diagnostic",
+ "prost",
+ "prost-types",
+ "test-dir",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-scheduler-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-scheduler",
+ "angzarr-scheduler-shop-app",
+ "angzarr-store-sqlite",
+ "test-dir",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-scheduler-shop-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-scheduler",
+ "prost",
+ "prost-types",
+]
+
+[[package]]
 name = "angzarr-store-remote"
 version = "0.1.0"
 dependencies = [
@@ -659,6 +701,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syn 2.0.119",
+ "test-dir",
  "toml 0.8.23",
 ]
 

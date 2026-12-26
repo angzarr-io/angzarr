@@ -23,7 +23,7 @@ const REACTED: &str = "OrderPlaced";
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^a policy "(\w+)", which has nothing to do then, follows "order" events and has processed order "([\w-]+)" to sequence (\d+), its last event$"#,
+        r#"^the policy "(\w+)", which has nothing to do then, follows "order" events and has processed order "([\w-]+)" to sequence (\d+), its last event$"#,
         |w, c| {
             Box::pin(async move {
                 w.policy(c.text(0), "order", "inventory");
@@ -174,7 +174,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1464
     given(
-        r#"^a policy "(\w+)" is reacting to an event of order "([\w-]+)" it was handed$"#,
+        r#"^the policy "(\w+)" of aggregate "order" is reacting to an event of order "([\w-]+)" it was handed$"#,
         |w, c| {
             let order = w.cover("order", c.text(1));
             let script = w.policy(c.text(0), "order", "inventory");
@@ -183,7 +183,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^order "([\w-]+)" is deleted before "(\w+)" answers, and it then answers with "(\w+)"$"#,
+        r#"^order "([\w-]+)" is deleted before the policy "(\w+)" answers, and it then answers with "(\w+)"$"#,
         |w, c| {
             let sent = reaction(REACTED, "inventory", c.text(2), Root::Named("inv-7".into()));
             let script = w.policy(c.text(1), "order", "inventory");
@@ -210,7 +210,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" is handed the delete of order "([\w-]+)"$"#,
+        r#"^the policy "(\w+)" is handed the delete of order "([\w-]+)"$"#,
         |w, c| {
             let events = [(REACTED.to_string(), 0), ("StreamDeleted".to_string(), 1)];
             assert_eq!(handed(w), events);
@@ -236,6 +236,14 @@ pub(crate) fn is_gone(w: &Coordinator, stream: &Cover) -> bool {
 pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
     let last = w.pages(stream).pop();
     let head = last.map_or(0, |last| last.plain_sequence() + 1);
+    if w.hosted.is_some() {
+        let sampled = w.sampled_now();
+        let running = w.started();
+        let purged = running.app.purge(stream, head, &sampled);
+        let purged = running.block_on("the delete", purged);
+        purged.expect("the stream is deleted");
+        return w.settled();
+    }
     let registry = std::sync::Arc::new(w.registry());
     let sampled = w.next_sample();
     let (kernel, store) = (w.kernel(&registry), w.store.clone());

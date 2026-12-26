@@ -12,8 +12,8 @@ use super::convert::{converter_pair, converters, pb2_class, table};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
 use super::{
-    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, pb2_module, reached,
-    relative, relative_module,
+    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, is_the_clients, pb2_module,
+    reached, relative, relative_module,
 };
 
 /// The dispatch's table type, by kind: the client's public dispatch.
@@ -121,17 +121,17 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let (messages, _) = reached(unit);
     let here = dispatch_package(unit);
     let mut modules = BTreeSet::new();
-    for m in &messages {
+    for m in messages.iter().filter(|m| !is_the_clients(m)) {
         modules.insert((relative(&here, &pb2_module(m)), alias(m)));
     }
     let stdlib = match unit.kind() {
         ComponentKind::Projector => "import asyncio\nimport threading\n\n",
         _ => "",
     };
-    // A UUID is what an output's root is on the wire.
-    let types = match unit.kind() {
-        ComponentKind::Policy => "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n",
-        _ => "",
+    // An output's root is a UUID on the wire; a field may hold angzarr's own types.
+    let types = match unit.kind() == ComponentKind::Policy || messages.iter().any(is_the_clients) {
+        true => "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n",
+        false => "",
     };
     let (domain_from, domain) = relative(&here, &["domain".to_string()]);
     let mut out = format!(

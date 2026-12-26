@@ -23,7 +23,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::Yielding;
 use crate::tests::deletes::deletes;
 use crate::tests::handler_deletes::delete_on;
-use crate::tests::policies::{quoted, reacts, Header};
+use crate::tests::policies::{of_its_rows_kind, quoted, reacts, Header};
 use crate::tests::policy::{internal, locked};
 use crate::tests::projecting::{inline_named, run_inline};
 use crate::tests::world::{Coordinator, Remote};
@@ -217,22 +217,24 @@ async fn fails_on(w: &mut Coordinator, (projector, order): (&str, &str), code: &
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // ----------------------------------------------------------- givens
     given(
-        r#"^the store that keeps the records of "(\w+)" cannot be reached$"#,
+        // The port says so, as over any store: this one is in memory.
+        r#"^the store, SQLite, that keeps the records of "(\w+)" cannot be reached$"#,
         |w, _| {
             w.dlq.away = true;
             done()
         },
     ),
     given(
-        r#"^the policy "(\w+)" failed on the (\w+) event at sequence (\d+) of order "([\w-]+)"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" failed on the (\w+) event at sequence (\d+) of order "([\w-]+)"$"#,
         |w, c| {
             Box::pin(async move {
                 let cover = w.cover("order", c.text(3));
+                let script = w.policy(c.text(0), "order", "inventory");
+                of_its_rows_kind(w);
                 let before = c.arg::<usize>(2) - w.pages(&cover).len();
                 for _ in 0..before {
                     w.record(&cover, "OrderChanged", None).await;
                 }
-                let script = w.policy(c.text(0), "order", "inventory");
                 locked(&script).fails = Some(internal("STOCK_UNKNOWN"));
                 w.record(&cover, c.text(1), None).await;
             })
@@ -285,7 +287,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"(\w+)" now fails on that event for good with its own code (\w+)$"#,
+        r#"^the projector "(\w+)" now fails on that event for good with its own code (\w+)$"#,
         |w, c| {
             let cover = w.cover("order", "order-11");
             let projector = inline_named(w, c.text(0)).expect("the projector");
@@ -423,7 +425,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^the dead letter is put back(?:, and "(\w+)" fails again)?$"#,
+        r#"^the dead letter is put back(?:, and the projector "(\w+)" fails again)?$"#,
         |w, c| {
             Box::pin(async move {
                 let [one] = &w.letters()[..] else {
@@ -467,7 +469,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^one dead letter of "(\w+)" holds that (?:event as it was recorded|delete as it was recorded|\w+ event), with order "([\w-]+)" and sequence (\d+)$"#,
+        r#"^one dead letter of the (?:policy|reactor) "(\w+)" holds that (?:event as it was recorded|delete as it was recorded|\w+ event), with order "([\w-]+)" and sequence (\d+)$"#,
         |w, c| {
             let cover = w.cover("order", c.text(1));
             let of_it = |page: &EventPage| page.plain_sequence() == c.arg::<u64>(2);
@@ -619,14 +621,17 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(r#"^OrderConfirmed is not handed to "(\w+)"$"#, |w, c| {
-        let handed = handed(w, c.text(0), &w.cover("order", "order-1"));
-        assert!(
-            !handed.contains(&"OrderConfirmed".to_string()),
-            "{handed:?}"
-        );
-        done()
-    }),
+    then(
+        r#"^OrderConfirmed is not handed to the projector "(\w+)"$"#,
+        |w, c| {
+            let handed = handed(w, c.text(0), &w.cover("order", "order-1"));
+            assert!(
+                !handed.contains(&"OrderConfirmed".to_string()),
+                "{handed:?}"
+            );
+            done()
+        },
+    ),
 ];
 
 /// The letters that were on the DLQ as the operator put some back, and were not

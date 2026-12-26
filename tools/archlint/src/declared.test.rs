@@ -18,7 +18,7 @@ fn scan(crates: &[(&str, &[(&str, &str)])]) -> Model {
     for (name, _) in crates {
         s.add_workspace_crate(name);
         let src = Path::new("/ws").join(name).join("src/lib.rs");
-        let known = [name.to_string()].into();
+        let known = [(name.to_string(), name.to_string())].into();
         s.add_target(name, &src, Scope::Lib, &known).unwrap();
     }
     s.finish().0

@@ -37,6 +37,9 @@ pub(crate) const UUID: &str = "io.angzarr.v1.UUID";
 /// sides: what a component addressing another stream holds (the spec's
 /// scheduler's `ArmAlarm.target`).
 pub(crate) const COVER: &str = "io.angzarr.v1.Cover";
+/// angzarr's `Sequence`, an event's place in its stream, held as `Cover` is:
+/// what a component that names another's event holds.
+pub(crate) const SEQUENCE: &str = "io.angzarr.v1.Sequence";
 const WELL_KNOWN: &str = "google.protobuf";
 
 /// A component's kind.
@@ -360,10 +363,10 @@ impl Package {
 }
 
 /// A message the domain layer holds as its own type on both sides
-/// (`Timestamp`, `Duration`, angzarr's `UUID` and `Cover`): no domain type
-/// of its own.
+/// (`Timestamp`, `Duration`, angzarr's `UUID`, `Cover` and `Sequence`): no
+/// domain type of its own.
 pub(crate) fn mapped_as_is(m: &MessageDescriptor) -> bool {
-    [TIMESTAMP, DURATION, UUID, COVER].contains(&m.full_name())
+    [TIMESTAMP, DURATION, UUID, COVER, SEQUENCE].contains(&m.full_name())
 }
 
 /// The first name of `names` (each what takes it and the name) taken

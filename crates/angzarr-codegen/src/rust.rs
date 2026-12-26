@@ -25,7 +25,7 @@ use crate::common::{
     screaming, snake, upper_camel, wire_name,
 };
 use crate::error::ProtoError;
-use crate::model::{COVER, DURATION, Package, TIMESTAMP, UUID};
+use crate::model::{COVER, DURATION, Package, SEQUENCE, TIMESTAMP, UUID};
 use crate::scaffold::Home;
 
 /// The runtime crate the generated code targets, as its Rust identifier:
@@ -1397,7 +1397,7 @@ fn defaultable(message: &MessageDescriptor, visiting: &mut Vec<String>) -> bool 
         }
         match f.kind() {
             Kind::Enum(_) => false,
-            // Timestamp, Duration, UUID and Cover, held as they are, are scalars
+            // Timestamp, Duration, UUID, Cover and Sequence, held as they are, are scalars
             // all through: defaultable, as every other message of such
             // fields is.
             Kind::Message(m) => defaultable(&m, visiting),
@@ -1553,7 +1553,8 @@ enum Elem {
     /// A scalar: the same Rust type on both sides.
     Scalar(TokenStream),
     /// A message held as its own type on both sides: angzarr-embedded's
-    /// `Timestamp`, prost's `Duration`, or angzarr-proto's `Uuid` or `Cover`.
+    /// `Timestamp`, prost's `Duration`, or angzarr-proto's `Uuid`, `Cover` or
+    /// `Sequence`.
     AsIs(TokenStream),
     /// An id newtype of angzarr-proto's `Uuid` (`id_type`).
     Id(TokenStream),
@@ -1576,6 +1577,9 @@ impl Elem {
                 None => Elem::AsIs(quote!(#root::v1::Uuid)),
             },
             Kind::Message(m) if m.full_name() == COVER => Elem::AsIs(quote!(#root::v1::Cover)),
+            Kind::Message(m) if m.full_name() == SEQUENCE => {
+                Elem::AsIs(quote!(#root::v1::Sequence))
+            }
             Kind::Message(m) => Elem::Message(
                 at.domain(m.package_name(), &message_name(&m)),
                 at.wire_type(&m),

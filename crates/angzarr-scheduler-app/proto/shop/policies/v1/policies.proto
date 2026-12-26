@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+// The shop's policy that sets alarms: its ends are two crates' aggregates.
+package shop.policies.v1;
+
+import "io/angzarr/scheduler/v1/scheduler.proto";
+import "io/angzarr/v1/options.proto";
+import "shop/v1/shop.proto";
+
+// An order that is placed has to be paid by its deadline.
+message PaymentDeadline {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-order-payment-deadline"
+    policy: {}
+  };
+  message Follows {
+    shop.v1.OrderPlaced order_placed = 1;
+    shop.v1.OrderPaid order_paid = 2;
+  }
+  message Sends {
+    io.angzarr.scheduler.v1.ArmAlarm arm_alarm = 1;
+    io.angzarr.scheduler.v1.CancelAlarm cancel_alarm = 2;
+  }
+}

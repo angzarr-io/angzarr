@@ -1,0 +1,12 @@
+# Messages for angzarr-scheduler's errors. Each id is an error's code without
+# the crate's name, which the build prefixes (coded_diagnostic::build); the
+# variables are its args.
+
+## Its sender's error: nothing is set and nothing is cancelled.
+
+alarm-without-name = the message does not say which alarm it is for: its alarm_id is empty
+alarm-without-target = the alarm's target names no stream: it needs an aggregate and a root of 16 bytes
+
+## The list of the alarms that are set.
+
+list = the table { $list } of the alarms that are set could not be kept: { $ext_err_txt }

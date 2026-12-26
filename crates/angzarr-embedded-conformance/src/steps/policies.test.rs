@@ -142,7 +142,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the sends of a (?:policy|(reactor)) "(\w+)"(?:, which finds the effect already done,|, which (declares that it sends deletes))? lists the "inventory" command (\w+) and fact (\w+), and the "order" command and fact (\w+) and (\w+)$"#,
+        r#"^the sends of the (?:policy|(reactor)) "(\w+)"(?:, which finds the effect already done,|, which (declares that it sends deletes))? lists the "inventory" command (\w+) and fact (\w+), and the "order" command and fact (\w+) and (\w+)$"#,
         |w, c| {
             let script = w.policy(c.text(1), "order", "inventory");
             let def = w.policies.last_mut().expect("just added");
@@ -260,6 +260,14 @@ pub(crate) fn last_policy(w: &Coordinator) -> Header {
         input: def.inputs[0].clone(),
         output: def.output.clone(),
     }
+}
+
+/// The handler scripted last is a reactor where the scenario's row names one.
+pub(crate) fn of_its_rows_kind(w: &mut Coordinator) {
+    let named = w.row.get("handler");
+    let reactor = named.is_some_and(|handler| handler.starts_with("the reactor "));
+    let def = w.policies.last_mut().expect("a handler");
+    def.reactor = reactor;
 }
 
 fn answers_another_stream(w: &mut Coordinator, header: Header, on: String, command: String) {

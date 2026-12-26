@@ -13,8 +13,9 @@ fn files(entries: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
         .collect()
 }
 
-fn known(names: &[&str]) -> BTreeSet<String> {
-    names.iter().map(|s| s.to_string()).collect()
+fn known(names: &[&str]) -> BTreeMap<String, String> {
+    let own = |name: &&str| (name.to_string(), name.to_string());
+    names.iter().map(own).collect()
 }
 
 /// Scans one library crate `app` (src/lib.rs) whose code may name `deps`.
@@ -22,7 +23,7 @@ fn scan_lib(entries: &[(&str, &str)], deps: &[&str]) -> (Model, Vec<String>) {
     let mut s = Scanner::in_memory(PathBuf::from(WS), files(entries));
     s.add_workspace_crate("app");
     let mut k = known(deps);
-    k.insert("app".into());
+    k.extend(known(&["app"]));
     s.add_target("app", &Path::new(WS).join("src/lib.rs"), Scope::Lib, &k)
         .unwrap();
     s.finish()
@@ -730,6 +731,22 @@ fn code_that_times_itself_is_refused_however_it_is_spelled() {
     for line in TIMES_NOTHING {
         assert_eq!(broken(line), 0, "{line}");
     }
+}
+
+/// Why (ruling 493): an application adds the scheduler, or leaves it out. A crate
+/// of angzarr's that named it, by a path or in its manifest alone, would bring it
+/// to every application.
+#[test]
+fn a_crate_that_names_the_scheduler_is_refused() {
+    let rules = include_str!("../../../archlint-scheduler.toml");
+    let rules = crate::rules::parse(rules).unwrap();
+    let broken = |line: &str| {
+        let (model, _) = scan_lib(&[("src/lib.rs", line)], &["std", "angzarr_scheduler"]);
+        crate::rules::check(&rules, &model).len()
+    };
+    assert_eq!(broken("use angzarr_scheduler::register;"), 1);
+    assert_eq!(broken("fn f() { angzarr_scheduler::scheduler_of(&t); }"), 1);
+    assert_eq!(broken("mod angzarr_scheduler {} use std::fmt;"), 0);
 }
 
 /// Why: an alias made inside a function holds in that function alone. Taken for

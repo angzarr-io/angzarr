@@ -124,6 +124,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::windowed",
     "angzarr_embedded::v1::Cover",
     "angzarr_embedded::v1::DeleteStreamRequest",
+    "angzarr_embedded::v1::Sequence",
     "angzarr_embedded::v1::Uuid",
     "angzarr_embedded::v1::Uuid::from",
 ];

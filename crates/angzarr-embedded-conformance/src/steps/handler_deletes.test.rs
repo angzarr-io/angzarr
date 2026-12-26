@@ -30,7 +30,7 @@ const ACCOUNT: &str = "acct-1";
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // C-1437, C-1724, C-2292
     given(
-        r#"^a (policy|reactor) "(\w+)", which declares that it sends deletes, answers a customer's "ContractExpired" with a delete of (?:(that same customer)|order "([\w-]+)") and a CloseAccount command for "billing"(?:, which (cannot be reached|refuses it))?$"#,
+        r#"^(?:a|the) (policy|reactor) "(\w+)", which declares that it sends deletes, answers a customer's "ContractExpired" with a delete of (?:(that same customer)|order "([\w-]+)") and a CloseAccount command for "billing"(?:, which (cannot be reached|refuses it))?$"#,
         |w, c| {
             let header = customers(c.arg(1), "billing");
             let target = match c.text(2) {

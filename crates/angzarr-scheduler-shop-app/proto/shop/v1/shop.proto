@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+// A shop's aggregates: two take alarms, and one takes none.
+package shop.v1;
+
+import "google/protobuf/timestamp.proto";
+import "io/angzarr/scheduler/v1/scheduler.proto";
+import "io/angzarr/v1/options.proto";
+
+message Order {
+  option (io.angzarr.v1.component) = {
+    component_name: "order"
+    aggregate: {aggregate: "order"}
+  };
+  message Takes {
+    PlaceOrder place_order = 1;
+    PayOrder pay_order = 2;
+    CancelOrder cancel_order = 3;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 4;
+  }
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
+  google.protobuf.Timestamp pay_by = 1;
+}
+
+message PayOrder {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPaid order_paid = 1;
+  }
+}
+
+message CancelOrder {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderCancelled order_cancelled = 1;
+  }
+}
+
+message OrderPlaced {
+  google.protobuf.Timestamp pay_by = 1;
+}
+
+message OrderPaid {}
+
+message OrderCancelled {}
+
+// Another aggregate that takes alarms.
+message Payment {
+  option (io.angzarr.v1.component) = {
+    component_name: "payment"
+    aggregate: {aggregate: "payment"}
+  };
+  message Takes {
+    ExpirePayment expire_payment = 1;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 2;
+  }
+}
+
+message ExpirePayment {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    PaymentExpired payment_expired = 1;
+  }
+}
+
+message PaymentExpired {}
+
+// One that takes none.
+message Returns {
+  option (io.angzarr.v1.component) = {
+    component_name: "returns"
+    aggregate: {aggregate: "returns"}
+  };
+  message Takes {
+    RequestReturn request_return = 1;
+  }
+}
+
+message RequestReturn {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ReturnRequested return_requested = 1;
+  }
+}
+
+message ReturnRequested {}

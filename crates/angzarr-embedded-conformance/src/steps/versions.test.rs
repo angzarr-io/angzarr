@@ -133,6 +133,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(r"^an application whose store is SQLite$", |w, _| {
+        assert!(w.hosted.is_some(), "the scenario runs on an App's file");
+        done()
+    }),
     given(
         r#"^a snapshot of order "([\w-]+)" is due with its next events, and it is larger than the store takes$"#,
         |w, c| {

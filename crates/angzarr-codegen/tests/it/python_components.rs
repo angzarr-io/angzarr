@@ -23,6 +23,7 @@ const TABLE: &str = "io/angzarr/examples/v1/table.proto";
 const TILL: &[&str] = &["pyshop/v1/till.proto"];
 const KINDS: &str = "kinds/v1/kinds.proto";
 const BARE: &[&str] = &["bare/v1/bare.proto"];
+const ADDRESSED: &[&str] = &["addressed/v1/addressed.proto"];
 
 fn app(aggregate: &str) -> PythonApp {
     PythonApp {
@@ -651,6 +652,7 @@ fn test_the_generated_code_uses_only_the_clients_public_api() {
         till(),
         buyin_python("policy-buyin-wallet"),
         buyin_python("policy-wallet-table"),
+        scaffold_python(&descriptors(ADDRESSED), ADDRESSED, &app("alarms")).unwrap(),
     ] {
         for f in files.iter().filter(|f| f.path.ends_with(".py")) {
             for line in f.source.lines() {
@@ -726,6 +728,139 @@ fn run_domain(domain: &str, script: &str) -> std::process::Output {
         .arg(&main)
         .output()
         .expect("python3 on PATH")
+}
+
+/// What `google.protobuf` generates, as far as a dispatch's converters use it: a
+/// message made of its fields by name, the others at their defaults.
+const PB2: &str = "\
+class Message:
+    def __init__(self, **given):
+        self.given = given
+        for name, default in self.FIELDS.items():
+            setattr(self, name, given.get(name, default))
+
+    def HasField(self, name):
+        return self.given.get(name) is not None
+
+    def __eq__(self, other):
+        return type(self) is type(other) and vars(self) == vars(other)
+
+
+def message(name, **fields):
+    return type(name, (Message,), {'FIELDS': fields})
+";
+
+/// Every name that a function of `module` reads as a global, and that neither the
+/// module nor Python has.
+const UNDEFINED: &str = "\
+import builtins, dis, types, typing
+
+
+def undefined(module):
+    def reads(code):
+        for op in dis.get_instructions(code):
+            if op.opname == 'LOAD_GLOBAL':
+                yield op.argval
+        for const in code.co_consts:
+            if isinstance(const, types.CodeType):
+                yield from reads(const)
+    names = set()
+    for value in list(vars(module).values()):
+        if isinstance(value, types.FunctionType) and value.__module__ == module.__name__:
+            names.update(reads(value.__code__))
+        if isinstance(value, type) and value.__module__ == module.__name__:
+            typing.get_type_hints(value)
+    return {n for n in names if not hasattr(module, n) and not hasattr(builtins, n)}
+";
+
+/// Why (decision 525): a component that names another's stream or event holds
+/// angzarr's own `Cover` or `Sequence`, as the scheduler's messages do. The
+/// project imports whole, no name of it is undefined, and each such field goes to
+/// its plain type and back as any other message's does: generation that reports
+/// success for a module that fails at its first event is found only in production.
+#[test]
+fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
+    let files = scaffold_python(&descriptors(ADDRESSED), ADDRESSED, &app("alarms")).unwrap();
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-python-addressed"));
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        crate::common::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::common::write(path, text).unwrap();
+    };
+    for file in files.iter().filter(|f| f.path.ends_with(".py")) {
+        if matches!(file.owner, Owner::User | Owner::Generated) {
+            write(&file.path, &file.source);
+        }
+    }
+    for package in [
+        "",
+        "/proto",
+        "/proto/io",
+        "/proto/io/angzarr",
+        "/proto/io/angzarr/v1",
+    ] {
+        write(&format!("src/angzarr_client{package}/__init__.py"), "");
+    }
+    write(
+        "src/angzarr_client/router.py",
+        "class Bug(Exception): ...\nclass CommandContext: ...\n",
+    );
+    write("src/pb2.py", PB2);
+    write("src/undefined.py", UNDEFINED);
+    write(
+        "src/angzarr_client/proto/io/angzarr/v1/types_pb2.py",
+        "from pb2 import message\n\
+         UUID = message('UUID', value=b'')\n\
+         Cover = message('Cover', aggregate='', root=UUID(), edition='')\n\
+         Sequence = message('Sequence', sequence=0)\n",
+    );
+    write(
+        "src/angzarr_alarms/_gen/addressed/v1/addressed_pb2.py",
+        "from pb2 import message\n\
+         from angzarr_client.proto.io.angzarr.v1.types_pb2 import Cover, Sequence\n\
+         AlarmState = message('AlarmState', target=Cover())\n\
+         Arm = message('Arm', target=Cover())\n\
+         Armed = message('Armed', target=Cover(), previous=Cover(), copies=[], at_sequence=Sequence())\n",
+    );
+    write(
+        "src/check.py",
+        "import sys\n\
+         sys.path.insert(0, sys.argv[1])\n\
+         from angzarr_client.proto.io.angzarr.v1 import types_pb2 as t\n\
+         from angzarr_alarms._gen import domain as d\n\
+         from angzarr_alarms._gen.addressed.v1 import addressed_pb2 as pb\n\
+         from angzarr_alarms._gen.addressed.v1 import alarm_angzarr as dispatch\n\
+         from undefined import undefined\n\
+         for module in (d, dispatch):\n\
+         \x20   assert undefined(module) == set(), (module, undefined(module))\n\
+         order = t.Cover(aggregate='order', root=t.UUID(value=b'r'))\n\
+         forked = t.Cover(aggregate='order', edition='what-if')\n\
+         wire = pb.Armed(target=order, copies=[order, forked], at_sequence=t.Sequence(sequence=7))\n\
+         plain = d.Armed(\n\
+         \x20   target=d.Cover(aggregate='order', root=d.UUID(value=b'r'), edition=None),\n\
+         \x20   previous=None,\n\
+         \x20   copies=(\n\
+         \x20       d.Cover(aggregate='order', root=d.UUID(value=b'r')),\n\
+         \x20       d.Cover(aggregate='order', root=None, edition='what-if'),\n\
+         \x20   ),\n\
+         \x20   at_sequence=d.Sequence(sequence=7),\n\
+         )\n\
+         assert dispatch._to_armed(wire) == plain, dispatch._to_armed(wire)\n\
+         assert dispatch._to_armed(dispatch._from_armed(plain)) == plain\n\
+         back = dispatch._from_armed(plain)\n\
+         assert type(back.target) is t.Cover and type(back.target.root) is t.UUID\n\
+         assert type(back.at_sequence) is t.Sequence\n\
+         print('ok')\n",
+    );
+    let out = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(dir.join("src/check.py"))
+        .arg(dir.join("src"))
+        .output()
+        .expect("python3 on PATH");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
 }
 
 /// buf generates every proto the reached ones import, used or not: a

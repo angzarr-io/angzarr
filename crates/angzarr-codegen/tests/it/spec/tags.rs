@@ -74,6 +74,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2141#8", PARKED),
     ("C-2141#9", PARKED),
     ("C-2141#10", PARKED),
+    ("C-2141#11", PARKED),
+    ("C-2141#12", PARKED),
+    ("C-2141#13", PARKED),
     // Built and run by angzarr-build-surface-app: a policy's rows in its
     // ends.test.rs, a reactor's in its default_shipment_booker.test.rs
     // (a_delete_or_an_end_that_no_author_answered_is_its_dead_letter).
@@ -86,6 +89,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2145#1", PENDING_CLIENT_ANSWER),
     ("C-2145#2", PENDING_CLIENT_ANSWER),
     ("C-2145#3", UNBOUND_BUILT),
+    ("C-2145#4", UNBOUND_BUILT),
     // Built and run by angzarr-build-surface-app: its
     // default_alarm_policy.test.rs
     // (an_alarm_goes_to_each_aggregate_that_its_policy_names).

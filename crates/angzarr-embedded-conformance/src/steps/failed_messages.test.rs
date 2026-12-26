@@ -11,7 +11,9 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Delivered, Race, Rule};
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::handler_failure::handed_to;
-use crate::tests::policies::{also_sends, arm_of, last_policy, reaction, reacts, Header};
+use crate::tests::policies::{
+    also_sends, arm_of, last_policy, of_its_rows_kind, reaction, reacts, Header,
+};
 use crate::tests::policy::{internal, locked, Arm, Reaction, Root, Translation};
 use crate::tests::policy_facts::the_events_letter;
 use crate::tests::streams::sequence_of;
@@ -218,7 +220,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1526
     given(
-        r#"^a policy "(\w+)" translating from "order" to "inventory" that answers OrderPlaced with a (\w+) (command|fact)$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order" that answers OrderPlaced with a (\w+) (command|fact)$"#,
         |w, c| {
             let message = Reaction {
                 arm: arm_of(c.text(2)),
@@ -228,6 +230,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 w.business("inventory").declare_fact(c.text(1));
             }
             reacts(w, &from_orders(c.arg(0)), message);
+            of_its_rows_kind(w);
             done()
         },
     ),
@@ -246,7 +249,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the \w+ (?:command|fact) is not sent again, one dead letter of "\w+" holds the OrderPlaced event with the target's own reason, and an alert is raised once$"#,
+        r#"^the \w+ (?:command|fact) is not sent again, one dead letter of the (?:policy|reactor) "\w+" holds the OrderPlaced event with the target's own reason, and an alert is raised once$"#,
         |w, _| {
             assert_eq!(handed(w, "inventory", STOCK).len(), 1);
             let reason = match w.row["error"].contains("emits does not list") {
@@ -259,7 +262,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the position of "\w+" does not pass the event$"#,
+        r#"^the position of the (?:policy|reactor) "\w+" does not pass the event$"#,
         |w, _| {
             passes(w, false);
             done()
@@ -284,7 +287,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the \w+ (?:command|fact) is applied once, and "(\w+)" is handed (\w+)$"#,
+        r#"^the \w+ (?:command|fact) is applied once, and the (?:policy|reactor) "(\w+)" is handed (\w+)$"#,
         |w, c| {
             assert_eq!(held(w, "inventory", STOCK), 1);
             let last = handed_to(w, c.text(0)).pop();
@@ -387,7 +390,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 ];
 
 /// The handler `name` of the orders' events, which sends to "inventory".
-fn from_orders(name: String) -> Header {
+/// A policy `name` of the orders, whose messages go to the inventory.
+pub(crate) fn from_orders(name: String) -> Header {
     Header {
         name,
         input: "order".to_string(),

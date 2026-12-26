@@ -73,7 +73,7 @@ pub(crate) mod delivery_configurations;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/failed_messages.test.rs"]
-mod failed_messages;
+pub(crate) mod failed_messages;
 #[path = "steps/handler_deletes.test.rs"]
 pub(crate) mod handler_deletes;
 #[path = "steps/handler_failure.test.rs"]
@@ -110,6 +110,8 @@ pub(crate) mod queries;
 pub(crate) mod reactors;
 #[path = "steps/refusals.test.rs"]
 pub(crate) mod refusals;
+#[path = "steps/scheduler.test.rs"]
+mod scheduler;
 #[path = "steps/script.test.rs"]
 mod script;
 #[path = "steps/stops.test.rs"]
@@ -203,6 +205,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         queries::STEPS,
         reactors::STEPS,
         refusals::STEPS,
+        scheduler::STEPS,
         script::STEPS,
         streams::STEPS,
         subscriptions::STEPS,
