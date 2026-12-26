@@ -18,10 +18,10 @@ use angzarr_embedded::v1::{
     DeliveryOutcome, EventBook, EventDescriptor, EventPage, FactDescriptor, FactOrigin, FactPage,
     ProjectorDescriptor, ReferenceBook, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Misconfigured, Registry};
+use angzarr_embedded::{Any, CommandHandlerCoordinatorService, Misconfigured, Registry};
 use angzarr_embedded_host::{App, TokioSpawn};
 
-use super::{failed, ServedApp};
+use super::ServedApp;
 
 const AGGREGATE: &str = "table";
 pub(crate) const SEAT: &str = "test.table.v1.Seat";
@@ -329,8 +329,9 @@ async fn the_edge_asks_the_apps_exposure_and_refuses_as_the_app_does() {
 
     let mut elsewhere = command(4, SEAT);
     elsewhere.cover.as_mut().unwrap().aggregate = "elsewhere".to_string();
-    let unknown = app.handle(elsewhere).await.unwrap_err();
-    assert_eq!(served.unknown_aggregate("elsewhere"), failed(&unknown));
+    let app: &dyn CommandHandlerCoordinatorService = &*app;
+    let unknown = app.handle(&elsewhere, Deadline::NONE).await.unwrap_err();
+    assert_eq!(served.unknown_aggregate("elsewhere"), unknown);
 }
 
 /// Why: a decision may record nothing (a command already met), and its

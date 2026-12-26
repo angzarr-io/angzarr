@@ -18,7 +18,6 @@
 //! - [`serve_admin`]: what an operator calls, `ReadinessAdminService`,
 //!   `DeadLetterQueueService`, `StreamAdminService` and
 //!   `SuspensionAdminService`, on a server of its own: no gate stands before them.
-//! - [`coded`]: a kernel failure as the edge answers it.
 //! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
 //!   command-handler, event-query and event-stream services
 //!   to a [`Server`].
@@ -40,14 +39,12 @@ use angzarr_embedded_host::{App, Stores};
 use angzarr_reads::{ReadPorts, Reads};
 
 mod admin;
-mod answer;
 mod served;
 
 pub use admin::serve_admin;
 /// The App [`ServedApp`] serves, so a dependent names the one this crate
 /// links.
 pub use angzarr_embedded_host;
-pub use answer::coded;
 pub use served::ServedApp;
 
 /// The edge over an application of stores `R`: its inputs ([`ServedApp`]), the reads `Q` (usually [`ServedReads`], from

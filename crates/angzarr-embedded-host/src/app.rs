@@ -74,6 +74,10 @@
 //! awaited on the caller's runtime, which is tokio's, with its timer.
 //! A call from outside goes through its door (`crate::door`), which has room for
 //! so many of each aggregate ([`AppBuilder::calls_at_once`]).
+//! An App is the coordinator of its aggregates
+//! ([`CommandHandlerCoordinatorService`](angzarr_embedded::CommandHandlerCoordinatorService)):
+//! what a generated client in the same program is made with, and what an edge
+//! serves to another.
 //! [`App::shutdown`] closes the door, serves what is under way, stops the
 //! handlers, stops the children, then closes the
 //! stores its [`Stores`] opened itself, each awaited, and never a store the
@@ -205,7 +209,12 @@ impl<R: Stores> App<R> {
     /// The host's time ([`App::builder`]) at a call: what its events are
     /// recorded at.
     pub(crate) fn now(&self) -> Timestamp {
-        Timestamp::from(self.opening.settings.time().now())
+        Timestamp::from(self.time().now())
+    }
+
+    /// The host's time.
+    pub(crate) fn time(&self) -> &dyn Time {
+        self.opening.settings.time()
     }
 
     /// Every store [`Stores::at_start`] names, opened, in their
