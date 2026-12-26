@@ -235,21 +235,21 @@ fn a_package_outside_the_scope_is_external() {
     );
 }
 
-/// Each way that a manifest may name the scheduler's crate, `{at}` being where
-/// the crate is: under its own name or another, in every table.
-const ON_THE_SCHEDULER: [&str; 7] = [
-    "[dependencies]\nangzarr-scheduler = { {at} }",
-    "[dependencies]\nalarms = { package = \"angzarr-scheduler\", {at} }",
-    "[dependencies]\nalarms = { package = \"angzarr-scheduler\", optional = true, {at} }",
-    "[dev-dependencies]\nalarms = { package = \"angzarr-scheduler\", {at} }",
-    "[build-dependencies]\nalarms = { package = \"angzarr-scheduler\", {at} }",
-    "[target.'cfg(windows)'.dependencies]\nalarms = { package = \"angzarr-scheduler\", {at} }",
-    "[dependencies]\nalarms.workspace = true",
+/// Each way that a manifest may name the crate `{crate}`, `{at}` being where it is:
+/// under its own name or another, in every table.
+const NAMING_IT: [&str; 7] = [
+    "[dependencies]\n{crate} = { {at} }",
+    "[dependencies]\nother = { package = \"{crate}\", {at} }",
+    "[dependencies]\nother = { package = \"{crate}\", optional = true, {at} }",
+    "[dev-dependencies]\nother = { package = \"{crate}\", {at} }",
+    "[build-dependencies]\nother = { package = \"{crate}\", {at} }",
+    "[target.'cfg(windows)'.dependencies]\nother = { package = \"{crate}\", {at} }",
+    "[dependencies]\nother.workspace = true",
 ];
 
-/// The model of a workspace on the disk, as cargo reads it: the scheduler's
-/// crate, and `core`, whose manifest has `entry` and whose code is `code`.
-fn planted(entry: &str, code: &str) -> Model {
+/// The model of a workspace on the disk, as cargo reads it: the crate
+/// `on`, and `core`, whose manifest has `entry` and whose code is `code`.
+fn planted(on: &str, entry: &str, code: &str) -> Model {
     const PACKAGE: &str = "version = \"0.1.0\"\nedition = \"2021\"\n";
     let dir = test_dir::TestDir::new("archlint-manifests");
     let fs = file_system::Os::new(os::host(), &dir).unwrap();
@@ -261,22 +261,40 @@ fn planted(entry: &str, code: &str) -> Model {
             .unwrap();
     };
     let of = |name: &str| format!("[package]\nname = \"{name}\"\n{PACKAGE}");
-    let entry = entry.replace("{at}", "path = \"../angzarr-scheduler\"");
+    let entry = (entry.replace("{crate}", on)).replace("{at}", &format!("path = \"../{on}\""));
     write(
         "Cargo.toml",
-        "[workspace]\nresolver = \"2\"\nmembers = [\"core\", \"angzarr-scheduler\"]\n\
-         [workspace.dependencies]\n\
-         alarms = { package = \"angzarr-scheduler\", path = \"angzarr-scheduler\" }\n",
+        &format!(
+            "[workspace]\nresolver = \"2\"\nmembers = [\"core\", \"{on}\"]\n\
+             [workspace.dependencies]\n\
+             other = {{ package = \"{on}\", path = \"{on}\" }}\n"
+        ),
     );
-    write("angzarr-scheduler/Cargo.toml", &of("angzarr-scheduler"));
-    write(
-        "angzarr-scheduler/src/lib.rs",
-        "pub const EN_US: &str = \"\";",
-    );
+    write(&format!("{on}/Cargo.toml"), &of(on));
+    write(&format!("{on}/src/lib.rs"), "pub const EN_US: &str = \"\";");
     write("core/Cargo.toml", &format!("{}{entry}\n", of("core")));
     write("core/src/lib.rs", code);
     let meta = metadata(&dir.join("Cargo.toml")).unwrap();
     build_model(Arc::new(fs), &meta, &[]).unwrap().0
+}
+
+/// That `rules` refuse each manifest of `core`'s that names the crate `on`, and pass
+/// one that does not.
+fn assert_refused(rules: &str, on: &str) {
+    let rules = crate::rules::parse(rules).unwrap();
+    let broken = |entry: &str| {
+        let model = planted(on, entry, "");
+        let found = crate::rules::check(&rules, &model);
+        let edges = found
+            .iter()
+            .map(|v| (v.edge.from.clone(), v.edge.to.clone()));
+        edges.collect::<Vec<_>>()
+    };
+    let edge = [("core".to_string(), on.replace('-', "_"))];
+    for entry in NAMING_IT {
+        assert_eq!(broken(entry), edge, "{entry}");
+    }
+    assert_eq!(broken(""), []);
 }
 
 /// Why (ruling 493): a crate of angzarr's that depends on the scheduler brings it
@@ -285,28 +303,24 @@ fn planted(entry: &str, code: &str) -> Model {
 #[test]
 fn a_manifest_that_names_the_scheduler_is_refused_under_any_name() {
     let rules = include_str!("../../../archlint-scheduler.toml");
-    let rules = crate::rules::parse(rules).unwrap();
-    let broken = |entry: &str, code: &str| {
-        let model = planted(entry, code);
-        let found = crate::rules::check(&rules, &model);
-        let edges = found
-            .iter()
-            .map(|v| (v.edge.from.clone(), v.edge.to.clone()));
-        edges.collect::<Vec<_>>()
-    };
-    let edge = |to: &str| ("core".to_string(), to.to_string());
-    for entry in ON_THE_SCHEDULER {
-        assert_eq!(broken(entry, ""), [edge("angzarr_scheduler")], "{entry}");
-    }
-    assert_eq!(broken("", ""), []);
+    assert_refused(rules, "angzarr-scheduler");
+}
+
+/// Why (ruling 532): how a bus carries is its own. A crate of angzarr's that knew the
+/// NATS adapter, in its tests too, would be written against one bus, and every
+/// other would have to be like it.
+#[test]
+fn a_manifest_that_names_the_nats_adapter_is_refused_under_any_name() {
+    let rules = include_str!("../../../archlint-bus-nats.toml");
+    assert_refused(rules, "angzarr-bus-nats");
 }
 
 /// Why: a rule names a crate's module by the crate's own name. Code that reaches
 /// it by the manifest's other name is the same use of it.
 #[test]
 fn code_that_uses_a_renamed_crate_is_known_by_the_crates_own_name() {
-    let code = "use alarms::EN_US; pub fn f() { ::alarms::register(); }";
-    let model = planted(ON_THE_SCHEDULER[1], code);
+    let code = "use other::EN_US; pub fn f() { ::other::register(); }";
+    let model = planted("angzarr-scheduler", NAMING_IT[1], code);
     let to: Vec<&str> = model.edges.iter().map(|edge| &*edge.to).collect();
     // The item is in the crate's root module, so the edge is to that.
     assert_eq!(to, ["angzarr_scheduler"; 3]);
