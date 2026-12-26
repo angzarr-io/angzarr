@@ -197,7 +197,8 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`App::catch_up`]).
     ///
     /// A handler that cannot be fed (one with no aggregate to handle, or of
-    /// another application's) fails the start with its [`Misconfigured`]
+    /// another application's, or a policy or reactor of one that is nowhere)
+    /// fails the start with its [`Misconfigured`]
     /// ([`HostError::Register`]): no application runs with half its
     /// components, the host's children stopped and its stores closed again
     /// first ([`App::shutdown`]).

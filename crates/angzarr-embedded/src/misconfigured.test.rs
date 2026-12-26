@@ -169,7 +169,8 @@ fn a_refusal_names_the_component_and_its_kind() {
 /// variant once: a policy's positions kept in memory, a hand-written
 /// component's name no descriptor declares, a descriptor that does not
 /// decode, one of another kind (naming the component alone), one of
-/// another component of its kind, and an application with no executor.
+/// another component of its kind, a policy of an aggregate that is nowhere,
+/// and an application with no executor.
 #[test]
 fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
     use super::Misconfigured as M;
@@ -205,6 +206,14 @@ fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
             },
             R::DescriptorNotItsComponent,
             vec!["ledger", "COMPONENT_KIND_AGGREGATE"],
+        ),
+        (
+            M::InputAggregateAbsent {
+                component: s("ShippingToOrder"),
+                aggregate: s("shipping"),
+            },
+            R::InputAggregateAbsent,
+            vec!["ShippingToOrder", "shipping"],
         ),
         (M::NoSpawner, R::NoExecutor, vec![]),
     ];

@@ -161,7 +161,8 @@ impl EventHandlers {
     /// # Errors
     ///
     /// A policy with nothing to handle
-    /// ([`Misconfigured::NoInputAggregate`]), or a handler of an aggregate of
+    /// ([`Misconfigured::NoInputAggregate`]) or of an aggregate registered
+    /// nowhere ([`Misconfigured::InputAggregateAbsent`]), or a handler of an aggregate of
     /// another application, whose events no store here holds
     /// ([`Misconfigured::RemoteSource`]).
     pub fn admitted(registry: &Registry) -> Result<(), Misconfigured> {
@@ -182,6 +183,15 @@ impl EventHandlers {
                 return Err(Misconfigured::RemoteSource {
                     aggregate: remote.clone(),
                     component: name.to_string(),
+                });
+            }
+        }
+        let absent = |source: &&String| !catalog.is_here(source);
+        for owner in registry.all_policies() {
+            if let Some(aggregate) = owner.sources().iter().find(absent) {
+                return Err(Misconfigured::InputAggregateAbsent {
+                    component: owner.name().to_string(),
+                    aggregate: aggregate.clone(),
                 });
             }
         }

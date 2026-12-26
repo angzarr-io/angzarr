@@ -357,7 +357,7 @@ impl Catalog {
     /// types the descriptor's and `current` (full names: a typed
     /// aggregate's Rust types'), its payloads upcast through the in-process
     /// `upcaster`, if any. Refused when the aggregate is taken (here or
-    /// remote), as [`validate_descriptor`] refuses the descriptor, and for
+    /// remote) or a reader or an ingester has its name, as [`validate_descriptor`] refuses the descriptor, and for
     /// the first problem decision 14.155 finds in the upcaster's rules
     /// ([`Checked::refusal`](upcast_rules::Checked::refusal)); refused, nothing is listed.
     pub(crate) fn list_aggregate(
@@ -373,6 +373,7 @@ impl Catalog {
             })?
             .to_string();
         self.free(&aggregate)?;
+        self.unnamed(&aggregate)?;
         let component = descriptor.name.clone();
         let mut described = described(&component, &aggregate, descriptor)?;
         described.current.extend(current);
@@ -513,6 +514,23 @@ impl Catalog {
         match self.is_here(aggregate) || self.is_remote(aggregate) {
             true => Err(Misconfigured::DuplicateComponent {
                 component: aggregate.to_string(),
+            }),
+            false => Ok(()),
+        }
+    }
+
+    /// Refused when a component here is named `name`: an aggregate, a reader or
+    /// an ingester. Its platform knows each by its name, and a reader's
+    /// position is keyed by it, so two readers of one name would share one
+    /// position, each skipping the events the other handled.
+    pub(crate) fn unnamed(&self, name: &str) -> Result<(), Misconfigured> {
+        let ingests = |(ingester, _): &Sending| ingester == name;
+        match self.is_here(name)
+            || self.reader_kind(name).is_some()
+            || self.ingesters.read().iter().any(ingests)
+        {
+            true => Err(Misconfigured::DuplicateComponent {
+                component: name.to_string(),
             }),
             false => Ok(()),
         }

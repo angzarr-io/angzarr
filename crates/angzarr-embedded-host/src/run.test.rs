@@ -766,8 +766,8 @@ mod listing {
         );
     }
 
-    /// A policy whose name a listed aggregate has is listed nowhere as a
-    /// policy: names are held to their kind.
+    /// A policy whose name is listed as an aggregate's is not that aggregate:
+    /// names are held to their kind.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_listing_of_another_kind_does_not_list_a_component() {
         let mut config = HostConfig {
@@ -779,13 +779,11 @@ mod listing {
         };
         config.store.in_memory = true;
         let refused = run_config(&config, |registry: &mut Registry| {
-            for aggregate in ["left", "right"] {
-                registry.command_handler(
-                    aggregate,
-                    Meeting(std::sync::Arc::new(Rendezvous::of(1))),
-                    descriptor(aggregate),
-                )?;
-            }
+            registry.command_handler(
+                "left",
+                Meeting(std::sync::Arc::new(Rendezvous::of(1))),
+                descriptor("left"),
+            )?;
             registry.dispatch_policy(idle_policy("right"))?;
             Ok(())
         })
@@ -793,9 +791,9 @@ mod listing {
         .err();
         assert_eq!(
             refused,
-            Some(HostError::NotListed {
+            Some(HostError::NotRegistered {
                 aggregate: "right".to_string(),
-                kind: "COMPONENT_KIND_POLICY".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             })
         );
     }

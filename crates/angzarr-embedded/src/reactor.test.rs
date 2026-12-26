@@ -355,7 +355,7 @@ fn a_reactor_is_registered_by_its_descriptor_and_refused_as_a_reader_is() {
     let booker = Booker::delivering();
     let held = with(&booker);
     assert_eq!(held.kind_of(BOOKER), Some(ComponentKind::Reactor));
-    assert!(held.reads_as(BOOKER));
+    assert!(held.catalog().unnamed(BOOKER).is_err());
 
     let mut again = with(&booker);
     let taken = again
