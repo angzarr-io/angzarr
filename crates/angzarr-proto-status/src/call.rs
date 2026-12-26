@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, MaybeSend};
 use angzarr_proto::google::rpc::Code;
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_proto::{CodedError, Deadline};
 use tonic::{Request, Response, Status};
@@ -78,6 +79,7 @@ where
     // Past the last instant a clock can name: no deadline at all.
     let timed = deadline
         .span()
+        .map(|span| Duration::from(TimeLimit::from(span)))
         .and_then(|span| Some((span, time.now().checked_add(span)?)));
     let mut request = Request::new(request.clone());
     let Some((span, fell)) = timed else {
@@ -125,20 +127,20 @@ pub fn deadline_of<Req>(request: &Request<Req>) -> Deadline {
 
 /// `text`, a `grpc-timeout`: at most eight digits, then `H`, `M`, `S`, `m`,
 /// `u` or `n`.
-pub fn timeout(text: &str) -> Option<Duration> {
+pub fn timeout(text: &str) -> Option<SignedDuration> {
     let unit = text.chars().last()?;
     let digits = &text[..text.len() - unit.len_utf8()];
     if digits.len() > MOST_DIGITS {
         return None;
     }
-    let amount: u64 = digits.parse().ok()?;
+    let amount: i64 = digits.parse::<u32>().ok()?.into();
     match unit {
-        'H' => Some(Duration::from_secs(amount * 3600)),
-        'M' => Some(Duration::from_secs(amount * 60)),
-        'S' => Some(Duration::from_secs(amount)),
-        'm' => Some(Duration::from_millis(amount)),
-        'u' => Some(Duration::from_micros(amount)),
-        'n' => Some(Duration::from_nanos(amount)),
+        'H' => Some(SignedDuration::from_secs(amount * 3600)),
+        'M' => Some(SignedDuration::from_secs(amount * 60)),
+        'S' => Some(SignedDuration::from_secs(amount)),
+        'm' => Some(SignedDuration::from_millis(amount)),
+        'u' => Some(SignedDuration::from_micros(amount)),
+        'n' => Some(SignedDuration::from_nanos(amount)),
         _ => None,
     }
 }

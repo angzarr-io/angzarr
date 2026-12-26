@@ -36,9 +36,10 @@
 //! never a stream's events or their order.
 
 use std::future::Future;
-use std::time::Duration;
 
 use prost_types::Timestamp;
+
+use crate::time::SignedDuration;
 
 use crate::error::StoreError;
 use crate::send::{MaybeSend, MaybeSync};
@@ -70,7 +71,7 @@ pub struct AppliedMigration {
     /// When it was installed.
     pub installed_on: Timestamp,
     /// How long it ran.
-    pub execution_time: Duration,
+    pub execution_time: SignedDuration,
 }
 
 /// How one version stands, the build's set laid over the store's ledger.

@@ -7,6 +7,7 @@
 //! - [`ManualTime`]: the host's [`Time`], moved only by the test.
 //! - [`Rig`]: the three together, with the signal that tells of streams.
 
+use angzarr_proto::time::TimeLimit;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -46,7 +47,7 @@ pub(crate) fn unreachable_target() -> CodedError {
 /// Held with [`unreachable_target`] for `after`.
 pub(crate) fn held(after: Duration) -> Outcome {
     Outcome::Held {
-        after,
+        after: TimeLimit::from(after).into(),
         error: unreachable_target(),
     }
 }

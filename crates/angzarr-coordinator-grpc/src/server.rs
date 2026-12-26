@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{Spawn, Time};
+use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit};
 use angzarr_proto::v1::RuntimeCondition;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
@@ -153,18 +153,18 @@ impl Listener {
 
     /// How long a TLS handshake may take by default.
     #[cfg(feature = "tls")]
-    pub const DEFAULT_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+    pub const DEFAULT_TLS_HANDSHAKE_TIMEOUT: SignedDuration = SignedDuration::from_secs(10);
     /// How long a connection is quiet before the server pings it, by
     /// default.
-    pub const DEFAULT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
+    pub const DEFAULT_KEEPALIVE_INTERVAL: SignedDuration = SignedDuration::from_secs(60);
     /// How long the server waits for a ping's acknowledgement, by default.
-    pub const DEFAULT_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
+    pub const DEFAULT_KEEPALIVE_TIMEOUT: SignedDuration = SignedDuration::from_secs(20);
     /// How long a connection may live by default, before its grace.
-    pub const DEFAULT_MAX_CONNECTION_AGE: Duration = Duration::from_secs(60 * 60);
+    pub const DEFAULT_MAX_CONNECTION_AGE: SignedDuration = SignedDuration::from_secs(60 * 60);
     /// The grace after a connection's age by default: 30 s, long enough for
     /// a unary call begun just before the age to end, short against the
     /// hour, and never zero (see [`Listener::max_connection_age_grace`]).
-    pub const DEFAULT_MAX_CONNECTION_AGE_GRACE: Duration = Duration::from_secs(30);
+    pub const DEFAULT_MAX_CONNECTION_AGE_GRACE: SignedDuration = SignedDuration::from_secs(30);
     /// How many streams one connection may have open at once by default
     /// (hyper's own default, which tonic would otherwise lift).
     pub const DEFAULT_MAX_CONCURRENT_STREAMS: u32 = 200;
@@ -176,8 +176,8 @@ impl Listener {
     /// listener without TLS has no handshake, so nothing to time. Zero is
     /// refused at bind ([`ListenError::ZeroLimit`]). Needs the `tls` feature.
     #[cfg(feature = "tls")]
-    pub fn tls_handshake_timeout(mut self, timeout: Duration) -> Listener {
-        self.limits.tls_handshake_timeout = timeout;
+    pub fn tls_handshake_timeout(mut self, timeout: impl Into<TimeLimit>) -> Listener {
+        self.limits.tls_handshake_timeout = timeout.into().into();
         self
     }
 
@@ -189,9 +189,13 @@ impl Listener {
     /// (gone, stalled, or never speaking HTTP/2 past its preface) is closed.
     /// `None` pings never, as tonic does by default. A `timeout` of zero beside
     /// an interval is refused at bind ([`ListenError::ZeroLimit`]).
-    pub fn keepalive(mut self, interval: Option<Duration>, timeout: Duration) -> Listener {
-        self.limits.keepalive_interval = interval;
-        self.limits.keepalive_timeout = timeout;
+    pub fn keepalive(
+        mut self,
+        interval: Option<impl Into<TimeLimit>>,
+        timeout: impl Into<TimeLimit>,
+    ) -> Listener {
+        self.limits.keepalive_interval = interval.map(|interval| interval.into().into());
+        self.limits.keepalive_timeout = timeout.into().into();
         self
     }
 
@@ -206,8 +210,8 @@ impl Listener {
     /// connection when age plus grace has passed, so a call still in flight
     /// then is cut with a transport error (the client's next call opens a
     /// new connection). That is a known tonic bug, accepted here.
-    pub fn max_connection_age(mut self, age: Duration) -> Listener {
-        self.limits.max_connection_age = age;
+    pub fn max_connection_age(mut self, age: impl Into<TimeLimit>) -> Listener {
+        self.limits.max_connection_age = age.into().into();
         self
     }
 
@@ -217,8 +221,8 @@ impl Listener {
     /// connection's task once the age passes (`async fn resumed after
     /// completion`; under `panic = "abort"`, the process). A zero grace is
     /// refused at bind ([`ListenError::ZeroConnectionAgeGrace`]).
-    pub fn max_connection_age_grace(mut self, grace: Duration) -> Listener {
-        self.limits.max_connection_age_grace = grace;
+    pub fn max_connection_age_grace(mut self, grace: impl Into<TimeLimit>) -> Listener {
+        self.limits.max_connection_age_grace = grace.into().into();
         self
     }
 
@@ -233,8 +237,8 @@ impl Listener {
     /// `grpc-timeout` is always answered the key. A streaming response is
     /// timed until its headers, not over its whole body. Zero is refused at bind
     /// ([`ListenError::ZeroLimit`]).
-    pub fn request_timeout(mut self, timeout: Duration) -> Listener {
-        self.limits.request_timeout = Some(timeout);
+    pub fn request_timeout(mut self, timeout: impl Into<TimeLimit>) -> Listener {
+        self.limits.request_timeout = Some(timeout.into().into());
         self
     }
 
@@ -748,8 +752,8 @@ impl Running {
     /// services hold is left with the server, so a store a handler held is
     /// free once this returns; that takes `grace` and the moment the cut
     /// connections take to end, never a parked handler's time.
-    pub async fn shutdown_within(self, grace: Duration) -> Result<(), ListenError> {
-        self.stop_within(Some(grace)).await
+    pub async fn shutdown_within(self, grace: impl Into<TimeLimit>) -> Result<(), ListenError> {
+        self.stop_within(Some(grace.into().into())).await
     }
 
     /// Stop, ending every connection once `grace` (if any) has passed. The

@@ -3,8 +3,8 @@
 //! generates of an aggregate's protos; what it generates, over an application of
 //! this program and of another, is angzarr-build-surface-app's client.test.rs.
 
+use angzarr_proto::time::SignedDuration;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use angzarr_ports::BoxFuture;
 use angzarr_proto::google::rpc::Code;
@@ -28,7 +28,7 @@ use crate::markup::{
 use crate::testing::block_on_ready;
 use crate::{Answer, KernelError, Payload, PayloadError, Recovery, WireError};
 
-const LIMIT: Duration = Duration::from_secs(5);
+const LIMIT: SignedDuration = SignedDuration::from_secs(5);
 
 /// A message holding one string, which no valid one leaves empty.
 macro_rules! message {

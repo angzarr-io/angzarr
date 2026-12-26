@@ -1,6 +1,7 @@
 //! The import half: a file read, held to its end, decoded and landed into
 //! an empty store, or refused with nothing landed; `check` as a dry run.
 
+use angzarr_ports::SignedDuration;
 use std::io::Write as _;
 
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
@@ -311,7 +312,7 @@ impl Migrations for Ledgered {
                 checksum: vec![version as u8],
                 success: true,
                 installed_on: Timestamp::default(),
-                execution_time: std::time::Duration::ZERO,
+                execution_time: SignedDuration::ZERO,
             })
             .collect())
     }

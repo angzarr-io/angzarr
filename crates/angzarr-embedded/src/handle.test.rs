@@ -2101,6 +2101,11 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     assert_eq!(timed.sync_deadline(), Some(crate::DEFAULT_SYNC_DEADLINE));
 }
 
+/// The wait before the first run again.
+fn first_backoff() -> std::time::Duration {
+    crate::TimeLimit::from(crate::OnRetryable::default().backoff.initial).into()
+}
+
 /// A command with no expected sequence whose write lost a race (the
 /// store's conflict: another write to its stream landed first) is the
 /// kernel's own race: it is reloaded and decided again on the new head,
@@ -2136,7 +2141,7 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     );
     assert_eq!(
         *waits.0.lock().unwrap(),
-        [crate::OnRetryable::default().backoff.initial],
+        [first_backoff()],
         "run again once, after the first backoff"
     );
     assert_eq!(pages(&store, &cover("account", 1)).len(), 3);
@@ -2177,7 +2182,7 @@ fn a_lost_race_whose_rollback_failed_is_still_run_again() {
     );
     assert_eq!(
         *waits.0.lock().unwrap(),
-        [crate::OnRetryable::default().backoff.initial],
+        [first_backoff()],
         "run again once, after the first backoff"
     );
     assert_eq!(pages(&store, &cover("account", 1)).len(), 3);
@@ -2219,7 +2224,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     );
     assert_eq!(
         *waits.0.lock().unwrap(),
-        [crate::OnRetryable::default().backoff.initial],
+        [first_backoff()],
         "run again once, after the first backoff"
     );
     assert_eq!(crate::toys::letters(&store), []);

@@ -1,5 +1,6 @@
 //! The port's own parts: what a part given no time runs on.
 
+use angzarr_proto::time::SignedDuration;
 use std::time::Duration;
 
 use prost_types::Timestamp;
@@ -47,9 +48,9 @@ fn a_shared_time_is_the_time_it_shares() {
 /// times each, at most two minutes, a fifth either side.
 fn grpc() -> Backoff {
     Backoff {
-        initial: Duration::from_secs(1),
+        initial: SignedDuration::from_secs(1),
         multiplier: 1.6,
-        max: Duration::from_secs(120),
+        max: SignedDuration::from_secs(120),
         jitter: 0.2,
     }
 }
@@ -61,11 +62,11 @@ fn grpc() -> Backoff {
 #[test]
 fn a_curve_grows_by_its_multiplier_to_its_ceiling() {
     let curve = grpc();
-    assert_eq!(curve.base(0), Duration::from_secs(1));
-    assert_eq!(curve.base(1), Duration::from_millis(1600));
-    assert_eq!(curve.base(2), Duration::from_millis(2560));
-    assert_eq!(curve.base(20), Duration::from_secs(120));
-    assert_eq!(curve.base(u32::MAX), Duration::from_secs(120));
+    assert_eq!(curve.base(0), SignedDuration::from_secs(1));
+    assert_eq!(curve.base(1), SignedDuration::from_millis(1600));
+    assert_eq!(curve.base(2), SignedDuration::from_millis(2560));
+    assert_eq!(curve.base(20), SignedDuration::from_secs(120));
+    assert_eq!(curve.base(u32::MAX), SignedDuration::from_secs(120));
 }
 
 /// Why: a multiplier below one (or not a number) would shrink each delay
@@ -77,8 +78,25 @@ fn a_multiplier_below_one_or_nan_is_one() {
             multiplier,
             ..grpc()
         };
-        assert_eq!(curve.base(5), Duration::from_secs(1), "{multiplier}");
+        assert_eq!(curve.base(5), SignedDuration::from_secs(1), "{multiplier}");
     }
+}
+
+/// Why (ruling 544): a negative duration counts as zero, so a curve made of one
+/// waits for nothing, and is no panic.
+#[test]
+fn a_negative_delay_is_none() {
+    let negative = SignedDuration::from_secs(-1);
+    let first = Backoff {
+        initial: negative,
+        ..grpc()
+    };
+    assert_eq!(first.base(3), SignedDuration::ZERO);
+    let longest = Backoff {
+        max: negative,
+        ..grpc()
+    };
+    assert_eq!(longest.delay(3, 1.0), SignedDuration::ZERO);
 }
 
 /// Why: jitter spreads many retries either side of the curve, never only
@@ -87,9 +105,9 @@ fn a_multiplier_below_one_or_nan_is_one() {
 #[test]
 fn a_delay_is_moved_either_side_by_its_draw() {
     let curve = grpc();
-    assert_eq!(curve.delay(0, 0.0), Duration::from_millis(800));
-    assert_eq!(curve.delay(0, 0.5), Duration::from_secs(1));
-    assert_eq!(curve.delay(0, 1.0), Duration::from_millis(1200));
+    assert_eq!(curve.delay(0, 0.0), SignedDuration::from_millis(800));
+    assert_eq!(curve.delay(0, 0.5), SignedDuration::from_secs(1));
+    assert_eq!(curve.delay(0, 1.0), SignedDuration::from_millis(1200));
 }
 
 /// Why: a time waits out a curve's delay drawn from its own randomness:

@@ -5,6 +5,7 @@
 //! Nothing here waits for time to pass: a call that is given no deadline waits
 //! for ever, so whatever a test is told, it was told.
 
+use angzarr_proto::time::TimeLimit;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -197,7 +198,7 @@ impl CommandHandlerCoordinatorService for Desk {
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
         let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
-        left.push(deadline.span());
+        left.push(deadline.span().map(|span| TimeLimit::from(span).into()));
         Box::pin(async move {
             let answer = Some(self.decides(book.cover.as_ref()).await?);
             Ok(CommandResult { answer })

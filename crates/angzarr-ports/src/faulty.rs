@@ -521,7 +521,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
     }
 
     /// The store underneath's lock wait.
-    fn lock_wait(&self) -> Option<std::time::Duration> {
+    fn lock_wait(&self) -> Option<crate::SignedDuration> {
         self.inner.lock_wait()
     }
 

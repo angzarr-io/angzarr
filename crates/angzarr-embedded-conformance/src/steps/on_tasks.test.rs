@@ -2,9 +2,9 @@
 //! again: the App over a store in memory, which counts what is read of its
 //! streams and tells its handlers of a commit only as the scenario has it.
 
+use angzarr_embedded::SignedDuration;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::{Backoff, CommitSignal, Touched};
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -544,8 +544,8 @@ fn starts(w: &mut Coordinator, told: Told) {
     // Its time stands: no limit passes, and a try waits for nothing.
     let retry = OnRetryable {
         backoff: Backoff {
-            initial: Duration::ZERO,
-            max: Duration::ZERO,
+            initial: SignedDuration::ZERO,
+            max: SignedDuration::ZERO,
             ..w.retry.backoff
         },
         ..w.retry

@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Time, UnixTime};
+use angzarr_ports::{BoxFuture, Time, TimeLimit, UnixTime};
 use angzarr_proto::CodedError;
 use angzarr_proto_status::{call, to_status};
 use tonic::body::Body;
@@ -123,7 +123,8 @@ fn shorter(caller: Option<Duration>, limit: Option<Duration>) -> Option<Duration
 /// deadline tonic keeps is kept here, for the same time. None when there is
 /// none or it cannot be read, as for tonic.
 fn grpc_timeout(headers: &http::HeaderMap) -> Option<Duration> {
-    call::timeout(headers.get(GRPC_TIMEOUT)?.to_str().ok()?)
+    let sent = call::timeout(headers.get(GRPC_TIMEOUT)?.to_str().ok()?)?;
+    Some(TimeLimit::from(sent).into())
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
-use angzarr_ports::{BoxFuture, StoreError, StreamRef, Time};
+use angzarr_ports::{BoxFuture, SignedDuration, StoreError, StreamRef, Time, TimeLimit};
 use angzarr_proto::v1::handler_result::Outcome;
 use angzarr_proto::v1::{
     reason_args, AlreadyHandled, AngzarrReason, Cover, EventBook, EventPage, HandlerAnswer,
@@ -64,7 +64,7 @@ use super::settings::Settings;
 
 /// How long a SIMPLE call waits, by default, for the projectors it names:
 /// thirty seconds from when it asks them, where one does not answer at once.
-pub const DEFAULT_SYNC_DEADLINE: Duration = Duration::from_secs(30);
+pub const DEFAULT_SYNC_DEADLINE: SignedDuration = SignedDuration::from_secs(30);
 
 /// What [`Kernel::handle_sync`] answers: the command's outcome, as
 /// [`Kernel::handle_any`] answers it (its events and its delivery, APPLIED
@@ -297,12 +297,12 @@ impl<'w> Waited<'w> {
     /// For the projectors that `listening` names.
     pub(crate) fn new(
         listening: Arc<Listening>,
-        deadline: Option<Duration>,
+        deadline: Option<SignedDuration>,
         wait: &'w dyn Time,
     ) -> Self {
         Waited {
             names: listening.names.clone(),
-            deadline,
+            deadline: deadline.map(|deadline| TimeLimit::from(deadline).into()),
             wait,
             listening,
             results: BTreeMap::new(),

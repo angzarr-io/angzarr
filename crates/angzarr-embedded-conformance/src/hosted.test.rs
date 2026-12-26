@@ -17,6 +17,7 @@
 //! - A wait here is for something to happen, never for time to pass, and
 //!   fails the scenario after [`SAFETY_NET`].
 
+use angzarr_embedded::SignedDuration;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -818,8 +819,8 @@ impl Coordinator {
         let told = Arc::clone(&self.told);
         let retry = OnRetryable {
             backoff: Backoff {
-                initial: Duration::ZERO,
-                max: Duration::ZERO,
+                initial: SignedDuration::ZERO,
+                max: SignedDuration::ZERO,
                 ..self.retry.backoff
             },
             ..self.retry

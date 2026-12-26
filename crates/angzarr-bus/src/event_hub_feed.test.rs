@@ -2,6 +2,7 @@
 //! slows the feed. Every answer done is checked against the store as it is
 //! given (the fixture's broker), in every test here.
 
+use angzarr_proto::time::TimeLimit;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -158,7 +159,7 @@ fn a_held_streams_messages_are_asked_for_again() {
     world.ledger.next_on(1, Does::Away("target-away"));
     published(&world, &broker, 1, 2);
     world.run();
-    let again = Answer::Again(SECOND);
+    let again = Answer::Again(TimeLimit::from(SECOND).into());
     assert_eq!(broker.answers(), [(0, again), (1, again)]);
 
     broker.send_again();
@@ -359,7 +360,10 @@ fn a_handler_whose_store_is_full_answers_nothing_done() {
     world.disk.faulty.refuse_writes(Some(full));
     published(&world, &broker, 1, 1);
     world.run();
-    assert_eq!(broker.answers(), [(0, Answer::Again(SECOND))]);
+    assert_eq!(
+        broker.answers(),
+        [(0, Answer::Again(TimeLimit::from(SECOND).into()))]
+    );
 
     broker.send_again();
     world.run();
@@ -572,7 +576,10 @@ fn an_event_told_of_and_not_yet_readable_is_waited_for() {
     let _attached = world.attach(&hub, &broker);
     broker.publish(1, 0);
     world.run();
-    assert_eq!(broker.answers(), [(0, Answer::Again(SECOND))]);
+    assert_eq!(
+        broker.answers(),
+        [(0, Answer::Again(TimeLimit::from(SECOND).into()))]
+    );
     broker.send_again();
     world.disk.commit(1, 1);
     world.pass(SECOND);

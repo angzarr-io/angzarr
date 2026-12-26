@@ -6,6 +6,7 @@
 #[cfg(not(all(feature = "contract", feature = "memory", feature = "faulty")))]
 compile_error!("FaultyStore's tests run on MemoryStore: run `just test` (every feature)");
 
+use angzarr_proto::time::SignedDuration;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -594,8 +595,8 @@ impl EventStore for Locking {
         let _held = angzarr_ports::LockHeld::taken(Some(hook));
         self.0.write(write).await
     }
-    fn lock_wait(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(1))
+    fn lock_wait(&self) -> Option<SignedDuration> {
+        Some(SignedDuration::from_secs(1))
     }
 }
 
@@ -625,7 +626,7 @@ impl angzarr_ports::WriteLockHook for Told {
 #[tokio::test]
 async fn a_hooked_write_and_the_lock_wait_are_the_store_underneath_s() {
     let store = FaultyStore::new(Locking(MemoryStore::new()));
-    assert_eq!(store.lock_wait(), Some(std::time::Duration::from_secs(1)));
+    assert_eq!(store.lock_wait(), Some(SignedDuration::from_secs(1)));
     let told = Told::default();
     let pages = [page(0, 1)];
     let write = Write::append("ledger", stream(), 0, &pages);

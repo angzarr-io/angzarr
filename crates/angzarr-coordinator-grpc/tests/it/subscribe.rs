@@ -7,6 +7,7 @@
 
 use crate::counter;
 use crate::support;
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -49,8 +50,8 @@ const QUIET: Duration = Duration::from_millis(1500);
 /// commit: neither span ends in one.
 fn pushed() -> Follow {
     Follow {
-        revalidate: NEVER,
-        patience: NEVER,
+        revalidate: TimeLimit::from(NEVER).into(),
+        patience: TimeLimit::from(NEVER).into(),
         ..Follow::DEFAULT
     }
 }
@@ -609,7 +610,7 @@ async fn what_a_commit_recorded_is_sent_with_no_read_of_the_store() {
 #[tokio::test]
 async fn a_revoked_subscriber_is_cut_unauthenticated() {
     let follow = Follow {
-        revalidate: Duration::from_millis(20),
+        revalidate: SignedDuration::from_millis(20),
         ..pushed()
     };
     let served = serve("sub-revoked", follow).await;
@@ -645,7 +646,7 @@ async fn nothing_committed_after_a_revocation_is_sent() {
 #[tokio::test]
 async fn a_revoked_subscriber_is_cut_though_nothing_is_committed() {
     let follow = Follow {
-        revalidate: Duration::from_millis(20),
+        revalidate: SignedDuration::from_millis(20),
         ..pushed()
     };
     let served = serve("sub-revoked-quiet", follow).await;
@@ -1074,7 +1075,7 @@ async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_nobody_waits_fo
     let signal = CommitSignal::new();
     let weak = signal.downgrade();
     let follow = Follow {
-        patience: Duration::from_millis(50),
+        patience: SignedDuration::from_millis(50),
         ..one_held()
     };
     let served = serve_wrapped("sub-too-slow", follow, |reads| Signalled {
@@ -1139,7 +1140,7 @@ async fn stalled(name: &str) -> (Following, Books) {
     let signal = CommitSignal::new();
     let weak = signal.downgrade();
     let follow = Follow {
-        patience: Duration::from_millis(50),
+        patience: SignedDuration::from_millis(50),
         ..one_held()
     };
     let served = serve_wrapped(name, follow, |reads| Signalled {

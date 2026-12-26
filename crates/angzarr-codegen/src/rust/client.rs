@@ -302,12 +302,12 @@ fn send(component: &Component, input: &Input, fields: &[Field]) -> TokenStream {
     quote! {
         #[doc = #doc]
         /// A field that it must have and that nobody gave is an error naming it, and
-        /// nothing is sent. An answer that has not come within `limit` is a failure
-        /// that says so: sending again under the same id is safe.
+        /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+        /// or Rust's own, is a failure that says so: sending again under the same id is safe.
         pub async fn send(
             self,
             id: #id,
-            limit: ::std::time::Duration,
+            limit: impl Into<#root::TimeLimit>,
         ) -> Result<#answer, #root::KernelError> {
             self.send_with(#root::SendOptions::new(id, limit)).await
         }

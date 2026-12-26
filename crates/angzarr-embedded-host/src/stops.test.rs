@@ -2,6 +2,7 @@
 //! to, and how a stop ends whatever it meets: a projector at its work, a store
 //! being opened, an earlier stop that was given up half way.
 
+use angzarr_proto::time::TimeLimit;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
@@ -838,7 +839,7 @@ async fn a_caller_waits_for_no_event_that_came_after_its_own() {
         let registry = viewed(&[("view", &gate)]);
         let app = over(Arc::new(MemoryStore::new()), registry, &clock)
             .publish_to(broker.clone())
-            .logic_within(None);
+            .logic_within(None::<TimeLimit>);
         let app = Arc::new(app.start().await.expect("the app starts"));
         let mut call = Box::pin(waiting(&app, 1, &["view"]));
         // In one turn it is recorded, and at the broker.

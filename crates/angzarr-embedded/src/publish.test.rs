@@ -6,6 +6,7 @@
 
 use crate::toys::Declares as _;
 use crate::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -143,7 +144,7 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
     let retry = crate::OnRetryable {
         max_retries: 1,
         backoff: crate::Backoff {
-            initial: Duration::from_millis(5),
+            initial: SignedDuration::from_millis(5),
             jitter: 0.0,
             ..crate::OnRetryable::default().backoff
         },

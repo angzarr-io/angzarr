@@ -51,7 +51,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{StoreError, Time, WriteLockHook};
+use angzarr_ports::{SignedDuration, StoreError, Time, TimeLimit, WriteLockHook};
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 
 use crate::log::{store_in_trouble, InTrouble};
@@ -67,8 +67,9 @@ pub const DEFAULT_WEDGED_WRITE_FACTOR: u32 = 3;
 pub const LEAST_WEDGED_WRITE_FACTOR: u32 = 2;
 
 /// The wedge bound: `factor` times the store's `lock_wait`.
-pub fn wedge_bound(lock_wait: Duration, factor: u32) -> Duration {
-    lock_wait.saturating_mul(factor)
+pub fn wedge_bound(lock_wait: impl Into<TimeLimit>, factor: u32) -> SignedDuration {
+    let lock_wait = Duration::from(lock_wait.into());
+    TimeLimit::from(lock_wait.saturating_mul(factor)).into()
 }
 
 /// What a [`WriteWatch`] holds.
@@ -381,7 +382,13 @@ impl WriteWatch {
     /// Ticks once every `bound` on `wait`, the host's time, while a write
     /// holds the lock or contention lasts, until `stop` resolves; yielding
     /// between ticks.
-    pub async fn watch(&self, wait: &dyn Time, bound: Duration, stop: impl Future<Output = ()>) {
+    pub async fn watch(
+        &self,
+        wait: &dyn Time,
+        bound: impl Into<TimeLimit>,
+        stop: impl Future<Output = ()>,
+    ) {
+        let bound = Duration::from(bound.into());
         let mut stop = std::pin::pin!(stop);
         loop {
             let held = std::future::poll_fn(|cx| self.held_or_stopped(cx, stop.as_mut())).await;

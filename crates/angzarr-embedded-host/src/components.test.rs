@@ -11,6 +11,7 @@
 //! call's, is read from what the host is told and from the dead letters.
 
 use angzarr_embedded::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -454,9 +455,9 @@ fn quick() -> OnRetryable {
         max_retries: 3,
         max_race_runs: angzarr_embedded::DEFAULT_RACE_RUNS,
         backoff: angzarr_embedded::Backoff {
-            initial: Duration::from_millis(5),
+            initial: SignedDuration::from_millis(5),
             multiplier: 1.0,
-            max: Duration::from_millis(5),
+            max: SignedDuration::from_millis(5),
             jitter: 0.0,
         },
     }

@@ -98,7 +98,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Follower, MaybeSend, MaybeSync, Spawn, Time, Touched};
+use angzarr_ports::{
+    BoxFuture, Follower, MaybeSend, MaybeSync, SignedDuration, Spawn, Time, Touched,
+};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::{mpsc, oneshot};
@@ -219,7 +221,10 @@ pub enum Outcome {
     /// A failure that may pass: what is owed on the stream is tried again once
     /// `after` has passed. Nothing is, where nobody told of it: a call that owes
     /// nothing ([`Step::owes`]) is not tried again.
-    Held { after: Duration, error: CodedError },
+    Held {
+        after: SignedDuration,
+        error: CodedError,
+    },
     /// Forgotten here until something tells of the stream again.
     Parked,
     /// Forgotten the same way, for `error`, by a step that let go of the stream's

@@ -8,6 +8,7 @@
 
 use crate::toys::Declares as _;
 use crate::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -471,9 +472,9 @@ fn capped() -> OnRetryable {
         max_retries: 3,
         max_race_runs: crate::DEFAULT_RACE_RUNS,
         backoff: crate::Backoff {
-            initial: std::time::Duration::from_millis(10),
+            initial: SignedDuration::from_millis(10),
             multiplier: 3.0,
-            max: std::time::Duration::from_millis(50),
+            max: SignedDuration::from_millis(50),
             jitter: 0.5,
         },
     }
@@ -495,7 +496,6 @@ fn recovering(down_for: usize) -> (Arc<Registry>, Arc<AtomicUsize>) {
 /// at random.
 #[test]
 fn retrying_is_on_by_default() {
-    use std::time::Duration;
     let registry = Arc::new(crate::toys::registry());
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     assert_eq!(
@@ -504,9 +504,9 @@ fn retrying_is_on_by_default() {
             max_retries: 2,
             max_race_runs: crate::DEFAULT_RACE_RUNS,
             backoff: crate::Backoff {
-                initial: Duration::from_millis(100),
+                initial: SignedDuration::from_millis(100),
                 multiplier: 2.0,
-                max: Duration::from_secs(5),
+                max: SignedDuration::from_secs(5),
                 jitter: 0.2,
             },
         }

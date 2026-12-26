@@ -27,6 +27,8 @@ use prost_types::Timestamp;
 
 use crate::{BoxFuture, MaybeSend, MaybeSync};
 
+pub use angzarr_proto::time::{SignedDuration, TimeLimit};
+
 /// The host's clock, timer and randomness. `Send` and `Sync`, and its
 /// sleep's future `Send`, on every target but wasm32 ([`MaybeSend`],
 /// [`MaybeSync`], [`BoxFuture`]), where a browser's timer (a promise, a
@@ -94,7 +96,7 @@ pub trait Time: MaybeSend + MaybeSync {
     /// Waits out `curve`'s delay before retry `attempt` (from 0), its
     /// jitter drawn from [`Time::draw`] ([`Backoff::delay`]).
     fn backoff(&self, curve: &Backoff, attempt: u32) -> BoxFuture<'_, ()> {
-        self.sleep(curve.delay(attempt, self.draw()))
+        self.sleep(TimeLimit::from(curve.delay(attempt, self.draw())).into())
     }
 }
 
@@ -249,12 +251,12 @@ impl From<SystemTime> for UnixTime {
 /// bound, is its user's, beside it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backoff {
-    /// The first retry's delay.
-    pub initial: Duration,
+    /// The first retry's delay; a negative one is none.
+    pub initial: SignedDuration,
     /// Each delay over the one before; below 1, or NaN, is 1.
     pub multiplier: f64,
-    /// The longest delay, before its jitter.
-    pub max: Duration,
+    /// The longest delay, before its jitter; a negative one is none.
+    pub max: SignedDuration,
     /// How far each delay is moved at random either side, as a fraction
     /// of it, 0 to 1 (outside it, the nearer end; NaN, none).
     pub jitter: f64,
@@ -263,16 +265,19 @@ pub struct Backoff {
 impl Backoff {
     /// The delay before retry `attempt` (from 0), before its jitter:
     /// `initial * multiplier^attempt`, at most `max`.
-    pub fn base(&self, attempt: u32) -> Duration {
+    pub fn base(&self, attempt: u32) -> SignedDuration {
+        let [initial, max] =
+            [self.initial, self.max].map(|span| Duration::from(TimeLimit::from(span)));
         let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
-        let grown = self.initial.as_secs_f64() * self.multiplier.max(1.0).powi(exponent);
-        let capped = grown.min(self.max.as_secs_f64()).max(0.0);
-        Duration::try_from_secs_f64(capped).map_or(self.max, |delay| delay.min(self.max))
+        let grown = initial.as_secs_f64() * self.multiplier.max(1.0).powi(exponent);
+        let capped = grown.min(max.as_secs_f64()).max(0.0);
+        let base = Duration::try_from_secs_f64(capped).map_or(max, |delay| delay.min(max));
+        TimeLimit::from(base).into()
     }
 
     /// The delay before retry `attempt` (from 0), moved by `draw`
     /// (uniform in `[0, 1)`: 0 the least, 0.5 none, near 1 the most).
-    pub fn delay(&self, attempt: u32, draw: f64) -> Duration {
+    pub fn delay(&self, attempt: u32, draw: f64) -> SignedDuration {
         crate::jitter::jittered(self.base(attempt), self.jitter, draw)
     }
 }

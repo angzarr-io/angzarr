@@ -26,7 +26,6 @@ use std::num::NonZeroU32;
 use std::ops::DerefMut;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
@@ -38,8 +37,9 @@ use angzarr_ports::{
     Append, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
     EventStore, Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported,
     Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState,
-    ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError,
-    StreamRef, Suspended, Suspension, Touched, UnixTime, Uuid, Watch, WireStamp, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration, Slice, SnapshotStore,
+    StateWrite, StoreError, StreamRef, Suspended, Suspension, TimeLimit, Touched, UnixTime, Uuid,
+    Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost_types::Timestamp;
@@ -83,7 +83,7 @@ pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite");
 /// unit of work holds the lock for milliseconds; five seconds outlasts a
 /// queue of many processes' units, and is short enough that a lock held by
 /// something stuck surfaces as an error rather than a hang.
-pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub const BUSY_TIMEOUT: SignedDuration = SignedDuration::from_secs(5);
 
 /// A store in one SQLite database: a handle over the connections the host
 /// gave it ([`SqliteConnections`]), and the build's migrations.
@@ -1196,8 +1196,9 @@ impl EventStore for SqliteStore {
 
     /// The calls' pool's wait for a connection, which [`crate::connect`]
     /// sets to the busy timeout, SQLite's wait for its write lock.
-    fn lock_wait(&self) -> Option<Duration> {
-        Some(self.conn.held.held().calls.options().get_acquire_timeout())
+    fn lock_wait(&self) -> Option<SignedDuration> {
+        let wait = self.conn.held.held().calls.options().get_acquire_timeout();
+        Some(TimeLimit::from(wait).into())
     }
 
     /// One statement when the read runs to the end ([`Exec::read_to_end`]),

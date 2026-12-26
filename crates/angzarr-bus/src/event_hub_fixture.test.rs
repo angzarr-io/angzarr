@@ -17,6 +17,7 @@
 //!   itself may be gone by then: the next turn waits for no answer.
 //! - [`World`]: them together, on a pool the test runs.
 
+use angzarr_proto::time::SignedDuration;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -901,9 +902,9 @@ pub(crate) struct World {
 
 /// The curve the hub is given: a second, then twice as long each time.
 pub(crate) const RETRY: Backoff = Backoff {
-    initial: Duration::from_secs(1),
+    initial: SignedDuration::from_secs(1),
     multiplier: 2.0,
-    max: Duration::from_secs(60),
+    max: SignedDuration::from_secs(60),
     jitter: 0.0,
 };
 

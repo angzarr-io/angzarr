@@ -3,6 +3,7 @@
 //! ends them. Every wait here is held until the test lets it go, so each
 //! step between two waits is seen, and nothing sleeps.
 
+use angzarr_proto::time::SignedDuration;
 use std::future::Future;
 use std::pin::{pin, Pin};
 use std::sync::{Arc, Mutex};
@@ -24,9 +25,9 @@ type Faulty = FaultyStore<MemoryStore>;
 /// gRPC's connection backoff, what `health.md` section 4 names, with a
 /// draw of a half: no jitter moves a wait.
 const BACKOFF: Backoff = Backoff {
-    initial: Duration::from_secs(1),
+    initial: SignedDuration::from_secs(1),
     multiplier: 1.6,
-    max: Duration::from_secs(120),
+    max: SignedDuration::from_secs(120),
     jitter: 0.2,
 };
 

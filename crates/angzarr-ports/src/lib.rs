@@ -128,7 +128,7 @@ pub use store::{
     Watch, Why, Write, Written, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
-pub use time::{Backoff, Time, UnixTime};
+pub use time::{Backoff, SignedDuration, Time, TimeLimit, UnixTime};
 pub use wire::{WireStamp, WireVersion};
 pub use write_lock::{LockHeld, WriteLockHook};
 

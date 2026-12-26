@@ -13,7 +13,7 @@ use angzarr_embedded::angzarr_bus::Stop;
 use angzarr_embedded::coded_diagnostic::Report;
 use angzarr_embedded::markup::AggregateRoot as _;
 use angzarr_embedded::v1::{Sequence, Uuid};
-use angzarr_embedded::{SendOptions, Time, Timestamp, UnixTime};
+use angzarr_embedded::{SendOptions, Time, TimeLimit, Timestamp, UnixTime};
 use tokio::sync::watch;
 
 use crate::SchedulerError;
@@ -77,9 +77,9 @@ impl Clock {
     ///
     /// A pause of zero is no clock to run: it never rests, and it gives up every
     /// alarm that is not answered at once and reports it, again and again.
-    pub fn pause(self, longest: Duration) -> Clock {
+    pub fn pause(self, longest: impl Into<TimeLimit>) -> Clock {
         Clock {
-            pause: longest,
+            pause: longest.into().into(),
             ..self
         }
     }

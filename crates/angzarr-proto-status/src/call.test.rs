@@ -2,6 +2,7 @@
 //! host's time, tonic's own cut read as the same deadline, and what the
 //! caller sent read back.
 
+use angzarr_proto::time::TimeLimit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Waker};
 
@@ -193,11 +194,16 @@ fn a_grpc_timeout_is_read_in_its_unit() {
         ("100000000S", None),
         ("2", None),
         ("S", None),
+        ("-1S", None),
         ("2x", None),
         ("", None),
     ];
     for (text, expected) in read {
-        assert_eq!(timeout(text), expected, "{text}");
+        assert_eq!(
+            timeout(text),
+            expected.map(|span| TimeLimit::from(span).into()),
+            "{text}"
+        );
     }
 }
 

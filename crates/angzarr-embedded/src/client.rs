@@ -8,9 +8,9 @@
 //! program, by tonic's client, or that of its own. It opens no connection, reads
 //! no setting and never sends again by itself.
 
+use angzarr_ports::TimeLimit;
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{
@@ -66,7 +66,7 @@ impl Client {
 #[must_use = "options do nothing until something is sent with them"]
 pub struct SendOptions<I> {
     id: I,
-    limit: Duration,
+    limit: TimeLimit,
     expected_sequence: Option<u64>,
     correlation_id: Option<Uuid>,
     handlers: Vec<String>,
@@ -74,10 +74,10 @@ pub struct SendOptions<I> {
 
 impl<I> SendOptions<I> {
     /// Sent under `id`, and answered within `limit`.
-    pub fn new(id: I, limit: Duration) -> SendOptions<I> {
+    pub fn new(id: I, limit: impl Into<TimeLimit>) -> SendOptions<I> {
         SendOptions {
             id,
-            limit,
+            limit: limit.into(),
             expected_sequence: None,
             correlation_id: None,
             handlers: Vec::new(),

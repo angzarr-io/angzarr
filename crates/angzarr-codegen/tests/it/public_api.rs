@@ -38,6 +38,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::SendOptions",
     "angzarr_embedded::SendOptions::new",
     "angzarr_embedded::State",
+    "angzarr_embedded::TimeLimit",
     "angzarr_embedded::Timestamp",
     "angzarr_embedded::WireError",
     "angzarr_embedded::WireError::Missing",

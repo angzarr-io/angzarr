@@ -178,7 +178,7 @@ mod receiver;
 mod sender;
 mod subject;
 
-use std::time::Duration;
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 
 use angzarr_bus::{Publish, Scope};
 use angzarr_proto::v1::{Cover, EventPage};
@@ -209,7 +209,7 @@ pub const TERMINATED: &str = "angzarr_bus_nats::terminated";
 /// How long the stream keeps a message by default: the feed is live, and
 /// a subscriber behind it is filled from the store when an event of the
 /// stream arrives.
-const MAX_AGE: Duration = Duration::from_secs(60 * 60);
+const MAX_AGE: SignedDuration = SignedDuration::from_secs(60 * 60);
 
 /// The stream's size by default.
 const MAX_BYTES: i64 = 256 * 1024 * 1024;
@@ -228,7 +228,7 @@ pub struct Settings {
     /// they come again they cost their bytes and no more.
     ///
     /// [`AckWait`]: https://docs.nats.io/learn/jetstream/acknowledgment
-    pub ack_wait: Duration,
+    pub ack_wait: SignedDuration,
     /// How many messages of a consumer may be unanswered at once: at it the
     /// server sends nothing more, of any stream, until one is answered
     /// ([`MaxAckPending`]). It bounds what a hub holds of the consumer, too.
@@ -244,7 +244,7 @@ pub struct Settings {
     /// is what the old one had yet to bring. Zero for ever.
     ///
     /// [`InactiveThreshold`]: https://github.com/nats-io/nats.docs/blob/master/nats-concepts/jetstream/consumers.md
-    pub idle: Duration,
+    pub idle: SignedDuration,
     /// The stream's size limit in bytes, `-1` for none: at it, a publish is
     /// refused (the event stays committed, read from the store as a
     /// failed publish's is: [`Publish`]). 256 MiB by default.
@@ -256,7 +256,7 @@ pub struct Settings {
     /// read by a consumer or not, and nothing says so ([what a handler can
     /// miss](crate#what-a-handler-can-miss)). An hour by default: the stream is
     /// the live feed, not the log.
-    pub max_age: Duration,
+    pub max_age: SignedDuration,
     /// How many servers of a cluster keep each message (at most 5). 1 by
     /// default, with which an event the server said it stored can be gone: it
     /// answers before the message is on the disk, which it [syncs every two
@@ -279,7 +279,7 @@ pub struct Settings {
     /// publishes.
     ///
     /// [ids]: https://docs.nats.io/learn/jetstream/publishing
-    pub duplicate_window: Duration,
+    pub duplicate_window: SignedDuration,
 }
 
 impl Default for Settings {
@@ -287,7 +287,7 @@ impl Default for Settings {
         Settings {
             stream: "ANGZARR".to_string(),
             prefix: "angzarr".to_string(),
-            ack_wait: Duration::from_secs(30),
+            ack_wait: SignedDuration::from_secs(30),
             window: 1000,
             idle: MAX_AGE,
             max_bytes: MAX_BYTES,
@@ -295,7 +295,7 @@ impl Default for Settings {
             max_age: MAX_AGE,
             replicas: 1,
             storage: StorageType::File,
-            duplicate_window: Duration::ZERO,
+            duplicate_window: SignedDuration::ZERO,
         }
     }
 }
@@ -347,10 +347,10 @@ impl NatsTransport {
             discard: DiscardPolicy::New,
             max_bytes: settings.max_bytes,
             max_messages: settings.max_messages,
-            max_age: settings.max_age,
+            max_age: TimeLimit::from(settings.max_age).into(),
             num_replicas: settings.replicas,
             storage: settings.storage,
-            duplicate_window: settings.duplicate_window,
+            duplicate_window: TimeLimit::from(settings.duplicate_window).into(),
             ..stream::Config::default()
         };
         let made = self.context.create_or_update_stream(config).await;
@@ -438,12 +438,12 @@ impl NatsTransport {
             durable_name: Some(name.to_string()),
             deliver_policy: DeliverPolicy::All,
             ack_policy: AckPolicy::Explicit,
-            ack_wait: self.settings.ack_wait,
+            ack_wait: TimeLimit::from(self.settings.ack_wait).into(),
             // At a limit the server drops the message for this consumer, and
             // tells nobody who listens.
             max_deliver: -1,
             max_ack_pending: i64::try_from(self.settings.window).unwrap_or(i64::MAX),
-            inactive_threshold: self.settings.idle,
+            inactive_threshold: TimeLimit::from(self.settings.idle).into(),
             filter_subjects: aggregates
                 .map(|aggregate| subject::of_aggregate(&self.settings.prefix, aggregate))
                 .collect(),

@@ -2,6 +2,7 @@
 //! takes longer. The clock is the test's, and logic that hangs is a thread that
 //! blocks until the test lets it go.
 
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,7 +140,7 @@ async fn without_a_word_of_a_limit_a_call_is_given_up_after_thirty_seconds() {
 async fn an_application_told_to_have_no_limit_waits_as_long_as_a_call_takes() {
     let clock = ManualClock::new();
     let takes = seconds(600);
-    let app = slow(&clock, &[("order", takes)]).logic_within(None);
+    let app = slow(&clock, &[("order", takes)]).logic_within(None::<TimeLimit>);
     let app = Arc::new(app.start().await.expect("the app starts"));
     let order = sent(&app, &clock, "order");
     clock.advance_ending(takes);
@@ -186,7 +187,10 @@ async fn a_limit_for_a_component_that_has_none_is_refused_at_start() {
         registry.described_ingester(feed, Feed).unwrap();
         let store = Arc::new(MemoryStore::new());
         let app = App::builder(store, registry, clock).spawn_on(crate::counted::current());
-        let refused = app.component_within(component, None).start().await;
+        let refused = app
+            .component_within(component, None::<TimeLimit>)
+            .start()
+            .await;
         let cause = match refused.err().expect("refused") {
             crate::HostError::Register { cause } => cause,
             other => panic!("{other:?}"),
@@ -195,6 +199,27 @@ async fn a_limit_for_a_component_that_has_none_is_refused_at_start() {
         let component = component.to_string();
         let named = Misconfigured::UnknownComponent { component };
         assert_eq!(cause.to_string(), named.to_string());
+    }
+}
+
+/// Why (ruling 544): a negative limit counts as zero, and so is refused as zero
+/// is, by the same name: a sum that went wrong is no limit that anyone meant.
+#[tokio::test]
+async fn a_negative_limit_is_refused_as_zero_is() {
+    let negative = Some(SignedDuration::from_nanos(-1));
+    let app = |clock| slow(clock, &[("order", seconds(0))]);
+    let clock = ManualClock::new();
+    for (set, limit) in [
+        (app(&clock).logic_within(negative), "logic_within"),
+        (app(&clock).sync_within(negative), "sync_within"),
+        (
+            app(&clock).component_within("order", negative),
+            "component_within(order)",
+        ),
+    ] {
+        let refused = set.start().await.err().expect("refused").to_string();
+        let expected = format!("angzarr-embedded-zero-limit limit={limit}");
+        assert!(refused.contains(&expected), "{refused}");
     }
 }
 
@@ -228,7 +253,12 @@ async fn a_limit_of_zero_is_refused_at_start() {
     let app = slow(&clock, &[("order", seconds(0))]);
     let app = app.logic_within(zero).sync_within(zero);
     let app = app.component_within("order", zero);
-    let app = app.logic_within(None).sync_within(None);
-    let app = app.component_within("order", None).start().await;
+    let app = app
+        .logic_within(None::<TimeLimit>)
+        .sync_within(None::<TimeLimit>);
+    let app = app
+        .component_within("order", None::<TimeLimit>)
+        .start()
+        .await;
     assert!(app.is_ok(), "{:?}", app.err());
 }

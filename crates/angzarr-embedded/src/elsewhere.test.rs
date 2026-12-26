@@ -10,6 +10,7 @@
 use crate::toys::Declares as _;
 use crate::Remote;
 use crate::Settings;
+use angzarr_proto::time::TimeLimit;
 use std::sync::{Arc, Mutex};
 
 use angzarr_proto_transport_distributed::v1 as wire;
@@ -901,7 +902,7 @@ async fn a_coordinator_elsewhere_that_does_not_answer_is_given_up_and_asked_agai
             host.time.pass(moment);
             if tries <= retry.max_retries as usize {
                 assert!(now(call.as_mut()).await.is_none());
-                host.time.pass(retry.backoff.max);
+                host.time.pass(TimeLimit::from(retry.backoff.max).into());
             }
         }
         match call.await {

@@ -1,3 +1,4 @@
+use angzarr_proto::time::TimeLimit;
 use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
@@ -48,10 +49,10 @@ fn a_hold_that_is_ended_or_replaced_gives_its_sleep_back() {
     };
     let minute = Duration::from_secs(60);
 
-    holds.hold(ledger(1), minute);
-    holds.hold(ledger(2), minute);
+    holds.hold(ledger(1), TimeLimit::from(minute).into());
+    holds.hold(ledger(2), TimeLimit::from(minute).into());
     assert_eq!(sleeping(&mut holds), 2);
-    holds.hold(ledger(1), minute);
+    holds.hold(ledger(1), TimeLimit::from(minute).into());
     assert_eq!(sleeping(&mut holds), 2);
     holds.end(&ledger(1));
     assert_eq!(sleeping(&mut holds), 1);

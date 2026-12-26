@@ -30,7 +30,7 @@ use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
 
-use crate::config::Supervision;
+use crate::config::{signed, Supervision};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{Backoff, Time};
 
@@ -143,9 +143,9 @@ impl Vitals {
 /// `restart_backoff_jitter`.
 pub(crate) fn restart_backoff(supervision: &Supervision) -> Backoff {
     Backoff {
-        initial: Duration::from_millis(supervision.initial_backoff_ms.get()),
+        initial: signed(supervision.initial_backoff_ms.get()),
         multiplier: supervision.restart_backoff_multiplier.get(),
-        max: Duration::from_millis(supervision.max_backoff_ms.get()),
+        max: signed(supervision.max_backoff_ms.get()),
         jitter: supervision.restart_backoff_jitter.get(),
     }
 }

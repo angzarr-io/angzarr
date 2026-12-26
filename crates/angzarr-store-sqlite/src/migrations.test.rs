@@ -1,6 +1,7 @@
 //! The adapter's own parts of migrating: sqlx's ledger's time read back,
 //! a backup's name, and a backup that fails leaving nothing.
 
+use angzarr_ports::SignedDuration;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -944,7 +945,7 @@ async fn a_migration_that_a_reader_holds_up_keeps_no_backup() {
     let mut reader = conn.begin().await.unwrap();
     crate::probe::ledger(&mut reader).await.unwrap();
     let settings = Settings {
-        busy_timeout: Duration::from_millis(50),
+        busy_timeout: SignedDuration::from_millis(50),
         ..settings()
     };
     for start in 0..2 {
@@ -1146,7 +1147,7 @@ async fn an_open_that_is_dropped_in_its_commit_leaves_the_backup() {
     let mut reader = conn.begin().await.unwrap();
     super::ledger(&mut reader).await.unwrap();
     let settings = crate::connect::Settings {
-        busy_timeout: Duration::from_secs(10),
+        busy_timeout: SignedDuration::from_secs(10),
         ..crate::test_database::settings()
     };
     let fs = backs_up_on(&settings);

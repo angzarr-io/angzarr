@@ -2,6 +2,7 @@
 //! and what it sends and holds for a subscriber, its served half run step by
 //! step.
 
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::time::Duration;
 
 use angzarr_coordinator::{Exposure, Reach};
@@ -87,9 +88,9 @@ fn a_followed_cover_is_one_whole_stream() {
 #[test]
 fn the_default_policy_is_the_documented_one() {
     assert_eq!(Follow::default(), Follow::DEFAULT);
-    assert_eq!(Follow::DEFAULT.revalidate, Duration::from_secs(2));
+    assert_eq!(Follow::DEFAULT.revalidate, SignedDuration::from_secs(2));
     assert_eq!(Follow::DEFAULT.buffer.get(), 16);
-    assert_eq!(Follow::DEFAULT.patience, Duration::from_secs(30));
+    assert_eq!(Follow::DEFAULT.patience, SignedDuration::from_secs(30));
 }
 
 // ---------------------------------------------------------- the time
@@ -185,7 +186,7 @@ fn wrote(stream: Cover, written: std::ops::Range<u64>) -> Touched {
 fn held(buffer: usize, patience: Duration) -> Follow {
     Follow {
         buffer: NonZeroUsize::new(buffer).unwrap(),
-        patience,
+        patience: TimeLimit::from(patience).into(),
         ..Follow::DEFAULT
     }
 }
@@ -712,7 +713,9 @@ async fn a_caller_revoked_during_a_long_commit_is_cut() {
     subscriber.commits.wrote(&[wrote(order(1), 0..head)]);
     run_until_it_waits(&mut subscriber.task);
     gate.0.store(true, std::sync::atomic::Ordering::SeqCst);
-    subscriber.time.pass(Follow::DEFAULT.revalidate);
+    subscriber
+        .time
+        .pass(TimeLimit::from(Follow::DEFAULT.revalidate).into());
 
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     let ran = subscriber.task.as_mut().poll(&mut cx);

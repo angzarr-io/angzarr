@@ -5,6 +5,7 @@
 //!
 //! The clock is tokio's, stopped: it moves only when every task waits.
 
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -75,7 +76,12 @@ impl cpb::ProjectorService for View {
         request: &'a cpb::ProjectRequest,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        self.0 .0.lock().unwrap().given.push(deadline.span());
+        self.0
+             .0
+            .lock()
+            .unwrap()
+            .given
+            .push(deadline.span().map(|span| TimeLimit::from(span).into()));
         let ran = self.0.ran(request.events.as_ref());
         let answered = ran.map(|page| cpb::ProjectResponse {
             state: Some(crate::pack(&ledger::Record {
@@ -189,9 +195,9 @@ impl crate::Time for Clock {
 
 /// A second, then doubling to a minute.
 pub(crate) const RETRY: Backoff = Backoff {
-    initial: Duration::from_secs(1),
+    initial: SignedDuration::from_secs(1),
     multiplier: 2.0,
-    max: Duration::from_secs(60),
+    max: SignedDuration::from_secs(60),
     jitter: 0.0,
 };
 
@@ -396,8 +402,8 @@ async fn what_met_a_full_disk_goes_on_with_the_first_write_that_lands() {
         commits: store.follow(),
         instances: NonZeroUsize::MIN,
         retry: Backoff {
-            initial: minute,
-            max: minute,
+            initial: TimeLimit::from(minute).into(),
+            max: TimeLimit::from(minute).into(),
             ..RETRY
         },
     };

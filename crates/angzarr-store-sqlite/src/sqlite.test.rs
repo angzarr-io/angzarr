@@ -8,6 +8,7 @@
 //! stream, and a migrated database keeps no trace of the released
 //! adapter's commit position.
 
+use angzarr_ports::{SignedDuration, TimeLimit};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1487,7 +1488,7 @@ async fn reading_a_database_with_no_ledger_migrates_it_backing_it_up_first() {
 async fn created(path: &Path) -> SqliteConnection {
     let conn = SqliteConnectOptions::new()
         .filename(path)
-        .busy_timeout(BUSY_TIMEOUT)
+        .busy_timeout(TimeLimit::from(BUSY_TIMEOUT).into())
         .create_if_missing(true)
         .connect()
         .await
@@ -3793,7 +3794,9 @@ async fn the_ledger_is_sqlxs_record_read_whole() {
         assert!((row.installed_on.seconds - now).abs() < 120, "{row:?}");
     }
     assert!(
-        ledger.iter().any(|r| r.execution_time > Duration::ZERO),
+        ledger
+            .iter()
+            .any(|r| r.execution_time > SignedDuration::ZERO),
         "{ledger:?}"
     );
     drop(store);

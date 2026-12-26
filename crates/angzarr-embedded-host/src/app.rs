@@ -110,7 +110,7 @@ use angzarr_embedded::{
     catch_up_unopened, delete_unopened, known_edition, list_dead_letters, put_back_unopened,
     resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore, Failure, Handled, Kernel,
     KernelError, Observed, PutBack, Registry, Settings, StateCache, StoreError, StreamRef,
-    Suspension, Time,
+    Suspension, Time, TimeLimit,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
@@ -746,7 +746,8 @@ impl<R: Stores> App<R> {
     /// Whoever else holds the application, a caller that is served above all, holds
     /// nothing up. Asked for twice, the second waits for the first, and finishes
     /// one that was dropped before its end.
-    pub async fn shutdown(&self, within: Duration) -> Shutdown {
+    pub async fn shutdown(&self, within: impl Into<TimeLimit>) -> Shutdown {
+        let within = Duration::from(within.into());
         let _first = self.stopping.lock().await;
         self.opening
             .conditions

@@ -31,7 +31,7 @@
 //! here.
 
 use angzarr_coordinator::{Exposure, Reach};
-use angzarr_embedded::{Catalog, OnRetryable, SnapshotPolicy};
+use angzarr_embedded::{Catalog, OnRetryable, SignedDuration, SnapshotPolicy, TimeLimit};
 pub use angzarr_embedded_host_config::{
     loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, Expose, Fraction,
     HostConfig, Language, Languages, Launch, Multiplier, Placement, RetryConfig, SnapshotsConfig,
@@ -135,15 +135,20 @@ pub fn exposure(config: &HostConfig, catalog: &Catalog) -> Exposure {
     }))
 }
 
+/// `ms` milliseconds.
+pub(crate) fn signed(ms: u64) -> SignedDuration {
+    TimeLimit::from(std::time::Duration::from_millis(ms)).into()
+}
+
 /// `retry` as the kernel's [`OnRetryable`].
 pub fn on_retryable(retry: &RetryConfig) -> OnRetryable {
     OnRetryable {
         max_retries: retry.max_retries,
         max_race_runs: retry.max_race_runs,
         backoff: angzarr_embedded::Backoff {
-            initial: std::time::Duration::from_millis(retry.initial_backoff_ms),
+            initial: signed(retry.initial_backoff_ms),
             multiplier: retry.multiplier,
-            max: std::time::Duration::from_millis(retry.max_backoff_ms),
+            max: signed(retry.max_backoff_ms),
             jitter: retry.jitter,
         },
     }

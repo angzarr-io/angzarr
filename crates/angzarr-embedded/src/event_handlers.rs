@@ -30,6 +30,7 @@ use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Purge, Spawn, Store, Time,
+    TimeLimit,
 };
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_router::error::CodedError;
@@ -331,7 +332,8 @@ impl EventHandlers {
     ///
     /// Dropped before its end, it is finished by the next; two at once end
     /// together.
-    pub async fn shutdown(&self, within: Duration) {
+    pub async fn shutdown(&self, within: impl Into<TimeLimit>) {
+        let within = Duration::from(within.into());
         if !within.is_zero() {
             first(Box::pin(self.quiet()), self.time.sleep(within)).await;
         }

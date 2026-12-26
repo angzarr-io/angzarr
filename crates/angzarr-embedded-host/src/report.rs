@@ -4,8 +4,8 @@
 //! Each failure, and each suspension, is logged too, whatever the callback
 //! ([`logged`]).
 
+use angzarr_embedded::SignedDuration;
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{self, Backoff};
 
@@ -15,9 +15,9 @@ use angzarr_embedded::angzarr_bus::{self, Backoff};
 /// 1 s, each wait 1.6 times the one before, at most 120 s, each moved up to a
 /// fifth either side at random (gRPC's `connection-backoff.md`).
 pub(crate) const RETRY: Backoff = Backoff {
-    initial: Duration::from_secs(1),
+    initial: SignedDuration::from_secs(1),
     multiplier: 1.6,
-    max: Duration::from_secs(120),
+    max: SignedDuration::from_secs(120),
     jitter: 0.2,
 };
 

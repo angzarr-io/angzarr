@@ -21,10 +21,11 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_ports::migrate::{latest, plan_run, plan_undo};
-use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError, UnixTime};
+use angzarr_ports::{
+    AppliedMigration, Backup, Migration, Migrations, SignedDuration, StoreError, UnixTime,
+};
 use file_system::{Fs, Open};
 use os::Mode;
 use prost_types::Timestamp;
@@ -111,7 +112,7 @@ pub(crate) async fn ledger(
                     checksum,
                     success,
                     installed_on: installed_on(version, &installed)?,
-                    execution_time: Duration::from_nanos(nanos.max(0) as u64),
+                    execution_time: SignedDuration::from_nanos(nanos.max(0)),
                 })
             },
         )
@@ -249,7 +250,7 @@ pub(crate) fn reading_options(path: &Path, settings: &Settings) -> SqliteConnect
         .options
         .clone()
         .filename(path)
-        .busy_timeout(settings.busy_timeout)
+        .busy_timeout(settings.waits())
         .read_only(true)
 }
 
@@ -263,7 +264,7 @@ fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConn
         .options
         .clone()
         .filename(path)
-        .busy_timeout(settings.busy_timeout)
+        .busy_timeout(settings.waits())
         .pragma("secure_delete", "ON")
         .create_if_missing(create)
 }
@@ -751,7 +752,7 @@ pub(crate) async fn open_in_memory(
 ) -> Result<SqliteConnections, StoreError> {
     let options = SqliteConnectOptions::from_str("sqlite::memory:")
         .map_err(unavailable)?
-        .busy_timeout(settings.busy_timeout);
+        .busy_timeout(settings.waits());
     let connections = crate::connect::memory(options, settings).await?;
     let mut conn = connections.taken().await.map_err(opening)?;
     run_to(&mut conn, None, migrator, latest(&build(migrator))).await?;

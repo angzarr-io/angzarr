@@ -6,9 +6,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::task::{Context, Wake, Waker};
-use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Time};
+use angzarr_ports::{BoxFuture, SignedDuration, Time, TimeLimit};
 use angzarr_proto::v1::Cover;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
@@ -53,7 +52,7 @@ impl Holds {
     }
 
     /// Hold `stream` for `after`, in place of any hold it had.
-    pub(super) fn hold(&mut self, stream: Cover, after: Duration) {
+    pub(super) fn hold(&mut self, stream: Cover, after: SignedDuration) {
         let time = Arc::clone(&self.time);
         let ring = Waker::from(Arc::new(Ring {
             stream: stream.clone(),
@@ -61,7 +60,7 @@ impl Holds {
         }));
         // Its first poll, which starts the sleep, is `over`'s, this turn.
         ring.wake_by_ref();
-        let sleep = Box::pin(async move { time.sleep(after).await });
+        let sleep = Box::pin(async move { time.sleep(TimeLimit::from(after).into()).await });
         self.sleeps.insert(stream, Sleep { sleep, ring });
     }
 

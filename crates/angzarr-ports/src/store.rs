@@ -359,7 +359,7 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// contention (SQLite's busy timeout), when the store has a write lock
     /// a write of this process holds: the unit the wedge bound is a
     /// multiple of (decision 14.164). By default none.
-    fn lock_wait(&self) -> Option<std::time::Duration> {
+    fn lock_wait(&self) -> Option<crate::SignedDuration> {
         None
     }
 
@@ -987,7 +987,7 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     ) -> impl Future<Output = Result<Written, StoreError>> + MaybeSend {
         (**self).write_hooked(write, hook)
     }
-    fn lock_wait(&self) -> Option<std::time::Duration> {
+    fn lock_wait(&self) -> Option<crate::SignedDuration> {
         (**self).lock_wait()
     }
     fn name(&self) -> &str {

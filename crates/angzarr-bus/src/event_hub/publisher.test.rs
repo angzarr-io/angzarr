@@ -2,6 +2,7 @@
 //! what order, and what is left where it cannot be. On a real server:
 //! angzarr-bus-nats, `tests/it/publisher.rs`.
 
+use angzarr_proto::time::TimeLimit;
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -180,7 +181,7 @@ fn an_outage_holds_the_stream_and_it_resumes_in_place() {
         assert_eq!(world.broker.taken_of(1), [0], "nothing overtakes it");
         assert_eq!(world.position(1), 1);
         assert_eq!(world.store.attempts(), writes);
-        world.pass(RETRY.max);
+        world.pass(TimeLimit::from(RETRY.max).into());
     }
     assert_eq!(world.broker.taken_of(1), [0, 1, 2]);
     assert_eq!(world.position(1), 3);

@@ -9,6 +9,7 @@ use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use crate::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,9 +49,9 @@ fn two_retries() -> OnRetryable {
     OnRetryable {
         max_retries: 2,
         backoff: crate::Backoff {
-            initial: Duration::from_millis(10),
+            initial: SignedDuration::from_millis(10),
             multiplier: 2.0,
-            max: Duration::from_secs(1),
+            max: SignedDuration::from_secs(1),
             jitter: 0.0,
         },
         ..OnRetryable::default()

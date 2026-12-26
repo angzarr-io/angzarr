@@ -1,6 +1,7 @@
 //! The export half's red tests (the store export/import plan, section 7,
 //! E1 to E7), on angzarr-ports' MemoryStore and wrappers around it.
 
+use angzarr_ports::SignedDuration;
 use std::io::Write as _;
 
 use angzarr_ports::angzarr_proto::v1::command_cause::Provenance;
@@ -459,7 +460,7 @@ impl Migrations for Ledgered {
                 checksum: vec![version as u8],
                 success: true,
                 installed_on: Timestamp::default(),
-                execution_time: std::time::Duration::ZERO,
+                execution_time: SignedDuration::ZERO,
             })
             .collect())
     }
@@ -515,7 +516,7 @@ fn check_ledger_refuses_a_changed_or_failed_migration() {
         checksum: vec![version as u8],
         success: true,
         installed_on: Timestamp::default(),
-        execution_time: std::time::Duration::ZERO,
+        execution_time: SignedDuration::ZERO,
     };
     assert_eq!(check_ledger(&build, &[row(1), row(2)]), Ok(vec![1, 2]));
     let changed = AppliedMigration {

@@ -5,13 +5,14 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::task::Poll;
+use std::time::Duration;
 
 use angzarr_coordinator::angzarr_coordinator_base::{by_recovery, DiagnosticToWire};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, ReferenceBook};
 use angzarr_embedded::{
     Answer, CodedError, CommandHandlerCoordinatorService, Deadline, Failure, Handled, HandledSync,
-    KernelError, Time,
+    KernelError, Time, TimeLimit,
 };
 use angzarr_proto_transport_distributed::v1::{
     command_result, command_sync_result, Accepted, AcceptedSync, CommandResult, CommandSyncResult,
@@ -78,6 +79,7 @@ async fn within<T>(
 ) -> Result<T, CodedError> {
     let timed = deadline
         .span()
+        .map(|span| Duration::from(TimeLimit::from(span)))
         .and_then(|span| Some((time.sleep(span), time.now().checked_add(span)?)));
     let mut call = std::pin::pin!(call);
     let Some((mut timer, fell)) = timed else {

@@ -2962,7 +2962,6 @@ mod migrations {
 
     use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
     use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
     use angzarr_ports::contract::{self, migration_content};
@@ -3106,7 +3105,7 @@ mod migrations {
                     seconds: self.clock.fetch_add(1, Ordering::Relaxed),
                     nanos: 0,
                 },
-                execution_time: Duration::from_millis(1),
+                execution_time: angzarr_ports::SignedDuration::from_millis(1),
             }
         }
 

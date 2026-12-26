@@ -38,7 +38,7 @@ use angzarr_embedded::angzarr_bus::{self, Report, Stop};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{
     Backoff, DeadLetterStore, Kernel, LetterId, Observed, Purge, Store, StoreError, Telling, Time,
-    UnixTime,
+    TimeLimit, UnixTime,
 };
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
@@ -244,7 +244,10 @@ where
                 self.again(round, self.age);
             }
             Turn::Away => {
-                self.again(round, self.age.min(self.backoff.max));
+                self.again(
+                    round,
+                    self.age.min(TimeLimit::from(self.backoff.max).into()),
+                );
                 self.pauses(round).await;
             }
         }

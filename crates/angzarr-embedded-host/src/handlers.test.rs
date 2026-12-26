@@ -3,6 +3,7 @@
 //! and kept as a letter until the event is handled, and what a stop left is
 //! handed with its stream's next event.
 
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -157,8 +158,8 @@ fn viewed(view: &View) -> Registry {
 
 /// A held stream tried again soon, so that no test waits a second.
 const SOON: Backoff = Backoff {
-    initial: Duration::from_millis(1),
-    max: Duration::from_millis(5),
+    initial: SignedDuration::from_millis(1),
+    max: SignedDuration::from_millis(5),
     ..crate::report::RETRY
 };
 
@@ -505,7 +506,8 @@ async fn a_clock_set_forward_and_back_changes_no_wait_between_tries() {
 
     clock.set_ahead(HOUR);
     assert_eq!(app.now().seconds, 3_600, "it follows the clock");
-    clock.advance(OnRetryable::default().backoff.initial - 2 * TICK);
+    let first = Duration::from(TimeLimit::from(OnRetryable::default().backoff.initial));
+    clock.advance(first - 2 * TICK);
     settled().await;
     assert_eq!(view.seen(), [SEATED], "not early");
     clock.set_ahead(Duration::ZERO);

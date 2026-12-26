@@ -56,7 +56,9 @@ async fn answered(cover: Option<&Cover>, deadline: Deadline) -> Result<String, C
         PANICS => panic!("the toy's own bug"),
         STALLS => std::future::pending().await,
         _ => {
-            let minutes = deadline.span().map(|span| span.as_secs().div_ceil(60));
+            let minutes = deadline
+                .span()
+                .map(|span| span.as_secs().unsigned_abs().div_ceil(60));
             Ok(format!("{aggregate} within {minutes:?}"))
         }
     }

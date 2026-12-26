@@ -7,6 +7,7 @@
 //! learns nothing from the answer; and a caller outside its scope is
 //! refused, naming the operation alone.
 
+use angzarr_proto::time::TimeLimit;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -245,7 +246,7 @@ async fn subject_of(
         Arc::new(Rounds(begun, TokioTime::new())),
     )
     .with_follow(Follow {
-        revalidate: ASKED,
+        revalidate: TimeLimit::from(ASKED).into(),
         ..Follow::DEFAULT
     });
     Subject {

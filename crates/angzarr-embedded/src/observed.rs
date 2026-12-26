@@ -54,8 +54,9 @@ use std::sync::Arc;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head, Letter,
-    LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, Slice,
-    SnapshotStore, StoreError, StreamRef, Unavailability, UnixTime, Uuid, Watch, Write, Written,
+    LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
+    SignedDuration, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, UnixTime, Uuid,
+    Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
@@ -244,7 +245,7 @@ impl<S: EventStore> EventStore for Observed<S> {
         self.landed(written, landed)
     }
 
-    fn lock_wait(&self) -> Option<std::time::Duration> {
+    fn lock_wait(&self) -> Option<SignedDuration> {
         self.store.lock_wait()
     }
 

@@ -4,6 +4,7 @@
 //! every query whether its bytes are or not, so nothing the store answers
 //! tells the two apart.
 
+use angzarr_ports::TimeLimit;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -163,7 +164,7 @@ async fn read_in(unit: &mut impl ReadUnit, stream: StreamRef<'_>) -> Vec<EventPa
 async fn a_purge_under_an_open_reader_answers_at_once_and_the_next_pass_overwrites() {
     let path = database();
     let settings = Settings {
-        busy_timeout: PATIENT,
+        busy_timeout: TimeLimit::from(PATIENT).into(),
         ..Settings::default()
     };
     let store = SqliteStore::over(to_write(&path, &settings).await.unwrap());
@@ -225,7 +226,7 @@ async fn a_purge_dropped_after_any_poll_leaves_no_connection_impatient() {
     let path = database();
     let settings = Settings {
         connections: 1,
-        busy_timeout: PATIENT,
+        busy_timeout: TimeLimit::from(PATIENT).into(),
         ..Settings::default()
     };
     let store = SqliteStore::over(to_write(&path, &settings).await.unwrap());

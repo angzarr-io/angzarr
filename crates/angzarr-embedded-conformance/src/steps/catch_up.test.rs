@@ -8,6 +8,7 @@
 //! scenario's handlers running: each reads the stream from its position on.
 //! The operator's catch-up is the kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
+use angzarr_embedded::SignedDuration;
 use std::future::Future as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -619,9 +620,9 @@ where
     let on = OnTasks {
         spawn: &angzarr_embedded_host::TokioSpawn::current(),
         retry: Backoff {
-            initial: std::time::Duration::ZERO,
+            initial: SignedDuration::ZERO,
             multiplier: 1.0,
-            max: std::time::Duration::ZERO,
+            max: SignedDuration::ZERO,
             jitter: 0.0,
         },
         conditions: &RuntimeConditions::starting(),

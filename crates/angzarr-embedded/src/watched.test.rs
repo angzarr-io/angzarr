@@ -1,6 +1,7 @@
 //! A call of business logic held to a limit: what is answered, what is ended,
 //! and what is remembered of one that cannot be.
 
+use angzarr_proto::time::TimeLimit;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -58,8 +59,8 @@ async fn without_a_limit_a_call_runs_in_place_and_nothing_is_spawned() {
     let limited = || host.within(LIMIT, bare());
     let settings = [
         bare(),
-        host.within(LIMIT, bare()).logic_within(None),
-        limited().component_within("account", None),
+        host.within(LIMIT, bare()).logic_within(None::<TimeLimit>),
+        limited().component_within("account", None::<TimeLimit>),
         bare()
             .logic_within(Some(LIMIT))
             .spawn_on(host.threads.clone()),

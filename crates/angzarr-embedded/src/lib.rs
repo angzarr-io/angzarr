@@ -201,8 +201,10 @@ pub use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 /// `angzarr_ports::EN_US`.
 pub use angzarr_ports;
 /// The host's time: what the kernel waits, times and draws on
-/// ([`Settings::time_with`]); and the curve every backoff waits on.
-pub use angzarr_ports::time::{Backoff, Inert, Time, UnixTime};
+/// ([`Settings::time_with`]); the curve every backoff waits on; and `jiff`'s
+/// duration, with what every method that takes a duration takes: that one or
+/// Rust's own.
+pub use angzarr_ports::time::{Backoff, Inert, SignedDuration, Time, TimeLimit, UnixTime};
 /// What a component's service answers with: a call boxed, so a service is
 /// held as `dyn`.
 pub use angzarr_ports::BoxFuture;

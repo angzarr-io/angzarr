@@ -814,12 +814,12 @@ impl PlaceOrderCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
         self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
     }

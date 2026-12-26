@@ -3,7 +3,7 @@
 //! control), and the defaults are the values the store's guarantees were
 //! written for.
 
-use std::time::Duration;
+use angzarr_ports::SignedDuration;
 
 use sqlx::sqlite::SqlitePool;
 
@@ -37,7 +37,7 @@ async fn the_hosts_settings_size_the_pools_and_make_each_connection() {
     let settings = Settings {
         connections: 2,
         readers: 3,
-        busy_timeout: Duration::from_millis(1234),
+        busy_timeout: SignedDuration::from_millis(1234),
         options: Settings::default().options.pragma("cache_size", "-1234"),
         ..Settings::default()
     };
@@ -185,7 +185,7 @@ fn the_default_settings_are_the_stores_own() {
     );
     assert_eq!(
         (CONNECTIONS, READERS, BUSY_TIMEOUT, WAL_ATTEMPTS),
-        (8, 8, Duration::from_secs(5), 20)
+        (8, 8, SignedDuration::from_secs(5), 20)
     );
 }
 

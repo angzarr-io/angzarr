@@ -14,6 +14,7 @@
 //! given, to the promise: the position is past the event, or a letter of the
 //! handler's is on its stream, in the store.
 
+use angzarr_proto::time::TimeLimit;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -356,9 +357,9 @@ impl World {
             commits,
             instances: NonZeroUsize::new(4).expect("four"),
             retry: Backoff {
-                initial: retry,
+                initial: TimeLimit::from(retry).into(),
                 multiplier: 1.0,
-                max: retry,
+                max: TimeLimit::from(retry).into(),
                 jitter: 0.0,
             },
         };

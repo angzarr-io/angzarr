@@ -2,7 +2,7 @@
 //! over a store's ledger, as `flyway info` and sqlx's migrator judge it
 //! (`src/migrate.rs`), and the plans of a run and an undo to a target.
 
-use std::time::Duration;
+use angzarr_proto::time::SignedDuration;
 
 use angzarr_ports::migrate::{info, latest, plan_run, plan_undo, validate};
 use angzarr_ports::{AppliedMigration, Migration, MigrationStatus, StoreError};
@@ -35,7 +35,7 @@ fn applied(version: u64) -> AppliedMigration {
             seconds: version as i64,
             nanos: 0,
         },
-        execution_time: Duration::from_millis(version),
+        execution_time: SignedDuration::from_millis(version as i64),
     }
 }
 

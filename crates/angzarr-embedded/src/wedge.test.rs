@@ -3,6 +3,7 @@
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::WriteLockHook;
+use angzarr_proto::time::SignedDuration;
 use angzarr_proto::v1::RuntimeCondition;
 
 use super::*;
@@ -66,7 +67,7 @@ fn the_bound_is_the_factor_times_the_lock_wait() {
     let lock_wait = std::time::Duration::from_secs(5);
     assert_eq!(
         wedge_bound(lock_wait, DEFAULT_WEDGED_WRITE_FACTOR),
-        std::time::Duration::from_secs(15)
+        SignedDuration::from_secs(15)
     );
     assert_eq!(LEAST_WEDGED_WRITE_FACTOR, 2);
 }

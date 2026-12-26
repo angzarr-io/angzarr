@@ -5,6 +5,7 @@
 //! The store's trouble is what its medium answers each write with, from a step
 //! on: a test cannot fill or tear out a disk.
 
+use angzarr_embedded::TimeLimit;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -163,9 +164,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let minute = Duration::from_secs(60);
             w.hosted().retry_on = Some(Backoff {
-                initial: minute,
+                initial: TimeLimit::from(minute).into(),
                 multiplier: 1.0,
-                max: minute,
+                max: TimeLimit::from(minute).into(),
                 jitter: 0.0,
             });
             Box::pin(async move { waits_for_the_disk(w, c.text(0)).await })

@@ -9,6 +9,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use angzarr_ports::{SignedDuration, TimeLimit};
+
 /// What one listener allows; [`Listener`](crate::Listener)'s builder
 /// methods set it, and every field starts at its documented default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,13 +27,14 @@ pub(crate) struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
+        let held = |limit: SignedDuration| Duration::from(TimeLimit::from(limit));
         Limits {
             #[cfg(feature = "tls")]
-            tls_handshake_timeout: crate::Listener::DEFAULT_TLS_HANDSHAKE_TIMEOUT,
-            keepalive_interval: Some(crate::Listener::DEFAULT_KEEPALIVE_INTERVAL),
-            keepalive_timeout: crate::Listener::DEFAULT_KEEPALIVE_TIMEOUT,
-            max_connection_age: crate::Listener::DEFAULT_MAX_CONNECTION_AGE,
-            max_connection_age_grace: crate::Listener::DEFAULT_MAX_CONNECTION_AGE_GRACE,
+            tls_handshake_timeout: held(crate::Listener::DEFAULT_TLS_HANDSHAKE_TIMEOUT),
+            keepalive_interval: Some(held(crate::Listener::DEFAULT_KEEPALIVE_INTERVAL)),
+            keepalive_timeout: held(crate::Listener::DEFAULT_KEEPALIVE_TIMEOUT),
+            max_connection_age: held(crate::Listener::DEFAULT_MAX_CONNECTION_AGE),
+            max_connection_age_grace: held(crate::Listener::DEFAULT_MAX_CONNECTION_AGE_GRACE),
             request_timeout: None,
             max_concurrent_streams: NonZeroU32::new(
                 crate::Listener::DEFAULT_MAX_CONCURRENT_STREAMS,
