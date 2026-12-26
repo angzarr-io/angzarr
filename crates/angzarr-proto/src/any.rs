@@ -1,14 +1,32 @@
-//! [`Any`]'s packing and its conversions to and from prost-types' `Any`.
+//! [`Any`]: the well-known message, a payload's type URL and its value,
+//! which in this process may be the object itself ([`crate::payload`]).
 //!
-//! prost-types gives its own `Any` `from_msg`; the generated one gets the
-//! same here, so packing reads alike. The conversions are for the edge where
+//! It is written by hand, the one message that is, around the generated one,
+//! which alone knows the wire: everything read and written goes through that.
+//! Where prost is told of `google.protobuf.Any`, it is told of this one.
+//!
+//! prost-types gives its own `Any` `from_msg`; this has the
+//! same, so packing reads alike. The conversions are for the edge where
 //! an application's own message holds a `prost_types::Any`: from one, its
 //! `Vec<u8>` becomes the `Bytes` without a copy; to one, the payload is
 //! copied unless this `Any` holds its only handle.
 
-use prost::{EncodeError, Name};
+use bytes::{Buf, BufMut};
+use prost::encoding::{DecodeContext, WireType};
+use prost::{DecodeError, EncodeError, Message, Name};
 
-use crate::Any;
+use crate::google::protobuf as wire;
+use crate::payload::Value;
+
+/// A message with its type: `type_url` names the type, and `value` reads as
+/// the message's bytes.
+#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
+pub struct Any {
+    /// The type, as `/package.Name`.
+    pub type_url: String,
+    /// The message: its bytes to whoever reads them.
+    pub value: Value,
+}
 
 impl Any {
     /// `msg` encoded as an [`Any`], its type URL `M::type_url()`.
@@ -19,6 +37,53 @@ impl Any {
             type_url: M::type_url(),
             value: value.into(),
         })
+    }
+
+    /// It, as the generated message.
+    fn to_wire(&self) -> wire::Any {
+        wire::Any {
+            type_url: self.type_url.clone(),
+            value: self.value.clone().into(),
+        }
+    }
+}
+
+impl Name for Any {
+    const NAME: &'static str = wire::Any::NAME;
+    const PACKAGE: &'static str = wire::Any::PACKAGE;
+}
+
+impl Message for Any {
+    fn encode_raw(&self, buf: &mut impl BufMut) {
+        self.to_wire().encode_raw(buf);
+    }
+
+    fn encoded_len(&self) -> usize {
+        self.to_wire().encoded_len()
+    }
+
+    fn merge_field(
+        &mut self,
+        tag: u32,
+        wire_type: WireType,
+        buf: &mut impl Buf,
+        ctx: DecodeContext,
+    ) -> Result<(), DecodeError> {
+        let Any { type_url, value } = std::mem::take(self);
+        let mut wire = wire::Any {
+            type_url,
+            value: value.into(),
+        };
+        let merged = wire.merge_field(tag, wire_type, buf, ctx);
+        *self = Any {
+            type_url: wire.type_url,
+            value: wire.value.into(),
+        };
+        merged
+    }
+
+    fn clear(&mut self) {
+        *self = Any::default();
     }
 }
 

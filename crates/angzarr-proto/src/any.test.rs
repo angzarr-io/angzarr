@@ -1,8 +1,8 @@
-//! Why: the generated `Any` exists so a payload is shared, not copied, as
+//! Why: this `Any` exists so a payload is shared, not copied, as
 //! it passes through. These pin that: a clone (each consumer's copy of a
 //! page) and a decode from a `Bytes` buffer both alias the payload's one
 //! allocation, and packing and the prost-types conversions keep the bytes
-//! and the type URL.
+//! and the type URL; and that on the wire it is the generated message.
 
 use bytes::Bytes;
 use prost::Message;
@@ -73,4 +73,42 @@ fn converts_to_and_from_prost_types() {
     assert_eq!(theirs.type_url, ours.type_url);
     assert_eq!(theirs.value, ours.value.to_vec());
     assert_eq!(Any::from(theirs), ours);
+}
+
+/// Every event ever stored was written by the generated message: this one
+/// writes the same bytes, and reads them back, a payload in pieces and a field
+/// that nobody knows included.
+#[test]
+fn it_reads_and_writes_as_the_generated_message() {
+    let ours = packed();
+    let theirs = wire::Any {
+        type_url: ours.type_url.clone(),
+        value: Bytes::from(ours.value.clone()),
+    };
+    let bytes = theirs.encode_to_vec();
+    assert_eq!(ours.encode_to_vec(), bytes);
+    assert_eq!(ours.encoded_len(), bytes.len());
+    assert_eq!(Any::type_url(), wire::Any::type_url());
+
+    // The type URL alone, a field 1000, then the rest: one message to protobuf.
+    let mut pieces = wire::Any {
+        value: Bytes::new(),
+        ..theirs.clone()
+    }
+    .encode_to_vec();
+    pieces.extend([0xc2, 0x3e, 1, 9]);
+    pieces.extend(bytes);
+    assert_eq!(Any::decode(&*pieces).expect("decodes"), ours);
+
+    let mut cleared = ours;
+    cleared.clear();
+    assert_eq!(cleared, Any::default());
+}
+
+/// A value that is no `Any` is refused, as the generated message refuses it.
+#[test]
+fn bytes_that_are_no_any_are_refused() {
+    let theirs = wire::Any::decode(&[0x08, 1][..]).expect_err("no string");
+    let ours = Any::decode(&[0x08, 1][..]).expect_err("no string");
+    assert_eq!(ours.to_string(), theirs.to_string());
 }

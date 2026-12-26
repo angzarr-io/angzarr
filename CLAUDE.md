@@ -198,8 +198,9 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - Embedded diverges from the distributed system only where it must; prefer a change
   that removes a divergence, and record each remaining one as a tag.
 - Messages are `.proto` files in `angzarr-project`, built with angzarr-build; no
-  hand-written prost message. Extension traits on generated code, not free
-  functions. Use enum names, never integers.
+  hand-written prost message but one, `angzarr_proto::Any`, which carries a
+  message as the object it is and reads and writes by the generated `Any` inside
+  it. Extension traits on generated code, not free functions. Use enum names, never integers.
 - Prototype codebase: fix what you find or report it; propose before large changes.
   Priorities: understanding, then architectural correctness, then speed.
 

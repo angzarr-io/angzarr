@@ -239,7 +239,7 @@ impl crate::angzarr_router::cpb::ProjectorService for Payloads {
             let pages = request.events.iter().flat_map(|book| &book.pages);
             let payloads = pages.filter_map(crate::angzarr_router::page_event);
             let mut seen = self.seen.lock().unwrap();
-            seen.extend(payloads.map(|any| any.value.clone()));
+            seen.extend(payloads.map(|any| any.value.clone().into()));
             Ok(cpb::ProjectResponse::default())
         })
     }

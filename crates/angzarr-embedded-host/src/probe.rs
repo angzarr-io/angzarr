@@ -134,7 +134,7 @@ fn probe_cover(aggregate: &str) -> pb::Cover {
 fn packed(type_url: &str, value: impl Into<prost::bytes::Bytes>) -> angzarr_proto::Any {
     angzarr_proto::Any {
         type_url: type_url.to_string(),
-        value: value.into(),
+        value: value.into().into(),
     }
 }
 

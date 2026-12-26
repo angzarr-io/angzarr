@@ -24,8 +24,9 @@
 //! aggregate, so [`Any::from_msg`] yields type URLs of the form
 //! `/io.angzarr.v1.EventPage`.
 //!
-//! [`Any`] (`google::protobuf::Any`) is generated here, not taken from
-//! prost-types, so its `value` is a [`bytes::Bytes`]: a payload passes
+//! [`Any`] is this crate's own, not taken from prost-types: its `value` reads
+//! as a [`bytes::Bytes`], and a message made in this process is carried as the
+//! object it is, encoded when its bytes are first read. A payload passes
 //! through undecoded and uncopied. Decoded from a `Bytes` buffer it is a
 //! slice of that buffer, and every clone of a page or book (one per
 //! consumer of a fan-out) shares the payload's one allocation. Every
@@ -109,12 +110,11 @@ pub mod io {
 }
 
 /// The vendored googleapis types core's protos import: `google.rpc.Code`,
-/// the type of a reason key's `grpc_status` (decision 14.104); and the
-/// well-known `google.protobuf.Any`, generated with a `Bytes` value.
+/// the type of a reason key's `grpc_status` (decision 14.104).
 pub mod google {
-    /// The well-known `Any`: a payload's type URL and its encoded bytes
-    /// (google/protobuf/any.proto).
-    pub mod protobuf {
+    /// The well-known `Any` as it is on the wire (google/protobuf/any.proto),
+    /// with a `Bytes` value: what [`crate::Any`] reads and writes by.
+    pub(crate) mod protobuf {
         include!(concat!(env!("OUT_DIR"), "/google.protobuf.rs"));
     }
 
@@ -150,9 +150,9 @@ impl ReasonSurface {
     }
 }
 
+pub use any::Any;
 pub use coded_error::{CodedError, FoldAt, PayloadKind, RetryableStatus};
 pub use deadline::Deadline;
-pub use google::protobuf::Any;
 pub use io::angzarr::v1;
 pub use send::{BoxFuture, MaybeSend, MaybeSync, Spawn};
 
@@ -192,6 +192,8 @@ mod deadline;
 mod diagnostic;
 mod edition;
 pub mod ids;
+#[doc(hidden)]
+pub mod payload;
 pub mod protos;
 mod send;
 mod sequence;

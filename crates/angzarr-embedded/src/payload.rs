@@ -143,7 +143,7 @@ impl<E: 'static> Decoder<E> {
                 type_url: any.type_url.clone(),
             }
         })?;
-        decode(any.value.clone()).map_err(|error| PayloadError::Decode {
+        decode(any.value.clone().into()).map_err(|error| PayloadError::Decode {
             type_url: any.type_url.clone(),
             error,
         })
