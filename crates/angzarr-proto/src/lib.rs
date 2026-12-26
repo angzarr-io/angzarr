@@ -62,6 +62,13 @@
 //! gRPC status and back. [`Deadline`] is the one form of how long a call
 //! may take, which every service's trait takes beside its message.
 //!
+//! [`time`] has the types that angzarr's public interface gives instants and
+//! durations, `jiff`'s [`Timestamp`](time::Timestamp) and
+//! [`SignedDuration`](time::SignedDuration), which can be compared and
+//! calculated with; [`WireTime`](time::WireTime), the one way between them and
+//! the wire's; and [`TimeLimit`](time::TimeLimit), what every method that
+//! takes a duration takes.
+//!
 //! [`MaybeSend`], [`MaybeSync`] and [`BoxFuture`] are the one bound that
 //! differs by target: `Send` (or `Sync`) on every target but `wasm32`, and
 //! nothing there. They are hand-written, not generated, and are here, in
@@ -76,8 +83,8 @@
 //! options), and [`FILE_DESCRIPTOR_SET`] their compiled descriptors,
 //! for a gRPC reflection server.
 //!
-//! A dependency leaf (beyond prost, only `bytes`, `uuid` without default
-//! features and rust-support's pure `tidemark` registry) that builds for
+//! A dependency leaf (beyond prost, only `bytes`, `uuid` and `jiff` without
+//! default features and rust-support's pure `tidemark` registry) that builds for
 //! `wasm32-unknown-unknown`.
 //!
 //! Module nesting mirrors proto package segments exactly so prost's
@@ -197,6 +204,7 @@ pub mod payload;
 pub mod protos;
 mod send;
 mod sequence;
+pub mod time;
 pub mod wire;
 mod wire_fields;
 

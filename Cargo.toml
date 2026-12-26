@@ -93,6 +93,10 @@ prost = "0.14"
 prost-types = "0.14"
 prost-reflect = "0.16.5"
 prost-build = "0.14"
+# Instants and durations: `Timestamp` and `SignedDuration`, angzarr's public
+# time types (rulings 542 to 544). No time zones and no clock of its own: the
+# host's `Time` is the only one.
+jiff = { version = "1", default-features = false }
 tracing = "0.1"
 # The metrics API only (no SDK, no exporter): the default implementation of
 # angzarr-ports' metrics port. Applications install their own provider.
