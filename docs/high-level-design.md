@@ -263,6 +263,19 @@ The **platform** is whatever an application runs on: one host, a Kubernetes clus
 ### Business logic is driven through gRPC
 All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, ingester *(planned)*, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
 
+## Known patterns
+Where angzarr does what is known elsewhere, it uses that name. The links lead to how others describe it.
+
+| Name | Where angzarr has it | Described by |
+|---|---|---|
+| **Saga**, by **choreography** | Work across several aggregates: each records its own event, and a policy sends what comes next. An integration aggregate is the other form, **orchestration** | [microservices.io](https://microservices.io/patterns/data/saga.html), [Azure](https://learn.microsoft.com/en-us/azure/architecture/patterns/saga) |
+| **Compensation** (compensating transaction) | A policy's or reactor's answer to a refused command: one fact, for its own aggregate, which undoes or closes what it had begun | [Azure](https://learn.microsoft.com/en-us/azure/architecture/patterns/compensating-transaction) |
+| **Saga log** | The stream whose event sent the command. After a crash its events say what was compensated. Others keep a log of its own for that, with every step in it | [Steno](https://docs.rs/steno/latest/steno/); Temporal's [Event History](https://docs.temporal.io/encyclopedia/event-history), from which a finished step's result is read and the step not run again |
+| **Idempotent receiver** | An aggregate drops a message whose id it has recorded, so sending again is safe | [Enterprise Integration Patterns](https://www.enterpriseintegrationpatterns.com/patterns/messaging/IdempotentReceiver.html) |
+| **Request-reply**, with a **queue group** (competing consumers) | The command bus over NATS: one receiver takes the message, and the answer comes back the same way | NATS: [request-reply](https://docs.nats.io/learn/core-nats/request-reply), [queue groups](https://docs.nats.io/learn/core-nats/queue-groups) |
+| **Dead letter queue** (dead letter channel) | What a handler failed on. Unlike most, the event also stays in the store, and its stream waits | [Enterprise Integration Patterns](https://www.enterpriseintegrationpatterns.com/patterns/messaging/DeadLetterChannel.html) |
+| **Transactional outbox** | Not used: a policy sends from an event that is saved already | [microservices.io](https://microservices.io/patterns/data/transactional-outbox.html) |
+
 ## What we give up
 
 Speed first of all: in most arrangements a good part of the time goes into encoding, decoding and the network. That, and what else these choices cost, stands on [a page of its own](what-we-give-up.md).

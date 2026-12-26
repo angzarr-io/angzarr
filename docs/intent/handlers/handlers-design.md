@@ -49,12 +49,21 @@ is an alert, no dead letter, and the event counts as handled. One such target mu
 The description of a handler names those facts among the messages that it sends, so its coordinator can tell such a fact from a message
 with a wrong target. The generator sees which they are; the author states nothing.
 
-**A refusal comes back.** The handler that sent the command is called once, with the event, the command and the refusal,
-and its answer is sent like any other. A policy translates here too: it reports the refusal, usually as a fact for the
-aggregate whose event led to the command, and that aggregate decides what follows. The same call is made for a command that its target cannot record because the subject of a
-value was shredded (Sealing). It has no limit: a handler that answers each refusal with a command that is refused again
-holds its own stream, and no dead letter or alert shows it. If this call fails, the whole event is handled again later. The refusal may then be told
-twice, or the command be accepted the second time and stand beside what was sent to undo it. The logic is not told that the
+**A refusal comes back, and is compensated.** The handler that sent the command is called once, with the event, the command and
+the refusal. Its answer is a **compensation**: one fact or none, for the stream whose event led to the command. The author names
+no target. A policy translates here too; its aggregate decides what follows. Who else must know hears it from that aggregate's
+event, by another policy. One message only, or a crash could fall between two; and a fact, since a command could be refused in turn,
+without end. The same call is made for a command that its target cannot record because the subject of a value was shredded (Sealing).
+If this call fails, the whole event is handled again later.
+
+**That stream is the saga log.** A target records nothing when it refuses, so a command sent again after a crash might be
+accepted, after its refusal was compensated. So before a coordinator sends a command again, it looks in the stream of the event for the
+compensation of that command, by its id. If it is there, the command is not sent, and the handler is not asked. If it is not
+there, nobody has acted on a refusal, and the command may be decided afresh. The first time an event is handled nothing is
+looked up. What stays: a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time; and
+a copy of a command that was delayed on its way is decided when it arrives.
+
+The logic is not told that the
 target stream has ended or was deleted; that raises an alert, and the event counts as handled (Bus). Nor is it told of a
 rejected fact, one that needs a new value for a shredded subject; the event that led to it goes on the DLQ (Sealing).
 
@@ -94,7 +103,7 @@ flowchart LR
 **It never sends, because the decision has to be saved first.** A policy asked again after a crash reads the same event and
 sends the same message under the same id, unless a new release came in between (Bus). The stream's root should be one that
 every policy that feeds it can work out from its own source stream, such as the order's own id. The correlation id serves too,
-but a delete carries that of its own request, so it does not lead there. A refused command comes back to the policy that sent it, which may tell the aggregate with a fact. So may a policy that
+but a delete carries that of its own request, so it does not lead there. A refused command comes back to the policy that sent it, whose compensation tells the aggregate. So may a policy that
 is told of a delete, an end or a shred. An alarm reaches the aggregate as a fact.
 
 **Wrapped events** *(planned)*. Many a policy on the way in would only pass the event on. angzarr can supply that
@@ -199,6 +208,7 @@ cut off, hears only when an operator has it brought up to date, since the stream
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
+| A refusal is compensated with one fact or none, to the event's own stream, which serves as the saga log | Several messages to anyone; a log of refusals beside the events; the target keeps its refusals; one write for both sides; two-phase commit | The event already says what was compensated, in one program or several. A log beside it is a second record of the same. A target that keeps refusals does so for every caller. The two sides have a coordinator and maybe a store each, so no write covers both, and a commit in two phases blocks the target while the sender is away. The cost: news for a third aggregate takes one event and one policy more |
 | angzarr keeps the entry and answers lookups | Each application does | Moving from memory to the store changes no logic. The cost: a field and a service |
 | angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up. The position is saved after the answer, so an event may come twice but is never lost |
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |

@@ -80,7 +80,7 @@ An aggregate has one more for each event it records, which brings the state up t
 be left empty, but not left out, so an event added later cannot be forgotten.
 
 What a function may answer is a closed choice: the events or refusals declared for that command, or the messages
-declared for that handler. A fact's function has no way to refuse.
+declared for that handler. What a handler answers to a refusal, its compensation, is one fact of the aggregate that it follows, or none; no target is named. A fact's function has no way to refuse.
 - **In a language that is checked before it runs**, a wrong or a missing answer does not build.
 - **In any other**, such as Python, a missing function stops the component from starting `[inferred]`. A function that
   ends without an answer has failed; it has not answered "nothing". A wrong answer is caught by the coordinator, which
