@@ -78,15 +78,6 @@ const SHAPE_AT_START: Tag = Tag {
     why: "embedded takes a component's shape only at start (decision 14.157)",
 };
 
-/// The fold is business code's: angzarr-router's `Rebuilder` folds the
-/// book the kernel assembles, and this tier's business code is scripted, with
-/// no typed state to fold but the count of its events
-/// (`built_here.test.rs`).
-const UNBOUND_FOLD: Tag = Tag {
-    name: "unbound_router_fold",
-    why: "the fold is business code's (angzarr-router's Rebuilder), and this tier's scripted business code folds no state but the count of its events",
-};
-
 /// A message sent to the root that its `(root)` field gives.
 const UNBOUND_ROOT_FIELD: Tag = Tag {
     name: "unbound_root_field",
@@ -621,10 +612,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2266", PENDING_SCHEDULER),
     ("C-1934", PENDING_SCHEDULER),
     // state_building.feature
-    ("C-0283", UNBOUND_FOLD),
-    ("C-0293#2", UNBOUND_FOLD),
-    ("C-0293#3", UNBOUND_FOLD),
-    ("C-0288#1", UNBOUND_FOLD),
     // store_failure.feature
     ("C-1187", PENDING_STORE_ALERTS),
     ("C-2268", PENDING_STORE_ALERTS),

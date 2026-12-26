@@ -28,6 +28,21 @@ fn events_up_to(w: &mut Coordinator, cover: &angzarr_embedded::v1::Cover, last: 
     w.write(cover, &missing);
 }
 
+/// `order` holding an event, and then an ItemAdded whose content does not
+/// decode, of an aggregate that builds its state here.
+pub(crate) fn holds_a_damaged_event(w: &mut Coordinator, order: &str) {
+    w.built_here = Some(BuiltHere::default());
+    w.aggregate("order").state_type = BuiltHere::state_type();
+    let cover = order_named(w, order);
+    events_up_to(w, &cover, 0);
+    let mut damaged = w.pages(&cover);
+    damaged[0].sequence = Some(angzarr_embedded::v1::Sequence::at(1));
+    if let Some(event_page::Body::Event(event)) = damaged[0].body.as_mut() {
+        event.value = b"\xff".as_slice().into();
+    }
+    w.append_pages(&cover, &damaged);
+}
+
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
@@ -81,16 +96,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^order "([\w-]+)" holds an ItemAdded event whose content does not decode$"#,
         |w, c| {
-            w.built_here = Some(BuiltHere::default());
-            w.aggregate("order").state_type = BuiltHere::state_type();
-            let cover = order_named(w, c.text(0));
-            events_up_to(w, &cover, 0);
-            let mut damaged = w.pages(&cover);
-            damaged[0].sequence = Some(angzarr_embedded::v1::Sequence::at(1));
-            if let Some(event_page::Body::Event(event)) = damaged[0].body.as_mut() {
-                event.value = b"\xff".as_slice().into();
-            }
-            w.append_pages(&cover, &damaged);
+            holds_a_damaged_event(w, c.text(0));
             done()
         },
     ),

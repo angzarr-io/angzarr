@@ -132,6 +132,8 @@ pub(crate) mod refusals;
 mod scheduler;
 #[path = "steps/script.test.rs"]
 mod script;
+#[path = "steps/state_building.test.rs"]
+mod state_building;
 #[path = "steps/stops.test.rs"]
 pub(crate) mod stops;
 #[path = "steps/store_transfer.test.rs"]
@@ -242,6 +244,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         kept_store::STEPS,
         on_tasks::STEPS,
         health::STEPS,
+        state_building::STEPS,
         versions::STEPS,
     ])
 }

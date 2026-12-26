@@ -157,7 +157,10 @@ fn snapshotted(w: &mut Coordinator) {
     w.write(&order, &["OrderPlaced", "ItemAdded", "OrderNoted"]);
     let aggregate = w.aggregate("order");
     aggregate.state_type = "orders.v1.OrderState".to_string();
-    let state = OrderState { events: 3 };
+    let state = OrderState {
+        events: 3,
+        ..OrderState::default()
+    };
     let snapshot = Snapshot {
         sequence: Some(Sequence::at(2)),
         state: Some(Any {
