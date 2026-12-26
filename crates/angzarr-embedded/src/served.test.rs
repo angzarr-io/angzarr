@@ -135,7 +135,7 @@ async fn stepped<S: crate::Store + angzarr_ports::Purge>(
         told: None,
     };
     let (at, sampled) = ((&account, page), at_clock());
-    let step = kernel.react_served(store, policy, at, (sampled, &tries));
+    let step = kernel.react_served(store, policy, at, (sampled, &tries, false));
     step.await.map(drop)
 }
 

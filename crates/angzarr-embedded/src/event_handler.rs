@@ -263,7 +263,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             Receives::Projector(projector) => {
                 self.projected(projector, book, page, &attempts).await
             }
-            Receives::Reacts(policy) => match self.reacted(policy, page, &attempts).await {
+            Receives::Reacts(policy) => match self.reacted(policy, book, page, &attempts).await {
                 Ok(Reacted::Deleted) => return Handled::Moved,
                 Ok(Reacted::Sent) => Ok(Answered::Nothing),
                 Err(ended) => Err(ended),
@@ -405,16 +405,18 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         attempts.trying(project).await
     }
 
-    /// `policy`'s step on `stored`, but for its write.
+    /// `policy`'s step on `stored`, `book`'s, but for its write.
     async fn reacted(
         &self,
         policy: &PolicyEntry,
+        book: &Book,
         stored: &EventPage,
         attempts: &Attempts<'_>,
     ) -> Result<Reacted, Ended> {
         let now = Timestamp::from(self.kernel.time().now());
         let at = (attempts.stream, stored);
-        let step = (self.kernel).react_served(&*self.store, policy, at, (now, attempts));
+        let step = (now, attempts, book.may_be_again());
+        let step = (self.kernel).react_served(&*self.store, policy, at, step);
         step.await
     }
 }

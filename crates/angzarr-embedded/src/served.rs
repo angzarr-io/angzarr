@@ -11,7 +11,7 @@ impl Kernel {
     /// to, its outputs checked and stamped ([`Run::orders`]) and sent
     /// ([`Run::deliver`]). The stream's delete and its end are triggers as any
     /// event ([`angzarr_router::page_event`]). The step is at `now`, its calls tried as `tries`
-    /// says.
+    /// says; `again`, where the event may have been handled before.
     ///
     /// # Errors
     ///
@@ -24,7 +24,7 @@ impl Kernel {
         store: &S,
         policy: &PolicyEntry,
         (source, page): (&Cover, &EventPage),
-        (now, tries): (Timestamp, &Attempts<'_>),
+        (now, tries, again): (Timestamp, &Attempts<'_>, bool),
     ) -> Result<Reacted, Ended> {
         if angzarr_router::page_event(page).is_none() {
             return Ok(Reacted::Sent);
@@ -35,6 +35,7 @@ impl Kernel {
             policy,
             event: &event,
             tries,
+            again,
             compensates: false,
         };
         let mut run = Run::new(self, now);
@@ -95,3 +96,8 @@ mod arrivals_tests;
 #[cfg(test)]
 #[path = "shared_facts.test.rs"]
 mod shared_facts_tests;
+
+// A command whose refusal was compensated, its event handled again.
+#[cfg(test)]
+#[path = "compensated.test.rs"]
+mod compensated_tests;

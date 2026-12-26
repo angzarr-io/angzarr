@@ -16,7 +16,8 @@
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
 //!   next write, purge, stream read, read unit's read, position read, read
-//!   of the dead letters, or whichever of the first three comes first).
+//!   of the dead letters, lookup of a command, or whichever of the first three
+//!   comes first).
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
@@ -88,16 +89,18 @@ pub enum At {
     Position,
     /// A read of the dead letters ([`DeadLetterStore::letters`]).
     Letters,
+    /// A look for a command's events ([`EventStore::find_command`]).
+    Lookup,
     /// Whichever comes first of a write, a purge and a stream read.
     Any,
 }
 
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
-    /// call but a read unit's read, a position read and a read of the dead
-    /// letters; `at` is a call, so never `Any`.
+    /// call but a read unit's read, a position read, a read of the dead
+    /// letters and a lookup; `at` is a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        let unnamed = matches!(at, At::UnitRead | At::Position | At::Letters);
+        let unnamed = matches!(at, At::UnitRead | At::Position | At::Letters | At::Lookup);
         self == at || (self == At::Any && !unnamed)
     }
 }
@@ -515,6 +518,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         stream: StreamRef<'_>,
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
+        self.interleave(At::Lookup);
         self.inner.find_command(stream, command_id).await
     }
 

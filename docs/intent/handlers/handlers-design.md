@@ -59,8 +59,8 @@ If this call fails, the whole event is handled again later.
 **That stream is the [saga log](../../prior-art.md#saga-log).** A target records nothing when it refuses, so a command sent again after a crash might be
 accepted, after its refusal was compensated. So before a coordinator sends a command again, it looks in the stream of the event for the
 compensation of that command, by its id. If it is there, the command is not sent, and the handler is not asked. If it is not
-there, nobody has acted on a refusal, and the command may be decided afresh. The first time an event is handled nothing is
-looked up. What stays: a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
+there, nobody has acted on a refusal, and the command may be decided afresh. An event that came with its message looks
+nothing up. What stays: a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
 a copy of a command that was delayed on its way is decided when it arrives; and if the event's stream is over by then, the compensation records
 nothing, which is logged and alerted (Bus).
 

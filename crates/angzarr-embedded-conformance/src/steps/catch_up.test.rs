@@ -330,6 +330,8 @@ pub(crate) struct Yielding {
     /// Told when a purge is asked for, which is then never made: the process
     /// ends there.
     pub(crate) ends: Option<Arc<tokio::sync::Notify>>,
+    /// It ends so at a write as well, once this many streams were written.
+    pub(crate) ends_after: Option<usize>,
     /// Every event read of a stream by itself, in order.
     pub(crate) read: Arc<Mutex<Vec<(Cover, u64)>>>,
     /// How often its streams were listed.
@@ -351,12 +353,21 @@ impl Yielding {
         result
     }
 
+    /// The process ends here, if it is to.
+    async fn ended(&self) {
+        if let Some(ends) = &self.ends {
+            ends.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
+
     pub(crate) fn over(store: &MemoryStore) -> Yielding {
         Yielding {
             store: store.clone(),
             away: false,
             written: Arc::default(),
             ends: None,
+            ends_after: None,
             read: Arc::default(),
             listed: Arc::default(),
             told: None,
@@ -389,10 +400,7 @@ impl Purge for Yielding {
         meta: &EventMeta,
     ) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
-        if let Some(ends) = &self.ends {
-            ends.notify_one();
-            std::future::pending::<()>().await;
-        }
+        self.ended().await;
         let purged = self.store.purge(stream, expected, meta).await;
         self.keep(Some(stream.to_cover()), purged)
     }
@@ -401,6 +409,10 @@ impl Purge for Yielding {
 impl EventStore for Yielding {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         tokio::task::yield_now().await;
+        let written = self.written.lock().unwrap().len();
+        if self.ends_after == Some(written) {
+            self.ended().await;
+        }
         let stream = write.events.as_ref().map(|events| events.stream.to_cover());
         self.keep(stream, self.store.write(write).await)
     }

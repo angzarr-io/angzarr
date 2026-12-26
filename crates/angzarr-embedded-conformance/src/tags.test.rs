@@ -303,12 +303,6 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
-/// A command whose refusal was compensated, when its event is handled again.
-const PENDING_COMPENSATED_ONCE: Tag = Tag {
-    name: "pending_compensated_once",
-    why: "not built (ruling 518, task-compensation.md): the trigger's stream is not looked in for a compensation before a command is sent again, so a compensated command is sent again and decided afresh",
-};
-
 /// A row for another kind of handler than its scenario's steps script: a policy
 /// and a reactor have one script (`policy.test.rs`), which has a stream deleted
 /// before a policy's answer alone; a projector another (`projecting.test.rs`).
@@ -472,9 +466,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_facts.feature
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
-    // policy_refusal.feature
-    ("C-2252", PENDING_COMPENSATED_ONCE),
-    ("C-2299", PENDING_COMPENSATED_ONCE),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1811", PENDING_ENTRIES),

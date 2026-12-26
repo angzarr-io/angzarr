@@ -256,6 +256,8 @@ pub(super) struct Rule {
     fails_told: Shared<VecDeque<Fails>>,
     /// Its next answer is not given before this is let go.
     until: Shared<Option<Arc<tokio::sync::Notify>>>,
+    /// Its refusal callback never answers.
+    never_told: bool,
     /// Registered as a reactor, a verdict before each effect.
     reactor: bool,
     /// How often its verdict was asked.
@@ -301,6 +303,7 @@ impl Rule {
             fails: Shared::default(),
             fails_told: Shared::default(),
             until: Shared::default(),
+            never_told: false,
             reactor: false,
             verdicts: Shared::default(),
         }
@@ -322,6 +325,14 @@ impl Rule {
     pub(super) fn working_until(self, gate: &Arc<tokio::sync::Notify>) -> Rule {
         *self.until.lock().unwrap() = Some(Arc::clone(gate));
         self
+    }
+
+    /// It, its refusal callback never answering.
+    pub(super) fn never_told(self) -> Rule {
+        Rule {
+            never_told: true,
+            ..self
+        }
     }
 
     async fn worked(&self) {
@@ -365,7 +376,13 @@ impl Rule {
     }
 
     /// What it makes of a command that came back.
-    fn told(&self, refused: &RefusedCommand) -> Result<cpb::HandleRefusalResponse, CodedError> {
+    async fn told(
+        &self,
+        refused: &RefusedCommand,
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
+        if self.never_told {
+            std::future::pending::<()>().await;
+        }
         let compensation = (self.refused)(refused);
         Fails::next(&self.fails_told)?;
         Ok(cpb::HandleRefusalResponse {
@@ -413,7 +430,7 @@ impl PolicyService for Rule {
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
     {
-        Box::pin(std::future::ready(self.told(req)))
+        Box::pin(self.told(req))
     }
 }
 
@@ -438,7 +455,7 @@ impl cpb::ReactorService for Rule {
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>>
     {
         let refused = req.refusal.as_ref().expect("the refused command");
-        Box::pin(std::future::ready(self.told(refused)))
+        Box::pin(self.told(refused))
     }
 
     fn verdict<'a>(
@@ -573,6 +590,13 @@ impl Live {
     pub(super) async fn quiet(&self) {
         let quiet = tokio::time::timeout(HOUR, self.handlers.quiet()).await;
         quiet.expect("everything is handled");
+    }
+
+    /// One of its handlers is at something that never ends, and the others are
+    /// done.
+    pub(super) async fn stuck(&self) {
+        let quiet = tokio::time::timeout(HOUR, self.handlers.quiet()).await;
+        quiet.expect_err("something never ends");
     }
 }
 
@@ -857,9 +881,9 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
 }
 
 /// Why (C-1495, ruling 409): a process can stop with a refusal compensated and
-/// the event's next message not sent. Its event is handed again and the command
-/// refused again, and the compensation must be known by its id: one recorded
-/// twice would release a hold twice.
+/// the event's next message not sent. Its event is handed again, and the
+/// compensation must be known by its id: one recorded twice would release a hold
+/// twice.
 #[tokio::test(start_paused = true)]
 async fn after_a_crash_behind_a_compensation_everything_stands_once() {
     let rule = || {

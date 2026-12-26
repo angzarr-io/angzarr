@@ -71,6 +71,8 @@ mod business_failures;
 pub(crate) mod catch_up;
 #[path = "steps/command_buses.test.rs"]
 mod command_buses;
+#[path = "steps/compensated.test.rs"]
+pub(crate) mod compensated;
 #[path = "steps/conflict.test.rs"]
 mod conflict;
 #[path = "steps/dead_letter_queue.test.rs"]
@@ -228,6 +230,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         deliveries::STEPS,
         delivery_configurations::STEPS,
         nothing_written::STEPS,
+        compensated::STEPS,
         late_copies::STEPS,
         facts::STEPS,
         failed_messages::STEPS,
