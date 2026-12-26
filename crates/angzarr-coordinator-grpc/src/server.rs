@@ -609,7 +609,8 @@ impl Health {
 }
 
 /// A server that is serving. [`Running::shutdown`] stops it gracefully,
-/// health first, waiting for open calls however long they take;
+/// health first, waiting for open calls however long they take and for a
+/// subscriber that does not read however long it does not;
 /// [`Running::shutdown_within`] does the same for at most a grace, then
 /// ends every connection still open. Dropping it stops the listeners and
 /// ends every connection at once, not waiting for open calls, and removes
@@ -721,9 +722,13 @@ impl Running {
     }
 
     /// Stop gracefully: health turns NOT_SERVING, the listeners stop
-    /// accepting, open calls finish, and the sockets are removed. Returns
+    /// accepting, every subscriber is told that the server stops, open calls
+    /// finish, and the sockets are removed. Returns
     /// when every listener has stopped and nothing the services hold is
-    /// left with the server, however long an open call takes; the first
+    /// left with the server, however long an open call takes: a caller or a
+    /// subscriber that does not read what it was sent holds it up for as long,
+    /// so a host that has to be done by some time calls
+    /// [`Running::shutdown_within`]. The first
     /// listener that failed says why (each one that failed was logged as
     /// it ended, [`crate::LISTENER`]).
     pub async fn shutdown(self) -> Result<(), ListenError> {

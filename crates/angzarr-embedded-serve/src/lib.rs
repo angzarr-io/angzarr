@@ -85,7 +85,9 @@ pub fn edge<C, Q, G: Gate>(
 }
 
 /// `server`, serving `edge` as the command-handler,
-/// event-query and event-stream services on every listener.
+/// event-query and event-stream services on every listener. The host stops what
+/// it binds, by angzarr-coordinator-grpc's `Running::shutdown_within`: a stop with
+/// no grace waits for each subscriber that does not read.
 pub fn serve<C, Q, G>(server: Server, edge: Edge<C, Q, G>) -> Server
 where
     C: angzarr_coordinator::Commands + angzarr_coordinator::Served + 'static,

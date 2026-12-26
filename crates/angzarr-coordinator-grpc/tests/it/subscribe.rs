@@ -703,7 +703,7 @@ async fn a_stop_ends_every_subscription_and_tells_why() {
         assert_eq!(from_status(&told).args["component"], AGGREGATE);
     }
     let stopped = tokio::time::timeout(PATIENCE, stopping).await;
-    let stopped = stopped.expect("the stop waits for no subscription");
+    let stopped = stopped.expect("the stop waits for no subscriber that reads");
     stopped.unwrap().expect("stops");
 }
 
@@ -1130,6 +1130,66 @@ async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_nobody_waits_fo
     assert!(got.len() < BIG, "dropped before it was sent everything");
     let next = got.last().map_or(5, |last| last + 1);
     assert_eq!(got, (5..next).collect::<Vec<_>>(), "in order, no gap");
+}
+
+/// A server and its one subscriber, which reads nothing: let go as too slow, so
+/// that what ends its subscription waits behind more than the transport holds.
+async fn stalled(name: &str) -> (Following, Books) {
+    const WRITES: usize = 400;
+    let signal = CommitSignal::new();
+    let weak = signal.downgrade();
+    let follow = Follow {
+        patience: Duration::from_millis(50),
+        ..one_held()
+    };
+    let served = serve_wrapped(name, follow, |reads| Signalled {
+        reads,
+        signal: weak.clone(),
+    })
+    .await;
+    let books = served.subscribe(WRITER, to(1)).await.unwrap();
+    drop(signal);
+    let page = "x".repeat(16 * 1024);
+    for i in 0..WRITES {
+        served.write(1, 1, &format!("{page}{i}")).await;
+        let from = i as u64;
+        if let Some(signal) = weak.upgrade() {
+            signal.wrote(&[Touched {
+                stream: cover(1),
+                from,
+                head: from + 1,
+                pages: Vec::new(),
+            }]);
+        }
+    }
+    let ended = tokio::time::timeout(PATIENCE, async {
+        while weak.upgrade().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    ended.await.expect("the subscriber is let go");
+    (served, books)
+}
+
+/// Why: what a subscriber is told last comes after what it was sent before, so a
+/// stop with no grace waits for one that does not read, for as long as it does
+/// not. A host that has to be done by some time gives a grace, and nobody holds
+/// that stop up.
+#[tokio::test]
+async fn a_subscriber_that_does_not_read_holds_up_a_stop_with_no_grace_alone() {
+    let (served, mut books) = stalled("sub-unread").await;
+    let mut stopping = tokio::spawn(served.running.shutdown());
+    let early = tokio::time::timeout(QUIET, &mut stopping).await;
+    assert!(early.is_err(), "it waits for the subscriber");
+    while let Ok(Some(_)) = books.message().await {}
+    let stopped = tokio::time::timeout(PATIENCE, stopping).await;
+    let stopped = stopped.expect("it ends once the subscriber has read");
+    stopped.unwrap().expect("stops");
+
+    let (served, _books) = stalled("sub-unread-grace").await;
+    let stopping = served.running.shutdown_within(Duration::from_millis(100));
+    let stopped = tokio::time::timeout(PATIENCE, stopping).await;
+    stopped.expect("the grace ends it").expect("stops");
 }
 
 /// Why: a subscriber that leaves ends its subscription, and nothing of it

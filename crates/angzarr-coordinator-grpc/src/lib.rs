@@ -57,7 +57,9 @@
 //!     no longer ends PERMISSION_DENIED.
 //!   - The server's stop ends every subscription, UNAVAILABLE
 //!     `ANGZARR_REASON_COMPONENT_STOPPED` naming its aggregate, as a call is
-//!     then refused: a stop waits for none.
+//!     then refused, after what the subscriber was sent before. A stop
+//!     with no grace waits until each has read that, so one that does not read
+//!     holds it up; one with a grace cuts it off.
 //!   - Each subscriber's server-side buffer holds at most [`Follow::buffer`]
 //!     books, bounded in number and not in size (one is up to 3 MiB, or a
 //!     single larger event), beside one read of up to 1000 events; when it is
@@ -89,7 +91,8 @@
 //!   over the same conditions, for the host to add as a service; a
 //!   component's readiness and a catch-up are UNIMPLEMENTED there. [`Server::bind`] gives a
 //!   [`Running`] server, its [`Bound`] endpoints reported, stopped by
-//!   [`Running::shutdown`] (graceful, unbounded), by
+//!   [`Running::shutdown`] (graceful, unbounded: it waits for a client that
+//!   does not read what it is sent), by
 //!   [`Running::shutdown_within`] (graceful for a grace, then every
 //!   connection still open is ended) or by dropping it (every connection
 //!   ended at once). No connection's task outlives a stop, so nothing a
