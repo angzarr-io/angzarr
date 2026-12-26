@@ -455,19 +455,20 @@ fn test_markup_domain_message_fields_are_required_and_optional_scalars_stay_opti
     );
 }
 
-/// A component addressing another stream holds angzarr's own `Cover`
-/// (the spec's scheduler does: ArmAlarm.target), so the generator maps it
-/// as it maps `UUID`: angzarr-proto's type on both sides, no wire or
+/// A component addressing another stream holds angzarr's own `Cover`, and
+/// one naming an event there its `Sequence` (the spec's scheduler does:
+/// ArmAlarm.target, RecordAlarmDue.armed_at_sequence), so the generator maps
+/// them as it maps `UUID`: angzarr-proto's type on both sides, no wire or
 /// domain path for `io.angzarr.v1` asked of the app, and no domain copy.
 #[test]
-fn test_markup_domain_holds_angzarrs_cover_as_its_own_type() {
+fn test_markup_domain_holds_angzarrs_cover_and_sequence_as_their_own_types() {
     const ADDRESSED: &str = "addressed/v1/addressed.proto";
     let generated = markup_domain(
         &descriptors(&[ADDRESSED]),
         &[ADDRESSED],
         &[("addressed.v1", "::addressed_proto::v1")],
     )
-    .expect("a Cover field generates");
+    .expect("a Cover and a Sequence field generate");
     let packages: Vec<&str> = generated.iter().map(|g| g.package.as_str()).collect();
     assert_eq!(
         packages,
@@ -481,6 +482,7 @@ fn test_markup_domain_holds_angzarrs_cover_as_its_own_type() {
             ("target", "::angzarr_embedded::v1::Cover"),
             ("previous", "Option<::angzarr_embedded::v1::Cover>"),
             ("copies", "Vec<::angzarr_embedded::v1::Cover>"),
+            ("at_sequence", "::angzarr_embedded::v1::Sequence"),
         ])
     );
     assert_eq!(
