@@ -154,7 +154,7 @@ impl Call {
         M: DomainMessage,
         R: Refusals,
     {
-        let mut book = CommandBook::command(self.stream, pack_message(message));
+        let mut book = CommandBook::command(self.stream.clone(), pack_message(message));
         book = book.with_id(options.id.into());
         if let Some(head) = options.expected_sequence {
             book = book.at(head);
@@ -179,10 +179,16 @@ impl Call {
                 refused(&refusal).map(Answer::Refused)
             }
             Some(command_sync_result::Answer::Accepted(accepted)) => {
-                Ok(Answer::Accepted(Accepted::of(accepted)))
+                Ok(Answer::Accepted(Accepted::of(self.stream, accepted)))
             }
             // An answer with neither arm is accepted with nothing.
-            None => Ok(Answer::Accepted(Accepted::of(AcceptedSync::default()))),
+            None => {
+                let nothing = AcceptedSync {
+                    events: Some(EventBook::default()),
+                    ..AcceptedSync::default()
+                };
+                Ok(Answer::Accepted(Accepted::of(self.stream, nothing)))
+            }
         }
     }
 
@@ -219,7 +225,7 @@ impl Call {
             external_id: id.unwrap_or_default().to_string(),
             ..FactOrigin::default()
         };
-        let mut book = ReferenceBook::fact(self.stream, pack_message(message), origin);
+        let mut book = ReferenceBook::fact(self.stream.clone(), pack_message(message), origin);
         if let Some(page) = &mut book.page {
             page.correlation_id = options.correlation_id;
         }
@@ -233,7 +239,9 @@ impl Call {
             };
             self.calls.record_sync(&request, deadline).await
         };
-        accepted.map(Accepted::of).map_err(KernelError::Router)
+        accepted
+            .map(|accepted| Accepted::of(self.stream, accepted))
+            .map_err(KernelError::Router)
     }
 }
 
@@ -306,7 +314,9 @@ impl Refusals for Unrefusable {
 /// What a command that was accepted, or a fact, came to: its events, of the
 /// aggregate's type `E`, and what the handlers that its caller waited for did.
 pub struct Accepted<E> {
-    book: EventBook,
+    stream: Cover,
+    /// None where the answer came without them.
+    book: Option<EventBook>,
     delivery: DeliveryOutcome,
     results: Vec<HandlerResult>,
     events: PhantomData<fn() -> E>,
@@ -315,6 +325,7 @@ pub struct Accepted<E> {
 impl<E> std::fmt::Debug for Accepted<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Accepted")
+            .field("stream", &self.stream)
             .field("book", &self.book)
             .field("delivery", &self.delivery)
             .field("results", &self.results)
@@ -323,10 +334,12 @@ impl<E> std::fmt::Debug for Accepted<E> {
 }
 
 impl<E> Accepted<E> {
-    fn of(accepted: AcceptedSync) -> Accepted<E> {
+    /// What `accepted` answers of a call on `stream`.
+    fn of(stream: Cover, accepted: AcceptedSync) -> Accepted<E> {
         Accepted {
+            stream,
             delivery: accepted.delivery(),
-            book: accepted.events.unwrap_or_default(),
+            book: accepted.events,
             results: accepted.results,
             events: PhantomData,
         }
@@ -346,15 +359,20 @@ impl<E> Accepted<E> {
 }
 
 impl<E: Payload> Accepted<E> {
-    /// The events that were recorded, in order. One of a type that this program
-    /// does not know is an error naming it; what was recorded stands.
+    /// The events that were recorded, in order; none if nothing was. An error where
+    /// the answer came without them ([`KernelError::EventsNotSentBack`]), and for one
+    /// of a type that this program does not know, naming it. What was recorded
+    /// stands.
     pub fn events(&self) -> Result<Vec<E>, KernelError> {
-        let pages = self.book.pages.iter();
+        let stream = || Box::new(self.stream.clone());
+        let book = (self.book.as_ref())
+            .ok_or_else(|| KernelError::EventsNotSentBack { stream: stream() })?;
+        let pages = book.pages.iter();
         pages
             .filter_map(|page| Some((page, angzarr_router::stream_event(page)?)))
             .map(|(page, event)| {
                 E::from_any(event).map_err(|error| KernelError::Unreadable {
-                    stream: Box::new(self.book.cover.clone().unwrap_or_default()),
+                    stream: stream(),
                     sequence: page.plain_sequence(),
                     reason: Report::of(&error),
                 })

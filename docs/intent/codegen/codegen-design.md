@@ -146,6 +146,9 @@ them, in the form that is usual there.
 refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
 error.
 
+An accepted answer can come without its events, where they are too large for what carries it. Asking for them is then an
+error that says so, and never an empty list, which means that nothing was recorded.
+
 **Sensitive values** *(planned)*. In the generated code a marked field is a `Sealed`, whose shape is Sealing's. One is made only
 from the value and its subject's id together, and the id has a type of its own. So logic or a caller that names no
 subject does not build, or, in a language not checked before it runs, is refused by the coordinator.

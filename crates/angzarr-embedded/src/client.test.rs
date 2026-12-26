@@ -18,6 +18,7 @@ use angzarr_proto_transport_distributed::v1::{
     CommandHandlerCoordinatorService, CommandResult, CommandSyncResult, HandleSyncRequest,
     RecordSyncRequest,
 };
+use coded_diagnostic::Diagnostic as _;
 
 use super::{required, Accepted, Client, Refusals as _, SendOptions};
 use crate::markup::{
@@ -536,11 +537,17 @@ fn the_events_are_the_aggregates_own() {
     let ended = event_page::Body::MetaEvent(MetaEvent {
         kind: Some(meta_event::Kind::Ended(StreamEnded::default())),
     });
+    let shop = || Cover {
+        aggregate: "shop".to_string(),
+        ..Cover::default()
+    };
     let bought = || event(Bought("lamp".to_string()));
-    let own: Accepted<Bought> = Accepted::of(accepted(vec![bought(), ended]));
+    let own: Accepted<Bought> = Accepted::of(shop(), accepted(vec![bought(), ended]));
     assert_eq!(own.events().unwrap(), [Bought("lamp".to_string())]);
-    let newer: Accepted<Bought> =
-        Accepted::of(accepted(vec![bought(), event(SoldOut("x".to_string()))]));
+    let newer: Accepted<Bought> = Accepted::of(
+        shop(),
+        accepted(vec![bought(), event(SoldOut("x".to_string()))]),
+    );
     let Err(KernelError::Unreadable {
         stream,
         sequence,
@@ -559,6 +566,47 @@ fn the_events_are_the_aggregates_own() {
         shown.contains("Applied") && shown.contains("stock"),
         "{shown}"
     );
+}
+
+/// Why (ruling 533): a transport that cannot carry the events leaves them out,
+/// absent. Read as none, the caller would act as if nothing had been recorded. He
+/// is told that it was, and on which stream; the rest of the answer stands. One
+/// that recorded nothing says so with an empty book.
+#[test]
+fn events_that_were_not_sent_back_are_an_error_and_none_recorded_is_none() {
+    for handlers in [&[][..], &["stock"][..]] {
+        let answered = |events: Option<EventBook>| {
+            let answer = AcceptedSync {
+                events,
+                ..accepted(Vec::new())
+            };
+            let answer = command_sync_result::Answer::Accepted(answer);
+            let (shop, _) = client(Some(Ok(Some(answer))));
+            let call = || shop.call().to(ShopRoot::of(id(9)));
+            let options = named(1).wait_for(handlers.to_vec());
+            let command = block_on_ready(call().unrefusable::<_, Bought>(buy(), options));
+            let options = SendOptions::new("sale-1", LIMIT).wait_for(handlers.to_vec());
+            let fact = block_on_ready(call().fact::<_, Bought>(buy(), options));
+            [command.expect("accepted"), fact.expect("recorded")]
+        };
+        for left_out in answered(None) {
+            assert_eq!(left_out.delivery(), DeliveryOutcome::Applied);
+            assert_eq!(left_out.results().len(), handlers.len());
+            let error = left_out.events().unwrap_err();
+            let stream = Cover {
+                aggregate: "shop".to_string(),
+                root: Some(id(9)),
+                edition: None,
+            };
+            let stream = Box::new(stream);
+            assert_eq!(error, KernelError::EventsNotSentBack { stream });
+            assert_eq!(error.code(), "angzarr-embedded-events-not-sent-back");
+            assert_eq!(error.recovery(), Recovery::Bug, "again, it is no shorter");
+        }
+        for nothing in answered(Some(EventBook::default())) {
+            assert_eq!(nothing.events().unwrap(), []);
+        }
+    }
 }
 
 /// Why: a command that declares no refusal has none to read, whatever comes.

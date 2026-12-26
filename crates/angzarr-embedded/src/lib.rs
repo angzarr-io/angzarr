@@ -511,6 +511,9 @@ fn kernel_samples() -> Vec<KernelError> {
                 type_url: "/toy.v9.Bonus".to_string(),
             }),
         },
+        KernelError::EventsNotSentBack {
+            stream: Box::new(sample_stream()),
+        },
         KernelError::HandlerUnavailable {
             stream: Box::new(sample_stream()),
             cause: "not-running".to_string(),
