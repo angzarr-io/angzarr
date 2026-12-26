@@ -1,9 +1,6 @@
-//! The protobuf wire, read by hand one field at a time: the one reader
-//! under the stored-row detector (`wire::top_level`) and the build scripts'
-//! descriptor reader (`build_descriptor.rs`, which includes this file by
-//! `#[path]`, so a build script compiles no dependency for it). Each caller
-//! says what of it it refuses: the detector a field numbered 0, the
-//! descriptor reader a fixed-width field.
+//! The protobuf wire, read by hand one field at a time, for the build
+//! scripts' descriptor reader (`build_descriptor.rs`, which includes this file
+//! by `#[path]`, so a build script compiles no dependency for it).
 
 /// A field off the wire: its number, its wire type, its value's bytes if it
 /// is length-delimited or fixed-width, and its value if it is a varint

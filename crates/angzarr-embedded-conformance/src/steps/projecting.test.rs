@@ -1,5 +1,6 @@
 //! A projector the scenario's kernel runs beside a call.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +25,8 @@ pub(crate) struct Projecting {
     pub(crate) projected: Arc<Mutex<Vec<(Cover, String)>>>,
     /// The events it was handed, by stream and bare type name, in order.
     pub(crate) handed: Arc<Mutex<Vec<(Cover, String)>>>,
+    /// How many calls it is in, neither ended nor cut off.
+    pub(crate) in_hand: Arc<AtomicUsize>,
     /// The event it fails on, by stream and bare type name, with its bug.
     pub(crate) fails_on: Arc<Mutex<Option<(Cover, String)>>>,
     /// Its failure on every book, when a Given makes it fail so.
@@ -73,6 +76,23 @@ impl Pace {
     }
 }
 
+/// One call in a projector's hand ([`Projecting::in_hand`]), until it ends or
+/// is dropped.
+struct InHand(Arc<AtomicUsize>);
+
+impl InHand {
+    fn taken(count: &Arc<AtomicUsize>) -> InHand {
+        count.fetch_add(1, Ordering::SeqCst);
+        InHand(Arc::clone(count))
+    }
+}
+
+impl Drop for InHand {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// How a projector breaks on an event.
 #[derive(Clone)]
 pub(crate) enum Broken {
@@ -81,12 +101,13 @@ pub(crate) enum Broken {
 }
 
 impl Projecting {
-    fn new(name: &str, sources: &[&str]) -> Projecting {
+    pub(crate) fn new(name: &str, sources: &[&str]) -> Projecting {
         Projecting {
             name: name.to_string(),
             sources: sources.iter().map(|source| source.to_string()).collect(),
             projected: Arc::default(),
             handed: Arc::default(),
+            in_hand: Arc::default(),
             fails_on: Arc::default(),
             every: Arc::default(),
             stuck: Arc::default(),
@@ -132,7 +153,10 @@ impl Projecting {
     }
 
     /// Itself registered in `registry`.
-    pub(crate) fn register(&self, registry: &mut angzarr_embedded::Registry) {
+    pub(crate) fn register(
+        &self,
+        registry: &mut angzarr_embedded::Registry,
+    ) -> Result<(), angzarr_embedded::Misconfigured> {
         let descriptor = ComponentDescriptor {
             name: self.name.clone(),
             rules_version: "conformance".to_string(),
@@ -143,7 +167,7 @@ impl Projecting {
         };
         registry
             .described_projector(descriptor, self.clone())
-            .unwrap_or_else(|e| panic!("{} registers: {e}", self.name));
+            .map(drop)
     }
 }
 
@@ -154,7 +178,7 @@ impl Projecting {
     }
 
     /// Its pace on `stream`, if it takes any time over it.
-    fn pace(&self, stream: &Cover) -> Option<Pace> {
+    pub(crate) fn pace(&self, stream: &Cover) -> Option<Pace> {
         (self.paces.lock().unwrap().iter())
             .find(|(of, _)| of.as_ref().is_none_or(|of| of == stream))
             .map(|(_, pace)| pace.clone())
@@ -183,6 +207,7 @@ impl ProjectorService for Projecting {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
         Box::pin(async move {
+            let _in_hand = InHand::taken(&self.in_hand);
             let book = request.events.clone().unwrap_or_default();
             let stream = book.cover.clone().unwrap_or_default();
             let events = event_names(&book).into_iter();

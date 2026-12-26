@@ -110,6 +110,8 @@ pub(crate) mod refusals;
 mod script;
 #[path = "steps/stops.test.rs"]
 pub(crate) mod stops;
+#[path = "steps/store_transfer.test.rs"]
+mod store_transfer;
 #[path = "steps/streams.test.rs"]
 mod streams;
 #[path = "steps/subscriptions.test.rs"]
@@ -201,6 +203,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         suspension::STEPS,
         sync_modes::STEPS,
         upcasting::STEPS,
+        store_transfer::STEPS,
         versions::STEPS,
     ])
 }

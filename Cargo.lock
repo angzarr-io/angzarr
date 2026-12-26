@@ -308,6 +308,7 @@ dependencies = [
  "angzarr-reads",
  "angzarr-scenario-tags",
  "angzarr-store-sqlite",
+ "angzarr-store-transfer",
  "cucumber",
  "file-system",
  "hyper-util",

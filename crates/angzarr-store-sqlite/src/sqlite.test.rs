@@ -8,7 +8,6 @@
 //! stream, and a migrated database keeps no trace of the released
 //! adapter's commit position.
 
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -197,6 +196,16 @@ mod list_streams {
     use super::*;
     angzarr_ports::store_contract!(
         list_streams,
+        #[tokio::test],
+        open_in_memory().await.unwrap()
+    );
+}
+
+#[cfg(feature = "purge")]
+mod list_streams_purge {
+    use super::*;
+    angzarr_ports::store_contract!(
+        list_streams_purge,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -1626,10 +1635,6 @@ fn every_migration_runs_inside_the_open_transaction() {
 //   put order), and nullable `correlation_id` and `recorded_at` columns on
 //   `events`, with their indexes (by correlation; by stream and
 //   `recorded_at`).
-// - A Rust backfill step, run under the same `BEGIN IMMEDIATE` as the
-//   migration, decodes each stored page once to fill those two columns
-//   (SQL cannot read protobuf), and records that it ran, so a reopen scans
-//   nothing again.
 // - Every open migrates, to read or to write (the owner, 2026-10-31),
 //   backing the store up beside it first: a released database read is
 //   migrated by the read.
@@ -1700,21 +1705,13 @@ async fn a_migrated_database_keeps_no_store_wide_position() {
     );
 }
 
-/// The released schema: migrations 0001 and 0002, as the released adapter
-/// applied them.
-fn released() -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(MIGRATOR.iter().take(2).cloned().collect()),
-        ..Migrator::DEFAULT
-    }
-}
+/// The oldest schema a store can be opened from: the one whose stamp first
+/// notes the store's format.
+const NOTED: u64 = crate::stamp::STAMPED_FROM;
 
-/// A database at `path` exactly as the released adapter left it: migrated
-/// to 0002, in WAL, holding `tasks` stream 1 with two events of correlation
-/// `0xC1`, committed in one append at commit position 1 (so the position's
-/// one row says 2, the next). The position is populated as the released
-/// adapter left it, so the migration dropping it drops real data.
-async fn released_database(path: &Path) -> Vec<EventPage> {
+/// A connection to a new database at `path` as an earlier release left it, at
+/// [`NOTED`], in WAL, with nothing in it.
+async fn earlier_release(path: &Path) -> SqliteConnection {
     let mut conn = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
@@ -1725,25 +1722,33 @@ async fn released_database(path: &Path) -> Vec<EventPage> {
         .execute(&mut conn)
         .await
         .unwrap();
-    released().run(&mut conn).await.unwrap();
+    crate::migrations::run_to(&mut conn, None, &MIGRATOR, NOTED)
+        .await
+        .unwrap();
+    conn
+}
+
+/// A database at `path` as an earlier release left it, holding `tasks` stream
+/// 1 with two events of correlation `0xC1`.
+async fn released_database(path: &Path) -> Vec<EventPage> {
+    let mut conn = earlier_release(path).await;
     let written = vec![correlated(0, 1, 0xC1), correlated(1, 2, 0xC1)];
     for (n, page) in [1u8, 2].into_iter().zip(&written) {
+        let (correlation_id, recorded_at) = crate::statements::meta_columns(page);
         sqlx::query(
-            "INSERT INTO events (domain, edition, root, sequence, command_id, page, position) \
-             VALUES ('tasks', '', ?, ?, ?, ?, 1)",
+            "INSERT INTO events (domain, edition, root, sequence, command_id, page, \
+             correlation_id, recorded_at, wire) VALUES ('tasks', '', ?, ?, ?, ?, ?, ?, 1)",
         )
         .bind(vec![1u8; 16])
         .bind(i64::try_from(page.plain_sequence()).unwrap())
         .bind(command(n).as_bytes().to_vec())
         .bind(page.encode_to_vec())
+        .bind(correlation_id)
+        .bind(recorded_at)
         .execute(&mut conn)
         .await
         .unwrap();
     }
-    sqlx::query("UPDATE commit_position SET next = 2")
-        .execute(&mut conn)
-        .await
-        .unwrap();
     conn.close().await.unwrap();
     written
 }
@@ -1777,13 +1782,12 @@ fn the_released_migrations_are_unchanged() {
     );
 }
 
-/// A database the released adapter made opens migrated, its events served
+/// A database that an earlier release left opens migrated, its events served
 /// by every port as if this adapter had written them: the pages back as
-/// written, found by time (the backfilled column), no
-/// handler positioned, the stream continuing at its own
-/// next sequence; and the released commit position gone, table and column.
+/// written, found by time, no handler positioned, the stream continuing at its
+/// own next sequence.
 #[tokio::test]
-async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_by_time() {
+async fn a_database_of_an_earlier_release_opens_migrated_and_reads_its_events_by_time() {
     let path = database();
     let written = released_database(&path).await;
     let s = stream(1);
@@ -1804,8 +1808,7 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
         "the stream continues at its own next sequence"
     );
     drop(store);
-    assert_no_store_wide_position(&schema(&path).await);
-    // Reopened, nothing is migrated or filled again, and all of it holds.
+    // Reopened, nothing is migrated again, and all of it holds.
     let store = open(&path).await.unwrap();
     assert_eq!(
         pages(&store, s).await,
@@ -1815,10 +1818,10 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
     drop(store);
 }
 
-/// A released database read is migrated by the read (the owner,
+/// A database of an earlier release, read, is migrated by the read (the owner,
 /// 2026-10-31: every open migrates), backed up first at its level.
 #[tokio::test]
-async fn a_database_read_at_the_released_schema_is_migrated_backed_up_first() {
+async fn a_database_of_an_earlier_release_is_migrated_by_a_read_backed_up_first() {
     let path = database();
     let written = released_database(&path).await;
     let store = open_existing(&path).await.unwrap().unwrap();
@@ -1832,8 +1835,12 @@ async fn a_database_read_at_the_released_schema_is_migrated_backed_up_first() {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    assert!(name.starts_with("state.db.pre-2-"), "{name}");
-    assert_eq!(versions(&raw_ledger(&backups[0]).await), [1, 2]);
+    assert!(
+        name.starts_with(&format!("state.db.pre-{NOTED}-")),
+        "{name}"
+    );
+    let kept = versions(&raw_ledger(&backups[0]).await);
+    assert_eq!(kept, (1..=NOTED).collect::<Vec<_>>());
 }
 
 // --------------------------------------------------------------- integrity
@@ -2851,6 +2858,48 @@ fn every_change_token_is_a_send_future() {
 
 // ------------------------------------------------- round trips
 
+/// Why (STORE-FORMAT-001, C-1810): a newer release may bring a file to its
+/// own form while this one has it open, by a migration or by a first write in
+/// a newer wire package. A write in the old form after that would be misread,
+/// so nothing is written, whatever the write.
+#[tokio::test]
+async fn a_store_that_a_newer_release_updated_is_not_written() {
+    let places = Places::default();
+    for updated in [
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9999, 'from a newer build', TRUE, x'00', 0)",
+        "UPDATE wire_stamp SET newest = newest + 1",
+    ] {
+        let path = places.next();
+        let store = open(&path).await.unwrap();
+        append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+        tamper(&path, updated).await;
+        let mark = Mark {
+            stream: stream(1),
+            expected: 0,
+            next: 1,
+        };
+        let refused = [
+            append(&store, stream(1), 1, &[page(1, 2)]).await.err(),
+            store.write(Write::marks("view", &[mark])).await.err(),
+            store.probe().await.err(),
+        ];
+        let codes = refused.each_ref().map(|e| e.as_ref().map(StoreError::code));
+        assert_eq!(
+            codes,
+            [Some("ANGZARR_REASON_STORE_FORMAT_CHANGED"); 3],
+            "{updated}"
+        );
+        assert_eq!(store.head(stream(1)).await.unwrap().next_sequence, 1);
+        let view = PositionKey {
+            handler: "view",
+            stream: stream(1),
+        };
+        assert_eq!(store.position(view).await, Ok(0));
+        store.close().await.unwrap();
+    }
+}
+
 /// Every statement a handle sends is counted, `BEGIN` and `COMMIT`
 /// included: a write of one event to a stream is four (`BEGIN`, its head,
 /// the insert, `COMMIT`); a read of it from 0 is one. There is no
@@ -3096,7 +3145,6 @@ async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
         ..angzarr_ports::Write::by("mailer")
     };
     store.write(write).await.unwrap();
-    // Beside the open store, whose open itself reads the `wire` columns.
     let mut conn = raw(&path).await;
     let damage = format!("UPDATE {damaged}");
     let damage = sqlx::query(sqlx::AssertSqlSafe(damage));
@@ -3110,7 +3158,8 @@ async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
 /// on the next try. Answered as a store that is away, it would hold up every
 /// command to its stream, and never be logged and passed over as a snapshot
 /// that cannot be read is (C-1603). A reactor's state is a record nothing makes
-/// again, so there it is the error, naming the column.
+/// again, so there it is the error, naming the column. The store that holds it
+/// is no worse for it: it is written, and opened again.
 #[tokio::test]
 async fn a_snapshot_or_a_reactors_state_of_another_type_is_unreadable() {
     let key = PositionKey {
@@ -3129,21 +3178,42 @@ async fn a_snapshot_or_a_reactors_state_of_another_type_is_unreadable() {
             _ => "x'ff'",
         };
         let damaged = format!("{table} SET {column} = {value}");
-        let (_path, store) = holding_damaged(&damaged).await;
-        let read = store.read_snapshot(stream(1)).await.map(drop);
-        let state = store.read_reactor_state(key).await.map(drop);
-        let (hurt, whole) = match table {
-            "snapshots" => (read, state),
-            _ => (state, read),
-        };
-        assert_eq!(whole, Ok(()), "{damaged}");
-        let refused = hurt.expect_err(&damaged);
-        assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
-        let StoreError::Unreadable { reason, .. } = &refused else {
-            panic!("{damaged}: {refused:?}");
-        };
-        assert_eq!(damaged_column(reason), column, "{damaged}");
+        let (path, store) = holding_damaged(&damaged).await;
+        let written = append(&store, stream(2), 0, &[page(0, 1)]).await;
+        assert_eq!(written, Ok(1), "{damaged}");
+        let again = open(&path).await.expect(&damaged);
+        for store in [store, again] {
+            let read = store.read_snapshot(stream(1)).await.map(drop);
+            let state = store.read_reactor_state(key).await.map(drop);
+            let (hurt, whole) = match table {
+                "snapshots" => (read, state),
+                _ => (state, read),
+            };
+            assert_eq!(whole, Ok(()), "{damaged}");
+            let refused = hurt.expect_err(&damaged);
+            assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
+            let StoreError::Unreadable { reason, .. } = &refused else {
+                panic!("{damaged}: {refused:?}");
+            };
+            assert_eq!(damaged_column(reason), column, "{damaged}");
+        }
     }
+}
+
+/// Why: a row of another type leaves the stamp's newest unreadable, for the
+/// stamp takes it from the row. What the other rows say still holds: the store
+/// of a newer release is refused, as before.
+#[tokio::test]
+async fn a_newer_store_with_a_damaged_row_is_still_refused() {
+    let (path, store) = holding_damaged("snapshots SET wire = x'ff'").await;
+    store.close().await.unwrap();
+    tamper(&path, "UPDATE reactor_states SET wire = 2").await;
+    let refused = open(&path).await.map(drop);
+    let newer = StoreError::WireNewerThanBuild {
+        stamped: 2,
+        build: 1,
+    };
+    assert_eq!(refused, Err(newer));
 }
 
 // --------------------------------- migrations and backups, through the ports
@@ -3294,24 +3364,14 @@ impl angzarr_ports::contract::OpenFixture for Opens {
         crate::migrations::build(self.migrator)
     }
 
-    /// At the released schema, 0001 and 0002, holding the content.
+    /// As an earlier release left it, holding the content.
     async fn older(&self) -> PathBuf {
         let path = self.places.next();
-        let mut conn = SqliteConnectOptions::new()
-            .filename(&path)
-            .create_if_missing(true)
-            .connect()
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA journal_mode = WAL")
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        released().run(&mut conn).await.unwrap();
+        let mut conn = earlier_release(&path).await;
         let (stream, pages) = angzarr_ports::contract::migration_content();
         for (n, page) in (1u8..).zip(&pages) {
             sqlx::query(
-                "INSERT INTO events (domain, edition, root, sequence, command_id, page, position) \
+                "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
                  VALUES (?, '', ?, ?, ?, ?, 1)",
             )
             .bind(stream.aggregate)
@@ -3730,7 +3790,7 @@ async fn a_ledger_is_read_at_a_path_migrating_nothing() {
             .await
             .unwrap()
             .unwrap();
-    assert_eq!(versions(&ledger), [1, 2]);
+    assert_eq!(versions(&ledger), (1..=NOTED).collect::<Vec<_>>());
     assert_eq!(raw_ledger(&path).await, ledger, "migrated by nothing");
     assert_eq!(
         backups_of(&path),
@@ -3806,7 +3866,7 @@ async fn every_file_the_store_touches_is_on_the_filesystem_the_host_gives() {
         ..Settings::default()
     };
     let ledger = ledger_at(&*fs, at, &plain).await.unwrap().unwrap();
-    assert_eq!(versions(&ledger), [1, 2]);
+    assert_eq!(versions(&ledger), (1..=NOTED).collect::<Vec<_>>());
     let store = SqliteStore::over(to_read(&*fs, at, &settings).await.unwrap().unwrap());
     let backups = backups_of(&on_disk);
     assert_eq!(backups.len(), 1, "one backup, beside the store");

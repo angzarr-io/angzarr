@@ -30,8 +30,9 @@ use std::time::Duration;
 
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
-use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
+use angzarr_ports::angzarr_proto::wire::WireVersion;
 use angzarr_ports::import::ImportPlan;
+use angzarr_ports::migrate::latest;
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
@@ -107,6 +108,8 @@ pub struct SqliteStore {
 pub(crate) struct Conn {
     held: SqliteConnections,
     sent: AtomicU64,
+    /// The highest migration of the build's.
+    latest: u64,
     /// How a failed transaction's connection is taken out of it: the
     /// store's own [`Statement`], unless a test fails it.
     pub(crate) rollback: Arc<dyn Rollback>,
@@ -174,6 +177,10 @@ impl Conn {
                 signal: signal.clone(),
                 touched,
             });
+        };
+        let body = async |ex: &mut Exec<'_, Transaction<'_, Sqlite>>| {
+            self.known(ex).await?;
+            body(ex).await
         };
         let done = self.committed(tx, body, ending).await;
         let hand_over = conn.committing().1.take();
@@ -290,6 +297,7 @@ impl Conn {
             .await
             .map_err(unavailable)?;
         let body = async |ex: &mut Exec<'_, Transaction<'_, Sqlite>>| {
+            self.known(ex).await?;
             let identity = ex.identity().await?;
             if opened && identity != self.own_identity().await? {
                 return Err(another_store());
@@ -301,6 +309,27 @@ impl Conn {
         };
         let done = self.committed(tx, body, |_| {}).await;
         self.ended(conn, done).await.map(drop)
+    }
+
+    /// Refused where a newer release has brought the store to its own format:
+    /// asked under the write lock, so none does between this and the commit.
+    /// One statement, of the newest row of the ledger and the one row of the
+    /// stamp; none in memory, where nothing else reaches the store.
+    // @spec STORE-FORMAT-001
+    async fn known(&self, ex: &mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<(), StoreError> {
+        if self.held.held().in_memory {
+            return Ok(());
+        }
+        let rows = ex.rows(statements::format()).await?;
+        let row = rows.first().ok_or_else(no_data_version)?;
+        let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
+        let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;
+        let newer =
+            |found: Option<i64>, known: u64| found.is_some_and(|n| n.unsigned_abs() > known);
+        match newer(applied, self.latest) || newer(wire, u64::from(WireVersion::CURRENT.0)) {
+            true => Err(StoreError::FormatChanged),
+            false => Ok(()),
+        }
     }
 
     /// The identity of the file the store's own connections reach, read on
@@ -421,6 +450,7 @@ impl SqliteStore {
             conn: Conn {
                 held: connections,
                 sent: AtomicU64::new(0),
+                latest: latest(&crate::migrations::build(migrator)),
                 rollback: Arc::new(Statement),
             },
             migrator,
@@ -611,55 +641,6 @@ pub(crate) async fn empty(conn: &mut SqliteConnection) -> Result<bool, StoreErro
     Ok(entries == 0)
 }
 
-/// An event row as stored: aggregate, edition, root, sequence, page.
-type StoredRow = (String, String, Vec<u8>, i64, Vec<u8>);
-
-/// Fill the events' correlation and time columns from their pages, once:
-/// what migration 0003 added, which SQL cannot fill (it decodes a page).
-/// Run under the migration's lock, the first time a store migrates the
-/// file past 0003, and marked done, so a reopen scans nothing again.
-pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreError> {
-    let (sql, values) =
-        statements::sqlite(&statements::backfill_done(statements::EVENTS_META_BACKFILL));
-    let done: i64 = sqlx::query_scalar_with(sql, values)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    if done != 0 {
-        return Ok(());
-    }
-    let (sql, values) = statements::sqlite(&statements::unfilled());
-    let unfilled: Vec<StoredRow> = sqlx::query_as_with(sql, values)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    for (aggregate, edition, root, sequence, bytes) in unfilled {
-        let cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-        // The wire column may not be stamped yet: the page's own shape says
-        // how to read it.
-        let wire = i64::from(
-            wire::shape_of_page(&bytes)
-                .version()
-                .unwrap_or(WireVersion::CURRENT)
-                .0,
-        );
-        let page = rows::page(&cover, sequence, wire, &bytes)?;
-        let fill = statements::fill((aggregate, edition, root), sequence, &page);
-        let (sql, values) = statements::sqlite(&fill);
-        sqlx::query_with(sql, values)
-            .execute(&mut *conn)
-            .await
-            .map_err(unavailable)?;
-    }
-    let ran = statements::backfill_ran(statements::EVENTS_META_BACKFILL);
-    let (sql, values) = statements::sqlite(&ran);
-    sqlx::query_with(sql, values)
-        .execute(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    Ok(())
-}
-
 /// Move a file into WAL mode. WAL is the file's own, kept across
 /// connections, so this changes a file once and is a no-op after. The move
 /// takes the exclusive lock without waiting the busy timeout, failing at
@@ -741,6 +722,15 @@ const SQLITE_NOTADB: i32 = 26;
 // ------------------------------------------------------------ the ports
 //
 // Every port and capability.
+
+/// A stream as the store holds it ([`Exec::streams`]).
+struct Listed {
+    cover: Cover,
+    /// The sequence its next event takes.
+    head: u64,
+    /// Whether no event is just before its last one.
+    last_alone: bool,
+}
 
 /// Statements run on one connection, each counted.
 struct Exec<'a, C> {
@@ -866,23 +856,47 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     }
 
     async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.covers_by(statements::covers(aggregate), aggregate)
-            .await
+        let held = self.streams(Some(aggregate)).await?;
+        Ok(held.into_iter().map(|held| held.cover).collect())
     }
 
-    /// The covers `statement` selects in `aggregate`, as (edition, root) rows.
-    async fn covers_by(
-        &mut self,
-        statement: impl SqlxBinder,
-        aggregate: &str,
-    ) -> Result<Vec<Cover>, StoreError> {
-        let mut covers = Vec::new();
-        for row in self.rows(statement).await? {
-            let edition: String = row.try_get(0).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            covers.push(rows::cover::<SqliteDialect>(aggregate, edition, &root)?);
+    /// Every stream held, a deleted one too, of `aggregate` when there is one:
+    /// one row at a time ([`statements::stream_after`]), a few seeks of the key
+    /// per stream and no event read, so the cost is per stream (decision
+    /// 14.166).
+    async fn streams(&mut self, aggregate: Option<&str>) -> Result<Vec<Listed>, StoreError> {
+        let mut streams = Vec::new();
+        let mut after = None;
+        loop {
+            let rows = self
+                .rows(statements::stream_after(aggregate, after.as_ref()))
+                .await?;
+            let Some(row) = rows.first() else {
+                return Ok(streams);
+            };
+            let domain: String = row.try_get(0).map_err(unavailable)?;
+            let edition: String = row.try_get(1).map_err(unavailable)?;
+            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+            let head: i64 = row.try_get(3).map_err(unavailable)?;
+            let before_last: i64 = row.try_get(4).map_err(unavailable)?;
+            streams.push(Listed {
+                cover: rows::cover::<SqliteDialect>(&domain, edition.clone(), &root)?,
+                head: head.unsigned_abs(),
+                last_alone: before_last == 0,
+            });
+            after = Some((domain, edition, root));
         }
-        Ok(covers)
+    }
+
+    /// Whether `held` is a deleted stream: its last event a tombstone. Only
+    /// that of a stream whose last event has none before it is read, which a
+    /// tombstone's never has.
+    async fn deleted(&mut self, held: &Listed) -> Result<bool, StoreError> {
+        if !held.last_alone {
+            return Ok(false);
+        }
+        let last = self.last(StreamRef::try_from(&held.cover)?).await?;
+        Ok(last.as_ref().is_some_and(tombstone::is))
     }
 
     async fn read_snapshot(
@@ -1588,30 +1602,17 @@ impl ReadUntilTime for SqliteStore {
 }
 
 impl ListStreams for SqliteStore {
-    /// Every stream, or one aggregate's, each with its head, a stream at a
-    /// time ([`statements::stream_after`]): two seeks of the key per
-    /// stream, no event read, so the cost is per stream (decision 14.166).
     /// Not one snapshot: a stream written while it lists is listed with
     /// the head it had when reached.
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         let mut exec = self.conn.exec().await?;
         let mut heads = Vec::new();
-        let mut after = None;
-        loop {
-            let rows = exec
-                .rows(statements::stream_after(aggregate, after.as_ref()))
-                .await?;
-            let Some(row) = rows.first() else {
-                return Ok(heads);
-            };
-            let domain: String = row.try_get(0).map_err(unavailable)?;
-            let edition: String = row.try_get(1).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            let head: i64 = row.try_get(3).map_err(unavailable)?;
-            let cover = rows::cover::<SqliteDialect>(&domain, edition.clone(), &root)?;
-            heads.push((cover, u64::try_from(head).unwrap_or_default()));
-            after = Some((domain, edition, root));
+        for held in exec.streams(aggregate).await? {
+            if !exec.deleted(&held).await? {
+                heads.push((held.cover, held.head));
+            }
         }
+        Ok(heads)
     }
 }
 

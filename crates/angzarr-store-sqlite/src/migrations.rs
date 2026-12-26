@@ -26,21 +26,17 @@ use file_system::{Fs, Open};
 use os::Mode;
 use prost_types::Timestamp;
 use sea_query::Iden;
-use sqlx::migrate::{Migrate, Migrator};
+use sqlx::migrate::{Migrate, MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
 use sqlx::Connection;
 
 use crate::connect::{Backer, BackupTarget, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
-use crate::error::{backup_uncreatable, migrations_pending, unavailable, SqlError};
+use crate::error::{backup_uncreatable, migrations_pending, unavailable, Driven as _, SqlError};
 use crate::returns::Returns;
 use crate::schema::SqlxMigrations;
-use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
+use crate::sqlite::{empty, into_wal, opening, SqliteStore, MIGRATOR};
 use crate::statements;
-
-/// The migration that adds what the backfill fills: once it is applied,
-/// a migration runs the backfill (which runs once).
-const BACKFILLED_FROM: u64 = 3;
 
 /// `migrator`'s set, as the port has it: its up migrations, each
 /// reversible when the migrator has its down.
@@ -278,7 +274,8 @@ async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(
 /// planned by the port's `plan_run` (a refusal changes nothing), the store
 /// at `path` (none for one in memory) backed up first if anything is to be
 /// applied to what it holds (as `backing` says), each migration applied by sqlx's
-/// `Migrate::apply`, the backfill run once its columns exist. Answers the
+/// `Migrate::apply`, and a new store stamped ([`crate::stamp::backfill`]).
+/// Answers the
 /// rows added.
 pub(crate) async fn run_to(
     conn: &mut SqliteConnection,
@@ -310,7 +307,7 @@ pub(crate) async fn run_to(
         let migration = up(migrator, *version).expect("a planned version is the build's");
         tx.apply(&ledger_table(), migration)
             .await
-            .map_err(unavailable)?;
+            .map_err(unapplied)?;
     }
     let after = ledger(&mut tx).await?;
     if after
@@ -319,8 +316,8 @@ pub(crate) async fn run_to(
     {
         crate::stamp::backfill(&mut tx).await?;
     }
-    if after.iter().any(|r| r.version == BACKFILLED_FROM) {
-        backfill(&mut tx).await?;
+    if target >= latest(&self::build(&MIGRATOR)) {
+        crate::stamp::shape(&mut tx).await?;
     }
     tx.commit().await.map_err(unavailable)?;
     Ok(after
@@ -328,6 +325,18 @@ pub(crate) async fn run_to(
         .filter(|r| planned.contains(&r.version))
         .collect())
 }
+
+/// Why a migration of the build's did not run: SQLite finding no such table or
+/// column, or one too many, says that the store's tables are not angzarr's.
+fn unapplied(error: MigrateError) -> StoreError {
+    match error.errno() {
+        Some(SQLITE_ERROR) => StoreError::WireUnrecognised,
+        _ => unavailable(error),
+    }
+}
+
+/// SQLite's result code for a statement that its schema does not allow.
+const SQLITE_ERROR: u64 = 1;
 
 /// Undo `migrator`'s applied migrations above `target` on `conn`, highest
 /// first, under `BEGIN IMMEDIATE`, as the port's `plan_undo` plans them (a
@@ -370,7 +379,7 @@ pub(crate) async fn undo_to(
 /// Whether the ledger has anything `migrator` would apply, after the
 /// port's `validate`: read without a lock, so an open of a current store
 /// takes none. Settings that refuse migrations refuse a store with any
-/// pending (`migrations-pending`), its level and the build's.
+/// pending ([`StoreError::MigrationsPending`]).
 fn pending(
     migrator: &Migrator,
     ledger: &[AppliedMigration],
@@ -415,6 +424,7 @@ pub(crate) async fn open_writing(
         run_to(&mut conn, backing, migrator, latest(&build(migrator))).await?;
     }
     crate::stamp::check(&mut conn).await?;
+    crate::stamp::shape(&mut conn).await?;
     drop(conn);
     connections.reached().await.map_err(opening)?;
     connections.settled().await;
@@ -445,6 +455,7 @@ pub(crate) async fn open_reading(
             .await;
     }
     crate::stamp::check(&mut conn).await?;
+    crate::stamp::shape(&mut conn).await?;
     drop(conn);
     connections.reached().await.map_err(opening)?;
     connections.settled().await;

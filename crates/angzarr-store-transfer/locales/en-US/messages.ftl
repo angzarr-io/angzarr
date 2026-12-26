@@ -21,13 +21,10 @@ write = the export could not be written ({ $kind }): { $ext_err_txt }
 ## Import and check: refused, nothing landed.
 
 import-read = the file could not be read ({ $kind }): { $ext_err_txt }
-import-not-an-export = line { $line } is no header of an angzarr store export
-import-other-version = the file is at schema version { $found }, and this build reads { $current } alone: nothing brings the file to it, so start with a fresh store
 import-unparsable = line { $line } is no record of an export: { $ext_err_txt }
 import-unresolved-type = line { $line } holds a payload of type { $type_url }, which no descriptor names
 import-unknown-edition = line { $line } holds a row of the edition { $edition }, which nobody knows
 import-undecodable = line { $line } does not decode as { $message }: { $ext_err_txt }
-import-truncated = the file is not whole: its end counts { $expected } records, and { $found } were read
 import-counts-differ = the records of stream { $stream } are not what the file's end counts of it
 import-ledger-not-the-builds = the target's migrations ({ $applied }) are not this build's ({ $build }): import into a store this build made
 import-store = the import was refused: { $cause }

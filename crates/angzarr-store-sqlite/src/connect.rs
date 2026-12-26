@@ -27,7 +27,7 @@ use sqlx_core::transaction::TransactionManager;
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::unavailable;
 use crate::sqlite::{opening, BUSY_TIMEOUT, MIGRATOR};
-use crate::{Integrity, WireDetected};
+use crate::Integrity;
 
 /// How many connections a store on a file holds for its calls, unless the
 /// host says ([`Settings::connections`]): they run side by side on them
@@ -120,8 +120,7 @@ pub enum Migrate {
     /// default).
     Apply,
     /// Refused: a store with any pending is not opened
-    /// (`angzarr-store-sqlite-migrations-pending`, its level and the
-    /// build's), and is left as it was; the host migrates it when it
+    /// ([`StoreError::MigrationsPending`]), and is left as it was; the host migrates it when it
     /// chooses, opening it with [`Migrate::Apply`].
     Refuse,
 }
@@ -205,11 +204,11 @@ pub struct BackupTarget {
 /// level>-<UTC time>` (the owner's ruling, 2026-10-31). A store with
 /// nothing pending, and a new one, take no backup. Settings that refuse
 /// migrations ([`Migrate::Refuse`]) refuse a store with any pending
-/// (`angzarr-store-sqlite-migrations-pending`), untouched.
+/// ([`StoreError::MigrationsPending`]), untouched.
 ///
 /// Refused, and left as it was: a store a newer build migrated
 /// (`angzarr-ports-store-newer-than-build`), one a migration failed in
-/// (`-migration-failed`), changed in (`-migration-changed`) or that has
+/// (`-migration-failed`), changed in ([`StoreError::MigrationChanged`]) or that has
 /// a migration this build no longer has (`-migration-missing`); and a
 /// file too damaged to open, one SQLite finds malformed or no database
 /// at all (`angzarr-store-sqlite-damaged-file`), its one problem
@@ -370,16 +369,6 @@ pub async fn wire_stamp_at(
     let stamp = crate::probe::wire_stamp(&mut conn).await;
     conn.close().await.map_err(unavailable)?;
     stamp
-}
-
-/// What opening the store at `path` would stamp or refuse
-/// ([`crate::probe::detect_wire`]), read as [`ledger_at`] reads and
-/// written nowhere, so it can be run over many stores first.
-pub async fn detect_wire_at(path: &Path, settings: &Settings) -> Result<WireDetected, StoreError> {
-    let mut conn = reading(path, settings).await?;
-    let detected = crate::probe::detect_wire(&mut conn).await;
-    conn.close().await.map_err(unavailable)?;
-    detected
 }
 
 /// Every connection to the file `options` opens, made now: the calls'

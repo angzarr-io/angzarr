@@ -682,15 +682,26 @@ const TIMES_ITSELF: &[&str] = &[
     "use uuid::v1::Timestamp; fn f() { Timestamp::now(CONTEXT); }",
     "extern crate std as s; fn f() { s::time::Instant::now(); }",
     "fn f() { extern crate std as s; s::thread::sleep(SPAN); }",
+    "fn f() { uuid::Timestamp::now(CONTEXT); }",
+    "fn f() { uuid::v1::Timestamp::now(CONTEXT); }",
+    "use uuid::v1::*; fn f() { Timestamp::now(CONTEXT); }",
+    "use uuid::NonNilUuid; fn f() { NonNilUuid::now_v7(); }",
+    "use uuid::Uuid; mod a { use super::*; fn f() { Uuid::now_v7(); } }",
+    "mod a { pub use uuid::Uuid; } mod b { use crate::a::*; fn f() { Uuid::now_v7(); } }",
+    "mod a { pub use uuid::Uuid as Id; } mod b { pub use crate::a::*; } use b::*; fn f() { Id::now_v7(); }",
 ];
 
-/// Library code that waits for nothing: spans, threads and channels.
+/// Library code that waits for nothing: spans, threads, channels, and an id made
+/// from a time that it was given.
 const TIMES_NOTHING: &[&str] = &[
     "use std::time::Duration; const SPAN: Duration = Duration::from_secs(1);",
     "fn f() { std::thread::spawn(f); }",
     "use std::sync::{Arc, Mutex}; fn f(m: &Mutex<()>) { m.lock(); }",
     "use tokio::sync::mpsc; async fn f(r: &mut mpsc::Receiver<()>) { r.recv().await; }",
     "use uuid::Uuid; fn f() { Uuid::new_v5(&SPACE, NAME); }",
+    "use uuid::{NoContext, Timestamp, Uuid}; fn f(s: u64) { Uuid::new_v7(Timestamp::from_unix(NoContext, s, 0)); }",
+    "fn f(at: uuid::Timestamp) -> uuid::Uuid { uuid::Uuid::new_v7(at) }",
+    "use uuid::timestamp::Timestamp; fn f(at: Timestamp) { at.to_unix(); }",
 ];
 
 /// The rules of the workspace's own `archlint-time.toml`, without the modules
@@ -733,17 +744,31 @@ fn an_alias_made_inside_an_item_is_that_items_own() {
     assert!(!model.edges.iter().any(laid), "{:?}", model.edges);
 }
 
+/// Why: modules that import each other's names whole are ordinary (a prelude, a
+/// test beside its module), as are several enums' variants, and the scan of them
+/// must end: at the name if one of them has it, and at nothing if none has.
+#[test]
+fn modules_that_glob_each_other_are_looked_through_once() {
+    let lib = "mod a { pub use super::*; } mod b { pub use super::*; pub use uuid::Uuid; } \
+               mod c { use {super::*, A::*, B::*, C::*, D::*, E::*}; fn f() { Uuid::nil(); Gone::x(); } } pub use a::*; pub use b::*;";
+    let (model, _) = scan_lib(&[("src/lib.rs", lib)], &["uuid"]);
+    assert!(has(&model, "app::c", "uuid::Uuid::nil", Scope::Lib));
+    let gone = |edge: &crate::model::Edge| edge.via.starts_with("Gone");
+    assert!(!model.edges.iter().any(gone), "{:?}", model.edges);
+}
+
 /// Why: archlint knows no crate's contents, so a name misspelled in the rules
 /// would deny nothing and say nothing. Every name denied is shown to refuse one
 /// of the lines above.
 #[test]
 fn every_name_that_the_time_rules_deny_refuses_something() {
-    let (model, _) = scan_lib(
-        &[("src/lib.rs", &TIMES_ITSELF.join("\n"))],
-        &["std", "tokio", "uuid"],
-    );
+    let scanned = TIMES_ITSELF.iter().flat_map(|line| {
+        let (model, _) = scan_lib(&[("src/lib.rs", line)], &["std", "tokio", "uuid"]);
+        model.edges
+    });
+    let edges: Vec<_> = scanned.collect();
     for denied in time_rules().rules.iter().flat_map(|rule| &rule.deny) {
         let refuses = |edge: &crate::model::Edge| crate::rules::matches(denied, &edge.to);
-        assert!(model.edges.iter().any(refuses), "{denied}");
+        assert!(edges.iter().any(refuses), "{denied}");
     }
 }

@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use angzarr_ports::angzarr_proto::v1::AngzarrReason;
 use angzarr_ports::StoreError;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
@@ -207,7 +208,9 @@ pub(crate) fn samples() -> Vec<ExportError> {
 }
 
 /// Why an import or a check refuses. Nothing lands when one does. A line is
-/// the file's, from 1 (the header).
+/// the file's, from 1 (the header). A file that is not whole, or in a format
+/// this build does not read, and a store that is not empty are the
+/// specification's `ANGZARR_REASON_IMPORT_REFUSED`, naming the check.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImportError {
     /// The input could not be read: the I/O error's kind and text.
@@ -265,13 +268,16 @@ impl Diagnostic for ImportError {
     fn code(&self) -> &str {
         match self {
             ImportError::Read { .. } => code!("import-read"),
-            ImportError::NotAnExport { .. } => code!("import-not-an-export"),
-            ImportError::OtherVersion { .. } => code!("import-other-version"),
+            ImportError::NotAnExport { .. }
+            | ImportError::OtherVersion { .. }
+            | ImportError::Truncated { .. }
+            | ImportError::Store(StoreError::ImportTargetNotEmpty) => {
+                AngzarrReason::ImportRefused.as_str_name()
+            }
             ImportError::Unparsable { .. } => code!("import-unparsable"),
             ImportError::UnresolvedType { .. } => code!("import-unresolved-type"),
             ImportError::UnknownEdition { .. } => code!("import-unknown-edition"),
             ImportError::Undecodable { .. } => code!("import-undecodable"),
-            ImportError::Truncated { .. } => code!("import-truncated"),
             ImportError::CountsDiffer { .. } => code!("import-counts-differ"),
             ImportError::LedgerNotTheBuilds { .. } => code!("import-ledger-not-the-builds"),
             ImportError::Store(_) => code!("import-store"),
@@ -285,11 +291,11 @@ impl Diagnostic for ImportError {
                 ("kind", Arg::from(kind.as_str())),
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
             ],
-            ImportError::NotAnExport { line } => vec![("line", Arg::from(*line))],
-            ImportError::OtherVersion { found, current } => vec![
-                ("found", Arg::from(found.as_str())),
-                ("current", Arg::from(u64::from(*current))),
-            ],
+            ImportError::NotAnExport { .. } | ImportError::OtherVersion { .. } => {
+                vec![("check", Arg::from("export-format-unknown"))]
+            }
+            ImportError::Truncated { .. } => vec![("check", Arg::from("export-incomplete"))],
+            ImportError::Store(e @ StoreError::ImportTargetNotEmpty) => Diagnostic::args(e),
             ImportError::Unparsable { line, ext_err_txt } => vec![
                 ("line", Arg::from(*line)),
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
@@ -310,10 +316,6 @@ impl Diagnostic for ImportError {
                 ("line", Arg::from(*line)),
                 ("message", Arg::from(message.as_str())),
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
-            ],
-            ImportError::Truncated { expected, found } => vec![
-                ("expected", Arg::from(*expected)),
-                ("found", Arg::from(*found)),
             ],
             ImportError::CountsDiffer { stream } => vec![("stream", Arg::from(stream.as_str()))],
             ImportError::LedgerNotTheBuilds { applied, build } => vec![
@@ -369,6 +371,7 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
             applied: "1".to_string(),
             build: "1,2".to_string(),
         },
+        ImportError::Store(StoreError::PurgeNotEnabled),
         ImportError::Store(StoreError::ImportTargetNotEmpty),
         ImportError::MissingDescriptor {
             message: "io.angzarr.v1.Cover".to_string(),

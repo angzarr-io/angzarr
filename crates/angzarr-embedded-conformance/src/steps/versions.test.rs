@@ -3,8 +3,10 @@
 //! stored snapshot is offered with a delivery.
 
 use angzarr_embedded::angzarr_ports::Cause;
+use angzarr_embedded::v1::event_page;
 use angzarr_embedded::{log, SnapshotPolicy, StoreError};
 
+use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::built_here::BuiltHere;
 use crate::tests::world::{root, Coordinator};
@@ -72,14 +74,43 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r#"^order "([\w-]+)" holds an ItemAdded event whose content does not decode$"#,
+        |w, c| {
+            w.built_here = Some(BuiltHere::default());
+            w.aggregate("order").state_type = BuiltHere::state_type();
+            let cover = order_named(w, c.text(0));
+            events_up_to(w, &cover, 0);
+            let mut damaged = w.pages(&cover);
+            damaged[0].sequence = Some(angzarr_embedded::v1::Sequence::at(1));
+            if let Some(event_page::Body::Event(event)) = damaged[0].body.as_mut() {
+                event.value = b"\xff".as_slice().into();
+            }
+            w.append_pages(&cover, &damaged);
+            done()
+        },
+    ),
+    then(
+        r#"^the call fails (\w+) with reason (\w+), kind "(\w+)" and its type, an alert is raised, and nothing is recorded$"#,
+        |w, c| {
+            let answer = w.answer();
+            assert_eq!(answer.status(), Some(status(c.text(0))), "{answer:?}");
+            assert_eq!(answer.reason(), Some(c.text(1)), "{answer:?}");
+            assert_eq!(answer.arg("kind"), Some(c.text(2)), "{answer:?}");
+            let item_added = w.type_url("order", "ItemAdded");
+            assert_eq!(answer.arg("type_url"), Some(item_added.as_str()));
+            assert_eq!(w.alerts(), [c.text(1)]);
+            assert_eq!(w.pages(&w.order()).len(), 2, "what it held before");
+            done()
+        },
+    ),
     then(
         r"^the command is accepted, decided on the state that all (\d+) events give$",
         |w, c| {
             assert!(w.handled[0].1.is_ok(), "{:?}", w.handled[0].1);
             let order = w.built_here.as_ref().expect("the order aggregate");
             assert_eq!(order.decided_on(), [c.arg::<u64>(0)]);
-            let events = c.arg(0);
-            Box::pin(async move { undecoded_by_its_logic(events).await })
+            done()
         },
     ),
     then(
@@ -239,24 +270,6 @@ fn saves_snapshot(w: &mut Coordinator, order: &str, sequence: u64) {
     let state = format!("/{}", registered.state_type);
     let version = registered.rules_version.clone();
     w.snapshot(&cover, sequence, &state, &version);
-}
-
-/// The scenario, its order having `events` events, where the state is the
-/// business logic's own, and only the logic finds that the snapshot does not
-/// decode (a hand-written aggregate, or one of another process).
-async fn undecoded_by_its_logic(events: u64) {
-    let mut w = Coordinator::empty();
-    let order = w.business("order");
-    order.decodes_its_state();
-    events_at(&mut w, "order-1".to_string(), 0, events - 1);
-    saves_snapshot(&mut w, "order-1", events - 3);
-    delivers_add_item(&mut w, "order-1".to_string()).await;
-    assert!(w.handled[0].1.is_ok(), "{:?}", w.handled[0].1);
-    receives_events(&mut w, 0, events - 1);
-    let delivered = order.delivered().pop().expect("delivered");
-    let history = delivered.history().expect("its events");
-    assert_eq!(history.snapshot, None);
-    told_of(&w, "order-1", "ANGZARR_REASON_PAYLOAD_UNDECODABLE");
 }
 
 /// The one snapshot of `order` is the one given, and one line says why.

@@ -21,7 +21,7 @@
 use std::fmt;
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{AngzarrReason, Cover};
 use coded_diagnostic::code;
 
 /// Why a store refused or failed. A refusal it is sure of and a failure to
@@ -96,6 +96,12 @@ pub enum StoreError {
     /// could not be trusted, so only a restart of the runtime mends it,
     /// which the caller's resend then reaches (decision 14.164).
     Lost { cause: Cause },
+    /// A newer release has brought the store to its own format since this one
+    /// opened it (`ANGZARR_REASON_STORE_FORMAT_CHANGED`, STORE-FORMAT-001):
+    /// nothing was written, nor is by any later write. Only a restart of the
+    /// runtime mends it, with a release that knows the format, as one mends a
+    /// store that is [`Lost`](StoreError::Lost).
+    FormatChanged,
     /// The store has `pending` migrations its open does not run: refused
     /// at open, the operator's to migrate.
     MigrationsPending { pending: u64 },
@@ -125,12 +131,10 @@ pub enum StoreError {
     /// by a run, untouched: an operator repairs it (or restores a backup).
     MigrationFailed { version: u64 },
     /// An applied migration, `version` (the build's `name` for it), whose
-    /// checksum is not the build's: the store was migrated by a build whose
-    /// migration of that version differs, as one written before a migration
-    /// was rewritten in place is. Refused at open and by a run, untouched:
-    /// no build migrates it across, so it is exported with the build that
-    /// wrote it and imported into a fresh store
-    /// ([`Export`](crate::Export), [`Import`](crate::Import)).
+    /// checksum is not the build's: the store is from before the first release,
+    /// and before a breaking change, for no shipped migration is edited since.
+    /// Refused at open and by a run, untouched: no build reads it, nor an
+    /// export of it, so only a new store can be begun.
     MigrationChanged { version: u64, name: String },
     /// An applied migration, `version`, the build does not have, below the
     /// build's highest. Refused at open and by a run.
@@ -169,15 +173,12 @@ pub enum StoreError {
     /// newest version, `stamped`, is beyond the newest this build decodes,
     /// `build`. Refused at open, untouched: run a build at least as new.
     WireNewerThanBuild { stamped: u8, build: u8 },
-    /// A stored row in the `table` that fits no wire version this build
-    /// knows (its bytes are neither shape, or an older version follows a
-    /// newer in one stream): the store is refused, untouched, rather than
-    /// stamped on a guess. `sequence` is 0 for a snapshot.
-    WireUnrecognised {
-        table: String,
-        stream: Box<Cover>,
-        sequence: u64,
-    },
+    /// A store that holds something and notes no format, or whose tables
+    /// something other than angzarr has changed: refused at open,
+    /// untouched, for a guess would write over what it misread. An earlier
+    /// release that can still tell such a store's format notes it by opening
+    /// the store.
+    WireUnrecognised,
     /// A row marked with a wire version this build has no decoder for.
     WireUnknownVersion { wire: u8 },
     /// A purge ([`Purge`](crate::Purge)) in a build without the `purge`
@@ -366,6 +367,7 @@ impl StoreError {
             StoreError::Unavailable { .. }
             | StoreError::Damaged { .. }
             | StoreError::Lost { .. }
+            | StoreError::FormatChanged
             | StoreError::MigrationsPending { .. }
             | StoreError::BackupUncreatable { .. }
             | StoreError::TooLarge { .. }
@@ -381,8 +383,8 @@ impl StoreError {
             | StoreError::WireUnknownVersion { .. }
             | StoreError::PurgeNotEnabled
             | StoreError::SuspensionNotFound { .. }
+            | StoreError::WireUnrecognised
             | StoreError::Cascade { .. } => None,
-            StoreError::WireUnrecognised { stream, .. } => Some(stream),
         }
     }
 }
@@ -497,7 +499,8 @@ fn stream_arg(stream: &Cover) -> Arg {
 
 impl StoreError {
     /// The message id: kebab-case, starting `angzarr-ports-`, stable, never
-    /// reused.
+    /// reused; or, for what the specification has a key of its own for, that
+    /// key, whose message is the specification's.
     pub fn code(&self) -> &'static str {
         match self {
             StoreError::Conflict { .. } => code!("store-conflict"),
@@ -509,24 +512,27 @@ impl StoreError {
             StoreError::Unavailable { .. } => code!("store-unavailable"),
             StoreError::Damaged { .. } => code!("store-damaged"),
             StoreError::Lost { .. } => code!("store-lost"),
-            StoreError::MigrationsPending { .. } => code!("store-migrations-pending"),
+            StoreError::FormatChanged => AngzarrReason::StoreFormatChanged.as_str_name(),
+            StoreError::MigrationsPending { .. } => AngzarrReason::StoreUpdateNeeded.as_str_name(),
             StoreError::BackupUncreatable { .. } => code!("store-backup-uncreatable"),
             StoreError::Unreadable { .. } => code!("store-unreadable"),
             StoreError::DeadLetterUnreadable { .. } => code!("store-dead-letter-unreadable"),
             StoreError::NewerThanBuild { .. } => code!("store-newer-than-build"),
             StoreError::MigrationFailed { .. } => code!("store-migration-failed"),
-            StoreError::MigrationChanged { .. } => code!("store-migration-changed"),
+            StoreError::MigrationChanged { .. } => {
+                AngzarrReason::StoreBeforeFirstRelease.as_str_name()
+            }
             StoreError::MigrationMissing { .. } => code!("store-migration-missing"),
             StoreError::MigrationUnknown { .. } => code!("store-migration-unknown"),
             StoreError::MigrationIrreversible { .. } => {
                 code!("store-migration-irreversible")
             }
             StoreError::BackupExists { .. } => code!("store-backup-exists"),
-            StoreError::ImportTargetNotEmpty => code!("store-import-target-not-empty"),
+            StoreError::ImportTargetNotEmpty => AngzarrReason::ImportRefused.as_str_name(),
             StoreError::ImportDuplicateRow { .. } => code!("store-import-duplicate-row"),
             StoreError::ImportSnapshotPastHead { .. } => code!("store-import-snapshot-past-head"),
             StoreError::WireNewerThanBuild { .. } => code!("store-wire-newer-than-build"),
-            StoreError::WireUnrecognised { .. } => code!("store-wire-unrecognised"),
+            StoreError::WireUnrecognised => code!("store-wire-unrecognised"),
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
             StoreError::PurgeNotEnabled => code!("store-purge-not-enabled"),
             StoreError::SuspensionNotFound { .. } => code!("store-suspension-not-found"),
@@ -557,7 +563,6 @@ impl StoreError {
             | StoreError::TooLarge { .. }
             | StoreError::Damaged { .. }
             | StoreError::Lost { .. }
-            | StoreError::MigrationsPending { .. }
             | StoreError::BackupUncreatable { .. } => self.failure_args(),
             StoreError::Unreadable {
                 stream,
@@ -573,13 +578,19 @@ impl StoreError {
                 ("cause", Arg::Cause(reason.clone())),
             ],
             StoreError::NewerThanBuild { .. }
-            | StoreError::MigrationChanged { .. }
             | StoreError::MigrationFailed { .. }
             | StoreError::MigrationMissing { .. }
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. } => self.migration_args(),
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
-            StoreError::ImportTargetNotEmpty | StoreError::PurgeNotEnabled => Vec::new(),
+            StoreError::ImportTargetNotEmpty => {
+                vec![("check", Arg::Str("store-not-empty".to_string()))]
+            }
+            StoreError::MigrationsPending { .. }
+            | StoreError::MigrationChanged { .. }
+            | StoreError::PurgeNotEnabled
+            | StoreError::WireUnrecognised
+            | StoreError::FormatChanged => Vec::new(),
             StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
                 self.import_args()
             }
@@ -587,15 +598,6 @@ impl StoreError {
             StoreError::WireNewerThanBuild { stamped, build } => vec![
                 ("stamped", Arg::Uint(u64::from(*stamped))),
                 ("build", Arg::Uint(u64::from(*build))),
-            ],
-            StoreError::WireUnrecognised {
-                table,
-                stream,
-                sequence,
-            } => vec![
-                ("table", Arg::Str(table.clone())),
-                ("stream", stream_arg(stream)),
-                ("sequence", Arg::Uint(*sequence)),
             ],
             StoreError::WireUnknownVersion { wire } => {
                 vec![("wire", Arg::Uint(u64::from(*wire)))]
@@ -653,7 +655,6 @@ impl StoreError {
             StoreError::TooLarge { cause: of }
             | StoreError::Damaged { cause: of }
             | StoreError::Lost { cause: of } => vec![cause(of)],
-            StoreError::MigrationsPending { pending } => vec![("pending", Arg::Uint(*pending))],
             StoreError::BackupUncreatable { target, cause: of } => {
                 vec![("target", Arg::Str(target.clone())), cause(of)]
             }
@@ -666,10 +667,6 @@ impl StoreError {
             StoreError::NewerThanBuild { applied, build } => vec![
                 ("applied", Arg::Uint(*applied)),
                 ("build", Arg::Uint(*build)),
-            ],
-            StoreError::MigrationChanged { version, name } => vec![
-                ("version", Arg::Uint(*version)),
-                ("name", Arg::Str(name.clone())),
             ],
             StoreError::MigrationFailed { version }
             | StoreError::MigrationMissing { version }
@@ -734,7 +731,8 @@ impl StoreError {
             | StoreError::PositionMoved { .. }
             | StoreError::ReactorStateMoved { .. }
             | StoreError::Unavailable { .. }
-            | StoreError::Lost { .. } => Recovery::Retry,
+            | StoreError::Lost { .. }
+            | StoreError::FormatChanged => Recovery::Retry,
             StoreError::MigrationsPending { .. } | StoreError::BackupUncreatable { .. } => {
                 Recovery::Invalid
             }
@@ -752,14 +750,13 @@ impl StoreError {
             | StoreError::ImportTargetNotEmpty
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. }
+            | StoreError::MigrationChanged { .. }
             | StoreError::WireNewerThanBuild { .. }
             | StoreError::PurgeNotEnabled => Recovery::Invalid,
-            StoreError::WireUnrecognised { .. } | StoreError::WireUnknownVersion { .. } => {
+            StoreError::WireUnrecognised | StoreError::WireUnknownVersion { .. } => Recovery::Bug,
+            StoreError::MigrationFailed { .. } | StoreError::MigrationMissing { .. } => {
                 Recovery::Bug
             }
-            StoreError::MigrationFailed { .. }
-            | StoreError::MigrationChanged { .. }
-            | StoreError::MigrationMissing { .. } => Recovery::Bug,
             // Only an empty cascade, which `then` never builds.
             StoreError::Cascade { .. } => Recovery::Bug,
         }
@@ -846,6 +843,7 @@ pub fn store_error_samples() -> Vec<StoreError> {
         StoreError::transient(io()),
         StoreError::Damaged { cause: io() },
         StoreError::Lost { cause: io() },
+        StoreError::FormatChanged,
         StoreError::MigrationsPending { pending: 2 },
         StoreError::BackupUncreatable {
             target: "state.db.pre-3-20261031T000000Z".to_string(),
@@ -879,11 +877,7 @@ pub fn store_error_samples() -> Vec<StoreError> {
             stamped: 2,
             build: 1,
         },
-        StoreError::WireUnrecognised {
-            table: "events".to_string(),
-            stream: Box::new(stream()),
-            sequence: 4,
-        },
+        StoreError::WireUnrecognised,
         StoreError::WireUnknownVersion { wire: 9 },
         StoreError::PurgeNotEnabled,
         crate::runtime_store::Suspension::of_stream(

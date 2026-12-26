@@ -217,7 +217,6 @@ async fn the_probes_read_the_connection_the_host_hands_them() {
     let applied: Vec<u64> = ledger.iter().map(|r| r.version).collect();
     assert_eq!(applied, built, "the ledger, whole");
     let stamp = crate::probe::wire_stamp(&mut conn).await.unwrap();
-    let detected = crate::probe::detect_wire(&mut conn).await.unwrap();
     conn.close().await.unwrap();
     let settings = Settings::default();
     assert_eq!(
@@ -229,7 +228,6 @@ async fn the_probes_read_the_connection_the_host_hands_them() {
         super::wire_stamp_at(&crate::test_database::real(), &path, &settings).await,
         Ok(stamp)
     );
-    assert_eq!(super::detect_wire_at(&path, &settings).await, Ok(detected));
     let nowhere = path.with_file_name("absent.db");
     assert_eq!(
         super::ledger_at(&crate::test_database::real(), &nowhere, &settings).await,

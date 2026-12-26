@@ -13,8 +13,8 @@ use angzarr_embedded::angzarr_router::PageContext;
 use angzarr_embedded::coded_diagnostic::Report;
 use angzarr_embedded::v1::{ComponentDescriptor, Sequence};
 use angzarr_embedded::{
-    markup, Aggregate, Any, Message, NotSnapshotted, Payload, PayloadError, Registry, State,
-    Upcaster,
+    markup, Aggregate, Any, Decoder, Message, NotSnapshotted, Payload, PayloadError, Registry,
+    State, Upcaster,
 };
 
 use crate::tests::policy::locked;
@@ -41,7 +41,7 @@ impl State for Built {
     }
 }
 
-/// Any event, whatever its type.
+/// Any event, whatever its type, whose content decodes as some message's.
 #[derive(Clone)]
 struct AnyEvent(Any);
 
@@ -55,6 +55,16 @@ impl Payload for AnyEvent {
     }
 
     fn from_any(any: &Any) -> Result<AnyEvent, PayloadError> {
+        let content = Any {
+            type_url: format!("/{}", BuiltHere::state_type()),
+            value: any.value.clone(),
+        };
+        let read = Decoder::new().on::<Sequence>(|content| content);
+        let type_url = any.type_url.clone();
+        read.decode(&content).map_err(|error| match error {
+            PayloadError::Decode { error, .. } => PayloadError::Decode { type_url, error },
+            other => other,
+        })?;
         Ok(AnyEvent(any.clone()))
     }
 

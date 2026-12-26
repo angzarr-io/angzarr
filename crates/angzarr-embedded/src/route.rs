@@ -28,12 +28,15 @@ use angzarr_proto::v1::Sequence;
 use angzarr_proto::Any;
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
-use angzarr_router::error::{Code, CodedError, HandlerError, Refusal};
+use angzarr_router::error::{
+    Code, CodedError, HandlerError, PayloadKind, Refusal, RetryableStatus,
+};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
 use angzarr_router::{Deadline, PageContext};
-use coded_diagnostic::{Arg, Diagnostic, Report};
+use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::aggregate::{restored, Aggregate, State};
+use super::error::PayloadError;
 use super::payload::{type_name, Payload};
 
 /// An aggregate's typed refusal of a command, as its caller receives it
@@ -440,11 +443,10 @@ pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
                 let Some(any) = angzarr_router::stream_event(page) else {
                     continue;
                 };
-                let failed = |cause: &dyn Diagnostic| FoldFailure {
+                let event = E::from_any(any).map_err(|error| FoldFailure {
                     page_index: Some(index),
-                    cause: Some(cause.to_wire()),
-                };
-                let event = E::from_any(any).map_err(|e| failed(&e))?;
+                    cause: Some(unread(any, error)),
+                })?;
                 apply(state, &event, &PageContext::of(cover, page));
             }
             Ok(())
@@ -460,8 +462,45 @@ pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
         )
 }
 
+/// Why the stored event `any` was not folded, `error` being why it was not
+/// read, as [`stored_event`] tells the two apart: its type not one that this
+/// release knows, or its content damaged.
+fn unread(any: &Any, error: PayloadError) -> angzarr_proto::v1::Diagnostic {
+    match error {
+        PayloadError::UnknownType { .. } => error.to_wire(),
+        damaged => super::markup::unreadable(PayloadKind::Event, any, Some(damaged)).diagnostic(),
+    }
+}
+
+/// The router's `error`, but for a stored event that was not read
+/// ([`unread`]), which is no bug of the fold: one that does not decode is lost
+/// data, and one of a type that this release does not know may pass, since a
+/// newer release may have recorded it.
+// @spec AGG-STATE-001
+fn stored_event(error: CodedError) -> CodedError {
+    use angzarr_proto::v1::{reason_args, AngzarrReason};
+    if error.key != AngzarrReason::FoldFailed.as_str_name() {
+        return error;
+    }
+    let why = error.args.get(reason_args::CAUSE).map(String::as_str);
+    let args = (error.args.iter()).filter_map(|(name, value)| {
+        let name = name.strip_prefix(reason_args::CAUSE)?.strip_prefix('.')?;
+        Some((name.to_string(), value.clone()))
+    });
+    match why {
+        Some(why) if why == AngzarrReason::PayloadUndecodable.as_str_name() => {
+            CodedError::spec(AngzarrReason::PayloadUndecodable, args)
+        }
+        Some(why @ code!("payload-unknown-type")) => {
+            CodedError::retryable_bug(RetryableStatus::Unavailable, why, args)
+        }
+        _ => error,
+    }
+}
+
 /// A typed aggregate's table, as the registry dispatches it: its answers as
-/// the router's, but one whose state offers no snapshot carries none. The
+/// the router's, but one whose state offers no snapshot carries none, and a
+/// stored event that was not read is told as what it is ([`stored_event`]). The
 /// router's codec answers a state with every answer, so the table's
 /// encodes one that offers none as an `Any` with no type URL, which no
 /// state is, and this drops it.
@@ -473,15 +512,19 @@ impl<S> cpb::CommandHandlerService for Offering<S> {
         req: &'a cpb::HandleRequest,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
-        Box::pin(std::future::ready(self.0.handle(req).map(
-            |mut response| {
-                if let Some(cpb::handle_response::Answer::Accepted(accepted)) = &mut response.answer
-                {
-                    accepted.state = offered(accepted.state.take());
-                }
-                response
-            },
-        )))
+        Box::pin(std::future::ready(
+            self.0
+                .handle(req)
+                .map_err(stored_event)
+                .map(|mut response| {
+                    if let Some(cpb::handle_response::Answer::Accepted(accepted)) =
+                        &mut response.answer
+                    {
+                        accepted.state = offered(accepted.state.take());
+                    }
+                    response
+                }),
+        ))
     }
 
     fn record<'a>(
@@ -489,14 +532,17 @@ impl<S> cpb::CommandHandlerService for Offering<S> {
         req: &'a cpb::RecordRequest,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-        Box::pin(std::future::ready(self.0.record(req).map(
-            |mut response| {
-                if let Some(accepted) = &mut response.accepted {
-                    accepted.state = offered(accepted.state.take());
-                }
-                response
-            },
-        )))
+        Box::pin(std::future::ready(
+            self.0
+                .record(req)
+                .map_err(stored_event)
+                .map(|mut response| {
+                    if let Some(accepted) = &mut response.accepted {
+                        accepted.state = offered(accepted.state.take());
+                    }
+                    response
+                }),
+        ))
     }
 }
 

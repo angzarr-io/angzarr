@@ -1,6 +1,7 @@
 //! runtime_health.feature's runtime before its start (C-1185) and its stop
 //! (C-1504), as its platform sees them.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use tonic_health::pb::HealthCheckRequest;
 
 use crate::tests::apps::{handed, of_order, records_each, INSTANCES};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::hosted::{until, Store};
+use crate::tests::hosted::{until, Stopping, Store};
 use crate::tests::policy::locked;
 use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
 use crate::tests::world::Coordinator;
@@ -35,13 +36,16 @@ const NAME: &str = "OrderSummary";
 const WAITING: u32 = 2_000;
 
 /// What the stopped projector had done of orders "order-1" and "order-2", and
-/// how long the stop took on the clock, of how long it was given.
+/// how its stop went.
 #[derive(Default)]
 pub(crate) struct Stop {
     handled: Vec<Vec<String>>,
     handed: Vec<usize>,
-    took: Duration,
-    within: Duration,
+    /// How many calls the projector was still in as the stop ended.
+    in_hand: usize,
+    /// Whether the stop ended with the clock no further than the time that it
+    /// was given.
+    in_time: bool,
 }
 
 /// What a runtime's platform is answered: its liveness, its readiness and its
@@ -105,13 +109,17 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             };
             assert_eq!(w.apps.stop.handled[0], of_first);
             assert_eq!(w.apps.stop.handled[1], Vec::<String>::new());
+            assert_eq!(w.apps.stop.in_hand, 0, "calls that still run");
             done()
         },
     ),
+    // Of the ten seconds, on the clock, which moves no further: a stop that
+    // waits for more of it never ends. At once, no time passes on it at all,
+    // and what the stop does without it is held to the runner's safety net.
     then(
         r"^the stop ends within that time or, asked at once, within seconds$",
         |w, _| {
-            assert_eq!(w.apps.stop.took, w.apps.stop.within);
+            assert!(w.apps.stop.in_time, "it waits for more time to pass");
             done()
         },
     ),
@@ -193,6 +201,7 @@ async fn busy(w: &mut Coordinator) {
     until("as many are handled as are at once", || {
         locked(&projector.handed).len() == INSTANCES
     });
+    assert_eq!(projector.in_hand.load(Ordering::SeqCst), INSTANCES);
 }
 
 /// One event of each of [`WAITING`] other orders, recorded by the App's store,
@@ -223,25 +232,25 @@ async fn others_recorded(store: &Store, type_url: &str) {
     }
 }
 
-/// What the projector had done, kept as the stop begins to be told of.
-fn keep(w: &mut Coordinator, within: Duration, took: Duration) {
+/// The end of `stopping`, given no more time, and what the projector had done
+/// by then, kept.
+fn keep(w: &mut Coordinator, stopping: Stopping) {
     let done = projector(w).clone();
+    let (in_time, in_hand) = stopping.ended(|| done.in_hand.load(Ordering::SeqCst));
     let handled = ORDERS.map(|order| of_order(w, order, &done.projected));
     let handed = ORDERS.map(|order| handed(w, NAME, order).len());
     w.apps.stop = Stop {
         handled: handled.to_vec(),
         handed: handed.to_vec(),
-        took,
-        within,
+        in_hand,
+        in_time,
     };
 }
 
 /// A stop that is given no time: none passes.
 fn stops_at_once(w: &mut Coordinator) {
-    let clock = Arc::clone(&w.hosted().clock);
-    let asked = clock.elapsed();
-    w.hosted().stopping(Duration::ZERO).ended();
-    keep(w, Duration::ZERO, clock.elapsed() - asked);
+    let stopping = w.hosted().stopping(Duration::ZERO);
+    keep(w, stopping);
 }
 
 /// A stop within ten seconds. A second passes, which ends the event of
@@ -270,8 +279,7 @@ fn stops_within_ten_seconds(w: &mut Coordinator) {
         });
     }
     clock.advance_ending(within - (clock.elapsed() - asked));
-    stopping.ended();
-    keep(w, within, clock.elapsed() - asked);
+    keep(w, stopping);
 }
 
 /// The scenario's answers.

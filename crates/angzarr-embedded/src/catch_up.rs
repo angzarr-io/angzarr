@@ -34,7 +34,7 @@ use std::fmt;
 use std::ops::Deref;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
-use angzarr_ports::{ListStreams, Processed};
+use angzarr_ports::{EventRead, Processed, StreamRef};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
@@ -115,6 +115,7 @@ impl Diagnostic for CatchUpError {
             CatchUpError::StoreUnavailable { cause } => match cause.first() {
                 StoreError::Lost { .. } => AngzarrReason::StoreLost,
                 StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
+                StoreError::FormatChanged => AngzarrReason::StoreFormatChanged,
                 _ => AngzarrReason::StoreUnavailable,
             },
             CatchUpError::Away(error) => return &error.key,
@@ -142,6 +143,9 @@ impl Diagnostic for CatchUpError {
                 (args::AGGREGATE, aggregate.as_str().into()),
             ],
             CatchUpError::RequestInvalid { field } => vec![(args::FIELD, (*field).into())],
+            CatchUpError::StoreUnavailable {
+                cause: StoreError::FormatChanged,
+            } => Vec::new(),
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::Away(error) => (error.args.iter())
                 .map(|(name, value)| (name.as_str(), value.as_str().into()))
@@ -198,10 +202,10 @@ fn key(cover: &Cover) -> Key {
 
 impl Kernel {
     /// The streams of `component`'s sources (only `aggregate`'s, when named)
-    /// whose head is past its position, in the store's listing order. Lists
-    /// the streams with their heads and reads the handler's positions once;
-    /// no event is read.
-    async fn behind<S: ListStreams + Processed>(
+    /// whose head is past its position, in the store's order: a deleted one
+    /// too, for the handler is owed the mark that the delete left. Reads each
+    /// stream's head and the handler's positions once; no event is read.
+    async fn behind<S: EventRead + Processed>(
         &self,
         store: &S,
         component: &str,
@@ -215,9 +219,13 @@ impl Kernel {
         let at = |cover: &Cover| positions.get(&key(cover)).copied().unwrap_or_default();
         let mut behind = Vec::new();
         for source in &sources {
-            let listed = store.list_streams(Some(source)).await;
-            let listed = listed.map_err(unavailable)?.into_iter();
-            behind.extend(listed.filter_map(|(cover, head)| (head > at(&cover)).then_some(cover)));
+            for cover in store.covers(source).await.map_err(unavailable)? {
+                let stream = StreamRef::try_from(&cover).map_err(unavailable)?;
+                let head = store.head(stream).await.map_err(unavailable)?;
+                if head.next_sequence > at(&cover) {
+                    behind.push(cover);
+                }
+            }
         }
         Ok(behind)
     }
@@ -233,7 +241,7 @@ impl Kernel {
     ) -> Result<CatchUp<P>, CatchUpError>
     where
         P: Deref,
-        P::Target: Store + ListStreams + Processed + Sized,
+        P::Target: Store + Processed + Sized,
     {
         let scope = scope.into();
         let mut act = log::Act::asked(log::CATCH_UP, asked_for(component, scope.as_ref()));
@@ -265,7 +273,7 @@ impl Kernel {
         scope: Option<Scope>,
     ) -> Result<Vec<Cover>, CatchUpError>
     where
-        S: ListStreams + Processed,
+        S: EventRead + Processed,
     {
         self.handler_named(component)?;
         match scope.ok_or(CatchUpError::RequestInvalid { field: "scope" })? {

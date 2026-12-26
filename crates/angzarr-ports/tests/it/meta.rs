@@ -229,6 +229,9 @@ enum Bug {
     /// `list_streams` answers a stream's last sequence as its head, not the
     /// sequence its next event takes.
     ListStreamsHeadIsLast,
+    /// `list_streams` lists a deleted stream among the rest.
+    #[cfg(feature = "purge")]
+    ListStreamsKeepsDeleted,
     /// `processed` answers every handler's positions.
     ProcessedAnyHandler,
     /// `processed` answers a position put back to 0.
@@ -1518,6 +1521,14 @@ impl ListStreams for Broken {
             all.iter_mut()
                 .for_each(|(_, head)| *head = head.saturating_sub(1));
         }
+        #[cfg(feature = "purge")]
+        if self.is(Bug::ListStreamsKeepsDeleted) {
+            all.clear();
+            for cover in self.inner.covers(aggregate.unwrap_or("account")).await? {
+                let head = self.inner.head(StreamRef::try_from(&cover)?).await?;
+                all.push((cover, head.next_sequence));
+            }
+        }
         Ok(all)
     }
 }
@@ -2690,6 +2701,12 @@ fn the_core_read_checks_catch_a_wrong_bound_filter_or_order() {
         broken,
         ListStreamsHeadIsLast
     );
+    #[cfg(feature = "purge")]
+    catches!(
+        list_streams_leaves_out_a_deleted_stream,
+        broken,
+        ListStreamsKeepsDeleted
+    );
     catches!(
         processed_is_a_handlers_record_in_stream_order,
         broken,
@@ -2758,6 +2775,7 @@ fn an_honest_broken_store_passes_every_check() {
         a_purge_never_takes_the_positions_on_its_stream,
         a_purge_is_of_one_editions_stream,
         a_second_purge_keeps_the_first_tombstone,
+        list_streams_leaves_out_a_deleted_stream,
         a_handlers_record_outlives_a_purge_until_forgotten,
         a_purge_takes_the_letters_on_its_stream,
         a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete,
