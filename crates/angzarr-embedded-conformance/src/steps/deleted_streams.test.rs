@@ -14,16 +14,19 @@ use crate::tests::business::{recorded, rejection};
 use crate::tests::catch_up::{asks_stream, catches_up_behind};
 use crate::tests::deletes::is_gone;
 use crate::tests::handler_failure::handed_to;
-use crate::tests::policies::{reaction, reacts, Header};
-use crate::tests::policy::{bare, internal, locked, Arm, Reaction, Root};
+use crate::tests::policies::{also_sends, last_policy, reaction, reacts, Header};
+use crate::tests::policy::{bare, internal, locked, Arm, Reaction, Root, Translation};
 use crate::tests::processed::{handed, Projected};
 use crate::tests::projecting::{inline_named, run_inline, Broken};
+use crate::tests::refusals::compensation_unrecorded;
 use crate::tests::suspension::{is_suspended, resumes, suspended};
 use crate::tests::world::{cause_of, root, sref, Coordinator};
 
 /// The command an order's delete is answered with, and the correlation it is
 /// deleted under.
 const RELEASE: &str = "ReleaseReservation";
+/// The fact its refusal is compensated with.
+const UNRELEASED: &str = "RecordReservationKept";
 const CORRELATION: &str = "0192f3a4-5b6c-7d8e-9f01-0000000000c0";
 
 /// This module's steps, bound.
@@ -221,6 +224,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let stock = Root::Named(c.arg(1));
             let release = reaction("StreamDeleted", "inventory", RELEASE, stock);
             reacts(w, &c.arg(0), release);
+            let name = last_policy(w).name;
+            also_sends(w, &name, "order", UNRELEASED);
+            let callback = Translation::Fact(UNRELEASED.to_string());
+            locked(&w.policies.last().expect("the policy").script).translation = Some(callback);
             holds(w, "order-1", 3);
             done()
         },
@@ -263,7 +270,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)"'s refusal callback is handed the refusal, its trigger the delete of order "([\w-]+)" at the sequence it had$"#,
+        r#"^"(\w+)"'s refusal callback is handed the refusal, its trigger the delete of order "([\w-]+)" at the sequence it had; what it compensates with is not recorded, which is logged and alerted$"#,
         |w, c| {
             let script = w.policy(c.text(0), "order", "inventory");
             let refusals = locked(&script).refusals.clone();
@@ -278,6 +285,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(produced.causation, Some(the_delete(w, c.text(1))));
             let trigger = one.trigger.as_ref().expect("a trigger");
             assert!(tombstone::is(&trigger.pages[0]), "{trigger:?}");
+            compensation_unrecorded(w, "order", UNRELEASED);
+            assert!(is_gone(w, &w.cover("order", c.text(1))));
+            assert_eq!(w.letters(), []);
             done()
         },
     ),

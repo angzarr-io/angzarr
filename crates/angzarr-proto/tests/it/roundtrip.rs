@@ -424,6 +424,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec!["order".into()],
             sends: vec!["inventory.v1.ReserveStock".into()],
+            shared_facts: vec!["scheduler.v1.Asked".into()],
         }),
         component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["wallet".into()],

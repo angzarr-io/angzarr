@@ -542,6 +542,7 @@ fn policy_descriptor(name: &str, source: &str, sends: TypeName) -> ComponentDesc
             ::angzarr_embedded::v1::PolicyDescriptor {
                 input_aggregates: vec![source.to_string()],
                 sends: vec![sends.full_name()],
+                shared_facts: Vec::new(),
             },
         )),
     }

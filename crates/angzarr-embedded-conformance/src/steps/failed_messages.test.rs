@@ -138,15 +138,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the "inventory" aggregate refuses ReserveStock with StockShort, and the (?:policy|reactor) "\w+"'s refusal callback (fails with INTERNAL|answers a fact with no payload)$"#,
         |w, c| {
             refuses(w, "StockShort");
-            let empty = Reaction {
-                arm: Arm::Fact,
-                ..stock("", STOCK)
-            };
             answers_refusals(
                 w,
                 match c.text(0) {
                     "fails with INTERNAL" => Translation::Fails(internal("CALLBACK_BROKEN")),
-                    _ => Translation::Outputs(vec![empty]),
+                    _ => Translation::Empty,
                 },
             );
             done()
@@ -177,7 +173,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r#"^the (?:policy|reactor) "\w+"'s refusal callback is mended and the dead letter is put back$"#,
         |w, _| {
-            answers_refusals(w, Translation::Outputs(Vec::new()));
+            answers_refusals(w, Translation::Nothing);
             let script = &w.policies.last().expect("a handler").script;
             let mut script = locked(script);
             script.sources.clear();

@@ -7,6 +7,7 @@
 use cucumber::{given, then, when};
 
 use crate::spec::declarations::quoted;
+use crate::spec::protos::{full, package_of};
 use crate::spec::world::Generator;
 
 /// Tokens as text without spacing.
@@ -228,29 +229,28 @@ fn came_back_choice(w: &mut Generator, choices: String) {
     assert_eq!(variants(&domain(w), &choice), wanted);
 }
 
-/// The callback of the policy declared last returns the reaction's
-/// `Outputs`, of exactly what its sends lists, or a `Bug`: nothing says
-/// "not mine".
-#[then(
-    "the callback answers a list of a choice of exactly its sends types, or a Bug, and cannot decline"
-)]
-fn callback_answers(w: &mut Generator) {
-    let policy = w.last();
-    let mut sends = w.component_named(&policy).sends.clone();
-    sends.sort();
-    let sends: Vec<String> = sends.iter().map(|s| short(s).to_string()).collect();
-    callback_returns(w, &sends);
-}
-
-#[then(regex = r#"^its refusal callback returns a list of a choice of exactly (.+)$"#)]
-fn callback_returns_exactly(w: &mut Generator, choice: String) {
-    callback_returns(w, &sendable(&choice));
-}
-
-fn callback_returns(w: &mut Generator, wanted: &[String]) {
-    let policy = w.last();
-    let callback = callbacks(w, &policy).remove(0);
-    returns_exactly(w, &policy, &callback.sig, wanted);
+/// The callback of the handler declared last returns its compensation, by
+/// value: the one fact, which names no target, or nothing; or a `Bug`:
+/// nothing says "not mine".
+#[then(regex = r#"^the callback answers (.+), or a Bug, and cannot decline$"#)]
+#[then(regex = r#"^its refusal callback returns (.+), or a Bug, and names no target$"#)]
+fn callback_answers(w: &mut Generator, compensation: String) {
+    let handler = w.last();
+    let callback = callbacks(w, &handler).remove(0);
+    let returned = text(&callback.sig.output);
+    let wanted = match quoted(&compensation).as_slice() {
+        [] => "->Result<(),Bug>".to_string(),
+        [fact] => {
+            // Named at its package's layer, which is not the interface's.
+            let layer = package_of(&full(fact)).replace('.', "_");
+            format!(
+                "->Result<Option<crate::domain::{layer}::{}>,Bug>",
+                short(fact)
+            )
+        }
+        several => panic!("one fact or nothing, not {several:?}"),
+    };
+    assert_eq!(returned, wanted);
 }
 
 /// `sig`, a method of `policy`'s interface, returns the policy's `Outputs`,

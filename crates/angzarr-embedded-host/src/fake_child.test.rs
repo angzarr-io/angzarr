@@ -852,6 +852,7 @@ impl ComponentService for Fake {
         });
         let kind = match env(KIND_ENV).as_str() {
             kind::POLICY => Kind::Policy(pb::PolicyDescriptor {
+                shared_facts: Vec::new(),
                 input_aggregates: [env(INPUT_ENV)]
                     .into_iter()
                     .filter(|d| !d.is_empty())
@@ -1040,17 +1041,12 @@ impl PolicyService for Fake {
         let request = request.into_inner();
         let typed = request.refusal.unwrap_or_default().type_url;
         log(&format!("refused {typed}"));
-        let trigger = request.trigger.unwrap_or_default();
-        let root = trigger.cover.and_then(|cover| cover.root);
-        let cause = trigger.pages.first().and_then(|page| page.sequence);
         let refused = (request.command.and_then(|c| c.page))
             .and_then(|page| page.payload)
             .map_or(String::new(), |any| any.type_url);
-        let released =
-            angzarr_router::policy::fact(root, packed(SEAT_RELEASED, refused.into_bytes()));
         Ok(Response::new(cpb::HandleRefusalResponse {
             state: None,
-            outputs: angzarr_router::policy::caused_by(vec![released], cause.unwrap_or_default()),
+            compensation: Some(packed(SEAT_RELEASED, refused.into_bytes())),
         }))
     }
 }

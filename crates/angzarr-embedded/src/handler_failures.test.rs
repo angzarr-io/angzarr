@@ -1095,13 +1095,9 @@ fn refused_into(error: CodedError) -> (Arc<Registry>, MemoryStore) {
                         }),
                     )])
                 })
-                // Its refusal callback answers the refusal with a fact of
-                // the account's, to the trigger's root.
-                .on_refused(|_, _, ctx| {
-                    let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
-                    let fact = AccountFact::PaymentReceived(0).to_any();
-                    Ok(vec![crate::angzarr_router::policy::fact(root, fact)])
-                }),
+                // Its refusal callback compensates with a fact of the
+                // account's.
+                .on_refused(|_, _, _| Ok(Some(AccountFact::PaymentReceived(0).to_any()))),
         )
         .unwrap();
     let registry = Arc::new(registry);

@@ -63,16 +63,12 @@ fn buyin_wallet() -> PolicyDispatch {
                 }),
             )])
         })
-        .on_refused(|_command, refusal, ctx| {
+        .on_refused(|_command, refusal, _ctx| {
             let insufficient =
                 InsufficientFunds::decode(refusal.value.clone()).expect("InsufficientFunds");
-            let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
-            Ok(vec![policy::fact(
-                root,
-                any_of(&FundsUnavailable {
-                    available: insufficient.available,
-                }),
-            )])
+            Ok(Some(any_of(&FundsUnavailable {
+                available: insufficient.available,
+            })))
         })
 }
 
@@ -170,12 +166,7 @@ fn run(policy: PolicyDispatch) -> angzarr_proto::Any {
             refusal: Some(refusal),
         })
         .expect("translated")
-        .outputs
-        .into_iter()
-        .find_map(|output| match output.body {
-            Some(cpb::output::Body::Fact(fact)) => Some(fact),
-            _ => None,
-        })
+        .compensation
         .expect("a fact");
     let page = command.page.expect("a page");
     let Some(pb::command_page::Provenance::Produced(cause)) = page.provenance else {

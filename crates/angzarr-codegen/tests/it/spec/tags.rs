@@ -56,6 +56,12 @@ const PENDING_REACTOR: Tag = Tag {
     why: "no reactor's interface is generated",
 };
 
+/// What the spec marks `@parked`: wanted, and built by nobody now.
+const PARKED: Tag = Tag {
+    name: "unsupported_parked",
+    why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
+};
+
 /// Files left as they were by a refused generation: angzarr-codegen writes
 /// none, it answers text or an error. angzarr-build writes them, once all is
 /// generated; its tests hold it.
@@ -70,14 +76,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2140", UNBOUND_FILES),
     ("C-1047", PENDING_CLIENT_ANSWER),
     ("C-0877", UNBOUND_HANDWRITTEN),
+    ("C-2286#5", PENDING_REACTOR),
     ("C-1042#2", PENDING_REACTOR),
     ("C-0861#2", PENDING_REACTOR),
     ("C-2143", UNBOUND_BUILT),
     ("C-2141#6", PENDING_REACTOR),
-    ("C-2141#7", UNBOUND_BUILT),
-    ("C-2141#8", UNBOUND_BUILT),
-    ("C-2141#9", UNBOUND_BUILT),
-    ("C-2141#10", UNBOUND_BUILT),
+    ("C-2141#7", PARKED),
+    ("C-2141#8", PARKED),
+    ("C-2141#9", PARKED),
+    ("C-2141#10", PARKED),
     ("C-2142#2", PENDING_REACTOR),
     ("C-2144#1", UNBOUND_BUILT),
     ("C-2144#2", UNBOUND_BUILT),

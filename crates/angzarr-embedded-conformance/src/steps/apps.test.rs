@@ -9,11 +9,9 @@ use angzarr_embedded::StoreError;
 
 use crate::tests::answer::{status, Answered};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::business::{rejection, Rule};
 use crate::tests::hosted::{until, until_passing};
 use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::projecting::{inline_named, run_inline, Pace};
-use crate::tests::refusals::{events_of, BUY_IN};
 use crate::tests::world::Coordinator;
 
 /// What a scenario on an App keeps between its steps.
@@ -272,66 +270,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(
-        r#"^a policy "(\w+)" that answers (\w+) with a (\w+) command, which wallet "([\w-]+)" refuses with (\w+)$"#,
-        |w, c| {
-            let script = w.policy(c.text(0), "buy-in", "wallet");
-            let hold = sends(c.text(1), "wallet", (Arm::Command, c.text(2)), c.text(3));
-            locked(&script).reactions = vec![hold];
-            w.business("wallet").rule(Rule {
-                input: c.arg(2),
-                once: None,
-                refusal: rejection(&crate::tests::world::package("wallet"), c.text(4)),
-            });
-            done()
-        },
-    ),
-    given(
-        r#"^its refusal callback answered with the (\w+) fact for the buy-in, which recorded it, and the coordinator crashed before the (\w+) event was saved as handled$"#,
-        |w, c| Box::pin(async move { crashed_once_told(w, c.text(1)).await }),
-    ),
-    when(
-        r"^the coordinator starts again, and the buy-in records another event$",
-        |w, _| {
-            Box::pin(async move {
-                let buy_in = w.cover("buy-in", BUY_IN);
-                w.record(&buy_in, "BuyInNoted", None).await;
-            })
-        },
-    ),
-    then(
-        r"^HoldFunds is sent again under the same id and refused again, and the refusal callback is called again$",
-        |w, _| {
-            let holds = w.business("wallet").delivered();
-            let ids = holds.iter().map(|hold| {
-                let request = hold.command().expect("a command");
-                let page = request.command.as_ref().and_then(|book| book.page.as_ref());
-                page.expect("a page").command_id.clone().expect("an id")
-            });
-            let ids: Vec<_> = ids.collect();
-            assert_eq!(ids.len(), 2);
-            assert_eq!(ids[0], ids[1]);
-            let def = (w.policies.iter()).find(|def| def.name == "BuyInToWallet");
-            let refusals = locked(&def.expect("the policy").script).refusals.len();
-            assert_eq!(refusals, 2);
-            done()
-        },
-    ),
-    then(
-        r#"^the buy-in holds one (\w+), and the position of "(\w+)" is past the BuyInStarted event$"#,
-        |w, c| {
-            let buy_in = w.cover("buy-in", BUY_IN);
-            let recorded = crate::tests::business::recorded(c.text(0)).to_string();
-            let events = events_of(w, &buy_in);
-            assert_eq!(
-                events.iter().filter(|e| **e == recorded).count(),
-                1,
-                "{events:?}"
-            );
-            assert_eq!(w.position(c.text(1), &buy_in), events.len() as u64);
-            done()
-        },
-    ),
 ];
 
 /// The projector `name` of `source` is about an event of order-1, and one of
@@ -368,25 +306,6 @@ async fn handled_not_saved(w: &mut Coordinator, name: &str, source: &str) {
     });
     assert_eq!(of_order(w, "order-1", &projector.projected).len(), 1);
     assert_eq!(w.position(name, &w.cover("order", "order-1")), 0);
-}
-
-/// The buy-in records `event`, its hold is refused and the callback's fact
-/// recorded; the process ends before the write that would save the event as
-/// handled lands: the third, after the event's and the fact's.
-async fn crashed_once_told(w: &mut Coordinator, event: &str) {
-    let buy_in = w.cover("buy-in", BUY_IN);
-    let book = w.command(&buy_in, &format!("Record{event}"));
-    w.started();
-    w.hosted().halts_before_write(3);
-    w.handle(book).await;
-    until("the process ends", || w.hosted().halted());
-    w.hosted().crash();
-    assert_eq!(
-        w.pages(&buy_in).len(),
-        2,
-        "the event, and the callback's fact"
-    );
-    assert_eq!(w.position("BuyInToWallet", &buy_in), 0);
 }
 
 /// What the scenario's row names answers UNAVAILABLE twice, then as it does.

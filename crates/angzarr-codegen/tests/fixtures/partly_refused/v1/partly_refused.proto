@@ -1,5 +1,6 @@
 // A policy of two commands, one of which can be refused: its refusal callback
-// is for that one alone.
+// is for that one alone, and may compensate with either of two facts of the
+// aggregate it follows, never with one of another.
 syntax = "proto3";
 package partly_refused.v1;
 import "io/angzarr/v1/options.proto";
@@ -11,6 +12,30 @@ message Order {
   };
   message Takes {
     PlaceOrder place_order = 1;
+    RecordCountPostponed record_count_postponed = 2;
+    RecordCountRefused record_count_refused = 3;
+    RecordOrderHeld record_order_held = 4;
+  }
+}
+
+message RecordCountPostponed {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
+}
+
+message RecordCountRefused {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
+}
+
+message RecordOrderHeld {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
   }
 }
 
@@ -31,6 +56,14 @@ message Inventory {
   message Takes {
     ReserveStock reserve_stock = 1;
     CountStock count_stock = 2;
+    RecordCountWanted record_count_wanted = 3;
+  }
+}
+
+message RecordCountWanted {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    StockCounted stock_counted = 1;
   }
 }
 
@@ -68,5 +101,8 @@ message OrderToInventoryPolicy {
   message Sends {
     ReserveStock reserve_stock = 1;
     CountStock count_stock = 2;
+    RecordCountWanted record_count_wanted = 3;
+    RecordCountRefused record_count_refused = 4;
+    RecordCountPostponed record_count_postponed = 5;
   }
 }

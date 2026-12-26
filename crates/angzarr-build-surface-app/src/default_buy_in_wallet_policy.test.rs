@@ -12,8 +12,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus;
-use angzarr_embedded::angzarr_router::cpb::Output;
-use angzarr_embedded::angzarr_router::policy::fact;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::Attended;
 use angzarr_embedded::v1::{
@@ -69,30 +67,24 @@ fn hold_refused(cents: i64, refusal: Any) -> Refused {
 }
 
 /// The callback's answer to `refused`, its command and refusal read as
-/// the generated choices the policy declares, as the outputs it sends.
-fn answer(refused: &Refused) -> Result<Vec<Output>, Bug> {
+/// the generated choices the policy declares: its compensation.
+fn answer(refused: &Refused) -> Result<Option<HoldLost>, Bug> {
     let (command, refusal) = BuyInWalletPolicyRefusal::read(refused)?;
-    let outputs = DefaultBuyInWalletPolicy.refused(command, refusal, refused)?;
-    Ok(outputs.into_outputs().expect("every root derived"))
+    DefaultBuyInWalletPolicy.refused(command, refusal, refused)
 }
 
-/// The buy-in's `HoldLost` of `short`, sent back to the trigger's buy-in.
-fn lost(short: i64) -> Vec<Output> {
-    let buy_in = Uuid::from_bytes([0x0c; 16]);
-    let mut lost = fact(Some(buy_in), any(HoldLost { short }));
-    // Its generated type names the aggregate that takes it.
-    lost.cover.as_mut().unwrap().aggregate = "buyin".to_string();
-    vec![lost]
+/// The buy-in's `HoldLost` of `short`.
+fn lost(short: i64) -> Option<HoldLost> {
+    Some(HoldLost { short })
 }
 
 /// The refusal callback is handed the refused command and its typed
 /// refusal, each as the generated choice the policy declares, read from
-/// the answer, and answers outputs (decision 14.140): here the source's
-/// own fact, the buy-in's `HoldLost`, sent to the trigger's buy-in, which
-/// its sends lists; run by the generated registration, a hold the wallet
+/// the answer, and answers its compensation (C-1078): the buy-in's fact
+/// `HoldLost`, naming no target; run by the generated registration, a hold the wallet
 /// refuses comes back to the buy-in as that fact, which it records.
 #[test]
-fn the_refused_callback_answers_the_sources_own_fact() {
+fn the_refused_callback_compensates_with_the_sources_own_fact() {
     let refused = hold_refused(30, any(InsufficientFunds { short: 20 }));
     assert_eq!(
         BuyInWalletPolicyRefusal::read(&refused),
@@ -130,8 +122,8 @@ fn the_refused_callback_answers_the_sources_own_fact() {
     assert_eq!(recorded, Some(any(BuyInFailed { short: 20 })));
 }
 
-/// The callback answers outputs over what its sends lists: a refusal it
-/// has an answer for is answered; one it has none for is its error, a
+/// The callback answers a fact: a refusal it
+/// has an answer for is compensated; one it has none for is its error, a
 /// `Bug`, as there is no declining.
 #[test]
 fn a_callback_answers_or_fails() {
@@ -187,7 +179,7 @@ impl BuyInWalletPolicy for HalfHold {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+    ) -> Result<Option<HoldLost>, Bug> {
         Err(Bug::new("surface-half-hold-refused"))
     }
 }
@@ -222,9 +214,8 @@ fn a_second_implementation_sends_what_the_proto_declares() {
     assert_eq!(recorded, Some(any(Held { cents: 4 })));
 }
 
-/// A policy that answers a refused hold with nothing: its refusal callback
-/// may answer no output (decision 14.140), and nothing is sent to the
-/// source unless it answers it.
+/// A policy that compensates a refused hold with nothing, as its refusal
+/// callback may.
 struct Shrugs;
 
 impl BuyInWalletPolicy for Shrugs {
@@ -241,12 +232,12 @@ impl BuyInWalletPolicy for Shrugs {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        Ok(Outputs::new())
+    ) -> Result<Option<HoldLost>, Bug> {
+        Ok(None)
     }
 }
 
-/// A refusal answered with no output is answered: the buy-in records only
+/// A refusal compensated with nothing is answered: the buy-in records only
 /// its start, nothing is dead-lettered, and the call is accepted.
 #[test]
 fn a_refusal_answered_with_nothing_sends_nothing() {
@@ -339,7 +330,7 @@ impl BuyInWalletPolicy for Flaky {
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+    ) -> Result<Option<HoldLost>, Bug> {
         DefaultBuyInWalletPolicy.refused(command, refusal, ctx)
     }
 }

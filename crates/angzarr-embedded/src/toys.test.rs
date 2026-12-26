@@ -362,6 +362,7 @@ pub fn policy_descriptor<S: AsRef<str>>(
             crate::v1::PolicyDescriptor {
                 input_aggregates: strings(inputs),
                 sends: strings(sends),
+                shared_facts: Vec::new(),
             },
         )),
     }

@@ -162,6 +162,6 @@ fn a_policy_whose_command_can_be_refused_does_not_compile_without_its_callback()
     );
     let callback = "fn refused(&self, _: BuyInWalletPolicyCommand, \
                     _: BuyInWalletPolicyRefusal, _: &Refused) \
-                    -> Result<Outputs<BuyInWalletPolicySends>, Bug> { Ok(Outputs::new()) }";
+                    -> Result<Option<HoldLost>, Bug> { Ok(None) }";
     assert_eq!(compile(&policy(callback)), None);
 }

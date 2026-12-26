@@ -327,9 +327,8 @@ fn projector_methods(
 /// command it sends can come back, its one required `refused` callback: the
 /// command (a choice of exactly the commands it sends that can be refused), its
 /// refusal (a choice of exactly their refusal messages, so a missing arm does
-/// not compile) and the refused answer, returning
-/// `Outputs` of anything its `sends` lists, of any aggregate (a
-/// compensation to its source among them), possibly none, or a `Bug`; it
+/// not compile) and the refused answer, returning its compensation
+/// ([`compensation`]) or a `Bug`; it
 /// cannot decline (decisions 14.89, 14.126, 14.140). A policy sending no
 /// command that can be refused has none (C-0861). Its interface is in the layer of
 /// `home` ([`home`]): an event of another package is named at that
@@ -355,6 +354,7 @@ fn policy_methods(
     for event in &component.events {
         reactions.push(on_event(event, like(), home, paths)?);
     }
+    let compensation = compensation(component, pool, home, paths)?;
     let callback = refusal_choice(component, pool).map(|refusal| Method {
         name: "refused".to_string(),
         receiver: "&self",
@@ -363,6 +363,10 @@ fn policy_methods(
             param("refusal", refusal),
             param("ctx", "&Refused"),
         ],
+        returns: Some(match compensation {
+            Some(fact) => format!("Result<Option<{fact}>, Bug>"),
+            None => "Result<(), Bug>".to_string(),
+        }),
         refused: true,
         ..like()
     });
@@ -412,6 +416,33 @@ pub(crate) fn fact_choice(aggregate: &Component) -> Option<String> {
 pub(crate) fn refusal_choice(sender: &Component, pool: &[Component]) -> Option<String> {
     (crate::common::returnable(sender, pool).next().is_some())
         .then(|| format!("{}Refusal", sender.name))
+}
+
+/// What `sender`'s refusal callback may compensate with, as its interface in
+/// `home` names it: the one fact there is ([`crate::common::compensations`]),
+/// or the choice of several (`<Sender>Compensation`); `None` when its `sends`
+/// lists none.
+fn compensation(
+    sender: &Component,
+    pool: &[Component],
+    home: Home,
+    paths: &crate::Paths,
+) -> Result<Option<String>, CodegenError> {
+    if let Some(choice) = compensation_choice(sender, pool) {
+        return Ok(Some(choice));
+    }
+    (crate::common::compensations(sender, pool).next())
+        .map(|fact| crate::rust::at_home_text(fact, home, paths))
+        .transpose()
+}
+
+/// The domain layer's choice of what `sender` may compensate a refusal with
+/// (`<Sender>Compensation`), when it is one of several facts and a command it
+/// sends can be refused.
+pub(crate) fn compensation_choice(sender: &Component, pool: &[Component]) -> Option<String> {
+    (refusal_choice(sender, pool).is_some()
+        && crate::common::compensations(sender, pool).nth(1).is_some())
+    .then(|| format!("{}Compensation", sender.name))
 }
 
 /// The domain layer's choice of the commands `policy` sends that can be
@@ -545,9 +576,10 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              Its one `refused` \
              callback, required when a command it sends can be refused, takes the refused \
              command, a choice of exactly those commands, and its refusal, a choice of \
-             exactly those there can be (a missing arm does not compile), and answers as a \
-             reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it \
-             cannot decline."
+             exactly those there can be (a missing arm does not compile), and answers its \
+             compensation: a fact of the aggregate it follows that its `sends` lists, or \
+             nothing. It names no target: the fact goes to the stream whose event caused \
+             the command. Or it answers its `Bug`: it cannot decline."
         }
         ComponentKind::Aggregate => {
             "The implementation is its state. Each handler is pure: it reads the state as \
@@ -1801,14 +1833,21 @@ pub(crate) fn policy_adapter(
     });
     // The one callback: the refused command and its refusal, read from the
     // refused answer as the policy's choices of what it sends, handed to
-    // the interface; it answers `Outputs` over the policy's sends.
+    // the interface, whose compensation is packed.
     let callback = refused
         .then(|| {
             let refusal = format_ident!("{}", refusal_choice(component, components)?);
+            let root = root();
+            let packed = match crate::common::compensations(component, components).count() {
+                0 => quote!(::core::option::Option::None),
+                1 => quote!(compensation.map(|fact| #root::markup::pack_message(&fact))),
+                _ => quote!(compensation.map(|fact| #root::Payload::to_any(&fact))),
+            };
             Some(quote! {
-                fn refused(&self, refused: &Refused) -> ::core::result::Result<Outputs<#marker>, Bug> {
+                fn refused(&self, refused: &Refused) -> ::core::result::Result<::core::option::Option<#root::Any>, Bug> {
                     let (command, refusal) = #refusal::read(refused)?;
-                    #interface::refused(&self.0, command, refusal, refused)
+                    let compensation = #interface::refused(&self.0, command, refusal, refused)?;
+                    ::core::result::Result::Ok(#packed)
                 }
             })
         })
@@ -1940,6 +1979,7 @@ pub fn markup_domain_with(
             ComponentKind::Policy => {
                 names.push(sent_command_name(component));
                 names.extend(refusal_choice(component, &components));
+                names.extend(compensation_choice(component, &components));
                 Some(crate::rust::sender_choices(
                     component,
                     home,

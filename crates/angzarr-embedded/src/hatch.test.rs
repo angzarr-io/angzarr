@@ -88,6 +88,7 @@ fn policy_descriptor(name: &str, sends: &[&str]) -> ComponentDescriptor {
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: names(["account"]),
             sends: names(sends.iter().copied()),
+            shared_facts: Vec::new(),
         })),
     }
 }

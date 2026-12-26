@@ -339,32 +339,33 @@ fn an_outputs_id_does_not_depend_on_its_place_in_the_answer() {
     );
 }
 
-/// Rulings 248 and 438: every message a policy answers an event or a refusal
-/// has an id that none of the others has. Guards an answer to a refusal dropped
-/// as a repeat of what its event led to.
+/// Rulings 248 and 438: a compensation has an id that no output of its event's
+/// has, the same fact to the same stream among them. Guards an answer to a
+/// refusal dropped as a repeat of what its event led to.
 #[test]
-fn the_two_answers_name_their_messages_apart() {
+fn a_compensation_is_named_apart_from_its_events_outputs() {
     let (trigger, meta) = (trigger_at(4), recorded_by(2));
     let trigger = (&trigger, &meta);
-    let reacted = answered("bookkeeping", trigger.0, trigger.1, three());
+    let paid = || crate::Payload::to_any(&crate::toys::AccountFact::PaymentReceived(0));
+    let own = trigger.0.stream.clone().expect("a stream");
+    let outputs = vec![
+        (own, OutputBody::Fact(paid())),
+        (ledger_in(None), OutputBody::Command(record())),
+    ];
+    let reacted = answered("bookkeeping", trigger.0, trigger.1, outputs);
     let sent = identified(&reacted[1]);
-    let refused = super::refusal_answered("bookkeeping", sent.command_id(), trigger, three());
-    let all: std::collections::BTreeSet<_> = [ids_of(&reacted), ids_of(&refused)]
-        .into_iter()
-        .flatten()
-        .flatten()
+    let sends = [crate::type_name(&paid().type_url).to_string()];
+    let declared = super::Declared {
+        name: "bookkeeping",
+        sends: &sends,
+    };
+    let refused = sent.command_id();
+    let compensated = super::compensation(declared, refused, trigger, paid()).unwrap();
+    let ids = [ids_of(&reacted), ids_of(&compensated)].concat();
+    let all: std::collections::BTreeSet<_> = (ids.into_iter().flatten())
         .map(|id| id.value.to_vec())
         .collect();
-    assert_eq!(all.len(), 6);
-}
-
-/// A note, and the same command twice to one stream.
-fn three() -> Vec<(Cover, OutputBody)> {
-    vec![
-        (elsewhere(), OutputBody::Fact(record())),
-        (ledger_in(None), OutputBody::Command(record())),
-        (ledger_in(None), OutputBody::Command(record())),
-    ]
+    assert_eq!(all.len(), 3);
 }
 
 /// `order`, as it is sent.

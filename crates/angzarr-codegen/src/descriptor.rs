@@ -89,6 +89,7 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
         ComponentKind::Policy => Kind::Policy(PolicyDescriptor {
             input_aggregates: component.sources.clone(),
             sends: component.sends.clone(),
+            shared_facts: shared_facts(component),
         }),
         ComponentKind::Projector => Kind::Projector(ProjectorDescriptor {
             input_aggregates: component.sources.clone(),
@@ -97,6 +98,7 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
         ComponentKind::Reactor => Kind::Reactor(ReactorDescriptor {
             input_aggregates: component.sources.clone(),
             sends: component.sends.clone(),
+            shared_facts: shared_facts(component),
             idempotent: component.idempotent,
             state: state(),
         }),
@@ -107,6 +109,12 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
         kind: Some(kind),
     }
     .encode_to_vec()
+}
+
+/// Those of `component`'s sends that any aggregate may take, by full name.
+fn shared_facts(component: &Component) -> Vec<String> {
+    let shared = component.shared.iter();
+    shared.map(|fact| fact.full_name().to_string()).collect()
 }
 
 /// An aggregate's commands, each with its emits, its conflict mode, the

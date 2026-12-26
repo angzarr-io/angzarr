@@ -16,7 +16,8 @@
 //! - **The verdict step.** Before every effect, the trigger's or the
 //!   refusal's, ONE step takes a verdict, handed the trigger or the
 //!   refusal and its key exactly as the effect would be. On DELIVER the
-//!   effect is run; on SKIP the outputs the verdict carries are
+//!   effect is run; on SKIP the outputs the verdict carries, on a refusal its
+//!   one compensation or none, are
 //!   sent in place of the effect's, under their usual reaction ids. A verdict
 //!   that fails is the step's failure, tried again as an effect's is; one a reactor may not answer
 //!   ([`Reacting::judged`]) is the reactor's bug, INTERNAL
@@ -44,6 +45,7 @@ use angzarr_proto::v1::{
     component_descriptor, ComponentDescriptor, ComponentKind, EventBook, EventRef,
     ReactorDescriptor, RefusedCommand, Uuid,
 };
+use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::cpb::verdict_request::Cause;
 use angzarr_router::cpb::PolicyService;
@@ -192,9 +194,9 @@ impl Reacting {
     }
 
     /// The verdict on the refusal `req`, then its effect
-    /// (`ReactorService.HandleRefusal`) on DELIVER, or the verdict's
-    /// outputs on SKIP. Refused as an event is, if the command's stream or its
-    /// trigger's names an edition.
+    /// (`ReactorService.HandleRefusal`) on DELIVER, or on SKIP the compensation
+    /// that the verdict brings ([`skipped`]). Refused as an event is, if the
+    /// command's stream or its trigger's names an edition.
     async fn refused(
         &self,
         req: &RefusedCommand,
@@ -216,10 +218,23 @@ impl Reacting {
                 })
             }
             Some(outputs) => Ok(cpb::HandleRefusalResponse {
-                outputs,
+                compensation: skipped(outputs)
+                    .map_err(|()| verdict_invalid(&self.name, cpb::ReactorVerdict::Skip))?,
                 state: None,
             }),
         }
+    }
+}
+
+/// The compensation in `outputs`, a SKIP's on a refusal (reactors.md §5): none,
+/// or one fact, whose Cover is not read, for the coordinator addresses it. Any
+/// more is refused: a verdict brings what the callback may answer, and no more.
+fn skipped(outputs: Vec<cpb::Output>) -> Result<Option<Any>, ()> {
+    let mut outputs = outputs.into_iter().map(|output| output.body);
+    match (outputs.next(), outputs.next()) {
+        (None, _) => Ok(None),
+        (Some(Some(cpb::output::Body::Fact(fact))), None) => Ok(Some(fact)),
+        _ => Err(()),
     }
 }
 

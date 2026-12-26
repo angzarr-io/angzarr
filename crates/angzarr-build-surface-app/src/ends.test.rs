@@ -95,8 +95,8 @@ impl BuyInWalletPolicy for Forgetful {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        Ok(Outputs::new())
+    ) -> Result<Option<HoldLost>, Bug> {
+        Ok(None)
     }
 }
 
@@ -239,7 +239,7 @@ impl BuyInWalletPolicy for Settling {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+    ) -> Result<Option<HoldLost>, Bug> {
         Err(Bug::new("surface-untranslated"))
     }
 }

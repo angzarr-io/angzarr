@@ -22,7 +22,7 @@ impl LedgerAuditPolicy for DefaultLedgerAuditPolicy {
         _command: LedgerAuditPolicyCommand,
         _refusal: LedgerAuditPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {
+    ) -> Result<Option<Arrived>, Bug> {
         todo!()
     }
 }

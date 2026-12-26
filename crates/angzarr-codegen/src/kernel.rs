@@ -206,7 +206,7 @@ pub(crate) fn policy(
     events: &[TokenStream],
     refused: bool,
 ) -> TokenStream {
-    let m = markup();
+    let (root, m) = (root(), markup());
     let reactions = component.events.iter().zip(events).map(|(e, ty)| {
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
         quote! {
@@ -233,8 +233,8 @@ pub(crate) fn policy(
     });
     let callback = refused.then(|| {
         quote! {
-            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Bug> {
-                #m::refusal_answer(Self::refused(self, refused).map_err(#m::Bug::from))
+            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<::core::option::Option<#root::Any>, #m::Bug> {
+                Self::refused(self, refused).map_err(#m::Bug::from)
             }
         }
     });

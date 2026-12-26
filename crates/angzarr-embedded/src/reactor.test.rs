@@ -242,6 +242,7 @@ fn descriptor(name: &str, idempotent: bool) -> crate::v1::ComponentDescriptor {
                 sends: vec![<ledger::Record as prost::Name>::full_name()],
                 idempotent,
                 state: None,
+                shared_facts: Vec::new(),
             },
         )),
     }
@@ -925,6 +926,43 @@ fn what_names_an_edition_is_refused_before_the_reactor_sees_it() {
         }
     }
     assert_eq!(booker.seen(), [], "neither asked nor run");
+}
+
+/// Why (reactors.md section 5): a SKIP on a refusal stands in for what the
+/// callback would have answered, one compensation or none, so it may bring no
+/// more: a second fact could be lost to a crash after the first, and a command
+/// could be refused in turn. More is the reactor's bug, and the effect does not
+/// run.
+#[test]
+fn a_skip_on_a_refusal_brings_one_compensation_or_none() {
+    let paid = || crate::toys::AccountFact::PaymentReceived(1).to_any();
+    let fact = || angzarr_router::policy::fact(None, paid());
+    let command = || angzarr_router::policy::command(account().root, paid());
+    let answered = |compensation| {
+        Ok(cpb::HandleRefusalResponse {
+            compensation,
+            state: None,
+        })
+    };
+    let invalid = || Err("ANGZARR_REASON_REACTOR_VERDICT_INVALID".to_string());
+    for (outputs, expected) in [
+        (vec![], answered(None)),
+        (vec![fact()], answered(Some(paid()))),
+        (vec![fact(), fact()], invalid()),
+        (vec![command()], invalid()),
+        (vec![cpb::Output::default()], invalid()),
+    ] {
+        let brought = outputs.clone();
+        let booker = Booker::new(move |_| Ok(verdict(cpb::ReactorVerdict::Skip, brought.clone())));
+        let effects = Arc::new(booker.clone());
+        let (reacting, _) =
+            crate::reactor::Reacting::new(descriptor(BOOKER, false), effects, false).unwrap();
+        let refused = crate::v1::RefusedCommand::default();
+        let told = cpb::PolicyService::handle_refusal(&reacting, &refused, Deadline::NONE);
+        let told = crate::testing::block_on_ready(told).map_err(|error| error.key);
+        assert_eq!(told, expected, "{outputs:?}");
+        assert_eq!(booker.seen(), [Seen::Asked(None, None)], "no effect run");
+    }
 }
 
 /// Why (Editions, "Built now"; ruling 417): a store that still holds a trial's

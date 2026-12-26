@@ -14,8 +14,8 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::Yielding;
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::deletes::{deletes, is_gone};
-use crate::tests::policies::{last_policy, reaction, reacts, Header};
-use crate::tests::policy::{bare, locked, Arm, Reaction, Root, Script, Translation};
+use crate::tests::policies::{also_sends, last_policy, reaction, reacts, Header};
+use crate::tests::policy::{bare, locked, Reaction, Root, Script, Translation};
 use crate::tests::policy_facts::{reached, the_events_letter};
 use crate::tests::world::{root, Coordinator, Remote};
 
@@ -63,17 +63,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^its refusal callback answers with a RecordOpenAccount fact for "office"$"#,
-        |w, _| {
-            w.business("office").declare_fact("RecordOpenAccount");
-            let account = Root::Named(ACCOUNT.to_string());
-            let fact = Reaction {
-                arm: Arm::Fact,
-                ..reaction(EXPIRED, "office", "RecordOpenAccount", account)
-            };
-            let mut script = script(w);
-            script.also_sends = vec![("office".to_string(), "RecordOpenAccount".to_string())];
-            script.translation = Some(Translation::Outputs(vec![fact]));
+        r"^its refusal callback compensates with a (\w+) fact$",
+        |w, c| {
+            let name = last_policy(w).name;
+            also_sends(w, &name, "customer", c.text(0));
+            script(w).translation = Some(Translation::Fact(c.arg(0)));
             done()
         },
     ),
@@ -151,12 +145,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2292
     then(
-        r#"^"(\w+)" is handed the refusal, "office" records the fact, and then customer "cust-1" is deleted$"#,
+        r#"^"(\w+)" is handed the refusal, customer "cust-1" records the fact, and then customer "cust-1" is deleted$"#,
         |w, _| {
             assert_eq!(script(w).refusals.len(), 1);
-            let office = w.cover("office", ACCOUNT);
-            assert_eq!(w.pages(&office).len(), 1, "the fact");
-            goes_before(w, &office, &customer(w));
+            let customer = customer(w);
+            fact_goes_before_the_delete(w, &customer);
             assert_eq!(closed(w), 0);
             done()
         },
@@ -266,7 +259,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^once "inventory" can be reached and the dead letter is put back, "inventory" "([\w-]+)" is deleted, "\w+" is handed (\w+), and the dead letter has left the DLQ$"#,
+        r#"^once "inventory" can be reached and the dead letter is put back, "inventory" "([\w-]+)" is deleted, the dead letter has left the DLQ, and "\w+" is handed (\w+) once order "([\w-]+)" has its next event$"#,
         |w, c| {
             Box::pin(async move {
                 let back = w.remotes.remove("inventory").expect("away").away(None);
@@ -278,8 +271,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     matches!(&left[..], [mark] if tombstone::is(mark)),
                     "{left:?}"
                 );
-                assert!(was_handed(w, c.text(1)));
                 assert_eq!(w.letters(), []);
+                assert!(!was_handed(w, c.text(1)));
+                let order = w.cover("order", c.text(2));
+                w.record(&order, "OrderShipped", None).await;
+                assert!(was_handed(w, c.text(1)));
             })
         },
     ),
@@ -400,6 +396,18 @@ fn closed_then_deleted(w: &Coordinator, stream: &Cover) {
     assert!(is_gone(w, stream), "{stream:?}");
     goes_before(w, &w.cover("billing", ACCOUNT), stream);
     assert_eq!(w.letters(), []);
+}
+
+/// The compensation is the event of `stream` after the one that its handler
+/// answered with a delete, and the delete stands after it.
+fn fact_goes_before_the_delete(w: &mut Coordinator, stream: &Cover) {
+    let recorded = w.business("customer").delivered();
+    let facts = recorded.iter().filter(|one| one.is_fact());
+    assert_eq!(facts.count(), 1, "{recorded:?}");
+    let mark = w.pages(stream).pop().expect("the mark");
+    assert!(tombstone::is(&mark), "{mark:?}");
+    // After the event the scenario's Given wrote, its own, and the fact.
+    assert_eq!(mark.plain_sequence(), 3);
 }
 
 /// `first`'s one write came before the last of `then`, its delete.

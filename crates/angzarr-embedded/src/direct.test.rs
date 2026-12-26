@@ -232,8 +232,8 @@ fn aggregate(aggregate: &str) -> ComponentDescriptor {
 type Reacts = Box<dyn Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync>;
 /// A message of a value, to a stream of an aggregate.
 type Message = fn(&str, u128, u64) -> cpb::Output;
-/// What it makes of a command that came back.
-type Refused = Box<dyn Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync>;
+/// What it compensates a command that came back with.
+type Refused = Box<dyn Fn(&RefusedCommand) -> Option<Any> + Send + Sync>;
 
 /// A policy that answers as a test says, and keeps the value of each event it
 /// was asked for.
@@ -289,7 +289,7 @@ impl Rule {
             of: vec![of.to_string()],
             sends: types.concat(),
             reacts: Box::new(reacts),
-            refused: Box::new(|_| Vec::new()),
+            refused: Box::new(|_| None),
             asked: Shared::default(),
             fails: Shared::default(),
             fails_told: Shared::default(),
@@ -353,18 +353,17 @@ impl Rule {
 
     /// What it makes of a command that came back.
     fn told(&self, refused: &RefusedCommand) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        let (_, page) = page_of(refused.trigger.as_ref());
-        let outputs = (self.refused)(refused);
+        let compensation = (self.refused)(refused);
         Fails::next(&self.fails_told)?;
         Ok(cpb::HandleRefusalResponse {
-            outputs: caused_by(outputs, page.sequence.unwrap_or_default()),
+            compensation,
             state: None,
         })
     }
 
     pub(super) fn refused(
         self,
-        refused: impl Fn(&RefusedCommand) -> Vec<cpb::Output> + Send + Sync + 'static,
+        refused: impl Fn(&RefusedCommand) -> Option<Any> + Send + Sync + 'static,
     ) -> Rule {
         Rule {
             refused: Box::new(refused),
@@ -482,6 +481,11 @@ pub(super) fn closes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
 /// The fact `Note` of `value` to `aggregate`'s stream `n`.
 pub(super) fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     fact(Some(root(n)), message(aggregate, "Note", value))
+}
+
+/// A compensation with the order's fact `Note` of `value`.
+pub(super) fn noted(value: u64) -> Option<Any> {
+    Some(message("order", "Note", value))
 }
 
 /// The delete of `stream`, as [`Outputs::delete`](crate::Outputs::delete)
@@ -773,7 +777,7 @@ async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
         10 => vec![does("stock", 7, value)],
         _ => Vec::new(),
     });
-    let rule = rule.refused(|_| vec![notes("order", 1, 99)]);
+    let rule = rule.refused(|_| noted(99));
     let world = World::of([rule]);
     let live = world.started().await;
     let order = cover("order", 1);
@@ -828,48 +832,39 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
     assert_eq!(world.stands_at(1), 2);
 }
 
-/// Why (C-1495, ruling 409): what a refusal callback answers can be cut off
-/// halfway too. Its event is handed again and the command refused again, and
-/// what landed the first time must be known by its id: a callback's answer sent
-/// twice would release a hold twice, and one lost would never release it.
+/// Why (C-1495, ruling 409): a process can stop with a refusal compensated and
+/// the event's next message not sent. Its event is handed again and the command
+/// refused again, and the compensation must be known by its id: one recorded
+/// twice would release a hold twice.
 #[tokio::test(start_paused = true)]
-async fn after_a_crash_amid_a_refusals_answer_everything_stands_once() {
+async fn after_a_crash_behind_a_compensation_everything_stands_once() {
     let rule = || {
         let rule = Rule::new((POLICY, "order"), |value, _| match value {
-            10 => vec![does("stock", 7, value)],
+            10 => vec![does("stock", 7, value), notes("stock", 9, value)],
             _ => Vec::new(),
         });
-        rule.refused(|_| {
-            vec![
-                does("stock", 7, 5),
-                notes("stock", 8, 98),
-                notes("stock", 9, 99),
-                notes("stock", 8, 97),
-            ]
-        })
+        rule.refused(|_| noted(99))
     };
     for (kind, rule) in [("policy", rule()), ("reactor", rule().reactor())] {
         let world = World::of([rule]);
         // The event's own command is refused each time it is sent.
-        let first_told = [Does::Refuses, Does::Takes, Does::Refuses];
-        world.desk.answers(&cover("stock", 7), first_told);
+        world.desk.answers(&cover("stock", 7), [Does::Refuses; 2]);
         world.desk.answers(&cover("stock", 9), [Does::Hangs]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
         let waited = tokio::time::timeout(HOUR, live.handlers.quiet()).await;
-        waited.expect_err("the third message is on its way");
-        assert_eq!(world.recorded("stock", 7), [5], "{kind}");
-        assert_eq!(world.recorded("stock", 8), [98], "{kind}");
+        waited.expect_err("the second message is on its way");
+        assert_eq!(world.recorded("order", 1), [10, 99], "{kind}");
         assert_eq!(world.stands_at(1), 0, "{kind}: not handled");
         live.crash().await;
 
         let live = world.started().await;
         world.records("order", 1, 11).await;
         live.quiet().await;
-        assert_eq!(world.recorded("stock", 7), [5], "{kind}");
-        assert_eq!(world.recorded("stock", 8), [98, 97], "{kind}");
-        assert_eq!(world.recorded("stock", 9), [99], "{kind}");
-        assert_eq!(world.stands_at(1), 2, "{kind}");
+        assert_eq!(world.recorded("stock", 7), [], "{kind}");
+        assert_eq!(world.recorded("stock", 9), [10], "{kind}");
+        assert_eq!(world.recorded("order", 1), [10, 99, 11], "{kind}");
+        assert_eq!(world.stands_at(1), 3, "{kind}");
     }
 }
 
@@ -1035,75 +1030,22 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
     }
 }
 
-// ----------------------------------------------------- refused for ever
-
-/// How often the target refuses: enough to exhaust a stack that grew with each.
-const REFUSALS: u64 = 5_000;
-
-/// Why (policies.md section 4): a handler may answer a refusal with
-/// another command, and that one's too, with no limit. If each were a call
-/// within the one before, a target that keeps refusing would end the process.
-#[tokio::test(start_paused = true)]
-async fn a_refusal_is_told_each_time_and_exhausts_no_stack() {
-    let told = Shared::<Vec<u64>>::default();
-    let heard = Arc::clone(&told);
-    let rule = Rule::new((POLICY, "order"), |_, _| vec![does("stock", 7, REFUSALS)]);
-    let rule = rule.refused(move |refused| {
-        let value = refused_value(refused);
-        heard.lock().unwrap().push(value);
-        vec![does("stock", 7, value - 1)]
-    });
-    let world = World::of([rule]);
-    let refuses = std::iter::repeat_n(Does::Refuses, REFUSALS as usize);
-    world.desk.answers(&cover("stock", 7), refuses);
-    let live = world.started().await;
-    world.records("order", 1, 10).await;
-    live.quiet().await;
-    let every: Vec<u64> = (1..=REFUSALS).rev().collect();
-    assert_eq!(*told.lock().unwrap(), every);
-    assert_eq!(world.recorded("stock", 7), [0]);
-    assert_eq!(world.stands_at(1), 1);
-}
-
-/// The value of the refused command.
-fn refused_value(refused: &RefusedCommand) -> u64 {
-    let page = refused.command.as_ref().and_then(|book| book.page.as_ref());
-    let payload = page.and_then(|page| page.payload.as_ref());
-    value_of(payload.expect("a payload"))
-}
-
 // ---------------------------------------------------------------- the stop
 
 /// Why (bus-design "An orderly stop"): the host allows a stop so
-/// much time and then ends. A target that never answers, or one that refuses
-/// each command that a handler answers its refusal with, would keep the process
+/// much time and then ends. A target that never answers would keep the process
 /// up for ever.
 /// The step is cut off: its event is not handled, and its messages have the
 /// same ids the next time.
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_in_time_whatever_the_target_does() {
-    let again = || {
-        Rule::new((POLICY, "order"), |_, _| vec![does("stock", 7, 10)])
-            .refused(|_| vec![does("stock", 7, 10)])
-    };
-    let refuses = vec![Does::Refuses; 10_000];
-    for (rule, does) in [(noting(), vec![Does::Hangs]), (again(), refuses)] {
-        let world = World::of([rule]);
-        let first = does[0];
-        world.desk.answers(&cover("stock", 7), does);
-        let live = world.started().await;
-        world.records("order", 1, 10).await;
-        let stopping = live.handlers.shutdown(HOUR);
-        // A policy that is told of a refusal at once, again and again, leaves no
-        // task waiting, and the clock stands: it is moved here.
-        let passing = async {
-            tokio::task::yield_now().await;
-            tokio::time::advance(HOUR).await;
-        };
-        tokio::join!(stopping, passing);
-        assert_eq!(world.stands_at(1), 0, "{first:?}");
-        assert_eq!(world.recorded("stock", 7), [], "{first:?}");
-    }
+    let world = World::of([noting()]);
+    world.desk.answers(&cover("stock", 7), [Does::Hangs]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.handlers.shutdown(HOUR).await;
+    assert_eq!(world.stands_at(1), 0);
+    assert_eq!(world.recorded("stock", 7), []);
 }
 
 // ------------------------------------------------------------ there and back

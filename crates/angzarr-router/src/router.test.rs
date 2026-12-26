@@ -16,8 +16,8 @@ use crate::rebuild::Rebuilder;
 use crate::router::{Router, RouterBuilder};
 use crate::send::BoxFuture;
 use crate::test_support::{
-    accepted, command_page, event_page, fact_page, facts_of, fresh_rebuilder, now, uuid_of,
-    LedgerState, TestState,
+    accepted, command_page, event_page, fact_page, fresh_rebuilder, now, uuid_of, LedgerState,
+    TestState,
 };
 use crate::type_url;
 use crate::Deadline;
@@ -451,10 +451,7 @@ impl PolicyService for Relay {
                 .unwrap_or_default();
             Ok(cpb::HandleRefusalResponse {
                 state: None,
-                outputs: vec![policy::fact(
-                    None,
-                    any_of_type(&format!("relayed{refused}")),
-                )],
+                compensation: Some(any_of_type(&format!("relayed{refused}"))),
             })
         })
     }
@@ -488,31 +485,25 @@ fn a_hand_written_policy_answers_through_its_services_trait() {
         [reserve()]
     );
     assert_eq!(
-        facts_of(
-            now(PolicyService::handle_refusal(
-                &boxed,
-                &reserve_refused(),
-                Deadline::NONE
-            ))
-            .expect("answered")
-        ),
-        [any_of_type("relayed/test.Reserve")]
+        now(PolicyService::handle_refusal(
+            &boxed,
+            &reserve_refused(),
+            Deadline::NONE
+        ))
+        .expect("answered")
+        .compensation,
+        Some(any_of_type("relayed/test.Reserve"))
     );
 }
 
 // A PolicyDispatch through the trait: its outputs, and its one refusal
-// callback's payload.
+// callback's compensation.
 #[test]
 fn a_policy_dispatch_answers_through_its_services_trait() {
     let dispatch = PolicyDispatch::new("s")
         .sending(["test.Reserve"])
         .on_event("order", "test.Created", |_, _| Ok(vec![reserve()]))
-        .on_refused(|_, _, _| {
-            Ok(vec![crate::policy::fact(
-                None,
-                any_of_type("test.ReserveFailed"),
-            )])
-        });
+        .on_refused(|_, _, _| Ok(Some(any_of_type("test.ReserveFailed"))));
     let policy: &dyn PolicyService = &dispatch;
     assert_eq!(
         now(PolicyService::react(
@@ -525,27 +516,25 @@ fn a_policy_dispatch_answers_through_its_services_trait() {
         policy::caused_by(vec![reserve()], pb::Sequence::at(0))
     );
     assert_eq!(
-        facts_of(
-            now(PolicyService::handle_refusal(
-                policy,
-                &reserve_refused(),
-                Deadline::NONE
-            ))
-            .expect("translated")
-        ),
-        [any_of_type("test.ReserveFailed")]
+        now(PolicyService::handle_refusal(
+            policy,
+            &reserve_refused(),
+            Deadline::NONE
+        ))
+        .expect("translated")
+        .compensation,
+        Some(any_of_type("test.ReserveFailed"))
     );
     let boxed: Box<dyn PolicyService> = Box::new(dispatch);
     assert_eq!(
-        facts_of(
-            now(PolicyService::handle_refusal(
-                &boxed,
-                &reserve_refused(),
-                Deadline::NONE
-            ))
-            .expect("translated")
-        ),
-        [any_of_type("test.ReserveFailed")]
+        now(PolicyService::handle_refusal(
+            &boxed,
+            &reserve_refused(),
+            Deadline::NONE
+        ))
+        .expect("translated")
+        .compensation,
+        Some(any_of_type("test.ReserveFailed"))
     );
 }
 

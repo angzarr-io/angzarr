@@ -54,8 +54,7 @@
 //!   [`type_url_of`], [`decode_message`]); running an aggregate's handler as
 //!   one decision ([`run_command`], [`run_fact`];
 //!   an AGGREGATE_HANDLES command's handler through [`windowed`]);
-//!   a policy's answers ([`policy_answer`], [`refusal_answer`]); a
-//!   projector's run ([`projecting`]); a state's descriptor
+//!   a policy's answers ([`policy_answer`]); a projector's run ([`projecting`]); a state's descriptor
 //!   ([`state_descriptor`]); and its snapshot as its anchor's wire type
 //!   ([`snapshot_wire`], [`restore_wire`]).
 //!
@@ -620,8 +619,7 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
 
 /// One output of a policy's answer as the router carries it (decision
-/// 14.78): a root, and a payload in the arm its type declares. What a
-/// refusal callback answers a list of ([`refusal_answer`]).
+/// 14.78): a root, and a payload in the arm its type declares.
 pub use angzarr_router::cpb::Output;
 
 /// What a generated policy's reaction answers, and what generated code
@@ -1550,19 +1548,6 @@ where
     handler(state, fact, &ctx)
 }
 
-/// A HandleRefusal callback's answer as [`Policy::on_refused`] returns it
-/// (decision 14.140): its outputs, each in the arm its type declares with
-/// the root of its stream, possibly none; or its error as a [`Bug`]
-/// ([`IntoBug`]), retried first when it is retryable, or a root
-/// field that names no stream ([`RootError`]). The kernel addresses
-/// each to the aggregate its type's declaration names and checks it
-/// against the policy's `sends`.
-pub fn refusal_answer<M, E: IntoBug>(
-    answer: Result<Outputs<M>, E>,
-) -> Result<Vec<cpb::Output>, Bug> {
-    (answer.map_err(IntoBug::into_bug)?.into_outputs()).map_err(IntoBug::into_bug)
-}
-
 /// A policy's event handler's answer as [`Policy::on_event`] returns it:
 /// its outputs, as handled (`Some`); or its error as a [`Bug`]
 /// ([`IntoBug`]), retried first when it is retryable, or a root
@@ -1570,7 +1555,9 @@ pub fn refusal_answer<M, E: IntoBug>(
 pub fn policy_answer<M, E: IntoBug>(
     answer: Result<Outputs<M>, E>,
 ) -> Result<Option<Vec<cpb::Output>>, Bug> {
-    refusal_answer(answer).map(Some)
+    (answer.map_err(IntoBug::into_bug)?.into_outputs())
+        .map(Some)
+        .map_err(IntoBug::into_bug)
 }
 
 /// A projector handler's run, boxed as [`AsyncProjector::project`]

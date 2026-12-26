@@ -1184,6 +1184,7 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
         pb::ComponentKind::Policy => Kind::Policy(pb::PolicyDescriptor {
             input_aggregates: vec!["order".to_string()],
             sends: Vec::new(),
+            shared_facts: Vec::new(),
         }),
         pb::ComponentKind::Projector => Kind::Projector(pb::ProjectorDescriptor {
             input_aggregates: vec!["order".to_string()],

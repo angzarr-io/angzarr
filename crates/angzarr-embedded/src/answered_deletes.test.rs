@@ -11,7 +11,7 @@ use angzarr_proto_transport_distributed::v1::{
     EndStreamRequest, EndStreamResponse, MovedOn, NoSuchStream, StreamAdminService,
 };
 
-use super::direct_tests::{deletes, does, notes, Does, Rule, World, GONE, POLICY};
+use super::direct_tests::{deletes, does, noted, notes, Does, Rule, World, GONE, POLICY};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use crate::angzarr_router::Deadline;
@@ -61,24 +61,28 @@ async fn a_delete_goes_after_all_else_of_the_answer_and_names_its_event() {
             notes("stock", 8, 2),
         ]
     });
-    let world = World::of([rule.refused(|_| vec![notes("stock", 9, 3)])]);
+    let world = World::of([rule.refused(|_| noted(99))]);
     world.desk.answers(&stock, [Does::Refuses]);
     let desk = Arc::clone(&world.desk);
     let before = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&before);
     world.store.before(At::Purge, move |_| {
-        let reached = |n| desk.reached(&cover("stock", n)).len();
-        seen.lock()
-            .unwrap()
-            .extend([reached(7), reached(8), reached(9)]);
+        let reached = |of, n| desk.reached(&cover(of, n)).len();
+        let all = [
+            reached("stock", 7),
+            reached("stock", 8),
+            reached("order", 1),
+        ];
+        seen.lock().unwrap().extend(all);
     });
     let live = world.started().await;
     world.records("order", 1, 10).await;
     let event = held(&world, &order).remove(0);
     live.quiet().await;
-    assert_eq!(*before.lock().unwrap(), [1, 1, 1], "all else was sent");
+    // The order's own: its event, and the compensation.
+    assert_eq!(*before.lock().unwrap(), [1, 1, 2], "all else was sent");
     assert_eq!(world.asked(POLICY), [10, GONE]);
-    assert_eq!(world.stands_at(1), 2);
+    assert_eq!(world.stands_at(1), 3);
     assert_eq!(world.letters(), []);
 
     let [mark] = &held(&world, &order)[..] else {
@@ -314,8 +318,8 @@ async fn an_answer_to_an_event_deleted_meanwhile_is_sent_and_nothing_of_it_saved
     }
 }
 
-/// Why (C-2298, ruling 465): only the handler knows what a refusal means, and what
-/// it answers may be for other streams. The fact for the deleted one records
+/// Why (C-2298, ruling 465): only the handler knows what a refusal means, a
+/// reactor's act outside among it. Its fact for the deleted stream records
 /// nothing and is no failure: a letter could never be handled.
 #[tokio::test(start_paused = true)]
 async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
@@ -327,13 +331,13 @@ async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
         let made = move |rule: Rule| {
             rule.refused(move |_| {
                 *count.lock().unwrap() += 1;
-                vec![notes("order", 1, 98), notes("stock", 9, 99)]
+                noted(98)
             })
         };
         let answers = || vec![does("stock", 6, 1)];
         let (world, stood) = overtaken((Overtaken::Heard, reactor), made, answers).await;
         assert_eq!(*told.lock().unwrap(), 1);
-        assert_eq!(world.recorded("stock", 9), [99]);
+        assert_eq!(world.recorded("order", 1), [GONE]);
         assert_eq!(stood, [0, 0], "nothing saved, reactor: {reactor}");
         assert_eq!(logged.of(crate::log::FACT).len(), 1);
     }

@@ -291,6 +291,7 @@ fn policy_descriptor(name: &str) -> ComponentDescriptor {
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec![Tallies::NAME.to_string()],
             sends: Vec::new(),
+            shared_facts: Vec::new(),
         })),
     }
 }

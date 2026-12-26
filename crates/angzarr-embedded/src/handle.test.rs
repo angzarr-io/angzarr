@@ -1476,12 +1476,9 @@ impl crate::Policy for AnsweringBookkeeping {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
+    ) -> Result<Option<crate::Any>, crate::markup::Bug> {
         self.0.lock().unwrap().push(refused.clone());
-        Ok(vec![crate::angzarr_router::policy::fact(
-            Some(refused.source_root()),
-            crate::toys::AccountFact::PaymentReceived(0).to_any(),
-        )])
+        Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any()))
     }
 }
 
@@ -1510,7 +1507,7 @@ impl crate::Policy for UnansweringBookkeeping {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
+    ) -> Result<Option<crate::Any>, crate::markup::Bug> {
         let trigger = (refused.trigger().sequence.as_ref()).map_or(0, |s| s.sequence);
         let unanswerable = crate::markup::Report::new("toy-unanswerable-refusal");
         Err(crate::markup::IntoBug::into_bug(
@@ -2203,13 +2200,13 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
 }
 
 /// What an [`Unchecked`] policy's HandleRefusal answers.
-type Translated = fn(&angzarr_router::pb::RefusedCommand) -> Result<cpb::ReactResponse, CodedError>;
+type Translated = fn(&angzarr_router::pb::RefusedCommand) -> Result<Option<crate::Any>, CodedError>;
 
 /// A policy of the account's events, behind a router that checks nothing:
 /// it answers whatever `answer` builds for the triggering event, as a
 /// remote policy's business code might (decision 14.42), and translates a
-/// refusal as `translated` says; each output caused by the page it names,
-/// else the trigger's first ([`caused_by_first`]).
+/// refusal as `translated` says; each of its outputs caused by the page it
+/// names, else the trigger's first ([`caused_by_first`]).
 struct Unchecked {
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
     translated: Translated,
@@ -2249,11 +2246,9 @@ impl crate::angzarr_router::cpb::PolicyService for Unchecked {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
         Box::pin(async move {
-            let trigger = request.trigger.clone().unwrap_or_default();
-            let answer = (self.translated)(request)?;
             Ok(cpb::HandleRefusalResponse {
                 state: None,
-                outputs: caused_by_first(&trigger, answer.outputs),
+                compensation: (self.translated)(request)?,
             })
         })
     }
@@ -2383,68 +2378,6 @@ fn a_policys_output_of_another_event_refuses_its_whole_answer() {
 
 /// The cause of the bug of an output naming another event.
 const OF_ANOTHER: &str = "angzarr-embedded-output-of-another-event";
-
-/// A refusal callback's output names the triggering event as React's does
-/// (decision 14.141): one naming another is the policy's bug, nothing of the
-/// answer delivered, the trigger dead-lettered.
-#[test]
-fn a_refusal_callbacks_output_of_another_event_is_the_policys_bug() {
-    let mut registry = registry();
-    registry
-        .component_policy(Unchecked {
-            answer: |_| {
-                vec![crate::angzarr_router::policy::command(
-                    Some(ledger_root()),
-                    crate::pack(&ledger::Record {
-                        source_sequence: 0,
-                        cents: LEDGER_LIMIT + 1,
-                    }),
-                )]
-            },
-            translated: |_| {
-                let fact = crate::angzarr_router::policy::fact(
-                    cover("account", 1).root,
-                    crate::toys::AccountFact::PaymentReceived(0).to_any(),
-                );
-                Ok(cpb::ReactResponse {
-                    outputs: crate::angzarr_router::policy::caused_by(
-                        vec![fact],
-                        crate::v1::Sequence::at(9),
-                    ),
-                })
-            },
-        })
-        .unwrap();
-    let registry = Arc::new(registry);
-    let store = MemoryStore::new();
-    let reports = crate::toys::Reports::new();
-    let failure = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
-        .told(reports.told())
-        .handle::<Account, _>(
-            &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
-            &at(30),
-        )
-        .ready();
-    let failed = reported(failure, &reports, "unchecked");
-    assert_eq!(
-        failed.status,
-        Some(angzarr_proto::google::rpc::Code::Internal),
-        "the policy's bug: {failed:?}"
-    );
-    let letter = one_letter(&store);
-    let crate::Why::Reason(reason) = &letter.latest.why else {
-        panic!("a reason: {letter:?}");
-    };
-    let flat: std::collections::BTreeMap<_, _> = reason.flat_args().into_iter().collect();
-    assert_eq!(flat["cause"], OF_ANOTHER);
-    assert_eq!(letter.event.plain_sequence(), 0, "its trigger's");
-    assert_eq!(
-        pages(&store, &cover("account", 1)).len(),
-        1,
-        "the opening alone"
-    );
-}
 
 /// The kernel, not the router, checks a policy's answer (decision 14.42):
 /// an output with no root (or one not 16 bytes) refuses the whole answer
@@ -3070,13 +3003,12 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
     }
 }
 
-/// A refusal callback answers as React does (decision 14.140), so its
-/// outputs are held to the policy's sends as React's are: an output of a
-/// type the sends do not list is the policy's bug, INTERNAL
-/// ANGZARR_REASON_UNDECLARED_OUTPUT, nothing of the answer delivered, the
-/// trigger dead-lettered.
+/// A refusal's compensation is held to the policy's sends as React's outputs
+/// are: one of a type the sends do not list is the policy's bug, INTERNAL
+/// ANGZARR_REASON_UNDECLARED_OUTPUT, nothing recorded, the trigger
+/// dead-lettered.
 #[test]
-fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
+fn an_undeclared_compensation_is_the_policys_bug() {
     let mut registry = registry();
     registry
         .component_policy(Unchecked {
@@ -3095,12 +3027,7 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
                     source_sequence: 0,
                     cents: 1,
                 });
-                Ok(cpb::ReactResponse {
-                    outputs: vec![crate::angzarr_router::policy::fact(
-                        cover("account", 1).root,
-                        undeclared,
-                    )],
-                })
+                Ok(Some(undeclared))
             },
         })
         .unwrap();
@@ -3166,14 +3093,7 @@ fn a_refusal_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
                     }),
                 )]
             },
-            translated: |_| {
-                Ok(cpb::ReactResponse {
-                    outputs: vec![crate::angzarr_router::policy::fact(
-                        cover("account", 1).root,
-                        crate::toys::AccountFact::PaymentReceived(0).to_any(),
-                    )],
-                })
-            },
+            translated: |_| Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any())),
         })
         .unwrap();
     let registry = Arc::new(registry);
