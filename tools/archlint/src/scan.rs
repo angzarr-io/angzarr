@@ -32,6 +32,8 @@ struct ModuleInfo {
     root: String,
     children: BTreeSet<String>,
     aliases: BTreeMap<String, Vec<String>>,
+    /// What it imports whole, by `use ..::*`.
+    globs: Vec<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -324,6 +326,9 @@ impl Scanner {
         let line = u.use_token.span.start().line;
         let mut leaves = Vec::new();
         flatten_use(&u.tree, Vec::new(), &mut leaves);
+        if let Some(info) = self.modules.get_mut(&ctx.module) {
+            globs(&u.tree, Vec::new(), &mut info.globs);
+        }
         for (segs, alias) in leaves {
             if let (Some(alias), Some(info)) = (alias, self.modules.get_mut(&ctx.module)) {
                 info.aliases.insert(alias, segs.clone());
@@ -372,9 +377,40 @@ impl Scanner {
                 return self.continue_from(target, rest, home, depth);
             }
             name if is_crate(name) => return self.enter_crate(first, rest, home, depth),
+            name if depth < ALIAS_DEPTH => {
+                let from = self.globbed(module, name, home, depth + 1)?;
+                return self.resolve(&from, segs, false, home, depth + 1);
+            }
             _ => return None,
         };
         Some(self.walk(start, rest, home, depth))
+    }
+
+    /// The module of the crate `home` that has `name`, a child or an alias, and
+    /// that `module` imports whole, by a glob or through several; each is
+    /// looked at once, as two may import each other.
+    fn globbed(&self, module: &str, name: &str, home: &str, depth: usize) -> Option<String> {
+        let mut met = vec![module.to_string()];
+        let mut at = 0;
+        // What a glob names is seldom a glob's own (an enum's variants): looked
+        // for as deep as an alias, several in one module would never end.
+        let depth = depth.max(ALIAS_DEPTH - 1);
+        while let Some(info) = met.get(at).and_then(|module| self.modules.get(module)) {
+            for glob in &info.globs {
+                let from = self.resolve(&met[at], glob, false, home, depth);
+                let Some(from) = from.filter(|from| !met.contains(from)) else {
+                    continue;
+                };
+                let there = self.modules.get(&from).filter(|m| m.root == home);
+                if there.is_some_and(|m| m.children.contains(name) || m.aliases.contains_key(name))
+                {
+                    return Some(from);
+                }
+                met.extend(there.map(|_| from));
+            }
+            at += 1;
+        }
+        None
     }
 
     fn enter_crate(&self, name: &str, rest: &[String], home: &str, depth: usize) -> Option<String> {
@@ -638,6 +674,23 @@ fn flatten_use(tree: &UseTree, prefix: Vec<String>, out: &mut Vec<(Vec<String>, 
                 flatten_use(t, prefix.clone(), out);
             }
         }
+    }
+}
+
+/// What `tree`, below `prefix`, imports whole.
+fn globs(tree: &UseTree, mut prefix: Vec<String>, out: &mut Vec<Vec<String>>) {
+    match tree {
+        UseTree::Path(p) => {
+            prefix.push(p.ident.to_string());
+            globs(&p.tree, prefix, out);
+        }
+        UseTree::Group(g) => {
+            for tree in &g.items {
+                globs(tree, prefix.clone(), out);
+            }
+        }
+        UseTree::Glob(_) => out.push(prefix),
+        UseTree::Name(_) | UseTree::Rename(_) => {}
     }
 }
 

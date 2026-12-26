@@ -9,9 +9,10 @@
 #
 # The check sees names, not methods, and not what a name brings in: so what
 # only waits through a method (`Condvar`, std's channels), and an import of a
-# whole module that holds a clock (`std::time`, `std::thread`), are denied by
-# name. `std::time::Duration` and `std::thread::spawn` are imported or written
-# as themselves.
+# whole module that holds a clock (`std::time`, `std::thread`,
+# `uuid::timestamp`), are denied by name. `std::time::Duration`,
+# `std::thread::spawn` and `uuid::Timestamp` are imported or written as
+# themselves: an id made from a time that the host gave reads no clock.
 #
 # `SystemTime` is denied as a type too, and so are the names that hold it. Where
 # product code must one day name it alone (a file's time of change, a signature
@@ -24,6 +25,9 @@
 # - a clock or a timer reached through another crate than those named here, or
 #   through a macro's expansion;
 # - `use tokio::*` and `use uuid::*`, as every dependency on one is an edge to it;
+# - a name that a glob brings into a function alone, or that a path reaches in a
+#   module which has it by a glob (`crate::prelude::Uuid`, where that is
+#   `pub use crate::ids::*`): only a module's own globs are looked through;
 # - a call of another type's that takes a wait (`TcpStream`'s `connect_timeout`
 #   and `set_read_timeout`), and an `elapsed()` on an instant that something else made and handed over;
 # - code under a `cfg` that names `test` beside something else
@@ -61,7 +65,10 @@ deny = [
     "std::sync::mpsc::**",
     "tokio::time::**",
     "uuid::Uuid::now_*",
-    "uuid::Timestamp::**",
-    "uuid::timestamp::**",
-    "uuid::v1::**",
+    "uuid::NonNilUuid::now_*",
+    "uuid::Timestamp::now",
+    "uuid::timestamp",
+    "uuid::timestamp::Timestamp::now",
+    "uuid::v1",
+    "uuid::v1::Timestamp::now",
 ]
