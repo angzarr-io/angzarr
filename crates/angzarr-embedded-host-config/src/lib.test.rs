@@ -120,7 +120,7 @@ fn a_current_file_loads() {
             },
             store: StoreConfig {
                 snapshots: SnapshotsConfig {
-                    every: NonZeroU64::MIN,
+                    every: NonZeroU64::new(50).unwrap(),
                     aggregate: BTreeMap::from([(
                         "table".to_string(),
                         AggregateSnapshots {
@@ -169,7 +169,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             path: PathBuf::from("angzarr.db"),
             in_memory: false,
             snapshots: SnapshotsConfig {
-                every: NonZeroU64::MIN,
+                every: NonZeroU64::new(100).unwrap(),
                 aggregate: BTreeMap::new(),
             },
             wedged_write_factor: 3,

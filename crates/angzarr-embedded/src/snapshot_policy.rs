@@ -8,8 +8,8 @@
 //! - **Frequency**, per aggregate: a snapshot is written at a write's last
 //!   event once at least `every` events have been written since the
 //!   stream's stored snapshot (since its first event, for a stream that
-//!   has none that fits), whether or not the state cache is on. Every write
-//!   by default (`every` is 1); an aggregate may be given its own.
+//!   has none that fits), whether or not the state cache is on. `every`
+//!   is 100 by default; an aggregate may be given its own.
 //! - **Retention** is the newest only, the default and the store's one
 //!   policy: angzarr-ports' `SnapshotStore` keeps the snapshot written
 //!   last, each write replacing the one before.
@@ -28,7 +28,7 @@ use angzarr_proto::v1::Snapshot;
 
 /// The kernel's snapshot storage policy: how many events an aggregate's
 /// stream gains between the snapshots written of it, by aggregate, with one
-/// for every aggregate not named. The default writes one at every write.
+/// for every aggregate not named. The default is every 100 events.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotPolicy {
     every: NonZeroU64,
@@ -57,19 +57,11 @@ impl<'a> StepState<'a> {
 
 impl Default for SnapshotPolicy {
     fn default() -> Self {
-        SnapshotPolicy::every_write()
+        const { SnapshotPolicy::every(NonZeroU64::new(100).unwrap()) }
     }
 }
 
 impl SnapshotPolicy {
-    /// A snapshot at every write, of every aggregate: the default.
-    pub const fn every_write() -> SnapshotPolicy {
-        SnapshotPolicy {
-            every: NonZeroU64::MIN,
-            aggregates: BTreeMap::new(),
-        }
-    }
-
     /// A snapshot of every aggregate's stream once it has gained `events`
     /// events since its last.
     pub const fn every(events: NonZeroU64) -> SnapshotPolicy {

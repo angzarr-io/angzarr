@@ -1407,7 +1407,9 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     let mut registry = registry();
     registry.declared_policy(SweepNine).unwrap();
     let registry = Arc::new(registry);
-    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).snapshot_policy(crate::toys::each_write()),
+    ));
     let store = Recording::default();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     kernel
@@ -3215,10 +3217,13 @@ fn a_step_folds_its_stream_once() {
     use crate::toys::APPLIED;
     let registry = Arc::new(registry());
     let store = MemoryStore::new();
-    opened(&store, &registry, 1, 5);
+    let kernel = crate::toys::snapshotting(&registry);
+    crate::toys::opened_by(&kernel, &store, 1, 5);
     let folds = |n: u128| {
         APPLIED.with(|applied| applied.set(0));
-        crate::toys::handle::<Account>(&store, &registry, deposit(n, 1), &at(20)).unwrap();
+        let sampled = at(20);
+        let handled = kernel.handle::<Account, _>(&store, deposit(n, 1), &sampled);
+        handled.ready().unwrap();
         APPLIED.with(std::cell::Cell::get)
     };
     // Loaded from the snapshot the last step wrote, the router folds the

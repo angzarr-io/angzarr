@@ -1803,6 +1803,18 @@ pub fn handle<D: Aggregate>(
     kernel.handle::<D, _>(store, book, sampled).ready()
 }
 
+/// The kernel that [`handle`] runs, a snapshot stored at each write.
+pub fn snapshotting(registry: &Arc<Registry>) -> crate::testing::Attended {
+    let settings =
+        (Settings::new(registry.clone()).on_retryable(no_retries())).snapshot_policy(each_write());
+    crate::testing::Attended::new(crate::Kernel::new(settings))
+}
+
+/// A snapshot at each write, of every aggregate.
+pub fn each_write() -> crate::SnapshotPolicy {
+    crate::SnapshotPolicy::every(std::num::NonZeroU64::MIN)
+}
+
 /// Record `book` through the kernel over `store`, as [`handle`] handles a
 /// command.
 pub fn record<D: Aggregate>(
@@ -1978,20 +1990,18 @@ pub fn payloads<E: Payload>(books: &[crate::v1::EventBook]) -> Vec<E> {
 /// An open account `n` holding `cents`, through the kernel: commands 1 and
 /// 2 (open, then deposit) at seconds 10 and 11.
 pub fn opened(store: &impl Fed, registry: &Arc<Registry>, n: u128, cents: i64) {
-    handle::<Account>(
-        store,
-        registry,
-        command(cover("account", n), AccountCmd::Open.to_any()).id(1),
-        &at(10),
-    )
-    .unwrap();
-    handle::<Account>(
-        store,
-        registry,
-        command(cover("account", n), AccountCmd::Deposit(cents).to_any()).id(2),
-        &at(11),
-    )
-    .unwrap();
+    let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
+    opened_by(&crate::testing::Attended::new(kernel), store, n, cents);
+}
+
+/// [`opened`], through `kernel`.
+pub fn opened_by(kernel: &crate::testing::Attended, store: &impl Fed, n: u128, cents: i64) {
+    for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(cents))] {
+        let book = command(cover("account", n), cmd.to_any()).id(id);
+        let sampled = at(9 + id as i64);
+        let handled = kernel.handle::<Account, _>(store, book, &sampled);
+        handled.ready().unwrap();
+    }
 }
 
 /// Every policy and projector `registry` holds for `stream`'s aggregate,

@@ -60,9 +60,9 @@
 //! store:
 //!   path: angzarr.db            # SQLite; `in_memory: true` for none on disk
 //!   snapshots:                  # the snapshot role's storage policy
-//!     every: 1                  # the events a stream gains between the
-//!                               # snapshots stored of it: 1, every write, by
-//!                               # default; the newest only is kept
+//!     every: 100                # the events a stream gains between the
+//!                               # snapshots stored of it: 100 by default;
+//!                               # the newest only is kept
 //!     aggregate:
 //!       table:
 //!         every: 10             # an aggregate's own, in place of `every`
@@ -279,7 +279,7 @@ impl Default for StoreConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct SnapshotsConfig {
     /// The events a stream gains between the snapshots stored of it, at
-    /// least 1: 1, every write, by default.
+    /// least 1: 100 by default.
     pub every: NonZeroU64,
     /// An aggregate's own, by its name, in place of `every`.
     pub aggregate: BTreeMap<String, AggregateSnapshots>,
@@ -288,7 +288,7 @@ pub struct SnapshotsConfig {
 impl Default for SnapshotsConfig {
     fn default() -> Self {
         SnapshotsConfig {
-            every: NonZeroU64::MIN,
+            every: const { NonZeroU64::new(100).unwrap() },
             aggregate: BTreeMap::new(),
         }
     }

@@ -2,8 +2,6 @@
 //! answer, stamped on what the answer produced, and the rule by which a
 //! stored snapshot is offered with a delivery.
 
-use std::num::NonZeroU64;
-
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::{log, SnapshotPolicy, StoreError};
 
@@ -80,14 +78,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             events_at(w, c.arg(0), 0, 0);
             saves_snapshot(w, c.text(0), 0);
-            w.snapshots = Some(SnapshotPolicy::every(NonZeroU64::MIN));
             w.snapshot_refused = Some(StoreError::TooLarge {
                 cause: Cause::new("test-too-large", []),
             });
             done()
         },
     ),
-    given(r"^the platform names no number$", |_, _| done()),
+    given(r"^the platform names no number$", |w, _| {
+        w.snapshots = None;
+        done()
+    }),
     given(
         r#"^the platform has (?:a snapshot|one) taken after (\d+) events(?: for "(\w+)" alone)?$"#,
         |w, c| {

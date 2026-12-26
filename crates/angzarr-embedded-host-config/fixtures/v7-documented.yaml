@@ -63,9 +63,9 @@ store:
   path: angzarr.db            # SQLite; `in_memory: true` for none on disk
   in_memory: false
   snapshots:                  # the snapshot role's storage policy
-    every: 1                  # the events a stream gains between the
-                              # snapshots stored of it: 1, every write, by
-                              # default; the newest only is kept
+    every: 50                 # the events a stream gains between the
+                              # snapshots stored of it: 100 by default;
+                              # the newest only is kept
     aggregate:
       table:
         every: 10             # an aggregate's own, in place of `every`

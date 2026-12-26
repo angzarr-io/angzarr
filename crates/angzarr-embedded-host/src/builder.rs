@@ -163,7 +163,7 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// Which of the snapshots each aggregate's state offers are stored, per
-    /// aggregate ([`Settings::snapshot_policy`]): one at every write until given.
+    /// aggregate ([`Settings::snapshot_policy`]): every 100 events until given.
     pub fn snapshot_policy(mut self, snapshots: SnapshotPolicy) -> AppBuilder<R> {
         self.settings = self.settings.snapshot_policy(snapshots);
         self

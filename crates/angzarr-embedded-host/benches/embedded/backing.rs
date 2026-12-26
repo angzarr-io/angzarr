@@ -107,7 +107,7 @@ impl Snapshots {
 
     pub fn policy(self) -> SnapshotPolicy {
         match self {
-            Snapshots::EveryWrite => SnapshotPolicy::every_write(),
+            Snapshots::EveryWrite => SnapshotPolicy::every(std::num::NonZeroU64::MIN),
             // Never: the interval is never reached.
             Snapshots::Never => SnapshotPolicy::every(std::num::NonZeroU64::MAX),
         }

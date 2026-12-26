@@ -477,7 +477,7 @@ mod pipeline {
     fn the_coordinator_runs_dedup_then_load_then_decode() {
         let registry = Arc::new(registry());
         let store = MemoryStore::new();
-        opened(&store, &registry, 1, 100);
+        crate::toys::opened_by(&crate::toys::snapshotting(&registry), &store, 1, 100);
         let mut coordinator = Coordinator::new(&store, &registry);
 
         // An applied command: step 3 answers it.
@@ -821,13 +821,13 @@ mod snapshot {
 
     /// The kernel writes the snapshot from the state the router returns
     /// with a command's events (decision 14.40), stamped with the last
-    /// event's sequence and the aggregate's rules version, under the default
-    /// policy: the newest only, each replacing the last. A decision with no
+    /// event's sequence and the aggregate's rules version, under a policy of
+    /// each write: the newest only, each replacing the last. A decision with no
     /// events writes none.
     #[test]
     fn the_state_a_command_returns_is_written_as_the_snapshot() {
-        use crate::toys::handle;
         let registry = Arc::new(registry());
+        let kernel = crate::toys::snapshotting(&registry);
         let store = MemoryStore::new();
         let stream = cover("account", 1);
         let stored = || store.read_snapshot(sref(&stream)).ready().unwrap();
@@ -836,7 +836,7 @@ mod snapshot {
             assert_eq!(any.type_url, "/toy.account.v1.AccountState");
             <account::AccountState as prost::Message>::decode(&any.value[..]).unwrap()
         };
-        opened(&store, &registry, 1, 100);
+        crate::toys::opened_by(&kernel, &store, 1, 100);
 
         let snapshot = stored().expect("written with the deposit");
         assert_eq!(snapshot.plain_sequence(), 1, "the last event's");
@@ -848,18 +848,22 @@ mod snapshot {
         assert!(registry.catalog().snapshot_usable("account", &snapshot));
 
         let deposit = command(stream.clone(), AccountCmd::Deposit(5).to_any()).id(3);
-        accepted(handle::<Account>(&store, &registry, deposit, &at(12)).unwrap());
+        let sampled = at(12);
+        let handled = kernel.handle::<Account, _>(&store, deposit, &sampled);
+        accepted(handled.ready().unwrap());
         let snapshot = stored().unwrap();
         assert_eq!(snapshot.plain_sequence(), 2, "the newest replaces the last");
         assert_eq!(state(&snapshot).cents, 105);
 
         let sweep_nothing = command(cover("account", 2), AccountCmd::Sweep.to_any()).id(4);
-        opened(&store, &registry, 2, 0);
+        crate::toys::opened_by(&kernel, &store, 2, 0);
         let before = store
             .read_snapshot(sref(&cover("account", 2)))
             .ready()
             .unwrap();
-        accepted(handle::<Account>(&store, &registry, sweep_nothing, &at(13)).unwrap());
+        let sampled = at(13);
+        let handled = kernel.handle::<Account, _>(&store, sweep_nothing, &sampled);
+        accepted(handled.ready().unwrap());
         assert_eq!(
             store
                 .read_snapshot(sref(&cover("account", 2)))
@@ -918,7 +922,12 @@ mod snapshot {
     #[test]
     fn a_build_taking_no_snapshots_folds_the_whole_history_past_a_stored_one() {
         let store = MemoryStore::new();
-        opened(&store, &Arc::new(registry()), 1, 100);
+        crate::toys::opened_by(
+            &crate::toys::snapshotting(&Arc::new(registry())),
+            &store,
+            1,
+            100,
+        );
         let stream = cover("account", 1);
         assert!(
             store
@@ -1078,7 +1087,9 @@ mod snapshot {
     fn a_snapshot_too_large_for_the_store_is_left_out_of_its_commands_write() {
         for raced in [false, true] {
             let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-            let kernel = crate::Kernel::new(Settings::new(Arc::new(registry())));
+            let kernel = crate::Kernel::new(
+                Settings::new(Arc::new(registry())).snapshot_policy(crate::toys::each_write()),
+            );
             let stream = cover("account", 1);
             let logged = crate::testing::Logged::new();
             let handled = |id: u128, cmd: AccountCmd| {
@@ -1095,11 +1106,12 @@ mod snapshot {
             store.fail_snapshot_write_with(1, too_large());
             if raced {
                 store.fail_snapshot_write_with(2, too_large());
-                let elsewhere = Arc::new(registry());
+                let elsewhere = crate::toys::snapshotting(&Arc::new(registry()));
                 store.before_nth(angzarr_ports::faulty::At::Write, 2, move |store| {
                     let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any());
-                    crate::toys::handle::<Account>(store, &elsewhere, book.id(9), &at(11))
-                        .expect("another process's");
+                    let sampled = at(11);
+                    let other = elsewhere.handle::<Account, _>(store, book.id(9), &sampled);
+                    other.ready().expect("another process's");
                 });
             }
             handled(2, AccountCmd::Deposit(7));
@@ -1164,6 +1176,7 @@ mod snapshot {
         let kernel = crate::Kernel::new(
             Settings::new(registry.clone())
                 .on_retryable(crate::toys::no_retries())
+                .snapshot_policy(crate::toys::each_write())
                 .state_cache(cache.clone()),
         );
         let stream = cover("account", 1);
@@ -2037,7 +2050,8 @@ mod rules_version {
             let registry = Arc::new(declaring("1.4.2+build.7", answered, None));
             let store = MemoryStore::new();
             let cache = crate::StateCache::new(64 * 1024);
-            crate::Kernel::new(Settings::new(registry.clone()).state_cache(cache.clone()))
+            let settings = Settings::new(registry.clone()).state_cache(cache.clone());
+            crate::Kernel::new(settings.snapshot_policy(crate::toys::each_write()))
                 .handle_any(&store, add_item(), &at(10))
                 .ready()
                 .unwrap_or_else(|failure| panic!("{answered:?} is accepted: {failure:?}"));

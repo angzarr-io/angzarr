@@ -1133,9 +1133,8 @@ writes events offers as the aggregate's storage policy says (decision 14.40,
 `SnapshotPolicy`, a kernel setting, `Settings::snapshot_policy` and
 `AppBuilder::snapshot_policy`, and for an application `run` from its
 config, `store.snapshots`): once the stream has gained the policy's
-events since the snapshot the step's load started from (since its start,
-with none), every write by default, and an aggregate the policy names at its
-own. It is stamped with the last event's sequence and the rules version
+events since its stored snapshot (since its start, with none that fits), 100
+by default, and an aggregate the policy names at its own. It is stamped with the last event's sequence and the rules version
 the events carry, and kept newest only (each replaces the last: the
 store's one retention). It is in the step's one write, with the events it
 is taken after (`Append::snapshot`): it lands with them. One too large for

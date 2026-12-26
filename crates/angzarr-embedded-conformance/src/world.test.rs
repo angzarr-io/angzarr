@@ -9,7 +9,7 @@ use angzarr_embedded::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -99,7 +99,8 @@ pub(crate) struct Coordinator {
     pub(crate) writes: Vec<WriteRecord>,
     /// How the store refuses the next write that holds a snapshot, if it does.
     pub(crate) snapshot_refused: Option<StoreError>,
-    /// When a snapshot is due, where the scenario's platform says.
+    /// When a snapshot is due: at each write, so that one that must not be
+    /// made would show, unless the scenario's platform says otherwise.
     pub(crate) snapshots: Option<SnapshotPolicy>,
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
@@ -518,7 +519,7 @@ impl Coordinator {
             store: MemoryStore::new(),
             writes: Vec::new(),
             snapshot_refused: None,
-            snapshots: None,
+            snapshots: Some(SnapshotPolicy::every(NonZeroU64::MIN)),
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
             suspend_after: None,

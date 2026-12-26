@@ -60,7 +60,7 @@ impl Settings {
             time: Arc::new(Inert),
             timed: false,
             sync_deadline: None,
-            snapshots: SnapshotPolicy::every_write(),
+            snapshots: SnapshotPolicy::default(),
             cache: None,
             publish: None,
             window_cap: DEFAULT_WINDOW_CAP,
@@ -125,8 +125,7 @@ impl Settings {
 
     /// Stores the snapshots each aggregate's state offers as `policy` says
     /// (docs/design/snapshots.md §1): how many events a stream gains
-    /// between them, per aggregate ([`SnapshotPolicy::every_write`] unless
-    /// told otherwise).
+    /// between them, per aggregate (100 unless told otherwise).
     pub fn snapshot_policy(mut self, policy: SnapshotPolicy) -> Settings {
         self.snapshots = policy;
         self

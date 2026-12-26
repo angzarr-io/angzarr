@@ -58,7 +58,7 @@ fn a_domain_named_has_its_own_frequency_and_the_rest_the_policys() {
 fn a_sequence_at_or_before_the_snapshot_gains_nothing() {
     // A snapshot past the write's last event is never loaded (the load
     // reads the stream from 0 instead), but the count cannot wrap.
-    let policy = SnapshotPolicy::every_write();
+    let policy = SnapshotPolicy::every(n(1));
     assert!(!policy.due("wallet", Some(5), 5));
     assert!(!policy.due("wallet", Some(9), 5));
     assert!(policy.due("wallet", None, u64::MAX), "saturates");

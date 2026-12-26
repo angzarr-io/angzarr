@@ -1115,8 +1115,8 @@ fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
 }
 
 /// A hand-written state that keeps `State`'s defaults offers no snapshot:
-/// its writes store none, though the kernel stores one at every write by
-/// default, and it is registered as its anchor. Its restore refuses one,
+/// its writes store none, though the kernel is told to store one at every
+/// write, and it is registered as its anchor. Its restore refuses one,
 /// naming the anchor: no build of it offered one.
 #[test]
 fn a_state_keeping_the_defaults_writes_no_snapshot_and_restores_none() {
@@ -1135,7 +1135,9 @@ fn a_state_keeping_the_defaults_writes_no_snapshot_and_restores_none() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let kernel = Kernel::new(Settings::new(registry.clone()));
+    let kernel = Kernel::new(Settings::new(registry.clone()).snapshot_policy(
+        ::angzarr_embedded::SnapshotPolicy::every(std::num::NonZeroU64::MIN),
+    ));
     let book = bump(3);
     let cover = book.cover.clone().expect("a cover");
     runtime

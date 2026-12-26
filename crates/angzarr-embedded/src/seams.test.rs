@@ -132,7 +132,7 @@ fn a_stream_loads_as_its_replay_and_its_head() {
 fn a_stream_loads_from_its_newest_usable_snapshot() {
     let registry = Arc::new(registry());
     let store = MemoryStore::new();
-    opened(&store, &registry, 1, 40);
+    crate::toys::opened_by(&crate::toys::snapshotting(&registry), &store, 1, 40);
     let snapshot = store
         .read_snapshot(sref(&cover("account", 1)))
         .ready()
@@ -157,7 +157,7 @@ fn a_stream_loads_from_its_newest_usable_snapshot() {
 fn a_snapshot_the_registry_does_not_take_is_skipped() {
     let registry = Arc::new(registry());
     let store = MemoryStore::new();
-    opened(&store, &registry, 1, 40);
+    crate::toys::opened_by(&crate::toys::snapshotting(&registry), &store, 1, 40);
     let mut snapshot = store
         .read_snapshot(sref(&cover("account", 1)))
         .ready()
