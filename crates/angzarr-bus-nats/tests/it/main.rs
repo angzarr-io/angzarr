@@ -2,6 +2,7 @@
 //! per subject, and the helpers they share.
 
 mod commands;
+mod door;
 mod durable;
 mod page;
 mod publisher;

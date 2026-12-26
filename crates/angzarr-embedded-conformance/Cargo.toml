@@ -35,6 +35,11 @@ angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-featu
 # What a served call answered, read back from its status.
 angzarr-proto-status = { path = "../angzarr-proto-status" }
 angzarr-reads = { path = "../angzarr-reads" }
+# The command bus between the Apps of a scenario (src/buses.test.rs), over a real
+# nats-server: each process's connection to it is its host's, async-nats's at the
+# adapter's version.
+angzarr-bus-nats = { path = "../angzarr-bus-nats" }
+async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 # The scheduler that an application adds (C-2264).
 angzarr-scheduler = { path = "../angzarr-scheduler" }
@@ -53,7 +58,7 @@ angzarr-store-transfer = { path = "../angzarr-store-transfer" }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio"] }
 # `macros`: the clock a test moves (angzarr-embedded-host's clock.test.rs)
 # selects between its own time and tokio's.
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 # `transport`: what reaches a scenario's App over a connection.
 tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"] }
 # A health check, asked as a platform's probe asks it (C-1185).

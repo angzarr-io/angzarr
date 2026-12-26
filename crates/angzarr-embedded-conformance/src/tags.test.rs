@@ -330,13 +330,6 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
-/// Several processes that take one aggregate's messages from a broker.
-const PENDING_COMMAND_BUS: Tag = Tag {
-    name: "pending_command_bus",
-    why:
-        "not built (task-nats.md): no command bus carries a message to a target in another process",
-};
-
 /// A command whose refusal was compensated, when its event is handled again.
 const PENDING_COMPENSATED_ONCE: Tag = Tag {
     name: "pending_compensated_once",
@@ -365,13 +358,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1089#8", UNBOUND),
     // application.feature
     ("C-2100", UNBOUND_APPLICATION),
-    ("C-2101#4", PENDING_COMMAND_BUS),
-    ("C-2101#5", PENDING_COMMAND_BUS),
-    ("C-2300", PENDING_COMMAND_BUS),
-    ("C-2301", PENDING_COMMAND_BUS),
-    ("C-2302", PENDING_COMMAND_BUS),
-    ("C-2303", PENDING_COMMAND_BUS),
-    ("C-2304", PENDING_COMMAND_BUS),
     ("C-2103#2", PARKED),
     ("C-2103#3", PARKED),
     ("C-2103#4", PARKED),
@@ -381,8 +367,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2104#5", PARKED),
     ("C-2306#4", PARKED),
     ("C-2306#5", PARKED),
-    ("C-2308#3", PENDING_COMMAND_BUS),
-    ("C-2308#4", PENDING_COMMAND_BUS),
     ("C-2106#3", UNBOUND_APPLICATION),
     ("C-2106#4", UNBOUND_APPLICATION),
     ("C-2107", UNBOUND_APPLICATION),
@@ -548,7 +532,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
     ("C-1494#2", UNBOUND),
-    ("C-1494#3", PENDING_COMMAND_BUS),
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
     // policy_refusal.feature

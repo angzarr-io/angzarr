@@ -24,11 +24,16 @@ mod answer;
 mod bind;
 #[path = "built_here.test.rs"]
 mod built_here;
+#[path = "buses.test.rs"]
+pub(crate) mod buses;
 #[path = "business.test.rs"]
 mod business;
 // The clock a test moves itself, angzarr-embedded-host's own.
 #[path = "../../angzarr-embedded-host/src/clock.test.rs"]
 mod clock;
+// The tests' nats-server, and the address it keeps, angzarr-bus-nats's own.
+#[path = "../../angzarr-bus-nats/tests/it/door.rs"]
+mod door;
 #[path = "hold.test.rs"]
 mod hold;
 #[path = "hosted.test.rs"]
@@ -37,6 +42,8 @@ pub(crate) mod hosted;
 mod policy;
 #[path = "processes.test.rs"]
 mod processes;
+#[path = "../../angzarr-bus-nats/tests/it/server.rs"]
+mod server;
 #[path = "tags.test.rs"]
 mod tags;
 #[path = "world.test.rs"]
@@ -58,6 +65,8 @@ pub(crate) mod asked_deletes;
 pub(crate) mod begun_writes;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
+#[path = "steps/command_buses.test.rs"]
+mod command_buses;
 #[path = "steps/conflict.test.rs"]
 mod conflict;
 #[path = "steps/dead_letter_queue.test.rs"]
@@ -181,6 +190,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         own_database::STEPS,
         stops::STEPS,
         catch_up::STEPS,
+        command_buses::STEPS,
         conflict::STEPS,
         dead_letter_queue::STEPS,
         dead_letters::STEPS,

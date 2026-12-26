@@ -37,10 +37,10 @@ use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence, Uuid};
 use angzarr_proto::{Any, CodedError};
 use async_nats::jetstream;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
+use crate::door::Door;
 use crate::server::NatsServer;
 
 /// The handler's name.
@@ -161,44 +161,6 @@ enum Does {
     GivesUp,
 }
 
-/// The one address a server is reached at, whichever process serves it: a
-/// server started again has a port of its own, for its old one could be
-/// another's by then.
-struct Door {
-    url: String,
-    /// Where the server listens; none while it is away.
-    leads: watch::Sender<Option<String>>,
-}
-
-impl Door {
-    async fn to(server: &NatsServer) -> Door {
-        let door = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-        let url = format!("nats://{}", door.local_addr().expect("bound"));
-        let (leads, to) = watch::channel(Some(address_of(server)));
-        tokio::spawn(async move {
-            while let Ok((client, _)) = door.accept().await {
-                let to = to.borrow().clone();
-                // While the server is away, the connection is closed at once.
-                if let Some(to) = to {
-                    tokio::spawn(through(client, to));
-                }
-            }
-        });
-        Door { url, leads }
-    }
-}
-
-/// `client` joined to the server at `to`, until either end closes.
-async fn through(mut client: TcpStream, to: String) {
-    if let Ok(mut server) = TcpStream::connect(to).await {
-        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-    }
-}
-
-fn address_of(server: &NatsServer) -> String {
-    server.url().trim_start_matches("nats://").to_string()
-}
-
 /// The client, which asks for its server again at once, and whether it is
 /// connected.
 async fn connected(url: &str) -> (async_nats::Client, watch::Receiver<bool>) {
@@ -229,7 +191,7 @@ impl World {
     pub async fn answered_within(answer: Duration, settings: Settings) -> World {
         let server = NatsServer::start();
         let door = Door::to(&server).await;
-        let (client, is_up) = connected(&door.url).await;
+        let (client, is_up) = connected(door.url()).await;
         let context = jetstream::context::ContextBuilder::new()
             .timeout(answer)
             .build(client.clone());
@@ -255,7 +217,7 @@ impl World {
 
     /// The server is killed, and the client knows.
     pub async fn server_dies(&mut self) {
-        self.door.leads.send_replace(None);
+        self.door.leads_nowhere();
         self.server.as_mut().expect("a server").stop();
         let down = soon(self.is_up.wait_for(|up| !up)).await.is_ok();
         assert!(down, "the client is there");
@@ -264,7 +226,7 @@ impl World {
     /// The server is started again on what it kept, and the client is back.
     pub async fn server_returns(&mut self) {
         let server = self.server.take().expect("a server").start_again();
-        self.door.leads.send_replace(Some(address_of(&server)));
+        self.door.leads_to(&server);
         self.server = Some(server);
         let up = soon(self.is_up.wait_for(|up| *up)).await.is_ok();
         assert!(up, "the client is there");

@@ -1,7 +1,8 @@
 //! application.feature: a target in another process, reached over the
-//! connection that the platform supplies (C-2101, C-2102), the same business logic wherever it runs (C-2103)
+//! connection or the command bus that the platform supplies (C-2101, C-2102), the same business logic wherever it runs (C-2103)
 //! and a component in trouble beside others (C-2104), on an App. The
-//! other processes are Apps beside it ([`crate::tests::processes`]).
+//! other processes are Apps beside it ([`crate::tests::processes`],
+//! [`crate::tests::buses`]).
 
 use std::time::Duration;
 
@@ -16,11 +17,13 @@ use crate::tests::answer::{status, Answered};
 use crate::tests::apps::{of_order, sends};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Delivered, Rule};
+use crate::tests::command_buses::takes_from_a_bus;
 use crate::tests::hosted::{until, until_passing, UnderWay};
 use crate::tests::policy::{bare, internal, locked, Arm, Reaction};
 use crate::tests::processes::{OpenedBy, Process, Reached};
 use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
 use crate::tests::refusals::events_of;
+use crate::tests::server::NatsServer;
 use crate::tests::world::{package, Coordinator, Waits};
 
 /// A call under way: its stream's name in the scenario, and its answer.
@@ -117,6 +120,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r#"^another process holds "([\w-]+)" "([\w-]+)", and messages reach it over <command path>, by a way that the platform supplies and that both joined: the "[\w-]+" command bus, neither listening on an address$"#,
+        |w, c| {
+            w.holds_for("command path", "NATS");
+            takes_from_a_bus(w, NatsServer::start(), &w.cover(c.text(0), c.text(1)));
+            done()
+        },
+    ),
     then(
         r#"^"([\w-]+)" "([\w-]+)" records what it decided on that message, once$"#,
         |w, c| {
@@ -134,7 +145,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^neither process opened another connection for it$",
         |w, _| {
-            w.apps.processes[0].has_one_connection();
+            match &w.apps.bus {
+                Some(bus) => assert_eq!(bus.connected(), [1, 1]),
+                None => w.apps.processes[0].has_one_connection(),
+            }
             done()
         },
     ),
@@ -427,10 +441,17 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^a policy "(\w+)" that answers (\w+) with a (\w+) command for "([\w-]+)", whose coordinator runs in another process and is reached over <command path>$"#,
         |w, c| {
-            w.holds_for("command path", "gRPC");
             let output = sends(c.text(1), c.text(3), (Arm::Command, c.text(2)), "inv-7");
             sends_elsewhere(w, c.text(0), c.text(3), vec![output]);
-            held_elsewhere(w, c.text(3), &["inv-7"], OpenedBy::This);
+            match &*w.row["command path"] {
+                "NATS" => {
+                    takes_from_a_bus(w, NatsServer::start(), &w.cover(c.text(3), "inv-7"));
+                }
+                _ => {
+                    w.holds_for("command path", "gRPC");
+                    held_elsewhere(w, c.text(3), &["inv-7"], OpenedBy::This);
+                }
+            }
             done()
         },
     ),
@@ -440,7 +461,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             if let Some(limit) = span(c.text(0)) {
                 w.hosted().elsewhere_within = Some(limit);
             }
-            let away = w.apps.processes[0].world.business("inventory");
+            let away = w.elsewhere(0).business("inventory");
             away.every(|answer| answer.stall = true);
             // The policy waits for an answer until time passes.
             w.hosted().settles = false;
@@ -511,7 +532,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 /// The policy `name` of orders answers with `outputs` for `aggregate`, which no
 /// component of the App is of.
-fn sends_elsewhere(w: &mut Coordinator, name: &str, aggregate: &str, outputs: Vec<Reaction>) {
+pub(crate) fn sends_elsewhere(
+    w: &mut Coordinator,
+    name: &str,
+    aggregate: &str,
+    outputs: Vec<Reaction>,
+) {
     let policy = w.policy(name, "order", aggregate);
     locked(&policy).reactions = outputs;
     w.absent.insert(aggregate.to_string());
@@ -532,10 +558,10 @@ fn held_elsewhere(w: &mut Coordinator, aggregate: &str, roots: &[&str], opened: 
 /// The `at`th process was given one message, of `root`'s, and its store holds
 /// what it decided on it and nothing of any other stream; the App's holds
 /// nothing of the aggregate.
-fn recorded_elsewhere(w: &mut Coordinator, at: usize, aggregate: &str, root: &str) {
+pub(crate) fn recorded_elsewhere(w: &mut Coordinator, at: usize, aggregate: &str, root: &str) {
     let stream = w.cover(aggregate, root);
     assert_eq!(w.store_covers(aggregate), []);
-    let theirs = &mut w.apps.processes[at].world;
+    let theirs = w.elsewhere(at);
     let given = theirs.business(aggregate).delivered();
     let [given] = &given[..] else {
         panic!("one message: {given:?}");
@@ -679,7 +705,7 @@ fn answered(answer: &Answered, words: &str) {
 
 /// The id of each command that the other process was given.
 fn sent_elsewhere(w: &mut Coordinator) -> Vec<Option<Uuid>> {
-    let given = w.apps.processes[0].world.business("inventory").delivered();
+    let given = w.elsewhere(0).business("inventory").delivered();
     let id = |one: &Delivered| match one.input() {
         Some(Input::Command(book)) => book.page.and_then(|page| page.command_id),
         other => panic!("a command: {other:?}"),

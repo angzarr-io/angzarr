@@ -938,6 +938,10 @@ impl Coordinator {
             let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
             reached.register(&mut registry, within);
         }
+        if let Some(bus) = &self.apps.sends_over {
+            let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
+            bus.register(&mut registry, within);
+        }
         self.apps.objects.register(&mut registry);
         self.reactors.register(&mut registry);
         if let Some(projector) = &self.apps.own_database {

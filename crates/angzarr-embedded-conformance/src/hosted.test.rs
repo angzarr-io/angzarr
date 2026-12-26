@@ -53,10 +53,10 @@ use crate::tests::world::Coordinator;
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
     "C-0569", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0880", "C-1120", "C-1124",
-    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1504", "C-1531",
-    "C-1538", "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105",
-    "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264",
-    "C-2306", "C-2307", "C-2308",
+    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1494#3", "C-1504",
+    "C-1531", "C-1538", "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104",
+    "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251",
+    "C-2264", "C-2300", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -285,6 +285,14 @@ impl Hosted {
         self.outside.block_on(work)
     }
 
+    /// `work`, begun on the scenario's own runtime, its end not awaited.
+    pub(crate) fn begin_outside<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> JoinHandle<T> {
+        self.outside.spawn(work)
+    }
+
     /// The run in hand.
     pub(crate) fn running(&self) -> &Running {
         self.running.as_ref().expect("the App runs")
@@ -411,11 +419,13 @@ impl Running {
             app.shutdown(within).await;
         });
         // Begun here, so its time counts from what the clock reads now.
-        (self.runtime).block_on(std::future::poll_fn(|cx| {
-            let _under_way = shutdown.as_mut().poll(cx);
-            Poll::Ready(())
-        }));
-        self.begin(shutdown)
+        let first = std::future::poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx)));
+        let begun = self.runtime.block_on(first);
+        self.begin(async move {
+            if begun.is_pending() {
+                shutdown.await;
+            }
+        })
     }
 
     /// The calls that `hold` blocks, let go, and ended: none of the App's tasks

@@ -35,6 +35,12 @@ pub(crate) struct Apps {
     /// The other processes, and how the App reaches the streams they hold.
     pub(crate) processes: Vec<crate::tests::processes::Process>,
     pub(crate) reached: Option<crate::tests::processes::Reached>,
+    /// The command bus and who joined it, where a scenario has one, and what
+    /// reaches the aggregate that this process sends to over it.
+    pub(crate) bus: Option<crate::tests::buses::Bus>,
+    pub(crate) sends_over: Option<crate::tests::buses::SentOver>,
+    /// Commands on their way over it.
+    pub(crate) sent: Vec<crate::tests::buses::Sent>,
     /// Why its platform is told that it does not start.
     pub(crate) refused: Option<Report>,
     /// Where business logic hangs, if it does.
