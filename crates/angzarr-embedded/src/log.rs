@@ -30,7 +30,8 @@
 //!   - an aggregate's handler that failed for good or crashed, the call's tries
 //!     over (C-1714): the line is under [`HANDLER`] then, and names the
 //!     aggregate ([`COMPONENT`]). Not one that a component sent: its sender's
-//!     letter is the alert.
+//!     letter is the alert. Nor a message that does not decode: its sender is
+//!     told, whose mistake it is.
 //!   - an event handler's command to a stream that ended or was deleted
 //!     (BUS-ORDER-003): nobody will take it, and its event is handled all the
 //!     same. A fact to such a stream is no alert, but for a refusal's
@@ -149,6 +150,7 @@ use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{fact_page, reason_args as args, AngzarrReason, Cover, EventRef, Uuid};
 use angzarr_proto::Any;
+use angzarr_router::error::{CodedError, PayloadKind};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::answer::undeclared;
@@ -627,13 +629,25 @@ fn text_of<'a>(args: &'a [(&str, Arg)], name: &str) -> Option<&'a str> {
     })
 }
 
-/// Whether `error` is an aggregate's handler's bug, or a crash of it.
+/// Whether `error` is an aggregate's handler's bug, a crash of it, or damage to
+/// what is stored: whatever a person is to hear of. Not a message that does not
+/// decode, which is its sender's mistake (AGG-FAIL-001).
 fn handlers_fault(error: &KernelError) -> bool {
     match error {
-        KernelError::Router(coded) => crashed(error) || is_handler_fault(coded),
+        KernelError::Router(coded) => {
+            crashed(error) || (is_handler_fault(coded) && !is_message_unread(coded))
+        }
         KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
         _ => false,
     }
+}
+
+/// Whether `error` says that the command or fact sent does not decode.
+fn is_message_unread(error: &CodedError) -> bool {
+    let sent = [PayloadKind::Command, PayloadKind::Fact].map(PayloadKind::as_str);
+    let kind = error.args.get(args::KIND);
+    error.key == AngzarrReason::PayloadUndecodable.as_str_name()
+        && kind.is_some_and(|kind| sent.contains(&&**kind))
 }
 
 /// `fact`, one that any aggregate may take, which `handler` sent for `event` to

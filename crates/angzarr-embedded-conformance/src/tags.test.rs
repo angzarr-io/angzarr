@@ -452,7 +452,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1238", UNBOUND_RECEIVER),
     ("C-0838", UNBOUND),
     // fact_flow.feature
-    ("C-1069#4", UNBOUND),
     ("C-0682", UNBOUND_ROUTER),
     ("C-0786#8", PARKED),
     ("C-0786#9", PARKED),
