@@ -12,7 +12,8 @@
 //! ([`StoreError::PositionMoved`] when another instance moved it). A race is
 //! caught by that length ([`StoreError::Conflict`]); nothing is held open
 //! between a step's reads and its write. A step's dedup lookup comes
-//! before its write; a snapshot that is due is in it.
+//! before its write; a snapshot that is due is in it, unless it is too large
+//! for the store: the events then land without it.
 //!
 //! **What the kernel needs of a store** is the base ports, [`Store`]: it
 //! reads snapshots, streams and positions, looks commands up, and writes,
@@ -205,7 +206,9 @@ impl<S: Store> StorePort<'_, S> {
     /// stored; once it lands, that state kept in the cache (never before:
     /// a refused write leaves the cache as it was) and the pages published (when the kernel
     /// publishes, [`crate::Publishes`]: retried, and reported once given
-    /// up, the write standing). Answers the stream's new
+    /// up, the write standing). Refused as too large with a snapshot in it, it
+    /// is made once more without, on the same condition, and the snapshot's
+    /// absence logged ([`log::snapshot_left_out`]). Answers the stream's new
     /// length.
     pub(crate) async fn write(
         &mut self,
@@ -213,17 +216,28 @@ impl<S: Store> StorePort<'_, S> {
         expected: u64,
         (pages, state): (&[EventPage], StepState<'_>),
     ) -> Result<u64, StoreError> {
-        let write = Write {
+        let at = StreamRef::try_from(stream)?;
+        let write = |snapshot| Write {
             events: Some(Append {
-                stream: StreamRef::try_from(stream)?,
+                stream: at,
                 expected,
                 pages,
-                snapshot: state.stored(),
+                snapshot,
             }),
             ..Write::by(&stream.aggregate)
         };
         let staged = std::mem::take(&mut self.staged);
-        let written = self.store.write(write).await?;
+        let due = state.stored();
+        let written = match self.store.write(write(due)).await {
+            Err(refused)
+                if due.is_some() && matches!(refused.first(), StoreError::TooLarge { .. }) =>
+            {
+                let written = self.store.write(write(None)).await?;
+                log::snapshot_left_out(stream, &refused);
+                written
+            }
+            answered => answered?,
+        };
         self.keep_typed(stream, pages, &staged);
         self.keep_state(stream, state.snapshot);
         // Committed: the write stands whatever the publish answers.

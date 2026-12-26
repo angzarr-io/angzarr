@@ -15,10 +15,11 @@
 //!   last, each write replacing the one before.
 //!
 //! A snapshot that is due is written with its events, in the step's one
-//! write ([`angzarr_ports::Append::snapshot`]), so a store that refuses
-//! it refuses the step. It is a cache still: one the load cannot use (its state type or rules version not the
-//! registered ones: [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable))
-//! counts as none, so the next write that is due replaces it.
+//! write ([`angzarr_ports::Append::snapshot`]). One too large for the store is
+//! left out of it, and the events land without. It is a cache still: one the
+//! load cannot use (its state type or rules version not the registered ones:
+//! [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)) counts as
+//! none, so the next write that is due replaces it.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;

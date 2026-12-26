@@ -1138,9 +1138,10 @@ with none), every write by default, and an aggregate the policy names at its
 own. It is stamped with the last event's sequence and the rules version
 the events carry, and kept newest only (each replaces the last: the
 store's one retention). It is in the step's one write, with the events it
-is taken after (`Append::snapshot`): it lands with them, and one the store
-cannot write fails the whole step, nothing landing. A state that offers
-none has none written. `Stream::snapshot` makes
+is taken after (`Append::snapshot`): it lands with them. One too large for
+the store is left out, and logged: the write is made once more without it, on
+the same condition (ruling 271). A store that cannot be written fails the
+step, nothing landing. A state that offers none has none written. `Stream::snapshot` makes
 one from a stream run in memory, for the application to write. On
 load the coordinator uses it only if `Catalog::snapshot_usable` (the
 state's type, by the full name its type URL ends in, is the registered

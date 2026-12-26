@@ -54,6 +54,11 @@
 //!   ([`REASON`]) and its code and args ([`ERROR`]). The runtime's
 //!   readiness reports STORE_DAMAGED beside it (`crate::Observed`).
 //!
+//! - a snapshot too large for the store, left out of the write of its events
+//!   (ruling 271): at warn under [`STORE`], naming the stream ([`STREAM`]) and
+//!   the store's refusal: its code ([`REASON`]) and its code and args
+//!   ([`ERROR`]).
+//!
 //! - what an event handler tells of an event that failed
 //!   (`angzarr_bus::Report`), whatever the host's report callback does with
 //!   it: under [`BUS`], naming the handler ([`SUBSCRIPTION`]), the failure's
@@ -124,7 +129,8 @@ pub const UPCASTER: &str = "angzarr_embedded::upcaster";
 pub const CONTENTION: &str = "angzarr_embedded::contention";
 /// The target of a publish of committed events given up.
 pub const PUBLISH: &str = "angzarr_embedded::publish";
-/// The target of damage found in the store while running.
+/// The target of damage found in the store while running, and of a snapshot
+/// that it does not take.
 pub const STORE: &str = "angzarr_embedded::store";
 /// The target of what an event handler tells: of an event that failed, and that
 /// it is suspended.
@@ -357,6 +363,18 @@ pub(crate) fn publish_given_up(
         reason = %failure.code(),
         error = %failure,
         "a publish of committed events given up",
+    );
+}
+
+/// The snapshot due with `stream`'s events, which landed without it: the store
+/// `refused` it for its size.
+pub(crate) fn snapshot_left_out(stream: &Cover, refused: &StoreError) {
+    tracing::warn!(
+        target: STORE,
+        stream = %cover_text(stream),
+        reason = %refused.code(),
+        error = %refused,
+        "a snapshot too large for the store is left out",
     );
 }
 
