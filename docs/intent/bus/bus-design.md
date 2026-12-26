@@ -8,7 +8,8 @@ prefix: BUS
 
 The bus brings recorded events to the handlers that want them ([publish-subscribe](../../prior-art.md#publish-subscribe)). One handler gets a stream's events one after the
 other; different streams run side by side (a [sequential convoy](../../prior-art.md#sequential-convoy)). The bus decides what a handler is given, in what order, and what happens
-when it fails. Commands and facts do not travel by the bus: they go by a gRPC call to their target's coordinator.
+when it fails. This is the **event bus**. Commands and facts go to one aggregate instead: by its command bus *(planned)*, or by a gRPC call
+([Platform, *Transports*](../platform/platform-design.md#transports)).
 The words, and what a transient and a permanent failure are, stand in the [high-level design](../../high-level-design.md). The
 rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
@@ -114,7 +115,11 @@ and each is reported as it ends. When the call ends, by a stop too, what has not
 again.
 
 **A message to a stream that is over**, ended or deleted, was answered, and trying again would change nothing. So the event
-counts as handled, and there is no dead letter. A command raises an alert that names it and the stream, and a fact is logged.
+counts as handled, and there is no dead letter. A command raises an alert that names it and the stream, and a fact is logged. One fact
+raises an alert too: the one that compensates a refusal (Handlers), since what was to be undone now stays.
+
+**A missing earlier event** is damage to the event store, not a failure of the handler. An operator is alerted, there is no dead letter, and
+the stream waits until the store is repaired.
 
 **Messages sent directly.** The messages of one answer have no order among them. If one fails, the others are sent all the same, and
 only that one is tried again. Only a delete goes last, once the others are answered. If a message still fails, the
@@ -126,9 +131,9 @@ wait, nothing goes on the DLQ, an operator is alerted, and the work goes on by i
 quick tries there is an alert for each failed try to connect. A broker is told "again later". What counts as away:
 - the handler's own store, also if the database says that its file is damaged, or its business logic; for what
   sends to a broker, the broker. Then everything waits.
-- the coordinator that keeps the events, or a sensitive value of one; or the key store, also if the platform never
-  supplied one. Then only the events wait that need it, with what follows them in their streams. Behind a broker,
-  many that wait can hold back other streams too.
+- the coordinator that keeps the events, or a sensitive value of one; the upcaster, for an event in an old form; or the key
+  store, also if the platform never supplied one. Then only the events wait that need it, with what follows them in their
+  streams. Behind a broker, many that wait can hold back other streams too.
 
 A **target** that is away is different, since only some events send to it. Each of those goes on the DLQ after a
 few tries. So it is when a target cannot fetch the message's sensitive values.
@@ -155,7 +160,7 @@ or when an operator has it brought up to date.
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
 every aggregate it follows (a [circuit breaker](../../prior-art.md#circuit-breaker)), and alerts. All other handlers go on. The platform can set another number. It does not matter whether the handler or
 the target of its message failed, so a healthy policy may go down because of its target. What does not
-count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time: an outage mends by itself. A stream counts until its failed event is handled. One that was deleted does not count, even if the delete is what the handler failed on `[proposed]`.
+count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time: an outage mends by itself. A stream counts until its failed event is handled. One that was deleted does not count, even if the delete is what the handler failed on.
 
 It is a suspension like an operator's: it outlives a restart, and only an operator's resume ends it. If
 the cause is still there, the handler goes down again. Only streams stopped since the resume count then, since the old dead letters are still there. A few dead letters more than the number may be left by calls that were
@@ -209,7 +214,7 @@ A call may name handlers of any kind and wait for their results.
    them looks them up `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If
-the stream is deleted meanwhile, the caller gets that as the handler's failure, with the reason of a deleted stream `[proposed]`. The wait covers a message that a handler sends
+the stream is deleted meanwhile, the caller gets that as the handler's failure, with the reason of a deleted stream. The wait covers a message that a handler sends
 back to the same stream, and what the named handlers make of that. It does not cover a message to another stream. A
 time limit ends the wait. A repeated call whose events were already handled is told so, without the earlier result.
 Between processes it is the same, and no broker is part of it.
@@ -231,7 +236,7 @@ has no next event, so there only a backfill tells the handler. Until then a proj
 
 ## Transports
 
-This is about the event bus; the command bus is on the [Platform](../platform/platform-design.md) page, *Transports*. A transport carries events, turns them to and from bytes, keeps no positions and decides nothing. If its connection
+A transport carries events, turns them to and from bytes, keeps no positions and decides nothing. If its connection
 breaks, it connects again until it succeeds, whatever the cause, a refused credential included. After a few quick tries
 every failed one raises an alert.
 

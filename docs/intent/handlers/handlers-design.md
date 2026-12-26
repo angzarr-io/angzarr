@@ -40,8 +40,8 @@ sequence: sequences are for control, not data (Aggregates). The target decides o
 **A wrong message is a permanent failure.** A handler declares the types it sends. A type not declared or a missing
 root is found before any of the answer is sent. A message that its target cannot read or does not know is the
 handler's error too, not a refusal; what other targets took stands. A policy may send
-to any stream, the one whose event it answers included. angzarr does not look for messages that go round in circles; the author
-sees to that.
+to any stream, the one whose event it answers included. While an application runs, angzarr does not look for messages that go
+round in circles; the generator is to warn of them *(planned)* (Code generation, *When a declaration is wrong*).
 
 **A fact that any aggregate may take**, such as the scheduler's alarm, is different: if its target does not take it, there
 is an alert, no dead letter, and the event counts as handled. One such target must not stop a handler that serves all.
@@ -60,8 +60,9 @@ If this call fails, the whole event is handled again later.
 accepted, after its refusal was compensated. So before a coordinator sends a command again, it looks in the stream of the event for the
 compensation of that command, by its id. If it is there, the command is not sent, and the handler is not asked. If it is not
 there, nobody has acted on a refusal, and the command may be decided afresh. The first time an event is handled nothing is
-looked up. What stays: a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time; and
-a copy of a command that was delayed on its way is decided when it arrives.
+looked up. What stays: a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
+a copy of a command that was delayed on its way is decided when it arrives; and if the event's stream is over by then, the compensation records
+nothing, which is logged and alerted (Bus).
 
 The logic is not told that the
 target stream has ended or was deleted; that raises an alert, and the event counts as handled (Bus). Nor is it told of a
@@ -69,9 +70,13 @@ rejected fact, one that needs a new value for a shredded subject; the event that
 
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
 logic is asked for a **verdict**: is this already done ([observe before acting](../../prior-art.md#observe-then-act))? It answers *deliver*, and is told to act; or *skip*, already done,
-perhaps with messages and a new entry. Without a verdict nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
+perhaps with messages and a new entry. The author writes one verdict for each event that the reactor follows, and one for a refusal.
+If asking fails, nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
 may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile.
 So the act is handed an [idempotency key](../../prior-art.md#idempotency-key), the same for every try of one event, by which the outside can recognise it.
+
+**The verdict on a delete or an end may be left out**, and is then *deliver*, since most reactors do nothing outside for one. The cost: an author
+who does act outside on a delete, and forgets its verdict, may do that act twice after a crash.
 
 **A reactor does one act for each event.** Two acts are two reactors, each with a key, tries and dead letters of its own, so that
 one can fail without the other. If the second must follow the first, it follows an event that the first one's message led to.

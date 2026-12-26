@@ -75,7 +75,8 @@ would keep a state that a mended release works out differently. So the applicati
 angzarr uses it as it is. A build that adds the commit to the number cannot forget to raise it.
 
 **Functions to fill in.** There is one for each message a component takes, with that message's own type, and one for
-each further question its kind is asked, such as what follows a refusal, or whether an outside effect already happened.
+each further question its kind is asked, such as what follows a refusal. A reactor that is not idempotent has a second one for each event that it
+follows, and for a refusal: its **verdict**, whether the act was already done (Handlers).
 An aggregate has one more for each event it records, which brings the state up to date (a [decider](../../prior-art.md#decider)). It may
 be left empty, but not left out, so an event added later cannot be forgotten.
 
@@ -89,7 +90,8 @@ declared for that handler. What a handler answers to a refusal, its [compensatio
 **A shred, a delete and an end** reach every handler of the stream. Its generated interface has a function for a delete and one
 for an end, and, where an event that it follows holds a marked field, one for the shred *(planned)*. Each fails with
 "unimplemented" until the author writes it. So the project builds, and the first one leaves a dead letter and an alert. This
-default is generated code, not a starter file, so it is there too when a marked field comes later. A shred where no followed
+default is generated code, not a starter file, so it is there too when a marked field comes later. A reactor's verdict on a delete or an end
+may be left unwritten without that, and is then *deliver*; what it costs, Handlers says. A shred where no followed
 event holds a marked field is passed over `[proposed]`.
 
 **The same list each time.** The messages of one answer are sent in no fixed order. But those of one type to one stream must be
