@@ -9,8 +9,20 @@
 //!   `unanswered`, its caller gone first). One that was taken names the first
 //!   and the last sequence recorded ([`FIRST`], [`LAST`]; neither, nothing was);
 //!   one that was not, why ([`REASON`]): a refusal's type, and nothing else of
-//!   it, or a failure's code, with its code and args ([`ERROR`]). Its payload is
-//!   never named. A malformed one is `failed`, and names what could be read.
+//!   it, or a failure's code, with its code and args ([`ERROR`]). A malformed one
+//!   is `failed`, and names what could be read. A command that the kernel shapes
+//!   and sends again ([`Kernel::handle_shaped`](crate::Kernel::handle_shaped)) is
+//!   one arrival.
+//!
+//!   Nothing out of a payload is named, nor what a client calls by a name that
+//!   nothing here has: a type, an aggregate, an edition. Of an error's args,
+//!   here and wherever an event handler's failure or a snapshot is told of, only
+//!   those that angzarr words itself are; of business logic's own error, its code
+//!   alone. The caller's answer and the dead letter hold all of them.
+//!
+//!   No line is left by a message that never reaches the kernel: one refused at
+//!   the edge (not exposed, not decoded, no longer taken in), and one whose store
+//!   could not be opened.
 //!
 //!   A failure, or one unanswered, is at warn, any other at info, and these are
 //!   alerts:
@@ -131,16 +143,20 @@
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
+use std::borrow::Cow;
+
 use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::StoreError;
-use angzarr_proto::v1::{AngzarrReason, Cover, EventRef, Uuid};
+use angzarr_proto::v1::{fact_page, AngzarrReason, Cover, EventRef, Uuid};
 use angzarr_proto::Any;
-use coded_diagnostic::Diagnostic;
+use angzarr_router::error::Code;
+use coded_diagnostic::{Arg, Diagnostic, Report};
 
 use super::answer::undeclared;
 use super::catalog::Catalog;
 use super::check::{Arm, Identified, Input};
 use super::error::{cover_text, crashed, Failure, KernelError};
+use super::handle::is_mismatch;
 use super::payload::type_name;
 use super::route::{is_handler_fault, Rejected};
 
@@ -240,8 +256,9 @@ pub const LAST: &str = "last";
 /// The field naming how many times a publish was tried, the first
 /// included.
 pub const ATTEMPTS: &str = "attempts";
-/// The field naming a failure whole: its code then its args, as its
-/// `Display` writes them (`coded_diagnostic::display`).
+/// The field naming a failure: its code then its args, as its `Display` writes
+/// them (`coded_diagnostic::display`); of a message or an event that failed, and
+/// of a snapshot, without what may hold a payload's value or a client's text.
 pub const ERROR: &str = "error";
 
 /// What became of a step whose write another write beat ([`contention`]).
@@ -299,31 +316,72 @@ pub(crate) struct Taken {
 /// One command or fact that arrived, told of once: when it is known what became
 /// of it, or when its caller leaves first, which drops this.
 pub(crate) struct Arrival<'a> {
-    input: &'a Identified,
-    /// Its aggregate runs elsewhere: what its coordinator answered is told there.
-    elsewhere: bool,
+    input: Cow<'a, Identified>,
+    catalog: &'a Catalog,
+    /// One that the stream has moved on from is shaped and sent again
+    /// ([`Arrival::shaped`]).
+    shaped: bool,
     told: bool,
 }
 
 impl<'a> Arrival<'a> {
-    pub(crate) fn of(input: &'a Identified, catalog: &Catalog) -> Arrival<'a> {
+    pub(crate) fn of(input: &'a Identified, catalog: &'a Catalog) -> Arrival<'a> {
         Arrival {
-            input,
-            elsewhere: catalog.is_remote(input.aggregate()),
+            input: Cow::Borrowed(input),
+            catalog,
+            shaped: false,
             told: false,
+        }
+    }
+
+    /// One command that the kernel shapes and sends until it is not overtaken: it
+    /// is told of when that ends ([`Arrival::ended`]).
+    pub(crate) fn shaped(input: Identified, catalog: &'a Catalog) -> Arrival<'a> {
+        Arrival {
+            input: Cow::Owned(input),
+            catalog,
+            shaped: true,
+            told: false,
+        }
+    }
+
+    /// It is sent again, as `input`.
+    pub(crate) fn again(&mut self, input: Identified) {
+        self.input = Cow::Owned(input);
+    }
+
+    /// The kernel shapes and sends it no more, for `failure` if there is one:
+    /// told, unless what became of it was.
+    pub(crate) fn ended(&mut self, failure: Option<&Failure<Rejected>>) {
+        self.shaped = false;
+        if std::mem::replace(&mut self.told, true) {
+            return;
+        }
+        match failure {
+            Some(failure) => self.not_taken(failure, false),
+            None => self.answered(Line {
+                reason: Some(AngzarrReason::ExpectedSequenceMismatch.as_str_name()),
+                ..self.line("sequence_error")
+            }),
         }
     }
 
     /// It was taken.
     pub(crate) fn taken(&mut self, taken: Taken) {
+        self.told = true;
         self.answered(Line {
             recorded: taken.recorded,
             ..self.line(if taken.before { "repeated" } else { "accepted" })
         });
     }
 
-    /// It was not, for `failure`; `alert`, a person is to be told.
-    pub(crate) fn not_taken(&mut self, failure: &Failure<Rejected>, alert: bool) {
+    /// It was not, for `failure`; `over`, a person is to be told that its stream
+    /// is over.
+    pub(crate) fn not_taken(&mut self, failure: &Failure<Rejected>, over: bool) {
+        if self.shaped && is_mismatch(failure) {
+            return;
+        }
+        self.told = true;
         match failure {
             Failure::Rejected(refused) if self.input.arm() == Arm::Command => {
                 self.answered(Line {
@@ -331,13 +389,12 @@ impl<'a> Arrival<'a> {
                     ..self.line("refused")
                 });
             }
-            Failure::Rejected(refused) => self.failed(&undeclared(refused), alert),
-            Failure::Kernel(error) => self.failed(error, alert),
+            Failure::Rejected(refused) => self.failed(&undeclared(refused), over),
+            Failure::Kernel(error) => self.failed(error, over),
         }
     }
 
-    /// It failed with `error`; `alert`, a person is to be told.
-    pub(crate) fn failed(&mut self, error: &KernelError, alert: bool) {
+    fn failed(&self, error: &KernelError, over: bool) {
         let line = |outcome| Line {
             reason: Some(error.code()),
             error: Some(error),
@@ -350,10 +407,9 @@ impl<'a> Arrival<'a> {
         let line = line("failed");
         match !self.input.is_reaction() && handlers_fault(error) {
             true => line.of_a_handler(self.input.aggregate()),
-            false if alert => line.alerted(),
+            false if over => line.of_a_stream_that_is_over(),
             false => line.warned(),
         }
-        self.told = true;
     }
 
     /// It is told of otherwise ([`fact_not_taken`]).
@@ -361,19 +417,23 @@ impl<'a> Arrival<'a> {
         self.told = true;
     }
 
-    fn answered(&mut self, line: Line<'_>) {
-        if !self.elsewhere {
+    /// Told, but for one whose aggregate runs elsewhere: what its coordinator
+    /// answered is told there.
+    fn answered(&self, line: Line<'_>) {
+        if !self.catalog.is_remote(self.input.aggregate()) {
             line.informed();
         }
-        self.told = true;
     }
 
-    fn line(&self, outcome: &'static str) -> Line<'a> {
+    fn line(&self, outcome: &'static str) -> Line<'_> {
         Line {
             arm: self.input.arm(),
             stream: Some(self.input.cover()),
             payload: Some(self.input.payload()),
-            id: Some(self.input.command_id()),
+            // An event handler's was held to what its handler declares.
+            declared: self.input.is_reaction(),
+            id: Some(Cow::Borrowed(self.input.command_id())),
+            catalog: self.catalog,
             outcome,
             recorded: None,
             reason: None,
@@ -391,21 +451,21 @@ impl Drop for Arrival<'_> {
 }
 
 /// `input`, refused with `error` before it was looked at further, told of with
-/// what could be read of it: an id that is none is not.
-pub(crate) fn not_admitted(input: &Input, error: &KernelError) {
+/// what could be read of it: an id that is none is not, and an outside fact with
+/// none is known by the one that its external id gives it.
+pub(crate) fn not_admitted(input: &Input, error: &KernelError, catalog: &Catalog) {
     let id = match input {
         Input::Command(book) => book.page.as_ref().and_then(|page| page.command_id.as_ref()),
         Input::Fact(book) => book.page.as_ref().and_then(|page| page.fact_id.as_ref()),
     };
-    let stream = input.cover().map(|cover| Cover {
-        root: cover.root.clone().filter(Uuid::is_well_formed),
-        ..cover.clone()
-    });
+    let id = id.filter(|id| id.is_well_formed()).map(Cow::Borrowed);
     Line {
         arm: input.arm(),
-        stream: stream.as_ref(),
+        stream: input.cover(),
         payload: input.payload(),
-        id: id.filter(|id| id.is_well_formed()),
+        declared: false,
+        id: id.or_else(|| outside_id(input).map(Cow::Owned)),
+        catalog,
         outcome: "failed",
         recorded: None,
         reason: Some(error.code()),
@@ -414,12 +474,29 @@ pub(crate) fn not_admitted(input: &Input, error: &KernelError) {
     .warned();
 }
 
+/// The id that an outside fact's external id gives it.
+fn outside_id(input: &Input) -> Option<Uuid> {
+    let Input::Fact(book) = input else {
+        return None;
+    };
+    match book.page.as_ref()?.provenance.as_ref()? {
+        fact_page::Provenance::External(origin) if !origin.external_id.is_empty() => {
+            Some(super::ids::external_fact_id(&origin.external_id))
+        }
+        _ => None,
+    }
+}
+
 /// What the log says of one arrival.
 struct Line<'a> {
     arm: Arm,
     stream: Option<&'a Cover>,
     payload: Option<&'a Any>,
-    id: Option<&'a Uuid>,
+    /// The payload's type is one that a component declares.
+    declared: bool,
+    id: Option<Cow<'a, Uuid>>,
+    /// What is called something here.
+    catalog: &'a Catalog,
     outcome: &'static str,
     recorded: Option<(u64, u64)>,
     reason: Option<&'a str>,
@@ -433,7 +510,7 @@ macro_rules! arrived {
         tracing::$level!(
             target: $target,
             component = $component,
-            stream = $line.stream.map(cover_text),
+            stream = $line.stream_text(),
             command_type = $line.type_of(Arm::Command),
             command_id = $line.id_of(Arm::Command),
             fact_type = $line.type_of(Arm::Fact),
@@ -442,21 +519,58 @@ macro_rules! arrived {
             first = $line.recorded.map(|(first, _)| first),
             last = $line.recorded.map(|(_, last)| last),
             reason = $line.reason,
-            error = $line.error.map(ToString::to_string),
+            error = $line.error_text(),
             $said,
         )
     };
 }
 
 impl Line<'_> {
+    /// The stream, without what nothing here is called: an aggregate that is not
+    /// known, an edition, for there is none, and a root that is no id.
+    fn stream_text(&self) -> Option<String> {
+        let stream = self.stream?;
+        let aggregate = Some(&stream.aggregate).filter(|aggregate| self.has(aggregate));
+        Some(cover_text(&Cover {
+            aggregate: aggregate.cloned().unwrap_or_default(),
+            root: stream.root.clone().filter(Uuid::is_well_formed),
+            edition: stream.edition.as_ref().map(|_| String::new()),
+        }))
+    }
+
+    /// Whether `aggregate` runs, here or elsewhere.
+    fn has(&self, aggregate: &str) -> bool {
+        self.catalog.is_here(aggregate) || self.catalog.is_remote(aggregate)
+    }
+
+    /// The payload's type, and whether anything here is called that.
+    fn payload_type(&self) -> Option<(&str, bool)> {
+        let name = type_name(&self.payload?.type_url);
+        let aggregate = self.stream.map_or("", |stream| &stream.aggregate);
+        Some((name, self.declared || self.catalog.knows(aggregate, name)))
+    }
+
     fn type_of(&self, arm: Arm) -> Option<&str> {
-        let payload = self.payload.filter(|_| self.arm == arm);
-        payload.map(|payload| type_name(&payload.type_url))
+        let (name, known) = self.payload_type().filter(|_| self.arm == arm)?;
+        known.then_some(name)
     }
 
     fn id_of(&self, arm: Arm) -> Option<String> {
-        let id = self.id.filter(|_| self.arm == arm);
+        let id = self.id.as_ref().filter(|_| self.arm == arm);
         id.map(ToString::to_string)
+    }
+
+    /// The error, [`readable`], without a name that the message itself gave and
+    /// that nothing here is called.
+    fn error_text(&self) -> Option<String> {
+        let sent_type = self.payload_type().filter(|(_, known)| !known);
+        let sent_aggregate =
+            (self.stream.map(|stream| &*stream.aggregate)).filter(|aggregate| !self.has(aggregate));
+        let sent = |text: &str| {
+            sent_aggregate == Some(text)
+                || sent_type.is_some_and(|(name, _)| name == type_name(text))
+        };
+        self.error.map(|error| without(error, &sent).to_string())
     }
 
     fn informed(&self) {
@@ -473,10 +587,23 @@ impl Line<'_> {
         }
     }
 
-    fn alerted(&self) {
+    fn of_a_stream_that_is_over(&self) {
         match self.arm {
-            Arm::Command => arrived!(error, COMMAND, self, NOBODY, "a command arrived"),
-            Arm::Fact => arrived!(error, FACT, self, NOBODY, "a fact arrived"),
+            Arm::Command => arrived!(
+                error,
+                COMMAND,
+                self,
+                NOBODY,
+                "a command to a stream that is over"
+            ),
+            // Any other fact to such a stream is no alert.
+            Arm::Fact => arrived!(
+                error,
+                FACT,
+                self,
+                NOBODY,
+                "a compensation to a stream that is over"
+            ),
         }
     }
 
@@ -494,6 +621,138 @@ impl Line<'_> {
 
 /// No component is at fault.
 const NOBODY: Option<&str> = None;
+
+/// The args that angzarr words itself: its own names and numbers, and what the
+/// application declares. Any other may hold a value out of a payload (`key`,
+/// `value`), text that a client chose (`edition`, `handler`) or what another
+/// program wrote of either (`ext_err_txt`).
+const TOLD: &[&str] = &[
+    "actual",
+    "aggregate",
+    "answered",
+    "applied",
+    "attempts",
+    "build",
+    "cap",
+    "cause",
+    "class",
+    "command_type",
+    "component",
+    "component_kind",
+    "deadline",
+    "deadline_ms",
+    "described_component",
+    "errno",
+    "error",
+    "errors",
+    "event_type",
+    "expected",
+    "field",
+    "first",
+    "first_sequence",
+    "found",
+    "from_type",
+    "head",
+    "index",
+    "input_type",
+    "kind",
+    "last_sequence",
+    "len",
+    "length",
+    "message",
+    "message_type",
+    "output_type",
+    "problem",
+    "reactor",
+    "reason",
+    "refusal_type",
+    "registered",
+    "reported",
+    "sequence",
+    "source",
+    "state_type",
+    "state_type_url",
+    "stream",
+    "to_type",
+    "type_url",
+    "upcast_type_url",
+    "upcaster",
+    "verdict",
+    "version",
+];
+
+/// The arg that names a status.
+const STATUS: &str = "status";
+
+/// Whether an arg called `name` is one of those ([`TOLD`]).
+pub(crate) fn is_told(name: &str) -> bool {
+    TOLD.contains(&name)
+}
+
+/// `error` as the log has it: its code, and of its args those that angzarr words
+/// itself ([`TOLD`]), under a code of its own. Business logic may name anything
+/// in an error of its own, so of that the code alone is left. Whoever is to act
+/// on an error has it whole: the caller's answer, the dead letter.
+pub(crate) fn readable(error: &dyn Diagnostic) -> Report {
+    without(error, &|_| false)
+}
+
+/// [`readable`], but for each text that `sent` says a client chose.
+fn without(error: &dyn Diagnostic, sent: &dyn Fn(&str) -> bool) -> Report {
+    let args = error.args();
+    let worded = |name: &str| {
+        // One of a cause's, flattened: `cause.<arg>`, the cause's code `cause`.
+        let (code, leaf) = match name.rsplit_once('.') {
+            None => (Some(error.code()), name),
+            Some((cause, leaf)) => (text_of(&args, cause), leaf),
+        };
+        is_told(leaf) && code.is_some_and(is_angzarrs)
+    };
+    let mut kept = Report::new(error.code().to_string());
+    for (name, arg) in &args {
+        let arg = match arg {
+            Arg::Nested(cause) => Arg::Nested(Box::new(without(&**cause, sent))),
+            Arg::List(errors) => {
+                let errors = errors.iter().map(|error| without(&**error, sent));
+                Arg::list(&errors.collect::<Vec<_>>())
+            }
+            Arg::Str(text) if (worded(name) && !sent(text)) || is_status(name, text) => {
+                Arg::Str(text.clone())
+            }
+            Arg::Int(number) if worded(name) => Arg::Int(*number),
+            Arg::Uint(number) if worded(name) => Arg::Uint(*number),
+            _ => continue,
+        };
+        kept = kept.arg(name.to_string(), arg);
+    }
+    kept
+}
+
+/// Whether `text`, under `name`, is the status that angzarr says an error came
+/// with (`cause.status`): a name of a status, whoever put it there.
+fn is_status(name: &str, text: &str) -> bool {
+    name.ends_with(STATUS) && Code::from_str_name(text).is_some()
+}
+
+/// The text of the arg `name` among `args`.
+fn text_of<'a>(args: &'a [(&str, Arg)], name: &str) -> Option<&'a str> {
+    args.iter().find_map(|(called, arg)| match arg {
+        Arg::Str(text) if *called == name => Some(&**text),
+        _ => None,
+    })
+}
+
+/// Whether `code` is one of angzarr's: a key of the specification, or a code of
+/// one of its crates.
+fn is_angzarrs(code: &str) -> bool {
+    let named = [
+        "ANGZARR_REASON_",
+        "EMBEDDED_REASON_",
+        "DISTRIBUTED_REASON_",
+        "angzarr-",
+    ];
+    named.iter().any(|prefix| code.starts_with(prefix))
+}
 
 /// Whether `error` is an aggregate's handler's bug, or a crash of it.
 fn handlers_fault(error: &KernelError) -> bool {
@@ -596,7 +855,7 @@ pub(crate) fn snapshot_unread(stream: &Cover, why: &dyn Diagnostic) {
         target: STORE,
         stream = %cover_text(stream),
         reason = %why.code(),
-        error = %why,
+        error = %readable(why),
         "a snapshot could not be read, and the events are read in its place",
     );
 }
@@ -788,7 +1047,7 @@ pub fn item_failed(failed: &Failed) {
             sequence = %sequence,
             outcome,
             reason = %failed.cause.code(),
-            error = %failed.cause,
+            error = %readable(&failed.cause),
             "an event failed at its handler",
         );
         return;
@@ -800,7 +1059,7 @@ pub fn item_failed(failed: &Failed) {
         sequence = %sequence,
         outcome,
         reason = %failed.cause.code(),
-        error = %failed.cause,
+        error = %readable(&failed.cause),
         "an event failed at its handler",
     );
 }

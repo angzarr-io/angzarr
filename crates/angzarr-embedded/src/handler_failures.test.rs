@@ -763,7 +763,7 @@ fn a_handlers_own_invalid_argument_is_its_bug() {
     one_alert(
         &alerts,
         "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=TOY_LEDGER_PICKY \
-         cause.seat=3 cause.status=INVALID_ARGUMENT",
+         cause.status=INVALID_ARGUMENT",
     );
 }
 
@@ -908,7 +908,7 @@ fn an_unknown_code_failed_under_a_fatal_status_is_a_bug() {
         assert_eq!(coded(&origin).key, "TOY_LEDGER_BROKE", "{grpc:?}");
         assert!(matches!(origin, Failure::Kernel(_)), "{grpc:?}: {origin:?}");
         assert_eq!(origin.recovery(), Recovery::Bug, "{grpc:?}");
-        one_alert(&alerts, "TOY_LEDGER_BROKE seat=3");
+        one_alert(&alerts, "TOY_LEDGER_BROKE");
         assert_eq!(crate::toys::letters(&store), [], "a client's: nothing kept");
 
         let reports = crate::toys::Reports::new();
@@ -1045,10 +1045,7 @@ fn a_handlers_bug_is_told_with_its_code_as_the_cause() {
     assert_eq!(coded(&origin).key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(origin.recovery(), Recovery::Bug);
     let bug = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
-    one_alert(
-        &alerts,
-        &format!("{bug} cause=TOY_LEDGER_BROKE cause.seat=3"),
-    );
+    one_alert(&alerts, &format!("{bug} cause=TOY_LEDGER_BROKE"));
 
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
@@ -1258,10 +1255,7 @@ fn a_handlers_bug_is_alerted_and_writes_nothing() {
     );
     assert_eq!(failure.recovery(), Recovery::Bug);
     let bug = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
-    one_alert(
-        &alerts,
-        &format!("{bug} cause=toy-account-broke cause.seat=3"),
-    );
+    one_alert(&alerts, &format!("{bug} cause=toy-account-broke"));
     assert_eq!(crate::toys::letters(&store), []);
     assert!(
         pages(&store, &cover("account", 1)).is_empty(),
@@ -1434,15 +1428,14 @@ fn an_aggregates_unknown_command_is_the_routers_unknown_command_type() {
     );
     assert!(pages(&store, &cover("account", 1)).is_empty());
     // The router's own error on malformed input is a bug (INTERNAL; the
-    // owner's ruling, 2026-10-29): alerted under the router's key, with its
-    // args, never a refusal (decision 14.48).
+    // owner's ruling, 2026-10-29): alerted under the router's key, never a
+    // refusal (decision 14.48). Its caller is told the type; the log is not,
+    // for nothing here is called that.
     assert_eq!(failed.recovery(), Recovery::Bug);
     let [(_, error)] = &alerts[..] else {
         panic!("one alert: {alerts:?}");
     };
-    assert!(
-        error.starts_with("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE "),
-        "{error}"
-    );
-    assert!(error.contains("type_url=/toy.account.v9.Bonus"), "{error}");
+    assert_eq!(error, "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
+    let named = &coded(&failed).args["type_url"];
+    assert_eq!(named, "/toy.account.v9.Bonus");
 }

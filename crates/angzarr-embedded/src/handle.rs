@@ -449,7 +449,30 @@ impl Kernel {
         store: &S,
         stream: &Cover,
         sampled: &Sampled,
+        shape: impl FnMut(&D::State) -> (Option<P>, T),
+    ) -> Result<(Option<Answer>, T), Failure<Rejected>>
+    where
+        D: Aggregate,
+        S: Store,
+        P: super::payload::Payload,
+    {
+        let mut arrival = None;
+        let shaped = self.sent_shaped::<D, S, P, T>(store, (stream, sampled), shape, &mut arrival);
+        let shaped = shaped.await;
+        if let Some(arrival) = &mut arrival {
+            arrival.ended(shaped.as_ref().err());
+        }
+        shaped
+    }
+
+    /// The command that `shape` makes, sent until it is not overtaken: one
+    /// `arrival`, once it is sent.
+    async fn sent_shaped<'k, D, S, P, T>(
+        &'k self,
+        store: &S,
+        (stream, sampled): (&Cover, &Sampled),
         mut shape: impl FnMut(&D::State) -> (Option<P>, T),
+        arrival: &mut Option<log::Arrival<'k>>,
     ) -> Result<(Option<Answer>, T), Failure<Rejected>>
     where
         D: Aggregate,
@@ -470,7 +493,18 @@ impl Kernel {
                 return Ok((None, value));
             };
             let book = CommandBook::command(stream.clone(), payload.to_any()).at(head);
-            match self.handle_refusable::<D, S>(store, book, sampled).await {
+            let sent = self.check::<D>(book.into())?.identify(sampled);
+            let arrival = match arrival {
+                Some(arrival) => {
+                    arrival.again(sent.clone());
+                    arrival
+                }
+                None => arrival.insert(log::Arrival::shaped(
+                    sent.clone(),
+                    self.registry().catalog(),
+                )),
+            };
+            match self.arrived(store, &sent, sampled, None, arrival).await {
                 Err(failure) if is_mismatch(&failure) => {
                     self.rerun(stream, &mut tries).await?;
                 }
@@ -634,25 +668,45 @@ impl Kernel {
         sampled: &Sampled,
         waited: Option<&mut Waited<'_>>,
     ) -> Result<Handled, Failure<Rejected>> {
+        let identified = checked.identify(sampled);
+        let mut arrival = log::Arrival::of(&identified, self.registry().catalog());
+        self.arrived(store, &identified, sampled, waited, &mut arrival)
+            .await
+    }
+
+    /// [`Kernel::handle_checked`] of `identified`, whose `arrival` says what
+    /// becomes of it.
+    async fn arrived<S: Store>(
+        &self,
+        store: &S,
+        identified: &Identified,
+        sampled: &Sampled,
+        waited: Option<&mut Waited<'_>>,
+        arrival: &mut log::Arrival<'_>,
+    ) -> Result<Handled, Failure<Rejected>> {
         let mut port = self.port(store);
         let port = &mut port;
         let mut run = Run::new(self, sampled);
-        let identified = checked.identify(sampled);
-        let mut arrival = log::Arrival::of(&identified, self.registry().catalog());
         let mut tries = Tries::default();
         let origin = loop {
             let failure = match run.origin(port, identified.clone()).await {
                 Err(failure) => failure,
                 answer => break answer,
             };
-            if let Err(given_up) = run.again(failure, &mut tries, &identified).await {
+            if let Err(given_up) = run.again(failure, &mut tries, identified).await {
                 break Err(given_up);
             }
         };
         // The input's own failure is its caller's, who holds it: answered, and
         // nothing is kept of it.
         match &origin {
-            Ok(origin) => arrival.taken(origin.taken()),
+            Ok(origin) => {
+                let mut taken = origin.taken();
+                // Found by this call after a write whose answer was lost, its
+                // events are its own.
+                taken.before &= !run.unsure;
+                arrival.taken(taken);
+            }
             Err(failure) => arrival.not_taken(failure, false),
         }
         match origin? {
@@ -734,7 +788,7 @@ impl Kernel {
         let sent = input.clone();
         let checked = check(input, self.registry().catalog()).map_err(KernelError::Malformed);
         checked.and_then(called).map_err(|error| {
-            log::not_admitted(&sent, &error);
+            log::not_admitted(&sent, &error, self.registry().catalog());
             Failure::Kernel(error)
         })
     }
@@ -742,7 +796,7 @@ impl Kernel {
 
 /// Whether `failure` is the kernel's answer to a command whose expected
 /// sequence was not the head (ABORTED `EXPECTED_SEQUENCE_MISMATCH`).
-fn is_mismatch(failure: &Failure<Rejected>) -> bool {
+pub(crate) fn is_mismatch(failure: &Failure<Rejected>) -> bool {
     matches!(
         failure,
         Failure::Kernel(KernelError::Router(coded))
@@ -795,6 +849,8 @@ struct Run<'k> {
     /// The facts of the event in hand that nobody takes ([`Sent::Untaken`]),
     /// each with why: told of once the whole answer is through.
     untaken: Vec<(Input, AngzarrReason)>,
+    /// A write of it failed, and may have landed.
+    unsure: bool,
 }
 
 /// What the messages of an answer came to, each of them answered.
@@ -903,6 +959,7 @@ impl<'k> Run<'k> {
             retry: kernel.retryable(),
             over: false,
             untaken: Vec::new(),
+            unsure: false,
         }
     }
 
@@ -1041,9 +1098,11 @@ impl<'k> Run<'k> {
                 contextual.stored,
                 decided.snapshot.as_ref(),
             );
-            port.write(&cover, head, (&pages, state))
-                .await
-                .map_err(|error| Failure::Kernel(on_write(&cover.aggregate, &cover, error)))?;
+            let written = port.write(&cover, head, (&pages, state)).await;
+            written.map_err(|error| {
+                self.unsure |= matches!(error.first(), StoreError::Unavailable { .. });
+                Failure::Kernel(on_write(&cover.aggregate, &cover, error))
+            })?;
         }
         self.recorded
             .keep(&cover, contextual.into_history(history, &pages));

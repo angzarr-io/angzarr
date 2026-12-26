@@ -7,7 +7,7 @@ use tracing::Level;
 use super::direct_tests::{does, message, noted, notes, Does, Rule, World, HOUR, POLICY};
 use crate::angzarr_router::error::{AngzarrReason, Code};
 use crate::log;
-use crate::testing::{Logged, LoggedEvent};
+use crate::testing::{Fault, Logged, LoggedEvent};
 use crate::toys::{at, command_id, cover, fact};
 use crate::v1::{CommandBook, Cover, Uuid};
 use crate::CommandBookExt as _;
@@ -102,6 +102,9 @@ async fn a_compensation_to_a_stream_that_is_over_is_told_of_in_one_line() {
     assert_eq!(caught.as_str_name(), "CATCH_UP_OUTCOME_CAUGHT_UP");
     let told = told(&logged, &cover("order", 1));
     assert_eq!(told, [line(Level::ERROR, "failed", over)]);
+    let alert = logged.of(log::FACT).pop().expect("the alert");
+    let said = "a compensation to a stream that is over";
+    assert_eq!(alert.field("message"), Some(said), "what is wrong");
 }
 
 /// Why (C-1714, AGG-RECORD-002): a fact that meets a bug is an operator's to
@@ -141,6 +144,145 @@ async fn a_command_whose_caller_leaves_is_told_of_as_unanswered() {
     assert!(left.is_err(), "nobody answered");
     let unanswered = line(Level::WARN, "unanswered", "");
     assert_eq!(told(&logged, &order), [unanswered]);
+}
+
+/// Why (AGG-RECORD-002, C-1600): the log answers whether a command was carried
+/// out, and this one was, when it first came. Said to be a repeat, it would have
+/// the reader look for an arrival before it that there never was.
+#[tokio::test(start_paused = true)]
+async fn a_command_whose_writes_answer_is_lost_is_told_of_as_accepted() {
+    let world = World::trying(1, []);
+    let order = cover("order", 1);
+    world.store.fail([Fault::LandsThenFails]);
+    let logged = Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    for _ in 0..2 {
+        world.sends(&order, 10).await.expect("answered");
+    }
+    assert_eq!(world.recorded("order", 1), [10], "recorded once");
+    let first = line(Level::INFO, "accepted", "");
+    let again = line(Level::INFO, "repeated", "");
+    assert_eq!(told(&logged, &order), [first, again]);
+}
+
+/// Why (C-2260): a sender asks after its fact by the id that it is known by, which
+/// follows from what the fact says of itself, also when it is refused.
+#[tokio::test]
+async fn an_outside_fact_that_is_refused_is_told_of_by_its_id() {
+    let world = World::of([]);
+    let mut book = fact(cover("order", 1), message("order", "Note", 10), "outside-1");
+    book.page.as_mut().unwrap().payload = None;
+    let (logged, when) = (Logged::new(), at(1));
+    let recorded = world.kernel.record_any(&*world.store, book, &when);
+    assert!(logged.during(recorded).await.is_err(), "refused");
+    let [line] = &logged.of(log::FACT)[..] else {
+        panic!("one line");
+    };
+    let id = crate::ids::external_fact_id("outside-1").to_string();
+    assert_eq!(line.field(log::FACT_ID), Some(&*id));
+}
+
+/// What a client that puts something of its own where a name goes puts there.
+const CHOSEN: &str = "ann@example.com";
+
+/// Why (AGG-RECORD-002): a name that nothing here is called is whatever its
+/// sender wrote, and may be what a log must not hold. The reason says which name
+/// it was, and the sender has it.
+#[tokio::test]
+async fn a_name_that_nothing_here_is_called_is_not_logged() {
+    let world = World::of([]);
+    let order = || cover("order", 1);
+    let to = |cover: Cover| CommandBook::command(cover, message("order", "Do", 10));
+    let mut edition = order();
+    edition.edition = Some(CHOSEN.to_string());
+    let mut aggregate = order();
+    aggregate.aggregate = CHOSEN.to_string();
+    let mut typed = to(order());
+    let payload = typed.page.as_mut().and_then(|page| page.payload.as_mut());
+    payload.unwrap().type_url = format!("type.googleapis.com/{CHOSEN}");
+    let logged = Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    for book in [to(edition), to(aggregate), typed] {
+        world.sent(book).await.expect_err("refused");
+    }
+    let (names, when) = ([CHOSEN.to_string()], at(1));
+    let waited = (world.kernel).handle_sync(&*world.store, to(order()), &names, &when);
+    waited.await.expect_err("refused");
+    let lines = arrivals(&logged);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for line in lines {
+        let held = line.fields.values().any(|value| value.contains("example"));
+        assert!(!held, "{line:?}");
+        assert!(line.field(log::REASON).is_some(), "says what is wrong");
+    }
+}
+
+/// Why (AGG-RECORD-002): business logic names what it likes in its own error, a
+/// field of its message as readily as a count. angzarr's own are known by name.
+#[test]
+fn an_error_is_logged_with_what_angzarr_itself_says_in_it() {
+    use coded_diagnostic::{Arg, Report};
+    let nested = |report: Report| Arg::Nested(Box::new(report));
+    let own = || Report::new("LEDGER_MISMATCH").arg("stream", CHOSEN);
+    let undecoded = Report::new("angzarr-embedded-wire-unknown-enum")
+        .arg("message", "test.v1.Do")
+        .arg("field", "colour")
+        .arg("value", 7_i64);
+    let rows = [
+        (own(), "LEDGER_MISMATCH"),
+        (
+            undecoded,
+            "angzarr-embedded-wire-unknown-enum message=test.v1.Do field=colour",
+        ),
+        (
+            Report::new("angzarr-embedded-invalid-payload")
+                .arg("stream", "order/1")
+                .arg("reason", nested(own())),
+            "angzarr-embedded-invalid-payload stream=order/1 reason=LEDGER_MISMATCH",
+        ),
+        // As it comes from another process, flattened: the status is what
+        // angzarr says of the logic's error, but the logic may say one too.
+        (
+            Report::new("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR")
+                .arg("cause", "LEDGER_MISMATCH")
+                .arg("cause.status", CHOSEN),
+            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=LEDGER_MISMATCH",
+        ),
+        (
+            Report::new("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR")
+                .arg("cause", "LEDGER_MISMATCH")
+                .arg("cause.stream", CHOSEN)
+                .arg("cause.status", "ABORTED"),
+            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=LEDGER_MISMATCH cause.status=ABORTED",
+        ),
+        (
+            Report::new("ANGZARR_REASON_STORE_UNAVAILABLE")
+                .arg("cause", "angzarr-store-sqlite-io")
+                .arg("cause.errno", "5")
+                .arg("cause.ext_err_txt", CHOSEN),
+            "ANGZARR_REASON_STORE_UNAVAILABLE cause=angzarr-store-sqlite-io cause.errno=5",
+        ),
+    ];
+    for (error, logged) in rows {
+        assert_eq!(log::readable(&error).to_string(), logged);
+    }
+}
+
+/// Why (AGG-RECORD-002): what a key of the specification says in a log is decided
+/// arg by arg. One that is new shows up here before it does in a log.
+#[test]
+fn each_arg_of_the_specifications_keys_is_logged_or_is_known_to_be_left_out() {
+    let keys = (1..999).filter_map(|number| AngzarrReason::try_from(number).ok());
+    let args = keys.flat_map(|key| key.args().iter().copied());
+    let args: std::collections::BTreeSet<&str> = args.collect();
+    assert!(args.contains("stream"), "read");
+    let left: Vec<&str> = args.into_iter().filter(|arg| !log::is_told(arg)).collect();
+    // `ext_err_txt`, `handler` and `key` may hold a client's text; the others are
+    // of a descriptor, a configuration or an operator's call, never an arrival's.
+    let known = "address aggregate_package check component_name enum_name ext_err_txt \
+                 handler handler_kind id input_kind key name other_type package path \
+                 refused second suggested_name tables type_name value";
+    assert_eq!(left.join(" "), known);
 }
 
 /// What is wrong with a message, the edit that makes it so, why it is refused,
