@@ -1237,17 +1237,6 @@ mod snapshot {
         }
     }
 
-    /// The kernel's default policy writes one at every write.
-    #[test]
-    fn the_default_policy_writes_a_snapshot_at_every_write() {
-        let written = written_under(
-            &crate::SnapshotPolicy::default(),
-            &MemoryStore::new(),
-            six_writes(),
-        );
-        assert_eq!(written, (0..6).map(Some).collect::<Vec<_>>());
-    }
-
     /// An aggregate the policy names has its own frequency; the rest keep the
     /// policy's.
     #[test]

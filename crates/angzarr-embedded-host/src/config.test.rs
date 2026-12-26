@@ -268,8 +268,8 @@ fn the_retry_settings_are_the_kernels() {
     );
 }
 
-/// The config's `store.snapshots` is the kernel's snapshot policy: one at
-/// every write by default, its `every` for every aggregate, and an aggregate's own
+/// The config's `store.snapshots` is the kernel's snapshot policy: the
+/// kernel's default when it is left out, its `every` for every aggregate, and an aggregate's own
 /// in its place.
 #[test]
 fn the_store_snapshots_setting_is_the_kernels_snapshot_policy() {

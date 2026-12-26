@@ -2,8 +2,10 @@
 //! answer, stamped on what the answer produced, and the rule by which a
 //! stored snapshot is offered with a delivery.
 
+use std::num::NonZeroU64;
+
 use angzarr_embedded::angzarr_ports::Cause;
-use angzarr_embedded::{log, StoreError};
+use angzarr_embedded::{log, SnapshotPolicy, StoreError};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::world::{root, Coordinator};
@@ -78,9 +80,51 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             events_at(w, c.arg(0), 0, 0);
             saves_snapshot(w, c.text(0), 0);
+            w.snapshots = Some(SnapshotPolicy::every(NonZeroU64::MIN));
             w.snapshot_refused = Some(StoreError::TooLarge {
                 cause: Cause::new("test-too-large", []),
             });
+            done()
+        },
+    ),
+    given(r"^the platform names no number$", |_, _| done()),
+    given(
+        r#"^the platform has (?:a snapshot|one) taken after (\d+) events(?: for "(\w+)" alone)?$"#,
+        |w, c| {
+            let events = c.arg(0);
+            w.snapshots = Some(match c.text(1) {
+                "" => SnapshotPolicy::every(events),
+                alone => SnapshotPolicy::default().aggregate(alone, events),
+            });
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" has gained (\d+) events since its last snapshot$"#,
+        |w, c| {
+            events_at(w, c.arg(0), 0, c.arg(1));
+            saves_snapshot(w, c.text(0), 0);
+            done()
+        },
+    ),
+    when(r"^an AddItem command records one event on it$", |w, _| {
+        Box::pin(async move {
+            let order = w.order();
+            let command = w.command(&order, "AddItem");
+            w.handle(command).await;
+        })
+    }),
+    then(
+        r#"^order "([\w-]+)" (keeps the snapshot that it has|has a new snapshot, at its last event)$"#,
+        |w, c| {
+            let cover = order_named(w, c.text(0));
+            let last = w.pages(&cover).len() as u64 - 1;
+            let at = match c.text(1) {
+                "keeps the snapshot that it has" => 0,
+                _ => last,
+            };
+            let stored = w.stored_snapshot(&cover).expect("a snapshot");
+            assert_eq!(stored.plain_sequence(), at, "the last event: {last}");
             done()
         },
     ),

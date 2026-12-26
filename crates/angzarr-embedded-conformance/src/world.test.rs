@@ -33,8 +33,8 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Answer, Any, DeadLetterStore, EventStore, Failure, Input, Kernel, Letter, OnRetryable,
-    PositionKey, PositionStore, Registry, SnapshotStore, StoreError, StreamRef, Time, Timestamp,
-    Write,
+    PositionKey, PositionStore, Registry, SnapshotPolicy, SnapshotStore, StoreError, StreamRef,
+    Time, Timestamp, Write,
 };
 
 use crate::tests::answer::Answered;
@@ -99,6 +99,8 @@ pub(crate) struct Coordinator {
     pub(crate) writes: Vec<WriteRecord>,
     /// How the store refuses the next write that holds a snapshot, if it does.
     pub(crate) snapshot_refused: Option<StoreError>,
+    /// When a snapshot is due, where the scenario's platform says.
+    pub(crate) snapshots: Option<SnapshotPolicy>,
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
     /// How many streams may stop a handler before it is suspended, where the
@@ -516,6 +518,7 @@ impl Coordinator {
             store: MemoryStore::new(),
             writes: Vec::new(),
             snapshot_refused: None,
+            snapshots: None,
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
             suspend_after: None,
@@ -1173,6 +1176,10 @@ impl Coordinator {
         };
         let settings = match self.suspend_after {
             Some(streams) => settings.suspend_after(streams),
+            None => settings,
+        };
+        let settings = match &self.snapshots {
+            Some(policy) => settings.snapshot_policy(policy.clone()),
             None => settings,
         };
         let kernel = Kernel::new(settings).remember_in(Arc::clone(&self.memory));

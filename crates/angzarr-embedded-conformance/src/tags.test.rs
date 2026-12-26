@@ -626,7 +626,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1152", UNBOUND_READINESS_ADMIN),
     // rules_version.feature
     ("C-0519", UNBOUND),
-    ("C-2258", UNBOUND),
     ("C-0524#2", PENDING_SAME_VERSION),
     ("C-0524#3", PENDING_SAME_VERSION),
     ("C-0524#4", PENDING_SAME_VERSION),

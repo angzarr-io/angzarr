@@ -536,14 +536,14 @@ fn the_store_mapping_names_the_file_or_memory() {
 }
 
 /// `store.snapshots` is the snapshot role's storage policy: a snapshot at
-/// every write by default, every N events for every aggregate, or an aggregate's
+/// every 100 events by default, every N events for every aggregate, or an aggregate's
 /// own N; N is at least 1, and a key it does not know is refused.
 #[test]
 fn the_store_snapshots_mapping_sets_each_aggregates_frequency() {
     assert_eq!(
         read("").map(|c| c.store.snapshots),
         Ok(SnapshotsConfig {
-            every: NonZeroU64::MIN,
+            every: NonZeroU64::new(100).unwrap(),
             aggregate: BTreeMap::new(),
         })
     );

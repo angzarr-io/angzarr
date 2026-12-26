@@ -186,7 +186,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
 }
 
 /// A kernel of the app's settings stores snapshots as the config's
-/// `store.snapshots` says: one at every write when it is left out.
+/// `store.snapshots` says: by the kernel's default when it is left out.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_kernel_follows_the_configs_snapshot_setting() {
     use angzarr_embedded::SnapshotPolicy;
