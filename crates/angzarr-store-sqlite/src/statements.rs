@@ -891,7 +891,8 @@ fn numbered(column: SimpleExpr) -> SimpleExpr {
 
 /// Row `(version, newest)`: the store's highest migration, and the newest wire
 /// package its rows were written by; each NULL where there is none, or where
-/// the stamp took it from a damaged row.
+/// the stamp took it from a damaged row. Each column is named with its table:
+/// SQLite reads a bare quoted name of no column as a text.
 pub(crate) fn format() -> SelectStatement {
     let highest = |column: SimpleExpr, table: TableRef| {
         let select = Query::select()
@@ -902,11 +903,11 @@ pub(crate) fn format() -> SelectStatement {
     };
     Query::select()
         .expr(highest(
-            Expr::col(SqlxMigrations::Version),
+            Expr::col((SqlxMigrations::Table, SqlxMigrations::Version)),
             SqlxMigrations::Table.into_table_ref(),
         ))
         .expr(highest(
-            numbered(Expr::col(WireStamp::Newest)),
+            numbered(Expr::col((WireStamp::Table, WireStamp::Newest))),
             WireStamp::Table.into_table_ref(),
         ))
         .to_owned()

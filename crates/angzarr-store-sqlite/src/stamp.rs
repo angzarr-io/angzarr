@@ -188,14 +188,17 @@ fn as_made(kind: &str, name: &str, text: &str) -> bool {
         .is_some_and(|migration| migration.sql.as_str().contains(text))
 }
 
-/// Refuse a store a newer wire package wrote, before a row is read.
+/// Refuse a store a newer wire package wrote, before a row is read, and one with
+/// no stamp, which notes no format: a store has one from its migrations on.
+// @spec STORE-OPEN-002
 pub(crate) async fn check(conn: &mut SqliteConnection) -> Result<(), StoreError> {
     match read(conn).await? {
         Some(stamp) if stamp.newest > WireVersion::CURRENT => Err(StoreError::WireNewerThanBuild {
             stamped: stamp.newest.0,
             build: WireVersion::CURRENT.0,
         }),
-        _ => Ok(()),
+        Some(_) => Ok(()),
+        None => Err(StoreError::WireUnrecognised),
     }
 }
 

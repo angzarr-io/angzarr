@@ -1319,7 +1319,8 @@ async fn migrated_in_rollback_mode(path: &Path) {
         .connect()
         .await
         .unwrap();
-    MIGRATOR.run(&mut conn).await.unwrap();
+    let latest = *build_versions().last().unwrap();
+    (crate::migrations::run_to(&mut conn, None, &MIGRATOR, latest).await).unwrap();
     conn.close().await.unwrap();
     assert_eq!(journal_mode(path).await, "delete");
 }

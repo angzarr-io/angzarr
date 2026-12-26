@@ -275,7 +275,7 @@ async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(
 
 /// Refuse a store that [`run_to`] would refuse once its migrations have run,
 /// and leave it as it was: they are run in a transaction that is rolled back,
-/// before anything is made for them (a backup, the write-ahead log). A new
+/// before anything is made for them (a backup). A new
 /// store holds nothing to refuse.
 // @spec STORE-OPEN-002
 async fn tried(
@@ -452,7 +452,9 @@ pub(crate) async fn open_writing(
 /// first ([`fit`]), and what its migrations make of it tried ([`tried`]), so a
 /// store refused is refused before anything is changed; and so the connection
 /// knows a file already in WAL is, and moving it there is a no-op that waits
-/// on no writer.
+/// on no writer. A backup that cannot be made refuses the store too
+/// ([`run_to`]), so a file is moved last; a new one, which has nothing to back
+/// up, first, so that its migrations leave its log beside it.
 async fn brought_up_to_date(
     connections: &SqliteConnections,
     migrator: &Migrator,
@@ -461,14 +463,20 @@ async fn brought_up_to_date(
     let mut conn = connections.taken().await.map_err(opening)?;
     let latest = latest(&build(migrator));
     let migrating = !fit(&mut conn, migrator, settings).await?;
+    if empty(&mut conn).await? {
+        journaled(&mut conn, settings).await?;
+    }
     if migrating {
         tried(&mut conn, migrator, latest).await?;
-    }
-    if settings.journal == Journal::Wal {
-        into_wal(&mut conn, settings.wal_attempts).await?;
-    }
-    if migrating {
         run_to(&mut conn, backing(connections), migrator, latest).await?;
+    }
+    journaled(&mut conn, settings).await
+}
+
+/// `conn`'s file in the journal that `settings` say.
+async fn journaled(conn: &mut SqliteConnection, settings: &Settings) -> Result<(), StoreError> {
+    if settings.journal == Journal::Wal {
+        into_wal(conn, settings.wal_attempts).await?;
     }
     Ok(())
 }
