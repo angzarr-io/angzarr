@@ -28,8 +28,8 @@ os.workspace = true
 # the kernel's store, behind angzarr-coordinator-grpc's services, driven in
 # process.
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
-# The App a scenario runs on, and the spawner and clock the edge is given.
-angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# The App a scenario runs on, purging as the kernel here does, and the spawner and clock the edge is given.
+angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["purge"] }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
 # What a served call answered, read back from its status.

@@ -1,5 +1,5 @@
 //! store_transfer.feature's imports that are refused (C-1816), by
-//! angzarr-store-transfer, between stores of the scenario's own.
+//! angzarr-store-transfer, into the store of the scenario's App.
 
 use angzarr_embedded::angzarr_ports::angzarr_proto::Any;
 use angzarr_embedded::angzarr_ports::coded_diagnostic::{Arg, Diagnostic as _};
@@ -15,7 +15,6 @@ use crate::tests::world::Coordinator;
 #[derive(Default)]
 pub(crate) struct Transfer {
     export: Vec<u8>,
-    target: MemoryStore,
     before: Vec<EventPage>,
     refused: Option<(String, String)>,
 }
@@ -36,22 +35,21 @@ fn page(sequence: u64) -> EventPage {
     }
 }
 
-/// A store holding `pages`.
-async fn holding(pages: &[EventPage]) -> MemoryStore {
-    let store = MemoryStore::new();
+/// `pages`, written to `store`.
+async fn holds(store: &impl EventStore, pages: &[EventPage]) {
     let write = Write::append("order", ORDER, 0, pages);
     store.write(write).await.expect("written");
-    store
 }
 
 /// What `store` holds of [`ORDER`].
-async fn held(store: &MemoryStore) -> Vec<EventPage> {
+async fn held(store: &impl EventStore) -> Vec<EventPage> {
     store.read(ORDER, 0, None).await.expect("read").pages
 }
 
 /// The export of a store of two events, as `named`.
 async fn exported(named: &str) -> Vec<u8> {
-    let source = holding(&[page(0), page(1)]).await;
+    let source = MemoryStore::new();
+    holds(&source, &[page(0), page(1)]).await;
     let pool = descriptor_pool(&[]).expect("angzarr's own descriptors");
     let mut whole = Vec::new();
     export(&source, &pool, &mut whole).await.expect("exported");
@@ -71,35 +69,36 @@ async fn exported(named: &str) -> Vec<u8> {
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r"^(a whole export|an export that was cut short|an export from before the first release), and (a store that holds a single event|an empty store)$",
+        r"^(a whole export|an export that was cut short|an export from before the first release), and (a store that holds a single event|an empty store), SQLite$",
         |w, c| {
             let (named, target) = (c.arg::<String>(0), c.arg::<String>(1));
             Box::pin(async move {
-                let target = match target.as_str() {
-                    "an empty store" => MemoryStore::new(),
-                    _ => holding(&[page(0)]).await,
-                };
+                let export = exported(&named).await;
+                let before = w.hosted().outside(|store| async move {
+                    if target != "an empty store" {
+                        holds(store, &[page(0)]).await;
+                    }
+                    held(store).await
+                });
                 w.apps.transfer = Transfer {
-                    export: exported(&named).await,
-                    before: held(&target).await,
-                    target,
+                    export,
+                    before,
                     refused: None,
                 };
             })
         },
     ),
     when(r"^it is imported into that store$", |w, _| {
-        Box::pin(async move {
-            let transfer = &mut w.apps.transfer;
-            let pool = descriptor_pool(&[]).expect("angzarr's own descriptors");
-            let landed = import(&transfer.target, &pool, transfer.export.as_slice()).await;
-            let refused = landed.expect_err("refused");
-            let check = (refused.args().into_iter()).find(|(name, _)| *name == "check");
-            let Some((_, Arg::Str(check))) = check else {
-                panic!("it names what refused it: {refused}");
-            };
-            transfer.refused = Some((refused.code().to_string(), check));
-        })
+        let export = std::mem::take(&mut w.apps.transfer.export);
+        let pool = descriptor_pool(&[]).expect("angzarr's own descriptors");
+        let landed = (w.hosted()).outside(|store| import(store, &pool, export.as_slice()));
+        let refused = landed.expect_err("refused");
+        let check = (refused.args().into_iter()).find(|(name, _)| *name == "check");
+        let Some((_, Arg::Str(check))) = check else {
+            panic!("it names what refused it: {refused}");
+        };
+        w.apps.transfer.refused = Some((refused.code().to_string(), check));
+        done()
     }),
     then(
         r#"^the import is refused with reason (\w+), arg check "([\w-]+)"$"#,
@@ -111,12 +110,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^the store holds what it held before, and nothing else$",
         |w, _| {
-            Box::pin(async move {
-                let transfer = &w.apps.transfer;
-                assert_eq!(held(&transfer.target).await, transfer.before);
-                let streams = transfer.target.list_streams(None).await.expect("read");
-                assert_eq!(streams.len(), usize::from(!transfer.before.is_empty()));
-            })
+            let before = w.apps.transfer.before.clone();
+            let hosted = w.hosted();
+            assert_eq!(hosted.outside(held), before);
+            let streams = hosted.outside(|store| store.list_streams(None));
+            let streams = streams.expect("read");
+            assert_eq!(streams.len(), usize::from(!before.is_empty()));
+            done()
         },
     ),
 ];

@@ -218,7 +218,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1526
     given(
-        r#"^a policy "(\w+)" translating from "order" to "inventory" that answers OrderPlaced with a (\w+) (command|fact)$"#,
+        r#"^the policy "(\w+)" of aggregate "order" that answers OrderPlaced with a (\w+) (command|fact)$"#,
         |w, c| {
             let message = Reaction {
                 arm: arm_of(c.text(2)),
@@ -246,7 +246,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the \w+ (?:command|fact) is not sent again, one dead letter of "\w+" holds the OrderPlaced event with the target's own reason, and an alert is raised once$"#,
+        r#"^the \w+ (?:command|fact) is not sent again, one dead letter of the policy "\w+" holds the OrderPlaced event with the target's own reason, and an alert is raised once$"#,
         |w, _| {
             assert_eq!(handed(w, "inventory", STOCK).len(), 1);
             let reason = match w.row["error"].contains("emits does not list") {
@@ -259,7 +259,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the position of "\w+" does not pass the event$"#,
+        r#"^the position of the policy "\w+" does not pass the event$"#,
         |w, _| {
             passes(w, false);
             done()
@@ -284,7 +284,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the \w+ (?:command|fact) is applied once, and "(\w+)" is handed (\w+)$"#,
+        r#"^the \w+ (?:command|fact) is applied once, and the policy "(\w+)" is handed (\w+)$"#,
         |w, c| {
             assert_eq!(held(w, "inventory", STOCK), 1);
             let last = handed_to(w, c.text(0)).pop();
@@ -387,7 +387,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 ];
 
 /// The handler `name` of the orders' events, which sends to "inventory".
-fn from_orders(name: String) -> Header {
+/// A policy `name` of the orders, whose messages go to the inventory.
+pub(crate) fn from_orders(name: String) -> Header {
     Header {
         name,
         input: "order".to_string(),

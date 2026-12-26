@@ -36,6 +36,8 @@ pub struct Generator {
     pub marked: Option<(String, String)>,
     /// The input whose handler a scenario checked last, by short name.
     pub handler: Option<String>,
+    /// What a scenario's author wrote no function for, in its words.
+    pub unwritten: Option<String>,
 }
 
 /// The Rust layers a scenario's protos generate: the domain layer of every

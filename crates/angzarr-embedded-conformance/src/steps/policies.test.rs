@@ -142,7 +142,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the sends of a (?:policy|(reactor)) "(\w+)"(?:, which finds the effect already done,|, which (declares that it sends deletes))? lists the "inventory" command (\w+) and fact (\w+), and the "order" command and fact (\w+) and (\w+)$"#,
+        r#"^the sends of the (?:policy|(reactor)) "(\w+)"(?:, which finds the effect already done,|, which (declares that it sends deletes))? lists the "inventory" command (\w+) and fact (\w+), and the "order" command and fact (\w+) and (\w+)$"#,
         |w, c| {
             let script = w.policy(c.text(1), "order", "inventory");
             let def = w.policies.last_mut().expect("just added");

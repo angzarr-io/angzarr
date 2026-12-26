@@ -218,11 +218,10 @@ fn carries(w: &mut Generator, message: String, option: String, component: String
 /// A handler in a package of its own, the events it follows, and what it
 /// sends.
 #[given(
-    regex = r#"^(a policy|a projector|a reactor) "([\w-]+)" that follows (no event|"[^"]+"(?: and "[^"]+")?)(?: and whose sends lists (.+))?$"#
+    regex = r#"^(?:a|the) (policy|projector|reactor) "([\w-]+)" that follows (no event|"[^"]+"(?: and "[^"]+")?)(?: and whose sends lists (.+))?$"#
 )]
-fn handler(w: &mut Generator, words: String, name: String, follows: String, sends: String) {
-    let kind = kind_of(&words);
-    let component = w.component(&name, kind, &format!("{}s", kind.to_lowercase()));
+fn handler(w: &mut Generator, kind: String, name: String, follows: String, sends: String) {
+    let component = w.component(&name, &kind.to_uppercase(), &format!("{kind}s"));
     component.follows = quoted(&follows).iter().map(|e| full(e)).collect();
     component.sends = sent(&sends);
 }
@@ -258,6 +257,16 @@ fn its_sends_with_shared(w: &mut Generator, sends: String, fact: String) {
     let name = w.last();
     let component = w.component_named(&name);
     component.sends = vec![full(&fact), full(&sends)];
+}
+
+/// C-0716: beside a command and the delete, a fact that any aggregate may take.
+#[given(
+    regex = r#"^its sends lists "([^"]+)", the delete "([^"]+)", and "([^"]+)", a fact that any aggregate may take$"#
+)]
+fn its_sends_and_shared(w: &mut Generator, command: String, delete: String, fact: String) {
+    w.untaken(&fact).fact = true;
+    let name = w.last();
+    w.component_named(&name).sends = vec![full(&command), full(&delete), full(&fact)];
 }
 
 #[given(

@@ -100,8 +100,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // C-1717
     given(
-        r#"^a projector "(\w+)" of aggregate "order", its platform setting three$"#,
+        r#"^a projector "(\w+)" of aggregate "order", its business logic running <logic runs>, its platform setting three$"#,
         |w, c| {
+            w.holds_for("logic runs", "in the application's own process");
             run_inline(w, c.text(0), "order");
             suspends_after(w, 3);
             done()
@@ -241,7 +242,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1905
     given(
-        r#"^a projector "(\w+)" of aggregate "order", its platform setting three, which angzarr suspended because it failed INTERNAL on the OrderPlaced events of orders "order-1", "order-2" and "order-3"$"#,
+        r#"^the projector "(\w+)" of aggregate "order", its platform setting three, which angzarr suspended because it failed INTERNAL on the OrderPlaced events of orders "order-1", "order-2" and "order-3"$"#,
         |w, c| {
             Box::pin(async move {
                 suspends_after(w, 3);
@@ -249,11 +250,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
-    given(r#"^a corrected release of "(\w+)" runs$"#, |w, c| {
-        mended(w, c.text(0));
-        forgets(w, c.text(0));
-        done()
-    }),
+    given(
+        r#"^a corrected release of (?:the projector )?"(\w+)" runs$"#,
+        |w, c| {
+            mended(w, c.text(0));
+            forgets(w, c.text(0));
+            done()
+        },
+    ),
     when(r"^<what happens>$", |w, _| {
         Box::pin(async move {
             let happens = w.row["what happens"].clone();
@@ -261,7 +265,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         })
     }),
     then(
-        r#"^"(\w+)" is handed nothing, and is still suspended$"#,
+        r#"^(?:the projector )?"(\w+)" is handed nothing, and is still suspended$"#,
         |w, c| {
             handed_nothing_and_suspended(w, c.text(0));
             done()
@@ -269,7 +273,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1906, C-2287
     given(
-        r#"^a projector "(\w+)" of (?:aggregate "order"|(aggregates "order" and "payment")), which angzarr suspended after it had failed on the OrderPlaced event of order "order-1"(?: and had handled the PaymentTaken event of payment "([\w-]+)")?$"#,
+        r#"^(?:a|the) projector "(\w+)" of (?:aggregate "order"|(aggregates "order" and "payment")), which angzarr suspended after it had failed on the OrderPlaced event of order "order-1"(?: and had handled the PaymentTaken event of payment "([\w-]+)")?$"#,
         |w, c| {
             Box::pin(async move {
                 suspends_after(w, 1);
@@ -306,7 +310,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^an operator resumes "(\w+)", and (?:then <what happens>|neither order records an event)$"#,
+        r#"^an operator resumes (?:the projector )?"(\w+)", and (?:then <what happens>|neither order records an event)$"#,
         |w, c| {
             Box::pin(async move {
                 resumes(w, c.text(0)).await;
@@ -328,7 +332,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" is not suspended, and is handed nothing$"#,
+        r#"^the projector "(\w+)" is not suspended, and is handed nothing$"#,
         |w, c| {
             assert!(!is_suspended(w, c.text(0)));
             assert_eq!(handed_to(w, c.text(0)), []);

@@ -103,8 +103,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^another process holds "([\w-]+)" "([\w-]+)", and the platform supplies a way to it that (this process opened|the other process opened, which itself listens on no address)$"#,
+        r#"^another process holds "([\w-]+)" "([\w-]+)", and messages reach it over <command path>, by a way that the platform supplies and that (this process opened|the other process opened, which itself listens on no address)$"#,
         |w, c| {
+            w.holds_for("command path", "gRPC");
             let opened = match c.text(2).starts_with("this") {
                 true => OpenedBy::This,
                 false => OpenedBy::Other,
@@ -145,8 +146,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^one process holds "([\w-]+)" "([\w-]+)" and another "[\w-]+" "([\w-]+)", each over a connection that it opened to this process$"#,
+        r#"^one process holds "([\w-]+)" "([\w-]+)" and another "[\w-]+" "([\w-]+)", each reached over <command path>, by a connection that it opened to this process$"#,
         |w, c| {
+            w.holds_for("command path", "gRPC");
             held_elsewhere(w, c.text(0), &[c.text(1), c.text(2)], OpenedBy::Other);
             done()
         },
@@ -176,10 +178,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r"^the platform runs it in the application's own process, over <bus and store>$",
+        r"^the platform runs it <logic runs>, with <event bus> and a store that is SQLite$",
         |w, _| {
-            let over = w.resolve("<bus and store>");
-            assert_eq!(over, "the bus in the process and a store in a file");
+            w.holds_for("logic runs", "in the application's own process");
+            w.holds_for("event bus", "the in-process bus");
             w.started();
             done()
         },

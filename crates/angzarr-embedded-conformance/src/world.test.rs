@@ -1068,6 +1068,12 @@ impl Coordinator {
         text
     }
 
+    /// The scenario's row, which must be of the one `kind` of the exchangeable
+    /// `part` that its steps run on (the spec's features/README.md).
+    pub(crate) fn holds_for(&self, part: &str, kind: &str) {
+        assert_eq!(self.row[part], kind, "what these steps run on");
+    }
+
     /// The first when begins: what the givens wrote is the baseline.
     pub(crate) fn begin(&mut self) {
         if self.baseline.is_some() {

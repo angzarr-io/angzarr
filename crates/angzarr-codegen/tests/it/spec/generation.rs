@@ -269,6 +269,11 @@ fn policy_arm_carries(w: &mut Generator, source: String, sends: String) {
     assert_eq!(policy.sends, quoted(&sends));
 }
 
+#[then(regex = r#"^its shared_facts name "([^"]+)" alone$"#)]
+fn shared_facts_name(w: &mut Generator, fact: String) {
+    assert_eq!(policy_arm(w).shared_facts, [fact]);
+}
+
 pub(crate) fn aggregate_arm_of(w: &Generator) -> angzarr_proto::v1::AggregateDescriptor {
     let Some(Kind::Aggregate(aggregate)) = w.descriptor().kind else {
         panic!("no aggregate arm");

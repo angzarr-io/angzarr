@@ -12,6 +12,7 @@ use cucumber::codegen::Regex;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Answer, Delivered};
+use crate::tests::failed_messages::from_orders;
 use crate::tests::outcomes::reason_of;
 use crate::tests::policies::{arm_of, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
@@ -33,9 +34,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // C-1494
     given(
-        r#"^a policy ("\w+" translating from "order" to "inventory") whose business code answers each event with a fact for "inventory" "([\w-]+)"$"#,
+        r#"^the policy "(\w+)" of aggregate "order", whose business code answers each event with a fact for "inventory" "([\w-]+)"$"#,
         |w, c| {
-            let header: Header = c.arg(0);
+            let header = from_orders(c.arg(0));
             for event in ["OrderPlaced", "OrderConfirmed", "OrderShipped"] {
                 reacts(w, &header, on(event, fact(c.text(1), 0)));
             }
@@ -43,8 +44,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"inventory" "[\w-]+" cannot be reached when order "([\w-]+)" records (\w+) and then (\w+)$"#,
+        r#"^"inventory" "[\w-]+", which its messages reach over <command path>, cannot be reached when order "([\w-]+)" records (\w+) and then (\w+)$"#,
         |w, c| {
+            w.holds_for("command path", "in process");
             Box::pin(async move {
                 reached(w, "inventory", false);
                 for event in [c.text(1), c.text(2)] {

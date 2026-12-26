@@ -73,7 +73,7 @@ pub(crate) mod delivery_configurations;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/failed_messages.test.rs"]
-mod failed_messages;
+pub(crate) mod failed_messages;
 #[path = "steps/handler_deletes.test.rs"]
 pub(crate) mod handler_deletes;
 #[path = "steps/handler_failure.test.rs"]

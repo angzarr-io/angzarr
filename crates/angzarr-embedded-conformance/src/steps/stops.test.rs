@@ -87,8 +87,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
-        r#"^a runtime whose projector "OrderSummary", fed in process, is handling an event of order "order-1", the next event of that order waiting and each taking a second, and an event of order "order-2", which it does not finish though its deadline is an hour away, and has events of fifty thousand others still waiting$"#,
-        |w, _| Box::pin(async move { busy(w).await }),
+        r#"^a runtime whose projector "OrderSummary", fed over <event bus>, is handling an event of order "order-1", the next event of that order waiting and each taking a second, and an event of order "order-2", which it does not finish though its deadline is an hour away, and has events of fifty thousand others still waiting$"#,
+        |w, _| {
+            w.holds_for("event bus", "the in-process bus");
+            Box::pin(async move { busy(w).await })
+        },
     ),
     when(
         r"^its platform asks it to stop (within ten seconds|at once)$",
@@ -101,10 +104,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"OrderSummary" has handled (both events of order "order-1"|none of these events), and what still runs at the end of that time is cut off$"#,
+        r#"^"OrderSummary" has handled (the event of order "order-1" in hand|none of these events), and what still runs at the end of that time is cut off$"#,
         |w, c| {
-            let of_first: &[&str] = match c.text(0).starts_with("both") {
-                true => &["First", "Second"],
+            let of_first: &[&str] = match c.text(0).starts_with("the event") {
+                true => &["First"],
                 false => &[],
             };
             assert_eq!(w.apps.stop.handled[0], of_first);
@@ -254,30 +257,19 @@ fn stops_at_once(w: &mut Coordinator) {
 }
 
 /// A stop within ten seconds. A second passes, which ends the event of
-/// "order-1" in hand, and its instance takes what is next; if that is the
-/// other event of "order-1", another second does the same. Then the rest of the
-/// ten passes.
+/// "order-1" in hand, and its instance takes what has waited longest, which is
+/// another order's. Then the rest of the ten passes.
 fn stops_within_ten_seconds(w: &mut Coordinator) {
     let within = Duration::from_secs(10);
     let second = Duration::from_secs(1);
     let clock = Arc::clone(&w.hosted().clock);
     let handed = Arc::clone(&projector(w).handed);
-    let first = w.cover("order", "order-1");
-    let next = || {
-        until("its instance takes what is next", || {
-            locked(&handed).len() > INSTANCES
-        });
-        locked(&handed)[INSTANCES].clone()
-    };
     let asked = clock.elapsed();
     let stopping = w.hosted().stopping(within);
     clock.advance_ending(second);
-    if next() == (first, "Second".to_string()) {
-        clock.advance_ending(second);
-        until("the other event is handled", || {
-            locked(&handed).len() > INSTANCES + 1
-        });
-    }
+    until("its instance takes what is next", || {
+        locked(&handed).len() > INSTANCES
+    });
     clock.advance_ending(within - (clock.elapsed() - asked));
     keep(w, stopping);
 }
