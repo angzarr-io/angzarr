@@ -262,6 +262,14 @@ pub(crate) fn last_policy(w: &Coordinator) -> Header {
     }
 }
 
+/// The handler scripted last is a reactor where the scenario's row names one.
+pub(crate) fn of_its_rows_kind(w: &mut Coordinator) {
+    let named = w.row.get("handler");
+    let reactor = named.is_some_and(|handler| handler.starts_with("the reactor "));
+    let def = w.policies.last_mut().expect("a handler");
+    def.reactor = reactor;
+}
+
 fn answers_another_stream(w: &mut Coordinator, header: Header, on: String, command: String) {
     let reaction = reaction(&on, &header.output, &command, Root::Another);
     reacts(w, &header, reaction);

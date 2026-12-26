@@ -15,7 +15,7 @@ use crate::tests::catch_up::{asks_stream, catches_up_behind};
 use crate::tests::deletes::is_gone;
 use crate::tests::failed_messages::from_orders;
 use crate::tests::handler_failure::handed_to;
-use crate::tests::policies::{also_sends, last_policy, reaction, reacts, Header};
+use crate::tests::policies::{also_sends, last_policy, of_its_rows_kind, reaction, reacts, Header};
 use crate::tests::policy::{bare, internal, locked, Arm, Reaction, Root, Translation};
 use crate::tests::processed::{handed, Projected};
 use crate::tests::projecting::{inline_named, run_inline, Broken};
@@ -220,11 +220,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1465
     given(
-        r#"^the policy "(\w+)" of aggregate "order" that answers an order's delete with a "ReleaseReservation" command for inventory "([\w-]+)"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order" that answers an order's delete with a "ReleaseReservation" command for inventory "([\w-]+)"$"#,
         |w, c| {
             let stock = Root::Named(c.arg(1));
             let release = reaction("StreamDeleted", "inventory", RELEASE, stock);
             reacts(w, &from_orders(c.arg(0)), release);
+            of_its_rows_kind(w);
             let name = last_policy(w).name;
             also_sends(w, &name, "order", UNRELEASED);
             let callback = Translation::Fact(UNRELEASED.to_string());

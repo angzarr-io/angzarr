@@ -10,6 +10,7 @@ use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::Cover;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::policies::of_its_rows_kind;
 use crate::tests::policy::{internal, locked};
 use crate::tests::projecting::{event_names, inline_named, run_inline};
 use crate::tests::world::Coordinator;
@@ -238,16 +239,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(r#"^the policy "(\w+)" of aggregate "order"$"#, |w, c| {
-        w.policy(c.text(0), "order", "inventory");
-        done()
-    }),
-    when(r#"^the policy "\w+" is handed that event$"#, |w, _| {
-        Box::pin(async move {
-            let (order, event) = w.trigger.clone().expect("its event");
-            records(w, &order, &event).await;
-        })
-    }),
+    given(
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order"$"#,
+        |w, c| {
+            w.policy(c.text(0), "order", "inventory");
+            of_its_rows_kind(w);
+            done()
+        },
+    ),
+    when(
+        r#"^the (?:policy|reactor) "\w+" is handed that event$"#,
+        |w, _| {
+            Box::pin(async move {
+                let (order, event) = w.trigger.clone().expect("its event");
+                records(w, &order, &event).await;
+            })
+        },
+    ),
     then(
         r"^exactly one dead letter holds the (\w+) event, its reason (\w+), counting one failure, and an alert is raised once$",
         |w, c| {
@@ -262,7 +270,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the policy "(\w+)"'s business code is asked for the event once$"#,
+        r#"^the (?:policy|reactor) "(\w+)"'s business code is asked for the event once$"#,
         |w, c| {
             assert_eq!(handed_to(w, c.text(0)).len(), 1);
             done()

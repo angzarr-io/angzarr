@@ -23,7 +23,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::Yielding;
 use crate::tests::deletes::deletes;
 use crate::tests::handler_deletes::delete_on;
-use crate::tests::policies::{quoted, reacts, Header};
+use crate::tests::policies::{of_its_rows_kind, quoted, reacts, Header};
 use crate::tests::policy::{internal, locked};
 use crate::tests::projecting::{inline_named, run_inline};
 use crate::tests::world::{Coordinator, Remote};
@@ -225,15 +225,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the policy "(\w+)" failed on the (\w+) event at sequence (\d+) of order "([\w-]+)"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" failed on the (\w+) event at sequence (\d+) of order "([\w-]+)"$"#,
         |w, c| {
             Box::pin(async move {
                 let cover = w.cover("order", c.text(3));
+                let script = w.policy(c.text(0), "order", "inventory");
+                of_its_rows_kind(w);
                 let before = c.arg::<usize>(2) - w.pages(&cover).len();
                 for _ in 0..before {
                     w.record(&cover, "OrderChanged", None).await;
                 }
-                let script = w.policy(c.text(0), "order", "inventory");
                 locked(&script).fails = Some(internal("STOCK_UNKNOWN"));
                 w.record(&cover, c.text(1), None).await;
             })
@@ -468,7 +469,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^one dead letter of the policy "(\w+)" holds that (?:event as it was recorded|delete as it was recorded|\w+ event), with order "([\w-]+)" and sequence (\d+)$"#,
+        r#"^one dead letter of the (?:policy|reactor) "(\w+)" holds that (?:event as it was recorded|delete as it was recorded|\w+ event), with order "([\w-]+)" and sequence (\d+)$"#,
         |w, c| {
             let cover = w.cover("order", c.text(1));
             let of_it = |page: &EventPage| page.plain_sequence() == c.arg::<u64>(2);

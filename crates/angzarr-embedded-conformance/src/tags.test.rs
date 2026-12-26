@@ -381,8 +381,9 @@ const PENDING_COMPENSATED_ONCE: Tag = Tag {
     why: "not built (ruling 518, task-compensation.md): the trigger's stream is not looked in for a compensation before a command is sent again, so a compensated command is sent again and decided afresh",
 };
 
-/// A row for another kind of handler than its scenario's steps script: each
-/// scripts one kind (`policy.test.rs`, `projecting.test.rs`).
+/// A row for another kind of handler than its scenario's steps script: a policy
+/// and a reactor have one script (`policy.test.rs`), which has a stream deleted
+/// before a policy's answer alone; a projector another (`projecting.test.rs`).
 const UNBOUND_HANDLER_KIND: Tag = Tag {
     name: "unbound_handler_kind",
     why: "no step scripts this row's kind of handler for this scenario yet; its row of the kind that one does script is bound",
@@ -447,7 +448,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
     ("C-0958", UNBOUND),
-    ("C-1218#3", UNBOUND_HANDLER_KIND),
     ("C-1218#4", PARKED),
     ("C-1478", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1479", UNBOUND_HANDLERS_ON_TASKS),
@@ -479,7 +479,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
     ("C-0802#4", UNBOUND_HANDLER_KIND),
-    ("C-0802#5", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
     ("C-1155#3", UNBOUND_HANDLER_KIND),
     ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
@@ -537,8 +536,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1160#2", UNBOUND_HANDLER_KIND),
     ("C-1160#3", UNBOUND_HANDLER_KIND),
     ("C-1519", PENDING_REMOTE_FEED),
-    ("C-2251#3", UNBOUND_HANDLER_KIND),
-    ("C-2251#4", UNBOUND_HANDLER_KIND),
     ("C-1485#1", UNBOUND),
     ("C-1485#2", UNBOUND),
     ("C-1485#3", PARKED),
@@ -558,10 +555,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1166#6", PARKED),
     ("C-1165#1", UNBOUND),
     ("C-1165#4", UNBOUND_HANDLER_KIND),
-    ("C-1165#5", UNBOUND_HANDLER_KIND),
     ("C-1526#4", UNBOUND),
-    ("C-1526#5", UNBOUND_HANDLER_KIND),
-    ("C-1526#6", UNBOUND_HANDLER_KIND),
     ("C-2288", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
@@ -594,8 +588,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1464#3", UNBOUND),
     ("C-1464#4", UNBOUND_HANDLER_KIND),
     ("C-1466", PENDING_ENTRIES),
-    ("C-1465#3", UNBOUND_HANDLER_KIND),
-    ("C-1465#4", UNBOUND_HANDLER_KIND),
     ("C-1053", PENDING_END),
     // policy_addressing.feature
     ("C-0656#3", UNBOUND),
@@ -607,7 +599,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_facts.feature
     ("C-1494#2", UNBOUND),
     ("C-1494#3", PENDING_COMMAND_BUS),
-    ("C-1494#4", UNBOUND_HANDLER_KIND),
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
     // policy_refusal.feature

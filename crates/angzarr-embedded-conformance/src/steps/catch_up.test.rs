@@ -28,6 +28,7 @@ use angzarr_proto_transport_distributed::v1::catch_up_request::Scope as CatchUp;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::policies::of_its_rows_kind;
 use crate::tests::processed::Midway;
 use crate::tests::world::Coordinator;
 
@@ -248,18 +249,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the (?:policy|(projector)) "(\w+)" of aggregate "order", fed over <event bus>, has processed order "([\w-]+)" to next_sequence (\d+)$"#,
+        r#"^the (?:policy|reactor|(projector)) "(\w+)" of aggregate "order", fed over <event bus>, has processed order "([\w-]+)" to next_sequence (\d+)$"#,
         |w, c| {
             w.holds_for("event bus", "the in-process bus");
             if c.text(0).is_empty() {
                 w.policy(c.text(1), "order", "inventory");
+                of_its_rows_kind(w);
             }
             mark(w, c.text(1), c.text(2), c.arg(3));
             done()
         },
     ),
     when(
-        r#"^the event at sequence (\d+) of it arrives for the (?:policy|projector) "(\w+)" while (.+)$"#,
+        r#"^the event at sequence (\d+) of it arrives for the (?:policy|reactor|projector) "(\w+)" while (.+)$"#,
         |w, c| {
             Box::pin(async move {
                 let second = match w.resolve(c.text(2)).as_str() {
@@ -272,7 +274,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (?:policy|projector) "(\w+)" is handed the events at sequences (\d+) to (\d+) of it, each exactly once, in sequence order$"#,
+        r#"^the (?:policy|reactor|projector) "(\w+)" is handed the events at sequences (\d+) to (\d+) of it, each exactly once, in sequence order$"#,
         |w, c| {
             handed_in_order(w, c.arg(0), (c.arg(1), c.arg(2)), stream(w, "order", IT));
             done()

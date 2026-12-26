@@ -11,6 +11,7 @@ use angzarr_embedded::StoreError;
 use crate::tests::answer::{status, Answered};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::hosted::{until, until_passing};
+use crate::tests::policies::of_its_rows_kind;
 use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::projecting::{inline_named, run_inline, Pace};
 use crate::tests::world::Coordinator;
@@ -159,13 +160,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the policy "(\w+)" of aggregate "([\w-]+)", set to three tries, that answers (\w+) with a (\w+) fact for "([\w-]+)" "([\w-]+)"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "([\w-]+)", set to three tries, that answers (\w+) with a (\w+) fact for "([\w-]+)" "([\w-]+)"$"#,
         |w, c| {
             w.retry.max_retries = 2;
             let script = w.policy(c.text(0), c.text(1), c.text(4));
             w.business(c.text(4)).declare_fact(c.text(3));
             let fact = sends(c.text(2), c.text(4), (Arm::Fact, c.text(3)), c.text(5));
             locked(&script).reactions.push(fact);
+            of_its_rows_kind(w);
             done()
         },
     ),
@@ -174,7 +176,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^"([\w-]+)" "([\w-]+)" records the fact once, and the position of the policy "(\w+)" is past the OrderPlaced event$"#,
+        r#"^"([\w-]+)" "([\w-]+)" records the fact once, and the position of the (?:policy|reactor) "(\w+)" is past the OrderPlaced event$"#,
         |w, c| {
             let target = w.cover(c.text(0), c.text(1));
             assert_eq!(w.pages(&target).len(), 1);
@@ -397,8 +399,7 @@ async fn updated_while_a_projector_works(w: &mut Coordinator) {
 fn fails_twice(w: &mut Coordinator) {
     match w.resolve("<what fails>").as_str() {
         "the handler answers UNAVAILABLE to the event" => {
-            let def = (w.policies.iter()).find(|def| def.name == "OrderToInventory");
-            let script = &def.expect("a policy").script;
+            let script = &w.policies.last().expect("a handler").script;
             locked(script).fails_first = vec![away(), away()];
         }
         r#""inventory" cannot be reached for the fact"# => {

@@ -14,7 +14,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Answer, Delivered};
 use crate::tests::failed_messages::from_orders;
 use crate::tests::outcomes::reason_of;
-use crate::tests::policies::{arm_of, reaction, reacts, Header};
+use crate::tests::policies::{arm_of, of_its_rows_kind, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
 use crate::tests::streams::sequence_of;
 use crate::tests::world::{placed, root, Coordinator, Remote};
@@ -34,12 +34,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // C-1494
     given(
-        r#"^the policy "(\w+)" of aggregate "order", whose business code answers each event with a fact for "inventory" "([\w-]+)"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order", whose business code answers each event with a fact for "inventory" "([\w-]+)"$"#,
         |w, c| {
             let header = from_orders(c.arg(0));
             for event in ["OrderPlaced", "OrderConfirmed", "OrderShipped"] {
                 reacts(w, &header, on(event, fact(c.text(1), 0)));
             }
+            of_its_rows_kind(w);
             done()
         },
     ),
