@@ -81,6 +81,7 @@ pub mod app;
 mod builder;
 pub mod config;
 pub mod coordinator;
+mod door;
 pub mod error;
 pub mod host;
 mod open;

@@ -317,7 +317,7 @@ async fn what_failed_before_a_stop_is_handed_with_the_streams_next_event() {
     app.shutdown(Duration::ZERO).await;
 }
 
-/// Why: a host that has shut its App down may move, back up or delete the
+/// Why: a host that has shut its App down and dropped it may move, back up or delete the
 /// store's file, and nothing the App ran may hold the file open under it.
 #[tokio::test]
 async fn an_app_shut_down_lets_its_store_go() {
@@ -330,6 +330,7 @@ async fn an_app_shut_down_lets_its_store_go() {
         .expect("it starts");
     seat(&app, 1).await;
     app.shutdown(Duration::ZERO).await;
+    drop(app);
     assert_eq!(held.strong_count(), 0, "the store is let go");
 }
 

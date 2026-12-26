@@ -370,14 +370,14 @@ impl Handlers {
         let Ok(key) = StreamKey::try_from(stream) else {
             return;
         };
-        for (name, runs) in &self.running.running {
-            if self.holds.has(name, stream) {
+        for (name, runs) in self.running.running() {
+            if self.holds.has(&name, stream) {
                 continue;
             }
             let Some(mut turned) = runs.call(&key, head, Deadline::NONE) else {
                 continue;
             };
-            let mut held = pin!(self.holds.on(name, stream));
+            let mut held = pin!(self.holds.on(&name, stream));
             std::future::poll_fn(|cx| match turned.as_mut().poll(cx) {
                 Poll::Ready(_) => Poll::Ready(()),
                 Poll::Pending => held.as_mut().poll(cx),

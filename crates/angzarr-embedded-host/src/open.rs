@@ -4,7 +4,7 @@
 //! [`App`](crate::App), so what it does for one store is built and tested
 //! over that store alone; an App holds one per key ([`Slot`]).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -57,11 +57,9 @@ pub(crate) struct Open<S> {
     pub(crate) store: Arc<Observed<S>>,
     /// Its event handlers, fed by its commits.
     pub(crate) handlers: EventHandlers,
-    /// The watch's ticking, while the store has a write lock of this
-    /// process's.
-    ticking: Option<Watching>,
-    /// The tests of its medium while it refuses writes.
-    recovering: Watching,
+    /// Until it is stopped: the watch's ticking, while the store has a write lock
+    /// of this process's; and the tests of its medium while it refuses writes.
+    beside: Mutex<Vec<Watching>>,
 }
 
 impl Opening {
@@ -103,8 +101,7 @@ impl Opening {
             kernel,
             store,
             handlers,
-            ticking,
-            recovering,
+            beside: Mutex::new(ticking.into_iter().chain([recovering]).collect()),
         }
     }
 }
@@ -112,9 +109,13 @@ impl Opening {
 impl<S> Open<S> {
     /// What runs beside it stopped, each awaited: its handlers first, handed
     /// what is pending for no longer than `within`.
-    pub(crate) async fn stopped(self, within: Duration) {
+    pub(crate) async fn stopped(&self, within: Duration) {
         self.handlers.shutdown(within).await;
-        for watching in self.ticking.into_iter().chain([self.recovering]) {
+        let beside = {
+            let mut beside = self.beside.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *beside)
+        };
+        for watching in beside {
             watching.stopped().await;
         }
     }

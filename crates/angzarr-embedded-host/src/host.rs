@@ -104,7 +104,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use file_system::Fs;
@@ -345,9 +345,26 @@ struct Supervised {
     name: String,
     hosted: Hosted,
     /// Tells the supervisor to stop the child; taken when sent.
-    stop: Option<oneshot::Sender<()>>,
+    stop: Mutex<Option<oneshot::Sender<()>>>,
     /// How the child ended, once the supervisor has stopped it.
-    ended: oneshot::Receiver<ChildExit>,
+    ended: tokio::sync::Mutex<End>,
+}
+
+/// How a child ended, as its supervisor says it once.
+enum End {
+    Awaited(oneshot::Receiver<ChildExit>),
+    Known(ChildExit),
+}
+
+impl End {
+    async fn known(&mut self) -> ChildExit {
+        let exit = match self {
+            End::Awaited(ended) => ended.await.unwrap_or(ChildExit::NotRunning),
+            End::Known(exit) => *exit,
+        };
+        *self = End::Known(exit);
+        exit
+    }
 }
 
 impl Host {
@@ -493,8 +510,8 @@ impl Host {
                     host.aggregates.push(Supervised {
                         name: aggregate,
                         hosted,
-                        stop: Some(stop),
-                        ended,
+                        stop: Mutex::new(Some(stop)),
+                        ended: tokio::sync::Mutex::new(End::Awaited(ended)),
                     });
                     continue;
                 }
@@ -505,7 +522,7 @@ impl Host {
             };
             // Its supervisor has stopped its child already; stop the rest.
             let _ = ended.await;
-            host.stop_all().await;
+            host.shutdown().await;
             return Err(error);
         }
         Ok(host)
@@ -618,29 +635,28 @@ impl Host {
 
     /// Stops supervising and stops every child: closes its stdin, waits up
     /// to the shutdown grace for it to exit, and kills it if it has not.
-    /// How each ended, by aggregate, in the config's order.
-    pub async fn shutdown(mut self) -> Vec<(String, ChildExit)> {
-        self.stop_all().await
+    /// How each ended, by aggregate, in the config's order; asked again, the same.
+    pub async fn shutdown(&self) -> Vec<(String, ChildExit)> {
+        self.signal_all();
+        let mut exits = Vec::new();
+        for supervised in &self.aggregates {
+            let exit = supervised.ended.lock().await.known().await;
+            exits.push((supervised.name.clone(), exit));
+        }
+        exits
     }
 
     /// Tells every supervisor to stop its child, all at once.
-    fn signal_all(&mut self) {
-        for aggregate in &mut self.aggregates {
-            if let Some(stop) = aggregate.stop.take() {
+    fn signal_all(&self) {
+        for aggregate in &self.aggregates {
+            let mut stop = aggregate
+                .stop
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(stop) = stop.take() {
                 let _ = stop.send(());
             }
         }
-    }
-
-    /// Stops every child, all at once, and waits for each to end.
-    async fn stop_all(&mut self) -> Vec<(String, ChildExit)> {
-        self.signal_all();
-        let mut exits = Vec::new();
-        for supervised in self.aggregates.drain(..) {
-            let exit = supervised.ended.await.unwrap_or(ChildExit::NotRunning);
-            exits.push((supervised.name, exit));
-        }
-        exits
     }
 }
 

@@ -171,10 +171,9 @@ impl RunApp {
     /// [`App::shutdown`], then the store `run` opened closed and awaited
     /// (`SqliteStore::close`): the shutdown's `stores` is that close's
     /// outcome.
-    pub async fn shutdown(self, within: Duration) -> Shutdown {
-        let RunApp { app, store } = self;
-        let mut shutdown = app.shutdown(within).await;
-        let closed = store.close().await;
+    pub async fn shutdown(&self, within: Duration) -> Shutdown {
+        let mut shutdown = self.app.shutdown(within).await;
+        let closed = self.store.close().await;
         shutdown.stores = shutdown.stores.and(closed);
         shutdown
     }

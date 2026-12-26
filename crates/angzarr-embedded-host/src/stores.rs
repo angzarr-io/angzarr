@@ -64,10 +64,7 @@ pub trait Stores: Send + Sync {
     /// (one store), a trait method `close` in scope would be found before
     /// the adapter's own (`SqliteStore::close`), and a host's close of its
     /// store would close nothing.
-    fn close_opened(self) -> impl Future<Output = Result<(), StoreError>> + Send
-    where
-        Self: Sized,
-    {
+    fn close_opened(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Ok(()))
     }
 }

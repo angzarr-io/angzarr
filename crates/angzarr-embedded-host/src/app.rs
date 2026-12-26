@@ -72,7 +72,10 @@
 //! event handlers run on tasks handed to it, and its host's children are supervised on tasks handed to the spawner that
 //! host was started with ([`crate::Launcher::spawn_on`]); its calls are
 //! awaited on the caller's runtime, which is tokio's, with its timer.
-//! [`App::shutdown`] stops the handlers, stops the children, then closes the
+//! A call from outside goes through its door (`crate::door`), which has room for
+//! so many of each aggregate ([`AppBuilder::calls_at_once`]).
+//! [`App::shutdown`] closes the door, serves what is under way, stops the
+//! handlers, stops the children, then closes the
 //! stores its [`Stores`] opened itself, each awaited, and never a store the
 //! host handed it: the host closes that after the shutdown. Dropping the
 //! App tells the handlers and the children to stop and drops its handles of
@@ -80,6 +83,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
@@ -87,6 +91,7 @@ use std::time::Duration;
 use angzarr_coordinator::angzarr_coordinator_base::{Refusal, UpcastPages};
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::angzarr_ports::{Arg, Cause};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, EventPage, ReferenceBook};
@@ -97,7 +102,7 @@ use angzarr_embedded::{
     Suspension, Time,
 };
 use angzarr_embedded::{Answer, HandledSync};
-use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
+use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::{
@@ -107,9 +112,10 @@ use angzarr_store_sqlite::SqliteStore;
 use tokio::sync::OnceCell;
 
 pub use crate::builder::AppBuilder;
+use crate::door::{AtDoor, Call, Door};
 use crate::host::{ChildExit, Host};
 use crate::open::{Open, Opening, Slot};
-use crate::spawn::off_worker;
+use crate::spawn::{off_worker, OffWorker};
 use crate::stores::Stores;
 
 /// An application's stores by key, each from the first call that names it.
@@ -132,6 +138,10 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     pub(crate) exposure: Exposure,
     /// Its stores by key, each opened once ([`App::open_in`]).
     pub(crate) opened: Opened<R>,
+    /// What a call from outside passes, and a stop closes.
+    pub(crate) door: Arc<Door>,
+    /// Held by the stop under way.
+    pub(crate) stopping: tokio::sync::Mutex<()>,
 }
 
 impl<R: Stores> App<R> {
@@ -174,6 +184,7 @@ impl<R: Stores> App<R> {
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
             components_within: BTreeMap::new(),
+            room: crate::door::ROOM,
         }
     }
 
@@ -224,10 +235,13 @@ impl<R: Stores> App<R> {
     /// The store of `key`, open: by the first call that needs it, at start
     /// or lazily, as [`Stores::store`] opens it, and held until
     /// [`App::shutdown`]. An open refused is the call's failure, and the
-    /// next call opens again.
+    /// next call opens again. None is opened once the application has stopped.
     pub(crate) async fn open_in(&self, key: &R::Key) -> Result<Arc<Open<R::Store>>, StoreError> {
         let slot = self.slot(key);
         let opened = slot.open.get_or_try_init(|| async {
+            if self.door.is_cut() {
+                return Err(gone(&self.stores.named(key)));
+            }
             let store = self.stores.store(key).await?;
             let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
             Ok(Arc::new(self.opening.open(&name, kernel, store)))
@@ -323,10 +337,14 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         request: &DeleteStreamRequest,
     ) -> Result<DeleteStreamResponse, CodedError> {
-        let open = self.open_in(key).await;
-        let open = open.map_err(|cause| delete_unopened(request, cause))?;
-        let call = open.kernel.delete_stream(&*open.store, request);
-        off_worker(self.may_block, call).await
+        let asked = request.clone();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.delete_stream(&store, &asked).await
+        };
+        let unopened = |cause| delete_unopened(request, cause);
+        let refusals = (std::convert::identity as fn(CodedError) -> _, unopened);
+        self.passed(key, request.stream.as_ref(), call, refusals)
+            .await
     }
 
     /// `suspension` lifted, in process, from the event handler it names, in the
@@ -382,6 +400,39 @@ impl<R: Stores> App<R> {
         &self.host
     }
 
+    /// `call`, made from outside of the stream `cover` in the store of `key`,
+    /// through the door ([`crate::door`]). What it was not made for, or was cut
+    /// off by, is a failure as `refused` has it, or `unopened`.
+    async fn passed<T, E, F>(
+        &self,
+        key: &R::Key,
+        cover: Option<&Cover>,
+        call: impl FnOnce(Arc<Open<R::Store>>, AtDoor<R::Store>) -> F,
+        (refused, unopened): (fn(CodedError) -> E, impl FnOnce(StoreError) -> E),
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let aggregate = cover.map_or("", |cover| cover.aggregate.as_str());
+        let component = self.registry().catalog().component_name(aggregate);
+        let component = component.unwrap_or_else(|| aggregate.to_string());
+        let place = self.door.enter(component).map_err(refused)?;
+        let open = self.open_in(key).await.map_err(unopened)?;
+        let store = AtDoor {
+            store: Arc::clone(&open.store),
+            place: Arc::clone(&place),
+        };
+        let spawn = Arc::new(OffWorker {
+            spawn: Arc::clone(&self.opening.spawn),
+            may_block: self.may_block,
+        });
+        let call = Call::new(Arc::clone(&place), call(open, store), spawn);
+        let answered = off_worker(self.may_block, call).await;
+        answered.unwrap_or_else(|| Err(refused(place.cut_off())))
+    }
+
     /// Handles one command book in the store of `key`, for any aggregate,
     /// and every policy step it sets off ([`Kernel::handle_any`]), then the
     /// registry's projectors over what it recorded: answered accepted or
@@ -393,9 +444,11 @@ impl<R: Stores> App<R> {
         book: CommandBook,
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>> {
-        let open = self.open_in(key).await.map_err(unopened)?;
-        let call = open.kernel.handle_any(&*open.store, book, sampled);
-        off_worker(self.may_block, call).await
+        let (cover, sampled) = (book.cover.clone(), sampled.clone());
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.handle_any(&store, book, &sampled).await
+        };
+        self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
     /// Records one fact in the store of `key`, for any aggregate, and every
@@ -407,9 +460,11 @@ impl<R: Stores> App<R> {
         book: ReferenceBook,
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
-        let open = self.open_in(key).await.map_err(unopened)?;
-        let call = open.kernel.record_any(&*open.store, book, sampled);
-        off_worker(self.may_block, call).await
+        let (cover, sampled) = (book.cover.clone(), sampled.clone());
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.record_any(&store, book, &sampled).await
+        };
+        self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
     /// [`App::handle_in`], answered once each projector `projectors` names
@@ -422,9 +477,13 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        let open = self.open_in(key).await.map_err(unopened)?;
-        let call = (open.kernel).handle_sync(&*open.store, book, projectors, sampled);
-        off_worker(self.may_block, call).await
+        let (cover, sampled) = (book.cover.clone(), sampled.clone());
+        let named = projectors.to_vec();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            let handled = (open.kernel).handle_sync(&store, book, &named, &sampled);
+            handled.await
+        };
+        self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
     /// [`App::record_in`], answered once each projector `projectors` names
@@ -436,9 +495,13 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
-        let open = self.open_in(key).await.map_err(unopened)?;
-        let call = (open.kernel).record_sync(&*open.store, book, projectors, sampled);
-        off_worker(self.may_block, call).await
+        let (cover, sampled) = (book.cover.clone(), sampled.clone());
+        let named = projectors.to_vec();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            let recorded = (open.kernel).record_sync(&store, book, &named, &sampled);
+            recorded.await
+        };
+        self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
     /// **Enabled by the `purge` feature, visible in every build.** Without
@@ -476,11 +539,15 @@ impl<R: Stores> App<R> {
         expected: u64,
         sampled: &Sampled,
     ) -> Result<u64, Failure<Infallible>> {
-        let stream =
-            StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-        let open = self.open_in(key).await.map_err(unopened)?;
-        let call = open.kernel.purge(&*open.store, stream, expected, sampled);
-        off_worker(self.may_block, call).await
+        let (purged, sampled) = (cover.clone(), sampled.clone());
+        StreamRef::try_from(cover).map_err(unopened)?;
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            let stream = StreamRef::try_from(&purged).map_err(unopened)?;
+            (open.kernel)
+                .purge(&store, stream, expected, &sampled)
+                .await
+        };
+        self.passed(key, Some(cover), call, FAILURES).await
     }
 
     /// [`App::purge_in`] where purge is not enabled: refused at once, no
@@ -538,39 +605,60 @@ impl<R: Stores> App<R> {
             })
     }
 
-    /// Stops the application in order: its event handlers first. Those are
-    /// handed what is pending, and what it leads to, for no longer
-    /// than `within` (zero: nothing more is begun), and then cut off. What
-    /// they still owe on a stream they are handed with its next event, or by a
-    /// catch-up. Then the remote
-    /// components' children ([`Host::shutdown`], each awaited), then the
-    /// stores its [`Stores`] opened itself, closed and awaited
+    /// Stops the application in order, within `within`. No call is taken from
+    /// here on (`ANGZARR_REASON_COMPONENT_STOPPED`), and what is under way goes
+    /// on: the calls, then the event handlers, handed what is pending and what it
+    /// leads to. Once `within` is over (zero: at once) the rest is cut off. A
+    /// caller whose call is cut off is told so and may send the same again, and
+    /// what the handlers still owe on a stream they are handed with its next
+    /// event, or by a catch-up. Only a write that has begun is waited for.
+    ///
+    /// Then the remote components' children ([`Host::shutdown`], each awaited),
+    /// then the stores its [`Stores`] opened itself, closed and awaited
     /// ([`Stores::close_opened`]), so a caller that goes on (to close its own
     /// store, stop its broker) finds all done. A store the host handed it
     /// (an `Arc` of one store) is never closed here: the host closes it
     /// after this returns. How each child
     /// ended, and whether the stores closed.
-    pub async fn shutdown(self, within: Duration) -> Shutdown {
+    ///
+    /// Whoever else holds the application, a caller that is served above all, holds
+    /// nothing up. Asked for twice, the second waits for the first.
+    pub async fn shutdown(&self, within: Duration) -> Shutdown {
+        let _first = self.stopping.lock().await;
         self.opening
             .conditions
             .set(RuntimeCondition::Stopping, None);
-        let App {
-            host,
-            stores,
-            opened,
-            ..
-        } = self;
-        let opened = opened.into_inner().unwrap_or_else(PoisonError::into_inner);
-        // No call is left to hold either: each borrowed the App.
-        let opened = (opened.into_iter())
-            .filter_map(|(_, slot)| Arc::into_inner(slot)?.open.into_inner())
-            .filter_map(Arc::into_inner);
-        // At once: `within` is the whole App's.
-        let stopping = opened.map(|open| -> BoxFuture<'_, _> { Box::pin(open.stopped(within)) });
+        let time = self.opening.settings.time();
+        let began = time.steady();
+        let wait = (!within.is_zero()).then(|| time.sleep(within));
+        let left = match self.door.close(wait).await {
+            true => within.saturating_sub(time.steady().saturating_sub(began)),
+            false => Duration::ZERO,
+        };
+        let opened = self.opened_by_now().await;
+        // At once: what is left of `within` is the whole App's.
+        let stopping = opened
+            .iter()
+            .map(|open| -> BoxFuture<'_, _> { Box::pin(open.stopped(left)) });
         all(stopping.collect()).await;
-        let children = host.shutdown().await;
-        let stores = stores.close_opened().await;
+        self.door.written().await;
+        let children = self.host.shutdown().await;
+        let stores = self.stores.close_opened().await;
         Shutdown { children, stores }
+    }
+
+    /// Every store that is open, one being opened awaited; none is opened after.
+    async fn opened_by_now(&self) -> Vec<Arc<Open<R::Store>>> {
+        let slots: Vec<_> = {
+            let opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
+            opened.iter().map(|(_, slot)| Arc::clone(slot)).collect()
+        };
+        let mut opened = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let open = slot.open.get_or_try_init(|| async { Err(()) }).await;
+            opened.extend(open.map(Arc::clone));
+        }
+        opened
     }
 }
 
@@ -594,6 +682,26 @@ async fn all<T: Send>(running: Vec<BoxFuture<'_, T>>) -> Vec<T> {
         }
     })
     .await
+}
+
+/// How a call that did not reach the kernel fails: turned away or cut off, and
+/// its store not opened.
+type Failing = (
+    fn(CodedError) -> Failure<Infallible>,
+    fn(StoreError) -> Failure<Infallible>,
+);
+const FAILURES: Failing = (turned_away, unopened);
+
+/// A call that the door turned away, or cut off, as it is answered.
+fn turned_away(refused: CodedError) -> Failure<Infallible> {
+    Failure::Kernel(KernelError::Router(refused))
+}
+
+/// The store named `name` is not opened, as the application has stopped.
+fn gone(name: &str) -> StoreError {
+    let named = Arg::Str(name.to_string());
+    let stopped = AngzarrReason::ComponentStopped.as_str_name();
+    StoreError::transient(Cause::new(stopped, [(reason_args::COMPONENT, named)]))
 }
 
 /// A store that could not be opened, as a call answers it.
@@ -722,6 +830,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "handlers.test.rs"]
 mod handlers_tests;
+
+#[cfg(test)]
+#[path = "door.test.rs"]
+mod door_tests;
 
 #[cfg(test)]
 #[path = "limits.test.rs"]

@@ -1,0 +1,459 @@
+//! What a call from outside passes on its way in, and what a stop does to the
+//! calls under way. Logic at its work is a thread that blocks until the test lets
+//! it go, and the clock is the test's.
+
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::pin::Pin;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use angzarr_embedded::angzarr_ports::memory::MemoryStore;
+use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
+use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::{page_event, Deadline};
+use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest};
+use angzarr_embedded::{Answer, Failure, Handled, KernelError, Registry, Spawn};
+use angzarr_embedded::{PositionKey, PositionStore as _, StreamRef};
+use angzarr_ports::faulty::{At, FaultyStore};
+use angzarr_store_sqlite::SqliteStore;
+
+use super::tests::fixtures::{any, book, cover, decided, descriptor, no_facts, MET, VERSION};
+use super::tests::sampled;
+use super::{App, AppBuilder};
+use crate::clock::ManualClock;
+use crate::counted::Living;
+use crate::described::Described as _;
+use crate::stores::tests::Opening;
+use crate::stores::Stores;
+
+const MEET: &str = "/test.meet.v1.Meet";
+const BUSY: &str = "ANGZARR_REASON_COMPONENT_BUSY";
+const STOPPED: &str = "ANGZARR_REASON_COMPONENT_STOPPED";
+/// How long a test waits for what it has set off, before it fails.
+const SAFETY_NET: Duration = Duration::from_secs(20);
+
+const fn seconds(many: u64) -> Duration {
+    Duration::from_secs(many)
+}
+
+/// Where logic waits until the test lets it go.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    /// How many came.
+    came: usize,
+    /// How many may go on.
+    may_go: usize,
+}
+
+impl Gate {
+    /// Logic is here, and blocks its thread.
+    fn pass(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.came += 1;
+        let mine = state.came;
+        self.changed.notify_all();
+        let blocked = |state: &mut Waiting| state.may_go < mine;
+        let passed = (self.changed).wait_timeout_while(state, SAFETY_NET, blocked);
+        drop(passed.unwrap());
+    }
+
+    /// The first `many` that come may go on.
+    fn let_go(&self, many: usize) {
+        self.state.lock().unwrap().may_go = many;
+        self.changed.notify_all();
+    }
+
+    /// Wait until `many` have come.
+    fn came(&self, many: usize) {
+        let state = self.state.lock().unwrap();
+        let fewer = |state: &mut Waiting| state.came < many;
+        let (state, waited) = (self.changed)
+            .wait_timeout_while(state, SAFETY_NET, fewer)
+            .unwrap();
+        assert!(!waited.timed_out(), "{} of {many} came", state.came);
+        assert_eq!(state.came, many);
+    }
+}
+
+/// Business logic that waits at its gate, and decides one event.
+struct Gated(Arc<Gate>);
+
+impl CommandHandlerService for Gated {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        self.0.pass();
+        Box::pin(std::future::ready(Ok(decided(MET, VERSION))))
+    }
+
+    fn record<'a>(
+        &'a self,
+        request: &'a cpb::RecordRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(std::future::ready(no_facts(request)))
+    }
+}
+
+/// A gate that lets everybody through.
+fn open() -> Arc<Gate> {
+    let gate = Arc::<Gate>::default();
+    gate.let_go(usize::MAX);
+    gate
+}
+
+/// The aggregates, each at its gate.
+fn gated(aggregates: &[(&str, &Arc<Gate>)]) -> Registry {
+    let mut registry = Registry::new();
+    for (name, gate) in aggregates {
+        let logic = Gated(Arc::clone(gate));
+        (registry.command_handler(name, logic, descriptor(name))).unwrap();
+    }
+    registry
+}
+
+fn over<R: Stores>(stores: R, registry: Registry, clock: &Arc<ManualClock>) -> AppBuilder<R> {
+    App::builder(stores, registry, Arc::clone(clock)).spawn_on(crate::counted::current())
+}
+
+type Answered = Result<Answer, Failure<std::convert::Infallible>>;
+
+/// Command `n` to `order`'s stream 1.
+fn order(n: u8) -> CommandBook {
+    book("order", 1, n, MEET)
+}
+
+/// `book` sent on a task of its own.
+fn sent<R>(app: &Arc<App<R>>, book: CommandBook) -> tokio::task::JoinHandle<Answered>
+where
+    R: Stores<Key = ()> + 'static,
+{
+    let app = Arc::clone(app);
+    tokio::spawn(async move { app.handle(book, &sampled(1)).await })
+}
+
+/// The reason that `answered` failed for, which may pass, and the component it
+/// names.
+fn turned_away<T>(answered: Result<T, Failure<std::convert::Infallible>>) -> (String, String) {
+    match answered {
+        Err(Failure::Kernel(KernelError::Router(refused))) => {
+            assert_eq!(refused.code, Code::Unavailable);
+            (refused.key.clone(), refused.args["component"].clone())
+        }
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("accepted"),
+    }
+}
+
+fn turned(reason: &str, component: &str) -> (String, String) {
+    (reason.to_string(), component.to_string())
+}
+
+fn applied(answered: Answered) {
+    match answered {
+        Ok(Answer::Accepted(Handled::Applied(_))) => {}
+        Ok(Answer::Accepted(_)) => panic!("recorded before"),
+        Ok(Answer::Refused(refused)) => panic!("{refused}"),
+        Err(failure) => panic!("{failure:?}"),
+    }
+}
+
+/// `work` polled once: whether it goes on.
+async fn goes_on<F: Future>(work: &mut Pin<Box<F>>) -> bool {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(work.as_mut().poll(cx).is_pending())).await
+}
+
+/// How many events `cover`'s stream has.
+async fn events<R: Stores<Key = ()>>(app: &App<R>, cover: &Cover) -> usize {
+    let pages = app.events(cover).await.expect("read");
+    pages
+        .iter()
+        .filter(|page| page_event(page).is_some())
+        .count()
+}
+
+/// Why (C-0786): with no room for it, a caller is told at once, and what it was
+/// told may pass; a queue without an end would hold them all for the one slow
+/// aggregate, and the others with them. The room is each aggregate's own, and
+/// comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_beyond_the_room_is_turned_away_at_once() {
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let registry = gated(&[("order", &gate), ("payment", &open())]);
+    let store = Arc::new(MemoryStore::new());
+    let app = over(Arc::clone(&store), registry, &clock).calls_at_once(NonZeroUsize::MIN);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let first = sent(&app, order(1));
+    gate.came(1);
+    let another = book("order", 2, 2, MEET);
+    let busy = app.handle(another.clone(), &sampled(1)).await;
+    assert_eq!(turned_away(busy), turned(BUSY, "order"));
+    let deleted = DeleteStreamRequest {
+        stream: Some(cover("order", 2)),
+        ..Default::default()
+    };
+    let deleted = app.delete_stream(&(), &deleted).await.expect_err("no room");
+    assert_eq!(deleted.key, BUSY);
+    applied(app.handle(book("payment", 1, 3, MEET), &sampled(1)).await);
+    gate.let_go(usize::MAX);
+    applied(first.await.unwrap());
+    applied(app.handle(another, &sampled(1)).await);
+}
+
+/// Why (C-1120, C-0786; the owner's ruling Q16): a stop loses no call that was
+/// accepted, and takes no later one. It does not wait out its time where there is
+/// nothing to wait for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_serves_the_calls_under_way_and_takes_no_later_one() {
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let store = Arc::new(MemoryStore::new());
+    let app = over(Arc::clone(&store), gated(&[("order", &gate)]), &clock);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let first = sent(&app, order(1));
+    gate.came(1);
+    let mut stop = Box::pin(app.shutdown(seconds(10)));
+    assert!(goes_on(&mut stop).await);
+    let later = app.handle(order(2), &sampled(1)).await;
+    assert_eq!(turned_away(later), turned(STOPPED, "order"));
+    gate.let_go(usize::MAX);
+    applied(first.await.unwrap());
+    stop.await;
+    assert_eq!(clock.elapsed(), Duration::ZERO);
+    gate.came(1);
+    let after = app.handle(order(2), &sampled(1)).await;
+    assert_eq!(turned_away(after), turned(STOPPED, "order"));
+}
+
+/// Why (C-2112): the platform kills what does not stop in time, and with it
+/// everything that a stop would still have put in order. The caller is told to
+/// try again, nothing of its command is kept, and what the logic still answers
+/// goes nowhere: with a limit, where it runs on a thread of its own, and without.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_outlasts_the_stop_is_cut_off_and_can_be_sent_again() {
+    for limit in [None, Some(seconds(30))] {
+        let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+        let store = Arc::new(MemoryStore::new());
+        let app = over(Arc::clone(&store), gated(&[("order", &gate)]), &clock);
+        let app = app.logic_within(limit).start().await;
+        let app = Arc::new(app.expect("the app starts"));
+        let first = sent(&app, order(1));
+        gate.came(1);
+        let mut stop = Box::pin(app.shutdown(seconds(10)));
+        assert!(goes_on(&mut stop).await);
+        clock.advance(seconds(9));
+        assert!(goes_on(&mut stop).await, "it has its ten seconds");
+        clock.advance(seconds(1));
+        stop.await;
+        assert_eq!(clock.elapsed(), seconds(10));
+        gate.let_go(usize::MAX);
+        let cut = turned_away(first.await.unwrap());
+        assert_eq!(cut, turned(STOPPED, "order"));
+        drop(app);
+
+        let app = over(Arc::clone(&store), gated(&[("order", &open())]), &clock);
+        let app = app.start().await.expect("it starts again");
+        assert_eq!(events(&app, &cover("order", 1)).await, 0);
+        applied(app.handle(order(1), &sampled(1)).await);
+        assert_eq!(events(&app, &cover("order", 1)).await, 1);
+    }
+}
+
+/// Why (review S2): somebody may still hold the application, a served call above
+/// all. Its stores are closed all the same, once, or the next start would find
+/// them open; and none is opened after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_closes_the_stores_while_a_call_is_held() {
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let stores = Opening::starting_with(&["a"]);
+    let app = over(stores.clone(), gated(&[("order", &gate)]), &clock);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let held = Arc::clone(&app);
+    let held = tokio::spawn(async move {
+        let (key, sampled) = ("a".to_string(), sampled(1));
+        turned_away(held.handle_in(&key, order(1), &sampled).await)
+    });
+    gate.came(1);
+    app.shutdown(Duration::ZERO).await;
+    assert_eq!(
+        (stores.closed(), stores.closes()),
+        (vec!["a".to_string()], 1)
+    );
+    let late = app.events_in(&"b".to_string(), &cover("order", 1)).await;
+    let late = late.expect_err("not opened").to_string();
+    assert!(late.contains(STOPPED), "{late}");
+    assert_eq!(stores.opened(), ["a"]);
+    gate.let_go(usize::MAX);
+    assert_eq!(held.await.unwrap(), turned(STOPPED, "order"));
+}
+
+/// Why (C-2113): a policy at work when the stop begins has to end what it began:
+/// turned away as a client is, its event would be left with a dead letter at each
+/// stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn while_an_application_stops_its_components_still_reach_each_other() {
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let mut registry = gated(&[("order", &open()), ("inventory", &open())]);
+    let at_work = Arc::clone(&gate);
+    let reserves = PolicyDispatch::new("order-inventory")
+        .sending(["test.inventory.v1.Meet"])
+        .on_event("order", MET.trim_start_matches('/'), move |_, _| {
+            at_work.pass();
+            let root = cover("inventory", 7).root;
+            Ok(vec![command(root, any("/test.inventory.v1.Meet"))])
+        });
+    registry.dispatch_policy(reserves).unwrap();
+    let store = Arc::new(MemoryStore::new());
+    let app = over(Arc::clone(&store), registry, &clock);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    applied(app.handle(order(1), &sampled(1)).await);
+    gate.came(1);
+    let mut stop = Box::pin(app.shutdown(seconds(10)));
+    assert!(goes_on(&mut stop).await);
+    let client = app.handle(book("inventory", 7, 2, MEET), &sampled(1)).await;
+    assert_eq!(turned_away(client), turned(STOPPED, "inventory"));
+    gate.let_go(usize::MAX);
+    stop.await;
+    assert_eq!(clock.elapsed(), Duration::ZERO);
+    assert_eq!(events(&app, &cover("inventory", 7)).await, 1);
+    let from = cover("order", 1);
+    let stream = StreamRef::try_from(&from).unwrap();
+    let passed = store.position(PositionKey {
+        handler: "order-inventory",
+        stream,
+    });
+    assert_eq!(passed.await, Ok(1));
+}
+
+/// Why: two hosts' signals, or a host that stops in its handler and at its end,
+/// must not close a store under the first stop, nor find a child gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_stop_waits_for_the_first() {
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let store = Arc::new(MemoryStore::new());
+    let app = over(Arc::clone(&store), gated(&[("order", &gate)]), &clock);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let held = sent(&app, order(1));
+    gate.came(1);
+    let mut first = Box::pin(app.shutdown(seconds(10)));
+    assert!(goes_on(&mut first).await);
+    let mut second = Box::pin(app.shutdown(Duration::ZERO));
+    assert!(goes_on(&mut second).await);
+    gate.let_go(usize::MAX);
+    applied(held.await.unwrap());
+    first.await;
+    assert_eq!(second.await.stores, Ok(()));
+}
+
+async fn in_memory() -> SqliteStore {
+    let connections = angzarr_store_sqlite::connect::in_memory(&Default::default()).await;
+    SqliteStore::over(connections.unwrap())
+}
+
+/// The call whose write, the next one, waits at `gate` and then for `meanwhile`.
+fn held_writing(
+    app: &Arc<App<Arc<FaultyStore<SqliteStore>>>>,
+    gate: &Arc<Gate>,
+    meanwhile: impl FnOnce(&SqliteStore) + Send + 'static,
+) -> tokio::task::JoinHandle<Answered> {
+    let held = Arc::clone(gate);
+    app.store().before(At::Write, move |store| {
+        held.pass();
+        meanwhile(store);
+    });
+    let call = sent(app, order(1));
+    gate.came(1);
+    call
+}
+
+/// An application over SQLite whose first write waits at `gate`, and its call,
+/// whose write the store has in hand.
+async fn writing(
+    clock: &Arc<ManualClock>,
+    gate: &Arc<Gate>,
+    spawn: Arc<dyn Spawn>,
+) -> (
+    Arc<App<Arc<FaultyStore<SqliteStore>>>>,
+    tokio::task::JoinHandle<Answered>,
+) {
+    let store = Arc::new(FaultyStore::new(in_memory().await));
+    let app = over(Arc::clone(&store), gated(&[("order", &open())]), clock);
+    let app = app.spawn_on(spawn).start().await;
+    let app = Arc::new(app.expect("the app starts"));
+    let call = held_writing(&app, gate, |_| {});
+    (app, call)
+}
+
+/// Why (C-1125): a caller that leaves once the store has the write cannot know
+/// whether it landed. It is finished, so that the event is there for a resend to
+/// find; a stop waits for it, or the store would be closed under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_has_begun_is_finished_though_its_caller_leaves() {
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let (app, call) = writing(&clock, &gate, crate::counted::current()).await;
+    call.abort();
+    gate.let_go(usize::MAX);
+    assert!(call.await.expect_err("dropped").is_cancelled());
+    // Once its place is free it has ended.
+    app.door.until(|inside| inside.calls.is_empty()).await;
+    assert_eq!(events(&app, &cover("order", 1)).await, 1);
+    match app.handle(order(1), &sampled(1)).await {
+        Ok(Answer::Accepted(Handled::Duplicate(found))) => assert_eq!(found.pages.len(), 1),
+        other => panic!("{:?}", other.map(drop)),
+    }
+}
+
+/// Why: as above, at a stop: its time is over, and the write still has to end
+/// before the stores are closed. Its caller is there, and has its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_waits_for_a_write_that_has_begun() {
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let living = Living::default();
+    let (app, call) = writing(&clock, &gate, Arc::new(living.clone())).await;
+    let mut stop = Box::pin(app.shutdown(Duration::ZERO));
+    assert!(goes_on(&mut stop).await);
+    while living.0.load(Ordering::SeqCst) > 0 {
+        assert!(goes_on(&mut stop).await);
+        tokio::task::yield_now().await;
+    }
+    assert!(goes_on(&mut stop).await, "all else has ended");
+    gate.let_go(usize::MAX);
+    stop.await;
+    assert_eq!(events(&app, &cover("order", 1)).await, 1);
+    drop(call);
+}
+
+/// Why: a write that lost its race leaves nothing to finish, and its caller is
+/// gone: were the command decided again, logic would be asked for nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_did_not_land_is_not_made_again_for_a_caller_that_has_left() {
+    let (clock, gate, logic) = (ManualClock::new(), Arc::<Gate>::default(), open());
+    let store = Arc::new(FaultyStore::new(in_memory().await));
+    let app = over(Arc::clone(&store), gated(&[("order", &logic)]), &clock);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let call = held_writing(&app, &gate, |store| {
+        let page = angzarr_ports::contract::page(0, 9);
+        let stream = cover("order", 1);
+        let stream = StreamRef::try_from(&stream).unwrap();
+        let first = angzarr_ports::contract::append(store, stream, 0, std::slice::from_ref(&page));
+        let runtime = tokio::runtime::Handle::current();
+        runtime.block_on(first).expect("another is first");
+    });
+    call.abort();
+    gate.let_go(usize::MAX);
+    app.door.until(|inside| inside.calls.is_empty()).await;
+    assert!(call.await.expect_err("dropped").is_cancelled());
+    logic.came(1);
+    assert_eq!(app.store().attempts(), 1);
+}

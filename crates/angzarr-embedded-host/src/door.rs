@@ -1,0 +1,416 @@
+//! The door of an application ([`Door`]): what a call from outside passes on
+//! its way to an aggregate, and what a stop closes.
+//!
+//! - **Room**: each aggregate has as many calls under way as the application
+//!   gives it room for ([`AppBuilder::calls_at_once`](crate::AppBuilder::calls_at_once)).
+//!   One more is turned away at once, `ANGZARR_REASON_COMPONENT_BUSY`. Nothing
+//!   waits for a place.
+//! - **A stop** closes it: a later call is `ANGZARR_REASON_COMPONENT_STOPPED`.
+//!   The calls under way are served until the stop's time is over, and are then
+//!   cut off with the same answer.
+//! - **A write that has begun is finished.** A caller that leaves takes with it a
+//!   call that has written nothing, and what is left of any other goes to the
+//!   host's executor. A stop waits for such a write, whatever its time.
+//!
+//! What a policy, a reactor or a process manager sends does not pass the door: it
+//! is never turned away for want of room, and is taken while the application
+//! stops, so what is inside never waits for itself.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
+use angzarr_embedded::angzarr_ports::Uuid;
+use angzarr_embedded::angzarr_ports::{
+    BoxFuture, EventStore, Head, PositionKey, PositionStore, Purge, ReactorState, RuntimeStore,
+    Slice, SnapshotStore, Store, StreamRef, Write, Written,
+};
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
+use angzarr_embedded::{Observed, Spawn, StoreError};
+use angzarr_proto::v1::{reason_args, AngzarrReason};
+use tokio::sync::Notify;
+
+/// How many calls of one aggregate are under way at most, until the application
+/// says so.
+pub(crate) const ROOM: NonZeroUsize = match NonZeroUsize::new(256) {
+    Some(room) => room,
+    None => NonZeroUsize::MIN,
+};
+
+/// The door. See the module.
+pub(crate) struct Door {
+    room: NonZeroUsize,
+    inside: Mutex<Inside>,
+    /// Told as a call leaves and as a write ends.
+    fewer: Notify,
+    cutting: StopHandle,
+    cut: Stop,
+}
+
+/// What is under way.
+#[derive(Default)]
+pub(crate) struct Inside {
+    /// How many calls of each component; none is zero.
+    pub(crate) calls: BTreeMap<String, usize>,
+    /// How many of their writes the store has in hand.
+    writes: usize,
+    /// No call enters any more.
+    closed: bool,
+    /// No write begins any more.
+    cut: bool,
+}
+
+/// `component` turned a call away, or cut it off, for `reason`.
+fn refusal(component: &str, reason: AngzarrReason) -> CodedError {
+    let component = (reason_args::COMPONENT.to_string(), component.to_string());
+    CodedError::spec(reason, [component])
+}
+
+impl Door {
+    pub(crate) fn new(room: NonZeroUsize) -> Arc<Door> {
+        let (cutting, cut) = angzarr_bus::stop();
+        Arc::new(Door {
+            room,
+            inside: Mutex::default(),
+            fewer: Notify::new(),
+            cutting,
+            cut,
+        })
+    }
+
+    fn inside(&self) -> MutexGuard<'_, Inside> {
+        self.inside.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A call to `component` enters, and is under way until its place is
+    /// dropped.
+    ///
+    /// # Errors
+    ///
+    /// It has no room, or the application stops.
+    pub(crate) fn enter(self: &Arc<Self>, component: String) -> Result<Arc<Place>, CodedError> {
+        let mut inside = self.inside();
+        if inside.closed {
+            return Err(refusal(&component, AngzarrReason::ComponentStopped));
+        }
+        let calls = inside.calls.entry(component.clone()).or_default();
+        if *calls >= self.room.get() {
+            return Err(refusal(&component, AngzarrReason::ComponentBusy));
+        }
+        *calls += 1;
+        drop(inside);
+        Ok(Arc::new(Place {
+            door: Arc::clone(self),
+            component,
+            step: Mutex::new(Step::Deciding),
+        }))
+    }
+
+    /// No call enters from here on, and those under way end within `left`, a wait
+    /// that is over with the stop's time. Those that have not by then are cut
+    /// off. Whether they all ended.
+    pub(crate) async fn close(&self, left: Option<BoxFuture<'_, ()>>) -> bool {
+        self.inside().closed = true;
+        let ended = match left {
+            Some(left) => {
+                tokio::select! {
+                    biased;
+                    () = self.until(|inside| inside.calls.is_empty()) => true,
+                    () = left => false,
+                }
+            }
+            None => self.inside().calls.is_empty(),
+        };
+        self.inside().cut = true;
+        self.cutting.fire();
+        ended
+    }
+
+    /// Whether no write of a call begins any more.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.cut.is_fired()
+    }
+
+    /// Wait until the store has no call's write in hand.
+    pub(crate) async fn written(&self) {
+        self.until(|inside| inside.writes == 0).await;
+    }
+
+    /// Wait until what is under way is `so`.
+    pub(crate) async fn until(&self, so: impl Fn(&Inside) -> bool) {
+        loop {
+            let mut fewer = std::pin::pin!(self.fewer.notified());
+            // Before the look: what ends after it is heard of.
+            fewer.as_mut().enable();
+            if so(&self.inside()) {
+                return;
+            }
+            fewer.await;
+        }
+    }
+}
+
+/// How far a call has come.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// It has written nothing.
+    Deciding,
+    /// The store has its write in hand.
+    Writing,
+    /// Its write has landed.
+    Written,
+}
+
+/// One call's place inside, until it is dropped.
+pub(crate) struct Place {
+    door: Arc<Door>,
+    component: String,
+    step: Mutex<Step>,
+}
+
+impl Place {
+    fn step(&self) -> MutexGuard<'_, Step> {
+        self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `written`, a write of the call, made; never, once the stop's time is over.
+    async fn writes<T>(
+        &self,
+        written: impl Future<Output = Result<T, StoreError>>,
+    ) -> Result<T, StoreError> {
+        let Some(mut writing) = self.write_begins() else {
+            return std::future::pending().await;
+        };
+        let written = written.await;
+        if written.is_ok() {
+            writing.ends = Step::Written;
+        }
+        written
+    }
+
+    fn write_begins(&self) -> Option<Writing<'_>> {
+        let mut inside = self.door.inside();
+        if inside.cut {
+            return None;
+        }
+        inside.writes += 1;
+        let ends = std::mem::replace(&mut *self.step(), Step::Writing);
+        Some(Writing { place: self, ends })
+    }
+
+    /// What the stop answers the call that it cut off.
+    pub(crate) fn cut_off(&self) -> CodedError {
+        refusal(&self.component, AngzarrReason::ComponentStopped)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut inside = self.door.inside();
+        if let Some(calls) = inside.calls.get_mut(&self.component) {
+            *calls -= 1;
+            if *calls == 0 {
+                inside.calls.remove(&self.component);
+            }
+        }
+        drop(inside);
+        self.door.fewer.notify_waiters();
+    }
+}
+
+/// A write that the store has in hand, until it is dropped.
+struct Writing<'p> {
+    place: &'p Place,
+    /// What the call has come to once it ends: where it was, unless it landed.
+    ends: Step,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        *self.place.step() = self.ends;
+        self.place.door.inside().writes -= 1;
+        self.place.door.fewer.notify_waiters();
+    }
+}
+
+/// A call under way. Dropped, by a caller that leaves, it is over, unless it has
+/// begun its write: what is left of it is then the host's executor's.
+pub(crate) struct Call<T: Send + 'static> {
+    work: Option<Work<T>>,
+    spawn: Arc<dyn Spawn>,
+}
+
+impl<T: Send + 'static> Call<T> {
+    /// `call`, that has `place`.
+    pub(crate) fn new(
+        place: Arc<Place>,
+        call: impl Future<Output = T> + Send + 'static,
+        spawn: Arc<dyn Spawn>,
+    ) -> Call<T> {
+        let work = Work {
+            cut: place.door.cut.fired(),
+            call: Box::pin(call),
+            place,
+        };
+        let work = Some(work);
+        Call { work, spawn }
+    }
+}
+
+impl<T: Send + 'static> Future for Call<T> {
+    /// What it answered; none, a stop cut it off.
+    type Output = Option<T>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        // Out while it is polled: one that panics is over.
+        let Some(mut work) = self.work.take() else {
+            return Poll::Ready(None);
+        };
+        let polled = work.poll(cx);
+        if polled.is_pending() {
+            self.work = Some(work);
+        }
+        polled
+    }
+}
+
+impl<T: Send + 'static> Drop for Call<T> {
+    fn drop(&mut self) {
+        let Some(mut work) = self.work.take() else {
+            return;
+        };
+        if work.is_deciding() {
+            return;
+        }
+        self.spawn.spawn(Box::pin(std::future::poll_fn(move |cx| {
+            let ended = work.poll(cx).is_ready();
+            // Its write did not land: nobody waits for another.
+            match ended || work.is_deciding() {
+                true => Poll::Ready(()),
+                false => Poll::Pending,
+            }
+        })));
+    }
+}
+
+/// What is left of a call.
+struct Work<T> {
+    call: BoxFuture<'static, T>,
+    place: Arc<Place>,
+    cut: Fired,
+}
+
+impl<T> Work<T> {
+    fn is_deciding(&self) -> bool {
+        *self.place.step() == Step::Deciding
+    }
+
+    /// Its answer; none, it is cut off. Not while its write is made.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        let cut = Pin::new(&mut self.cut).poll(cx).is_ready();
+        let writing = || *self.place.step() == Step::Writing;
+        if cut && !writing() {
+            return Poll::Ready(None);
+        }
+        match self.call.as_mut().poll(cx) {
+            Poll::Ready(answer) => Poll::Ready(Some(answer)),
+            // The write it had in hand has ended, and it goes on.
+            Poll::Pending if cut && !writing() => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// The store as one call has it: its writes known to its place at the door, and
+/// everything else the store's.
+pub(crate) struct AtDoor<S> {
+    pub(crate) store: Arc<Observed<S>>,
+    pub(crate) place: Arc<Place>,
+}
+
+impl<S: Store + Send + Sync> Store for AtDoor<S> {
+    fn runtime_store(&self) -> &impl RuntimeStore {
+        self.store.runtime_store()
+    }
+}
+
+impl<S: Purge + Send + Sync> Purge for AtDoor<S> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        let purged = self.store.purge(stream, expected, meta);
+        self.place.writes(purged).await
+    }
+}
+
+impl<S: EventStore + Send + Sync> EventStore for AtDoor<S> {
+    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        self.place.writes(self.store.write(write)).await
+    }
+
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        self.store.read(stream, from, to).await
+    }
+
+    async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        self.store.head(stream).await
+    }
+
+    async fn find_command(
+        &self,
+        stream: StreamRef<'_>,
+        command_id: Uuid,
+    ) -> Result<Vec<EventPage>, StoreError> {
+        self.store.find_command(stream, command_id).await
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.store.covers(aggregate).await
+    }
+
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.store.probe().await
+    }
+
+    fn lock_wait(&self) -> Option<Duration> {
+        self.store.lock_wait()
+    }
+
+    fn name(&self) -> &str {
+        EventStore::name(&*self.store)
+    }
+
+    async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
+        self.store.identity().await
+    }
+}
+
+impl<S: SnapshotStore + Send + Sync> SnapshotStore for AtDoor<S> {
+    async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
+        self.store.read_snapshot(stream).await
+    }
+
+    async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
+        self.store.read_reactor_state(key).await
+    }
+}
+
+impl<S: PositionStore + Send + Sync> PositionStore for AtDoor<S> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        self.store.position(key).await
+    }
+}

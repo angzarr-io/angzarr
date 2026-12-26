@@ -353,12 +353,11 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
-/// A call is its caller's future: dropped, by the caller or by the server that
-/// keeps the caller's deadline, whatever of it had not ended ends.
-/// angzarr-store-sqlite rolls a write back whose `COMMIT` had not begun.
+/// A call served over gRPC ends at its caller's deadline, dropped where it is,
+/// which leaves a begun write as a caller's own drop does (C-1125#2, bound).
 const PENDING_BEGUN_WRITE: Tag = Tag {
     name: "pending_begun_write",
-    why: "not built: nothing completes the write of a call that is dropped once the store was handed it, by its caller or at the deadline that a served call is ended at (one in process has none); unless its COMMIT had begun, the store rolls it back, so nothing is persisted, and the resend is decided anew",
+    why: "a caller's deadline is kept by the server that its call is served by, and no step here serves this runner's App; the write of a call that is dropped is completed whoever drops it, which C-1125#2 holds",
 };
 
 /// No time limit ends a call to an aggregate's business logic (rulings 492
@@ -456,7 +455,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // concurrency.feature
     ("C-0728#6", PENDING_END),
     ("C-1125#1", PENDING_BEGUN_WRITE),
-    ("C-1125#2", PENDING_BEGUN_WRITE),
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
     ("C-1721", PENDING_MESSAGE_IDS),

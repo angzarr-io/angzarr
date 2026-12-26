@@ -101,7 +101,7 @@ impl Stores for Opening {
         self.inner.at_start.clone()
     }
 
-    async fn close_opened(self) -> Result<(), StoreError> {
+    async fn close_opened(&self) -> Result<(), StoreError> {
         self.inner.closes.fetch_add(1, Ordering::SeqCst);
         if let Some(on_close) = &self.inner.on_close {
             on_close();

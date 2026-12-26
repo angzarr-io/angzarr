@@ -126,7 +126,8 @@ pub struct OnTasks<'a> {
 /// Dropped, they stop, the steps running finished
 /// ([`EventHandlers::shutdown`]).
 pub struct EventHandlers {
-    pub(crate) running: Vec<(String, Arc<dyn Runs>)>,
+    /// None, once they are stopped.
+    running: Mutex<Vec<(String, Arc<dyn Runs>)>>,
     time: Arc<dyn Time>,
 }
 
@@ -223,7 +224,16 @@ impl EventHandlers {
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));
         }
-        EventHandlers { running, time }
+        EventHandlers {
+            running: Mutex::new(running),
+            time,
+        }
+    }
+
+    /// Each that runs, by its name.
+    pub(crate) fn running(&self) -> Vec<(String, Arc<dyn Runs>)> {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.clone()
     }
 
     /// Wait until no handler owes anything: every event is handled, and every
@@ -232,8 +242,9 @@ impl EventHandlers {
     pub async fn quiet(&self) {
         let mut before = Vec::new();
         loop {
-            let mut turns = Vec::with_capacity(self.running.len());
-            for (_, runs) in &self.running {
+            let running = self.running();
+            let mut turns = Vec::with_capacity(running.len());
+            for (_, runs) in running {
                 turns.push(runs.quiet().await);
             }
             if turns == before {
@@ -247,14 +258,18 @@ impl EventHandlers {
     /// longer than `within`; then the steps still running are cut off, which a
     /// step handed again makes good, its messages under the same ids. Nothing
     /// more is begun where `within` is zero.
-    pub async fn shutdown(self, within: Duration) {
+    pub async fn shutdown(&self, within: Duration) {
         if !within.is_zero() {
             first(Box::pin(self.quiet()), self.time.sleep(within)).await;
         }
         // Whatever ended the wait, what runs now had its time.
-        let steps = self.running.iter().filter_map(|(_, runs)| runs.cut());
+        let running = {
+            let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *running)
+        };
+        let steps = running.iter().filter_map(|(_, runs)| runs.cut());
         steps.for_each(|steps| steps.fire());
-        for (_, runs) in &self.running {
+        for (_, runs) in running {
             runs.stop().await;
         }
     }

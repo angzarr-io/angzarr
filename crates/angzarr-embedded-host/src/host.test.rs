@@ -2226,7 +2226,7 @@ fn a_stop_started_as_a_child_is_restarted_launches_no_other() {
         player(mode::SERVE),
         &[(CONTROL_ENV, socket.to_str().unwrap())],
     );
-    let mut supervised = OnTheClock::hooked(player, 3, |_| {}, hooks);
+    let supervised = OnTheClock::hooked(player, 3, |_| {}, hooks);
     let (mut fake, _) = control.accept().unwrap();
     assert_eq!(launched.try_iter().count(), 1, "the first child");
     std::io::Write::write_all(&mut fake, b"0").unwrap();

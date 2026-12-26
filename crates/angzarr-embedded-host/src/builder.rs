@@ -1,7 +1,7 @@
 //! [`AppBuilder`]: an application being built from its parts, and its start.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use angzarr_proto::v1::RuntimeCondition;
 use coded_diagnostic::Report;
 
 use crate::app::App;
+use crate::door::Door;
 use crate::error::HostError;
 use crate::host::Host;
 use crate::open::Opening;
@@ -52,6 +53,9 @@ pub struct AppBuilder<R: Stores> {
     /// The components that have a limit of their own
     /// ([`AppBuilder::component_within`]).
     pub(crate) components_within: BTreeMap<String, Option<Duration>>,
+    /// How many calls each aggregate has room for
+    /// ([`AppBuilder::calls_at_once`]).
+    pub(crate) room: NonZeroUsize,
 }
 
 impl<R: Stores> AppBuilder<R> {
@@ -146,6 +150,15 @@ impl<R: Stores> AppBuilder<R> {
         limit: Option<Duration>,
     ) -> AppBuilder<R> {
         self.components_within.insert(component.into(), limit);
+        self
+    }
+
+    /// How many calls from outside each aggregate has under way at most: one more
+    /// is turned away at once, `ANGZARR_REASON_COMPONENT_BUSY`, which may be sent
+    /// again. What the application's own policies send is not counted. 256 until
+    /// given.
+    pub fn calls_at_once(mut self, room: NonZeroUsize) -> AppBuilder<R> {
+        self.room = room;
         self
     }
 
@@ -272,6 +285,8 @@ impl<R: Stores> AppBuilder<R> {
             stores: self.stores,
             exposure: self.exposure,
             opened: Mutex::new(Vec::new()),
+            door: Door::new(self.room),
+            stopping: Default::default(),
         };
         let admitted = match unknown {
             Some(component) => Err(Misconfigured::UnknownComponent { component }),
