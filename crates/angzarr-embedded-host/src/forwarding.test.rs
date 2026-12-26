@@ -10,17 +10,27 @@ use angzarr_embedded::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, DeliveryOutcome,
     FactOrigin, FactPage, ReferenceBook, Uuid,
 };
-use angzarr_embedded::{Handled, OnRetryable, Recovery, Registry, Sampled, Timestamp};
+use angzarr_embedded::{
+    BoxFuture, Failure, Handled, KernelError, OnRetryable, Recovery, Registry, Sampled, Timestamp,
+};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Export;
+use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_transport_distributed::BearerInterceptor;
 use tonic::transport::Channel;
 
+use crate::remote::tests::{connected, unwritable, Held};
 use crate::served::{
     any, cover, nowhere, serve, table_registry, AGGREGATE, ARRIVE, ARRIVED, SEAT, SEATED, TOKEN,
 };
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_grpc::Server;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
 use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
+use angzarr_proto_transport_distributed::v1::{
+    Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
+    HandleSyncRequest, RecordSyncRequest,
+};
 use std::sync::Arc;
 
 use crate::{App, RemoteCoordinator, RemoteStreams};
@@ -259,4 +269,80 @@ async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike()
         )
     };
     assert_eq!(answered(&handled_again), answered(&sent_again));
+}
+
+/// A coordinator that holds each command, and is sent nothing else.
+#[derive(Default)]
+struct Holding(Held);
+
+impl CommandHandlerCoordinatorService for Holding {
+    fn handle<'a>(
+        &'a self,
+        _: &'a CommandBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        Box::pin(async move {
+            self.0.answer().await;
+            Ok(CommandResult::default())
+        })
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a ReferenceBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
+        unreachable!("the fact cannot be encoded")
+    }
+
+    fn handle_sync<'a>(
+        &'a self,
+        _: &'a HandleSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandSyncResult, CodedError>> {
+        unreachable!("nothing is waited for")
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        _: &'a RecordSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
+        unreachable!("nothing is waited for")
+    }
+}
+
+/// WHY: every command of a runner goes over one connection. A command or a
+/// fact that cannot be encoded is a crash of its own call, answered as a
+/// handler's is; another sender's command, in flight on that connection, is
+/// neither lost nor sent again.
+#[tokio::test]
+async fn what_cannot_be_encoded_fails_no_other_command_on_the_connection() {
+    let owner = Arc::new(Holding::default());
+    let served = CommandHandlerCoordinatorServiceServer::new(Server(Arc::clone(&owner)));
+    let channel = connected(tonic::service::Routes::new(served)).await;
+    let runner = runner(channel).await;
+
+    let (mut command, mut fact) = (seat(2), arrive(3, "arrival-4"));
+    command.page.as_mut().unwrap().payload = Some(unwritable());
+    fact.page.as_mut().unwrap().payload = Some(unwritable());
+    let others = async {
+        let command = runner.handle(command, &sampled(2)).await.map(drop);
+        let fact = runner.record(fact, &sampled(3)).await.map(drop);
+        [command.map_err(cause), fact.map_err(cause)]
+    };
+    let first = sampled(1);
+    let innocent = runner.handle(seat(1), &first);
+    let (innocent, others) = owner.0.beside(innocent, others).await;
+    let crash = || Err("ANGZARR_REASON_HANDLER_PANICKED".to_string());
+    assert_eq!(others, [crash(), crash()]);
+    accepted(innocent.expect("answered"));
+}
+
+/// The cause that a failed call names.
+fn cause(failed: Failure<std::convert::Infallible>) -> String {
+    match failed {
+        Failure::Kernel(KernelError::Router(error)) => error.args["cause"].clone(),
+        other => panic!("the call's: {other:?}"),
+    }
 }

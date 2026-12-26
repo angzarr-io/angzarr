@@ -494,6 +494,13 @@ impl PolicyService for Toy {
 
 /// `routes` served over loopback, a remote component's connected link to it.
 pub(crate) async fn child(routes: tonic::service::Routes) -> Arc<Link> {
+    let link = Arc::new(Link::default());
+    *link.channel.write().unwrap() = Ok(connected(routes).await);
+    link
+}
+
+/// `routes` served over loopback, one connection to them.
+pub(crate) async fn connected(routes: tonic::service::Routes) -> Channel {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(
@@ -501,14 +508,11 @@ pub(crate) async fn child(routes: tonic::service::Routes) -> Arc<Link> {
             .add_routes(routes)
             .serve_with_incoming(tonic::transport::server::TcpIncoming::from(listener)),
     );
-    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+    tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
         .unwrap()
         .connect()
         .await
-        .unwrap();
-    let link = Arc::new(Link::default());
-    *link.channel.write().unwrap() = Ok(channel);
-    link
+        .unwrap()
 }
 
 /// A call timeout of `timeout`, on the host's time.
@@ -703,4 +707,123 @@ async fn every_call_asked_of_a_remote_component_hands_on_its_deadline() {
         "upcast",
     ];
     assert_eq!(*told.0.lock().unwrap(), made.map(|call| (call, within)));
+}
+
+/// A message whose encoding panics.
+pub(crate) fn unwritable() -> Any {
+    let type_url = "/test.table.v1.Unwritable".to_string();
+    angzarr_proto::payload::made(type_url, (), None, |()| panic!("it cannot be encoded"))
+}
+
+/// A call that a service holds until the test lets it go, so that whatever
+/// else the test asks is asked beside it.
+#[derive(Default)]
+pub(crate) struct Held {
+    begun: tokio::sync::Notify,
+    ended: tokio::sync::Notify,
+    /// How often it was asked.
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Held {
+    /// The service's side: answers once [`Held::beside`] is done.
+    pub(crate) async fn answer(&self) {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.begun.notify_one();
+        self.ended.notified().await;
+    }
+
+    /// What `held`, a call that is in [`Held::answer`], and `others`, made
+    /// while it is there, come to. The held call was asked once: it was not
+    /// lost and asked again.
+    pub(crate) async fn beside<H, O>(
+        &self,
+        held: impl std::future::Future<Output = H>,
+        others: impl std::future::Future<Output = O>,
+    ) -> (H, O) {
+        let others = async {
+            self.begun.notified().await;
+            let came_to = others.await;
+            self.ended.notify_one();
+            came_to
+        };
+        let both = tokio::time::timeout(LONG, async { tokio::join!(held, others) });
+        let both = both.await.expect("both are answered");
+        assert_eq!(self.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        both
+    }
+}
+
+/// A child that holds each command, and whose other answers cannot be encoded.
+#[derive(Default)]
+struct Unwritable(Held);
+
+impl CommandHandlerService for Unwritable {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            if req.command.is_some() {
+                self.0.answer().await;
+                return Ok(Default::default());
+            }
+            let answer = Some(cpb::handle_response::Answer::Refused(unwritable()));
+            Ok(cpb::HandleResponse {
+                answer,
+                ..Default::default()
+            })
+        })
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        unreachable!("what it is sent cannot be encoded")
+    }
+}
+
+/// Why: a message is encoded when its bytes are first read, and tonic reads
+/// them in the connection's own task, where a panic would end every other call
+/// on the connection. It is a crash of the one call whose message it is, a
+/// request's and an answer's alike, and a call beside it is answered.
+#[tokio::test]
+async fn a_message_that_cannot_be_encoded_is_a_crash_of_its_own_call_alone() {
+    use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
+    let child_of = Arc::new(Unwritable::default());
+    let served = command_handler_service_grpc::Server(Arc::clone(&child_of));
+    let served = CommandHandlerServiceServer::new(served);
+    let link = child(tonic::service::Routes::new(served)).await;
+    let aggregate =
+        RemoteCommandHandler::new("table".to_string(), Default::default(), link, timed(LONG));
+
+    let held = cpb::HandleRequest {
+        command: Some(pb::CommandBook::default()),
+        ..Default::default()
+    };
+    let refused = cpb::HandleRequest::default();
+    let page = pb::FactPage {
+        payload: Some(unwritable()),
+        ..Default::default()
+    };
+    let unsent = cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            page: Some(page),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let others = async {
+        let unsent = aggregate.record(&unsent, Deadline::NONE).await;
+        let refused = aggregate.handle(&refused, Deadline::NONE).await;
+        (unsent.err(), refused.err())
+    };
+    let held = aggregate.handle(&held, Deadline::NONE);
+    let (held, others) = child_of.0.beside(held, others).await;
+    let crash = || Some(CodedError::panicked());
+    assert_eq!(others, (crash(), crash()));
+    assert_eq!(held, Ok(Default::default()));
 }

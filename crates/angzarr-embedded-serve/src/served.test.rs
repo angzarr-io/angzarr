@@ -26,11 +26,11 @@ use super::{failed, ServedApp};
 const AGGREGATE: &str = "table";
 pub(crate) const SEAT: &str = "test.table.v1.Seat";
 /// The command the table accepts and records nothing of.
-const WAIT: &str = "test.table.v1.Wait";
+pub(crate) const WAIT: &str = "test.table.v1.Wait";
 const SEATED: &str = "test.table.v1.Seated";
 const GREETED: &str = "test.table.v1.Greeted";
-const OVERFILL: &str = "test.table.v1.Overfill";
-const TABLE_FULL: &str = "test.table.v1.TableFull";
+pub(crate) const OVERFILL: &str = "test.table.v1.Overfill";
+pub(crate) const TABLE_FULL: &str = "test.table.v1.TableFull";
 const ARRIVE: &str = "test.table.v1.Arrive";
 pub(crate) const ARRIVED: &str = "test.table.v1.Arrived";
 /// The table's one projector.
@@ -94,7 +94,7 @@ impl CommandHandlerService for Table {
 }
 
 /// The table's summary: a projector of `table` that projects nothing.
-struct Summary;
+pub(crate) struct Summary;
 
 impl ProjectorService for Summary {
     fn project<'a>(

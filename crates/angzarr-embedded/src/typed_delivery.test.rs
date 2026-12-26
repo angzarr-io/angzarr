@@ -804,8 +804,10 @@ fn a_refused_command_comes_back_to_its_policy_as_the_object_it_is() {
     assert_eq!(sent_and_given(), (HANDED_OVER, given));
 }
 
-/// The coordinator of an aggregate in another process: it writes each command
-/// to the wire and reads it there, and accepts it with no event.
+/// The coordinator of an aggregate in another process, reached as the generated
+/// client reaches it: each command is encoded inside the call. It reads the
+/// command there, and accepts it with no event. A connection's own part in this
+/// is tested over one, in angzarr-embedded-host.
 #[derive(Clone, Default)]
 struct Far(Seen);
 
