@@ -1538,7 +1538,7 @@ async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
     migrated.await.unwrap();
 
     let impatient = crate::connect::Settings {
-        busy_timeout: Duration::ZERO,
+        busy_timeout: SignedDuration::ZERO,
         ..crate::test_database::settings()
     };
     let refused = crate::connect::to_read(&real(), &path, &impatient).await;
