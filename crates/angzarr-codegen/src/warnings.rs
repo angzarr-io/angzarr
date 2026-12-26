@@ -72,23 +72,35 @@ pub fn warnings(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, C
     let pool = model::pool_components(descriptor_set)?;
     let mut found = Vec::new();
     for component in &components {
-        found.extend(elsewhere(component, &components, &pool));
+        let events = elsewhere(component, &components, &pool);
+        found.extend(events.map(|event| event_elsewhere(component, event.full_name())));
         found.extend(of(component));
     }
     found.extend(cycles(&components));
     Ok(found)
 }
 
-/// What a build of `files` warns of: each event a handler follows whose
-/// aggregate is generated elsewhere ([`Warning::EventElsewhere`]), and each
-/// policy or reactor left out of the generation, with each aggregate it is missing
-/// ([`Warning::PolicySkipped`]), in declaration order.
+/// What a build of `files` warns of: each policy or reactor left out of the
+/// generation, with each aggregate it is missing ([`Warning::PolicySkipped`]), and
+/// each handler of events whose aggregate is generated elsewhere, in one warning of
+/// them all ([`Warning::EventElsewhere`]); in declaration order. A projector is
+/// generated wherever its aggregates are, so of its events only those are named
+/// that no aggregate of the set emits.
 pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
     let pool = model::pool_components(descriptor_set)?;
     let mut found = Vec::new();
     for component in &components {
-        found.extend(elsewhere(component, &components, &pool));
+        let generated = match component.kind {
+            ComponentKind::Projector => &pool,
+            _ => &components,
+        };
+        let events: Vec<&str> = elsewhere(component, generated, &pool)
+            .map(|event| event.full_name())
+            .collect();
+        if !events.is_empty() {
+            found.push(event_elsewhere(component, &events.join(", ")));
+        }
         found.extend(missing(component, &components, &pool));
     }
     Ok(found)
@@ -96,22 +108,26 @@ pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, Co
 
 /// The events `component`'s handler follows that no aggregate of `components`
 /// emits: `pool`, the whole set's, may hold the one that does.
-fn elsewhere(component: &Component, components: &[Component], pool: &[Component]) -> Vec<Warning> {
-    let emitted = |event: &MessageDescriptor| {
+fn elsewhere<'a>(
+    component: &'a Component,
+    components: &'a [Component],
+    pool: &'a [Component],
+) -> impl Iterator<Item = &'a MessageDescriptor> {
+    let emitted = move |event: &MessageDescriptor| {
         (pool.iter())
             .find(|c| emits(c, event))
             .is_some_and(|owner| model::owner(components, &owner.aggregate).is_some())
     };
-    if component.kind == ComponentKind::Aggregate {
-        return Vec::new();
-    }
     (component.events.iter())
-        .filter(|event| !emitted(event))
-        .map(|event| Warning::EventElsewhere {
-            handler: component.marker.full_name().to_string(),
-            event: event.full_name().to_string(),
-        })
-        .collect()
+        .filter(|_| component.kind != ComponentKind::Aggregate)
+        .filter(move |event| !emitted(event))
+}
+
+fn event_elsewhere(handler: &Component, event: &str) -> Warning {
+    Warning::EventElsewhere {
+        handler: handler.marker.full_name().to_string(),
+        event: event.to_string(),
+    }
 }
 
 /// Whether `component` is the aggregate `event` belongs to, by its name: the

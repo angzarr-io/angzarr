@@ -47,11 +47,26 @@ fn test_a_two_way_policy_pair_generated_in_a_wiring_crate_runs_both_ways() {
 fn test_a_cross_crate_refusal_is_compensated_on_the_source() {
     let lines = run();
     assert_eq!(
-        lines[2..],
+        lines[2..4],
         [
             "approvals 2: wiring.approvals.v1.ApprovalRequested \
              wiring.approvals.v1.ScheduleRefusalRecorded",
             "scheduler 2: ",
+        ]
+    );
+}
+
+/// Why: a reactor between the aggregates of two crates runs from the wiring crate
+/// as the policies there do: it is handed the one crate's event, commands the
+/// other's aggregate, and answers its refusal with a fact of the first.
+#[test]
+fn test_a_reactor_generated_in_a_wiring_crate_runs_between_the_crates() {
+    let lines = run();
+    assert_eq!(
+        lines[4..],
+        [
+            "approvals 3: wiring.approvals.v1.ApprovalRequested wiring.approvals.v1.FireRecorded \
+             wiring.approvals.v1.ScheduleRefusalRecorded",
         ]
     );
 }

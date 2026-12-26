@@ -87,4 +87,9 @@ async fn main() {
     send(&app, 2, "approvals", RequestApproval { slot: 0 }).await;
     println!("{}", stream(&app, "approvals", 2).await);
     println!("{}", stream(&app, "scheduler", 2).await);
+
+    // The last slot fires and is recorded, and the reactor renews it at no
+    // slot: refused, and recorded back on the approval by its callback.
+    send(&app, 3, "approvals", RequestApproval { slot: 9 }).await;
+    println!("{}", stream(&app, "approvals", 3).await);
 }

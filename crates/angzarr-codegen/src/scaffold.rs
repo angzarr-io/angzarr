@@ -1322,8 +1322,8 @@ fn adapters_module(mut markup: Vec<&str>, layers: TokenStream, files: &[&str]) -
     )
 }
 
-/// The wiring layer of `policies`, a generation of policies alone (decision
-/// 14.153): each policy's choices and markers and its interface, every type
+/// The wiring layer of `policies`, reactors among them, a generation of policies
+/// alone (decision 14.153): each policy's choices and markers and its interface, every type
 /// of its ends, in `pool`, named at its package's layer in `paths`; and the
 /// layer's own handler context. The interfaces are `crate::domain`'s.
 pub(crate) fn wiring_layer(
@@ -1338,7 +1338,10 @@ pub(crate) fn wiring_layer(
         items.push(choices);
         items.push(interface_source(policy, &methods));
     }
-    Ok(crate::headed(".rs", crate::rust::wiring_layer(&items)))
+    Ok(crate::headed(
+        ".rs",
+        crate::rust::wiring_layer(policies, &items),
+    ))
 }
 
 /// The adapters of `policies` over the wiring layer (`crate::domain`), each
@@ -1350,9 +1353,10 @@ pub(crate) fn wiring_adapters(
     paths: &crate::Paths,
     files: &[&str],
 ) -> Result<String, CodegenError> {
-    let mut markup = vec!["PolicyContext"];
+    let mut markup = Vec::new();
     let mut adapters = TokenStream::new();
     for policy in policies {
+        markup.push(contexts(policy).0);
         let methods = policy_methods(policy, pool, Home::Wiring, paths)?;
         let refused = methods.iter().any(|m| m.refused);
         if refused {
@@ -1436,8 +1440,8 @@ impl<'a> Home<'a> {
 }
 
 /// The layer that declares `component`'s interface, what every emitter
-/// asks: in a generation of policies alone, a policy's is the wiring
-/// layer; else a policy's is the package of the aggregate the first of its
+/// asks: in a generation of policies alone, a policy's and a reactor's is the
+/// wiring layer; else a policy's is the package of the aggregate the first of its
 /// `sends` goes to (beside the outputs it names, whatever package declares
 /// the policy; its own when it sends nothing), and any other component's
 /// its own.
@@ -1447,7 +1451,7 @@ pub(crate) fn home<'a>(
     generation: Generation,
 ) -> Home<'a> {
     match (component.kind, generation) {
-        (ComponentKind::Policy, Generation::PoliciesAlone) => Home::Wiring,
+        (ComponentKind::Policy | ComponentKind::Reactor, Generation::PoliciesAlone) => Home::Wiring,
         (ComponentKind::Policy, Generation::Ordinary) => {
             let first = crate::common::sent(component, components).next();
             Home::Package(

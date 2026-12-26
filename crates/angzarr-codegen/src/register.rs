@@ -74,7 +74,7 @@ pub fn register_only(
     registration(descriptor_set, files, rules_version, &kept, &[])
 }
 
-/// The registration of the policies declared in `files` alone, each with
+/// The registration of the policies and reactors declared in `files` alone, each with
 /// its generated descriptor at `rules_version`, its interface in the wiring
 /// layer, `crate::domain` (decision 14.153, [`crate::policies`]).
 pub(crate) fn policies(
@@ -90,8 +90,8 @@ pub(crate) fn policies(
 }
 
 /// Which components of `files` a registration registers: those its
-/// generation generates ([`application`], or every policy in a generation
-/// of policies alone) that `keep` keeps.
+/// generation generates ([`application`], or every policy and reactor in a
+/// generation of policies alone) that `keep` keeps.
 struct Kept<'a> {
     keep: &'a dyn Fn(&Component) -> bool,
     generation: Generation,
@@ -115,9 +115,7 @@ fn registration(
             .unzip();
     let generated = match generation {
         Generation::Ordinary => application(&components),
-        Generation::PoliciesAlone => (components.iter())
-            .filter(|c| c.kind == ComponentKind::Policy)
-            .collect(),
+        Generation::PoliciesAlone => components.iter().filter(|c| c.is_wired()).collect(),
     };
     let kept: Vec<&Component> = generated.into_iter().filter(|c| keep(c)).collect();
     crate::scaffold::one_component_of_each_name(&kept)?;
