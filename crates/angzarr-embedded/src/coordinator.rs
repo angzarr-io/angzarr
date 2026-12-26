@@ -107,6 +107,9 @@ pub(crate) struct Loaded {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct History {
     pub(crate) snapshot: Option<Snapshot>,
+    /// The sequence of the stream's stored snapshot, if it has one that fits:
+    /// `snapshot`'s own, or an earlier one's when that is the cached state.
+    pub(crate) stored: Option<u64>,
     pub(crate) pages: Vec<EventPage>,
     pub(crate) last_recorded_at: Option<Timestamp>,
     /// What the pages are: stored, or upcast.
@@ -171,6 +174,9 @@ pub(crate) struct Contextual {
     pub(crate) current: Any,
     /// The newest usable snapshot.
     pub(crate) snapshot: Option<Snapshot>,
+    /// The sequence of the stream's stored snapshot, if it has one that fits:
+    /// what the snapshot policy counts a write's events from.
+    pub(crate) stored: Option<u64>,
     /// The events after the snapshot (or from 0) to the head.
     pub(crate) pages: Vec<EventPage>,
     /// The stream's next sequence.
@@ -191,12 +197,6 @@ impl Contextual {
         self.head
     }
 
-    /// The sequence of the snapshot the load started from, if it started
-    /// from one: what the snapshot policy counts a write's events from.
-    pub(crate) fn snapshot_sequence(&self) -> Option<u64> {
-        self.snapshot.as_ref().map(Snapshot::plain_sequence)
-    }
-
     /// The stream as this command's step left it: `upcast`, the history
     /// it was decided on as its aggregate's port answered it
     /// ([`Decided::history`]), then `written`, the events it wrote.
@@ -205,6 +205,7 @@ impl Contextual {
         pages.extend_from_slice(written);
         History {
             snapshot: self.snapshot,
+            stored: self.stored,
             pages,
             last_recorded_at: self.last_recorded_at,
             read: Read::Upcast,
@@ -366,29 +367,30 @@ pub(crate) async fn read_history<S: Store>(
     usable: impl Fn(&Snapshot) -> bool,
 ) -> Result<(History, u64), KernelError> {
     let cached = snapshotted.then(|| port.cached_state(stream)).flatten();
-    let snapshot = match cached.filter(|s| usable(s)) {
+    let held = match cached.filter(|(s, _)| usable(s)) {
         Some(cached) => Some(cached),
         None if !snapshotted => None,
         None => {
             let stored = port.read_snapshot(stream).await;
             let stored = stored.map_err(KernelError::Store)?.filter(|s| usable(s));
-            if let Some(stored) = &stored {
-                port.keep_state(stream, Some(stored));
+            let stored = stored.map(|s| (s.plain_sequence(), s));
+            if let Some((at, stored)) = &stored {
+                port.keep_state(stream, Some(stored), Some(*at));
             }
-            stored
+            stored.map(|(at, stored)| (stored, Some(at)))
         }
     };
-    let from = snapshot.as_ref().map_or(0, |s| s.plain_sequence() + 1);
+    let from = held.as_ref().map_or(0, |(s, _)| s.plain_sequence() + 1);
     let mut slice = port
         .read_from(stream, from)
         .await
         .map_err(KernelError::Store)?;
-    let snapshot = match (snapshot, &slice) {
+    let held = match (held, &slice) {
         // At or past the head: it claims events the stream does not hold
         // (a purge left it, or it was written ahead of them), so it is
         // unusable, like one under other rules, and the stream is read
         // from its events.
-        (Some(s), read) if s.plain_sequence() >= read.next_sequence => {
+        (Some((s, _)), read) if s.plain_sequence() >= read.next_sequence => {
             port.forget_state(stream);
             slice = port
                 .read_from(stream, 0)
@@ -396,10 +398,12 @@ pub(crate) async fn read_history<S: Store>(
                 .map_err(KernelError::Store)?;
             None
         }
-        (snapshot, _) => snapshot,
+        (held, _) => held,
     };
+    let (snapshot, stored) = held.map_or((None, None), |(s, stored)| (Some(s), stored));
     let history = History {
         snapshot,
+        stored,
         pages: slice.pages,
         last_recorded_at: slice.last_recorded_at,
         read: Read::Stored,
@@ -442,6 +446,7 @@ pub(crate) async fn load<S: Store>(
     };
     let History {
         snapshot,
+        stored,
         pages,
         last_recorded_at,
         ..
@@ -450,6 +455,7 @@ pub(crate) async fn load<S: Store>(
         command,
         current,
         snapshot,
+        stored,
         pages,
         head: loaded.head,
         last_recorded_at,

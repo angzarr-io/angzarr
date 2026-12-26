@@ -7,9 +7,9 @@
 //!
 //! - **Frequency**, per aggregate: a snapshot is written at a write's last
 //!   event once at least `every` events have been written since the
-//!   snapshot the write's load started from (since the stream's first
-//!   event, for a load that started from none). Every write by default
-//!   (`every` is 1); an aggregate may be given its own.
+//!   stream's stored snapshot (since its first event, for a stream that
+//!   has none that fits), whether or not the state cache is on. Every write
+//!   by default (`every` is 1); an aggregate may be given its own.
 //! - **Retention** is the newest only, the default and the store's one
 //!   policy: angzarr-ports' `SnapshotStore` keeps the snapshot written
 //!   last, each write replacing the one before.
@@ -42,6 +42,8 @@ pub(crate) struct StepState<'a> {
     /// The state, when the component offers one: what the state cache keeps
     /// once the write lands.
     pub(crate) snapshot: Option<&'a Snapshot>,
+    /// The sequence of the stream's stored snapshot, if it has one that fits.
+    pub(crate) since: Option<u64>,
     /// Whether the policy says to store it with the step's events.
     due: bool,
 }
@@ -102,13 +104,14 @@ impl SnapshotPolicy {
     ) -> StepState<'a> {
         StepState {
             snapshot,
+            since,
             due: snapshot.is_some_and(|s| self.due(aggregate, since, s.plain_sequence())),
         }
     }
 
     /// Whether a snapshot of an `aggregate` stream at `sequence`, a write's
-    /// last event, is written, given the sequence of the snapshot the
-    /// write's load started from (`None`: it started from none).
+    /// last event, is written, given the sequence of the stream's stored
+    /// snapshot (`None`: it has none that fits).
     fn due(&self, aggregate: &str, since: Option<u64>, sequence: u64) -> bool {
         let gained = match since {
             Some(since) => sequence.saturating_sub(since),

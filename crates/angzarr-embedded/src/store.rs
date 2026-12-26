@@ -146,16 +146,22 @@ impl<'s, S> StorePort<'s, S> {
         self
     }
 
-    /// `stream`'s state as the cache holds it, if it keeps one.
-    pub(crate) fn cached_state(&self, stream: &Cover) -> Option<Snapshot> {
+    /// `stream`'s state as the cache holds it, if it keeps one, and the
+    /// sequence of its stored snapshot.
+    pub(crate) fn cached_state(&self, stream: &Cover) -> Option<(Snapshot, Option<u64>)> {
         self.cache?.get(stream)
     }
 
     /// `snapshot`, if any, kept as `stream`'s latest state, when the port
-    /// keeps them.
-    pub(crate) fn keep_state(&self, stream: &Cover, snapshot: Option<&Snapshot>) {
+    /// keeps them, with the sequence of its `stored` snapshot.
+    pub(crate) fn keep_state(
+        &self,
+        stream: &Cover,
+        snapshot: Option<&Snapshot>,
+        stored: Option<u64>,
+    ) {
         if let (Some(cache), Some(snapshot)) = (self.cache, snapshot) {
-            cache.put(stream, snapshot);
+            cache.put(stream, snapshot, stored);
         }
     }
 
@@ -227,19 +233,21 @@ impl<S: Store> StorePort<'_, S> {
             ..Write::by(&stream.aggregate)
         };
         let staged = std::mem::take(&mut self.staged);
-        let due = state.stored();
+        let mut due = state.stored();
         let written = match self.store.write(write(due)).await {
             Err(refused)
                 if due.is_some() && matches!(refused.first(), StoreError::TooLarge { .. }) =>
             {
                 let written = self.store.write(write(None)).await?;
                 log::snapshot_left_out(stream, &refused);
+                due = None;
                 written
             }
             answered => answered?,
         };
         self.keep_typed(stream, pages, &staged);
-        self.keep_state(stream, state.snapshot);
+        let stored = due.map(Snapshot::plain_sequence).or(state.since);
+        self.keep_state(stream, state.snapshot, stored);
         // Committed: the write stands whatever the publish answers.
         self.published(stream, pages).await;
         Ok(written.next_sequence.unwrap_or(expected))

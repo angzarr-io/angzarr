@@ -678,10 +678,10 @@ mod snapshot {
             .ready()
             .unwrap();
         let cache = crate::StateCache::new(64 * 1024);
-        cache.put(&stream, &poisoned("v2", 555));
+        cache.put(&stream, &poisoned("v2", 555), None);
         assert_eq!(cents_cached(&store, &cache), 555, "the cached state");
         let stale = crate::StateCache::new(64 * 1024);
-        stale.put(&stream, &poisoned("v1", 555));
+        stale.put(&stream, &poisoned("v1", 555), None);
         assert_eq!(
             cents_cached(&store, &stale),
             999,
@@ -703,7 +703,7 @@ mod snapshot {
             sequence: Some(crate::v1::Sequence::at(5)),
             ..poisoned("v2", 555)
         };
-        cache.put(&stream, &ahead);
+        cache.put(&stream, &ahead, None);
         assert_eq!(cents_cached(&store, &cache), 100, "folded from 0");
         assert_eq!(cache.held(), 0, "{cache:?}");
     }
@@ -732,7 +732,7 @@ mod snapshot {
         }
         let stored = store.read_snapshot(sref(&stream)).ready().unwrap();
         assert_eq!(stored, None, "the policy stored none");
-        let cached = cache.get(&stream).map(|s| s.plain_sequence());
+        let cached = cache.get(&stream).map(|(s, _)| s.plain_sequence());
         assert_eq!(cached, Some(1), "the state at the last event");
         assert_eq!(cents_cached(&store, &cache), 7);
     }
@@ -1194,7 +1194,7 @@ mod snapshot {
         );
         let kept = store.inner().read_snapshot(sref(&stream)).ready().unwrap();
         assert_eq!(kept.map(|s| s.plain_sequence()), Some(0));
-        let cached = cache.get(&stream).map(|s| s.plain_sequence());
+        let cached = cache.get(&stream).map(|(s, _)| s.plain_sequence());
         assert_eq!(cached, Some(0), "the cache holds what is committed");
     }
 

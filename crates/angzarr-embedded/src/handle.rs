@@ -971,10 +971,9 @@ impl<'k> Run<'k> {
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
             port.typing(&decided.typed);
-            let since = contextual.snapshot_sequence();
             let state = (self.kernel.snapshots()).judged(
                 &cover.aggregate,
-                since,
+                contextual.stored,
                 decided.snapshot.as_ref(),
             );
             port.write(&cover, head, (&pages, state))

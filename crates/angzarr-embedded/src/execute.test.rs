@@ -90,6 +90,7 @@ impl<D: Aggregate> Stream<D> {
             command,
             current,
             snapshot,
+            stored: None,
             pages: self.events.iter().map(Envelope::page).collect(),
             head,
             last_recorded_at: self.last_recorded_at,

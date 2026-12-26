@@ -299,7 +299,7 @@ mod deleted {
         });
         let stream = cover("account", 1);
         let state = angzarr_ports::contract::snapshot(1, "v2");
-        cache.put(&stream, &state);
+        cache.put(&stream, &state, None);
         let purged = kernel.purge(&store, sref(&stream), 2, &at(40)).ready();
         assert_eq!(purged, Ok(2));
         assert_eq!(cache.held(), 0);
