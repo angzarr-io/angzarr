@@ -363,7 +363,7 @@ fn a_compensation_is_named_apart_from_its_events_outputs() {
     let registry = crate::toys::registry();
     let catalog = registry.catalog();
     let compensated = super::compensation(declared, catalog, refused, trigger, paid()).unwrap();
-    let ids = [ids_of(&reacted), ids_of(&compensated)].concat();
+    let ids = [ids_of(&reacted), ids_of(compensated.as_slice())].concat();
     let all: std::collections::BTreeSet<_> = (ids.into_iter().flatten())
         .map(|id| id.value.to_vec())
         .collect();

@@ -1577,8 +1577,7 @@ impl BuildError {
 }
 
 /// One value of every error and warning this crate defines, for the catalog
-/// test: a
-/// generator's refusal is the generator's (`angzarr_codegen`'s samples).
+/// test: a generator's refusal is the generator's (`angzarr_codegen`'s samples).
 pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     let mut samples: Vec<Box<dyn Diagnostic>> = error_samples()
         .into_iter()

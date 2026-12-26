@@ -203,7 +203,7 @@ fn translating(refuses: bool, more: &[&str]) -> Protos {
     p
 }
 
-/// A refusal callback answers outputs, possibly none (decision 14.140;
+/// A refusal callback may answer no compensation (decision 14.140;
 /// C-0799 retired): a source that takes no fact is no bar to a policy
 /// sending a command, one that can refuse or one that cannot.
 #[test]

@@ -1173,8 +1173,8 @@ pub(crate) fn one_component_of_each_name(components: &[&Component]) -> Result<()
 /// its first (`crate::default_<component>::Default<Component>`) by default. A
 /// policy's adapter has its one refusal callback, when a command it sends can be
 /// refused, reading the target's refusal choice and answering it through its
-/// interface's required `refused` with outputs (decisions 14.89, 14.140). The adapter of an aggregate that declares
-/// a state implements angzarr-embedded's `markup::Snapshots` over that state's
+/// interface's required `refused` with its compensation, one fact or none
+/// (decisions 14.89, 14.140). The adapter of an aggregate that declares a state implements angzarr-embedded's `markup::Snapshots` over that state's
 /// domain type through its interface's `snapshot` and `restore`. What a child process serves is in
 /// `remote`, an aggregate by its stream aggregate, a policy or a projector by
 /// its name in the application. A remote aggregate has no markup here: it is

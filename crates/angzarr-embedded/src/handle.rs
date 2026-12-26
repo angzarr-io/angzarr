@@ -1033,7 +1033,7 @@ impl<'k> Run<'k> {
     }
 
     /// One message of `turn`'s event, and, when it is a command that was
-    /// refused, the compensations that the refusal callback answers
+    /// refused, the compensation that the refusal callback answers
     /// ([`Run::handle_refusal`]): one fact, which nothing refuses, or none. A
     /// message for a stream that is over ([`is_over`]) nothing mends: an
     /// operator is told of it, and it is done.
@@ -1053,11 +1053,12 @@ impl<'k> Run<'k> {
             // A fact not recorded is logged by its step.
             Sent::Over(_) | Sent::Taken => return Ok(()),
         };
-        for fact in self.handle_refusal(turn, &refusal, &delivered).await? {
-            let fact = fact.identify(self.sampled);
-            if let Sent::Over(failure) = self.delivered(port, turn, &fact).await? {
-                log::compensation_not_recorded(&fact, &failure);
-            }
+        let Some(fact) = self.handle_refusal(turn, &refusal, &delivered).await? else {
+            return Ok(());
+        };
+        let fact = fact.identify(self.sampled);
+        if let Sent::Over(failure) = self.delivered(port, turn, &fact).await? {
+            log::compensation_not_recorded(&fact, &failure);
         }
         Ok(())
     }
@@ -1145,19 +1146,20 @@ impl<'k> Run<'k> {
         turn: Turn<'_>,
         refusal: &Any,
         delivered: &Identified,
-    ) -> Result<Vec<Checked>, Ended> {
+    ) -> Result<Option<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
         let request = &refusal_request(refusal, event, delivered.to_command());
         let refused = || async move {
             let answer = policy.handle_refusal(request).await.map_err(handlers_own)?;
             let Some(fact) = answer.compensation else {
-                return Ok(Vec::new());
+                return Ok(None);
             };
             let (trigger, meta) = &trigger_of(event);
             let catalog = self.kernel.registry().catalog();
             let refused = delivered.command_id();
-            let orders = compensation(policy.declared(), catalog, refused, (trigger, meta), fact);
-            self.sound(orders.map_err(KernelError::Router)?)
+            let order = compensation(policy.declared(), catalog, refused, (trigger, meta), fact);
+            let order = order.map_err(KernelError::Router)?;
+            order.map(|order| self.checked(order)).transpose()
         };
         turn.tries.trying(refused).await
     }
@@ -1165,12 +1167,13 @@ impl<'k> Run<'k> {
     /// `orders`, an answer's, checked as the kernel checks any input: the first
     /// it would refuse is its handler's bug, and nothing of the answer is sent.
     fn sound(&self, orders: Vec<Order>) -> Result<Vec<Checked>, KernelError> {
-        let catalog = self.kernel.registry().catalog();
-        let sound = orders.into_iter().map(|order| {
-            let checked = order.check(catalog);
-            checked.map_err(|malformed| malformed_output(&order.input, malformed))
-        });
-        sound.collect()
+        (orders.into_iter().map(|order| self.checked(order))).collect()
+    }
+
+    /// `order`, one of [`Run::sound`]'s.
+    fn checked(&self, order: Order) -> Result<Checked, KernelError> {
+        let checked = order.check(self.kernel.registry().catalog());
+        checked.map_err(|malformed| malformed_output(&order.input, malformed))
     }
 
     /// `command`, a handler's message, as a step of its own, as

@@ -816,7 +816,7 @@ pub(crate) fn compensation(
     refused: &Uuid,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     fact: Any,
-) -> Result<Vec<Order>, CodedError> {
+) -> Result<Option<Order>, CodedError> {
     let cover = trigger.stream.clone().unwrap_or_default();
     let payload_type = type_name(&fact.type_url).to_string();
     angzarr_coordinator_base::rules::output(declared.name, declared.sends, &payload_type)
@@ -832,12 +832,7 @@ pub(crate) fn compensation(
     }
     let id = |placed: Placed<'_>| callback_output_id(refused, declared.name, placed).ok();
     let addressed = vec![(cover, OutputBody::Fact(fact))];
-    Ok(stamped(
-        declared.name,
-        (trigger, trigger_meta),
-        addressed,
-        id,
-    ))
+    Ok(stamped(declared.name, (trigger, trigger_meta), addressed, id).pop())
 }
 
 /// The aggregate and full name of each event a policy is handed of each of

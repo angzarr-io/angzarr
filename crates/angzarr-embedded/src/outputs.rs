@@ -318,9 +318,8 @@ impl<M> Outputs<M> {
 
     /// These outputs as the router's `Output`s, each the Cover of its
     /// stream (its type's aggregate, its root) and its payload in the arm
-    /// its type declares, in order: a reaction's answer, and a refusal
-    /// callback's (decision 14.140). Or why a root could not be derived: a
-    /// bug of the reaction.
+    /// its type declares, in order: a reaction's answer. Or why a root could
+    /// not be derived: a bug of the reaction.
     pub fn into_outputs(self) -> Result<Vec<angzarr_router::cpb::Output>, RootError> {
         if let Some(error) = self.failed {
             return Err(error);
