@@ -49,13 +49,6 @@ const PENDING_CLIENT_ANSWER: Tag = Tag {
     why: "the generator emits no client surface (no generated code sends a command or reads its answer); the handler's per-command refusal choice is generated",
 };
 
-/// A reactor's code (decision 14.173): the generator emits none, a reactor
-/// being registered by hand over its descriptor.
-const PENDING_REACTOR: Tag = Tag {
-    name: "pending_reactor_generation",
-    why: "no reactor's interface is generated",
-};
-
 /// What the spec marks `@parked`: wanted, and built by nobody now.
 const PARKED: Tag = Tag {
     name: "unsupported_parked",
@@ -76,22 +69,20 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2140", UNBOUND_FILES),
     ("C-1047", PENDING_CLIENT_ANSWER),
     ("C-0877", UNBOUND_HANDWRITTEN),
-    ("C-2286#5", PENDING_REACTOR),
-    ("C-1042#2", PENDING_REACTOR),
-    ("C-0861#2", PENDING_REACTOR),
     ("C-2143", UNBOUND_BUILT),
-    ("C-2141#6", PENDING_REACTOR),
     ("C-2141#7", PARKED),
     ("C-2141#8", PARKED),
     ("C-2141#9", PARKED),
     ("C-2141#10", PARKED),
-    ("C-2142#2", PENDING_REACTOR),
+    // Built and run by angzarr-build-surface-app: a policy's rows in its
+    // ends.test.rs, a reactor's in its default_shipment_booker.test.rs
+    // (a_delete_or_an_end_that_no_author_answered_is_its_dead_letter).
     ("C-2144#1", UNBOUND_BUILT),
     ("C-2144#2", UNBOUND_BUILT),
-    ("C-2144#3", PENDING_REACTOR),
+    ("C-2144#3", UNBOUND_BUILT),
     ("C-2144#4", UNBOUND_BUILT),
     ("C-2144#5", UNBOUND_BUILT),
-    ("C-2144#6", PENDING_REACTOR),
+    ("C-2144#6", UNBOUND_BUILT),
     ("C-2145#1", PENDING_CLIENT_ANSWER),
     ("C-2145#2", PENDING_CLIENT_ANSWER),
     ("C-2145#3", UNBOUND_BUILT),
@@ -99,6 +90,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2147", UNBOUND_BUILT),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
+    ("C-0716#4", PARKED),
 ];
 
 /// The codegen tier's tags, of the four kinds.

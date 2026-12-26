@@ -1,0 +1,38 @@
+// A reactor that has a Keeps: no reactor's kept state is built.
+syntax = "proto3";
+package bad.v1;
+import "io/angzarr/v1/options.proto";
+
+message Order {
+  option (io.angzarr.v1.component) = {
+    component_name: "order"
+    aggregate: {aggregate: "order"}
+  };
+  message Takes {
+    PlaceOrder place_order = 1;
+  }
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
+}
+
+message OrderPlaced {}
+
+message Bookings {}
+
+message ShipmentBooker {
+  option (io.angzarr.v1.component) = {
+    component_name: "shipment-booker"
+    reactor: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+  message Keeps {
+    Bookings bookings = 1;
+  }
+}

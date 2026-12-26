@@ -24,7 +24,9 @@ pub mod default_buy_in_wallet_policy;
 pub mod default_lamp;
 pub mod default_lamp_policy;
 pub mod default_lights;
+pub mod default_order;
 pub mod default_pot;
+pub mod default_stock;
 pub mod default_wallet;
 pub mod tally;
 

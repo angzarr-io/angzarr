@@ -1,0 +1,97 @@
+// Two reactors of one aggregate's event: one whose command can be refused,
+// asked for a verdict before each act; and one declared idempotent, none of
+// whose messages can be refused.
+syntax = "proto3";
+package booking.v1;
+import "io/angzarr/v1/options.proto";
+
+message Order {
+  option (io.angzarr.v1.component) = {
+    component_name: "order"
+    aggregate: {aggregate: "order"}
+  };
+  message Takes {
+    PlaceOrder place_order = 1;
+    RecordBooking record_booking = 2;
+    RecordStockShort record_stock_short = 3;
+  }
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
+}
+
+message RecordBooking {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    BookingRecorded booking_recorded = 1;
+  }
+}
+
+message RecordStockShort {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    StockShort stock_short = 1;
+  }
+}
+
+message OrderPlaced {}
+
+message BookingRecorded {}
+
+message StockShort {}
+
+message Stock {
+  option (io.angzarr.v1.component) = {
+    component_name: "stock"
+    aggregate: {aggregate: "stock"}
+  };
+  message Takes {
+    ReserveStock reserve_stock = 1;
+  }
+}
+
+message ReserveStock {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    StockReserved stock_reserved = 1;
+  }
+  message Refuses {
+    OutOfStock out_of_stock = 1;
+  }
+}
+
+message StockReserved {}
+
+message OutOfStock {}
+
+message ShipmentBooker {
+  option (io.angzarr.v1.component) = {
+    component_name: "shipment-booker"
+    reactor: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+  message Sends {
+    ReserveStock reserve_stock = 1;
+    RecordBooking record_booking = 2;
+    RecordStockShort record_stock_short = 3;
+  }
+}
+
+message ParcelLabeller {
+  option (io.angzarr.v1.component) = {
+    component_name: "parcel-labeller"
+    reactor: {idempotent: true}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+  message Sends {
+    RecordBooking record_booking = 1;
+  }
+}
