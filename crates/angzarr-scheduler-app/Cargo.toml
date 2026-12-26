@@ -19,9 +19,9 @@ angzarr-scheduler = { path = "../angzarr-scheduler" }
 angzarr-scheduler-shop-app = { path = "../angzarr-scheduler-shop-app" }
 
 # The kernel's test support: every handler run beside each call, on stores in
-# memory.
+# memory; and `purge`, for what the deletion of a scheduler's stream leaves.
 [dev-dependencies]
-angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
 # The App over a SQLite file that holds the list too, as a host builds it.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }

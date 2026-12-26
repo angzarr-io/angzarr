@@ -351,3 +351,28 @@ async fn a_fact_sent_again_after_a_crash_is_recorded_once() {
     assert_ne!(told[1], first);
     assert_eq!(shop.position(&payment).await, 4, "each event handled again");
 }
+
+/// Why: a deleted stream takes nothing more, so an operator who deletes a
+/// scheduler's stream ends the alarms of a target that lives on. The policy goes
+/// on, with no dead letter to put back: an alert is all that says it.
+#[tokio::test]
+async fn a_deleted_scheduler_stream_sets_no_alarm_again() {
+    let mut shop = Shop::new(Has::All).await;
+    let order = cover("order", 1);
+    let scheduler = schedule(&order);
+    shop.send(&order, PlaceOrder { pay_by: at(900) }).await;
+    let stream = StreamRef::try_from(&scheduler).expect("a stream");
+    let sampled = shop.sampled();
+    let removed = shop.kernel.purge(&shop.store, stream, 1, &sampled).await;
+    assert_eq!(removed.expect("deleted"), 1);
+    let left = shop.pages(&scheduler).await;
+
+    shop.send(&order, PlaceOrder { pay_by: at(1_200) }).await;
+    assert_eq!(shop.events(&order).await, ["OrderPlaced", "OrderPlaced"]);
+    assert_eq!(shop.pages(&scheduler).await, left, "no alarm is set");
+    assert_eq!(shop.letters().await, Vec::<String>::new());
+    let mut alerts = shop.logged.of(log::COMMAND);
+    alerts.retain(|line| line.level.as_str() == "ERROR");
+    let why: Vec<_> = alerts.iter().map(|line| line.field(log::REASON)).collect();
+    assert_eq!(why, [Some("ANGZARR_REASON_STREAM_PURGED")]);
+}
