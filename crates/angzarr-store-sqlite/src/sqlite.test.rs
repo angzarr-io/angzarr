@@ -19,9 +19,9 @@ use angzarr_ports::contract::{
 use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Arg, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations, PositionKey,
-    PositionStore, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, StateWrite,
-    StoreError, StreamRef, Watch, Write,
+    Arg, Cause, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations,
+    PositionKey, PositionStore, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore,
+    StateWrite, StoreError, StreamRef, Watch, Write,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -2996,47 +2996,88 @@ async fn a_failure_dropped_inside_its_write_leaves_neither_letter_nor_count() {
     assert_eq!(every_letter(&store).await, kept, "still not handled");
 }
 
+/// What a store with one dead letter, on stream 1, answers for it once its row
+/// is `damaged`.
+async fn read_damaged(damaged: &str) -> StoreError {
+    use angzarr_ports::contract::{fails, put_failure};
+    let path = database();
+    {
+        let store = open(&path).await.unwrap();
+        let failure = fails(stream(1), 0, 1, 1);
+        put_failure(&store, "wallet", &failure).await.unwrap();
+    }
+    let mut conn = raw(&path).await;
+    let damage = format!("UPDATE dead_letters SET {damaged}");
+    sqlx::query(sqlx::AssertSqlSafe(damage))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let store = open(&path).await.unwrap();
+    let listed = store.letters(None, None, None, 9).await;
+    listed.expect_err(damaged)
+}
+
+/// The column that `cause` says is damaged.
+#[track_caller]
+fn damaged_column(cause: &Cause) -> &str {
+    assert_eq!(cause.code, "angzarr-store-sqlite-bad-column", "{cause:?}");
+    match &cause.args[..] {
+        [("column", Arg::Str(column))] => column.as_str(),
+        args => panic!("the column alone: {args:?}"),
+    }
+}
+
 /// A stored letter that does not decode is the port's
-/// `DeadLetterUnreadable`, naming its stream: never an empty answer, nor one
-/// with a value made up for the damaged one, which an operator would act on.
+/// `DeadLetterUnreadable`, naming its stream and the column: never an empty
+/// answer, nor one with a value made up for the damaged one, which an operator
+/// would act on, nor a store that is away, which he would wait for.
 #[tokio::test]
 async fn an_undecodable_dead_letter_is_unreadable() {
-    use angzarr_ports::contract::{fails, put_failure};
-    for damaged in [
-        "event = x'ff'",
-        "first_at = x'ff'",
-        "latest_why = x'ff'",
-        "handler_kind = 99",
-        "handler_kind = 1099511627776",
-        "first_why_kind = 'refusal'",
-        "latest_why_kind = 'refusal'",
-        "failures = 4294967296",
-        "id = -1",
+    for (damaged, column) in [
+        ("event = x'ff'", "event"),
+        // An event without a sequence.
+        ("event = x''", "event"),
+        ("event = 7", "event"),
+        ("first_at = x'ff'", "first_at"),
+        ("latest_at = 'now'", "latest_at"),
+        ("latest_why = x'ff'", "latest_why"),
+        ("handler = x'ff'", "handler"),
+        ("handler_kind = 0", "handler_kind"),
+        ("handler_kind = 99", "handler_kind"),
+        ("handler_kind = 1099511627776", "handler_kind"),
+        ("handler_kind = 'policy'", "handler_kind"),
+        ("first_why_kind = 'refusal'", "first_why_kind"),
+        ("latest_why_kind = 'refusal'", "latest_why_kind"),
+        ("latest_why_kind = x'ff'", "latest_why_kind"),
+        ("failures = 4294967296", "failures"),
+        ("failures = 2.5", "failures"),
+        ("counts = 'yes'", "counts"),
+        ("id = -1", "id"),
     ] {
-        let path = database();
-        let s = stream(1);
-        {
-            let store = open(&path).await.unwrap();
-            let failure = fails(s, 0, 1, 1);
-            put_failure(&store, "wallet", &failure).await.unwrap();
-        }
-        let mut conn = raw(&path).await;
-        let damage = format!("UPDATE dead_letters SET {damaged}");
-        sqlx::query(sqlx::AssertSqlSafe(damage))
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        conn.close().await.unwrap();
-        let store = open(&path).await.unwrap();
-        let listed = store.letters(None, None, None, 9).await;
-        let Err(refused) = listed else {
-            panic!("{damaged}: {listed:?}");
+        let refused = read_damaged(damaged).await;
+        assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
+        let StoreError::DeadLetterUnreadable { reason, .. } = &refused else {
+            panic!("{damaged}: {refused:?}");
         };
-        assert!(
-            matches!(refused, StoreError::DeadLetterUnreadable { .. }),
-            "{damaged}: {refused:?}"
-        );
-        assert_eq!(refused.stream(), Some(&s.to_cover()));
+        assert_eq!(damaged_column(reason), column, "{damaged}");
+    }
+}
+
+/// Why: where the damage is in what names its stream, there is no stream to
+/// name; it is damage all the same, not a store that is away.
+#[tokio::test]
+async fn a_dead_letter_whose_streams_name_is_damaged_is_damage() {
+    for (damaged, column) in [
+        ("domain = x'ff'", "domain"),
+        ("edition = x'ff'", "edition"),
+        ("root = 7", "root"),
+    ] {
+        let refused = read_damaged(damaged).await;
+        let StoreError::Damaged { cause } = &refused else {
+            panic!("{damaged}: {refused:?}");
+        };
+        assert_eq!(damaged_column(cause), column, "{damaged}");
     }
 }
 

@@ -184,6 +184,7 @@ fn every_cause_has_this_crates_code_once() {
             code!("bad-root"),
             code!("bad-identity"),
             code!("bad-installed-on"),
+            code!("bad-column"),
         ]
     );
     assert_eq!(
