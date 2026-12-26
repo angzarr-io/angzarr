@@ -28,7 +28,7 @@
 //!   alerts:
 //!
 //!   - an aggregate's handler that failed for good or crashed, the call's tries
-//!     over (C-1714): the line is under [`HANDLER`] then, and names the
+//!     over (C-1714), or a rule of its upcaster that failed (C-1003): the line is under [`HANDLER`] then, and names the
 //!     aggregate ([`COMPONENT`]). Not one that a component sent: its sender's
 //!     letter is the alert. Nor a message that does not decode: its sender is
 //!     told, whose mistake it is.
@@ -156,7 +156,7 @@ use coded_diagnostic::{code, Arg, Diagnostic, Report};
 use super::answer::undeclared;
 use super::catalog::Catalog;
 use super::check::{Arm, Identified, Input};
-use super::error::{cover_text, crashed, Failure, KernelError};
+use super::error::{cover_text, crashed, Failure, KernelError, UpcastError};
 use super::handle::is_mismatch;
 use super::payload::type_name;
 use super::route::{is_handler_fault, Rejected};
@@ -407,7 +407,7 @@ impl<'a> Arrival<'a> {
             return;
         }
         let line = line("failed");
-        match !self.input.is_reaction() && handlers_fault(error) {
+        match !self.input.is_reaction() && handlers_fault(error, self.input.payload()) {
             true => line.of_a_handler(self.input.aggregate()),
             false if over => line.of_a_stream_that_is_over(),
             false => line.warned(),
@@ -629,16 +629,31 @@ fn text_of<'a>(args: &'a [(&str, Arg)], name: &str) -> Option<&'a str> {
     })
 }
 
-/// Whether `error` is an aggregate's handler's bug, a crash of it, or damage to
-/// what is stored: whatever a person is to hear of. Not a message that does not
-/// decode, which is its sender's mistake (AGG-FAIL-001).
-fn handlers_fault(error: &KernelError) -> bool {
+/// Whether `error` is a bug of an aggregate's handler or of its upcaster, a crash
+/// of the handler, or damage to what is stored: whatever a person is to hear of.
+/// Not that the message `sent` does not decode, which is its sender's mistake
+/// (AGG-FAIL-001).
+fn handlers_fault(error: &KernelError, sent: &Any) -> bool {
     match error {
         KernelError::Router(coded) => {
             crashed(error) || (is_handler_fault(coded) && !is_message_unread(coded))
         }
         KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
+        KernelError::Upcast { error, .. } => is_upcasters_fault(error, &sent.type_url),
         _ => false,
+    }
+}
+
+/// Whether `error` is an upcaster's bug, or damage to what it was to read: a rule
+/// that failed, or that answered what it must not. Not an upcaster that is away,
+/// nor `sent`, the message's own type, whose content does not decode.
+fn is_upcasters_fault(error: &UpcastError, sent: &str) -> bool {
+    match error {
+        UpcastError::Unavailable { .. } => false,
+        UpcastError::Rule { source, error } => {
+            error.code() != code!("payload-decode") || type_name(source) != type_name(sent)
+        }
+        UpcastError::Payload(_) | UpcastError::AnswerKeys | UpcastError::AnswerType { .. } => true,
     }
 }
 

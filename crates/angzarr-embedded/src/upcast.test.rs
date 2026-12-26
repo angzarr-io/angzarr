@@ -10,9 +10,11 @@ use crate::Settings;
 use crate::{pack, EventStore, Failure, KernelError, Misconfigured, Registry, Stream, Upcaster};
 use std::sync::Arc;
 
+use angzarr_ports::Write;
+
 use crate::toys::{
     accepted, account, account_upcaster, at, command, command_id, cover, handle, instant, opened,
-    payloads, ready, registry, registry_with_upcasters, Account, AccountEvent, Edit,
+    payloads, ready, registry, registry_with_upcasters, sref, Account, AccountEvent, Edit,
 };
 
 fn page(sequence: u64, payload: crate::Any) -> EventPage {
@@ -33,6 +35,52 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
         }),
         sequence: Some(crate::v1::Sequence::at(sequence)),
     }
+}
+
+/// Why (docs/design/upcasting.md §5, C-1003): an upcaster's rule that fails is
+/// a bug that nobody but a person mends, and every message for its aggregate
+/// fails until then, as it does while a stored old event does not decode. An old
+/// message that does not decode is its sender's mistake, and the sender is told.
+#[test]
+fn a_rule_that_fails_raises_an_alert_and_a_message_it_cannot_read_does_not() {
+    let old = pack(&account::cmd::v0::Credit { euros: 2 });
+    let current = pack(&account::cmd::Deposit { cents: 1 });
+    let garbled = |any: &crate::Any| crate::Any {
+        type_url: any.type_url.clone(),
+        value: vec![0x08].into(),
+    };
+    let damaged = page(0, garbled(&pack(&account::v0::Credited { euros: 1 })));
+    assert_eq!(alerts_of(&[], old.clone()), 1, "the rule fails");
+    assert_eq!(alerts_of(&[], garbled(&old)), 0, "the sender's mistake");
+    assert_eq!(alerts_of(&[damaged], current), 1, "damage");
+}
+
+/// How many alerts the account, holding `stored`, raises at `sent`, which fails
+/// in its upcaster: one whose rule for a command always fails.
+fn alerts_of(stored: &[EventPage], sent: crate::Any) -> usize {
+    let upcaster = Upcaster::new("u", "account")
+        .rule::<account::cmd::v0::Credit, account::cmd::Deposit>(|_| {
+            Err(coded_diagnostic::Report::new("x-no-rate"))
+        })
+        .rule::<account::v0::Credited, account::Deposited>(|credited| {
+            let cents = credited.euros * 100;
+            Ok(account::Deposited { cents })
+        });
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, upcaster).unwrap();
+    let kernel = crate::Kernel::new(Settings::new(Arc::new(registry)));
+    let account = cover("account", 1);
+    let store = MemoryStore::new();
+    if !stored.is_empty() {
+        let write = Write::append("account", sref(&account), 0, stored);
+        ready(store.write(write)).unwrap();
+    }
+    let logged = crate::testing::Logged::new();
+    let failed = ready(logged.during(kernel.handle_any(&store, command(account, sent), &at(1))));
+    let failed = failed.expect_err("it fails");
+    let upcast = matches!(failed, Failure::Kernel(KernelError::Upcast { .. }));
+    assert!(upcast, "{failed}");
+    logged.of(crate::log::HANDLER).len()
 }
 
 /// The account's rules, as the kernel routes by them.
