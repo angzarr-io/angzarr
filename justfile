@@ -212,9 +212,11 @@ local-pins-checkout flag:
 
 # Module-level layer rules over the router crates (archlint.toml,
 # tools/archlint), then CLAUDE.md's one-trait rule: no `pub trait` name
-# declared by more than one crate, over every crate.
+# declared by more than one crate, over every crate; and that no product code
+# has a clock or a timer of its own (archlint-time.toml), over every crate.
 archlint:
     cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance
+    cargo run -q -p archlint -- --rules archlint-time.toml
     cargo metadata -q --no-deps --format-version 1 | jq -r '.packages[].name | "--package", .' | xargs cargo run -q -p archlint -- --duplicate-traits
 
 # Not in `lint` or `check` while the tree still violates it.

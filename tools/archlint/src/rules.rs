@@ -5,6 +5,7 @@
 //! name  = "core-is-the-bottom"
 //! why   = "the engine core never reaches up into the C ABI layer"
 //! from  = ["angzarr_router::**"]          # modules the rule constrains
+//! except = ["angzarr_router::ffi"]        # optional: of those, the ones it does not
 //! scope = "all"                           # all | lib | test (default all)
 //! allow = []                              # optional: the ONLY workspace targets permitted
 //! deny  = ["angzarr_router_ffi::**", "std::ffi::**"]  # targets never permitted
@@ -38,6 +39,8 @@ pub struct Rule {
     pub name: String,
     pub why: String,
     pub from: Vec<String>,
+    #[serde(default)]
+    pub except: Vec<String>,
     #[serde(default)]
     pub scope: ScopeSel,
     pub allow: Option<Vec<String>>,
@@ -96,12 +99,13 @@ pub fn load(fs: &dyn file_system::Fs, path: &Path) -> Result<RulesFile, String> 
     parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// `from` patterns that match no module in the model: a rule that constrains
-/// nothing is a stale rule, reported as an error.
+/// `from` and `except` patterns that match no module in the model: a rule that
+/// constrains nothing, or excepts nothing, is a stale rule, reported as an
+/// error.
 pub fn unmatched_from<'a>(file: &'a RulesFile, model: &Model) -> Vec<(&'a str, &'a str)> {
     let mut out = Vec::new();
     for rule in &file.rules {
-        for pattern in &rule.from {
+        for pattern in rule.from.iter().chain(&rule.except) {
             if !model.modules.keys().any(|m| matches(pattern, m)) {
                 out.push((rule.name.as_str(), pattern.as_str()));
             }
@@ -126,7 +130,8 @@ pub fn check<'a>(file: &'a RulesFile, model: &'a Model) -> Vec<Violation<'a>> {
 }
 
 fn breaks(rule: &Rule, edge: &Edge, model: &Model) -> bool {
-    if !rule.scope.covers(edge.scope) || !rule.from.iter().any(|p| matches(p, &edge.from)) {
+    let names = |patterns: &[String]| patterns.iter().any(|p| matches(p, &edge.from));
+    if !rule.scope.covers(edge.scope) || !names(&rule.from) || names(&rule.except) {
         return false;
     }
     let hit = |p: &String| matches(&expand_self(p, &edge.from), &edge.to);

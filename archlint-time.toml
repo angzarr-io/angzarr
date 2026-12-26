@@ -1,0 +1,24 @@
+# The time is the host's (rulings 494 and 495), checked by `just archlint` over
+# every crate and tool of the workspace: no product code reads a clock or starts
+# a timer of its own. It takes a `Time` (angzarr-ports), whose one
+# implementation on the system's clock is angzarr-embedded-host's `TokioTime`.
+# Tests and benches are free (`scope = "lib"`). A file of its own, as
+# archlint.toml's rules hold for the router's crates alone.
+#
+# The check sees names, not methods: it finds `Instant::now()`, and not
+# `elapsed()` on an instant that something else made.
+
+[[rule]]
+name = "the-time-is-the-hosts"
+why = "product code reads no clock and starts no timer: it waits and reads on the `Time` that its host gave"
+from = ["**"]
+except = ["angzarr_embedded_host::time"]
+scope = "lib"
+deny = [
+    "std::time::SystemTime::now",
+    "std::time::Instant::**",
+    "std::thread::sleep*",
+    "std::thread::park_timeout*",
+    "tokio::time::**",
+    "uuid::Uuid::now_*",
+]

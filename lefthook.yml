@@ -36,7 +36,7 @@ pre-commit:
       run: just local-pins check
     archlint:
       priority: 6
-      glob: "crates/{angzarr-router,angzarr-router-conformance}/**/*.rs"
+      glob: "{crates,tools}/**/*.rs"
       run: just archlint
 
 # Added here: first, the refusal of a patched lock or a pin its remote lacks;

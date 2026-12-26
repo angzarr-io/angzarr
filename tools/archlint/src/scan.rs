@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use file_system::{Fs, Kind};
 
+use proc_macro2::{Ident, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, Item, ItemUse, Token, UseTree};
@@ -514,8 +515,50 @@ impl<'ast> Visit<'ast> for Collector {
             for arg in &args {
                 self.visit_expr(arg);
             }
+        } else {
+            self.visit_tokens(m.tokens.clone());
         }
         visit::visit_macro(self, m);
+    }
+}
+
+impl Collector {
+    /// The paths in the tokens of a macro whose arguments are no expressions
+    /// (`tokio::select!`): each run of names joined by `::`.
+    fn visit_tokens(&mut self, tokens: TokenStream) {
+        let mut path: Vec<Ident> = Vec::new();
+        let mut colons = 0;
+        for token in tokens {
+            match token {
+                TokenTree::Punct(p) if p.as_char() == ':' => {
+                    colons += 1;
+                    continue;
+                }
+                TokenTree::Ident(name) => {
+                    if colons != 2 {
+                        self.push_names(&mut path);
+                    }
+                    path.push(name);
+                }
+                TokenTree::Group(group) => {
+                    self.push_names(&mut path);
+                    self.visit_tokens(group.stream());
+                }
+                _ => self.push_names(&mut path),
+            }
+            colons = 0;
+        }
+        self.push_names(&mut path);
+    }
+
+    /// Records `path` as a reference, unless it is one bare name, and empties it.
+    fn push_names(&mut self, path: &mut Vec<Ident>) {
+        if path.len() > 1 {
+            let line = path[0].span().start().line;
+            let segs = path.iter().map(Ident::to_string).collect();
+            self.push(segs, false, line);
+        }
+        path.clear();
     }
 }
 
