@@ -3,10 +3,14 @@
 //! and a component in trouble beside others (C-2104), on an App. The
 //! other processes are Apps beside it ([`crate::tests::processes`]).
 
+use std::time::Duration;
+
 use angzarr_embedded::angzarr_ports::ListStreams as _;
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic as _, Report};
+use angzarr_embedded::v1::Uuid;
 use angzarr_embedded::Input;
 use angzarr_embedded_host::HostError;
+use cucumber::codegen::Regex;
 
 use crate::tests::answer::{status, Answered};
 use crate::tests::apps::{of_order, sends};
@@ -364,6 +368,98 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2306
+    given(
+        r#"^aggregates "(\w+)" and "(\w+)", whose business logic runs <logic runs> and answers a command after (\d+ \w+)$"#,
+        |w, c| {
+            w.holds_for("logic runs", "in the application's own process");
+            takes_its_time(w, &[c.text(0), c.text(1)], c.text(2));
+            done()
+        },
+    ),
+    given(
+        r#"^the platform allows business logic 2 seconds, and for "(\w+)" <its own limit>$"#,
+        |w, c| {
+            let own = span(&w.row["its own limit"]);
+            w.hosted().logic_within = Some(Duration::from_secs(2));
+            w.hosted().component_within = Some((c.arg(0), own));
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends order "([\w-]+)" a command, and another client sends payment "([\w-]+)" one$"#,
+        |w, c| {
+            answered_after(w, ("order", c.text(0)), Duration::from_secs(2));
+            let passes = span(&w.row["answer"]).expect("when it is answered");
+            answered_after(w, ("payment", c.text(1)), passes);
+            done()
+        },
+    ),
+    then(
+        r"^the first client is answered, once 2 seconds have passed, UNAVAILABLE with reason ANGZARR_REASON_HANDLER_UNAVAILABLE$",
+        |w, _| {
+            answered(&w.answers()[0], "UNAVAILABLE");
+            done()
+        },
+    ),
+    // C-2306, C-2307
+    then(
+        r"^the (?:client is answered (accepted), after .+|second client is answered (.+))$",
+        |w, c| {
+            answered(&w.answer(), &[c.text(0), c.text(1)].concat());
+            done()
+        },
+    ),
+    // C-2307
+    given(
+        r#"^an aggregate "(\w+)", whose business logic answers a command after (\d+ \w+), and a platform that says nothing of how long that may take$"#,
+        |w, c| {
+            takes_its_time(w, &[c.text(0)], c.text(1));
+            done()
+        },
+    ),
+    when(r#"^a client sends order "([\w-]+)" a command$"#, |w, c| {
+        let passes = span(&w.row["answer"]).expect("when it is answered");
+        answered_after(w, ("order", c.text(0)), passes);
+        done()
+    }),
+    // C-2308
+    given(
+        r#"^a policy "(\w+)" that answers (\w+) with a (\w+) command for "([\w-]+)", whose coordinator runs in another process and is reached over <command path>$"#,
+        |w, c| {
+            w.holds_for("command path", "gRPC");
+            let output = sends(c.text(1), c.text(3), (Arm::Command, c.text(2)), "inv-7");
+            sends_elsewhere(w, c.text(0), c.text(3), vec![output]);
+            held_elsewhere(w, c.text(3), &["inv-7"], OpenedBy::This);
+            done()
+        },
+    ),
+    given(
+        r"^the platform (says nothing of|sets at 5 seconds) how long that coordinator may take, and the coordinator does not answer$",
+        |w, c| {
+            if let Some(limit) = span(c.text(0)) {
+                w.hosted().component_within = Some(("inventory".to_string(), Some(limit)));
+            }
+            let away = w.apps.processes[0].world.business("inventory");
+            away.every(|answer| answer.stall = true);
+            // The policy waits for an answer until time passes.
+            w.hosted().settles = false;
+            done()
+        },
+    ),
+    then(
+        r"^the command is given up once (\d+ \w+) have passed, and is sent again under the same id, as after any failure that may pass$",
+        |w, c| {
+            let limit = span(c.text(0)).expect("a limit");
+            until("the command is sent", || sent_elsewhere(w).len() == 1);
+            w.hosted().clock.advance_ending(limit);
+            until("it is sent again", || sent_elsewhere(w).len() == 2);
+            let ids = sent_elsewhere(w);
+            assert!(ids[0].is_some());
+            assert_eq!(ids[0], ids[1]);
+            done()
+        },
+    ),
     then(r"^<held up>$", |w, _| {
         match w.resolve("<held up>").as_str() {
             r#""OrderSummary" projects nothing of order "order-1""# => {
@@ -537,4 +633,56 @@ fn told_to_try_again(w: &mut Coordinator) {
     let answer = w.hosted().running().block_on("the call", hung.call);
     let answer = Answered::of(&answer.expect("the call ends"));
     assert_eq!(answer.status(), Some(status("UNAVAILABLE")), "{answer:?}");
+}
+
+/// How long `words` say, if they do: "3 seconds", "10 minutes".
+fn span(words: &str) -> Option<Duration> {
+    let said = Regex::new(r"(\d+) (second|minute)s").expect("a pattern");
+    let said = said.captures(words)?;
+    let many: u64 = said[1].parse().expect("a number");
+    let unit = if &said[2] == "minute" { 60 } else { 1 };
+    Some(Duration::from_secs(many * unit))
+}
+
+/// The business logic of each of `aggregates` answers after what `takes` says.
+fn takes_its_time(w: &mut Coordinator, aggregates: &[&str], takes: &str) {
+    let takes = span(takes).expect("how long it takes");
+    let clock = std::sync::Arc::clone(&w.hosted().clock);
+    for aggregate in aggregates {
+        let business = w.business(aggregate);
+        business.sent("RecordNoted");
+        business.takes(&clock, takes);
+    }
+}
+
+/// A command to `aggregate` `to`, answered once `passes` has passed: something of
+/// the call waits for no longer than that, and the clock goes no further.
+fn answered_after(w: &mut Coordinator, (aggregate, to): (&str, &str), passes: Duration) {
+    let cover = w.cover(aggregate, to);
+    let command = Input::from(w.command(&cover, "RecordNoted"));
+    let call = w.begun(command.clone());
+    w.hosted().clock.advance_ending(passes);
+    let answer = w.hosted().running().block_on("the call", call);
+    w.handled.push((command, answer.expect("the call ends")));
+}
+
+/// `answer` is what `words` say, whatever they say of the time.
+fn answered(answer: &Answered, words: &str) {
+    if words.starts_with("accepted") {
+        return assert_eq!(answer.delivery(), Some("APPLIED"), "{answer:?}");
+    }
+    assert!(words.starts_with("UNAVAILABLE"), "{words}");
+    assert_eq!(answer.status(), Some(status("UNAVAILABLE")), "{answer:?}");
+    let reason = Some("ANGZARR_REASON_HANDLER_UNAVAILABLE");
+    assert_eq!(answer.reason(), reason, "{answer:?}");
+}
+
+/// The id of each command that the other process was given.
+fn sent_elsewhere(w: &mut Coordinator) -> Vec<Option<Uuid>> {
+    let given = w.apps.processes[0].world.business("inventory").delivered();
+    let id = |one: &Delivered| match one.input() {
+        Some(Input::Command(book)) => book.page.and_then(|page| page.command_id),
+        other => panic!("a command: {other:?}"),
+    };
+    given.iter().map(id).collect()
 }

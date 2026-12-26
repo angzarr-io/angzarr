@@ -54,7 +54,8 @@ const HOSTED: &[&str] = &[
     "C-0569", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0880", "C-1120", "C-1124#1",
     "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1504", "C-1538",
     "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106",
-    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264",
+    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264", "C-2306",
+    "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -84,6 +85,10 @@ pub(crate) struct Hosted {
     pub(crate) refuses_busy: bool,
     /// How many calls the App lets into an aggregate at once, if a Given says.
     pub(crate) room: Option<NonZeroUsize>,
+    /// How long business logic may take, if a Given says, and one component by
+    /// its name.
+    pub(crate) logic_within: Option<Duration>,
+    pub(crate) component_within: Option<(String, Option<Duration>)>,
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
     /// Whether the App contains the scheduler (angzarr-scheduler), its list in
@@ -217,6 +222,8 @@ impl Hosted {
             settles: true,
             refuses_busy: false,
             room: None,
+            logic_within: None,
+            component_within: None,
             next_hangs: None,
             scheduled: false,
             file,
@@ -494,6 +501,14 @@ impl Coordinator {
         };
         let builder = match hosted.room {
             Some(room) => builder.calls_at_once(room),
+            None => builder,
+        };
+        let builder = match hosted.logic_within {
+            Some(limit) => builder.logic_within(Some(limit)),
+            None => builder,
+        };
+        let builder = match hosted.component_within.clone() {
+            Some((component, limit)) => builder.component_within(component, limit),
             None => builder,
         };
         (builder, store)

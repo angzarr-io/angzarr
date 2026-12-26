@@ -338,12 +338,6 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
-/// How long a call may take before it is given up, as the platform sets it.
-const PENDING_TIME_LIMITS: Tag = Tag {
-    name: "pending_time_limits",
-    why: "built, under angzarr-embedded-host's limits.test.rs and angzarr-embedded's elsewhere.test.rs; no step here sets a limit yet",
-};
-
 /// Several processes that take one aggregate's messages from a broker.
 const PENDING_COMMAND_BUS: Tag = Tag {
     name: "pending_command_bus",
@@ -393,14 +387,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2103#6", PARKED),
     ("C-2104#4", PARKED),
     ("C-2104#5", PARKED),
-    ("C-2306#1", PENDING_TIME_LIMITS),
-    ("C-2306#2", PENDING_TIME_LIMITS),
-    ("C-2306#3", PENDING_TIME_LIMITS),
     ("C-2306#4", PARKED),
     ("C-2306#5", PARKED),
-    ("C-2307", PENDING_TIME_LIMITS),
-    ("C-2308#1", PENDING_TIME_LIMITS),
-    ("C-2308#2", PENDING_TIME_LIMITS),
     ("C-2308#3", PENDING_COMMAND_BUS),
     ("C-2308#4", PENDING_COMMAND_BUS),
     ("C-2106#3", UNBOUND_APPLICATION),

@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
+use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::cpb::{
@@ -25,6 +26,7 @@ use angzarr_embedded::{Any, EventStore, Input, Purge as _, StreamRef, Timestamp,
 
 use angzarr_embedded::v1::RootKind;
 
+use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
 use crate::tests::policy::{bare, locked};
 
@@ -272,6 +274,8 @@ pub(crate) struct Business {
     /// The roots whose messages it hangs on, every one where none is named, and
     /// where.
     hangs: Mutex<Option<(Vec<angzarr_embedded::v1::Uuid>, Arc<Hold>)>>,
+    /// How long it is about each message, on whose clock.
+    takes: Mutex<Option<(Arc<ManualClock>, Duration)>>,
     /// The root whose messages do not reach it, and how that fails.
     away: Mutex<Option<(angzarr_embedded::v1::Uuid, CodedError)>>,
 }
@@ -302,6 +306,7 @@ impl Business {
             before: Mutex::default(),
             rules: Mutex::default(),
             hangs: Mutex::default(),
+            takes: Mutex::default(),
             away: Mutex::default(),
         }
     }
@@ -328,6 +333,11 @@ impl Business {
         let hold = Arc::<Hold>::default();
         *locked(&self.hangs) = Some((roots, Arc::clone(&hold)));
         hold
+    }
+
+    /// It answers each message once `span` has passed on `clock`.
+    pub(crate) fn takes(&self, clock: &Arc<ManualClock>, span: Duration) {
+        *locked(&self.takes) = Some((Arc::clone(clock), span));
     }
 
     /// Where it hangs on `delivered`, if it does.
@@ -728,6 +738,10 @@ impl Process {
         assert!(!answer.crashes, "business code crashes here");
         if answer.stall {
             std::future::pending::<()>().await;
+        }
+        let takes = locked(&business.takes).clone();
+        if let Some((clock, span)) = takes {
+            angzarr_embedded::Time::sleep(&*clock, span).await;
         }
         if let Some(hold) = business.hangs(&delivered) {
             hold.block();
