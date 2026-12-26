@@ -428,7 +428,10 @@ impl<'a> Arrival<'a> {
             arm: self.input.arm(),
             stream: Some(self.input.cover()),
             payload: Some(self.input.payload()),
-            id: Some(Cow::Borrowed(self.input.command_id())),
+            // Empty, it is made elsewhere.
+            id: Some(self.input.command_id())
+                .filter(|id| id.is_well_formed())
+                .map(Cow::Borrowed),
             outcome,
             recorded: None,
             reason: None,

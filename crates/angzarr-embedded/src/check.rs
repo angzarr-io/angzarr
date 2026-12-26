@@ -128,7 +128,8 @@ pub enum Malformed {
     /// coordinator, never minted by the receiver.
     ProducedWithoutId,
     /// An external fact that nothing identifies: its `external_id` is empty, and
-    /// its type marks no field that is set as a part of its id.
+    /// the fields that its type marks as the parts of its id make none
+    /// ([`ids::marked_fact_id`]).
     EmptyExternalId,
     /// An external fact whose `fact_id` is set to anything but its
     /// derivation, [`ids::external_fact_id`] of its external id or, without
@@ -328,16 +329,22 @@ pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malf
     well_formed(correlation_id.as_ref(), |len| Malformed::BadCorrelationId {
         len,
     })?;
-    let command_id = identity_checked(&body, command_id, || {
-        let payload = body.payload();
-        let name = type_name(&payload.type_url);
-        let parts = catalog.id_parts(&cover.aggregate, name);
-        // Its bytes are read, so made, only for a type that marks some.
-        if parts.is_empty() {
-            return None;
-        }
-        ids::marked_fact_id(&cover.aggregate, &root, name, &payload.value, &parts)
-    })?;
+    let unnamed = (body.source()).is_some_and(|origin| origin.external_id.is_empty());
+    let command_id = if unnamed && catalog.is_remote(&cover.aggregate) {
+        // Which fields its type marks is known where its aggregate is.
+        command_id.unwrap_or_default()
+    } else {
+        identity_checked(&body, command_id, || {
+            let payload = body.payload();
+            let name = type_name(&payload.type_url);
+            let parts = catalog.id_parts(&cover.aggregate, name);
+            // Its bytes are read, so made, only for a type that marks some.
+            if parts.is_empty() {
+                return None;
+            }
+            ids::marked_fact_id(&cover.aggregate, &root, name, &payload.value, &parts)
+        })?
+    };
     // A set correlation is kept, whatever it is (decision 14.36).
     Ok(Checked {
         cover,
@@ -492,7 +499,9 @@ impl Checked {
     /// The input's id, 16 bytes: a command's as its client sent it, an external
     /// fact's [`ids::external_fact_id`] of its external id or, without one,
     /// [`ids::marked_fact_id`], a produced input's as its sender's coordinator
-    /// derived it.
+    /// derived it. An external fact to an aggregate elsewhere that has no external
+    /// id has the one it was sent with, or an empty one: that aggregate's
+    /// coordinator makes it.
     pub fn command_id(&self) -> &Uuid {
         &self.command_id
     }
@@ -583,13 +592,14 @@ impl Identified {
         self.body.arm()
     }
 
-    /// Always assigned: the deduplication key on the addressed stream (a
-    /// command's `command_id`, a fact's `fact_id`).
+    /// The deduplication key on the addressed stream (a command's `command_id`, a
+    /// fact's `fact_id`): always assigned, but for a fact whose id its coordinator
+    /// elsewhere makes ([`Checked::command_id`]), which has an empty one.
     pub fn command_id(&self) -> &Uuid {
         &self.command_id
     }
 
-    /// Always assigned.
+    /// Assigned as [`Identified::command_id`] is, where the sender gave none.
     pub fn correlation_id(&self) -> &Uuid {
         &self.correlation_id
     }
@@ -699,9 +709,15 @@ impl Identified {
     /// [`Identified::to_input`], its id fixed here, but a client's correlation
     /// the sender left unset is unset still, so the remote coordinator applies
     /// its own default (decision 14.31; owner ruling, 2026-10-30): remote
-    /// defaults are the remote's.
+    /// defaults are the remote's. So is the id of a fact that is the remote's to
+    /// make: sent again, its bytes are the same, and so is its id.
     pub fn to_remote_input(&self) -> Input {
         let mut input = self.to_input();
+        if let Input::Fact(book) = &mut input {
+            if let Some(page) = book.page.as_mut() {
+                page.fact_id = page.fact_id.take().filter(Uuid::is_well_formed);
+            }
+        }
         if !self.correlation_sent && !self.is_reaction() {
             match &mut input {
                 Input::Command(book) => {
