@@ -43,11 +43,11 @@ pub enum UseError {
         expected: String,
         found: String,
     },
-    /// Two policies of one generation, `first` and `second`, declared in
-    /// two packages, generate items of one name, `name` (its trait, adapter
-    /// and `register_<policy>`), which the generation's layers declare once:
-    /// an ordinary generation's, or a wiring crate's one layer (decision
-    /// 14.153).
+    /// Two components of one generation, `first` and `second`, one of them a
+    /// policy or a reactor, declared in two packages, generate items of one
+    /// name, `name` (an adapter and a `register_<component>`), which the
+    /// generation's layers declare once: an ordinary generation's, or a wiring
+    /// crate's one layer (decision 14.153).
     PolicyNameTaken {
         name: String,
         first: String,

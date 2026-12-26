@@ -199,8 +199,11 @@ impl Component {
     /// Its interface's handlers, each by its method's name, with the message it
     /// takes: one per input of an aggregate and a fold (`apply_<event>`) per
     /// event; one per event a handler follows, and one for a delete and for an
-    /// end, each beside its verdict's where a reactor has one.
-    fn handlers(&self) -> Vec<(String, String)> {
+    /// end, each beside its verdict's where a reactor has one. After them, with
+    /// itself, what it has besides: the refusal callback of one that `components`
+    /// may refuse, and the functions of a reactor's adapter that read the event
+    /// ([`crate::kernel::reactor`]).
+    fn handlers(&self, components: &[Component]) -> Vec<(String, String)> {
         let handled =
             |m: &MessageDescriptor| (crate::scaffold::method(m.name()), m.full_name().to_string());
         if self.kind == ComponentKind::Aggregate {
@@ -212,9 +215,13 @@ impl Component {
                 .chain(folds)
                 .collect();
         }
-        let judged = self.kind == ComponentKind::Reactor && !self.idempotent;
+        let reactor = self.kind == ComponentKind::Reactor;
+        let judged = reactor && !self.idempotent;
+        let refused = crate::scaffold::refusal_choice(self, components).map(|_| "refused");
+        let own = (refused.into_iter()).chain(reactor.then_some("on_event"));
         (self.events.iter().map(handled))
             .chain(ENDS.map(|(event, method)| (method.to_string(), event.to_string())))
+            .chain(own.map(|name| (name.to_string(), self.marker.full_name().to_string())))
             .flat_map(|(act, message)| {
                 let verdict = judged.then(|| (crate::scaffold::verdict_of(&act), message.clone()));
                 verdict.into_iter().chain([(act, message)])
@@ -255,8 +262,9 @@ pub(crate) struct Package {
     /// Domain types, in the order they were reached.
     pub messages: Vec<MessageDescriptor>,
     pub enums: Vec<EnumDescriptor>,
-    /// Each component's interface the package's layer declares, as source.
-    pub interfaces: Vec<String>,
+    /// Each component's interface the package's layer declares, with what it is
+    /// over, as source, after the component's marker.
+    pub interfaces: Vec<(String, String)>,
     /// The states this package declares of components marked in another
     /// (decision 14.170): domain types of this layer, which their
     /// components' layers name at its path.
@@ -360,7 +368,7 @@ pub(crate) fn mapped_as_is(m: &MessageDescriptor) -> bool {
 
 /// The first name of `names` (each what takes it and the name) taken
 /// twice, refused, naming both.
-fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError> {
+pub(crate) fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError> {
     for (i, (second, name)) in names.iter().enumerate() {
         if let Some((first, _)) = names[..i].iter().find(|(_, n)| n == name) {
             return Err(ProtoError::NameTaken {
@@ -591,7 +599,7 @@ pub(crate) fn components(
 /// the files generated are judged, never another crate's of the set.
 fn one_handler_of_each_name(components: &[Component]) -> Result<(), ProtoError> {
     for component in components {
-        let names: Vec<(String, String)> = (component.handlers().into_iter())
+        let names: Vec<(String, String)> = (component.handlers(components).into_iter())
             .map(|(name, message)| (message, name))
             .collect();
         refuse_taken(&names)?;

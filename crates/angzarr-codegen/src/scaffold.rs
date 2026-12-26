@@ -141,7 +141,7 @@ pub fn scaffold_with(
     let scaffolded: Vec<&Component> = (components.iter())
         .filter(|c| c.is_connected(&pool))
         .collect();
-    one_policy_of_each_name(&scaffolded)?;
+    one_component_of_each_name(&scaffolded)?;
     let mut out = Vec::new();
     for component in scaffolded {
         let home = home(component, &pool, Generation::Ordinary);
@@ -1144,16 +1144,16 @@ pub(crate) fn application(components: &[Component]) -> Vec<&Component> {
         .collect()
 }
 
-/// `components`' policies and reactors each of its own name: two of one name, declared
-/// in two packages, would declare the items named after it (its trait,
-/// markers and choices, its adapter, its `register_<policy>`) twice in
-/// one generation's layers. Refused, naming the first two.
-pub(crate) fn one_policy_of_each_name(components: &[&Component]) -> Result<(), UseError> {
-    let policies: Vec<&&Component> = (components.iter())
-        .filter(|c| [ComponentKind::Policy, ComponentKind::Reactor].contains(&c.kind))
-        .collect();
-    for (at, second) in policies.iter().enumerate() {
-        if let Some(first) = policies[..at].iter().find(|p| p.name == second.name) {
+/// `components`' policies and reactors each of a name of its own: another
+/// component of the name, declared in another package, would declare the items
+/// named after it (its adapter, its `register_<component>`, its first
+/// implementation) twice in one generation. Refused, naming the first two.
+pub(crate) fn one_component_of_each_name(components: &[&Component]) -> Result<(), UseError> {
+    let sends = |c: &Component| [ComponentKind::Policy, ComponentKind::Reactor].contains(&c.kind);
+    for (at, second) in components.iter().enumerate() {
+        let mut others = components[..at].iter();
+        let first = others.find(|c| c.name == second.name && (sends(c) || sends(second)));
+        if let Some(first) = first {
             return Err(UseError::PolicyNameTaken {
                 name: second.name.clone(),
                 first: first.marker.full_name().to_string(),
@@ -1203,7 +1203,7 @@ pub fn adapters_with(
     let components = model::components(descriptor_set, files)?;
     let paths = crate::Paths::of(&[], domain)?;
     let generated = application(&components);
-    one_policy_of_each_name(&generated)?;
+    one_component_of_each_name(&generated)?;
     // Each package's adapters, in the order their components come.
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
     let mut markup = vec!["Context", "Emit"];
@@ -1252,8 +1252,34 @@ pub fn adapters_with(
             None => packages.push((package.to_string(), tokens)),
         }
     }
+    for component in application(&components) {
+        shadows_none(component, &components, &markup)?;
+    }
     let layers = adapter_layers(packages, domain);
     Ok(adapters_module(markup, layers, files))
+}
+
+/// `component`'s adapter with nothing it declares or names by its short name
+/// called as one of the runtime's types that the adapters import (`imported`):
+/// itself, what it takes, and each event that it follows in its own layer.
+fn shadows_none(
+    component: &Component,
+    components: &[Component],
+    imported: &[&str],
+) -> Result<(), crate::ProtoError> {
+    let home = home(component, components, Generation::Ordinary);
+    let followed = (component.events.iter())
+        .filter(|e| component.kind != ComponentKind::Aggregate && home.holds(e.package_name()));
+    let mut named = (std::iter::once(&component.marker))
+        .chain(component.inputs.iter().map(|input| &input.message))
+        .chain(followed);
+    match named.find(|message| imported.contains(&message.name())) {
+        Some(message) => Err(crate::ProtoError::ReservedName {
+            message: message.full_name().to_string(),
+            name: message.name().to_string(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The module `adapters` of `layers`, the adapters, importing `markup`
@@ -2122,54 +2148,25 @@ pub fn markup_domain_with(
     let components = model::components(descriptor_set, files)?;
     let paths = crate::Paths::of(wire, domain)?;
     let generated = application(&components);
-    one_policy_of_each_name(&generated)?;
+    one_component_of_each_name(&generated)?;
     for component in generated {
         let home = home(component, &components, Generation::Ordinary);
         let methods = interface_methods(component, &components, home, &paths)?;
         let layer = packages
             .entry(home.package().unwrap_or_default().to_string())
             .or_default();
-        let mut names = vec![component.name.clone()];
-        names.extend(fact_choice(component));
-        let choices = match component.kind {
+        let mut interface = match component.kind {
             ComponentKind::Policy | ComponentKind::Reactor => {
-                if component.kind == ComponentKind::Reactor {
-                    names.extend(["ReactorContext", "Verdict"].map(String::from));
-                }
-                names.push(sent_command_name(component));
-                names.extend(refusal_choice(component, &components));
-                names.extend(compensation_choice(component, &components));
-                Some(crate::rust::sender_choices(
-                    component,
-                    home,
-                    &components,
-                    &paths,
-                )?)
+                crate::rust::sender_choices(component, home, &components, &paths)? + "\n"
             }
-            _ => None,
+            _ => String::new(),
         };
-        let taken = layer
-            .messages
-            .iter()
-            .map(|m| (m.full_name().to_string(), message_name(m)))
-            .chain(
-                layer
-                    .enums
-                    .iter()
-                    .map(|e| (e.full_name().to_string(), crate::common::enum_name(e))),
-            );
-        for (message, local) in taken {
-            if names.contains(&local) {
-                return Err(crate::error::ProtoError::InterfaceName {
-                    message,
-                    name: local,
-                    component: component.marker.full_name().to_string(),
-                }
-                .into());
-            }
-        }
-        layer.interfaces.extend(choices);
-        layer.interfaces.push(interface_source(component, &methods));
+        interface.push_str(&interface_source(component, &methods));
+        let marker = component.marker.full_name().to_string();
+        layer.interfaces.push((marker, interface));
+    }
+    for package in packages.values() {
+        crate::rust::one_item_of_each_name(package)?;
     }
     generate(packages, wire, domain, crate::rust::markup_package)
 }
