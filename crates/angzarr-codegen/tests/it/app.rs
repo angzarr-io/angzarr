@@ -435,7 +435,7 @@ fn the_generated_main_gives_the_host_a_short_socket_directory() {
     for chosen in [
         "std::env::var_os(\"XDG_RUNTIME_DIR\")",
         "angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"/tmp\".into())",
-        "angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register)",
+        "\"angzarr.yaml\",\n        socket_dir(),\n",
     ] {
         assert!(main.contains(chosen), "{chosen}:\n{main}");
     }
@@ -455,8 +455,9 @@ fn the_generated_main_hands_the_host_its_runtimes_spawner() {
     let main = &file(&files, "src/main.rs").source;
     for handed in [
         "#[tokio::main]",
-        "let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());",
-        "angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register)",
+        "std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),",
+        "angzarr_embedded_host::TokioTime::new(),",
+        "files(),",
     ] {
         assert!(main.contains(handed), "{handed}:\n{main}");
     }
@@ -472,13 +473,31 @@ fn the_generated_main_shuts_the_application_down_after_its_driver() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
     let main = &file(&files, "src/main.rs").source;
     let driven = main.find("let driven = driver::drive(&app).await;");
-    let stopped = main.find("let stopped = app.shutdown().await;");
+    let stopped = main.find("let stopped = app.shutdown(STOP_WITHIN).await;");
     let answered = main.find("driven?;");
     assert!(
         driven.is_some() && driven < stopped && stopped < answered,
         "driven, then shut down, then answered:\n{main}"
     );
     assert!(main.contains("stopped.stores?;"), "{main}");
+}
+
+/// The generated main's own code, from its first function on, is the
+/// buy-in app's `src/main.rs` to the letter: that app is a member of this
+/// workspace, compiled and run by its tests, so a change of the host's
+/// interface that the template does not follow breaks the build here, not
+/// an application's first one. (The generated application itself is built
+/// only at a commit already on main, by an ignored test.)
+#[test]
+fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
+    let of = |main: &str| {
+        let from = main.find("/// Where the host puts").expect("socket_dir");
+        main[from..].to_string()
+    };
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let generated = of(&file(&files, "src/main.rs").source);
+    let compiled = of(include_str!("../../../angzarr-build-buyin-app/src/main.rs"));
+    assert_eq!(generated, compiled);
 }
 
 #[test]

@@ -46,3 +46,15 @@ fn the_event_type_of_an_aggregate_without_events_is_an_aggregate_message_nothing
     assert!(flat.contains("typeWire=crate::wire::Bare;"), "{source}");
     assert!(flat.contains("match*self{}"), "{source}");
 }
+
+/// Its `apply` has nothing to fold, so it takes the state and the page and
+/// reads neither: named as used, or an application that denies rustc's own
+/// warnings does not build. (No member of the workspace compiles this one;
+/// the weekly bare-app does, and a warning there fails nothing.)
+#[test]
+fn the_fold_of_an_aggregate_without_events_leaves_no_parameter_unused() {
+    let flat = adapters(&descriptors(BARE), BARE, &[])
+        .unwrap()
+        .replace([' ', '\n'], "");
+    assert!(flat.contains("let_=(state,page);match*event{}"), "{flat}");
+}

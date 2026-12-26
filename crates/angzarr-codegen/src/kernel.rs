@@ -159,7 +159,7 @@ fn state(component: &Component) -> TokenStream {
 fn fold(component: &Component, arms: impl Iterator<Item = TokenStream>) -> TokenStream {
     match component.events.is_empty() {
         true => quote! {
-            let _ = page;
+            let _ = (state, page);
             match *event {}
         },
         false => quote!(match event { #(#arms)* }),
