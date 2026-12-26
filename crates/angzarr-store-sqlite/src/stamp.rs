@@ -8,6 +8,8 @@
 //! refused, never told by the shape of its rows, and the migration, being one
 //! transaction, leaves it as it was.
 
+use std::collections::BTreeSet;
+
 use angzarr_ports::angzarr_proto::v1::Cover;
 use angzarr_ports::{StoreError, WireStamp, WireVersion};
 use prost::Message;
@@ -121,6 +123,30 @@ pub(crate) async fn read(conn: &mut SqliteConnection) -> Result<Option<WireStamp
         oldest: version(oldest),
         newest: version(newest),
     }))
+}
+
+/// Refuse a store whose tables are not those that the build's migrations
+/// make: something other than angzarr has changed them. What a host adds
+/// beside them is its own.
+// @spec STORE-OPEN-002
+pub(crate) async fn shape(conn: &mut SqliteConnection) -> Result<(), StoreError> {
+    let (sql, values) = statements::sqlite(&statements::schema_names());
+    let found: Vec<(String, String)> = sqlx::query_as_with(sql, values)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+    let tables = schema::TABLES.iter().all(|(table, columns)| {
+        let found: BTreeSet<&str> = (found.iter())
+            .filter(|(name, column)| name == table && !column.is_empty())
+            .map(|(_, column)| column.as_str())
+            .collect();
+        found == columns.iter().copied().collect()
+    });
+    let rules = (schema::RULES.iter()).all(|rule| found.iter().any(|(name, _)| name == rule));
+    match tables && rules {
+        true => Ok(()),
+        false => Err(StoreError::WireUnrecognised),
+    }
 }
 
 /// Refuse a store a newer wire package wrote, before a row is read.

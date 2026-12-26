@@ -807,6 +807,28 @@ pub(crate) fn schema_entries() -> SelectStatement {
         .to_owned()
 }
 
+/// Rows `(name, column)`: each table of the database's by each of its columns,
+/// and each index and trigger, its column `''`.
+pub(crate) fn schema_names() -> SelectStatement {
+    let columns = Alias::new("columns");
+    let of_table = Func::cust(Alias::new("pragma_table_info"))
+        .arg(Expr::col((SqliteMaster::Table, SqliteMaster::Name)));
+    let rules = Query::select()
+        .column(SqliteMaster::Name)
+        .expr(literal(""))
+        .from(SqliteMaster::Table)
+        .cond_where(Expr::col(SqliteMaster::Type).is_in(["index", "trigger"]))
+        .to_owned();
+    Query::select()
+        .column((SqliteMaster::Table, SqliteMaster::Name))
+        .column((columns.clone(), Alias::new("name")))
+        .from(SqliteMaster::Table)
+        .from_function(of_table, columns)
+        .cond_where(Expr::col((SqliteMaster::Table, SqliteMaster::Type)).eq(literal("table")))
+        .union(UnionType::All, rules)
+        .to_owned()
+}
+
 /// Row `(done)`: whether the backfill `name` has run.
 pub(crate) fn backfill_done(name: &str) -> SelectStatement {
     Query::select()

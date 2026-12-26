@@ -773,3 +773,24 @@ fn pinned(name: &str) -> &'static str {
     let found = PINNED.iter().find(|(pinned, _)| *pinned == name);
     found.map(|(_, checksum)| *checksum).unwrap()
 }
+
+/// Why: an open compares a store's tables with [`crate::schema`]'s, so a
+/// migration that adds one and leaves it out there would leave a change to it
+/// unseen, and one that drops one would refuse every store.
+#[tokio::test]
+async fn the_schemas_names_are_what_the_migrations_make() {
+    use crate::schema::{RULES, TABLES};
+    let path = database();
+    let mut conn = shipped_to(&path, PINNED.len() as u64).await;
+    let names = "SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite%' \
+                 AND name <> '_sqlx_migrations' ORDER BY name";
+    let mut made = Vec::new();
+    for kind in ["table", "index", "trigger"] {
+        let named = sqlx::query_scalar::<_, String>(names).bind(kind);
+        made.push(named.fetch_all(&mut conn).await.unwrap());
+    }
+    let mut rules = made.split_off(1).concat();
+    rules.sort();
+    assert_eq!(made[0], TABLES.map(|(table, _)| table));
+    assert_eq!(rules, RULES);
+}

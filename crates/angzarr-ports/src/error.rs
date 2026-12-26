@@ -175,7 +175,8 @@ pub enum StoreError {
     /// newest version, `stamped`, is beyond the newest this build decodes,
     /// `build`. Refused at open, untouched: run a build at least as new.
     WireNewerThanBuild { stamped: u8, build: u8 },
-    /// A store that holds something and notes no format: refused at open,
+    /// A store that holds something and notes no format, or whose tables
+    /// something other than angzarr has changed: refused at open,
     /// untouched, for a guess would write over what it misread. An earlier
     /// release that can still tell such a store's format notes it by opening
     /// the store.

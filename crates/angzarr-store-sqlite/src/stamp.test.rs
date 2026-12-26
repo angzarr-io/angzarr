@@ -374,8 +374,13 @@ async fn stamped(db: &std::path::Path) -> (WireVersion, WireVersion) {
 /// adds beside angzarr's tables is the host's.
 #[tokio::test]
 async fn a_store_whose_tables_were_changed_is_refused_and_left_as_it_was() {
-    use crate::connect::to_read;
+    use crate::connect::{to_read, to_write, Backup, Settings};
     use crate::test_database::{real, settings};
+    // Both opens would name their backup by the one time of the tests' clock.
+    let settings = Settings {
+        backups: Backup::Skip,
+        ..settings()
+    };
     let changes = [
         "ALTER TABLE positions RENAME COLUMN handler TO reader",
         "ALTER TABLE events ADD COLUMN note TEXT",
@@ -393,8 +398,8 @@ async fn a_store_whose_tables_were_changed_is_refused_and_left_as_it_was() {
             let mut conn = raw(&db).await;
             sqlx::query(change).execute(&mut conn).await.unwrap();
             let before = crate::probe::ledger(&mut conn).await.unwrap();
-            let read = to_read(&real(), &db, &settings()).await;
-            for refused in [open(&db).await.map(drop), read.map(drop)] {
+            let read = to_read(&real(), &db, &settings).await;
+            for refused in [to_write(&db, &settings).await.map(drop), read.map(drop)] {
                 let refused = refused.expect_err(change);
                 assert_eq!(
                     refused,
