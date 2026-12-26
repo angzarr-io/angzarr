@@ -119,8 +119,13 @@ pub enum UpcastError {
     /// ([`class`]): its failure as a report (code and args). Retry.
     Unavailable { cause: Report },
     /// The upcaster refused under any other status: the failure of the rule
-    /// it ran, a bug. `source` is the first payload's type sent.
-    Failed { source: String, error: CodedError },
+    /// it ran, a bug. `at` is the sequence of the event that it fails on, `None`
+    /// for a lone payload; `source` is the type it was sent.
+    Failed {
+        at: Option<u64>,
+        source: String,
+        error: CodedError,
+    },
     /// The upcaster answered, but not the payloads asked: its rule bug, `at`
     /// the plain sequence it is about, `None` for the lone payload's.
     Keys {
@@ -129,8 +134,13 @@ pub enum UpcastError {
     },
     /// The upcaster answered a payload of type `from_type` with one of type
     /// `answered`, which its rules do not produce from it: its rule bug
-    /// (decision 14.155).
-    Type { from_type: String, answered: String },
+    /// (decision 14.155). `at` is the event's sequence, `None` for a lone
+    /// payload.
+    Type {
+        at: Option<u64>,
+        from_type: String,
+        answered: String,
+    },
 }
 
 impl fmt::Display for UpcastError {
@@ -152,26 +162,30 @@ impl Diagnostic for UpcastError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             UpcastError::Unavailable { cause } => vec![("cause", Arg::nested(cause))],
-            UpcastError::Failed { source, error } => vec![
+            UpcastError::Failed { at, source, error } => vec![
+                ("at", place(*at)),
                 ("source", source.as_str().into()),
                 ("reason", error.key.as_str().into()),
             ],
-            UpcastError::Keys { at, problem } => vec![
-                (
-                    "at",
-                    Arg::Str(at.map_or_else(|| "no_sequence".to_string(), |at| at.to_string())),
-                ),
-                ("problem", problem.as_str().into()),
-            ],
+            UpcastError::Keys { at, problem } => {
+                vec![("at", place(*at)), ("problem", problem.as_str().into())]
+            }
             UpcastError::Type {
+                at,
                 from_type,
                 answered,
             } => vec![
+                ("at", place(*at)),
                 ("from_type", from_type.as_str().into()),
                 ("answered", answered.as_str().into()),
             ],
         }
     }
+}
+
+/// The sequence `at` as an arg; `no_sequence` for a lone payload's.
+fn place(at: Option<u64>) -> Arg {
+    Arg::Str(at.map_or_else(|| "no_sequence".to_string(), |at| at.to_string()))
 }
 
 impl std::error::Error for UpcastError {}
@@ -183,6 +197,7 @@ pub(crate) fn samples() -> Vec<UpcastError> {
             cause: Report::new("annals-upcaster-io").arg("errno", 111u64),
         },
         UpcastError::Failed {
+            at: Some(6),
             source: "player.v0.Seated".to_string(),
             error: CodedError::new(crate::Code::Internal, "player-upcast-bad-version", []),
         },
@@ -191,6 +206,7 @@ pub(crate) fn samples() -> Vec<UpcastError> {
             problem: RuleProblem::Unanswered,
         },
         UpcastError::Type {
+            at: None,
             from_type: "player.v0.Seated".to_string(),
             answered: "player.v0.Seated".to_string(),
         },
@@ -213,9 +229,9 @@ pub async fn upcast_input(
         return Ok(payload.clone());
     }
     let input = upcast_request::Input::LonePayload(payload.clone());
-    let answer = ask(upcaster, aggregate, from, input).await?;
+    let answer = ask(upcaster, aggregate, (None, from), input).await?;
     let payload = lone(answer.pages)?;
-    produced(routes, from, &payload)?;
+    produced(routes, (None, from), &payload)?;
     Ok(payload)
 }
 
@@ -236,12 +252,15 @@ pub async fn upcast_pages<'p>(
         .filter(|page| routed(routes, page).is_some())
         .cloned()
         .collect();
-    let Some(from) = (events.first()).and_then(|page| routed(routes, page)) else {
+    if events.is_empty() {
         return Ok(pages);
+    }
+    let answer = match ask_pages(upcaster, routes, aggregate, &events).await {
+        Err(failed @ UpcastError::Failed { .. }) if events.len() > 1 => {
+            return Err(failed_on(upcaster, routes, aggregate, (&events, failed)).await)
+        }
+        answer => answer?,
     };
-    let from = from.to_string();
-    let input = upcast_request::Input::Pages(SentPages { events });
-    let answer = ask(upcaster, aggregate, &from, input).await?;
     let mut answered = answered(routes, &pages, answer)?;
     let mut pages = pages.into_owned();
     for page in &mut pages {
@@ -252,13 +271,51 @@ pub async fn upcast_pages<'p>(
     Ok(Cow::Owned(pages))
 }
 
-/// `upcaster`'s answer to `input`, whose first payload is of type `from`.
-/// Its error is retried where its status is retryable, else the failure of
-/// the rule it ran.
+/// `upcaster`'s answer to `events`, which its rules take ([`ask`]).
+async fn ask_pages(
+    upcaster: &dyn UpcasterService,
+    routes: &Routes,
+    aggregate: &str,
+    events: &[EventPage],
+) -> Result<UpcastResponse, UpcastError> {
+    let first = events.first();
+    let at = first.map(EventPage::plain_sequence);
+    let from = first.and_then(|page| routed(routes, page));
+    let input = upcast_request::Input::Pages(SentPages {
+        events: events.to_vec(),
+    });
+    ask(upcaster, aggregate, (at, from.unwrap_or_default()), input).await
+}
+
+/// `failed`, a rule's failure on one of `events`, as it is on that event alone: an
+/// upcaster refuses a request as a whole and does not say for which event, so it is
+/// asked again for half of them, and half of those, a dozen times for thousands.
+/// Only a failure that does not come again keeps the first of them all.
+async fn failed_on(
+    upcaster: &dyn UpcasterService,
+    routes: &Routes,
+    aggregate: &str,
+    (mut events, failed): (&[EventPage], UpcastError),
+) -> UpcastError {
+    while events.len() > 1 {
+        let (first, rest) = events.split_at(events.len() / 2);
+        events = match ask_pages(upcaster, routes, aggregate, first).await {
+            Ok(_) => rest,
+            Err(UpcastError::Failed { .. }) => first,
+            Err(away) => return away,
+        };
+    }
+    let alone = ask_pages(upcaster, routes, aggregate, events).await;
+    alone.err().unwrap_or(failed)
+}
+
+/// `upcaster`'s answer to `input`, whose first payload is of type `from`, at the
+/// sequence `at` if it is an event. Its error is retried where its status is
+/// retryable, else the failure of the rule it ran.
 async fn ask(
     upcaster: &dyn UpcasterService,
     aggregate: &str,
-    from: &str,
+    (at, from): (Option<u64>, &str),
     input: upcast_request::Input,
 ) -> Result<UpcastResponse, UpcastError> {
     let request = UpcastRequest {
@@ -275,6 +332,7 @@ async fn ask(
             // (decision 14.163), so a component's is its bug.
             Class::BugFatal | Class::BusinessFatal | Class::BusinessImmediate => {
                 UpcastError::Failed {
+                    at,
                     source: from.to_string(),
                     error,
                 }
@@ -307,13 +365,18 @@ fn routed<'p>(routes: &Routes, page: &'p EventPage) -> Option<&'p str> {
 }
 
 /// Refused unless `answered`, the upcaster's answer to a payload of type
-/// `from`, is of the type `from`'s chain ends in (decision 14.155): any other
+/// `from`, at the sequence `at` if it is an event, is of the type `from`'s chain ends in (decision 14.155): any other
 /// (`from` unchanged among them) is the rule's bug.
-fn produced(routes: &Routes, from: &str, answered: &Any) -> Result<(), UpcastError> {
+fn produced(
+    routes: &Routes,
+    (at, from): (Option<u64>, &str),
+    answered: &Any,
+) -> Result<(), UpcastError> {
     let answered = type_name(answered);
     match routes.end(from) == Some(answered) {
         true => Ok(()),
         false => Err(UpcastError::Type {
+            at,
             from_type: from.to_string(),
             answered: answered.to_string(),
         }),
@@ -368,7 +431,7 @@ fn answered(
             };
             keys(Some(at), problem)
         })?;
-        produced(routes, from, &payload)?;
+        produced(routes, (Some(at), from), &payload)?;
         answered.insert(at, payload);
     }
     match owed.first_key_value() {

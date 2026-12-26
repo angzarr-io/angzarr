@@ -205,6 +205,8 @@ fn pages_are_upcast_by_their_answers_keys_never_their_position() {
     );
 }
 
+/// Why (C-2254): the event that got no answer, or two, is named, so that a person
+/// finds it; of an answer that nobody asked for there is no event to name.
 #[test]
 fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
     let pages = [
@@ -212,26 +214,40 @@ fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
         page(4, pack(&account::v0::Credited { euros: 2 })),
     ];
     let deposited = || pack(&account::Deposited { cents: 1 });
-    for answer in [
-        vec![keyed(3, deposited())],
-        vec![keyed(3, deposited()), keyed(3, deposited())],
-        vec![keyed(3, deposited()), keyed(5, deposited())],
-        vec![
-            keyed(3, deposited()),
-            Upcasted {
-                key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
-                payload: Some(deposited()),
-            },
-        ],
-        vec![
-            keyed(3, deposited()),
-            keyed(4, deposited()),
-            keyed(5, deposited()),
-        ],
+    for (answer, named) in [
+        (vec![keyed(3, deposited())], Some(4)),
+        (vec![keyed(3, deposited()), keyed(3, deposited())], Some(3)),
+        (vec![keyed(3, deposited()), keyed(5, deposited())], None),
+        (
+            vec![
+                keyed(3, deposited()),
+                Upcasted {
+                    key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
+                    payload: Some(deposited()),
+                },
+            ],
+            None,
+        ),
+        (
+            vec![
+                keyed(3, deposited()),
+                keyed(4, deposited()),
+                keyed(5, deposited()),
+            ],
+            None,
+        ),
     ] {
+        let bug = crate::UpcastError::AnswerKeys;
+        let bug = match named {
+            None => bug,
+            Some(sequence) => crate::UpcastError::OfEvent {
+                sequence,
+                error: Box::new(bug),
+            },
+        };
         assert_eq!(
             upcast_through(&Answering(answer.clone()), &pages),
-            Err(crate::UpcastError::AnswerKeys),
+            Err(bug),
             "{answer:?}"
         );
     }

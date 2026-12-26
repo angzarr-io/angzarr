@@ -535,7 +535,10 @@ fn an_answer_of_a_type_its_rules_do_not_produce_is_the_rules_bug() {
         };
         assert_eq!(
             ready(catalog.upcast_pages("order", vec![page(0, "orders.v0.OrderPlaced")])),
-            Err(bug.clone())
+            Err(UpcastError::OfEvent {
+                sequence: 0,
+                error: Box::new(bug.clone()),
+            })
         );
         let old = crate::Any {
             type_url: "/orders.v0.OrderPlaced".to_string(),

@@ -243,7 +243,7 @@ async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
 }
 
 /// A rule that fails on a stored event is a refused read, named for its
-/// stream, never the event skipped or handed on as it was stored.
+/// stream and the event's sequence (C-2254), never the event skipped or handed on as it was stored.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_whose_rule_fails_is_a_refused_read() {
     let mut config = player_config();
@@ -262,14 +262,20 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
     .await
     .expect("the app runs");
     app.handle(sit_down(1)).await.unwrap();
-    let Err(KernelError::Upcast {
-        error: UpcastError::Rule { source, error },
-        ..
-    }) = app.events(&player()).await
-    else {
-        panic!("the rule's failure")
-    };
     use angzarr_embedded::coded_diagnostic::Diagnostic as _;
+    let refused = app.events(&player()).await.expect_err("the rule's failure");
+    let shown = refused.to_string();
+    assert!(shown.contains(" sequence=0 "), "{shown}");
+    let KernelError::Upcast {
+        error: UpcastError::OfEvent { sequence: 0, error },
+        ..
+    } = refused
+    else {
+        panic!("the event's: {shown}")
+    };
+    let UpcastError::Rule { source, error } = *error else {
+        panic!("the rule's failure: {shown}")
+    };
     assert_eq!(source, "test.player.v1.Noted");
     assert_eq!(error.code(), "angzarr-embedded-upcast-answer-keys");
     app.shutdown(std::time::Duration::ZERO).await;
@@ -339,6 +345,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
         angzarr_embedded::angzarr_router::error::Code::Internal
     );
     assert_eq!(refused.key, "angzarr-embedded-upcast-rule");
+    assert_eq!(refused.args["sequence"], "5");
     app.shutdown(std::time::Duration::ZERO).await;
 
     let app = upcast_through(|registry: &mut Registry| {

@@ -87,20 +87,36 @@ impl UpcasterService for Upcaster {
 
 impl From<angzarr_coordinator_base::UpcastError> for UpcastError {
     fn from(error: angzarr_coordinator_base::UpcastError) -> UpcastError {
-        use angzarr_coordinator_base::UpcastError as Asked;
-        match error {
-            Asked::Unavailable { cause } => UpcastError::Unavailable { cause },
-            Asked::Failed { source, error } => UpcastError::Rule {
-                source,
-                error: Report::of(&KernelError::Router(error)),
-            },
-            Asked::Keys { .. } => UpcastError::AnswerKeys,
+        use angzarr_coordinator_base::{RuleProblem, UpcastError as Asked};
+        let (at, error) = match error {
+            Asked::Unavailable { cause } => (None, UpcastError::Unavailable { cause }),
+            Asked::Failed { at, source, error } => {
+                let error = Report::of(&KernelError::Router(error));
+                (at, UpcastError::Rule { source, error })
+            }
+            // The event that it names is none that it was asked about.
+            Asked::Keys {
+                problem: RuleProblem::Unrequested,
+                ..
+            } => (None, UpcastError::AnswerKeys),
+            Asked::Keys { at, .. } => (at, UpcastError::AnswerKeys),
             Asked::Type {
+                at,
                 from_type,
                 answered,
-            } => UpcastError::AnswerType {
-                from_type,
-                answered,
+            } => {
+                let error = UpcastError::AnswerType {
+                    from_type,
+                    answered,
+                };
+                (at, error)
+            }
+        };
+        match at {
+            None => error,
+            Some(sequence) => UpcastError::OfEvent {
+                sequence,
+                error: Box::new(error),
             },
         }
     }

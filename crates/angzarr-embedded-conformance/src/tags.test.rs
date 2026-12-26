@@ -199,12 +199,6 @@ const PENDING_FROM_TIME: Tag = Tag {
     why: "not built: a query from a time is answered UNIMPLEMENTED",
 };
 
-/// Which stored event its upcaster could not bring up to date.
-const PENDING_UPCAST_NAMES_EVENT: Tag = Tag {
-    name: "pending_upcast_names_event",
-    why: "not built: an upcaster's failure names the stream and the types, not the sequence of the event it failed at",
-};
-
 /// Events left unhandled, with no letter, while a handler's own process, or what
 /// feeds it, is away.
 const PENDING_HOLDS: Tag = Tag {
@@ -567,7 +561,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature
     ("C-2121#6", PENDING_FROM_TIME),
-    ("C-2254", PENDING_UPCAST_NAMES_EVENT),
     ("C-0402", NO_QUERY_SNAPSHOT),
     ("C-0404", NO_QUERY_SNAPSHOT),
     ("C-0405", NO_QUERY_SNAPSHOT),

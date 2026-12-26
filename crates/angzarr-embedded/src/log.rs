@@ -664,7 +664,10 @@ fn is_upcasters_fault(error: &UpcastError, sent: &str) -> bool {
         UpcastError::Rule { source, error } => {
             error.code() != code!("payload-decode") || type_name(source) != type_name(sent)
         }
-        UpcastError::Payload(_) | UpcastError::AnswerKeys | UpcastError::AnswerType { .. } => true,
+        UpcastError::Payload(_)
+        | UpcastError::AnswerKeys
+        | UpcastError::AnswerType { .. }
+        | UpcastError::OfEvent { .. } => true,
     }
 }
 
