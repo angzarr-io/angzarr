@@ -202,6 +202,13 @@ impl<R: Stores> AppBuilder<R> {
     /// by a build that did not say yet whether its failure can pass counts as
     /// permanent. Setting the computer's clock loses none: it may have one put back
     /// early, or, set back, at most one age late.
+    ///
+    /// One after the other means that one whose handler, or the target of its
+    /// handler's command, hangs holds up every other dead letter of that store, other
+    /// handlers' too: for as long as the handler's limit is
+    /// ([`AppBuilder::logic_within`], [`AppBuilder::component_within`]), again at each
+    /// age, and as many times over as there are such dead letters. Without a limit
+    /// it holds them up for good.
     pub fn put_back_after(mut self, age: Duration) -> AppBuilder<R>
     where
         R::Store: DeadLetterStore,
