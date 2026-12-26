@@ -281,3 +281,17 @@ async fn a_client_that_never_says_hello_is_dropped_after_the_handshake_timeout()
         .await
         .is_ok());
 }
+
+/// Why (ruling 538): a handshake with no time at all is dropped as it begins, so
+/// nobody could connect. It is refused at bind, by its name.
+#[tokio::test]
+async fn a_handshake_timeout_of_zero_is_refused_at_bind() {
+    let listener = Listener::tcp(SocketAddr::new(LOOPBACK, 0));
+    let bound = Server::builder(support::spawner(), support::time())
+        .add_service(support::Probe)
+        .listen(listener.tls_handshake_timeout(Duration::ZERO))
+        .bind();
+    let refused = bound.await.err().expect("refused").to_string();
+    let expected = "angzarr-coordinator-grpc-listen-zero-limit limit=tls_handshake_timeout";
+    assert_eq!(refused, expected);
+}

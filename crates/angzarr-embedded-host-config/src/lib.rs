@@ -425,8 +425,8 @@ impl ComponentKindConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct Supervision {
     /// How long a child has, from its start, to report SERVING on its
-    /// socket's health service.
-    pub handshake_timeout_ms: u64,
+    /// socket's health service; at least 1.
+    pub handshake_timeout_ms: NonZeroU64,
     /// The first wait of the restart backoff (decision 14.164; gRPC's
     /// connection backoff): a child that exits is restarted at once, but a
     /// restart that fails waits this before the next, and a child
@@ -447,8 +447,9 @@ pub struct Supervision {
     /// killed (SIGKILL).
     pub terminate_grace_ms: u64,
     /// How long a dispatch waits for the child's answer; past it, the call
-    /// fails retryably (`cause = timeout`).
-    pub call_timeout_ms: u64,
+    /// fails retryably (`cause = timeout`). At least 1: none would fail every
+    /// call.
+    pub call_timeout_ms: NonZeroU64,
     /// How often the host sends each child a grpc.health.v1 `Check` of
     /// its liveness, `angzarr-liveness` (the child protocol's supervision,
     /// decisions 14.63 and 14.164), and a starting child one of its
@@ -505,12 +506,12 @@ pub struct Supervision {
 impl Default for Supervision {
     fn default() -> Self {
         Supervision {
-            handshake_timeout_ms: 30_000,
+            handshake_timeout_ms: ms(30_000),
             initial_backoff_ms: ms(1_000),
             max_backoff_ms: ms(120_000),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
-            call_timeout_ms: 30_000,
+            call_timeout_ms: ms(30_000),
             health_check_interval_ms: ms(5_000),
             health_check_deadline_ms: ms(2_000),
             unhealthy_grace_ms: 15_000,

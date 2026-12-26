@@ -42,6 +42,20 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// The first time limit of zero, by the method that sets it.
+    pub(crate) fn zero(&self) -> Option<&'static str> {
+        let keepalive = self.keepalive_interval.map(|_| self.keepalive_timeout);
+        let limits = [
+            ("request_timeout", self.request_timeout),
+            ("keepalive", keepalive),
+            #[cfg(feature = "tls")]
+            ("tls_handshake_timeout", Some(self.tls_handshake_timeout)),
+        ];
+        let mut limits = limits.into_iter();
+        let zero = limits.find(|(_, limit)| *limit == Some(Duration::ZERO));
+        zero.map(|(limit, _)| limit)
+    }
+
     /// `builder` with tonic's limits set: the stream maximum, the
     /// keepalive, and the connection age always with its grace (tonic
     /// panics on an age without one). (The handshake timeout is the TLS

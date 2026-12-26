@@ -103,7 +103,7 @@ fn a_current_file_loads() {
         HostConfig {
             components: vec![table, policy, player, table_player, upcaster, dealer],
             supervision: Supervision {
-                handshake_timeout_ms: 10_000,
+                handshake_timeout_ms: ms(10_000),
                 health_check_interval_ms: ms(1_000),
                 health_check_deadline_ms: ms(500),
                 unhealthy_grace_ms: 10_000,
@@ -178,12 +178,12 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
     assert_eq!(
         Supervision::default(),
         Supervision {
-            handshake_timeout_ms: 30_000,
+            handshake_timeout_ms: ms(30_000),
             initial_backoff_ms: ms(1_000),
             max_backoff_ms: ms(120_000),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
-            call_timeout_ms: 30_000,
+            call_timeout_ms: ms(30_000),
             health_check_interval_ms: ms(5_000),
             health_check_deadline_ms: ms(2_000),
             unhealthy_grace_ms: 15_000,
@@ -412,6 +412,16 @@ fn a_value_of_the_wrong_type_is_refused_at_its_key() {
         refused_at("store:\n  in_memory: yes\n").1,
         "store.in_memory".to_string()
     );
+}
+
+/// Why (ruling 538): a limit of zero gives every call, or every child as it starts,
+/// up almost at once, so it can only be a mistake: refused at its key.
+#[test]
+fn a_limit_of_zero_is_refused_at_its_key() {
+    for limit in ["call_timeout_ms", "handshake_timeout_ms"] {
+        let key = format!("supervision.{limit}");
+        assert_eq!(refused_at(&format!("supervision:\n  {limit}: 0\n")).1, key);
+    }
 }
 
 /// A component's `kind` names what it is: `aggregate`, `policy`, `projector`

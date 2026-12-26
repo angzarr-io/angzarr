@@ -54,6 +54,8 @@ pub struct AppBuilder<R: Stores> {
     /// The wedge bound's multiple of the store's lock wait
     /// ([`AppBuilder::wedged_write_factor`]).
     pub(crate) wedged_write_factor: u32,
+    /// How long a call of business logic may take ([`AppBuilder::logic_within`]).
+    pub(crate) logic_within: Option<Duration>,
     /// The components that have a limit of their own
     /// ([`AppBuilder::component_within`]).
     pub(crate) components_within: BTreeMap<String, Option<Duration>>,
@@ -133,7 +135,8 @@ impl<R: Stores> AppBuilder<R> {
 
     /// How long a SIMPLE call waits for the projectors it names
     /// ([`Settings::sync_within`]; `None`, as long as they take): the
-    /// kernel's default until given.
+    /// kernel's default until given. Zero is refused at start
+    /// ([`Misconfigured::ZeroLimit`]).
     pub fn sync_within(mut self, deadline: Option<Duration>) -> AppBuilder<R> {
         self.settings = self.settings.sync_within(deadline);
         self
@@ -146,16 +149,17 @@ impl<R: Stores> AppBuilder<R> {
     /// can be given up where the spawner has another thread. It is not the limit
     /// of a component that the application's [`Host`] launched, whose calls end
     /// after its `call_timeout_ms`
-    /// ([`Supervision`](crate::config::Supervision)).
+    /// ([`Supervision`](crate::config::Supervision)). Zero is refused at start
+    /// ([`Misconfigured::ZeroLimit`]).
     pub fn logic_within(mut self, limit: Option<Duration>) -> AppBuilder<R> {
-        self.settings = self.settings.logic_within(limit);
+        self.logic_within = limit;
         self
     }
 
     /// [`AppBuilder::logic_within`] of one `component` alone, by the name it is
     /// registered as. A name that nothing here has is refused at start
     /// ([`Misconfigured::UnknownComponent`]), and so is an ingester's: its reads
-    /// have no limit.
+    /// have no limit. Zero is refused as [`AppBuilder::logic_within`]'s is.
     pub fn component_within(
         mut self,
         component: impl Into<String>,
@@ -270,7 +274,7 @@ impl<R: Stores> AppBuilder<R> {
     /// event arrives, or at a catch-up an operator triggers
     /// ([`App::catch_up`]).
     ///
-    /// A limit for a component that is not there
+    /// A time limit of zero, a limit for a component that is not there
     /// ([`AppBuilder::component_within`]), an age of zero
     /// ([`AppBuilder::put_back_after`]), and a handler that cannot be fed (one with no aggregate to handle, or of
     /// another application's, or a policy or reactor of one that is nowhere)
@@ -283,7 +287,7 @@ impl<R: Stores> AppBuilder<R> {
     /// STARTING until all of that is done, and are cleared of it only
     /// then: an application refused at start never reports ready.
     pub async fn start(self) -> Result<App<R>, HostError> {
-        let unknown = self.unknown_component();
+        let wrong = self.wrong_limit();
         let Some(spawn) = self.spawn else {
             self.conditions.set(RuntimeCondition::Stopping, None);
             self.host.shutdown().await;
@@ -292,7 +296,8 @@ impl<R: Stores> AppBuilder<R> {
                 cause: Report::of(&Misconfigured::NoSpawner),
             });
         };
-        let mut settings = self.settings.spawn_on(Arc::new(OffWorker {
+        let settings = self.settings.logic_within(self.logic_within);
+        let mut settings = settings.spawn_on(Arc::new(OffWorker {
             spawn: Arc::clone(&spawn),
             may_block: self.may_block,
         }));
@@ -327,7 +332,7 @@ impl<R: Stores> AppBuilder<R> {
             stopping: Default::default(),
             closed: Default::default(),
         };
-        if let Err(cause) = app.admitted(unknown) {
+        if let Err(cause) = app.admitted(wrong) {
             app.shutdown(Duration::ZERO).await;
             return Err(HostError::Register { cause });
         }
@@ -339,6 +344,28 @@ impl<R: Stores> AppBuilder<R> {
         }
         app.opening.conditions.clear(RuntimeCondition::Starting);
         Ok(app)
+    }
+
+    /// The first limit that was not meant: of a component that is not there, or
+    /// zero.
+    fn wrong_limit(&self) -> Option<Misconfigured> {
+        let unknown = self.unknown_component();
+        let unknown = unknown.map(|component| Misconfigured::UnknownComponent { component });
+        unknown.or_else(|| self.zero_limit())
+    }
+
+    /// The first limit of zero.
+    fn zero_limit(&self) -> Option<Misconfigured> {
+        let whole = [
+            ("logic_within", self.logic_within),
+            ("sync_within", self.settings.sync_deadline()),
+        ];
+        let whole = whole.map(|(limit, set)| (limit.to_string(), set));
+        let each = self.components_within.iter();
+        let each = each.map(|(name, set)| (format!("component_within({name})"), *set));
+        let mut limits = whole.into_iter().chain(each);
+        let (limit, _) = limits.find(|(_, set)| *set == Some(Duration::ZERO))?;
+        Some(Misconfigured::ZeroLimit { limit })
     }
 
     /// The first component given a limit that the application does not run, or
@@ -379,11 +406,10 @@ impl<R: Stores> AppBuilder<R> {
 }
 
 impl<R: Stores> App<R> {
-    /// Whether it can run as it was built, `unknown` a component given a limit that
-    /// is not there; else why not.
-    fn admitted(&self, unknown: Option<String>) -> Result<(), Report> {
-        if let Some(component) = unknown {
-            let refused = Misconfigured::UnknownComponent { component };
+    /// Whether it can run as it was built, `wrong` why a limit that it was given
+    /// cannot be; else why not.
+    fn admitted(&self, wrong: Option<Misconfigured>) -> Result<(), Report> {
+        if let Some(refused) = wrong {
             return Err(Report::of(&refused));
         }
         if let Some(after) = &self.put_back_after {

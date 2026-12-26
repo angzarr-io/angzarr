@@ -1140,7 +1140,7 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
 fn a_sidecar_serving_no_health_is_refused_at_start() {
     let sidecar = with_env(upcaster_aggregate(), &[(HEALTH_ENV, health::NONE)]);
     let mut config = config(vec![sidecar]);
-    config.supervision.handshake_timeout_ms = 3_600_000;
+    config.supervision.handshake_timeout_ms = 3_600_000u64.try_into().unwrap();
     assert_eq!(
         Host::start_blocking(config).err(),
         Some(HostError::NotServing {

@@ -32,8 +32,8 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | The address of the admin application, if there is one *(planned)* | Makes each component known to it |
 | Tasks to run on, random numbers, files | Never makes its own. |
 | The time: what time it is, how long something took, and a wait | Reads no other clock and starts no other timer. Without it an App does not start |
-| How long business logic may take: 30 seconds unless the platform says otherwise, for everything or for one component; it can be switched off | Gives up a call that takes longer |
-| How long a coordinator elsewhere may take to answer a command or a fact: 30 seconds unless the platform says otherwise, for each one | Gives up the call, as a transient |
+| How long business logic may take: 30 seconds unless the platform says otherwise, for everything or for one component; it can be switched off, and zero is refused | Gives up a call that takes longer |
+| How long a coordinator elsewhere may take to answer a command or a fact: 30 seconds unless the platform says otherwise, for each one; zero is refused | Gives up the call, as a transient |
 | How many calls from outside an aggregate has under way at once: 256 unless the platform says otherwise `[proposed]` | Answers a further one "busy", at once |
 | A server to answer on, or two, so that management is apart; and a check of who may see which stream *(planned)* | Adds its services, and asks the check about each stream that a client is about to be shown |
 | Where alerts and logs go, and an [OpenTelemetry](../../prior-art.md#opentelemetry) meter for the measures (Management) | Sends them there |

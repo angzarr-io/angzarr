@@ -496,7 +496,8 @@ impl Host {
             }));
             let error = match came_up.await {
                 Ok(Ok(descriptor)) => {
-                    let call_timeout = Duration::from_millis(config.supervision.call_timeout_ms);
+                    let call_timeout =
+                        Duration::from_millis(config.supervision.call_timeout_ms.get());
                     let hosted = hosted(
                         kind,
                         (
@@ -1025,7 +1026,7 @@ async fn ready(
     (clock, observer, spawn): (&Clock, &Observer, &Arc<dyn Spawn>),
     ready_at_any: bool,
 ) -> Result<(tonic::transport::Channel, ServingStatus), HostError> {
-    let limit = Duration::from_millis(supervision.handshake_timeout_ms);
+    let limit = Duration::from_millis(supervision.handshake_timeout_ms.get());
     let deadline = Duration::from_millis(supervision.health_check_deadline_ms.get());
     let start_poll = Duration::from_millis(supervision.start_poll_ms.get());
     let started = clock.now();
@@ -1033,7 +1034,7 @@ async fn ready(
     let not_serving = |seen: Option<&str>| HostError::NotServing {
         component: component.to_string(),
         status: seen.unwrap_or("none").to_string(),
-        timeout_ms: supervision.handshake_timeout_ms,
+        timeout_ms: supervision.handshake_timeout_ms.get(),
     };
     let mut channel: Option<tonic::transport::Channel> = None;
     loop {
@@ -1358,7 +1359,7 @@ impl Supervisor {
         let error = HostError::NotServing {
             component: self.aggregate.clone(),
             status: code.to_string(),
-            timeout_ms: self.supervision.handshake_timeout_ms,
+            timeout_ms: self.supervision.handshake_timeout_ms.get(),
         };
         angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
         self.stopped(child).await;
@@ -1479,7 +1480,7 @@ impl Supervisor {
         if self.kind != ComponentKindConfig::Upcaster {
             return;
         }
-        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
+        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms.get());
         let Ok(descriptor) = describe(channel, call_timeout, &*self.time).await else {
             return;
         };
@@ -1577,7 +1578,7 @@ impl Supervisor {
         copied(&*self.spawn, stdout_of, child.stdout.take(), stdout_into);
         let stderr_of = (self.aggregate.as_str(), Stream::Stderr);
         copied(&*self.spawn, stderr_of, child.stderr.take(), stderr_into);
-        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
+        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms.get());
         let clock = Clock::of(self.time.clone());
         let sidecar = self.kind == ComponentKindConfig::Upcaster;
         let reached = async {
