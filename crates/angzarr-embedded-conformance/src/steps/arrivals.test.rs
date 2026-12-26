@@ -19,9 +19,6 @@ use crate::tests::world::{package, Coordinator};
 /// The command that recorded the third event of an order that holds three.
 const RECORDED_BY: [u8; 16] = [0x2a; 16];
 
-/// What a scenario says of a fact that the order has no handler for.
-const UNTAKEN: &str = r#"whose type "order" does not take"#;
-
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     // C-1600
@@ -173,6 +170,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 /// The message `words` says, to `cover`, which meets `circumstance`.
 fn circumstanced(w: &mut Coordinator, words: &str, cover: &Cover, circumstance: &str) -> Input {
+    if circumstance == r#"whose type "order" does not take"# {
+        return w.fact(cover, "RecordOrderRefund", "refund-1").into();
+    }
     let stated = circumstance
         .strip_prefix("stating expected sequence ")
         .map(|at| at.parse().expect("a sequence"));
@@ -203,7 +203,6 @@ fn circumstanced(w: &mut Coordinator, words: &str, cover: &Cover, circumstance: 
             let failure = Refusal::Error(internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"));
             order.every(|answer| answer.refuse = Some(failure));
         }
-        UNTAKEN => return w.fact(cover, "RecordOrderRefund", "refund-1").into(),
         "and it records one event" => {}
         other if stated.is_some() => assert!(other.ends_with('1'), "{other}"),
         other => panic!("not brought about here: {other}"),

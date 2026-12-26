@@ -2,25 +2,36 @@
 //! answered, as a `tracing` event, for whatever subscriber the application
 //! installs (none, no output). An alert is an event at error:
 //!
-//! - an aggregate's handler that failed for good or crashed, the call's tries
-//!   over (C-1714): under [`HANDLER`], naming the aggregate ([`COMPONENT`]),
-//!   the stream, the command's or fact's type and id, and the failure. Its
-//!   caller is answered, and nothing is kept.
+//! - what became of each command and fact that arrived (AGG-RECORD-002): one
+//!   line for each arrival, under [`COMMAND`] or [`FACT`], naming the stream,
+//!   the message's type and its id, and saying what became of it ([`OUTCOME`]:
+//!   `accepted`, `repeated`, `refused`, `sequence_error` or `failed`; or
+//!   `unanswered`, its caller gone first). One that was taken names the first
+//!   and the last sequence recorded ([`FIRST`], [`LAST`]; neither, nothing was);
+//!   one that was not, why ([`REASON`]): a refusal's type, and nothing else of
+//!   it, or a failure's code, with its code and args ([`ERROR`]). Its payload is
+//!   never named. A malformed one is `failed`, and names what could be read.
+//!
+//!   A failure, or one unanswered, is at warn, any other at info, and these are
+//!   alerts:
+//!
+//!   - an aggregate's handler that failed for good or crashed, the call's tries
+//!     over (C-1714): the line is under [`HANDLER`] then, and names the
+//!     aggregate ([`COMPONENT`]). Not one that a component sent: its sender's
+//!     letter is the alert.
+//!   - an event handler's command to a stream that ended or was deleted
+//!     (BUS-ORDER-003): nobody will take it, and its event is handled all the
+//!     same. A fact to such a stream is no alert, but for a refusal's
+//!     compensation: what it was to undo stands (policies.md §4).
+//!
+//!   A message for an aggregate that runs elsewhere, once answered there, is
+//!   told of by the coordinator that it arrived at, and here only where it
+//!   failed.
+//!
 //! - a stale COMMUTATIVE command accepted at the head (conflict-modes
 //!   review f5): recorded in traces and logs only, never on its events,
 //!   under [`CONFLICT`], naming the mode, the expected sequence, the head
-//!   and the pairs matched;
-//! - a fact not recorded (decision 14.120),
-//!   under [`FACT`], at each failure, naming its stream, its type, its
-//!   `fact_id` and the reason: a client's fact its sender retries, and an
-//!   event handler's, which is sent again.
-//!
-//! - an event handler's command to a stream that ended or was deleted
-//!   (BUS-ORDER-003): nobody will take it, and its event is handled all the
-//!   same, so it is told at error under [`COMMAND`], naming the stream, the
-//!   command's type, its id and the reason. A fact to such a stream is only
-//!   logged, under [`FACT`], but for a refusal's compensation, told at error
-//!   there too: what it was to undo stands (policies.md §4).
+//!   and the pairs matched.
 //!
 //! - an event handler's fact that any aggregate may take, and that the one it
 //!   was sent to does not, or that is sent to one that runs nowhere (C-2146):
@@ -122,21 +133,25 @@
 
 use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::StoreError;
-use angzarr_proto::v1::{AngzarrReason, Cover, EventRef};
+use angzarr_proto::v1::{AngzarrReason, Cover, EventRef, Uuid};
+use angzarr_proto::Any;
 use coded_diagnostic::Diagnostic;
 
+use super::answer::undeclared;
+use super::catalog::Catalog;
 use super::check::{Arm, Identified, Input};
 use super::error::{cover_text, crashed, Failure, KernelError};
 use super::payload::type_name;
-use super::route::is_handler_fault;
+use super::route::{is_handler_fault, Rejected};
 
-/// The target of an aggregate's handler that failed for good or crashed.
+/// The target of an aggregate's handler that failed for good or crashed: what
+/// became of the message that it failed on.
 pub const HANDLER: &str = "angzarr_embedded::handler";
 /// The target of a conflict mode's acceptance.
 pub const CONFLICT: &str = "angzarr_embedded::conflict";
-/// The target of a fact not recorded.
+/// The target of what became of a fact.
 pub const FACT: &str = "angzarr_embedded::fact";
-/// The target of an event handler's command that nobody took.
+/// The target of what became of a command.
 pub const COMMAND: &str = "angzarr_embedded::command";
 /// The target of an upcaster sidecar's description refused.
 pub const UPCASTER: &str = "angzarr_embedded::upcaster";
@@ -198,7 +213,7 @@ pub const COMMAND_ID: &str = "command_id";
 pub const FACT_ID: &str = "fact_id";
 /// The field naming a child's output stream: `stdout` or `stderr`.
 pub const OUTPUT: &str = "output";
-/// The field naming why: the failure's code.
+/// The field naming why: the failure's code, or a refusal's type.
 pub const REASON: &str = "reason";
 /// The field naming a component.
 pub const COMPONENT: &str = "component";
@@ -211,14 +226,16 @@ pub const AGGREGATE: &str = "aggregate";
 /// version of the reactor's state.
 pub const ACTUAL: &str = "actual";
 /// The field naming what became of a step whose write was refused
-/// (`covered`, `rerun` or `given_up`), or of an event
-/// its handler failed on (`tried`, `dead_lettered` or `held`).
+/// (`covered`, `rerun` or `given_up`), of an event
+/// its handler failed on (`tried`, `dead_lettered` or `held`), or of a command
+/// or fact that arrived (`accepted`, `repeated`, `refused`, `sequence_error`,
+/// `failed` or `unanswered`).
 pub const OUTCOME: &str = "outcome";
 /// The field naming the first sequence of the events a publish given up
-/// carried.
+/// carried, or a message recorded.
 pub const FIRST: &str = "first";
 /// The field naming the last sequence of the events a publish given up
-/// carried.
+/// carried, or a message recorded.
 pub const LAST: &str = "last";
 /// The field naming how many times a publish was tried, the first
 /// included.
@@ -271,34 +288,212 @@ pub(crate) fn commutative_accepted(
     );
 }
 
-/// `input`, whose caller waits, failed with `failure`, its tries over: a fact's
-/// only record ([`fact_not_recorded`]), and the alert where its aggregate's
-/// handler has a bug or crashed ([`HANDLER`]), but of one that a component sent:
-/// its sender's letter is the alert.
-pub(crate) fn input_failed<R>(input: &Identified, failure: &Failure<R>)
-where
-    Failure<R>: Diagnostic,
-{
-    if input.arm() == Arm::Fact {
-        fact_not_recorded(input, failure);
-    }
-    let Failure::Kernel(error) = failure else {
-        return;
-    };
-    if input.is_reaction() || !handlers_fault(error) {
-        return;
-    }
-    tracing::error!(
-        target: HANDLER,
-        component = %input.aggregate(),
-        stream = %cover_text(input.cover()),
-        command_type = %type_name(&input.payload().type_url),
-        command_id = %input.command_id(),
-        reason = %error.code(),
-        error = %error,
-        "an aggregate's handler failed",
-    );
+/// What became of a message that was taken: whether it had been before, and the
+/// first and the last sequence that it recorded; none, it recorded nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct Taken {
+    pub(crate) before: bool,
+    pub(crate) recorded: Option<(u64, u64)>,
 }
+
+/// One command or fact that arrived, told of once: when it is known what became
+/// of it, or when its caller leaves first, which drops this.
+pub(crate) struct Arrival<'a> {
+    input: &'a Identified,
+    /// Its aggregate runs elsewhere: what its coordinator answered is told there.
+    elsewhere: bool,
+    told: bool,
+}
+
+impl<'a> Arrival<'a> {
+    pub(crate) fn of(input: &'a Identified, catalog: &Catalog) -> Arrival<'a> {
+        Arrival {
+            input,
+            elsewhere: catalog.is_remote(input.aggregate()),
+            told: false,
+        }
+    }
+
+    /// It was taken.
+    pub(crate) fn taken(&mut self, taken: Taken) {
+        self.answered(Line {
+            recorded: taken.recorded,
+            ..self.line(if taken.before { "repeated" } else { "accepted" })
+        });
+    }
+
+    /// It was not, for `failure`; `alert`, a person is to be told.
+    pub(crate) fn not_taken(&mut self, failure: &Failure<Rejected>, alert: bool) {
+        match failure {
+            Failure::Rejected(refused) if self.input.arm() == Arm::Command => {
+                self.answered(Line {
+                    reason: Some(type_name(&refused.refusal_object().type_url)),
+                    ..self.line("refused")
+                });
+            }
+            Failure::Rejected(refused) => self.failed(&undeclared(refused), alert),
+            Failure::Kernel(error) => self.failed(error, alert),
+        }
+    }
+
+    /// It failed with `error`; `alert`, a person is to be told.
+    pub(crate) fn failed(&mut self, error: &KernelError, alert: bool) {
+        let line = |outcome| Line {
+            reason: Some(error.code()),
+            error: Some(error),
+            ..self.line(outcome)
+        };
+        if error.code() == AngzarrReason::ExpectedSequenceMismatch.as_str_name() {
+            self.answered(line("sequence_error"));
+            return;
+        }
+        let line = line("failed");
+        match !self.input.is_reaction() && handlers_fault(error) {
+            true => line.of_a_handler(self.input.aggregate()),
+            false if alert => line.alerted(),
+            false => line.warned(),
+        }
+        self.told = true;
+    }
+
+    /// It is told of otherwise ([`fact_not_taken`]).
+    pub(crate) fn passed_over(&mut self) {
+        self.told = true;
+    }
+
+    fn answered(&mut self, line: Line<'_>) {
+        if !self.elsewhere {
+            line.informed();
+        }
+        self.told = true;
+    }
+
+    fn line(&self, outcome: &'static str) -> Line<'a> {
+        Line {
+            arm: self.input.arm(),
+            stream: Some(self.input.cover()),
+            payload: Some(self.input.payload()),
+            id: Some(self.input.command_id()),
+            outcome,
+            recorded: None,
+            reason: None,
+            error: None,
+        }
+    }
+}
+
+impl Drop for Arrival<'_> {
+    fn drop(&mut self) {
+        if !self.told {
+            self.line("unanswered").warned();
+        }
+    }
+}
+
+/// `input`, refused with `error` before it was looked at further, told of with
+/// what could be read of it: an id that is none is not.
+pub(crate) fn not_admitted(input: &Input, error: &KernelError) {
+    let id = match input {
+        Input::Command(book) => book.page.as_ref().and_then(|page| page.command_id.as_ref()),
+        Input::Fact(book) => book.page.as_ref().and_then(|page| page.fact_id.as_ref()),
+    };
+    let stream = input.cover().map(|cover| Cover {
+        root: cover.root.clone().filter(Uuid::is_well_formed),
+        ..cover.clone()
+    });
+    Line {
+        arm: input.arm(),
+        stream: stream.as_ref(),
+        payload: input.payload(),
+        id: id.filter(|id| id.is_well_formed()),
+        outcome: "failed",
+        recorded: None,
+        reason: Some(error.code()),
+        error: Some(error),
+    }
+    .warned();
+}
+
+/// What the log says of one arrival.
+struct Line<'a> {
+    arm: Arm,
+    stream: Option<&'a Cover>,
+    payload: Option<&'a Any>,
+    id: Option<&'a Uuid>,
+    outcome: &'static str,
+    recorded: Option<(u64, u64)>,
+    reason: Option<&'a str>,
+    error: Option<&'a KernelError>,
+}
+
+/// A [`Line`] at `$level` under `$target`: its fields are made only for a
+/// subscriber that wants it.
+macro_rules! arrived {
+    ($level:ident, $target:expr, $line:expr, $component:expr, $said:literal) => {
+        tracing::$level!(
+            target: $target,
+            component = $component,
+            stream = $line.stream.map(cover_text),
+            command_type = $line.type_of(Arm::Command),
+            command_id = $line.id_of(Arm::Command),
+            fact_type = $line.type_of(Arm::Fact),
+            fact_id = $line.id_of(Arm::Fact),
+            outcome = $line.outcome,
+            first = $line.recorded.map(|(first, _)| first),
+            last = $line.recorded.map(|(_, last)| last),
+            reason = $line.reason,
+            error = $line.error.map(ToString::to_string),
+            $said,
+        )
+    };
+}
+
+impl Line<'_> {
+    fn type_of(&self, arm: Arm) -> Option<&str> {
+        let payload = self.payload.filter(|_| self.arm == arm);
+        payload.map(|payload| type_name(&payload.type_url))
+    }
+
+    fn id_of(&self, arm: Arm) -> Option<String> {
+        let id = self.id.filter(|_| self.arm == arm);
+        id.map(ToString::to_string)
+    }
+
+    fn informed(&self) {
+        match self.arm {
+            Arm::Command => arrived!(info, COMMAND, self, NOBODY, "a command arrived"),
+            Arm::Fact => arrived!(info, FACT, self, NOBODY, "a fact arrived"),
+        }
+    }
+
+    fn warned(&self) {
+        match self.arm {
+            Arm::Command => arrived!(warn, COMMAND, self, NOBODY, "a command arrived"),
+            Arm::Fact => arrived!(warn, FACT, self, NOBODY, "a fact arrived"),
+        }
+    }
+
+    fn alerted(&self) {
+        match self.arm {
+            Arm::Command => arrived!(error, COMMAND, self, NOBODY, "a command arrived"),
+            Arm::Fact => arrived!(error, FACT, self, NOBODY, "a fact arrived"),
+        }
+    }
+
+    fn of_a_handler(&self, aggregate: &str) {
+        let component = Some(aggregate);
+        arrived!(
+            error,
+            HANDLER,
+            self,
+            component,
+            "an aggregate's handler failed"
+        );
+    }
+}
+
+/// No component is at fault.
+const NOBODY: Option<&str> = None;
 
 /// Whether `error` is an aggregate's handler's bug, or a crash of it.
 fn handlers_fault(error: &KernelError) -> bool {
@@ -307,31 +502,6 @@ fn handlers_fault(error: &KernelError) -> bool {
         KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
         _ => false,
     }
-}
-
-/// `fact` not recorded, failing with `failure`.
-pub(crate) fn fact_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
-    tracing::warn!(
-        target: FACT,
-        stream = %cover_text(fact.cover()),
-        fact_type = %type_name(&fact.payload().type_url),
-        fact_id = %fact.command_id(),
-        reason = %failure.code(),
-        "a fact not recorded",
-    );
-}
-
-/// `fact`, a refusal's compensation, that nobody will record: the stream of the
-/// event that caused the refused command is, for `failure`, over.
-pub(crate) fn compensation_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
-    tracing::error!(
-        target: FACT,
-        stream = %cover_text(fact.cover()),
-        fact_type = %type_name(&fact.payload().type_url),
-        fact_id = %fact.command_id(),
-        reason = %failure.code(),
-        "a compensation to a stream that is over",
-    );
 }
 
 /// `fact`, one that any aggregate may take, which `handler` sent for `event` to
@@ -357,19 +527,6 @@ pub(crate) fn fact_not_taken(
         fact_id = %id.map(ToString::to_string).unwrap_or_default(),
         reason = reason.as_str_name(),
         "a fact to an aggregate that does not take it",
-    );
-}
-
-/// An event handler's `command` that nobody will take: its target, for
-/// `failure`, is over.
-pub(crate) fn command_not_taken(command: &Identified, failure: &dyn Diagnostic) {
-    tracing::error!(
-        target: COMMAND,
-        stream = %cover_text(command.cover()),
-        command_type = %type_name(&command.payload().type_url),
-        command_id = %command.command_id(),
-        reason = %failure.code(),
-        "a command to a stream that is over",
     );
 }
 

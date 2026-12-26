@@ -57,7 +57,11 @@ async fn each_message_of_a_handler_leaves_a_line_as_it_arrives() {
     assert_eq!(told(&logged, &taking), [accepted()]);
     let refused = line(Level::INFO, "refused", "test.stock.v1.No");
     assert_eq!(told(&logged, &refusing), [refused]);
-    let failed = line(Level::WARN, "failed", "test-away");
+    let failed = line(
+        Level::WARN,
+        "failed",
+        AngzarrReason::UnhandledHandlerError.as_str_name(),
+    );
     assert_eq!(told(&logged, &away), [failed, accepted()]);
     let lines = logged.of(log::COMMAND);
     let refused = lines.iter().find(|line| line.field(log::REASON).is_some());

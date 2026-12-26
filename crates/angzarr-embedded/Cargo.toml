@@ -48,9 +48,8 @@ angzarr-router = { path = "../angzarr-router" }
 # the one table of what a store's failure answers
 # (`angzarr_coordinator_base::store`), a diagnostic on the wire and back.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
-# The kernel's log seam (`angzarr_embedded::log`): what it accepts or fails
-# without a dead letter (a stale COMMUTATIVE command accepted at the head,
-# a fact not recorded) is a `tracing` event, for whatever subscriber the
+# The kernel's log seam (`angzarr_embedded::log`): what becomes of each command
+# and fact, and what fails with nobody to be answered, is a `tracing` event, for whatever subscriber the
 # application installs; the router logs through it already. No subscriber,
 # no output; it builds for wasm32-unknown-unknown.
 tracing = { workspace = true }

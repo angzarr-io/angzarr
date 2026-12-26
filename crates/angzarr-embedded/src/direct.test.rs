@@ -980,6 +980,18 @@ async fn a_status_is_no_answer_to_a_command_and_its_event_is_not_handled() {
     }
 }
 
+/// The lines under `target` that name `stream`.
+fn lines_to(
+    logged: &crate::testing::Logged,
+    target: &str,
+    stream: &Cover,
+) -> Vec<crate::testing::LoggedEvent> {
+    let stream = crate::error::cover_text(stream);
+    let mut lines = logged.of(target);
+    lines.retain(|line| line.field(crate::log::STREAM) == Some(&*stream));
+    lines
+}
+
 /// Why (C-1487, ruling 366): nothing can be recorded in a stream that ended or
 /// was deleted, now or later. Were that a failure, the sender's own stream
 /// would wait for ever for a target that is gone. An operator is told of a
@@ -1007,7 +1019,7 @@ async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
         assert_eq!(world.asked(POLICY), [10, 11], "{key}");
         assert_eq!(world.stands_at(1), 2, "{key}");
         assert_eq!(world.desk.reached(&cover("stock", 7)).len(), 1, "{key}");
-        let told = logged.of(target);
+        let told = lines_to(&logged, target, &cover("stock", 7));
         assert_eq!(told.len(), 1, "{key} at {target}");
         let reasons = told.iter().map(|line| line.field(crate::log::REASON));
         assert_eq!(reasons.collect::<Vec<_>>(), [Some(key)]);
@@ -1044,7 +1056,7 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
         assert_eq!(world.stands_at(1), 2);
         assert_eq!(world.desk.reached(&stock).len(), 1, "before the delete");
         assert_eq!(pages(world.store.inner(), &stock), left, "only the mark");
-        let told = logged.of(target);
+        let told = lines_to(&logged, target, &cover("stock", 7));
         let reasons = told.iter().map(|line| line.field(crate::log::REASON));
         let purged = AngzarrReason::StreamPurged.as_str_name();
         assert_eq!(reasons.collect::<Vec<_>>(), [Some(purged)], "at {target}");

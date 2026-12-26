@@ -46,11 +46,12 @@ fn an_alarm_goes_to_each_aggregate_that_its_policy_names() {
     assert_eq!(recorded(&store, "stock"), [any(StockReserved { booking })]);
     assert_eq!(recorded(&store, "buyin"), [any(BuyInFailed { short: 0 })]);
     assert_eq!(recorded(&store, "pot"), []);
-    let [alert] = &logged.of(log::FACT)[..] else {
-        panic!("one alert: {:?}", logged.of(log::FACT));
+    let mut alerts = logged.of(log::FACT);
+    alerts.retain(|line| line.level.as_str() == "ERROR");
+    let [alert] = &alerts[..] else {
+        panic!("one alert: {alerts:?}");
     };
     let reason = AngzarrReason::NoFactHandler.as_str_name();
-    assert_eq!(alert.level.as_str(), "ERROR");
     assert_eq!(alert.field("reason"), Some(reason));
     assert_eq!(letters(&store), [], "the order's event is handled");
 }
