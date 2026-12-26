@@ -251,13 +251,6 @@ const PENDING_FROM_TIME: Tag = Tag {
     why: "not built: a query from a time is answered UNIMPLEMENTED",
 };
 
-/// A client's message that nothing identifies, refused; and a fact's id made
-/// from the fields its type marks as its parts.
-const PENDING_MESSAGE_IDS: Tag = Tag {
-    name: "pending_message_ids",
-    why: "a client's command with no id is given one, not refused, and a fact with none is not known by the fields its type marks",
-};
-
 /// What becomes of a handler that goes on failing: its letter's event put back
 /// by itself once it is old enough; a handler
 /// suspended everywhere once too many of its streams have stopped; and events
@@ -429,9 +422,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
-    ("C-1719", PENDING_MESSAGE_IDS),
-    ("C-1720", PENDING_MESSAGE_IDS),
-    ("C-1721", PENDING_MESSAGE_IDS),
     ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
     ("C-0802#4", UNBOUND_HANDLER_KIND),
@@ -472,7 +462,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2280#3", PENDING_END),
     ("C-2281#1", PENDING_END),
     ("C-1600#9", PARKED),
-    ("C-2260#1", PENDING_MESSAGE_IDS),
     // handler_failure.feature
     ("C-2123#6", PARKED),
     ("C-2123#7", PARKED),

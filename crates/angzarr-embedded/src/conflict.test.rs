@@ -336,7 +336,7 @@ fn handled(
         settings = settings.window_cap(cap);
     }
     Kernel::new(settings)
-        .handle_any(store, book, &at(10))
+        .handle_any(store, book, at(10))
         .ready()
 }
 

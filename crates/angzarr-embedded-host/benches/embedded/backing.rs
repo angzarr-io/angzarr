@@ -182,13 +182,12 @@ impl Entry {
 
     pub async fn send(&self, root: u128, times: u32) -> Result<Answer, Failure<Infallible>> {
         let book = aggregate::add(root, next_id(), times);
-        let sampled = aggregate::sampled();
         match self {
-            Entry::App(app) => app.handle(book, &sampled).await,
+            Entry::App(app) => app.handle(book).await,
             Entry::Kernel(direct) => {
                 direct
                     .kernel
-                    .handle::<Tally, _>(&direct.store, book, &sampled)
+                    .handle::<Tally, _>(&direct.store, book, aggregate::NOW)
                     .await
             }
         }

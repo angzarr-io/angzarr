@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+// A market's shelves and takings, reached from outside by its generated
+// client: a command that cannot be refused, whose fields may be left out or
+// have the names of the client's own functions, and a fact that is known by
+// the fields that its author marked.
+package surface.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Market {
+  option (io.angzarr.v1.component) = {
+    component_name: "market"
+    aggregate: {aggregate: "market"}
+  };
+  message Takes {
+    Restock restock = 1;
+    RecordSale record_sale = 2;
+  }
+}
+
+message Restock {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Restocked restocked = 1;
+  }
+
+  string call = 1;
+  optional string note = 2;
+  repeated string shelves = 3;
+  map<string, int64> counts = 4;
+  bool send = 5;
+  int64 expected_sequence = 6;
+  string correlation_id = 7;
+  int64 wait_for = 8;
+}
+
+message Restocked {
+  string call = 1;
+  optional string note = 2;
+  repeated string shelves = 3;
+  map<string, int64> counts = 4;
+}
+
+// What a market sold in a day at one till, reported by it as often as it
+// likes: one sale by the market, the day and the till, whatever it came to.
+message RecordSale {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    SaleRecorded sale_recorded = 1;
+  }
+
+  string market = 1 [(io.angzarr.v1.root) = true];
+  string day = 2 [(io.angzarr.v1.id_part) = true];
+  uint32 till = 3 [(io.angzarr.v1.id_part) = true];
+  int64 cents = 4;
+}
+
+message SaleRecorded {
+  int64 cents = 1;
+}

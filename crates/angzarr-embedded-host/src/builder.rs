@@ -149,9 +149,9 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// [`AppBuilder::logic_within`] of one `component` alone, by the name it is
-    /// registered as; of a coordinator elsewhere, by its aggregate's. A name that
-    /// neither is refused at start ([`Misconfigured::UnknownComponent`]), and so
-    /// is an ingester's: its reads have no limit.
+    /// registered as. A name that nothing here has is refused at start
+    /// ([`Misconfigured::UnknownComponent`]), and so is an ingester's: its reads
+    /// have no limit.
     pub fn component_within(
         mut self,
         component: impl Into<String>,
@@ -321,17 +321,16 @@ impl<R: Stores> AppBuilder<R> {
         Ok(app)
     }
 
-    /// The first component given a limit that the application neither runs nor
-    /// reaches, or whose calls have none.
+    /// The first component given a limit that the application does not run, or
+    /// whose calls have none.
     fn unknown_component(&self) -> Option<String> {
         let registry = self.settings.registry();
-        let known = |name: &&String| {
+        let limits = |name: &&String| {
             let kind = registry.kind_of(name);
             kind.is_some_and(|kind| kind != ComponentKind::Ingester)
-                || registry.catalog().remotes().any(|one| one == *name)
         };
         let mut limited = self.components_within.keys();
-        limited.find(|name| !known(name)).cloned()
+        limited.find(|name| !limits(name)).cloned()
     }
 }
 

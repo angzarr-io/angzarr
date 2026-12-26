@@ -61,7 +61,7 @@ impl World {
     /// The account's `n`th command, answered once `PROJECTOR` has seen it.
     async fn commit_sync(&self, n: u128) -> Result<crate::HandledSync, KernelError> {
         let (names, when) = ([PROJECTOR.to_string()], at(n as i64));
-        let handled = (self.kernel).handle_sync(&*self.store, nth(n), &names, &when);
+        let handled = (self.kernel).handle_sync(&*self.store, nth(n), &names, when);
         match handled.await {
             Ok(crate::Answer::Accepted(handled)) => Ok(handled),
             Ok(crate::Answer::Refused(rejected)) => panic!("refused: {rejected:?}"),
@@ -334,7 +334,7 @@ async fn a_sync_call_waits_once_and_is_answered_what_each_projector_did_by_then(
     let handlers = world.running().await;
     let began = tokio::time::Instant::now();
     let (names, when) = ([PROJECTOR, AUDIT].map(str::to_string), at(1));
-    let answered = (world.kernel).handle_sync(&*world.store, nth(1), &names, &when);
+    let answered = (world.kernel).handle_sync(&*world.store, nth(1), &names, when);
     let answered = answered.await.expect("handled").accepted();
     let answered = answered.expect("accepted");
     assert_eq!(began.elapsed(), within, "one wait for them all");
@@ -542,7 +542,7 @@ pub(crate) async fn open_second(world: &World) {
     let opened = crate::toys::AccountCmd::Open.into_any();
     let when = at(9);
     let opened = crate::toys::command(crate::toys::cover("account", 2), opened).id(1);
-    let handled = (world.kernel).handle::<crate::toys::Account, _>(&*world.store, opened, &when);
+    let handled = (world.kernel).handle::<crate::toys::Account, _>(&*world.store, opened, when);
     crate::toys::accepted(handled.await.expect("handled"));
 }
 
@@ -647,8 +647,8 @@ async fn a_catch_up_hands_a_stream_that_was_deleted_its_delete_once() {
     world.commit(2).await;
     let cover = account();
     let stream = crate::StreamRef::try_from(&cover).expect("a stream");
-    let when = at(3);
-    let purged = (world.kernel).purge(&*world.store, stream, 2, &when);
+    let id = crate::toys::command_id(40);
+    let purged = (world.kernel).purge(&*world.store, stream, 2, &id, at(3));
     purged.await.expect("deleted");
     let _handlers = world.running().await;
     assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::CaughtUp]);

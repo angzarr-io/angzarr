@@ -1,5 +1,6 @@
 //! What an application's registry holds once the scheduler is added.
 
+use angzarr_embedded::Remote;
 use angzarr_embedded::angzarr_proto::{BoxFuture, CodedError, Deadline};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1 as distributed;
 use angzarr_embedded::v1::{CommandBook, ComponentKind, DeleteStreamRequest, ReferenceBook};
@@ -139,7 +140,7 @@ async fn an_aggregate_that_is_taken_leaves_nothing() {
     own.name = "agg-scheduler".to_string();
     here.aggregate(own, Scheduler::default).expect("registered");
     let mut elsewhere = Registry::new();
-    (elsewhere.remote("scheduler", Elsewhere, Elsewhere)).expect("routed");
+    (elsewhere.remote("scheduler", Remote::new(Elsewhere))).expect("routed");
 
     for mut registry in [here, elsewhere] {
         let pool = pool().await;

@@ -267,6 +267,8 @@ pub(crate) struct Business {
     /// Each input's `(root)` field its descriptor lists, by bare name
     /// (decision 14.150).
     roots: Mutex<BTreeMap<String, RootField>>,
+    /// The fields that a fact, by its bare name, marks as the parts of its id.
+    id_parts: Mutex<BTreeMap<String, Vec<u32>>>,
     seen: Mutex<Vec<Delivered>>,
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
@@ -302,6 +304,7 @@ impl Business {
             sent_facts: Mutex::default(),
             emits: Mutex::default(),
             roots: Mutex::default(),
+            id_parts: Mutex::default(),
             seen: Mutex::default(),
             before: Mutex::default(),
             rules: Mutex::default(),
@@ -419,7 +422,10 @@ impl Business {
                 type_name: format!("{}{name}", self.package),
                 emits: self.emits_of(&name),
                 root: locked(&self.roots).get(&name).copied(),
-                id_parts: Vec::new(),
+                id_parts: locked(&self.id_parts)
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_default(),
             })
             .collect()
     }
@@ -437,6 +443,12 @@ impl Business {
             event.to_string(),
             others.iter().map(|o| o.to_string()).collect(),
         );
+    }
+
+    /// Its fact `fact` (a bare name) marks the fields `numbers` as the parts of
+    /// its id.
+    pub(crate) fn mark_id_parts(&self, fact: &str, numbers: &[u32]) {
+        locked(&self.id_parts).insert(fact.to_string(), numbers.to_vec());
     }
 
     /// Its input `input` (a bare name) marks field `number` `(root)`, of

@@ -26,8 +26,8 @@ use crate::v1::{
 };
 use crate::{
     pack, Aggregate, Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, Payload,
-    PayloadError, PositionKey, PositionStore, Recovery, Registry, Sampled, State, StoreError,
-    Stream, StreamRef, Timestamp, Upcaster,
+    PayloadError, PositionKey, PositionStore, Recovery, Registry, State, StoreError, Stream,
+    StreamRef, Timestamp, Upcaster,
 };
 
 /// A message in `tally.v1`.
@@ -256,11 +256,8 @@ fn add(stream: Cover, id: u8, n: i64) -> CommandBook {
     }
 }
 
-fn sampled(seconds: i64) -> Sampled {
-    Sampled {
-        now: Timestamp { seconds, nanos: 0 },
-        command_id: Uuid::from_bytes([0x07; 16]),
-    }
+fn sampled(seconds: i64) -> Timestamp {
+    Timestamp { seconds, nanos: 0 }
 }
 
 /// `book` through the kernel for a `D` stream, over `store`, with the
@@ -283,7 +280,7 @@ async fn reported<D: Aggregate>(
 ) -> Result<Handled, Failure<std::convert::Infallible>> {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
         .told(reports.told());
-    match kernel.handle::<D, _>(store, book, &sampled(10)).await? {
+    match kernel.handle::<D, _>(store, book, sampled(10)).await? {
         Answer::Accepted(handled) => Ok(handled),
         Answer::Refused(rejected) => panic!("accepted, not refused {rejected:?}"),
     }
@@ -705,7 +702,7 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_is_handed_its_tom
     for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
         let book = toys::command(purged.clone(), cmd.into_any()).id(id);
         kernel
-            .handle::<toys::Account, _>(&store, book, &sampled(10))
+            .handle::<toys::Account, _>(&store, book, sampled(10))
             .await
             .unwrap();
     }

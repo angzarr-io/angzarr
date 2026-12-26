@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
 use angzarr_embedded::{
-    Answer, Any, Handled, KernelError, Misconfigured, Registry, Sampled, StoreError, Timestamp,
-    UpcastError, Upcaster,
+    Answer, Any, Handled, KernelError, Misconfigured, Registry, StoreError, Timestamp, UpcastError,
+    Upcaster,
 };
 
 use super::*;
@@ -71,16 +71,6 @@ pub(crate) fn sit_down(n: u8) -> CommandBook {
     }
 }
 
-pub(crate) fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    }
-}
-
 /// A kernel of `app`'s settings, as a host builds one: what the settings an
 /// App was given come to.
 pub(crate) fn kernel<R: crate::Stores>(app: &App<R>) -> angzarr_embedded::Kernel {
@@ -110,7 +100,7 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
     assert!(matches!(
-        app.handle(sit_down(1), &sampled(1)).await,
+        app.handle(sit_down(1)).await,
         Ok(Answer::Accepted(Handled::Applied(_)))
     ));
     let events: Vec<_> = app
@@ -137,10 +127,13 @@ async fn purge_removes_the_streams_events_and_leaves_its_tombstone() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    app.handle(sit_down(1)).await.unwrap();
     let head = app.events(&player()).await.unwrap().len() as u64;
 
-    let removed = app.purge(&player(), head, &sampled(2)).await.unwrap();
+    let removed = app
+        .purge(&player(), head, &Uuid::from_bytes([0x70; 16]))
+        .await
+        .unwrap();
     assert_eq!(removed, head);
     let pages = app.events(&player()).await.unwrap();
     assert!(angzarr_ports::tombstone::is(pages.last().unwrap()));
@@ -172,7 +165,7 @@ async fn events_are_read_through_the_aggregates_upcaster() {
     })
     .await
     .expect("the app runs");
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    app.handle(sit_down(1)).await.unwrap();
     let read: Vec<_> = app
         .events(&player())
         .await
@@ -224,7 +217,7 @@ async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
     .await
     .expect("the app runs");
     for n in 1..=3 {
-        app.handle(sit_down(n), &sampled(n)).await.unwrap();
+        app.handle(sit_down(n)).await.unwrap();
     }
     let upcast_by = |before: usize| upcast.load(Ordering::SeqCst) - before;
 
@@ -268,7 +261,7 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
     })
     .await
     .expect("the app runs");
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    app.handle(sit_down(1)).await.unwrap();
     let Err(KernelError::Upcast {
         error: UpcastError::Rule { source, error },
         ..
@@ -419,7 +412,7 @@ async fn a_purge_that_names_an_edition_is_refused() {
     };
     let unknown = angzarr_embedded::Malformed::UnknownEdition { edition };
     assert_eq!(
-        app.purge(&stream, 0, &sampled(1)).await,
+        app.purge(&stream, 0, &Uuid::from_bytes([0x70; 16])).await,
         Err(Failure::Kernel(KernelError::Malformed(unknown)))
     );
     app.shutdown(std::time::Duration::ZERO).await;
@@ -667,7 +660,7 @@ mod concurrency {
         let send = |aggregate: &'static str, n: u8| {
             let app = app.clone();
             tokio::spawn(async move {
-                app.handle(book(aggregate, 1, n, "/test.meet.v1.Meet"), &sampled(n))
+                app.handle(book(aggregate, 1, n, "/test.meet.v1.Meet"))
                     .await
             })
         };
@@ -712,11 +705,8 @@ mod concurrency {
         let send = |root: u8| {
             let app = app.clone();
             tokio::spawn(async move {
-                app.handle(
-                    book("left", root, root, "/test.meet.v1.Meet"),
-                    &sampled(root),
-                )
-                .await
+                app.handle(book("left", root, root, "/test.meet.v1.Meet"))
+                    .await
             })
         };
         let (one, two) = (send(1), send(2));
@@ -809,7 +799,7 @@ mod owed_at_a_crash {
                 .handle_any(
                     &store,
                     book("left", 1, 1, "/test.meet.v1.Meet"),
-                    &sampled(1),
+                    Timestamp::default(),
                 )
                 .await
                 .expect("left's event committed");
@@ -915,7 +905,7 @@ mod parts {
             &self,
             _after: std::time::Duration,
         ) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
-            Box::pin(std::future::ready(()))
+            Box::pin(std::future::pending())
         }
 
         fn now(&self) -> angzarr_embedded::UnixTime {
@@ -933,26 +923,26 @@ mod parts {
         }
     }
 
-    /// Why: what the App
-    /// hands a caller that holds no sample is its host's time, never the
-    /// wall clock or randomness of its own: a host on a time it controls
-    /// (a test's, a replay's) sees its own now, and an id minted from its
-    /// own draws.
+    /// Why: what a call records is dated by its host's time, never by the
+    /// wall clock: a host on a time it controls (a test's, a replay's) sees
+    /// its own now on every event.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_app_samples_its_hosts_time() {
-        let app = App::builder(Arc::new(MemoryStore::new()), Registry::new(), Standing)
+    async fn an_app_records_at_its_hosts_time() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let app = App::builder(Arc::new(MemoryStore::new()), registry, Standing)
             .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
-        assert_eq!(app.sample(), Sampled::at(&Standing));
-        assert_eq!(
-            app.sample().now,
-            angzarr_embedded::Timestamp {
-                seconds: 1_700_000_000,
-                nanos: 123_000_000
-            }
-        );
+        app.handle(meet("left", 1)).await.expect("handled");
+        let events = app.events(&cover("left", 1)).await.expect("read");
+        let meta = events[0].meta.as_ref().expect("meta");
+        let now = Timestamp {
+            seconds: 1_700_000_000,
+            nanos: 123_000_000,
+        };
+        assert_eq!(meta.recorded_at, Some(now));
     }
 
     /// An app from its parts runs on the store it is given, a MemoryStore
@@ -970,7 +960,7 @@ mod parts {
         .start()
         .await
         .expect("the app starts");
-        let handled = app.handle(meet("left", 1), &sampled(1)).await;
+        let handled = app.handle(meet("left", 1)).await;
         assert!(
             matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
             "{:?}",
@@ -1038,7 +1028,7 @@ mod parts {
         let stream = cover("stated", 1);
         let mut stored = Vec::new();
         for n in 1..=3 {
-            app.handle(meet("stated", n), &sampled(n)).await.unwrap();
+            app.handle(meet("stated", n)).await.unwrap();
             let snapshot = angzarr_embedded::angzarr_ports::SnapshotStore::read_snapshot(
                 app.store(),
                 StreamRef::try_from(&stream).unwrap(),
@@ -1072,8 +1062,8 @@ mod parts {
         let cache = app.state_cache().expect("a cache").clone();
         assert_eq!(cache.held(), 0, "never warmed");
         for key in ["a", "b"] {
-            let (key, at) = (key.to_string(), sampled(1));
-            app.handle_in(&key, meet("stated", 1), &at).await.unwrap();
+            let key = key.to_string();
+            app.handle_in(&key, meet("stated", 1)).await.unwrap();
         }
         assert_eq!(cache.held(), 2, "{cache:?}");
         assert!(cache.used() <= cache.budget(), "{cache:?}");
@@ -1113,7 +1103,7 @@ mod parts {
             .await
             .expect("the app starts");
         let (a, b) = ("a".to_string(), "b".to_string());
-        app.handle_in(&a, meet("left", 1), &sampled(1))
+        app.handle_in(&a, meet("left", 1))
             .await
             .expect("a's command");
         let in_a = app.stores().store(&a).await.unwrap();
@@ -1175,14 +1165,14 @@ mod parts {
             .await
             .expect("the app starts");
         let asked = || (app.stores().asked).load(std::sync::atomic::Ordering::SeqCst);
-        let (key, at) = ("a".to_string(), sampled(1));
-        let refused = app.handle_in(&key, meet("left", 1), &at).await;
+        let key = "a".to_string();
+        let refused = app.handle_in(&key, meet("left", 1)).await;
         assert!(refused.is_err(), "the open was refused");
         assert_eq!((asked(), spawner.spawned()), (1, 0), "nothing beside it");
 
         let (one, two) = tokio::join!(
-            app.handle_in(&key, meet("left", 1), &at),
-            app.handle_in(&key, meet("left", 2), &at),
+            app.handle_in(&key, meet("left", 1)),
+            app.handle_in(&key, meet("left", 2)),
         );
         one.expect("opened now");
         two.expect("the same store");
@@ -1216,7 +1206,7 @@ mod parts {
         .start()
         .await
         .expect("the app starts");
-        let answer = app.handle(meet("left", 1), &sampled(1)).await;
+        let answer = app.handle(meet("left", 1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
         app.quiet().await;
         let left = cover("left", 1);
@@ -1245,10 +1235,10 @@ mod parts {
         .start()
         .await
         .expect("the app starts");
-        let answer = app.handle(meet("left", 1), &sampled(1)).await;
+        let answer = app.handle(meet("left", 1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
         app.quiet().await;
-        app.handle(meet("left", 2), &sampled(2))
+        app.handle(meet("left", 2))
             .await
             .expect("the command is answered");
         app.quiet().await;
@@ -1305,7 +1295,7 @@ mod parts {
         .await
         .expect("the app starts");
         for n in 1..=2 {
-            app.handle(meet("left", n), &sampled(n)).await.unwrap();
+            app.handle(meet("left", n)).await.unwrap();
         }
         app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 2, "each call's step");
@@ -1333,10 +1323,12 @@ mod parts {
         .start()
         .await
         .expect("the app starts");
-        app.handle(meet("left", 1), &sampled(1)).await.unwrap();
+        app.handle(meet("left", 1)).await.unwrap();
         app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 1, "the call's event");
-        let removed = app.purge(&cover("left", 1), 1, &sampled(2)).await;
+        let removed = app
+            .purge(&cover("left", 1), 1, &Uuid::from_bytes([0x70; 16]))
+            .await;
         assert_eq!(removed.ok(), Some(1));
         app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 2, "then the tombstone");
@@ -1365,7 +1357,7 @@ mod parts {
         .await
         .expect("the app starts");
         let named = ["counted".to_string(), "counted".to_string()];
-        let answer = app.handle_sync(meet("left", 1), &named, &sampled(1)).await;
+        let answer = app.handle_sync(meet("left", 1), &named).await;
         let synced = match answer.expect("handled") {
             angzarr_embedded::Answer::Accepted(synced) => synced,
             refused => panic!("accepted: {refused:?}"),
@@ -1377,7 +1369,7 @@ mod parts {
         assert_eq!(synced.handled.books().len(), 1, "left's event");
         assert_eq!(*counted.0.lock().unwrap(), 1, "projected once");
 
-        let none = app.handle_sync(meet("left", 2), &[], &sampled(2)).await;
+        let none = app.handle_sync(meet("left", 2), &[]).await;
         assert!(
             matches!(
                 none,
@@ -1407,7 +1399,7 @@ mod parts {
                 .handle_any(
                     &*store,
                     book("left", root, 1, "/test.meet.v1.Meet"),
-                    &sampled(1),
+                    Timestamp::default(),
                 )
                 .await
                 .expect("left's event committed, its step owed");
@@ -1533,7 +1525,7 @@ mod hosted {
             .await
             .expect("the app starts");
         assert!(matches!(
-            app.handle(sit_down(1), &sampled(1)).await,
+            app.handle(sit_down(1)).await,
             Ok(Answer::Accepted(_))
         ));
         assert_eq!(*published.0.lock().unwrap(), [player()]);
@@ -1588,7 +1580,7 @@ mod hosted {
         let app = Arc::new(app);
         let handling = app.clone();
         let answered = runtime
-            .block_on(runtime.spawn(async move { handling.handle(sit_down(1), &sampled(1)).await }))
+            .block_on(runtime.spawn(async move { handling.handle(sit_down(1)).await }))
             .unwrap();
         assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
         let threads = threads_named(name);
@@ -1864,10 +1856,7 @@ mod wedge {
         );
         let handling = {
             let app = Arc::clone(&app);
-            tokio::spawn(async move {
-                app.handle(book("left", 1, 1, "/test.meet.v1.Meet"), &super::sampled(1))
-                    .await
-            })
+            tokio::spawn(async move { app.handle(book("left", 1, 1, "/test.meet.v1.Meet")).await })
         };
         store.reached.notified().await;
         until(|| held.waits.lock().unwrap().len() == 1).await;
@@ -1968,12 +1957,8 @@ mod wedge {
         let handling = {
             let app = Arc::clone(&app);
             tokio::spawn(async move {
-                app.handle_in(
-                    &b,
-                    book("left", 1, 1, "/test.meet.v1.Meet"),
-                    &super::sampled(1),
-                )
-                .await
+                app.handle_in(&b, book("left", 1, 1, "/test.meet.v1.Meet"))
+                    .await
             })
         };
         in_b.reached.notified().await;
@@ -2019,7 +2004,7 @@ mod wedge {
             .expect("the app starts");
         store.refuse_writes(Some(StoreError::unwritable(Cause::new("x-disk-full", []))));
         let command = || book("left", 1, 1, "/test.meet.v1.Meet");
-        app.handle(command(), &super::sampled(1))
+        app.handle(command())
             .await
             .expect_err("the medium refused its write");
         let conditions = app.runtime_conditions();
@@ -2035,10 +2020,7 @@ mod wedge {
         until(|| !conditions.holds(RuntimeCondition::Unwritable)).await;
         assert!(conditions.statuses().readiness);
         assert_eq!(store.probes(), 1);
-        let resent = app
-            .handle(command(), &super::sampled(2))
-            .await
-            .expect("the resend is answered");
+        let resent = app.handle(command()).await.expect("the resend is answered");
         match resent {
             angzarr_embedded::Answer::Accepted(handled) => {
                 assert_eq!(handled.delivery(), DeliveryOutcome::Applied);

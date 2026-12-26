@@ -268,7 +268,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     let names = names(&["balances"]);
 
     let sampled = at(30);
-    let mut call = pin!(kernel.handle_sync(&store, deposit(3, 25), &names, &sampled));
+    let mut call = pin!(kernel.handle_sync(&store, deposit(3, 25), &names, sampled));
     assert!(poll_once(call.as_mut()).is_pending(), "held at the barrier");
     assert_eq!(barrier.reached(), 1, "the projector's apply is under way");
     assert_eq!(
@@ -311,7 +311,7 @@ fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_on
     let names = names(&["balances", "audit", "balances"]);
 
     let synced = kernel
-        .handle_sync(&store, deposit(3, 25), &names, &at(30))
+        .handle_sync(&store, deposit(3, 25), &names, at(30))
         .ready()
         .unwrap()
         .accepted()
@@ -334,7 +334,7 @@ fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let synced = kernel
-        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
+        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), at(30))
         .ready()
         .unwrap()
         .accepted()
@@ -359,13 +359,13 @@ fn a_duplicate_redelivery_answers_the_same_events_and_a_projection_covering_them
     let names = names(&["balances"]);
 
     let first = kernel
-        .handle_sync(&store, deposit(3, 25), &names, &at(30))
+        .handle_sync(&store, deposit(3, 25), &names, at(30))
         .ready()
         .unwrap()
         .accepted()
         .expect("accepted");
     let again = kernel
-        .handle_sync(&store, deposit(3, 25), &names, &at(31))
+        .handle_sync(&store, deposit(3, 25), &names, at(31))
         .ready()
         .unwrap()
         .accepted()
@@ -402,13 +402,13 @@ fn a_handle_duplicate_still_runs_no_projector() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     kernel
-        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
+        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), at(30))
         .ready()
         .unwrap()
         .accepted()
         .expect("accepted");
     let handled = kernel
-        .handle_any(&store, deposit(3, 25), &at(31))
+        .handle_any(&store, deposit(3, 25), at(31))
         .ready()
         .unwrap()
         .accepted()
@@ -443,7 +443,7 @@ fn naming_no_projector_is_refused_before_anything_runs() {
     let store = store();
 
     let failure = kernel
-        .handle_sync(&store, deposit(3, 25), &[], &at(30))
+        .handle_sync(&store, deposit(3, 25), &[], at(30))
         .ready()
         .err()
         .unwrap();
@@ -470,7 +470,7 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
 
     for name in ["ledger-totals", "nobody"] {
         let failure = kernel
-            .handle_sync(&store, deposit(3, 25), &names(&["balances", name]), &at(30))
+            .handle_sync(&store, deposit(3, 25), &names(&["balances", name]), at(30))
             .ready()
             .err()
             .unwrap();
@@ -500,7 +500,7 @@ fn a_malformed_book_is_refused_as_handle_refuses_it() {
             &store,
             CommandBook::default(),
             &names(&["balances"]),
-            &at(30),
+            at(30),
         )
         .ready()
         .err()
@@ -540,7 +540,7 @@ fn a_recorded_command_is_accepted_though_a_named_projector_fails_and_a_resend_wa
     let names = names(&["balances"]);
 
     let answered = kernel
-        .handle_sync(&store, deposit(3, 25), &names, &at(30))
+        .handle_sync(&store, deposit(3, 25), &names, at(30))
         .ready()
         .unwrap()
         .accepted()
@@ -570,7 +570,7 @@ fn a_recorded_command_is_accepted_though_a_named_projector_fails_and_a_resend_wa
 
     view.fail_with(None);
     let again = kernel
-        .handle_sync(&store, deposit(3, 25), &names, &at(31))
+        .handle_sync(&store, deposit(3, 25), &names, at(31))
         .ready()
         .unwrap()
         .accepted()
@@ -596,7 +596,7 @@ fn each_named_projector_answers_for_itself_whatever_the_others_did() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let named = names(&["balances", "statements", "audit"]);
     let answered = crate::testing::Attended::new(Kernel::new(Settings::new(registry)))
-        .handle_sync(&store, deposit(3, 25), &named, &at(30))
+        .handle_sync(&store, deposit(3, 25), &named, at(30))
         .ready()
         .unwrap()
         .accepted()
@@ -624,7 +624,7 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
     let store = store();
 
     let (names, sampled) = (names(&["balances"]), at(30));
-    let mut call = pin!(kernel.handle_sync(&store, deposit(3, 25), &names, &sampled));
+    let mut call = pin!(kernel.handle_sync(&store, deposit(3, 25), &names, sampled));
     assert!(poll_once(call.as_mut()).is_pending());
     assert!(poll_once(call.as_mut()).is_pending());
     barrier.open();
@@ -674,7 +674,7 @@ fn a_decision_that_records_nothing_answers_an_empty_projection_for_each_name() {
     let nothing = command(cover("account", 1), AccountCmd::Sweep.into_any()).id(3);
 
     let synced = kernel
-        .handle_sync(&store, nothing, &names(&["balances"]), &at(30))
+        .handle_sync(&store, nothing, &names(&["balances"]), at(30))
         .ready()
         .unwrap()
         .accepted()
@@ -700,7 +700,7 @@ fn handle_sync_is_a_send_future_over_a_send_store() {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
     let names = names(&["balances"]);
-    let synced = send(kernel.handle_sync(&store, deposit(3, 25), &names, &at(30)))
+    let synced = send(kernel.handle_sync(&store, deposit(3, 25), &names, at(30)))
         .ready()
         .unwrap()
         .accepted()
@@ -726,7 +726,7 @@ fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let handled = kernel
-        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
+        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), at(30))
         .ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     let failed = reports.failed();
@@ -767,7 +767,7 @@ fn a_named_projector_that_panics_has_failed_and_the_command_is_accepted() {
     let store = store();
 
     let answered = kernel
-        .handle_sync(&store, deposit(3, 25), &names(&["boom"]), &at(30))
+        .handle_sync(&store, deposit(3, 25), &names(&["boom"]), at(30))
         .ready()
         .unwrap()
         .accepted()
@@ -823,7 +823,7 @@ impl Runs for Past {
 /// What a call of deposit 3 that names `named` listens for.
 fn listening(named: &[&str]) -> Arc<Listening> {
     let checked = crate::check::check(deposit(3, 25), registry().catalog()).expect("sound");
-    Listening::to(&names(named), &checked.identify(&at(30)))
+    Listening::to(&names(named), &checked.identify())
 }
 
 /// The event that deposit 3 recorded on account 1, its first.
@@ -831,7 +831,7 @@ fn deposited() -> EventBook {
     let store = MemoryStore::new();
     let handled = crate::testing::Attended::new(Kernel::new(Settings::new(Arc::new(registry()))));
     opened(&store, &Arc::new(registry()), 1, 0);
-    let handled = handled.handle_any(&store, deposit(3, 25), &at(30)).ready();
+    let handled = handled.handle_any(&store, deposit(3, 25), at(30)).ready();
     let handled = handled.unwrap().accepted().expect("accepted");
     handled.books()[0].clone()
 }

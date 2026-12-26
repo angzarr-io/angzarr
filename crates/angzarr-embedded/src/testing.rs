@@ -4,7 +4,7 @@
 //! - [`block_on_ready`] (and [`Ready::ready`], its method form): run a
 //!   future whose every await is ready at once, as the in-memory stores'
 //!   are, with no runtime.
-//! - [`Samples`]: a deterministic [`Sampled`] source, a second apart, each
+//! - [`Samples`]: a deterministic source of instants, a second apart, each
 //!   under its own command id.
 //! - [`Harness`]: given/when/then on one stream of an aggregate, through the
 //!   kernel ([`Kernel::handle`]) over angzarr-ports' in-memory store
@@ -42,7 +42,7 @@ use crate::v1::{
 };
 use crate::{
     Aggregate, Answer, CommandBookExt, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
-    Registry, Rejected, Sampled, Settings, Stream, StreamRef, Timestamp, Write,
+    Registry, Rejected, Settings, Stream, StreamRef, Timestamp, Write,
 };
 
 /// An AGGREGATE_HANDLES handler's window of `events`, oldest first, as the
@@ -114,8 +114,9 @@ pub trait Ready: Future + Sized {
 
 impl<F: Future> Ready for F {}
 
-/// A deterministic [`Sampled`] source: the `n`th sample (from 1) is at
-/// `start + n` seconds, under [`Samples::command_id`]`(n)`.
+/// A deterministic source of what a caller says and a clock reads: the `n`th
+/// sample (from 1) is at `start + n` seconds, under
+/// [`Samples::command_id`]`(n)`.
 #[derive(Clone, Debug, Default)]
 pub struct Samples {
     start: i64,
@@ -129,15 +130,11 @@ impl Samples {
     }
 
     /// The next sample.
-    pub fn next_sample(&mut self) -> Sampled {
+    pub fn next_sample(&mut self) -> (Timestamp, Uuid) {
         self.taken += 1;
-        Sampled {
-            now: Timestamp {
-                seconds: self.start + i64::from(self.taken),
-                nanos: 0,
-            },
-            command_id: Samples::command_id(self.taken),
-        }
+        let seconds = self.start + i64::from(self.taken);
+        let now = Timestamp { seconds, nanos: 0 };
+        (now, Samples::command_id(self.taken))
     }
 
     /// The `n`th sample's command id: distinct for each `n`, never nil.
@@ -184,17 +181,17 @@ impl<D: Aggregate> Harness<D> {
     /// sample's command id their cause and correlation, the rules version
     /// `D` is registered at, the sample's instant).
     pub fn given(&mut self, events: impl IntoIterator<Item = D::Event>) -> &mut Harness<D> {
-        let sampled = self.samples.next_sample();
+        let (now, id) = self.samples.next_sample();
         let stream = StreamRef::try_from(&self.cover).expect("a well-formed cover");
         let head = self.store.inner().read(stream, 0, None).ready();
         let head = head.expect("the in-memory store reads").next_sequence;
         let meta = EventMeta {
             causation: Some(Causation::Command(CommandCause {
-                command_id: Some(sampled.command_id.clone()),
+                command_id: Some(id.clone()),
                 provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
-            correlation_id: Some(sampled.command_id),
-            recorded_at: Some(sampled.now),
+            correlation_id: Some(id),
+            recorded_at: Some(now),
             rules_version: self
                 .registry
                 .catalog()
@@ -219,15 +216,20 @@ impl<D: Aggregate> Harness<D> {
     }
 
     /// **When**: `command` sent to the stream as a client sends it, at the
-    /// next sample.
+    /// next sample, under its id.
     pub fn when(&mut self, command: impl Into<D::Command>) -> Then<D> {
+        let (now, id) = self.samples.next_sample();
         let book = CommandBook::command_of(self.cover.clone(), command.into());
-        self.when_book(book)
+        self.sent(book.with_id(id), now)
     }
 
     /// **When**: `book` handled as sent, at the next sample.
     pub fn when_book(&mut self, book: CommandBook) -> Then<D> {
-        let sampled = self.samples.next_sample();
+        let (now, _) = self.samples.next_sample();
+        self.sent(book, now)
+    }
+
+    fn sent(&self, book: CommandBook, now: Timestamp) -> Then<D> {
         let kernel = Attended::new(Kernel::new(
             Settings::new(Arc::clone(&self.registry)).on_retryable(OnRetryable {
                 max_retries: 0,
@@ -235,7 +237,7 @@ impl<D: Aggregate> Harness<D> {
             }),
         ));
         Then {
-            handled: kernel.handle::<D, _>(&self.store, book, &sampled).ready(),
+            handled: kernel.handle::<D, _>(&self.store, book, now).ready(),
             cover: self.cover.clone(),
             aggregate: PhantomData,
         }

@@ -10,7 +10,7 @@ impl Kernel {
     /// `policy` on one event of `source` (`page`, as stored): upcast, reacted
     /// to, its outputs checked and stamped ([`Run::orders`]) and sent
     /// ([`Run::deliver`]). The stream's delete and its end are triggers as any
-    /// event ([`angzarr_router::page_event`]). The step is `sampled` (its host's, [`Sampled::at`]), its calls tried as `tries`
+    /// event ([`angzarr_router::page_event`]). The step is at `now`, its calls tried as `tries`
     /// says.
     ///
     /// # Errors
@@ -24,7 +24,7 @@ impl Kernel {
         store: &S,
         policy: &PolicyEntry,
         (source, page): (&Cover, &EventPage),
-        (sampled, tries): (&Sampled, &Attempts<'_>),
+        (now, tries): (Timestamp, &Attempts<'_>),
     ) -> Result<Reacted, Ended> {
         if angzarr_router::page_event(page).is_none() {
             return Ok(Reacted::Sent);
@@ -37,7 +37,7 @@ impl Kernel {
             tries,
             compensates: false,
         };
-        let mut run = Run::new(self, sampled);
+        let mut run = Run::new(self, now);
         let due = run.orders(turn).await?;
         let reacted = run.deliver(&mut port, turn, due).await?;
         run.tell_untaken(turn);

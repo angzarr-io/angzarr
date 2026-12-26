@@ -932,7 +932,7 @@ fn build_script(files: &[&str], includes: &[String], domain: Option<&DomainCrate
 fn driver(name: &str) -> String {
     format!(
         "//! What {name} does once it is up. Written once by `angzarr scaffold app`\n\
-         //! and yours: send commands with `app.handle(book, &sampled).await`, read\n\
+         //! and yours: send commands with `app.handle(book).await`, read\n\
          //! a stream with `app.events(&cover).await`.\n\
          \n\
          use angzarr_embedded_host::App;\n\

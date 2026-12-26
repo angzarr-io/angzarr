@@ -18,8 +18,7 @@ use angzarr_embedded::v1::{
     Uuid,
 };
 use angzarr_embedded::{
-    Any, Failure, KernelError, Misconfigured, OnRetryable, Registry, Sampled, StoreError, Time,
-    Timestamp,
+    Any, Failure, KernelError, Misconfigured, OnRetryable, Registry, StoreError, Time,
 };
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
@@ -105,16 +104,6 @@ fn seat(n: u8) -> CommandBook {
             command_id: Some(Uuid::from_bytes([n; 16])),
             ..CommandPage::default()
         }),
-    }
-}
-
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
     }
 }
 
@@ -365,7 +354,7 @@ async fn a_command_the_medium_refuses_is_reported_until_a_write_commits() {
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
     app.store()
         .fail(std::iter::repeat_n(Fault::Error(full), 16));
-    let refused = app.handle(seat(1), &sampled(1)).await;
+    let refused = app.handle(seat(1)).await;
     let Err(Failure::Kernel(error @ KernelError::Store(StoreError::Unavailable { .. }))) = &refused
     else {
         panic!("not the store's failure: {refused:?}");
@@ -381,7 +370,7 @@ async fn a_command_the_medium_refuses_is_reported_until_a_write_commits() {
     assert!(app.runtime_conditions().statuses().overall);
 
     app.store().fail([]);
-    app.handle(seat(2), &sampled(2)).await.unwrap();
+    app.handle(seat(2)).await.unwrap();
     assert!(conditions_of(&app).is_empty());
     timer.open();
     app.shutdown(std::time::Duration::ZERO).await;
@@ -393,7 +382,7 @@ async fn contention_sets_no_condition() {
     let app = started().await;
     app.store()
         .fail(std::iter::repeat_n(Fault::Unavailable, 16));
-    assert!(app.handle(seat(1), &sampled(1)).await.is_err());
+    assert!(app.handle(seat(1)).await.is_err());
     assert!(conditions_of(&app).is_empty());
     assert!(app.runtime_conditions().statuses().readiness);
     app.shutdown(std::time::Duration::ZERO).await;
@@ -426,7 +415,7 @@ async fn a_lost_store_takes_liveness_down_and_a_damaged_one_nothing() {
         let app = started().await;
         app.store()
             .fail(std::iter::repeat_n(Fault::Error(error), 16));
-        let Err(Failure::Kernel(refused)) = app.handle(seat(1), &sampled(1)).await else {
+        let Err(Failure::Kernel(refused)) = app.handle(seat(1)).await else {
             panic!("not a failure");
         };
         assert_eq!(refused.as_coded().unwrap().key, key);

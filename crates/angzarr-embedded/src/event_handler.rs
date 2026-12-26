@@ -38,8 +38,9 @@ use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Diagnostic};
 
+use prost_types::Timestamp;
+
 use super::attempts::{Attempts, Ended, Tried};
-use super::check::Sampled;
 use super::error::{fault_of_kernel, on_write, KernelError};
 use super::handle::{Kernel, Reacted};
 use super::hatch::Projector;
@@ -330,9 +331,9 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         stored: &EventPage,
         attempts: &Attempts<'_>,
     ) -> Result<Reacted, Ended> {
-        let sampled = Sampled::at(self.kernel.time());
+        let now = Timestamp::from(self.kernel.time().now());
         let at = (attempts.stream, stored);
-        let step = (self.kernel).react_served(&*self.store, policy, at, (&sampled, attempts));
+        let step = (self.kernel).react_served(&*self.store, policy, at, (now, attempts));
         step.await
     }
 }

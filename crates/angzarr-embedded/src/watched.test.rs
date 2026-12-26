@@ -358,10 +358,10 @@ async fn an_answer_is_the_same_with_a_limit() {
     let host = Host::default();
     let kernel = kernel(&host);
     let store = MemoryStore::new();
-    let handled = kernel.handle::<Account, _>(&store, nth(1), &at(1)).await;
+    let handled = kernel.handle::<Account, _>(&store, nth(1), at(1)).await;
     accepted(handled.expect("handled"));
     let refused = crate::toys::command(cover("account", 1), AccountCmd::Withdraw(1_000).into_any());
-    let answered = kernel.handle_any(&store, refused, &at(2)).await;
+    let answered = kernel.handle_any(&store, refused, at(2)).await;
     let refused = crate::toys::refused(answered.expect("answered"));
     assert!(refused.rejection::<crate::toys::Refused>().is_some());
     assert_eq!(host.threads.spawned(), 2, "each on a task of its own");
@@ -388,20 +388,20 @@ async fn a_command_whose_logic_hangs_is_answered_at_the_limit_and_recorded_once_
     };
     {
         let when = at(1);
-        let mut call = pin!(kernel.handle::<Account, _>(&store, nth(1), &when));
+        let mut call = pin!(kernel.handle::<Account, _>(&store, nth(1), when));
         assert!(now(call.as_mut()).await.is_none());
         hold.asked(1).await;
         host.time.pass(LIMIT);
         failed(call.await, PAST_LIMIT);
     }
     failed(
-        kernel.handle::<Account, _>(&store, nth(1), &at(2)).await,
+        kernel.handle::<Account, _>(&store, nth(1), at(2)).await,
         STILL_RUNNING,
     );
     assert_eq!(hold.calls(), 1);
     hold.let_go();
     host.threads.ended();
     assert_eq!(crate::toys::pages(&store, &stream), [], "nobody waited");
-    let again = kernel.handle::<Account, _>(&store, nth(1), &at(3)).await;
+    let again = kernel.handle::<Account, _>(&store, nth(1), at(3)).await;
     accepted(again.expect("handled"));
 }

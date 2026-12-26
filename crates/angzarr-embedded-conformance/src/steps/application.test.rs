@@ -222,7 +222,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             Box::pin(async move {
                 let mut reference = Coordinator::new();
-                let now = w.sampled_now().now;
+                let now = w.now();
                 reference.clock = Some(now);
                 reference.waits = std::sync::Arc::new(Waits::at(now.into()));
                 the_same_logic(&mut reference);
@@ -438,7 +438,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^the platform (says nothing of|sets at 5 seconds) how long that coordinator may take, and the coordinator does not answer$",
         |w, c| {
             if let Some(limit) = span(c.text(0)) {
-                w.hosted().component_within = Some(("inventory".to_string(), Some(limit)));
+                w.hosted().elsewhere_within = Some(limit);
             }
             let away = w.apps.processes[0].world.business("inventory");
             away.every(|answer| answer.stall = true);

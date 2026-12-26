@@ -206,13 +206,13 @@ fn the_state_a_command_left_is_its_commits_with_no_read_after_it() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .map(accepted)
         .expect("it commits");
     let committed = replayed(&store);
     kernel
-        .handle::<Account, _>(&store, deposit(4, 7), &at(31))
+        .handle::<Account, _>(&store, deposit(4, 7), at(31))
         .ready()
         .expect("a later write lands");
     let state = handled
@@ -233,7 +233,7 @@ fn a_decision_with_no_events_leaves_the_state_it_was_decided_on() {
     opened(&store, &registry, 1, 0);
     let sweep = command(cover("account", 1), AccountCmd::Sweep.into_any()).id(3);
     let handled = kernel
-        .handle::<Account, _>(&store, sweep, &at(30))
+        .handle::<Account, _>(&store, sweep, at(30))
         .ready()
         .map(accepted)
         .expect("nothing to sweep");
@@ -258,7 +258,7 @@ fn a_policy_steps_target_has_no_state_in_the_call() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .map(accepted)
         .expect("the chain commits");
@@ -281,7 +281,7 @@ fn a_stream_the_call_never_loaded_has_no_state_in_it() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .map(accepted)
         .unwrap();
@@ -303,11 +303,11 @@ fn a_duplicate_has_no_state_of_its_own() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .unwrap();
     let again = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(31))
+        .handle::<Account, _>(&store, deposit(3, 5), at(31))
         .ready()
         .map(accepted)
         .unwrap();
@@ -329,7 +329,7 @@ fn a_stream_of_another_aggregate_does_not_fold_as_this_one() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .map(accepted)
         .unwrap();
@@ -354,7 +354,7 @@ fn an_aggregates_refusal_comes_back_typed_as_its_rejection() {
     opened(&store, &registry, 1, 3);
     let withdraw = command(cover("account", 1), AccountCmd::Withdraw(10).into_any()).id(3);
     let answer = kernel
-        .handle::<Account, _>(&store, withdraw, &at(30))
+        .handle::<Account, _>(&store, withdraw, at(30))
         .ready()
         .expect("answered, not failed");
     let rejected = refused(answer);
@@ -406,7 +406,7 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready()
         .err()
@@ -432,9 +432,13 @@ fn a_shaped_command_is_decided_from_the_state_and_sent_at_its_head() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let (handled, seen) = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |state| {
-            (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents)
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |state| (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents),
+        )
         .ready()
         .expect("it commits");
     assert_eq!(seen, 40);
@@ -446,13 +450,13 @@ fn a_shaped_command_is_decided_from_the_state_and_sent_at_its_head() {
         meta.causation,
         Some(crate::v1::event_meta::Causation::Command(
             crate::v1::CommandCause {
-                command_id: Some(at(30).command_id),
+                command_id: Some(crate::toys::command_id(30)),
                 provenance: Some(crate::v1::command_cause::Provenance::Client(
                     crate::v1::ClientCause {}
                 )),
             }
         )),
-        "under the sampled command id"
+        "under the id that its caller gave"
     );
 }
 
@@ -463,9 +467,13 @@ fn a_shape_that_makes_nothing_sends_nothing_and_answers_its_value() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let (handled, value) = kernel
-        .handle_shaped::<Account, _, AccountCmd, _>(&store, &cover("account", 1), &at(30), |_| {
-            (None, "declined")
-        })
+        .handle_shaped::<Account, _, AccountCmd, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| (None, "declined"),
+        )
         .ready()
         .expect("nothing failed");
     assert!(handled.is_none());
@@ -489,17 +497,23 @@ fn a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
     opened(&store, &registry, 1, 40);
     let shaped = Cell::new(0);
     let (handled, seen) = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |state| {
-            shaped.set(shaped.get() + 1);
-            if shaped.get() == 1 {
-                other
-                    .handle::<Account, _>(&store, deposit(9, 100), &at(29))
-                    .ready()
-                    .map(accepted)
-                    .expect("the interloper lands");
-            }
-            (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents)
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |state| {
+                shaped.set(shaped.get() + 1);
+                if shaped.get() == 1 {
+                    other
+                        .handle::<Account, _>(&store, deposit(9, 100), at(29))
+                        .ready()
+                        .map(accepted)
+                        .expect("the interloper lands");
+                }
+                (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents)
+            },
+        )
         .ready()
         .expect("it commits on the new head");
     assert_eq!(shaped.get(), 2, "shaped again after the lost race");
@@ -527,15 +541,21 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
     opened(&store, &registry, 1, 40);
     let shaped = Cell::new(0u128);
     let failure = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            shaped.set(shaped.get() + 1);
-            other
-                .handle::<Account, _>(&store, deposit(10 + shaped.get(), 1), &at(29))
-                .ready()
-                .map(accepted)
-                .expect("the interloper lands");
-            (Some(AccountCmd::Deposit(5)), ())
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| {
+                shaped.set(shaped.get() + 1);
+                other
+                    .handle::<Account, _>(&store, deposit(10 + shaped.get(), 1), at(29))
+                    .ready()
+                    .map(accepted)
+                    .expect("the interloper lands");
+                (Some(AccountCmd::Deposit(5)), ())
+            },
+        )
         .ready()
         .expect_err("given up");
     assert_eq!(shaped.get(), 3);
@@ -593,7 +613,7 @@ fn a_shaped_command_leaves_one_line_however_often_it_is_sent() {
                 let other = Kernel::new(Settings::new(registry.clone()));
                 // Its own line is not this command's.
                 tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
-                    let landed = other.handle::<Account, _>(&store, book, &at(29)).ready();
+                    let landed = other.handle::<Account, _>(&store, book, at(29)).ready();
                     landed.map(accepted).expect("the other write lands");
                 });
                 if unread {
@@ -603,7 +623,13 @@ fn a_shaped_command_leaves_one_line_however_often_it_is_sent() {
             let last = shaped.get() > overtaken;
             ((made || !last).then_some(AccountCmd::Deposit(5)), ())
         };
-        let handled = kernel.handle_shaped::<Account, _, _, _>(&store, &to, &when, shape);
+        let handled = kernel.handle_shaped::<Account, _, _, _>(
+            &store,
+            &to,
+            crate::toys::command_id(30),
+            when,
+            shape,
+        );
         let _ended = logged.during(handled).ready();
         let lines = logged.of(crate::log::COMMAND);
         let [line] = &lines[..] else {
@@ -629,9 +655,13 @@ fn a_shaped_load_that_fails_retryably_is_tried_again() {
     opened(&store, &registry, 1, 40);
     store.fail_read(1);
     let (handled, _) = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            (Some(AccountCmd::Deposit(5)), ())
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| (Some(AccountCmd::Deposit(5)), ()),
+        )
         .ready()
         .expect("it lands on the retry");
     assert!(matches!(handled, Some(Answer::Accepted(_))));
@@ -654,9 +684,13 @@ fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
         store.fail_read(n + 1);
     }
     let failure = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            (Some(AccountCmd::Deposit(5)), ())
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| (Some(AccountCmd::Deposit(5)), ()),
+        )
         .ready()
         .expect_err("given up");
     assert!(matches!(
@@ -677,9 +711,13 @@ fn a_shaped_command_the_aggregate_refuses_comes_back_typed() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 3);
     let (answer, value) = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            (Some(AccountCmd::Withdraw(10)), "shaped")
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| (Some(AccountCmd::Withdraw(10)), "shaped"),
+        )
         .ready()
         .expect("answered, not failed");
     assert_eq!(value, "shaped");
@@ -831,8 +869,8 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
         )
     };
     let (one, two) = (at(1), at(2));
-    let mut first = std::pin::pin!(kernel.handle_any(&store, ring(1), &one));
-    let mut second = std::pin::pin!(kernel.handle_any(&store, ring(2), &two));
+    let mut first = std::pin::pin!(kernel.handle_any(&store, ring(1), one));
+    let mut second = std::pin::pin!(kernel.handle_any(&store, ring(2), two));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(first.as_mut().poll(&mut cx).is_pending());
     assert!(second.as_mut().poll(&mut cx).is_pending());

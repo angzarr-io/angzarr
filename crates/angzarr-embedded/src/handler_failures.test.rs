@@ -164,7 +164,7 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
     let store = MemoryStore::new();
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let note = || record_to_ledger(4).correlated(4);
-    let handled = kernel.handle_any(&store, note(), &at(9)).ready().unwrap();
+    let handled = kernel.handle_any(&store, note(), at(9)).ready().unwrap();
     assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
     let written = pages(&store, &ledger_cover());
     assert_eq!(written.len(), 1);
@@ -187,7 +187,7 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
         }))
     );
     assert_eq!(meta.correlation_id, Some(correlation(4)));
-    let again = kernel.handle_any(&store, note(), &at(9)).ready().unwrap();
+    let again = kernel.handle_any(&store, note(), at(9)).ready().unwrap();
     assert!(
         matches!(again, Answer::Accepted(Handled::Duplicate(..))),
         "a retry is a duplicate"
@@ -245,9 +245,9 @@ fn the_kernel_stamps_the_inputs_acceptance_time_on_the_contextual_command() {
     let store = MemoryStore::new();
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let note = |id| record_to_ledger(id).correlated(4);
-    kernel.handle_any(&store, note(4), &at(9)).ready().unwrap();
-    kernel.handle_any(&store, note(5), &at(5)).ready().unwrap();
-    let nine = at(9).now;
+    kernel.handle_any(&store, note(4), at(9)).ready().unwrap();
+    kernel.handle_any(&store, note(5), at(5)).ready().unwrap();
+    let nine = at(9);
     assert_eq!(
         *seen.lock().unwrap(),
         [Some(nine), Some(nine)],
@@ -341,11 +341,11 @@ fn open_then_deposit(
 ) -> angzarr_bus::Failed {
     let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     kernel
-        .handle::<Account, _>(store, open, &at(1))
+        .handle::<Account, _>(store, open, at(1))
         .ready()
         .expect("the account opens");
     let deposit = command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(2);
-    let deposited = kernel.handle::<Account, _>(store, deposit, &at(2)).ready();
+    let deposited = kernel.handle::<Account, _>(store, deposit, at(2)).ready();
     assert!(deposited.is_ok(), "the deposit's own answer: {deposited:?}");
     let reported = reports.of("account-ledger");
     reported
@@ -364,7 +364,7 @@ fn alerted(
 ) -> (Failure<Infallible>, Vec<(String, String)>) {
     let logged = crate::testing::Logged::new();
     let failed = logged
-        .during(kernel.handle_any(store, book, &at(9)))
+        .during(kernel.handle_any(store, book, at(9)))
         .ready()
         .expect_err("it fails");
     let alerts = logged.of(crate::log::HANDLER).into_iter().map(|alert| {
@@ -396,7 +396,7 @@ fn an_unreachable_remote_handler_is_retried_by_position() {
     .told(reports.told());
 
     let origin = kernel
-        .handle_any(&store, record_to_ledger(3), &at(9))
+        .handle_any(&store, record_to_ledger(3), at(9))
         .ready()
         .expect_err("unreachable");
     assert!(
@@ -531,7 +531,7 @@ fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
             .time_with(waits.clone()),
     ));
     let failed = kernel
-        .handle_any(&store, record_to_ledger(3), &at(9))
+        .handle_any(&store, record_to_ledger(3), at(9))
         .ready()
         .expect_err("still unreachable after the cap");
     assert!(
@@ -562,7 +562,7 @@ fn no_retries_turns_retrying_off() {
             .time_with(waits.clone()),
     ));
     let failed = kernel
-        .handle_any(&store, record_to_ledger(3), &at(9))
+        .handle_any(&store, record_to_ledger(3), at(9))
         .ready();
     assert!(failed.is_err());
     assert_eq!(calls.load(SeqCst), 1);
@@ -591,7 +591,7 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
         .record_any(
             &store,
             crate::toys::fact(ledger_cover(), record(), "ext-1"),
-            &at(9),
+            at(9),
         )
         .ready()
         .err()
@@ -651,7 +651,7 @@ fn a_success_within_the_cap_writes_nothing_extra() {
             .time_with(waits.clone()),
     ));
     let handled = kernel
-        .handle_any(&store, record_to_ledger(3), &at(9))
+        .handle_any(&store, record_to_ledger(3), at(9))
         .ready();
     assert!(
         matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
@@ -820,7 +820,7 @@ fn an_aggregate_that_crashes_is_asked_again() {
     };
     let (registry, calls) = failing_with(CodedError::panicked());
     let failed = Kernel::new(settings(&registry))
-        .handle_any(&MemoryStore::new(), record_to_ledger(3), &at(9))
+        .handle_any(&MemoryStore::new(), record_to_ledger(3), at(9))
         .ready();
     let Err(Failure::Kernel(KernelError::Router(coded))) = failed else {
         panic!("the crash, answered: {failed:?}");
@@ -939,9 +939,9 @@ fn a_policys_one_failed_output_never_moves_its_position() {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
         .told(reports.told());
     let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
-    let _opened = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
+    let _opened = kernel.handle::<Account, _>(&store, open, at(1)).ready();
     let deposit = command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(2);
-    let held = kernel.handle::<Account, _>(&store, deposit, &at(2)).ready();
+    let held = kernel.handle::<Account, _>(&store, deposit, at(2)).ready();
     assert!(held.is_ok(), "the deposit's own answer: {held:?}");
     let failed = reports.of("account-ledger");
     assert!(!failed.is_empty(), "its output failed");
@@ -1124,7 +1124,7 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_fails_the_event() {
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
-    let _ = kernel.handle_any(&store, open(), &at(9)).ready();
+    let _ = kernel.handle_any(&store, open(), at(9)).ready();
     let account = cover("account", 1);
     let args = [("cause", "TOY_ACCOUNT_FACT_BROKE")];
     crate::toys::assert_letter(
@@ -1155,7 +1155,7 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_given_up() {
             .time_with(waits.clone()),
     ))
     .told(reports.told());
-    let opened = kernel.handle_any(&store, open(), &at(9)).ready();
+    let opened = kernel.handle_any(&store, open(), at(9)).ready();
     assert!(opened.is_ok(), "the opening's own answer: {opened:?}");
     assert_eq!(waits.micros(), [10_000, 30_000, 50_000]);
     let failed = reports.of("account-ledger");
@@ -1226,7 +1226,7 @@ fn account_opening_with(
 fn opening(kernel: &Kernel, store: &MemoryStore, n: u128) -> Result<Answer, Failure<Infallible>> {
     let book = command(cover("account", 1), AccountCmd::Open.into_any()).id(n);
     kernel
-        .handle::<Account, _>(store, book, &at(n as i64))
+        .handle::<Account, _>(store, book, at(n as i64))
         .ready()
 }
 
@@ -1282,7 +1282,7 @@ fn a_handlers_refusal_is_the_commands_answer() {
     let deposit = command(cover("account", 1), AccountCmd::Deposit(4).into_any()).id(1);
 
     let answer = kernel
-        .handle::<Account, _>(&store, deposit, &at(1))
+        .handle::<Account, _>(&store, deposit, at(1))
         .ready()
         .expect("answered, not failed");
 

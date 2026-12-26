@@ -26,7 +26,15 @@ fn a_purge_of_a_stream_of_an_edition_is_refused() {
         edition: Some(edition.clone()),
         ..cover("account", 1)
     };
-    let purged = kernel.purge(&store, sref(&stream), 0, &at(40)).ready();
+    let purged = kernel
+        .purge(
+            &store,
+            sref(&stream),
+            0,
+            &crate::toys::command_id(40),
+            at(40),
+        )
+        .ready();
     let unknown = Malformed::UnknownEdition { edition };
     assert_eq!(
         purged,
@@ -254,16 +262,18 @@ mod deleted {
     fn the_mark_says_what_the_delete_was_asked_by_and_when() {
         let (store, kernel) = kept(|settings| settings);
         let stream = cover("account", 1);
-        let sampled = at(40);
-        let purged = kernel.purge(&store, sref(&stream), 2, &sampled).ready();
+        let now = at(40);
+        let purged = kernel
+            .purge(&store, sref(&stream), 2, &crate::toys::command_id(40), now)
+            .ready();
         assert_eq!(purged, Ok(2));
-        let request = || Some(sampled.command_id.clone());
+        let request = || Some(crate::toys::command_id(40));
         let meta = EventMeta {
             causation: Some(Causation::Request(RequestCause {
                 request_id: request(),
             })),
             correlation_id: request(),
-            recorded_at: Some(sampled.now),
+            recorded_at: Some(now),
             rules_version: String::new(),
         };
         let mark = angzarr_ports::tombstone::page(2, meta);
@@ -281,7 +291,15 @@ mod deleted {
             last.meta.expect("meta").recorded_at
         };
         let last = times();
-        let purged = kernel.purge(&store, sref(&stream), 2, &at(-5)).ready();
+        let purged = kernel
+            .purge(
+                &store,
+                sref(&stream),
+                2,
+                &crate::toys::command_id(40),
+                at(-5),
+            )
+            .ready();
         assert_eq!(purged, Ok(2));
         assert_eq!(times(), last);
     }
@@ -300,7 +318,15 @@ mod deleted {
         let stream = cover("account", 1);
         let state = angzarr_ports::contract::snapshot(1, "v2");
         cache.put(&stream, &state, None);
-        let purged = kernel.purge(&store, sref(&stream), 2, &at(40)).ready();
+        let purged = kernel
+            .purge(
+                &store,
+                sref(&stream),
+                2,
+                &crate::toys::command_id(40),
+                at(40),
+            )
+            .ready();
         assert_eq!(purged, Ok(2));
         assert_eq!(cache.held(), 0);
         assert_eq!(

@@ -19,7 +19,7 @@
 //!     let time = angzarr_embedded_host::TokioTime::new();
 //!     let app =
 //!         angzarr_embedded_host::run("angzarr.yaml", sockets, fs, spawn, time, register).await?;
-//!     // app.handle(book, &sampled).await from any task, concurrently;
+//!     // app.handle(book).await from any task, concurrently;
 //!     // app.events(&cover).await, app.load::<D>(&cover).await, ...
 //!     // Ten seconds for what its handlers have pending.
 //!     app.shutdown(Duration::from_secs(10)).await; // the App, then the store run opened
@@ -45,7 +45,7 @@
 //!     .metrics(meter)
 //!     .start()
 //!     .await?;                                  // the store open; a handler refused fails it
-//! app.handle(book, &sampled).await;
+//! app.handle(book).await;
 //! let stopped = app.shutdown(within).await;     // handlers, children: never the host's store
 //! store.close().await?;                         // the host closes what it opened
 //! ```
@@ -74,6 +74,10 @@
 //! awaited on the caller's runtime, which is tokio's, with its timer.
 //! A call from outside goes through its door (`crate::door`), which has room for
 //! so many of each aggregate ([`AppBuilder::calls_at_once`]).
+//! An App is the coordinator of its aggregates
+//! ([`CommandHandlerCoordinatorService`](angzarr_embedded::CommandHandlerCoordinatorService)):
+//! what a generated client in the same program is made with, and what an edge
+//! serves to another.
 //! [`App::shutdown`] closes the door, serves what is under way, stops the
 //! handlers, stops the children, then closes the
 //! stores its [`Stores`] opened itself, each awaited, and never a store the
@@ -95,14 +99,16 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{Arg, Cause};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
-use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, EventPage, ReferenceBook};
+use angzarr_embedded::v1::{
+    CommandBook, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
+};
 use angzarr_embedded::{
     catch_up_unopened, delete_unopened, known_edition, list_dead_letters, put_back_unopened,
     resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore, Failure, Handled, Kernel,
-    KernelError, Observed, PutBack, Registry, Sampled, Settings, StateCache, StoreError, StreamRef,
+    KernelError, Observed, PutBack, Registry, Settings, StateCache, StoreError, StreamRef,
     Suspension, Time,
 };
-use angzarr_embedded::{Answer, HandledSync};
+use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
@@ -203,12 +209,15 @@ impl<R: Stores> App<R> {
 }
 
 impl<R: Stores> App<R> {
-    /// A sample of the host's time ([`App::builder`]) for one
-    /// input and its chain: its now, and a UUIDv7 of it from its draws
-    /// ([`Sampled::at`]): what a caller samples a call with when it holds
-    /// no sample of its own.
-    pub fn sample(&self) -> Sampled {
-        Sampled::at(&**self.opening.settings.time())
+    /// The host's time ([`App::builder`]) at a call: what its events are
+    /// recorded at.
+    pub(crate) fn now(&self) -> Timestamp {
+        Timestamp::from(self.time().now())
+    }
+
+    /// The host's time.
+    pub(crate) fn time(&self) -> &dyn Time {
+        self.opening.settings.time()
     }
 
     /// Every store [`Stores::at_start`] names, opened, in their
@@ -513,11 +522,10 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         book: CommandBook,
-        sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>> {
-        let (cover, sampled) = (book.cover.clone(), sampled.clone());
+        let (cover, now) = (book.cover.clone(), self.now());
         let call = |open: Arc<Open<R::Store>>, store| async move {
-            open.kernel.handle_any(&store, book, &sampled).await
+            open.kernel.handle_any(&store, book, now).await
         };
         self.passed(key, cover.as_ref(), call, FAILURES).await
     }
@@ -529,11 +537,10 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         book: ReferenceBook,
-        sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
-        let (cover, sampled) = (book.cover.clone(), sampled.clone());
+        let (cover, now) = (book.cover.clone(), self.now());
         let call = |open: Arc<Open<R::Store>>, store| async move {
-            open.kernel.record_any(&store, book, &sampled).await
+            open.kernel.record_any(&store, book, now).await
         };
         self.passed(key, cover.as_ref(), call, FAILURES).await
     }
@@ -546,12 +553,11 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         book: CommandBook,
         projectors: &[String],
-        sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        let (cover, sampled) = (book.cover.clone(), sampled.clone());
+        let (cover, now) = (book.cover.clone(), self.now());
         let named = projectors.to_vec();
         let call = |open: Arc<Open<R::Store>>, store| async move {
-            let handled = (open.kernel).handle_sync(&store, book, &named, &sampled);
+            let handled = (open.kernel).handle_sync(&store, book, &named, now);
             handled.await
         };
         self.passed(key, cover.as_ref(), call, FAILURES).await
@@ -564,12 +570,11 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         book: ReferenceBook,
         projectors: &[String],
-        sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
-        let (cover, sampled) = (book.cover.clone(), sampled.clone());
+        let (cover, now) = (book.cover.clone(), self.now());
         let named = projectors.to_vec();
         let call = |open: Arc<Open<R::Store>>, store| async move {
-            let recorded = (open.kernel).record_sync(&store, book, &named, &sampled);
+            let recorded = (open.kernel).record_sync(&store, book, &named, now);
             recorded.await
         };
         self.passed(key, cover.as_ref(), call, FAILURES).await
@@ -584,7 +589,8 @@ impl<R: Stores> App<R> {
     /// Purges the stream `cover` names in the store of `key` of the events
     /// after its last tombstone, guarded by the head `expected` the caller
     /// read ([`Kernel::purge`]); its readers are handed the tombstone, as
-    /// any event. A cover that names an edition is [`KernelError::Malformed`] in
+    /// any event, which names `request`, the caller's id of the purge, as its
+    /// cause. A cover that names an edition is [`KernelError::Malformed`] in
     /// every build. The purge an embedder makes, never [`Purge::purge`] on
     /// [`App::stores`]' store, which knows of none of the App's conditions.
     /// Answers how many events were removed.
@@ -593,10 +599,10 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         cover: &Cover,
         expected: u64,
-        sampled: &Sampled,
+        request: &Uuid,
     ) -> Result<u64, Failure<Infallible>> {
         known_edition(cover).map_err(|e| Failure::Kernel(KernelError::Malformed(e)))?;
-        self.purge_in_as_built(key, cover, expected, sampled).await
+        self.purge_in_as_built(key, cover, expected, request).await
     }
 
     /// [`App::purge_in`] where purge is enabled: the kernel's purge in the
@@ -608,14 +614,14 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         cover: &Cover,
         expected: u64,
-        sampled: &Sampled,
+        request: &Uuid,
     ) -> Result<u64, Failure<Infallible>> {
-        let (purged, sampled) = (cover.clone(), sampled.clone());
+        let (purged, request, now) = (cover.clone(), request.clone(), self.now());
         StreamRef::try_from(cover).map_err(unopened)?;
         let call = |open: Arc<Open<R::Store>>, store| async move {
             let stream = StreamRef::try_from(&purged).map_err(unopened)?;
             (open.kernel)
-                .purge(&store, stream, expected, &sampled)
+                .purge(&store, stream, expected, &request, now)
                 .await
         };
         self.passed(key, Some(cover), call, FAILURES).await
@@ -629,7 +635,7 @@ impl<R: Stores> App<R> {
         _key: &R::Key,
         _cover: &Cover,
         _expected: u64,
-        _sampled: &Sampled,
+        _request: &Uuid,
     ) -> Result<u64, Failure<Infallible>> {
         Err(Failure::Kernel(KernelError::Store(
             StoreError::PurgeNotEnabled,
@@ -816,21 +822,13 @@ impl<R: Stores> UpcastPages for App<R> {
 /// An application of one store: every call is the store's, by key `()`.
 impl<R: Stores<Key = ()>> App<R> {
     /// [`App::handle_in`] the one store.
-    pub async fn handle(
-        &self,
-        book: CommandBook,
-        sampled: &Sampled,
-    ) -> Result<Answer, Failure<Infallible>> {
-        self.handle_in(&(), book, sampled).await
+    pub async fn handle(&self, book: CommandBook) -> Result<Answer, Failure<Infallible>> {
+        self.handle_in(&(), book).await
     }
 
     /// [`App::record_in`] the one store.
-    pub async fn record(
-        &self,
-        book: ReferenceBook,
-        sampled: &Sampled,
-    ) -> Result<Handled, Failure<Infallible>> {
-        self.record_in(&(), book, sampled).await
+    pub async fn record(&self, book: ReferenceBook) -> Result<Handled, Failure<Infallible>> {
+        self.record_in(&(), book).await
     }
 
     /// [`App::handle_sync_in`] the one store.
@@ -838,9 +836,8 @@ impl<R: Stores<Key = ()>> App<R> {
         &self,
         book: CommandBook,
         projectors: &[String],
-        sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        self.handle_sync_in(&(), book, projectors, sampled).await
+        self.handle_sync_in(&(), book, projectors).await
     }
 
     /// [`App::record_sync_in`] the one store.
@@ -848,9 +845,8 @@ impl<R: Stores<Key = ()>> App<R> {
         &self,
         book: ReferenceBook,
         projectors: &[String],
-        sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
-        self.record_sync_in(&(), book, projectors, sampled).await
+        self.record_sync_in(&(), book, projectors).await
     }
 
     /// [`App::purge_in`] the one store: without the `purge` feature,
@@ -859,9 +855,9 @@ impl<R: Stores<Key = ()>> App<R> {
         &self,
         cover: &Cover,
         expected: u64,
-        sampled: &Sampled,
+        request: &Uuid,
     ) -> Result<u64, Failure<Infallible>> {
-        self.purge_in(&(), cover, expected, sampled).await
+        self.purge_in(&(), cover, expected, request).await
     }
 
     /// [`App::events_in`] the one store.

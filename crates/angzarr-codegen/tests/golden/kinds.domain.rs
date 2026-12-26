@@ -1770,6 +1770,36 @@ impl ::core::convert::From<PostRefuses> for ::angzarr_embedded::markup::TypedRef
         }
     }
 }
+/// A refusal that a client was answered, as the one of these it is.
+impl ::angzarr_embedded::markup::Refusals for PostRefuses {
+    fn read(
+        refusal: &::angzarr_embedded::Any,
+    ) -> Result<Option<Self>, ::angzarr_embedded::PayloadError> {
+        Ok(
+            None
+                .or(
+                    <PostRefused as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Unreasoned as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Listed as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Elsewhere as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Mislabeled as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                ),
+        )
+    }
+}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`, or `Failed::RetryableBug` under its status when
 /// it is retryable.
@@ -1862,6 +1892,24 @@ for ::angzarr_embedded::markup::TypedRefusal {
         }
     }
 }
+/// A refusal that a client was answered, as the one of these it is.
+impl ::angzarr_embedded::markup::Refusals for RunAuditRefuses {
+    fn read(
+        refusal: &::angzarr_embedded::Any,
+    ) -> Result<Option<Self>, ::angzarr_embedded::PayloadError> {
+        Ok(
+            None
+                .or(
+                    <PostRefused as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Unreasoned as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                ),
+        )
+    }
+}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`, or `Failed::RetryableBug` under its status when
 /// it is retryable.
@@ -1901,6 +1949,513 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for RunAuditRefuses {
                 ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal)
             }
         }
+    }
+}
+/// Calls to `ledger`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct LedgerClient(::angzarr_embedded::markup::Client);
+#[allow(clippy::wrong_self_convention)]
+impl LedgerClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        LedgerClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `Post`.
+    pub fn post(&self, root: LedgerRoot) -> PostCall {
+        PostCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Open`.
+    pub fn open(&self, root: LedgerRoot) -> OpenCall {
+        OpenCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Four`.
+    pub fn four(&self, root: LedgerRoot) -> FourCall {
+        FourCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Maybe`.
+    pub fn maybe(&self, root: LedgerRoot) -> MaybeCall {
+        MaybeCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `MaybeBoth`.
+    pub fn maybe_both(&self, root: LedgerRoot) -> MaybeBothCall {
+        MaybeBothCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Batch`.
+    pub fn batch(&self, root: LedgerRoot) -> BatchCall {
+        BatchCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Raw`.
+    pub fn raw(&self, root: LedgerRoot) -> RawCall {
+        RawCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The fact `Arrived`.
+    pub fn arrived(&self, root: LedgerRoot) -> ArrivedCall {
+        ArrivedCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The fact `Swept`.
+    pub fn swept(&self, root: LedgerRoot) -> SweptCall {
+        SweptCall {
+            call: self.0.call().to(root),
+        }
+    }
+}
+/// What `Post` answers: accepted, or one of its refusals.
+pub type PostAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<LedgerEvent>,
+    PostRefuses,
+>;
+/// A call of `Post`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct PostCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl PostCall {
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<PostAnswer, ::angzarr_embedded::KernelError> {
+        let message = Post {};
+        self.call.command(message, id.into(), limit).await
+    }
+}
+/// A call of `Open`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct OpenCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl OpenCall {
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+        let message = Open {};
+        self.call.unrefusable(message, id.into(), limit).await
+    }
+}
+/// A call of `Four`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct FourCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl FourCall {
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+        let message = Four {};
+        self.call.unrefusable(message, id.into(), limit).await
+    }
+}
+/// A call of `Maybe`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct MaybeCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl MaybeCall {
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+        let message = Maybe {};
+        self.call.unrefusable(message, id.into(), limit).await
+    }
+}
+/// A call of `MaybeBoth`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct MaybeBothCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl MaybeBothCall {
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+        let message = MaybeBoth {};
+        self.call.unrefusable(message, id.into(), limit).await
+    }
+}
+/// What `Batch` answers: accepted, or one of its refusals.
+pub type BatchAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<LedgerEvent>,
+    PostRefused,
+>;
+/// A call of `Batch`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct BatchCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl BatchCall {
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<BatchAnswer, ::angzarr_embedded::KernelError> {
+        let message = Batch {};
+        self.call.command(message, id.into(), limit).await
+    }
+}
+/// A call of `Raw`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RawCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl RawCall {
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+        let message = Raw {};
+        self.call.unrefusable(message, id.into(), limit).await
+    }
+}
+/// A call of `Arrived`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct ArrivedCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl ArrivedCall {
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+        let message = Arrived {};
+        self.call.fact(message, Some(id), limit).await
+    }
+}
+/// A call of `Swept`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct SweptCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl SweptCall {
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+        let message = Swept {};
+        self.call.fact(message, Some(id), limit).await
+    }
+}
+/// Calls to `audit`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct AuditClient(::angzarr_embedded::markup::Client);
+#[allow(clippy::wrong_self_convention)]
+impl AuditClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        AuditClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `RunAudit`.
+    pub fn run_audit(&self, root: AuditRoot) -> RunAuditCall {
+        RunAuditCall {
+            call: self.0.call().to(root),
+        }
+    }
+}
+/// What `RunAudit` answers: accepted, or one of its refusals.
+pub type RunAuditAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<AuditEvent>,
+    RunAuditRefuses,
+>;
+/// A call of `RunAudit`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RunAuditCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(clippy::wrong_self_convention)]
+impl RunAuditCall {
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<RunAuditAnswer, ::angzarr_embedded::KernelError> {
+        let message = RunAudit {};
+        self.call.command(message, id.into(), limit).await
     }
 }
 /// The prost settings this layer is generated for, checked against

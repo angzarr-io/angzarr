@@ -24,6 +24,7 @@ use crate::v1::{
     command_cause, event_meta::Causation, handler_result, CommandCause, Cover, DeleteStreamRequest,
     EventMeta, EventPage, EventRef, Produced, Sequence,
 };
+use crate::Remote;
 use crate::{Registry, StoreError};
 
 /// A policy of the order that answers its event 10 with `answers`, and no
@@ -886,9 +887,9 @@ mod on_sqlite {
         world.records_in(&*store, ("order", 1), 10).await;
         store.before(At::Write, another_process(&file, order.clone(), false));
         let payload = message("order", "Do", 11);
-        let book = CommandBook::command(order.clone(), payload);
+        let book = CommandBook::command(order.clone(), payload).with_id(crate::toys::another_id());
         let when = crate::toys::at(2000);
-        let refused = world.kernel.handle_any(&*store, book, &when).await;
+        let refused = world.kernel.handle_any(&*store, book, when).await;
         let refused = refused.expect_err("the stream is deleted");
         assert!(store.ran(At::Write), "it came between");
         let purged = AngzarrReason::StreamPurged.as_str_name();
@@ -986,7 +987,11 @@ impl StreamAdminService for Bank {
 
 fn with(bank: &Bank) -> Registry {
     let mut registry = Registry::new();
-    (registry.remote("bank", crate::toys::Elsewhere, bank.clone())).expect("registered");
+    (registry.remote(
+        "bank",
+        Remote::new(crate::toys::Elsewhere).deletes(bank.clone()),
+    ))
+    .expect("registered");
     registry
 }
 
@@ -1034,6 +1039,28 @@ async fn a_delete_of_a_stream_elsewhere_is_asked_of_its_process() {
         assert_eq!(world.stands_at(1), 1);
         assert_eq!(world.letters(), []);
     }
+}
+
+/// Why (ruling 502): a delete that nothing carries to the aggregate's process
+/// would never be done, however often it is tried. Its event is a letter at the
+/// first try, which says what the application left out and of which aggregate.
+#[tokio::test(start_paused = true)]
+async fn a_delete_elsewhere_that_nothing_was_given_for_fails_for_good() {
+    let mut registry = Registry::new();
+    let bank = Remote::new(crate::toys::Elsewhere);
+    registry.remote("bank", bank).expect("registered");
+    let rule = answering(|| vec![deletes(cover("bank", 3))]);
+    let world = World::over(registry, 3, [rule]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    let [letter] = &world.letters()[..] else {
+        panic!("one letter: {:?}", world.letters());
+    };
+    let said = format!("{letter:?}");
+    assert!(said.contains("deletes-elsewhere-not-given"), "{said}");
+    assert!(said.contains("bank"), "{said}");
+    assert_eq!(world.asked(POLICY), [10], "asked once");
 }
 
 /// Why (C-1713, C-1726): nothing may say that a stream is gone that is not. A

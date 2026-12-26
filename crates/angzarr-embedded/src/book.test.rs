@@ -57,7 +57,8 @@ fn a_command_book_carries_the_payload_to_the_cover_with_no_ids_and_no_handling()
         CommandBook::command(
             crate::toys::cover("account", 1),
             AccountCmd::Open.into_any(),
-        ),
+        )
+        .with_id(crate::toys::command_id(1)),
         registry().catalog(),
     )
     .expect("well formed");

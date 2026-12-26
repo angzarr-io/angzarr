@@ -12,14 +12,14 @@
 //! [`reaction_id`] (the cause, component, target, type and place as
 //! netstrings under [`COMMAND_NAMESPACE`]), [`callback_output_id`] (the same
 //! with the id of the command that came back for the cause), and
-//! [`external_fact_id`] /
-//! [`external_fact_correlation`] (one value: `external_id` under
-//! [`FACT_CORRELATION_NAMESPACE`]).
+//! [`external_fact_id`] (`external_id` under [`FACT_CORRELATION_NAMESPACE`])
+//! and [`marked_fact_id`] (the parts of a fact without one, under the same).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use crate::v1;
+use crate::{v1, wire_fields};
 
 /// Namespace for derived roots: `d4741b1a-52cd-43cf-add1-3dbb9615510b`.
 /// Generated once as a random UUIDv4; never changes.
@@ -175,18 +175,70 @@ pub fn compute_root(aggregate: &str, key: &str) -> Result<v1::Uuid, UuidError> {
 }
 
 /// An external fact's id: UUIDv5([`FACT_CORRELATION_NAMESPACE`],
-/// `external_id`). Deduplication of the fact on its stream keys on it. A
+/// `external_id`). Deduplication of the fact on its stream keys on it, and it is
+/// the correlation of a fact that states none. A
 /// produced fact takes its [`reaction_id`] instead.
 pub fn external_fact_id(external_id: &str) -> v1::Uuid {
     uuid::Uuid::new_v5(&FACT_CORRELATION_NAMESPACE, external_id.as_bytes()).into()
 }
 
-/// An external fact's correlation when it supplies none: the same value as
-/// [`external_fact_id`], as a client command's absent correlation is its
-/// command id.
-pub fn external_fact_correlation(external_id: &str) -> v1::Uuid {
-    external_fact_id(external_id)
+/// The id of an external fact without an external id, from the fields `parts`
+/// (their numbers, ascending) that its type `type_name` marks as the parts of
+/// one, read from the bytes of its `payload` (identity-and-streams.md §3.3):
+/// UUIDv5([`FACT_CORRELATION_NAMESPACE`], name), where name is the netstrings of
+/// the stream's `aggregate`, its `root` (canonical lowercase text) and the type,
+/// then of the number and the value of each part that is set. A number is its
+/// unsigned value in decimal, anything else its bytes, those of a repeated field
+/// one after the other. `None` when no part is set: nothing says which fact it
+/// is.
+pub fn marked_fact_id(
+    aggregate: &str,
+    root: &v1::Uuid,
+    type_name: &str,
+    payload: &[u8],
+    parts: &[u32],
+) -> Option<v1::Uuid> {
+    let set = set_fields(payload);
+    let mut set = (parts.iter())
+        .filter_map(|part| set.get(&u64::from(*part)).map(|value| (part, value)))
+        .peekable();
+    set.peek()?;
+    let mut name = Vec::new();
+    netstring(&mut name, aggregate.as_bytes());
+    netstring(&mut name, root.to_string().as_bytes());
+    netstring(&mut name, type_name.as_bytes());
+    for (part, value) in set {
+        netstring(&mut name, part.to_string().as_bytes());
+        netstring(&mut name, value);
+    }
+    Some(uuid::Uuid::new_v5(&FACT_CORRELATION_NAMESPACE, &name).into())
 }
+
+/// Each field of the message `bytes` by its number, its value as
+/// [`marked_fact_id`] names it. What follows a field that cannot be read is not
+/// there: no decoder takes such a message.
+fn set_fields(mut bytes: &[u8]) -> BTreeMap<u64, Vec<u8>> {
+    let mut fields = BTreeMap::<u64, Vec<u8>>::new();
+    while let Some((number, wire, body, varint)) = wire_fields::field(&mut bytes) {
+        let value = fields.entry(number).or_default();
+        match (wire, body) {
+            (LENGTH_DELIMITED, Some(body)) => value.extend_from_slice(body),
+            // A fixed-width number, its least byte first.
+            (_, Some(body)) => {
+                let number = body
+                    .iter()
+                    .rev()
+                    .fold(0, |n, byte| n << 8 | u64::from(*byte));
+                value.extend_from_slice(number.to_string().as_bytes());
+            }
+            (_, None) => value.extend_from_slice(varint.to_string().as_bytes()),
+        }
+    }
+    fields
+}
+
+/// The wire type of a string, bytes, a message or a packed repeated field.
+const LENGTH_DELIMITED: u8 = 2;
 
 /// Appends `s` as a netstring: its byte length in decimal, `':'`, the bytes,
 /// `','`.

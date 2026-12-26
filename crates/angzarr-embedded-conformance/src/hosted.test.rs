@@ -32,9 +32,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::v1::{Cover, EventPage};
 use angzarr_embedded::Backoff;
-use angzarr_embedded::{
-    Answer, Failure, Input, OnRetryable, Registry, Sampled, Spawn, Time, Timestamp,
-};
+use angzarr_embedded::{Answer, Failure, Input, OnRetryable, Registry, Spawn, Time, Timestamp};
 use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
@@ -92,6 +90,8 @@ pub(crate) struct Hosted {
     /// its name.
     pub(crate) logic_within: Option<Duration>,
     pub(crate) component_within: Option<(String, Option<Duration>)>,
+    /// How long the platform waits for a coordinator elsewhere, if it says.
+    pub(crate) elsewhere_within: Option<Duration>,
     /// The projector that goes on to what a call recorded, from where it is held,
     /// before the call takes up its wait, if a Given says.
     pub(crate) overtakes: Option<(String, Arc<Midway>)>,
@@ -263,6 +263,7 @@ impl Hosted {
             room: None,
             logic_within: None,
             component_within: None,
+            elsewhere_within: None,
             overtakes: None,
             next_hangs: None,
             scheduled: false,
@@ -451,11 +452,10 @@ impl Running {
 pub(crate) async fn called(
     app: Arc<App<Arc<Store>>>,
     input: Input,
-    sampled: Sampled,
 ) -> Result<Answer, Failure<std::convert::Infallible>> {
     match input {
-        Input::Command(book) => app.handle(book, &sampled).await,
-        Input::Fact(book) => app.record(book, &sampled).await.map(Answer::Accepted),
+        Input::Command(book) => app.handle(book).await,
+        Input::Fact(book) => app.record(book).await.map(Answer::Accepted),
     }
 }
 
@@ -601,22 +601,16 @@ impl Coordinator {
         started.err().expect("the start fails")
     }
 
-    /// The next sample, at the time on the scenario's clock.
-    pub(crate) fn sampled_now(&mut self) -> Sampled {
-        let now = Time::now(&*self.hosted().clock);
-        let now = Timestamp::from(now);
-        Sampled {
-            now,
-            ..self.next_sample()
-        }
+    /// The time on the scenario's clock.
+    pub(crate) fn now(&mut self) -> Timestamp {
+        Timestamp::from(Time::now(&*self.hosted().clock))
     }
 
     /// `input` sent to the App, its answer not awaited.
     pub(crate) fn begun(&mut self, input: Input) -> UnderWay {
-        let sampled = self.sampled_now();
         let logged = self.logged.clone();
         let running = self.started();
-        let call = called(Arc::clone(&running.app), input, sampled);
+        let call = called(Arc::clone(&running.app), input);
         running.begin(async move { logged.during(call).await })
     }
 
@@ -638,14 +632,13 @@ impl Coordinator {
         if let Some(hold) = self.hosted().next_hangs.take() {
             return self.hung(input, (&hold, 1));
         }
-        let sampled = self.sampled_now();
         let logged = self.logged.clone();
         let refused = self.snapshot_refused.take();
         let running = self.started();
         if let Some(refused) = refused {
             running.store.fail_snapshot_write_with(1, refused);
         }
-        let call = called(Arc::clone(&running.app), input.clone(), sampled);
+        let call = called(Arc::clone(&running.app), input.clone());
         let answer = running.block_on("the call", logged.during(call));
         self.handled.push((input, answer));
         self.settled();

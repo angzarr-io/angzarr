@@ -1,6 +1,7 @@
 //! The protobuf wire, read by hand one field at a time, for the build
 //! scripts' descriptor reader (`build_descriptor.rs`, which includes this file
-//! by `#[path]`, so a build script compiles no dependency for it).
+//! by `#[path]`, so a build script compiles no dependency for it) and for a fact's
+//! id ([`crate::ids::marked_fact_id`]), read of a type that no code here knows.
 
 /// A field off the wire: its number, its wire type, its value's bytes if it
 /// is length-delimited or fixed-width, and its value if it is a varint

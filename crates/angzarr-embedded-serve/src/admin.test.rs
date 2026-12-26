@@ -7,7 +7,7 @@ use std::sync::Arc;
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, Suspension};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
-use angzarr_embedded::testing::{MemoryStore, Samples};
+use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, DeleteStreamRequest, Uuid};
 use angzarr_embedded::Registry;
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
@@ -65,8 +65,7 @@ fn behind(aggregate: Option<&str>) -> Scope {
 
 /// Table `n` seated, and all that led to.
 async fn seated(app: &TableApp, n: u8) {
-    let sampled = Samples::starting_at(1).next_sample();
-    let handled = app.handle(command(n, SEAT), &sampled).await;
+    let handled = app.handle(command(n, SEAT)).await;
     handled.expect("seated");
     app.quiet().await;
 }

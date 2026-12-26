@@ -316,10 +316,9 @@ fn goes_straight_on(w: &mut Coordinator, projector: String) {
     let Some(Input::Command(sent)) = w.said.message.clone() else {
         panic!("the command said");
     };
-    let sampled = w.sampled_now();
     let running = w.hosted().running();
     let named = [projector];
-    let call = running.app.handle_sync(sent.clone(), &named, &sampled);
+    let call = running.app.handle_sync(sent.clone(), &named);
     let answer = match running.block_on("the call", call) {
         Ok(Answer::Accepted(synced)) => {
             w.results = synced.results;

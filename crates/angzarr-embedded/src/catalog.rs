@@ -678,6 +678,16 @@ impl Catalog {
         }
     }
 
+    /// The fields that `aggregate`'s fact `fact` (a full name) marks as the
+    /// parts of its id, as its descriptor lists them: none for a type that marks
+    /// none, or is no fact the descriptor lists.
+    // @spec AGG-REPEAT-002
+    pub(crate) fn id_parts(&self, aggregate: &str, fact: &str) -> Vec<u32> {
+        (self.aggregates.get(aggregate))
+            .and_then(|listed| Some(listed.described().facts.get(fact)?.id_parts.clone()))
+            .unwrap_or_default()
+    }
+
     /// `pages` of an `aggregate` stream, read from the store, upcast through
     /// the aggregate's one upcaster (decision 14.39): what every reader of a
     /// stored stream is handed, so a reader outside the kernel (an

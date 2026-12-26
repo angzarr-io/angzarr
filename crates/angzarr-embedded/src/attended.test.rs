@@ -80,7 +80,7 @@ fn a_call_has_its_answer_once_the_handlers_have_handled_it() {
     let kernel = attending(&view);
     for n in 1..=2 {
         let when = at(n as i64);
-        let handled = kernel.handle::<Account, _>(&store, nth(n), &when);
+        let handled = kernel.handle::<Account, _>(&store, nth(n), when);
         handled.ready().expect("handled");
         assert_eq!(view.0.lock().unwrap().applied.len(), n as usize);
     }
@@ -95,7 +95,7 @@ fn a_stopped_stream_has_one_attempt_in_a_call_and_goes_on_when_told_again() {
     let reports = Reports::new();
     let kernel = attending(&view).told(reports.told());
     let when = at(1);
-    let handled = kernel.handle::<Account, _>(&store, nth(1), &when);
+    let handled = kernel.handle::<Account, _>(&store, nth(1), when);
     handled.ready().expect("the call's own answer");
     assert_eq!(view.0.lock().unwrap().attempts, 1);
     assert_eq!(reports.failed().len(), 1);
@@ -115,7 +115,7 @@ fn a_catch_up_and_a_commit_at_once_hand_each_event_once() {
     let before = Kernel::new(Settings::new(Arc::new(registry())));
     for n in 1..=3 {
         let when = at(n as i64);
-        let handled = before.handle::<Account, _>(&store, nth(n), &when);
+        let handled = before.handle::<Account, _>(&store, nth(n), when);
         handled.ready().expect("handled");
     }
     let kernel = attending(&view);
@@ -123,7 +123,7 @@ fn a_catch_up_and_a_commit_at_once_hand_each_event_once() {
     let both = async {
         let bare = kernel.kernel();
         let caught = bare.catch_up(&store, VIEW, every_behind());
-        let handled = bare.handle::<Account, _>(&store, nth(4), &four);
+        let handled = bare.handle::<Account, _>(&store, nth(4), four);
         let (caught, handled) = tokio::join!(caught, handled);
         (caught.is_ok(), handled.is_ok())
     };

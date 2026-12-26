@@ -117,9 +117,8 @@ flowchart TB
   jitter's randomness are the host's (`Time`), injected.
 - **Pure and deterministic.** No clock, no randomness, no I/O and no
   hash-map iteration in the kernel (maps keyed by `Cover` are lookup only,
-  since prost types have no ordering). The application samples the instant
-  and mints the UUIDv7 a client's command without an id is given
-  (`Sampled { now, command_id }`). UUIDv5 derivations are angzarr-proto's.
+  since prost types have no ordering). The application says the instant of
+  each call; a command's id is its sender's, and one without is refused. UUIDv5 derivations are angzarr-proto's.
 - **The kernel stays synchronous.** The only async parts are the async store
   port and the handler over it, with native `impl Future` in traits.
 - **MSRV 1.96** (rust-support's coded-diagnostic and tidemark). **angzarr-embedded builds for
@@ -184,11 +183,11 @@ impl Checked {
     pub fn edition(&self) -> Option<&str>;    // None: main; never Some("")
     pub fn body(&self) -> &Body;              // Command { payload, from: Client { expected_sequence } | Produced } | Fact { payload, from: External | Produced }
     pub fn payload(&self) -> &Any;
-    pub fn command_id(&self) -> Option<&Uuid>;       // the input's id as sent, 16 bytes if set
+    pub fn command_id(&self) -> &Uuid;               // the input's id: a command's as sent, a fact's derived
     pub fn correlation_id(&self) -> Option<&Uuid>;
     pub fn expected_sequence(&self) -> Option<u64>;  // a client's command's, in its Handling
     pub fn is_reaction(&self) -> bool;               // produced provenance
-    pub fn identify(self, sampled: &Sampled) -> Identified;
+    pub fn identify(self) -> Identified;
 }
 ```
 
@@ -209,8 +208,10 @@ no cover; an unregistered aggregate; no root; a root that is not 16 bytes; a
 set edition, whatever its name (`malformed-unknown-edition`); no page; no provenance (a page with no provenance arm
 is INVALID_ARGUMENT); no payload; a set id or correlation that is not 16
 bytes; a produced input whose cause cannot derive an id (`BadCause`: no
-cause, no stream or sequence, an empty edition or component); a produced
-input without its id (`ProducedWithoutId`); an empty `external_id`; an
+cause, no stream or sequence, an empty edition or component); a client's
+command without an id (`NoCommandId`); a produced input without its id
+(`ProducedWithoutId`); a fact with an empty `external_id` and none of the parts of an id that its
+type marks (`EmptyExternalId`); an
 external fact whose `fact_id` is set to anything but its derivation
 (`FactIdNotDerived`). **An empty `Handling` is unset**: the same as none.
 
@@ -224,8 +225,6 @@ authentication for it, since no one outside the process can send one.
 ## Step 2: identification
 
 ```rust
-pub struct Sampled { pub now: Timestamp, pub command_id: Uuid }   // the application's v7
-
 impl Identified {
     pub fn command_id(&self) -> &Uuid;            // the input's id: never absent
     pub fn correlation_id(&self) -> &Uuid;        // never absent
@@ -242,8 +241,8 @@ impl Identified {
 
 | Kind | id | `correlation_id` | provenance |
 |---|---|---|---|
-| a client's command | as sent, else `Sampled::command_id` (a UUIDv7 the application minted) | as sent, else the command id | client, its `Handling` |
-| an outside system's fact | `ids::external_fact_id(external_id)` (UUIDv5; a sent one must equal it) | as sent, else `ids::external_fact_correlation` | external, its `FactOrigin` |
+| a client's command | as sent; one without is refused | as sent, else the command id | client, its `Handling` |
+| an outside system's fact | `ids::external_fact_id(external_id)`, or without one `ids::marked_fact_id` of the fields that its type marks as the parts of its id (UUIDv5; a sent one must equal it) | as sent, else the fact's id | external, its `FactOrigin` |
 | a reaction (command or fact) | `ids::reaction_id(trigger, component, index)` (UUIDv5), stamped by the chain | the trigger's | produced: the trigger's `EventRef`, the component, the trigger's depth + 1 |
 
 `component` is the policy's component name, its descriptor's; `index` is the output's place among those
@@ -487,7 +486,7 @@ is awaited.
 **The routing seam.** An aggregate is handled here, by the pipeline above
 over the kernel's store, through its handler (in this process or a
 child's); or it is remote, a
-`CommandHandlerCoordinatorService`, a coordinator elsewhere that owns the aggregate's streams:
+`CommandHandlerCoordinatorService`, a coordinator elsewhere that owns the aggregate's streams (`Registry::remote`), waited for 30 seconds unless its `Remote::limit` says:
 a command goes to its `handle` and a fact to its `record`, a client's or
 a reaction's alike, each with its provenance. An aggregate is one or the other, never both
 (`Misconfigured::DuplicateComponent`). An input for a remote aggregate, the
@@ -669,7 +668,7 @@ no step limit.
 input's arm and its provenance (a client command's `Handling`, a fact's
 origin, or a reaction's `Produced`), its id and correlation, an
 AGGREGATE_HANDLES command's window, and the instant the
-input was accepted at, its `recorded_at` (`max(Sampled::now, the stream's
+input was accepted at, its `recorded_at` (`max(now, the stream's
 last)`): the kernel stamps it on the `HandleRequest`, the events are
 recorded at it, and a generated handler's `Context` reads it there.
 
@@ -699,7 +698,7 @@ Every event carries angzarr's `EventMeta`, the same in both runtimes:
 |---|---|
 | `causation` | the event's direct cause, its deduplication key: `command { command_id, provenance }`, the producing command's id and its provenance (client, or produced), or `fact { fact_id, provenance }`, the producing fact's derived id and its provenance (its `FactOrigin`, or produced) |
 | `correlation_id` | the producing input's; never unset |
-| `recorded_at` | `max(Sampled::now, the stream's last recorded_at)`: non-decreasing per stream, one instant per chain, so as-of-time reads are prefixes |
+| `recorded_at` | `max(now, the stream's last recorded_at)`: non-decreasing per stream, one instant per chain, so as-of-time reads are prefixes |
 | `rules_version` | the version the answer reports, in full, which must be the registered one (an answer reporting another is refused, `KernelError::RulesVersionMismatch`, with nothing kept) |
 
 **A reaction's trigger is in its provenance**: a reaction names its
@@ -755,7 +754,7 @@ pub trait Policy: Send + Sync + 'static {
 registry.policy(descriptor, ListToDrawSystems)?;             // ONE list, in registration order;
                                                               // its name and sends are its generated descriptor's
 let kernel = Kernel::new(Settings::new(registry));
-kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accepted(Handled) | Refused(Rejected)
+kernel.handle::<List, _>(&store, book, now).await?;     // -> Answer: Accepted(Handled) | Refused(Rejected)
 ```
 
 - **One policy trait, one list.** A hand-written policy implements
@@ -1310,7 +1309,7 @@ type itself:
 | an event, stored | `v1::EventPage { sequence, meta: EventMeta, body: event: Any \| meta_event: MetaEvent }` |
 | an event's metadata | `v1::EventMeta { oneof causation { command: CommandCause, fact: FactCause }, correlation_id, recorded_at, rules_version }` |
 | every id | `v1::Uuid` (16 bytes); text through `ids` at the boundary |
-| derived ids | `ids::{compute_root, reaction_id, external_fact_id, external_fact_correlation}` |
+| derived ids | `ids::{compute_root, reaction_id, external_fact_id, marked_fact_id}` |
 | a snapshot | `v1::Snapshot { sequence, state: Any, rules_version }` |
 | the answer | `Answer::Accepted(Handled)` or `Answer::Refused(Rejected)`; `Handled::delivery() -> v1::DeliveryOutcome { APPLIED \| DUPLICATE }`; `Handled::books() -> Vec<EventBook>` |
 | a payload's version | its type URL (`pkg.v1.Foo` then `pkg.v2.Foo`) |
@@ -1325,7 +1324,7 @@ are execution, not wire: `Checked`, `Identified`, `Contextual`,
 ```rust
 // step 1-2
 pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malformed>;
-impl Checked { pub fn identify(self, sampled: &Sampled) -> Identified; }
+impl Checked { pub fn identify(self) -> Identified; }
 // step 3-5: the chain's own, pub(crate)
 async fn deduplicate<P: Port>(..) -> Result<Deduplicated, Failure<Rejected>>;
 async fn load<P: Port>(..) -> Result<Contextual, Failure<Rejected>>;   // the conflict modes, the window read
@@ -1340,21 +1339,21 @@ impl Settings {                                      // what an application's ke
 impl Kernel {                                        // owned: cloned into a task
     pub fn new(settings: impl Into<Arc<Settings>>) -> Kernel;
     pub async fn handle<D: Aggregate, S: Store>(&self, store: &S, book: CommandBook,
-        sampled: &Sampled) -> Result<Answer, Failure<Infallible>>;
+        now: Timestamp) -> Result<Answer, Failure<Infallible>>;
     pub async fn record<D: Aggregate, S: Store>(&self, store: &S, book: ReferenceBook,
-        sampled: &Sampled) -> Result<Handled, Failure<Infallible>>;  // a fact: never refused
+        now: Timestamp) -> Result<Handled, Failure<Infallible>>;  // a fact: never refused
     // a stream as step 3 loads it: the newest usable snapshot, the events after it
     pub async fn load<D: Aggregate, S: Store>(&self, store: &S, stream: &Cover)
         -> Result<(Stream<D>, u64), KernelError>;
     // shape from the loaded state, send at that head; a send the head moved
     // past is loaded and shaped again, under the race re-run cap
     pub async fn handle_shaped<D: Aggregate, S: Store, P: Payload, T>(&self, store: &S,
-        stream: &Cover, sampled: &Sampled, shape: impl FnMut(&D::State) -> (Option<P>, T))
+        stream: &Cover, command_id: Uuid, now: Timestamp, shape: impl FnMut(&D::State) -> (Option<P>, T))
         -> Result<(Option<Answer>, T), Failure<Infallible>>;
     pub async fn handle_any<S: Store>(&self, store: &S, book: CommandBook,
-        sampled: &Sampled) -> Result<Answer, Failure<Infallible>>;
+        now: Timestamp) -> Result<Answer, Failure<Infallible>>;
     pub async fn record_any<S: Store>(&self, store: &S, book: ReferenceBook,
-        sampled: &Sampled) -> Result<Handled, Failure<Infallible>>;
+        now: Timestamp) -> Result<Handled, Failure<Infallible>>;
 }
 // what a chain recorded, typed only when asked
 impl Recorded {
@@ -1455,11 +1454,10 @@ re-runs deduplicate in both, with no switch.
   implementing angzarr-ports' `Store` and held to its conformance suite.
   **No commands table.**
 - Per request: build the `CommandBook` (the cover, the command packed with
-  `Payload::into_any`, the client's `command_id` if it sent one, parsed at the
-  boundary with `Uuid::from_str` and refused 400 otherwise, its correlation
+  `Payload::into_any`, the client's `command_id`, parsed at the
+  boundary with `Uuid::from_str` and refused 400 if it is absent or none, its correlation
   if any, its expected sequence from an `If-Match`-style header if any);
-  sample the instant and mint a UUIDv7 (`uuid` with `v7`, in the server
-  only) into `Sampled { now, command_id }`; call `kernel.handle::<D, _, _>`.
+  sample the instant; call `kernel.handle::<D, _, _>`.
   `Handled::Duplicate` is answered as the original response. A client
   sending several commands gives each its own command id and one shared
   correlation.
@@ -1532,7 +1530,8 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   sender's ids and expected sequence are kept; an empty handling is unset;
   an external fact may name its derived id and nothing else; **every
   malformed case is refused, the first malformation the answer**. Identification: a
-  client's command without ids gets the minted v7 as both; sent ids are
+  client's command without an id is refused, and one without a correlation
+  is its own; sent ids are
   kept; an external fact's ids are the UUIDv5 of its external id; every
   event carries its command or fact as causation, with its provenance,
   and no actor; an identified book checks again the same; `recorded_at` is

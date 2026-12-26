@@ -4,6 +4,9 @@
 //! the generated interfaces, and the tally, declared there and written by
 //! hand on the untyped kernel traits, registered by its component name.
 
+/// The runtime that this is built on: what its callers name a failure by.
+pub use angzarr_embedded;
+
 /// The wire types, their modules nested as their packages are.
 pub mod packages {
     include!(concat!(env!("OUT_DIR"), "/angzarr-wire.rs"));
@@ -34,6 +37,7 @@ pub mod default_label_printer;
 pub mod default_lamp;
 pub mod default_lamp_policy;
 pub mod default_lights;
+pub mod default_market;
 pub mod default_order;
 pub mod default_pot;
 pub mod default_pot_collector;
@@ -73,3 +77,8 @@ mod roots;
 #[cfg(test)]
 #[path = "ends.test.rs"]
 mod ends;
+
+// The generated clients, to an application of this program and of another.
+#[cfg(test)]
+#[path = "client.test.rs"]
+mod client;

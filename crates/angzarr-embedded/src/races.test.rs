@@ -363,7 +363,7 @@ fn a_command_not_at_the_head_is_aborted_before_business_code() {
         let registry = Arc::new(registry_of(orders));
         let store = store_at_three();
         let failure = Kernel::new(Settings::new(registry.clone()))
-            .handle_any(&store, add_item(1).expecting(expected), &at(1))
+            .handle_any(&store, add_item(1).expecting(expected), at(1))
             .ready()
             .expect_err("aborted");
         assert_mismatch(&failure, expected, 3);
@@ -387,7 +387,7 @@ fn a_command_with_an_expected_sequence_that_loses_the_race_is_aborted_on_its_rer
     let registry = Arc::new(registry_of(orders));
     let waits = Arc::new(Waits::default());
     let failure = kernel(&registry, &waits, OnRetryable::default())
-        .handle_any(&store, add_item(1).expecting(3), &at(1))
+        .handle_any(&store, add_item(1).expecting(3), at(1))
         .ready()
         .expect_err("aborted");
     assert_mismatch(&failure, 3, 4);
@@ -406,7 +406,7 @@ fn a_stamped_command_that_loses_the_race_runs_again_on_the_new_head() {
     let registry = Arc::new(registry_of(orders));
     let waits = Arc::new(Waits::default());
     let handled = kernel(&registry, &waits, OnRetryable::default())
-        .handle_any(&store, add_item(1), &at(1))
+        .handle_any(&store, add_item(1), at(1))
         .ready();
     assert!(
         matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
@@ -439,7 +439,7 @@ fn a_stamped_command_runs_again_with_retrying_off() {
         ..OnRetryable::default()
     };
     let handled = kernel(&registry, &waits, retry)
-        .handle_any(&store, add_item(1), &at(1))
+        .handle_any(&store, add_item(1), at(1))
         .ready();
     assert!(
         matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
@@ -468,7 +468,7 @@ fn a_stamped_command_losing_every_race_stops_at_the_race_rerun_cap() {
         ..OnRetryable::default()
     };
     let failure = kernel(&registry, &waits, retry)
-        .handle_any(&store, add_item(1), &at(1))
+        .handle_any(&store, add_item(1), at(1))
         .ready()
         .expect_err("given up at the cap");
     assert_eq!(orders.seen(), [3, 4, 5], "each run against a newer head");
@@ -487,7 +487,7 @@ fn the_race_rerun_cap_is_ten_runs_by_default() {
     let registry = Arc::new(registry_of(orders));
     let waits = Arc::new(Waits::default());
     let failure = kernel(&registry, &waits, OnRetryable::default())
-        .handle_any(&store, add_item(1), &at(1))
+        .handle_any(&store, add_item(1), at(1))
         .ready()
         .expect_err("given up at the cap");
     assert_eq!(orders.seen().len(), 10);
@@ -513,7 +513,7 @@ fn a_fact_losing_every_race_until_the_cap_is_answered_and_never_dead_lettered() 
         .record_any(
             &store,
             fact(order(), any(SHIPMENT_DISPATCHED), "shipment-1"),
-            &at(1),
+            at(1),
         )
         .ready()
         .err()
@@ -588,7 +588,7 @@ fn a_policy_step_losing_every_race_stops_at_the_cap_and_fails_its_event() {
         .handle_any(
             &store,
             command(cover("bell", 1), any("/toy.bell.v1.Ring")),
-            &at(1),
+            at(1),
         )
         .ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
@@ -633,7 +633,7 @@ fn a_race_lost_and_run_again_is_logged_at_warn() {
     let logged = crate::testing::Logged::new();
     let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {
         kernel(&registry, &waits, OnRetryable::default())
-            .handle_any(&store, add_item(1), &at(1))
+            .handle_any(&store, add_item(1), at(1))
             .ready()
     });
     assert!(handled.is_ok(), "{:?}", handled.err());
@@ -663,7 +663,7 @@ fn a_race_given_up_at_the_cap_is_logged_at_error() {
     let logged = crate::testing::Logged::new();
     let failed = tracing::dispatcher::with_default(&logged.dispatch(), || {
         kernel(&registry, &waits, retry)
-            .handle_any(&store, add_item(1), &at(1))
+            .handle_any(&store, add_item(1), at(1))
             .ready()
     });
     assert!(failed.is_err(), "given up at the cap");

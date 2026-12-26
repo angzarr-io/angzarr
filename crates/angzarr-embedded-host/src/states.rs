@@ -5,8 +5,8 @@
 
 use std::convert::Infallible;
 
-use angzarr_embedded::v1::Cover;
-use angzarr_embedded::{Aggregate, Answer, Failure, Folded, KernelError, Payload, Sampled, Stream};
+use angzarr_embedded::v1::{Cover, Uuid};
+use angzarr_embedded::{Aggregate, Answer, Failure, Folded, KernelError, Payload, Stream};
 
 use crate::app::{unopened, App};
 use crate::spawn::off_worker;
@@ -28,7 +28,7 @@ impl<R: Stores> App<R> {
         off_worker(self.may_block, call).await
     }
 
-    /// A command shaped from the state of the `D` stream `stream` in the
+    /// The command `command_id`, shaped from the state of the `D` stream `stream` in the
     /// store of `key`, sent at the head it was shaped from: `shape` is
     /// handed the state and answers the payload to send, if any, and a value
     /// that comes back beside the answer (`None`: nothing was sent). When
@@ -38,11 +38,12 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         stream: &Cover,
-        sampled: &Sampled,
+        command_id: Uuid,
         shape: impl FnMut(&D::State) -> (Option<P>, T),
     ) -> Result<(Option<Answer>, T), Failure<Infallible>> {
         let open = self.open_in(key).await.map_err(unopened)?;
-        let call = (open.kernel).handle_shaped::<D, _, P, T>(&*open.store, stream, sampled, shape);
+        let (store, now) = (&*open.store, self.now());
+        let call = (open.kernel).handle_shaped::<D, _, P, T>(store, stream, command_id, now, shape);
         off_worker(self.may_block, call).await
     }
 
@@ -73,10 +74,10 @@ impl<R: Stores<Key = ()>> App<R> {
     pub async fn handle_shaped<D: Aggregate, P: Payload, T>(
         &self,
         stream: &Cover,
-        sampled: &Sampled,
+        command_id: Uuid,
         shape: impl FnMut(&D::State) -> (Option<P>, T),
     ) -> Result<(Option<Answer>, T), Failure<Infallible>> {
-        self.handle_shaped_in::<D, P, T>(&(), stream, sampled, shape)
+        self.handle_shaped_in::<D, P, T>(&(), stream, command_id, shape)
             .await
     }
 

@@ -5,6 +5,7 @@
 use std::convert::Infallible;
 
 use angzarr_proto::v1::{Cover, DeliveryOutcome, EventBook};
+use angzarr_proto::Any;
 
 use super::aggregate::Aggregate;
 use super::coordinator::History;
@@ -16,13 +17,14 @@ use super::stream::{Envelope, Stream};
 /// What a command's handling answers (decision 14.124): accepted, with
 /// what its acceptance came to (`A`: a [`Handled`], or a SIMPLE call's
 /// [`HandledSync`](super::HandledSync)), or refused with one of its typed
-/// refusals. A status is no answer: it is the call's [`Failure`].
-pub enum Answer<A = Handled> {
+/// refusals, packed, or as the type `R` that a generated client reads it as.
+/// A status is no answer: it is the call's [`Failure`].
+pub enum Answer<A = Handled, R = Rejected> {
     Accepted(A),
-    Refused(Rejected),
+    Refused(R),
 }
 
-impl<A> std::fmt::Debug for Answer<A> {
+impl<A, R: std::fmt::Debug> std::fmt::Debug for Answer<A, R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Answer::Accepted(_) => f.write_str("Accepted(..)"),
@@ -31,7 +33,7 @@ impl<A> std::fmt::Debug for Answer<A> {
     }
 }
 
-impl<A> Answer<A> {
+impl<A, R> Answer<A, R> {
     /// The acceptance, if the command was accepted.
     pub fn accepted(self) -> Option<A> {
         match self {
@@ -41,7 +43,7 @@ impl<A> Answer<A> {
     }
 
     /// The refusal, if the command was refused.
-    pub fn refused(&self) -> Option<&Rejected> {
+    pub fn refused(&self) -> Option<&R> {
         match self {
             Answer::Accepted(_) => None,
             Answer::Refused(rejected) => Some(rejected),
@@ -69,15 +71,17 @@ pub(crate) fn answer<A>(
 pub(crate) fn recorded<A>(outcome: Result<A, Failure<Rejected>>) -> Result<A, Failure<Infallible>> {
     match outcome {
         Ok(accepted) => Ok(accepted),
-        Err(Failure::Rejected(rejected)) => Err(Failure::Kernel(undeclared(&rejected))),
+        Err(Failure::Rejected(rejected)) => {
+            Err(Failure::Kernel(undeclared(rejected.refusal_object())))
+        }
         Err(failure) => Err(unrefused(failure)),
     }
 }
 
-/// `rejected`, a refusal a fact was answered: a bug, for a fact cannot be
-/// refused.
-pub(crate) fn undeclared(rejected: &Rejected) -> KernelError {
-    let refusal = super::payload::type_name(&rejected.refusal_object().type_url);
+/// `refusal`, of a type that was not declared for what it answers: a bug. A fact
+/// declares none, for it cannot be refused.
+pub(crate) fn undeclared(refusal: &Any) -> KernelError {
+    let refusal = super::payload::type_name(&refusal.type_url);
     KernelError::Router(route::spec_coded(
         angzarr_proto::v1::AngzarrReason::UndeclaredRefusal,
         [(

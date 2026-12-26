@@ -178,7 +178,7 @@ fn through_projector(
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let answered = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     assert!(
         answered.is_ok(),
@@ -326,7 +326,7 @@ fn through_policy(
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let answered = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     assert!(
         answered.is_ok(),
@@ -526,7 +526,7 @@ fn a_policys_fact_its_destination_crashes_on_leaves_its_event_unhandled() {
     let trigger = crate::toys::slice(&store, &account).next_sequence;
     let (waits, reports) = (Arc::new(Waits::default()), Reports::new());
     let handled = served(&registry, &waits, two_retries(), &reports)
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     assert!(handled.is_ok(), "the call answers its commit: {handled:?}");
     let failed = reports.of("negative-payment");
@@ -613,7 +613,7 @@ fn a_policys_fact_its_unreachable_destination_fails_leaves_its_event_unhandled()
         .handle::<Account, _>(
             &store,
             command(account.clone(), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready();
     assert_eq!(waits.waited().len(), 2, "retried");
@@ -684,7 +684,7 @@ fn against_ledger_answering(
     opened(&store, &Arc::new(self::registry()), 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let answered = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     assert!(
         answered.is_ok(),
@@ -834,7 +834,7 @@ fn through_refusal(
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let _answered = kernel
-        .handle::<Account, _>(&store, deposit(3, crate::toys::LEDGER_LIMIT + 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, crate::toys::LEDGER_LIMIT + 1), at(30))
         .ready();
     let answered = refusals_answered(&store);
     (
@@ -934,7 +934,7 @@ async fn against_a_store_failing(error: crate::StoreError) -> MidStep {
     faults.extend(std::iter::repeat_n(Fault::Error(error), 16));
     store.fail(faults);
     let answered = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .await;
     assert!(
         answered.is_ok(),

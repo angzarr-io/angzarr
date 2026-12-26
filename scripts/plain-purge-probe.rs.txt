@@ -34,7 +34,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     log, Any, CommandBookExt as _, DeadLetterStore as _, EventStore, Failure, Kernel, KernelError,
-    PositionKey, PositionStore as _, Purge, Registry, Sampled, Settings, SnapshotStore, StoreError,
+    PositionKey, PositionStore as _, Purge, Registry, Settings, SnapshotStore, StoreError,
     StreamRef, Timestamp, Write,
 };
 use angzarr_embedded_host::{App, TokioSpawn};
@@ -127,10 +127,7 @@ async fn surfaces(
         Err(Failure::Kernel(KernelError::Store(StoreError::PurgeNotEnabled))) => None,
         other => Some(format!("{other:?}")),
     };
-    let sampled = Sampled {
-        now: at(9),
-        command_id: angzarr_embedded::v1::Uuid::from_bytes([0x0e; 16]),
-    };
+    let id = angzarr_embedded::v1::Uuid::from_bytes([0x0e; 16]);
     let cover = |n: u8| -> Cover { stream(n).to_cover() };
     let store = app.store();
     let direct = match Purge::purge(store, stream(1), HEAD, &Default::default()).await {
@@ -139,9 +136,9 @@ async fn surfaces(
     };
     // A kernel of its own, as a host builds one: the App hands none out.
     let kernel = Kernel::new(Settings::new(Registry::new()));
-    let kernel = refused(kernel.purge(store, stream(2), HEAD, &sampled).await);
-    let one = refused(app.purge(&cover(3), HEAD, &sampled).await);
-    let keyed = refused(app.purge_in(&(), &cover(4), HEAD, &sampled).await);
+    let kernel = refused(kernel.purge(store, stream(2), HEAD, &id, at(9)).await);
+    let one = refused(app.purge(&cover(3), HEAD, &id).await);
+    let keyed = refused(app.purge_in(&(), &cover(4), HEAD, &id).await);
     let requested = match app.delete_stream(&(), &request(5)).await {
         Err(error) if error.key == "ANGZARR_REASON_PURGE_NOT_ENABLED" => None,
         other => Some(format!("{other:?}")),
@@ -299,12 +296,9 @@ async fn policys_delete(app: &App<Arc<SqliteStore>>, was: Held) -> Result<Vec<St
         type_url: "/probe.v1.Happen".to_string(),
         value: Default::default(),
     };
-    let sampled = Sampled {
-        now: at(9),
-        command_id: angzarr_embedded::v1::Uuid::from_bytes([0x10; 16]),
-    };
-    let happened = CommandBook::command(stream(FOLLOWED).to_cover(), happen);
-    app.handle(happened, &sampled).await.map_err(text)?;
+    let id = angzarr_embedded::v1::Uuid::from_bytes([0x10; 16]);
+    let happened = CommandBook::command(stream(FOLLOWED).to_cover(), happen).with_id(id);
+    app.handle(happened).await.map_err(text)?;
     let quiet = tokio::time::timeout(std::time::Duration::from_secs(30), app.quiet());
     quiet.await.map_err(text)?;
 

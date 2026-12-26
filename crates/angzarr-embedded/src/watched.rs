@@ -37,6 +37,7 @@ use futures_channel::oneshot;
 use super::error::{cover_text, KernelError};
 use super::failures::RuntimeMemory;
 use super::handle::Kernel;
+use super::remote::Remote;
 use super::route::{caught, crashes, guarded};
 
 /// The `cause` of `ANGZARR_REASON_HANDLER_UNAVAILABLE` for a call that ran past
@@ -67,11 +68,11 @@ impl Kernel {
         })
     }
 
-    /// What a coordinator elsewhere that has `aggregate` is waited for
-    /// ([`within`]).
-    pub(crate) fn limit_elsewhere(&self, aggregate: &str) -> Option<BoxFuture<'_, ()>> {
-        let limit = self.settings.limit_of(aggregate)?;
-        Some(self.time().sleep(limit))
+    /// What `remote` is waited for ([`within`]): nothing ends it where there is
+    /// no time to measure it.
+    pub(crate) fn limit_elsewhere(&self, remote: &Remote) -> Option<BoxFuture<'_, ()>> {
+        let timed = self.settings.is_timed();
+        timed.then(|| self.time().sleep(remote.limit))
     }
 
     /// Whether `error` says that logic in this process hangs, its own or a

@@ -20,7 +20,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Answer, Failure, HandledSync, KernelError, OnRetryable, PositionKey, PositionStore as _,
-    PublishFailure, Publishes, Registry, StoreError, StreamRef,
+    PublishFailure, Publishes, Registry, Remote, StoreError, StreamRef,
 };
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_proto_transport_distributed::v1 as wire;
@@ -31,7 +31,6 @@ use super::door_tests::{
     MEET, STOPPED,
 };
 use super::tests::fixtures::{book, cover, descriptor};
-use super::tests::sampled;
 use super::App;
 use crate::clock::ManualClock;
 use crate::counted::Living;
@@ -90,7 +89,7 @@ where
 {
     let app = Arc::clone(app);
     let views: Vec<String> = views.iter().map(|view| view.to_string()).collect();
-    async move { app.handle_sync(order(n), &views, &sampled(1)).await }
+    async move { app.handle_sync(order(n), &views).await }
 }
 
 /// [`waiting`], on a task of its own.
@@ -152,7 +151,7 @@ async fn a_caller_whose_command_is_recorded_is_told_so_by_a_stop() {
             let app = over(Arc::new(MemoryStore::new()), registry, &clock).logic_within(limit);
             let app = Arc::new(app.start().await.expect("the app starts"));
             if again {
-                applied(app.handle(order(1), &sampled(1)).await);
+                applied(app.handle(order(1)).await);
             }
             let mut call = Box::pin(waiting(&app, 1, &["view", "audit"]));
             if again {
@@ -214,8 +213,7 @@ async fn a_caller_whose_command_may_be_recorded_is_not_told_that_the_application
     let app = app.on_retryable(OnRetryable::default()).start().await;
     let app = Arc::new(app.expect("the app starts"));
     store.fail([Fault::LandsThenFails]);
-    let when = sampled(1);
-    let mut call = Box::pin(app.handle(order(1), &when));
+    let mut call = Box::pin(app.handle(order(1)));
     // It waits out the backoff before it looks whether the write landed.
     while store.attempts() == 0 {
         assert!(goes_on(&mut call).await);
@@ -267,11 +265,12 @@ impl wire::StreamAdminService for Silent {
 async fn a_caller_whose_command_is_elsewhere_is_told_that_it_was_not_answered() {
     let clock = ManualClock::new();
     let mut registry = Registry::new();
-    registry.remote("order", Silent, Silent).unwrap();
+    registry
+        .remote("order", Remote::new(Silent).deletes(Silent))
+        .unwrap();
     let app = over(Arc::new(MemoryStore::new()), registry, &clock).start();
     let app = app.await.expect("the app starts");
-    let when = sampled(1);
-    let mut call = Box::pin(app.handle(order(1), &when));
+    let mut call = Box::pin(app.handle(order(1)));
     assert!(goes_on(&mut call).await);
     app.shutdown(Duration::ZERO).await;
     let told = match call.await {
@@ -315,8 +314,7 @@ async fn a_stop_ends_a_publish_and_the_caller_is_told_that_its_command_is_record
     );
     let app = app.publish_to(Arc::new(Away)).on_retryable(retry).start();
     let app = Arc::new(app.await.expect("the app starts"));
-    let when = sampled(1);
-    let mut call = Box::pin(app.handle(order(1), &when));
+    let mut call = Box::pin(app.handle(order(1)));
     while events(&app, &cover("order", 1)).await == 0 {
         assert!(goes_on(&mut call).await);
     }
@@ -362,8 +360,7 @@ async fn what_a_caller_that_left_recorded_is_published_and_takes_nobodys_place()
         .publish_to(broker.clone())
         .calls_at_once(NonZeroUsize::MIN);
     let app = Arc::new(app.start().await.expect("the app starts"));
-    let when = sampled(1);
-    let mut left = Box::pin(app.handle(order(1), &when));
+    let mut left = Box::pin(app.handle(order(1)));
     while events(&app, &cover("order", 1)).await == 0 {
         assert!(goes_on(&mut left).await);
     }
@@ -399,7 +396,7 @@ async fn a_caller_that_left_keeps_no_place_while_only_the_waiting_is_left() {
     gate.came(1);
     call.abort();
     assert!(call.await.expect_err("dropped").is_cancelled());
-    applied(app.handle(book("order", 2, 2, MEET), &sampled(1)).await);
+    applied(app.handle(book("order", 2, 2, MEET)).await);
     gate.let_go(usize::MAX);
     until_handled(app.store(), "view").await;
 }
@@ -414,7 +411,7 @@ async fn a_stop_given_up_half_way_is_finished_by_the_next() {
     let gate = Arc::<Gate>::default();
     let app = over(Arc::clone(&store), viewed(&[("view", &gate)]), &clock);
     let app = Arc::new(app.start().await.expect("the app starts"));
-    applied(app.handle(order(1), &sampled(1)).await);
+    applied(app.handle(order(1)).await);
     gate.came(1);
     let held = Arc::clone(&writing);
     store.before(At::Write, move |_| held.pass());
@@ -482,8 +479,7 @@ async fn a_stop_waits_for_no_store_that_is_being_opened() {
     let app = over(stores.clone(), gated(&[("order", &open())]), &clock);
     let app = Arc::new(app.start().await.expect("the app starts"));
     // One is opening it; the other waits for the first.
-    let when = sampled(1);
-    let mut first = Box::pin(app.handle(order(1), &when));
+    let mut first = Box::pin(app.handle(order(1)));
     assert!(goes_on(&mut first).await);
     let second = sent(&app, order(2));
     let mut stop = Box::pin(app.shutdown(seconds(10)));
@@ -552,7 +548,7 @@ async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
     };
     let app = over(Arc::clone(&store), registry, &clock).on_retryable(retry);
     let app = Arc::new(app.start().await.expect("the app starts"));
-    applied(app.handle(order(1), &sampled(1)).await);
+    applied(app.handle(order(1)).await);
     let waits = tokio::time::timeout(SAFETY_NET, asked.notified()).await;
     waits.expect("it is asked");
     clock.advance_ending(seconds(30));
@@ -678,8 +674,7 @@ async fn a_destructor_that_panics_reaches_no_caller_whatever_the_limit() {
             (registry.command_handler("order", logic, descriptor("order"))).unwrap();
             let app = over(Arc::new(MemoryStore::new()), registry, &clock).logic_within(limit);
             let app = app.start().await.expect("the app starts");
-            let when = sampled(1);
-            let mut call = Box::pin(app.handle(order(1), &when));
+            let mut call = Box::pin(app.handle(order(1)));
             let decides = async {
                 tokio::select! {
                     biased;
@@ -771,7 +766,7 @@ fn sent_in(
     key: &'static str,
 ) -> tokio::task::JoinHandle<super::door_tests::Answered> {
     let app = Arc::clone(app);
-    tokio::spawn(async move { app.handle_in(&key, order(1), &sampled(1)).await })
+    tokio::spawn(async move { app.handle_in(&key, order(1)).await })
 }
 
 /// Why: a stop waits for no store that is being opened, and a set may have one

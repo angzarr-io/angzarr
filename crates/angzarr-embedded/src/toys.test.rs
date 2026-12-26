@@ -26,7 +26,7 @@ use crate::v1::{
 };
 use crate::{
     ids, pack, Aggregate, Any, Decoder, Misconfigured, Payload, PayloadError, Policy, Registry,
-    Sampled, State, Timestamp, Upcaster,
+    State, Timestamp, Upcaster,
 };
 use crate::{EventStore, ListStreams, PositionKey, PositionStore, Store, StreamRef};
 use angzarr_proto_transport_distributed::v1 as wire;
@@ -159,24 +159,14 @@ pub fn correlation(n: u128) -> Uuid {
     tagged(0x43, n)
 }
 
-/// The command id the application minted at `seconds` (a UUIDv7's
-/// stand-in: the kernel never inspects a version).
-pub fn minted(seconds: i64) -> Uuid {
-    tagged(0x07, seconds as u128)
-}
-
 /// The instant `seconds` after the epoch.
 pub fn instant(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-/// What the application sampled at `seconds`: that instant and the command
-/// id it minted then.
-pub fn at(seconds: i64) -> Sampled {
-    Sampled {
-        now: instant(seconds),
-        command_id: minted(seconds),
-    }
+/// When a call at `seconds` is handled.
+pub fn at(seconds: i64) -> Timestamp {
+    instant(seconds)
 }
 
 // ---------------------------------------------------------------- books
@@ -198,7 +188,15 @@ pub fn cover_in(aggregate: &str, n: u128, edition: &str) -> Cover {
     }
 }
 
-/// A client's command to `cover`, with no ids and no expected sequence.
+/// An id that no other command of these tests has.
+pub fn another_id() -> Uuid {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let last = LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tagged(0x07, u128::from(last))
+}
+
+/// A client's command to `cover`, under an id of its own, with no correlation
+/// and no expected sequence.
 pub fn command(cover: Cover, payload: Any) -> CommandBook {
     CommandBook {
         cover: Some(cover),
@@ -207,6 +205,7 @@ pub fn command(cover: Cover, payload: Any) -> CommandBook {
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(another_id()),
             ..CommandPage::default()
         }),
     }
@@ -1777,7 +1776,7 @@ pub fn handle<D: Aggregate>(
     store: &impl Fed,
     registry: &Arc<Registry>,
     book: CommandBook,
-    sampled: &Sampled,
+    sampled: Timestamp,
 ) -> Result<crate::Answer, crate::Failure<Infallible>> {
     let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let kernel = crate::testing::Attended::new(kernel);
@@ -1802,7 +1801,7 @@ pub fn record<D: Aggregate>(
     store: &impl Fed,
     registry: &Arc<Registry>,
     book: ReferenceBook,
-    sampled: &Sampled,
+    sampled: Timestamp,
 ) -> Result<crate::Handled, crate::Failure<Infallible>> {
     let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let kernel = crate::testing::Attended::new(kernel);
@@ -1980,7 +1979,7 @@ pub fn opened_by(kernel: &crate::testing::Attended, store: &impl Fed, n: u128, c
     for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(cents))] {
         let book = command(cover("account", n), cmd.into_any()).id(id);
         let sampled = at(9 + id as i64);
-        let handled = kernel.handle::<Account, _>(store, book, &sampled);
+        let handled = kernel.handle::<Account, _>(store, book, sampled);
         handled.ready().unwrap();
     }
 }

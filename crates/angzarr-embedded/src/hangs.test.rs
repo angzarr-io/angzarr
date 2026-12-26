@@ -137,7 +137,7 @@ impl World {
             };
             let when = at(n as i64);
             let book = crate::toys::command(stream.clone(), payload.into_any());
-            let handled = self.kernel.handle::<Account, _>(&*self.store, book, &when);
+            let handled = self.kernel.handle::<Account, _>(&*self.store, book, when);
             crate::toys::accepted(handled.await.expect("handled"));
         }
     }
