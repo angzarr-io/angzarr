@@ -55,6 +55,9 @@
 //!     aggregate subscription is sent only the streams the caller may follow,
 //!     asked again before each book, and one to a stream the caller may follow
 //!     no longer ends PERMISSION_DENIED.
+//!   - The server's stop ends every subscription, UNAVAILABLE
+//!     `ANGZARR_REASON_COMPONENT_STOPPED` naming its aggregate, as a call is
+//!     then refused: a stop waits for none.
 //!   - Each subscriber's server-side buffer holds at most [`Follow::buffer`]
 //!     books, bounded in number and not in size (one is up to 3 MiB, or a
 //!     single larger event), beside one read of up to 1000 events; when it is

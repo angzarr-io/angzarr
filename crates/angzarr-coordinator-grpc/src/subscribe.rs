@@ -20,14 +20,14 @@ use std::time::Duration;
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
 use angzarr_ports::{BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Time, Touched};
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, subscribe_response, AggregateFrom, Connected, DistributedReason,
     SubscribeRequest, SubscribeResponse,
 };
 use angzarr_reads::{Invalid, Query, ReadError, ReadPorts, Select};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
 use tonic::{Request, Response, Status};
 
@@ -145,6 +145,14 @@ enum Target {
 }
 
 impl Target {
+    /// Its aggregate's name.
+    fn aggregate_name(&self) -> &str {
+        match self {
+            Target::Stream(named) => &named.aggregate,
+            Target::Aggregate(aggregate) => aggregate,
+        }
+    }
+
     /// An `AggregateFrom`'s: its aggregate (required).
     fn aggregate(from: AggregateFrom) -> Result<Target, Invalid> {
         if from.aggregate.is_empty() {
@@ -227,6 +235,19 @@ impl Refusal for TooSlow {
         let reason = DistributedReason::SubscriberTooSlow;
         CodedError::surfaced(reason.as_str_name(), reason.surface(), [])
     }
+}
+
+/// The server that serves the subscription stops: a subscription to `aggregate`
+/// ends as a call to it is then refused.
+async fn stopped(stop: Option<watch::Receiver<bool>>, aggregate: &str) -> Ending {
+    let Some(mut stop) = stop else {
+        return std::future::pending().await;
+    };
+    // A server that is gone, its sender with it, has stopped too.
+    let _ = stop.wait_for(|stopped| *stopped).await;
+    let component = (reason_args::COMPONENT.to_string(), aggregate.to_string());
+    let stopped = CodedError::spec(AngzarrReason::ComponentStopped, [component]);
+    Ending::told(&stopped)
 }
 
 /// The channel to one subscriber: its books, up to the follow's buffer,
@@ -396,14 +417,16 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
 
 /// The served half, until the subscription ends, whatever it waits for then:
 /// each ending but the subscriber's leaving is told as the stream's last
-/// item. A subscription beyond the arrival's reach (`followed` is none) is
-/// an absent stream that never grows.
+/// item. A subscription beyond the arrival's reach (it has no commits) is
+/// an absent stream that never grows. Once `stop` fires it is over, and what
+/// waited to be sent is not.
 async fn serve<C: Sync, R: Follows, G: Gate>(
     session: Session<'_, C, R, G>,
     reads: &R,
-    followed: Option<(Target, Follower)>,
+    (target, commits): (Target, Option<Follower>),
     revalidate: Duration,
     subscriber: Subscriber,
+    stop: Option<watch::Receiver<bool>>,
 ) {
     let serving = Serving {
         session,
@@ -411,8 +434,8 @@ async fn serve<C: Sync, R: Follows, G: Gate>(
         subscriber: &subscriber,
     };
     let sent = async {
-        match followed {
-            Some((target, commits)) => serving.follow(&target, commits).await,
+        match commits {
+            Some(commits) => serving.follow(&target, commits).await,
             None => std::future::pending().await,
         }
     };
@@ -420,6 +443,7 @@ async fn serve<C: Sync, R: Follows, G: Gate>(
         biased;
         () = subscriber.tx.closed() => Ending::Gone,
         ending = serving.revoked(revalidate) => ending,
+        ending = stopped(stop, target.aggregate_name()) => ending,
         ending = sent => ending,
     };
     if let Ending::Told(status) = ending {
@@ -434,7 +458,7 @@ fn spawn_serve<C, R, G>(
     edge: &Edge<C, R, G>,
     arrival: angzarr_coordinator::Arrival,
     principal: angzarr_coordinator::Principal<G::Identity>,
-    followed: Option<(Target, Follower)>,
+    followed: (Target, Option<Follower>),
     subscriber: Subscriber,
 ) where
     C: Send + Sync + 'static,
@@ -444,6 +468,7 @@ fn spawn_serve<C, R, G>(
 {
     let coordinator = Arc::clone(&edge.coordinator);
     let revalidate = edge.follow.revalidate;
+    let stop = edge.stop.clone();
     edge.spawn.spawn(Box::pin(async move {
         let session = coordinator.open_as(arrival, principal);
         serve(
@@ -452,6 +477,7 @@ fn spawn_serve<C, R, G>(
             followed,
             revalidate,
             subscriber,
+            stop,
         )
         .await;
     }));
@@ -490,19 +516,17 @@ where
         // it is sent only those the caller may follow, and those it is not are
         // no refusal (nothing is audited).
         let may = session.may_read(ReadOp::Subscribe, target.named());
-        let followed = if may.map_err(|refused| status_of(&refused))? {
+        let commits = may.map_err(|refused| status_of(&refused))?.then(|| {
             let commits = self.coordinator.reads().follow();
             let named = target.clone();
-            Some((target, commits.only(move |written| named.holds(written))))
-        } else {
-            None
-        };
+            commits.only(move |written| named.holds(written))
+        });
         let (subscriber, rx) = Subscriber::channel(self.follow, Arc::clone(&self.time));
         spawn_serve(
             self,
             presented.arrival,
             session.into_principal(),
-            followed,
+            (target, commits),
             subscriber,
         );
         let connected = subscribe_response::What::Connected(Connected {});

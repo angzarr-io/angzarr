@@ -25,6 +25,10 @@ pub struct Edge<C, R, G: Gate> {
     /// How a subscription follows its streams.
     #[cfg(feature = "subscribe")]
     pub(crate) follow: crate::Follow,
+    /// The stop of the server that serves its subscriptions, once it is added to
+    /// one.
+    #[cfg(feature = "subscribe")]
+    pub(crate) stop: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl<C, R, G: Gate> Edge<C, R, G> {
@@ -47,6 +51,8 @@ impl<C, R, G: Gate> Edge<C, R, G> {
             time,
             #[cfg(feature = "subscribe")]
             follow: crate::Follow::DEFAULT,
+            #[cfg(feature = "subscribe")]
+            stop: None,
         }
     }
 
@@ -107,6 +113,8 @@ impl<C, R, G: Gate> Clone for Edge<C, R, G> {
             time: Arc::clone(&self.time),
             #[cfg(feature = "subscribe")]
             follow: self.follow,
+            #[cfg(feature = "subscribe")]
+            stop: self.stop.clone(),
         }
     }
 }
@@ -115,8 +123,9 @@ impl<C, R, G: Gate> Clone for Edge<C, R, G> {
 impl crate::Server {
     /// Serve `edge` as the event-stream service (`Subscribe`), on every
     /// listener: beside [`add_edge`](crate::Server::add_edge), for a read
-    /// half that can be followed.
-    pub fn add_event_stream<C, R, G>(self, edge: Edge<C, R, G>) -> crate::Server
+    /// half that can be followed. The server's stop ends every subscription, and
+    /// tells its subscriber so.
+    pub fn add_event_stream<C, R, G>(self, mut edge: Edge<C, R, G>) -> crate::Server
     where
         C: Send + Sync + 'static,
         R: crate::Follows + 'static,
@@ -124,6 +133,7 @@ impl crate::Server {
         G::Identity: 'static,
     {
         use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamServiceServer;
+        edge.stop = Some(self.stop.subscribe());
         self.add_service(EventStreamServiceServer::new(edge))
     }
 }

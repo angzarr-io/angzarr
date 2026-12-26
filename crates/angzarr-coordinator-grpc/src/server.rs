@@ -405,6 +405,9 @@ pub struct Server {
     time: Arc<dyn Time>,
     /// The runtime's conditions, when given ([`Server::runtime`]).
     runtime: Option<RuntimeConditions>,
+    /// The server's stop ([`Running::stop`]): what serves for as long as the
+    /// server does ends by it.
+    pub(crate) stop: watch::Sender<bool>,
 }
 
 impl Server {
@@ -424,6 +427,7 @@ impl Server {
             spawn,
             time,
             runtime: None,
+            stop: watch::Sender::new(false),
         }
     }
 
@@ -479,7 +483,6 @@ impl Server {
         let served = crate::runtime::Served::new(self.health.clone(), conditions.clone());
         served.set().await;
         let routes = self.routes.prepare();
-        let (stop, _) = watch::channel(false);
         let mut running = Running {
             bound: Bound {
                 endpoints: Vec::new(),
@@ -487,7 +490,7 @@ impl Server {
             health: self.health,
             conditions,
             served,
-            stop,
+            stop: self.stop,
             severance: Severance::new(),
             spawn: self.spawn,
             time: self.time,
