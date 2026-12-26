@@ -29,7 +29,7 @@ use crate::{BoxFuture, MaybeSend, MaybeSync};
 ///
 /// ```
 /// use std::time::{Duration, Instant, SystemTime};
-/// use angzarr_ports::{time::hasher_draw, BoxFuture, Time, UnixTime};
+/// use angzarr_ports::{jitter::hasher_draw, BoxFuture, Time, UnixTime};
 /// # mod runtime {
 /// #     pub fn timer(_: std::time::Duration) -> std::future::Ready<()> { std::future::ready(()) }
 /// # }
