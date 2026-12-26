@@ -13,8 +13,9 @@ fn files(entries: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
         .collect()
 }
 
-fn known(names: &[&str]) -> BTreeSet<String> {
-    names.iter().map(|s| s.to_string()).collect()
+fn known(names: &[&str]) -> BTreeMap<String, String> {
+    let own = |name: &&str| (name.to_string(), name.to_string());
+    names.iter().map(own).collect()
 }
 
 /// Scans one library crate `app` (src/lib.rs) whose code may name `deps`.
@@ -22,7 +23,7 @@ fn scan_lib(entries: &[(&str, &str)], deps: &[&str]) -> (Model, Vec<String>) {
     let mut s = Scanner::in_memory(PathBuf::from(WS), files(entries));
     s.add_workspace_crate("app");
     let mut k = known(deps);
-    k.insert("app".into());
+    k.extend(known(&["app"]));
     s.add_target("app", &Path::new(WS).join("src/lib.rs"), Scope::Lib, &k)
         .unwrap();
     s.finish()

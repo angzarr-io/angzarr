@@ -701,6 +701,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syn 2.0.119",
+ "test-dir",
  "toml 0.8.23",
 ]
 
