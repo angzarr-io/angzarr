@@ -88,7 +88,7 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
 /// (STORE-FAIL-001, STORE-FAIL-002).
 const PENDING_STORE_ALERTS: Tag = Tag {
     name: "pending_store_alerts",
-    why: "not as worded: the alert of a damaged store names its failure, not which store it is nor that a repair is needed (angzarr_embedded::log::store_damaged is told neither); a condition is not told which store it is of (RuntimeConditions::set in angzarr-ports takes no store, so RuntimeFailure.store is empty); C-2107 waits for a runner of an application with a store for each aggregate",
+    why: "not as worded: the alert of a damaged store names its failure, not which store it is nor that a repair is needed (angzarr_embedded::log::store_damaged is told neither); a condition is not told which store it is of (RuntimeConditions::set in angzarr-ports takes no store, so RuntimeFailure.store is empty); C-2107: a full disk is met by the first write to it, and a start writes nothing, so nobody is alerted until something is sent",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -362,7 +362,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2308#3", PENDING_COMMAND_BUS),
     ("C-2308#4", PENDING_COMMAND_BUS),
     ("C-2106#4", UNBOUND_STORE_GIVEN),
-    ("C-2107", PENDING_STORE_ALERTS),
+    ("C-2107#1", PENDING_STORE_ALERTS),
+    ("C-2107#2", PARKED),
+    ("C-2107#3", PARKED),
+    ("C-2107#4", PARKED),
+    ("C-2107#5", PARKED),
     ("C-2108", PENDING_STORE_REASONS),
     // catch_up.feature
     ("C-1215#2", UNBOUND_HANDLER_KIND),
@@ -585,7 +589,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1934", PENDING_SCHEDULER),
     // state_building.feature
     // store_failure.feature
-    ("C-1187", PENDING_STORE_ALERTS),
+    ("C-1187#1", PENDING_STORE_ALERTS),
+    ("C-1187#2", PARKED),
     ("C-1191#1", PENDING_STORE_ALERTS),
     ("C-1192", PENDING_STORE_ALERTS),
     // store_keeping.feature
