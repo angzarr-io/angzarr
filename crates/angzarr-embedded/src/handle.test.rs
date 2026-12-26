@@ -58,7 +58,7 @@ fn produced_cause(
 }
 
 fn deposit(n: u128, cents: i64) -> CommandBook {
-    command(cover("account", 1), AccountCmd::Deposit(cents).to_any()).id(n)
+    command(cover("account", 1), AccountCmd::Deposit(cents).into_any()).id(n)
 }
 
 fn ledger_cover() -> crate::v1::Cover {
@@ -232,7 +232,7 @@ impl crate::Policy for Deeper {
         let root = ids::compute_root("ledger", &cents.to_string()).unwrap();
         Ok(Some(
             crate::markup::Commands::<Ledger>::none()
-                .send(root, &record)
+                .send(root, record)
                 .into_outputs(),
         ))
     }
@@ -336,8 +336,8 @@ fn an_input_that_names_an_edition_is_refused_and_records_nothing() {
     let kernel = Kernel::new(Settings::new(Arc::new(registry())));
     let store = MemoryStore::new();
     let stream = cover_in("account", 1, "what-if");
-    let open = command(stream.clone(), AccountCmd::Open.to_any());
-    let payment = crate::toys::AccountFact::PaymentReceived(5).to_any();
+    let open = command(stream.clone(), AccountCmd::Open.into_any());
+    let payment = crate::toys::AccountFact::PaymentReceived(5).into_any();
     let paid = crate::toys::fact(stream, payment, "pi_1");
     let refused = [
         kernel
@@ -423,7 +423,7 @@ fn a_book_for_another_aggregate_is_refused() {
     let failure = kernel
         .handle::<Ledger, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready()
@@ -821,7 +821,7 @@ fn a_duplicate_runs_no_projector_and_commits_nothing() {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &Arc::new(crate::toys::registry()), 1, 0);
-    let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     let handled = kernel
         .handle::<Account, _>(&store, open, &at(30))
         .ready()
@@ -882,7 +882,7 @@ impl crate::Policy for DepositsOnly {
         };
         Ok(Some(
             crate::markup::Commands::<Ledger>::none()
-                .send(ledger_root(), &record)
+                .send(ledger_root(), record)
                 .into_outputs(),
         ))
     }
@@ -958,9 +958,9 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     for book in [
-        command(cover("account", 1), AccountCmd::Open.to_any()).id(1),
+        command(cover("account", 1), AccountCmd::Open.into_any()).id(1),
         deposit(2, 5),
-        command(cover("account", 1), AccountCmd::Withdraw(2).to_any()).id(3),
+        command(cover("account", 1), AccountCmd::Withdraw(2).into_any()).id(3),
         deposit(4, 7),
     ] {
         kernel
@@ -1024,7 +1024,7 @@ fn unroutable_policy_command() -> MemoryStore {
     let failure = kernel
         .handle::<Account, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready();
@@ -1198,7 +1198,7 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
     let registry = Arc::new(registry);
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = Recording::default();
-    let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     for (book, second) in [(open, 30), (deposit(2, 5), 31)] {
         kernel
             .handle::<Account, _>(&store, book, &at(second))
@@ -1386,7 +1386,7 @@ impl crate::Policy for SweepNine {
         let root = cover("account", 9).root.unwrap();
         Ok(Some(
             crate::markup::Commands::<Account>::none()
-                .send(root, &AccountCmd::Sweep)
+                .send(root, AccountCmd::Sweep)
                 .into_outputs(),
         ))
     }
@@ -1411,7 +1411,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
         Settings::new(registry.clone()).snapshot_policy(crate::toys::each_write()),
     ));
     let store = Recording::default();
-    let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     kernel
         .handle::<Account, _>(&store, open, &at(30))
         .ready()
@@ -1478,7 +1478,9 @@ impl crate::Policy for AnsweringBookkeeping {
         refused: &crate::Refused,
     ) -> Result<Option<crate::Any>, crate::markup::Bug> {
         self.0.lock().unwrap().push(refused.clone());
-        Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any()))
+        Ok(Some(
+            crate::toys::AccountFact::PaymentReceived(0).into_any(),
+        ))
     }
 }
 
@@ -1956,7 +1958,7 @@ fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
     let failure = kernel
         .handle::<Account, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready()
@@ -2314,7 +2316,7 @@ fn unchecked_refusal(answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>) -> R
         .told(reports.told())
         .handle::<Account, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready()
@@ -2489,7 +2491,7 @@ fn a_policy_commands_the_stream_that_triggered_it() {
             // The opening alone, or each deposit would answer the last.
             let opened = source.pages.iter().any(|page| page.plain_sequence() == 0);
             let root = source.cover.as_ref().and_then(|cover| cover.root.clone());
-            let deposit = AccountCmd::Deposit(5).to_any();
+            let deposit = AccountCmd::Deposit(5).into_any();
             match opened {
                 true => vec![crate::angzarr_router::policy::command(root, deposit)],
                 false => Vec::new(),
@@ -2498,7 +2500,7 @@ fn a_policy_commands_the_stream_that_triggered_it() {
         .unwrap();
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let open = command(cover("account", 1), AccountCmd::Open.to_any());
+    let open = command(cover("account", 1), AccountCmd::Open.into_any());
     crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
         .handle::<Account, _>(&store, open, &at(30))
         .ready()
@@ -2526,7 +2528,7 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
         .unwrap();
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let open = command(cover("account", 1), AccountCmd::Open.to_any()).correlated(5);
+    let open = command(cover("account", 1), AccountCmd::Open.into_any()).correlated(5);
     crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
         .handle::<Account, _>(&store, open, &at(30))
         .ready()
@@ -2562,7 +2564,7 @@ fn a_fact_of_no_handlers_type() -> (angzarr_bus::Failed, MemoryStore) {
             let fact = crate::outputs::output(
                 "account",
                 crate::toys::root(2),
-                crate::toys::AccountEvent::Opened.to_any(),
+                crate::toys::AccountEvent::Opened.into_any(),
                 true,
             );
             match source.cover.as_ref() == Some(&cover("account", 1)) {
@@ -2580,7 +2582,7 @@ fn a_fact_of_no_handlers_type() -> (angzarr_bus::Failed, MemoryStore) {
     .told(reports.told())
     .handle::<Account, _>(
         &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
+        command(cover("account", 1), AccountCmd::Open.into_any()),
         &at(30),
     )
     .ready();
@@ -2628,12 +2630,12 @@ fn a_bad_fact_before_a_delivered_output_leaves_its_event_unhandled() {
             let bad = crate::outputs::output(
                 "account",
                 crate::toys::root(2),
-                crate::toys::AccountEvent::Opened.to_any(),
+                crate::toys::AccountEvent::Opened.into_any(),
                 true,
             );
             let open = crate::angzarr_router::policy::command(
                 cover("account", 3).root,
-                AccountCmd::Open.to_any(),
+                AccountCmd::Open.into_any(),
             );
             match source.cover.as_ref() == Some(&cover("account", 1)) {
                 true => vec![bad, open],
@@ -2650,7 +2652,7 @@ fn a_bad_fact_before_a_delivered_output_leaves_its_event_unhandled() {
     .told(reports.told())
     .handle::<Account, _>(
         &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
+        command(cover("account", 1), AccountCmd::Open.into_any()),
         &at(30),
     )
     .ready();
@@ -2736,7 +2738,7 @@ fn a_destination_handlers_own_invalid_argument_is_not_the_senders() {
         .told(reports.told())
         .handle::<Account, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready();
@@ -2829,7 +2831,7 @@ fn a_fact_rejected(code: &'static str) -> (MemoryStore, crate::Letter) {
     .told(reports.told())
     .handle::<Account, _>(
         &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
+        command(cover("account", 1), AccountCmd::Open.into_any()),
         &at(30),
     )
     .ready();
@@ -2922,7 +2924,7 @@ fn a_policys_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
     .told(reports.told())
     .handle::<Account, _>(
         &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
+        command(cover("account", 1), AccountCmd::Open.into_any()),
         &at(30),
     )
     .ready();
@@ -2987,7 +2989,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
         Box::pin(async move {
             Ok(cpb::HandleResponse {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                    events: vec![crate::toys::AccountEvent::Opened.to_any()],
+                    events: vec![crate::toys::AccountEvent::Opened.into_any()],
                     state: None,
                 })),
                 rules_version: "v2".to_string(),
@@ -3029,7 +3031,7 @@ fn why_compensated(translated: Translated) -> crate::v1::Diagnostic {
         .told(reports.told())
         .handle::<Account, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready();
@@ -3127,7 +3129,11 @@ fn a_refusal_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
                     }),
                 )]
             },
-            translated: |_| Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any())),
+            translated: |_| {
+                Ok(Some(
+                    crate::toys::AccountFact::PaymentReceived(0).into_any(),
+                ))
+            },
         })
         .unwrap();
     let registry = Arc::new(registry);
@@ -3139,7 +3145,7 @@ fn a_refusal_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
     .told(reports.told())
     .handle::<Account, _>(
         &store,
-        command(cover("account", 1), AccountCmd::Open.to_any()),
+        command(cover("account", 1), AccountCmd::Open.into_any()),
         &at(30),
     )
     .ready();
@@ -3420,7 +3426,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FaultsFirstLedger {
             };
             Ok(cpb::HandleResponse {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                    events: vec![recorded.to_any()],
+                    events: vec![recorded.into_any()],
                     state: None,
                 })),
                 rules_version: "v2".to_string(),
@@ -3470,7 +3476,7 @@ fn first_of_two_outputs_faults() -> MemoryStore {
         .told(reports.told())
         .handle::<Account, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready();

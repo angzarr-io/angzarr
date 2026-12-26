@@ -27,7 +27,8 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
+use angzarr_proto::v1::{event_page, Cover, EventMeta, EventPage, Snapshot};
+use prost::bytes::Bytes;
 use prost::Message;
 use prost_types::Timestamp;
 
@@ -292,7 +293,7 @@ impl Data {
             handler: at.1.clone(),
             handler_kind: failure.handler_kind,
             stream: failure.stream.to_cover(),
-            event: failure.event.clone(),
+            event: as_bytes(failure.event),
             failures: tries,
             first: failure.first.clone(),
             latest: failure.latest.clone(),
@@ -498,6 +499,16 @@ fn covers_of(streams: &BTreeMap<Key, Arc<Log>>, aggregate: &str) -> Vec<Cover> {
 /// it is never shared and never copied but by a backup.
 type Commands = BTreeMap<Key, BTreeMap<Uuid, Vec<usize>>>;
 
+/// `page` as a store has it: its event's bytes, and no object beside them, so
+/// that what is read back is decoded here as from any other store.
+fn as_bytes(page: &EventPage) -> EventPage {
+    let mut page = page.clone();
+    if let Some(event_page::Body::Event(event)) = &mut page.body {
+        event.value = Bytes::from(std::mem::take(&mut event.value)).into();
+    }
+    page
+}
+
 /// What the store's lock guards: the data, and the index of its commands.
 #[derive(Clone, Default)]
 struct State {
@@ -524,7 +535,7 @@ impl State {
             if let Some(id) = cause(page) {
                 by_id.entry(id).or_default().push(log.len());
             }
-            log.push(page.clone());
+            log.push(as_bytes(page));
         }
     }
 
@@ -546,7 +557,7 @@ impl State {
             if let Some(id) = cause(page) {
                 by_id.entry(id).or_default().push(log.len());
             }
-            log.push(page.clone());
+            log.push(as_bytes(page));
         }
     }
 

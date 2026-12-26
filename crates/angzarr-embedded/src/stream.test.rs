@@ -309,7 +309,7 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
     let registry = registry();
     let mut a = Stream::<Account>::new(root(1), None).unwrap();
     let mut b = Stream::<Account>::new(root(2), None).unwrap();
-    let open = |n| command(cover("account", n), AccountCmd::Open.to_any());
+    let open = |n| command(cover("account", n), AccountCmd::Open.into_any());
     a.execute(open(1), &registry, &at(1)).ready().unwrap();
     // Another stream's book, as one at another head, is refused
     // ExpectedSequenceMismatch at this stream's head.
@@ -332,7 +332,7 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
     );
     assert_eq!(
         a.execute(
-            command(cover("ledger", 1), AccountCmd::Open.to_any()),
+            command(cover("ledger", 1), AccountCmd::Open.into_any()),
             &registry,
             &at(2)
         )
@@ -359,7 +359,7 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
             edition: String::new()
         })
     );
-    let deposit = || command(cover("account", 1), AccountCmd::Deposit(4).to_any()).id(9);
+    let deposit = || command(cover("account", 1), AccountCmd::Deposit(4).into_any()).id(9);
     let applied = a.execute(deposit(), &registry, &at(3)).ready().unwrap();
     assert!(matches!(applied, crate::Executed::Applied(e) if e.len() == 1));
     let duplicate = a.execute(deposit(), &registry, &at(4)).ready().unwrap();
@@ -919,7 +919,7 @@ fn a_facts_events_read_back_with_its_origin() {
         &registry,
         crate::toys::fact(
             cover("account", 1),
-            crate::toys::AccountFact::PaymentReceived(3).to_any(),
+            crate::toys::AccountFact::PaymentReceived(3).into_any(),
             "pi_r",
         ),
         &at(5),
@@ -959,7 +959,7 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
     )
     .ready()
     .unwrap();
-    let withdraw = command(cover("account", 1), AccountCmd::Withdraw(149).to_any()).id(9);
+    let withdraw = command(cover("account", 1), AccountCmd::Withdraw(149).into_any()).id(9);
     let executed = stream.execute(withdraw, &registry, &at(9)).ready();
     assert!(executed.is_ok(), "{:?}", executed.err());
     assert_eq!(stream.state().cents, 0, "150, less 149 and the fee");

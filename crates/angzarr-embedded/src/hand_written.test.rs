@@ -289,14 +289,7 @@ pub enum CounterCommand {
 }
 
 impl Payload for CounterCommand {
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        ::angzarr_embedded::Message::new(
-            ::angzarr_embedded::Payload::to_any(self).type_url,
-            self.clone(),
-        )
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             CounterCommand::Bump(command) => markup::pack_message(command),
             CounterCommand::Note(command) => markup::pack_message(command),
@@ -305,10 +298,10 @@ impl Payload for CounterCommand {
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         if let Some(command) = markup::decode_message::<Bump>(any)? {
-            return Ok(CounterCommand::Bump(command));
+            return Ok(CounterCommand::Bump(Arc::unwrap_or_clone(command)));
         }
         if let Some(command) = markup::decode_message::<Note>(any)? {
-            return Ok(CounterCommand::Note(command));
+            return Ok(CounterCommand::Note(Arc::unwrap_or_clone(command)));
         }
         Err(PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -340,14 +333,7 @@ impl From<Noted> for CounterEvent {
 }
 
 impl Payload for CounterEvent {
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        ::angzarr_embedded::Message::new(
-            ::angzarr_embedded::Payload::to_any(self).type_url,
-            self.clone(),
-        )
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             CounterEvent::Bumped(event) => markup::pack_message(event),
             CounterEvent::Noted(event) => markup::pack_message(event),
@@ -356,10 +342,10 @@ impl Payload for CounterEvent {
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         if let Some(event) = markup::decode_message::<Bumped>(any)? {
-            return Ok(CounterEvent::Bumped(event));
+            return Ok(CounterEvent::Bumped(Arc::unwrap_or_clone(event)));
         }
         if let Some(event) = markup::decode_message::<Noted>(any)? {
-            return Ok(CounterEvent::Noted(event));
+            return Ok(CounterEvent::Noted(Arc::unwrap_or_clone(event)));
         }
         Err(PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -386,7 +372,7 @@ pub enum BumpRefuses {
 impl From<BumpRefuses> for TypedRefusal {
     fn from(choice: BumpRefuses) -> TypedRefusal {
         match choice {
-            BumpRefuses::NotPositive(object) => TypedRefusal::of(&object),
+            BumpRefuses::NotPositive(object) => TypedRefusal::of(object),
         }
     }
 }
@@ -666,7 +652,7 @@ fn bump(by: i64) -> CommandBook {
             edition: None,
         }),
         page: Some(CommandPage {
-            payload: Some(markup::pack_message(&Bump { by })),
+            payload: Some(markup::pack_message(Bump { by })),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
@@ -805,11 +791,11 @@ fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
         .expect("typed");
     assert_eq!(
         rejection.object::<NotPositive>(),
-        Some(NotPositive { by: 0 })
+        Some(Arc::new(NotPositive { by: 0 }))
     );
     assert_eq!(
         rejected.refusal::<NotPositive>(),
-        Some(NotPositive { by: 0 })
+        Some(Arc::new(NotPositive { by: 0 }))
     );
 }
 
@@ -817,13 +803,13 @@ fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
 /// functions, and a payload of no type of theirs is unknown, by its type.
 #[test]
 fn hand_written_payloads_round_trip() {
-    let packed = CounterCommand::Bump(Bump { by: 4 }).to_any();
+    let packed = CounterCommand::Bump(Bump { by: 4 }).into_any();
     assert_eq!(packed.type_url, "/toy.counter.v1.Bump");
     assert!(matches!(
         CounterCommand::from_any(&packed),
         Ok(CounterCommand::Bump(Bump { by: 4 }))
     ));
-    let other = markup::pack_message(&Noted);
+    let other = markup::pack_message(Noted);
     assert!(matches!(
         CounterCommand::from_any(&other),
         Err(PayloadError::UnknownType { type_url }) if type_url == "/toy.counter.v1.Noted"
@@ -862,7 +848,7 @@ fn a_policy_targets_a_remote_aggregate_by_its_command_set_alone() {
     let page = delivered[0].page.clone().unwrap_or_default();
     assert_eq!(
         page.payload,
-        Some(markup::pack_message(&Deposit { cents: 300 }))
+        Some(markup::pack_message(Deposit { cents: 300 }))
     );
     let Some(command_page::Provenance::Produced(produced)) = page.provenance else {
         panic!("a policy's command is produced: {page:?}");
@@ -885,8 +871,8 @@ fn an_aggregate_is_its_own_command_target() {
 /// A typed refusal object reads back as its own type, and as no other.
 #[test]
 fn a_typed_refusal_reads_back_as_its_type() {
-    let refusal = markup::TypedRefusal::of(&TooBig { by: 9 });
-    assert_eq!(refusal.object::<TooBig>(), Some(TooBig { by: 9 }));
+    let refusal = markup::TypedRefusal::of(TooBig { by: 9 });
+    assert_eq!(refusal.object::<TooBig>(), Some(Arc::new(TooBig { by: 9 })));
     assert_eq!(refusal.object::<Bump>(), None);
 }
 

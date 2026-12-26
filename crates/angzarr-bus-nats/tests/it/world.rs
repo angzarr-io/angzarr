@@ -25,7 +25,7 @@ use angzarr_bus::event_hub::{
     positions_of, start, Answer, Book, Events, Feed, Handled, Handler, Hub, Notice, Parts,
     StreamKey,
 };
-use angzarr_bus::{Backoff, Codec, CodecError, Message, Page, Publish as _, Scope, Time};
+use angzarr_bus::{Backoff, Publish as _, Scope, Time};
 use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
@@ -92,30 +92,12 @@ fn page(type_url: &str, sequence: u64) -> EventPage {
     }
 }
 
-/// The application's codec: it knows [`NOTED`] alone, whose value is the
-/// event's sequence.
-#[derive(Clone, Copy)]
-pub struct Notes;
-
-impl Codec for Notes {
-    fn decode(&self, any: &Any) -> Result<Message, CodecError> {
-        let value = <[u8; 8]>::try_from(&any.value[..]);
-        match value {
-            Ok(bytes) if any.type_url == NOTED => {
-                Ok(Message::new(NOTED, u64::from_be_bytes(bytes)))
-            }
-            _ => Err(CodecError::Undecodable {
-                type_url: any.type_url.clone(),
-                ext_err_txt: "not a note".to_string(),
-            }),
-        }
-    }
-
-    fn encode(&self, message: &Message) -> Result<Any, CodecError> {
-        Err(CodecError::Unencodable {
-            type_url: message.type_url().to_string(),
-        })
-    }
+/// Whether `page` is a [`NOTED`], whose value is the event's sequence.
+fn is_a_note(page: &EventPage) -> bool {
+    let Some(event_page::Body::Event(event)) = &page.body else {
+        return false;
+    };
+    event.type_url == NOTED && event.value == page.plain_sequence().to_be_bytes()[..]
 }
 
 /// Everything that happened, in order.
@@ -251,7 +233,7 @@ impl World {
         let context = jetstream::context::ContextBuilder::new()
             .timeout(answer)
             .build(client.clone());
-        let transport = NatsTransport::with_context(context, settings, Arc::new(Notes));
+        let transport = NatsTransport::with_context(context, settings);
         transport.ensure_stream().await.expect("the stream");
         World {
             server: Some(server),
@@ -323,9 +305,7 @@ impl World {
         stream: &Cover,
         sequences: std::ops::Range<u64>,
     ) -> Result<(), NatsError> {
-        let pages: Vec<Page> = sequences
-            .map(|sequence| Page::decoded(page(NOTED, sequence), &Notes))
-            .collect();
+        let pages: Vec<EventPage> = sequences.map(|sequence| page(NOTED, sequence)).collect();
         self.transport.publish(stream, &pages).await
     }
 
@@ -408,7 +388,7 @@ impl World {
         let parts = Parts {
             handler: Arc::new(handler),
             positions: positions_of(Arc::clone(&self.store), name),
-            events: Arc::new(Events::new(Arc::clone(&self.store), Arc::new(Notes))),
+            events: Arc::new(Events::new(Arc::clone(&self.store))),
             commits,
             instances: NonZeroUsize::new(4).expect("four"),
             retry: Backoff {
@@ -616,18 +596,14 @@ impl Handler for Noted {
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled> {
         Box::pin(async move {
             let root = root_of(book.stream.cover());
-            let sequences = book.pages.iter().map(Page::plain_sequence).collect();
+            let sequences = book.pages.iter().map(EventPage::plain_sequence).collect();
             (self.seen).send_modify(|seen| seen.books.push((root, sequences)));
             match self.next(root) {
                 Some(Does::GivesUp) => return self.given_up(&book, "target-away").await,
                 Some(Does::Waits(gate)) => drop(gate.await),
                 None => {}
             }
-            let known = |page: &Page| {
-                let event = page.event().and_then(|event| event.downcast_ref::<u64>());
-                event == Some(&page.plain_sequence())
-            };
-            if !book.pages.iter().all(known) {
+            if !book.pages.iter().all(is_a_note) {
                 return self.given_up(&book, "undecodable").await;
             }
             let Some(mark) = book.mark(book.next()) else {

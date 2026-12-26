@@ -1482,7 +1482,7 @@ mod hosted {
         fn publish_committed<'a>(
             &'a self,
             stream: &'a Cover,
-            _pages: &'a [angzarr_embedded::angzarr_bus::Page],
+            _pages: &'a [angzarr_embedded::v1::EventPage],
         ) -> angzarr_embedded::angzarr_ports::BoxFuture<
             'a,
             Result<(), Box<dyn angzarr_embedded::PublishFailure + 'a>>,

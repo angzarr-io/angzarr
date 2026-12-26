@@ -1450,7 +1450,7 @@ re-runs deduplicate in both, with no switch.
   implementing angzarr-ports' `Store` and held to its conformance suite.
   **No commands table.**
 - Per request: build the `CommandBook` (the cover, the command packed with
-  `Payload::to_any`, the client's `command_id` if it sent one, parsed at the
+  `Payload::into_any`, the client's `command_id` if it sent one, parsed at the
   boundary with `Uuid::from_str` and refused 400 otherwise, its correlation
   if any, its expected sequence from an `If-Match`-style header if any);
   sample the instant and mint a UUIDv7 (`uuid` with `v7`, in the server

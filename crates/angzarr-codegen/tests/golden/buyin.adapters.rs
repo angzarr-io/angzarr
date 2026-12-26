@@ -103,28 +103,26 @@ pub mod adapters {
                 }
             }
         }
-        /// A fact's events, packed, in order, each kept in memory for
-        /// the handlers it reaches.
+        /// A fact's events, packed, in order.
         fn capture_held_emits(
             emits: CaptureHeldEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 CaptureHeldEmits::Captured(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 CaptureHeldEmits::Each(all) => {
                     all.into_iter().flat_map(Self::capture_held_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order, each kept in memory for
-        /// the handlers it reaches.
+        /// A fact's events, packed, in order.
         fn refund_captured_emits(
             emits: RefundCapturedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 RefundCapturedEmits::Refunded(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 RefundCapturedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::refund_captured_emits).collect()
@@ -280,42 +278,39 @@ pub mod adapters {
                 .map(|emits| FactEmit::of(Self::record_hold_refused_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
-        /// A fact's events, packed, in order, each kept in memory for
-        /// the handlers it reaches.
+        /// A fact's events, packed, in order.
         fn record_seat_requested_emits(
             emits: RecordSeatRequestedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 RecordSeatRequestedEmits::BuyInStarted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 RecordSeatRequestedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::record_seat_requested_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order, each kept in memory for
-        /// the handlers it reaches.
+        /// A fact's events, packed, in order.
         fn record_held_emits(
             emits: RecordHeldEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 RecordHeldEmits::BuyInHeld(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 RecordHeldEmits::Each(all) => {
                     all.into_iter().flat_map(Self::record_held_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order, each kept in memory for
-        /// the handlers it reaches.
+        /// A fact's events, packed, in order.
         fn record_hold_refused_emits(
             emits: RecordHoldRefusedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 RecordHoldRefusedEmits::BuyInFailed(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 RecordHoldRefusedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::record_hold_refused_emits).collect()
@@ -771,7 +766,7 @@ pub mod adapters {
                 refused,
             )?;
             ::core::result::Result::Ok(
-                compensation.map(|fact| ::angzarr_embedded::markup::pack_message(&fact)),
+                compensation.map(::angzarr_embedded::markup::pack_message),
             )
         }
     }
@@ -890,7 +885,7 @@ pub mod adapters {
                 refused,
             )?;
             ::core::result::Result::Ok(
-                compensation.map(|fact| ::angzarr_embedded::markup::pack_message(&fact)),
+                compensation.map(::angzarr_embedded::markup::pack_message),
             )
         }
     }

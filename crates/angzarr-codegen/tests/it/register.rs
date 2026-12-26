@@ -56,19 +56,13 @@ fn function(source: &str, function: &str) -> (String, Vec<String>) {
 }
 
 /// Each call in `register`'s body: one per component, over its first
-/// implementation, after the registry is handed the application's codec.
+/// implementation.
 fn registrations(source: &str) -> Vec<String> {
-    let (signature, mut stmts) = function(source, "register");
+    let (signature, stmts) = function(source, "register");
     assert_eq!(
         signature,
         "pubfnregister(registry:&mut::angzarr_embedded::Registry)->::core::result::Result<(),::angzarr_embedded::Misconfigured>"
     );
-    assert_eq!(
-        stmts.first().map(String::as_str),
-        Some("registry.codec(codec());"),
-        "the registry reads the store back through the application's codec"
-    );
-    stmts.remove(0);
     stmts
 }
 
@@ -235,9 +229,7 @@ fn compile_denying_warnings(source: &str) -> Result<(), String> {
     };
     crate::common::write(
         dir.join("stub.rs"),
-        "pub struct Registry; pub struct Misconfigured; pub struct MessageCodec; \
-         impl MessageCodec { pub fn new() -> MessageCodec { MessageCodec } } \
-         impl Registry { pub fn codec(&mut self, _: MessageCodec) -> &mut Registry { self } }",
+        "pub struct Registry; pub struct Misconfigured;",
     )
     .unwrap();
     let stub = rustc(&["--crate-name=angzarr_embedded", "stub.rs"]);

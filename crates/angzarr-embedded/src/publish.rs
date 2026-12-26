@@ -16,18 +16,14 @@
 //! nothing: the events are in the store, and a handler reaches them
 //! from it when a later event of their stream arrives, or at a catch-up an
 //! operator triggers.
-//!
-//! The events are published in memory ([`Page`]), each typed as the step
-//! made it: a broker's adapter encodes them inside its port, through the
-//! application's codec.
 
 use angzarr_bus::Publish;
 use angzarr_ports::metrics::Metrics;
-use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, Page, Time};
+use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, Time};
 use coded_diagnostic::Diagnostic;
 
 use crate::handle::OnRetryable;
-use crate::v1::Cover;
+use crate::v1::{Cover, EventPage};
 
 /// A broker's error as [`Publishes`] answers it, erased: its code and args
 /// ([`Diagnostic`]) and its `source` chain ([`std::error::Error`]) kept as
@@ -46,7 +42,7 @@ pub trait Publishes: MaybeSend + MaybeSync {
     fn publish_committed<'a>(
         &'a self,
         stream: &'a Cover,
-        pages: &'a [Page],
+        pages: &'a [EventPage],
     ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>>;
 }
 
@@ -58,7 +54,7 @@ where
     fn publish_committed<'a>(
         &'a self,
         stream: &'a Cover,
-        pages: &'a [Page],
+        pages: &'a [EventPage],
     ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
         Box::pin(async move {
             let published = self.publish(stream, pages).await;
@@ -93,7 +89,7 @@ impl<'k> Publishing<'k> {
     pub(crate) async fn committed<'a>(
         self,
         stream: &'a Cover,
-        pages: &'a [Page],
+        pages: &'a [EventPage],
     ) -> Result<(), GivenUp<'a>>
     where
         'k: 'a,

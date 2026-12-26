@@ -37,7 +37,7 @@
 
 use std::collections::HashMap;
 
-use angzarr_proto::Any;
+use angzarr_proto::{payload, Any};
 
 use crate::cpb;
 use crate::error::{
@@ -442,7 +442,12 @@ impl<S> AggregateDispatch<S> {
         let mut answered = Vec::new();
         let mut step: Step<'_, S> = Box::new(|state| thunk(any, state, ctx));
         loop {
-            let emit = match call_command(|| step(&state))? {
+            let decided = call_command(|| {
+                let emit = step(&state)?;
+                payload::encode(&emit.events);
+                Ok(emit)
+            });
+            let emit = match decided? {
                 Ok(emit) => emit,
                 Err(refusal) => return Ok((Err(refusal), state)),
             };

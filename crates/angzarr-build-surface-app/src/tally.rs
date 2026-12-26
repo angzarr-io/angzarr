@@ -7,9 +7,7 @@
 
 use std::convert::Infallible;
 
-use angzarr_embedded::{
-    Aggregate, Any, Decoder, Message, PageContext, Payload, PayloadError, State, pack,
-};
+use angzarr_embedded::{Aggregate, Any, Decoder, PageContext, Payload, PayloadError, State, pack};
 use angzarr_router::aggregate::{AggregateDispatch, Emit};
 use prost::Name as _;
 
@@ -30,13 +28,8 @@ impl State for TallyState {
 }
 
 impl Payload for Count {
-    fn to_any(&self) -> Any {
-        pack(self)
-    }
-
-    /// The wire value itself, in memory, never encoded.
-    fn to_message(&self) -> Message {
-        Message::new(Count::type_url(), *self)
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -49,13 +42,8 @@ impl Payload for Count {
 }
 
 impl Payload for Counted {
-    fn to_any(&self) -> Any {
-        pack(self)
-    }
-
-    /// The wire value itself, in memory, never encoded.
-    fn to_message(&self) -> Message {
-        Message::new(Counted::type_url(), *self)
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -87,7 +75,7 @@ impl Aggregate for Tally {
 /// The tally's handler, angzarr-router's table: every count counts.
 pub fn handlers(table: AggregateDispatch<TallyState>) -> AggregateDispatch<TallyState> {
     table.on_command(&Count::full_name(), |_, _, _| {
-        Ok(Emit::of([Counted {}.to_any()]))
+        Ok(Emit::of([Counted {}.into_any()]))
     })
 }
 

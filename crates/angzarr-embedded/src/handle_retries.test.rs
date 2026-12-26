@@ -40,7 +40,7 @@ fn served<'k>(
 }
 
 fn deposit(n: u128, cents: i64) -> crate::v1::CommandBook {
-    command(cover("account", 1), AccountCmd::Deposit(cents).to_any()).id(n)
+    command(cover("account", 1), AccountCmd::Deposit(cents).into_any()).id(n)
 }
 
 /// Two retries, 10 ms doubling, no jitter.
@@ -478,7 +478,7 @@ impl angzarr_router::cpb::PolicyService for NegativePayment {
             let outputs = match from_one {
                 true => vec![crate::angzarr_router::policy::fact(
                     cover("account", 2).root,
-                    crate::toys::AccountFact::PaymentReceived(-1).to_any(),
+                    crate::toys::AccountFact::PaymentReceived(-1).into_any(),
                 )],
                 false => Vec::new(),
             };
@@ -612,7 +612,7 @@ fn a_policys_fact_its_unreachable_destination_fails_leaves_its_event_unhandled()
     let _ = served(&registry, &waits, two_retries(), &reports)
         .handle::<Account, _>(
             &store,
-            command(account.clone(), AccountCmd::Open.to_any()),
+            command(account.clone(), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready();
@@ -786,7 +786,9 @@ impl crate::Policy for FlakyAnswering {
                 [],
             ));
         }
-        Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any()))
+        Ok(Some(
+            crate::toys::AccountFact::PaymentReceived(0).into_any(),
+        ))
     }
 }
 

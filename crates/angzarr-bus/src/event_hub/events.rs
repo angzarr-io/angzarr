@@ -3,18 +3,18 @@
 
 use std::sync::Arc;
 
-use angzarr_ports::{tombstone, Codec, EventRead, Page, StoreError};
+use angzarr_ports::{tombstone, EventRead, StoreError};
+use angzarr_proto::payload;
 use angzarr_proto::v1::EventPage;
 
 use super::StreamKey;
-use crate::DecodeOnce;
 
 /// How many events are read at once, and so the most a book holds: one turn
 /// of a stream that is far behind, before the others have theirs.
 pub(super) const PAGE: u64 = 64;
 
-/// The events of a store, each decoded once whichever handler is given it: one
-/// for each store read, shared by its handlers.
+/// The events of a store, as its handlers read them. What one reading brings is
+/// decoded once, by the first who looks at it, for every attempt that is given it.
 ///
 /// The store is the authoritative one of its streams: the file the events were
 /// committed to, or the process that committed them. The hub rests on it. Every
@@ -24,7 +24,6 @@ pub(super) const PAGE: u64 = 64;
 /// the copy has it.
 pub struct Events<S> {
     store: Arc<S>,
-    decoder: DecodeOnce<Arc<dyn Codec>>,
 }
 
 /// What there is of a stream from a handler's position on.
@@ -39,7 +38,7 @@ pub(super) enum Read {
 
 /// Consecutive events of a stream.
 pub(super) struct Pages {
-    pub(super) pages: Vec<Page>,
+    pub(super) pages: Vec<EventPage>,
     /// One past the last of them; none, where they were to begin.
     pub(super) next: u64,
 }
@@ -51,34 +50,19 @@ impl Pages {
         Pages { pages, next }
     }
 
-    fn push(&mut self, page: Page) {
-        self.next = page.plain_sequence() + 1;
-        self.pages.push(page);
-    }
-}
-
-impl<S> Events<S> {
-    /// The events of `store`, decoded by the application's `codec`; one it
-    /// does not decode is carried as its bytes.
-    pub fn new(store: Arc<S>, codec: Arc<dyn Codec>) -> Events<S> {
-        Events {
-            store,
-            decoder: DecodeOnce::new(codec),
-        }
-    }
-}
-
-impl<S> Events<S> {
-    /// The events `came` of `stream`, which run on from `book`, added to it.
-    pub(super) fn add(
-        &self,
-        stream: &StreamKey,
-        book: &mut Pages,
-        came: impl IntoIterator<Item = Page>,
-    ) {
+    /// The events `came`, which run on from these, added to them.
+    pub(super) fn add(&mut self, came: impl IntoIterator<Item = EventPage>) {
         for page in came {
-            book.push(self.decoder.page(stream.cover(), page));
+            self.next = page.plain_sequence() + 1;
+            self.pages.push(page);
         }
+    }
+}
+
+impl<S> Events<S> {
+    /// The events of `store`.
+    pub fn new(store: Arc<S>) -> Events<S> {
+        Events { store }
     }
 }
 
@@ -104,7 +88,7 @@ impl<S: EventRead> Events<S> {
                 let run = run_from(from, read.pages);
                 let run = run.take_while(|page| page.plain_sequence() < cut);
                 let mut book = Pages::from(from);
-                self.add(stream, &mut book, run.map(|page| Page::typed(page, None)));
+                book.add(run.map(payload::shared));
                 return Ok(match book.pages.is_empty() {
                     true => Read::Missing(from),
                     false => Read::Book(book, end),

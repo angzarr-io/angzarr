@@ -433,7 +433,7 @@ async fn a_catch_up_answers_each_stream_before_the_next_is_begun() {
 pub(crate) async fn open_second(world: &World) {
     use crate::toys::Edit as _;
     use crate::Payload as _;
-    let opened = crate::toys::AccountCmd::Open.to_any();
+    let opened = crate::toys::AccountCmd::Open.into_any();
     let when = at(9);
     let opened = crate::toys::command(crate::toys::cover("account", 2), opened).id(1);
     let handled = (world.kernel).handle::<crate::toys::Account, _>(&*world.store, opened, &when);

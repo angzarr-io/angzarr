@@ -12,7 +12,6 @@
 
 use std::collections::BTreeMap;
 
-use angzarr_ports::Message;
 use angzarr_proto::Any;
 use prost::Name;
 
@@ -23,14 +22,10 @@ use super::wire::WireError;
 
 /// An aggregate's events, commands or facts, as `Any`.
 pub trait Payload: Sized {
-    /// Pack this value as the message for its current type: [`pack`].
-    fn to_any(&self) -> Any;
-
-    /// This value as a payload in memory: its current type's URL and the
-    /// value it holds, shared and never encoded
-    /// ([`markup::message_of`](super::markup::message_of)). What the
-    /// kernel hands the handlers in this process after its commit.
-    fn to_message(&self) -> Message;
+    /// This value as the message for its current type: [`pack`], or
+    /// [`markup::pack_message`](super::markup::pack_message), which keeps the
+    /// object for whoever reads it in this process.
+    fn into_any(self) -> Any;
 
     /// Unpack a payload of one of the current types. Any other type URL is
     /// [`PayloadError::UnknownType`], never skipped: an older type must be
@@ -45,12 +40,8 @@ pub trait Payload: Sized {
 /// An aggregate that takes no facts (`type Fact = Infallible`): nothing to pack,
 /// and every payload refused as [`PayloadError::UnknownType`].
 impl Payload for std::convert::Infallible {
-    fn to_any(&self) -> Any {
-        match *self {}
-    }
-
-    fn to_message(&self) -> Message {
-        match *self {}
+    fn into_any(self) -> Any {
+        match self {}
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {

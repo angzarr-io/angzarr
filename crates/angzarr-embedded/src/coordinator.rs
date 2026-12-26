@@ -53,9 +53,9 @@ use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::Deadline;
 
-use angzarr_ports::{tombstone, Message, StoreError};
+use angzarr_ports::{tombstone, StoreError};
 use angzarr_proto::v1::reason_args as args;
-use angzarr_proto::Any;
+use angzarr_proto::{payload, Any};
 use angzarr_proto_transport_distributed::v1::{
     command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
 };
@@ -594,12 +594,7 @@ pub(crate) async fn decide(
         .ok_or_else(|| kernel(unknown_aggregate(aggregate)))?;
     let history = upcast_history(command, registry).await.map_err(kernel)?;
     let request = handle_request(command, &history, sampled.now);
-    // The handler's own refusal and events, as it made them, when it is in
-    // process: the refusal kept beside its object for the caller to
-    // match, the events beside their bytes for the handlers they are
-    // handed to.
-    let (answered, caught) = route::catching(|| request.dispatch(handler)).await;
-    let answered = answered
+    let answered = (request.dispatch(handler).await)
         .map_err(route::from_handler)
         .map_err(|error| failed(command, error))?;
     // The version first: the declarations an answer is checked against
@@ -623,9 +618,7 @@ pub(crate) async fn decide(
             if let Err(undeclared) = declared(command, registry, &refusal) {
                 return Err(failed(command, undeclared));
             }
-            return Err(Failure::Rejected(
-                Rejected::of(refusal).kept(caught.refusal),
-            ));
+            return Err(Failure::Rejected(Rejected::of(refusal)));
         }
     };
     if let Err(undeclared) = emitted(command, &request, registry, &accepted.events) {
@@ -650,10 +643,8 @@ pub(crate) async fn decide(
         }
     }
     let meta = request.context().event_meta(&rules_version);
-    let typed = typed_as(&accepted.events, caught.events);
     let mut decided = stamped(accepted, rules_version, command.head, &meta);
     decided.history = history;
-    decided.typed = typed;
     Ok(decided)
 }
 
@@ -763,7 +754,15 @@ impl Request {
     ) -> Result<Answer, CodedError> {
         match self {
             Request::Handle(request) => {
-                let response = route::guarded(|| handler.handle(request, Deadline::NONE)).await;
+                let work = || async {
+                    let response = handler.handle(request, Deadline::NONE).await?;
+                    if let Some(cpb::handle_response::Answer::Accepted(accepted)) = &response.answer
+                    {
+                        payload::encode(&accepted.events);
+                    }
+                    Ok(response)
+                };
+                let response = route::guarded(work).await;
                 let response = response.map_err(|error| {
                     error.of_required(cpb::command_handler_service_calls::HANDLE)
                 })?;
@@ -778,7 +777,12 @@ impl Request {
                 })
             }
             Request::Record(request) => {
-                let response = route::guarded(|| handler.record(request, Deadline::NONE)).await?;
+                let work = || async {
+                    let response = handler.record(request, Deadline::NONE).await?;
+                    payload::encode(response.accepted.iter().flat_map(|a| &a.events));
+                    Ok(response)
+                };
+                let response = route::guarded(work).await?;
                 Ok(Answer::Accepted(
                     response.accepted.unwrap_or_default(),
                     response.rules_version,
@@ -826,21 +830,6 @@ fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &Eve
         pages,
         snapshot,
         history: Vec::new(),
-        typed: Vec::new(),
-    }
-}
-
-/// `typed`, the events a handler in this process made, as the answer's
-/// `events` list them: each its own, when they are the same events in the
-/// same order (each typed one under its packed one's type URL); else none
-/// (a handler in another process, or a hand-written one that offers
-/// none), each event handed on as bytes.
-fn typed_as(events: &[Any], typed: Vec<Message>) -> Vec<Option<Message>> {
-    let same = typed.len() == events.len()
-        && (events.iter().zip(&typed)).all(|(any, message)| any.type_url == message.type_url());
-    match same {
-        true => typed.into_iter().map(Some).collect(),
-        false => Vec::new(),
     }
 }
 
@@ -856,9 +845,6 @@ pub(crate) struct Decided {
     /// The history it was decided on, as its aggregate's upcast port
     /// answered it: every page, meta-events among them.
     pub(crate) history: Vec<EventPage>,
-    /// The events as their handler made them, typed, each page's in order;
-    /// empty when it made none here.
-    pub(crate) typed: Vec<Option<Message>>,
 }
 
 /// The router's unknown-type refusal `error`, as the caller is answered

@@ -319,14 +319,10 @@ mod deleted {
         fn publish<'a>(
             &'a self,
             stream: &'a crate::v1::Cover,
-            pages: &'a [angzarr_ports::Page],
+            pages: &'a [crate::v1::EventPage],
         ) -> impl std::future::Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a
         {
-            let pages = pages
-                .iter()
-                .map(|page| page.encoded(&angzarr_ports::Opaque));
-            let pages: Result<Vec<_>, _> = pages.collect();
-            let published = (stream.clone(), pages.expect("encoded"));
+            let published = (stream.clone(), pages.to_vec());
             self.0.lock().unwrap().push(published);
             std::future::ready(Ok(()))
         }

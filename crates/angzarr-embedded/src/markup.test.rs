@@ -76,7 +76,7 @@ fn request() -> crate::angzarr_router::cpb::ProjectRequest {
             cover: Some(crate::toys::cover("account", 1)),
             pages: vec![EventPage {
                 sequence: Some(crate::v1::Sequence::at(0)),
-                body: Some(event_page::Body::Event(AccountEvent::Opened.to_any())),
+                body: Some(event_page::Body::Event(AccountEvent::Opened.into_any())),
                 meta: None,
             }],
             ..EventBook::default()
@@ -387,7 +387,7 @@ fn a_marked_payload_that_does_not_decode_is_its_error() {
         "{:?}",
         error.args()
     );
-    let other = decode_message::<Refusal>(&AccountEvent::Opened.to_any());
+    let other = decode_message::<Refusal>(&AccountEvent::Opened.into_any());
     assert!(matches!(other, Ok(None)), "{other:?}");
     let empty = crate::pack(&ToyRefusal::default());
     let invalid = decode_message::<Refusal>(&empty);
@@ -407,12 +407,12 @@ fn a_typed_refusal_is_keyed_by_its_type() {
     let object = Refusal {
         code: "toy-account-not-open".to_string(),
     };
-    let typed = TypedRefusal::of(&object);
+    let typed = TypedRefusal::of(object.clone());
     assert_eq!(typed.code(), "toy.v1.ToyRefusal");
     assert!(typed.args().is_empty(), "{:?}", typed.args());
     assert_eq!(typed.to_string(), "toy.v1.ToyRefusal");
-    assert_eq!(typed.object::<Refusal>(), Some(object.clone()));
-    assert_eq!(typed.packed(), &pack_message(&object));
+    assert_eq!(typed.object::<Refusal>(), Some(Arc::new(object.clone())));
+    assert_eq!(typed.packed(), &pack_message(object));
 }
 
 /// Why: a policy's bug reaches the kernel as the handler marked it, a retryable one under its status, never flattened into a fatal
@@ -511,7 +511,7 @@ mod step_helpers {
             CounterEvent::Bumped(Bumped {
                 by: 10 - counter.total,
             })
-            .to_any()
+            .into_any()
         });
         Ok(FactEmit::of(bump))
     }
@@ -520,7 +520,7 @@ mod step_helpers {
     /// idempotent.
     fn fact_always_one(_: &Counter, _: &CommandContext) -> Result<FactEmit<Counter>, Bug> {
         Ok(FactEmit::of([
-            CounterEvent::Bumped(Bumped { by: 1 }).to_any()
+            CounterEvent::Bumped(Bumped { by: 1 }).into_any()
         ]))
     }
 

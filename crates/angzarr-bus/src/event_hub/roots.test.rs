@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use angzarr_ports::{Page, Touched};
+use angzarr_ports::Touched;
+use angzarr_proto::v1::EventPage;
 use angzarr_proto::CodedError;
 
 use super::super::fixture::{event, key, ledger};
@@ -150,7 +151,7 @@ fn wrote(root: u8, sequences: std::ops::Range<u64>) -> Touched {
 /// The sequences of the events of root 1 that wait from `next` on.
 fn run(roots: &mut Roots<char>, next: u64) -> Vec<u64> {
     let run = roots.run(&key(1), next, 64);
-    run.iter().map(Page::plain_sequence).collect()
+    run.iter().map(EventPage::plain_sequence).collect()
 }
 
 /// Why (8a.2): the events of a stream wait in one entry, however they came: told
@@ -294,6 +295,6 @@ fn an_event_told_of_after_its_delete_is_not_kept() {
     roots.told(&key(1), &Touched::wrote(ledger(1), &[deleted]));
     roots.told(&key(1), &wrote(1, 6..7));
     let given = roots.run(&key(1), 6, 9);
-    let given: Vec<u64> = given.iter().map(Page::plain_sequence).collect();
+    let given: Vec<u64> = given.iter().map(EventPage::plain_sequence).collect();
     assert_eq!(given, [8]);
 }

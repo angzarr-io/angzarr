@@ -566,17 +566,10 @@ impl From<PlaceOrder> for OrderCommand {
     }
 }
 impl ::angzarr_embedded::Payload for OrderCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             OrderCommand::PlaceOrder(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            OrderCommand::PlaceOrder(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -586,7 +579,9 @@ impl ::angzarr_embedded::Payload for OrderCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             PlaceOrder,
         >(any)? {
-            return Ok(OrderCommand::PlaceOrder(value));
+            return Ok(
+                OrderCommand::PlaceOrder(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -665,17 +660,10 @@ impl From<OrderPlaced> for OrderEvent {
     }
 }
 impl ::angzarr_embedded::Payload for OrderEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             OrderEvent::OrderPlaced(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            OrderEvent::OrderPlaced(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -685,7 +673,7 @@ impl ::angzarr_embedded::Payload for OrderEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             OrderPlaced,
         >(any)? {
-            return Ok(OrderEvent::OrderPlaced(value));
+            return Ok(OrderEvent::OrderPlaced(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -715,7 +703,7 @@ impl ::core::convert::From<Bug> for Failed<OrderRefused> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<OrderRefused> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: OrderRefused) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -796,19 +784,6 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
     ) -> Result<Self, ::angzarr_embedded::WireError> {
         OrderPlaced::try_from(wire)
     }
-}
-/// This layer's messages, each its domain type, added to `codec`:
-/// what the application's codec (`codec()`, beside `register`) knows
-/// of them, to decode what it reads back and what a byte transport
-/// carries.
-pub fn codec_messages(
-    codec: ::angzarr_embedded::MessageCodec,
-) -> ::angzarr_embedded::MessageCodec {
-    codec
-        .message::<OrderState>()
-        .message::<PlaceOrder>()
-        .message::<OrderRefused>()
-        .message::<OrderPlaced>()
 }
 
 /// Order: the interface of `shapes.order.v1.Order`, generated from its protos:

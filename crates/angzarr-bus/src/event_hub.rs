@@ -30,7 +30,9 @@
 //! room, told of to nobody because the hub was not there, or let go. Asked for
 //! every event by every handler it would be swamped as either grows. So the
 //! hub holds the events that wait for a handler, up to a limit of bytes for all
-//! its streams, and any of them may be dropped with nothing lost:
+//! its streams (an event made in this process, or decoded by one of its
+//! handlers, has its object in memory beside the bytes that are counted), and
+//! any of them may be dropped with nothing lost:
 //!
 //! - **order, and each once**: what is given begins at the position, and each
 //!   event follows the one before it; what is behind the position is dropped;
@@ -116,10 +118,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_ports::{
-    Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Page, Spawn, StoreError,
-    Time,
+    Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Spawn, StoreError, Time,
 };
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 
 use crate::component::{self, Cancellation, Deadline, Limits, Running};
@@ -240,7 +241,7 @@ pub struct Book {
     /// The stream.
     pub stream: StreamKey,
     /// Its events, at least one, in order, from the handler's position on.
-    pub pages: Vec<Page>,
+    pub pages: Vec<EventPage>,
     /// The position as it was read, which the step's write expects.
     position: u64,
     /// The position once every page is handled.
@@ -274,7 +275,10 @@ impl Book {
     /// Whether the hub was told that its events are deleted. A delete leaves the
     /// tombstone of an earlier one.
     fn is_deleted(&self) -> bool {
-        let event = self.pages.last().is_some_and(|page| !page.is_tombstone());
+        let event = self
+            .pages
+            .last()
+            .is_some_and(|page| !angzarr_ports::tombstone::is(page));
         event && self.deleted.load(Ordering::Relaxed) > self.next
     }
 

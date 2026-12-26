@@ -53,12 +53,8 @@ macro_rules! message {
 macro_rules! payload {
     ($name:ident) => {
         impl Payload for $name {
-            fn to_any(&self) -> Any {
-                pack(self)
-            }
-
-            fn to_message(&self) -> angzarr_embedded::Message {
-                angzarr_embedded::Message::new(<$name as prost::Name>::type_url(), self.clone())
+            fn into_any(self) -> Any {
+                pack(&self)
             }
 
             fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -173,7 +169,7 @@ pub fn registry() -> Registry {
                 table.on_command("tally.v1.Add", |any, _, _| {
                     let cmd = Add::from_any(any).expect("routed by type");
                     Ok(Emit::of(
-                        (0..cmd.times).map(|_| Added { n: cmd.n }.to_any()),
+                        (0..cmd.times).map(|_| Added { n: cmd.n }.into_any()),
                     ))
                 })
             },
@@ -197,7 +193,7 @@ pub fn add(root: u128, id: u128, times: u32) -> CommandBook {
         cover: Some(stream(root)),
         page: Some(CommandPage {
             command_id: Some(Uuid::from_bytes(id.to_be_bytes())),
-            payload: Some(Add { n: 1, times }.to_any()),
+            payload: Some(Add { n: 1, times }.into_any()),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),

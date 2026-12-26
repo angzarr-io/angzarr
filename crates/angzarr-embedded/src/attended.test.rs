@@ -69,7 +69,7 @@ fn nth(n: u128) -> CommandBook {
         1 => AccountCmd::Open,
         _ => AccountCmd::Deposit(n as i64),
     };
-    command(cover("account", 1), payload.to_any()).id(n)
+    command(cover("account", 1), payload.into_any()).id(n)
 }
 
 /// Why: a test reads what the handlers made of a call as soon as it has its

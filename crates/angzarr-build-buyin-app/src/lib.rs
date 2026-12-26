@@ -24,12 +24,3 @@ pub mod default_table_buy_in_policy;
 pub mod default_wallet;
 pub mod default_wallet_buy_in_policy;
 pub mod default_wallet_table_policy;
-
-// What the tests share: streams, and the store the kernel runs on.
-#[cfg(test)]
-#[path = "fixtures.test.rs"]
-mod fixtures;
-
-#[cfg(test)]
-#[path = "codec.test.rs"]
-mod codec_test;

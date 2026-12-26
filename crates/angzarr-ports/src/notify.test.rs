@@ -307,8 +307,8 @@ fn a_follower_is_given_the_events_as_they_were_written() {
     }
     let same = given[0].iter().zip(&given[1]);
     assert!(same.clone().all(|(one, two)| Arc::ptr_eq(one, two)));
-    let encoded = given[0].iter().map(|page| page.encoded(&crate::Opaque));
-    assert_eq!(encoded.collect::<Vec<_>>(), written.map(Ok));
+    let given = given[0].iter().map(|page| EventPage::clone(page));
+    assert_eq!(given.collect::<Vec<_>>(), written);
 }
 
 /// Why (C-2297): a follower that takes nothing for an hour must not have the

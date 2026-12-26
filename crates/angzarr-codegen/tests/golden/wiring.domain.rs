@@ -171,17 +171,10 @@ impl From<::ws::domain::Schedule> for ApprovalsSchedulerPolicyCommand {
     }
 }
 impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             ApprovalsSchedulerPolicyCommand::Schedule(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            ApprovalsSchedulerPolicyCommand::Schedule(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -191,7 +184,11 @@ impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             ::ws::domain::Schedule,
         >(any)? {
-            return Ok(ApprovalsSchedulerPolicyCommand::Schedule(value));
+            return Ok(
+                ApprovalsSchedulerPolicyCommand::Schedule(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -229,7 +226,9 @@ impl ApprovalsSchedulerPolicyRefusal {
         {
             return Ok((
                 command,
-                ApprovalsSchedulerPolicyRefusal::ScheduleRefused(value),
+                ApprovalsSchedulerPolicyRefusal::ScheduleRefused(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
             ));
         }
         Err(Bug::new("refusal-unknown"))

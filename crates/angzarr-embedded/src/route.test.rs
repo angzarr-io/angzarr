@@ -201,30 +201,33 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
     );
 }
 
-/// A kept refusal is the handler's value beside the object: two
-/// rejections are equal by their refusal objects alone, kept or not, and a
-/// kept one shows only that it is kept.
+/// A refusal made in this process is its handler's value, packed: it is given
+/// back to the caller as that value, and compared and shown as the refusal it
+/// is, wherever it was made.
 #[test]
-fn a_rejection_is_compared_and_shown_by_its_object_not_its_kept_value() {
-    use std::sync::Arc;
+fn a_rejection_is_compared_and_shown_by_its_object_wherever_it_was_made() {
+    use angzarr_router::error::HandlerError;
 
     let of = |code: &str| {
-        super::Rejected::of(crate::pack(&crate::toys::ToyRefusal {
+        crate::pack(&crate::toys::ToyRefusal {
             code: code.to_string(),
-        }))
+        })
     };
+    let short = crate::toys::Refused::Overdrawn { short: 8 };
+    let HandlerError::Refused(made) = super::rejection(short, of("toy-account-overdrawn")) else {
+        panic!("a refusal");
+    };
+    let made = super::Rejected::of(made.into_packed());
+    let of = |code: &str| super::Rejected::of(of(code));
     let bare = of("toy-account-overdrawn");
-    let kept = of("toy-account-overdrawn")
-        .kept(Some(Arc::new(crate::toys::Refused::Overdrawn { short: 8 })));
-    assert_eq!(bare, kept, "kept or not, the same refusal");
+    assert_eq!(bare, made, "the same refusal");
     assert_ne!(bare, of("toy-account-not-open"));
     assert_eq!(bare.rejection::<crate::toys::Refused>(), None);
     assert_eq!(
-        kept.rejection::<crate::toys::Refused>(),
+        made.rejection::<crate::toys::Refused>(),
         Some(&crate::toys::Refused::Overdrawn { short: 8 })
     );
-    let shown = format!("{kept:?}");
-    assert!(shown.contains("kept: Some(..)"), "{shown}");
+    assert_eq!(format!("{made:?}"), format!("{bare:?}"));
 }
 
 // Decision 14.65: a spec key travels under the status its option

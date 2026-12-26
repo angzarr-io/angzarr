@@ -29,7 +29,7 @@ fn payloads_are_any_packed_by_their_prost_name() {
     );
 
     let event = AccountEvent::Deposited(250);
-    assert_eq!(event.to_any(), any);
+    assert_eq!(event.clone().into_any(), any);
     assert_eq!(AccountEvent::from_any(&any), Ok(event));
     assert_eq!(
         AccountEvent::type_urls(),

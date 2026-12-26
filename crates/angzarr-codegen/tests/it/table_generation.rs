@@ -265,9 +265,7 @@ fn test_generated_register_composes_with_a_hand_written_component() {
     let stub = "pub mod angzarr_router { pub mod cpb { pub trait ProjectorService {} } }\n\
                 pub mod v1 { pub struct ComponentDescriptor; }\n\
                 pub struct Misconfigured;\n\
-                pub struct MessageCodec; impl MessageCodec { pub fn new() -> MessageCodec { MessageCodec } }\n\
                 pub struct Registry; impl Registry {\n\
-                    pub fn codec(&mut self, _codec: MessageCodec) -> &mut Self { self }\n\
                     pub fn described_projector(&mut self, _descriptor: crate::v1::ComponentDescriptor, _p: impl crate::angzarr_router::cpb::ProjectorService + 'static) -> Result<&mut Self, Misconfigured> { Ok(self) }\n\
                 }";
     if let Err(diagnostics) = compile_with_stub(stub, &app) {

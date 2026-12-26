@@ -32,12 +32,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 
+use angzarr_proto::payload;
 use angzarr_proto::v1::{Cover, EventPage};
 
-use crate::page::Page;
 use crate::send::{MaybeSend, MaybeSync};
+use crate::tombstone;
 
-/// The bytes of events ([`Page::size`]) kept for one follower between two of
+/// The bytes of events ([`EventPage::size`]) kept for one follower between two of
 /// its takes, of all streams together. An event past it is dropped.
 const KEPT: usize = 1 << 20;
 
@@ -58,7 +59,7 @@ pub struct Touched {
     pub stream: Cover,
     pub from: u64,
     pub head: u64,
-    pub pages: Vec<Arc<Page>>,
+    pub pages: Vec<Arc<EventPage>>,
 }
 
 impl Touched {
@@ -75,12 +76,13 @@ impl Touched {
     }
 
     /// The events `pages` written to `stream`, in order: at least one, for it
-    /// begins at the first and ends past the last.
+    /// begins at the first and ends past the last. Each is told of as the object
+    /// it was made from, or, of bytes alone, decoded once for all who read it.
     pub fn wrote(stream: Cover, pages: &[EventPage]) -> Touched {
         let head = pages.last().map_or(0, |last| last.plain_sequence() + 1);
         let from = pages.first().map_or(head, EventPage::plain_sequence);
         let carried = pages.iter().cloned();
-        let pages = carried.map(|page| Arc::new(Page::typed(page, None)));
+        let pages = carried.map(|page| Arc::new(payload::shared(page)));
         Touched {
             stream,
             from,
@@ -127,7 +129,7 @@ struct Behind {
     /// From where the first event written begins to its highest head.
     written: Range<u64>,
     /// Those of the events that are kept, by sequence.
-    pages: BTreeMap<u64, Arc<Page>>,
+    pages: BTreeMap<u64, Arc<EventPage>>,
 }
 
 impl Following {
@@ -153,7 +155,7 @@ impl Following {
             let written = behind.written.clone();
             behind.written = written.start.min(*from)..written.end.max(*head);
             for page in pages {
-                if page.is_tombstone() {
+                if tombstone::is(page) {
                     // What it deleted is told of to nobody any more.
                     let after = behind.pages.split_off(&page.plain_sequence());
                     let deleted = std::mem::replace(&mut behind.pages, after);

@@ -91,8 +91,8 @@ mod payloads {
             <adapters::Wallet as Aggregate>::Command::type_urls(),
             WalletCommand::type_urls()
         );
-        assert_eq!(command.to_any().type_url, "/surface.v1.Open");
-        assert_eq!(event.to_any().type_url, "/surface.v1.Closed");
+        assert_eq!(command.into_any().type_url, "/surface.v1.Open");
+        assert_eq!(event.into_any().type_url, "/surface.v1.Closed");
     }
 }
 

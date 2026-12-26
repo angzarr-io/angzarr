@@ -13,7 +13,7 @@ use std::time::Duration;
 use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
 use angzarr_bus::Outcome;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{Backoff, BoxFuture, CommitNotify, Opaque};
+use angzarr_ports::{Backoff, BoxFuture, CommitNotify};
 
 use super::EventHandler;
 use crate::angzarr_router::cpb;
@@ -260,7 +260,7 @@ impl World {
         let parts = Parts {
             positions: handler.positions(),
             handler: Arc::new(handler),
-            events: Arc::new(Events::new(Arc::clone(&self.store), Arc::new(Opaque))),
+            events: Arc::new(Events::new(Arc::clone(&self.store))),
             commits: self.store.follow(),
             instances: NonZeroUsize::MIN,
             retry: RETRY,

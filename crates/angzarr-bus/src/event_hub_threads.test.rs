@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_ports::{Backoff, BoxFuture, CommitNotify, CommitSignal, Opaque, StoreError, Touched};
+use angzarr_ports::{Backoff, BoxFuture, CommitNotify, CommitSignal, StoreError, Touched};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::oneshot;
@@ -58,7 +58,7 @@ impl Run {
         let parts = Parts {
             handler: Arc::clone(&self.ledger),
             positions: positions_of(Arc::clone(disk), COMPONENT),
-            events: Arc::new(Events::new(Arc::clone(disk), Arc::new(Opaque))),
+            events: Arc::new(Events::new(Arc::clone(disk))),
             commits,
             instances: some(4),
             retry: Backoff {
@@ -253,7 +253,7 @@ fn an_event_told_of_as_the_failed_turn_ends_is_let_go_too() {
         let parts = Parts {
             handler: Arc::clone(&slow),
             positions: positions_of(Arc::clone(&world.disk), COMPONENT),
-            events: Arc::new(Events::new(Arc::clone(&world.disk), Arc::new(Opaque))),
+            events: Arc::new(Events::new(Arc::clone(&world.disk))),
             commits: told.follow(),
             instances: some(1),
             retry: super::fixture::RETRY,

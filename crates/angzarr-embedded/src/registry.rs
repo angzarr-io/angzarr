@@ -18,7 +18,6 @@ use std::any::Any as AnyType;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use angzarr_ports::Codec;
 use angzarr_proto::v1::{ComponentDescriptor, Cover};
 use angzarr_proto::v1::{ComponentKind, ReactorDescriptor, RefusedCommand};
 use angzarr_proto_transport_distributed::v1::{
@@ -174,36 +173,11 @@ pub struct Registry {
     projectors: Vec<ProjectorEntry>,
     /// The registered ingesters, in registration order.
     ingesters: Vec<IngesterEntry>,
-    /// The application's codec, when the host handed it one
-    /// ([`Registry::codec`]).
-    codec: Option<Arc<dyn Codec>>,
 }
 
 impl Registry {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Read the store back through `codec`, the application's
-    /// ([`MessageCodec`](super::MessageCodec), generated for it): each
-    /// event a call reads back from the store, that it did not commit
-    /// itself, is decoded once, however many handlers it is handed to, and
-    /// handed to each typed. Without one, the events read back are handed
-    /// as bytes, each handler decoding what it reads. An event a call
-    /// commits is handed typed either way: it never was bytes in memory.
-    pub fn codec(&mut self, codec: impl Codec + 'static) -> &mut Self {
-        self.codec = Some(Arc::new(codec));
-        self
-    }
-
-    /// The application's codec, if the host handed it one.
-    pub(crate) fn decoder(&self) -> Option<&dyn Codec> {
-        self.codec.as_deref()
-    }
-
-    /// [`Self::decoder`], shared.
-    pub(crate) fn shared_decoder(&self) -> Option<Arc<dyn Codec>> {
-        self.codec.clone()
     }
 
     /// What is registered, read-only: every component's descriptor and

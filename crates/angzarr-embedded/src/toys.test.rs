@@ -656,7 +656,7 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
                 let ctx = toy_ctx::<D>(cctx);
                 let events = D::ingest(state, &fact, &ctx);
                 Ok(angzarr_router::aggregate::FactEmit::of(
-                    events.iter().map(Payload::to_any),
+                    events.into_iter().map(Payload::into_any),
                 ))
             });
         }
@@ -674,7 +674,7 @@ fn decided<D: Toy>(
     let cmd = D::Command::from_any(any).expect("the router routed it by type");
     let ctx = toy_ctx::<D>(cctx);
     match D::decide(&cmd, state, &ctx) {
-        Ok(events) => Ok(Emit::of(events.iter().map(Payload::to_any))),
+        Ok(events) => Ok(Emit::of(events.into_iter().map(Payload::into_any))),
         Err(rejection) => {
             let refusal = toy_refusal(&rejection);
             Err(crate::rejection(rejection, refusal))
@@ -1029,15 +1029,11 @@ pub enum AccountEvent {
 }
 
 impl Payload for AccountCmd {
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             AccountCmd::Open => pack(&account::cmd::Open {}),
-            AccountCmd::Deposit(cents) => pack(&account::cmd::Deposit { cents: *cents }),
-            AccountCmd::Withdraw(cents) => pack(&account::cmd::Withdraw { cents: *cents }),
+            AccountCmd::Deposit(cents) => pack(&account::cmd::Deposit { cents }),
+            AccountCmd::Withdraw(cents) => pack(&account::cmd::Withdraw { cents }),
             AccountCmd::Sweep => pack(&account::cmd::Sweep {}),
         }
     }
@@ -1060,15 +1056,9 @@ fn account_commands() -> Decoder<AccountCmd> {
 }
 
 impl Payload for AccountFact {
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
-            AccountFact::PaymentReceived(cents) => {
-                pack(&account::fact::PaymentReceived { cents: *cents })
-            }
+            AccountFact::PaymentReceived(cents) => pack(&account::fact::PaymentReceived { cents }),
         }
     }
 
@@ -1086,16 +1076,12 @@ fn account_facts() -> Decoder<AccountFact> {
 }
 
 impl Payload for AccountEvent {
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             AccountEvent::Opened => pack(&account::Opened {}),
-            AccountEvent::Deposited(cents) => pack(&account::Deposited { cents: *cents }),
-            AccountEvent::Withdrew(cents) => pack(&account::Withdrew { cents: *cents }),
-            AccountEvent::Received(r) => pack(r),
+            AccountEvent::Deposited(cents) => pack(&account::Deposited { cents }),
+            AccountEvent::Withdrew(cents) => pack(&account::Withdrew { cents }),
+            AccountEvent::Received(r) => pack(&r),
         }
     }
 
@@ -1395,17 +1381,13 @@ pub fn set(item: &str, count: i64) -> Any {
 }
 
 impl Payload for ShelfCmd {
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
-            ShelfCmd::Set(set) => pack(set),
+            ShelfCmd::Set(set) => pack(&set),
             ShelfCmd::Columns(columns) => pack(&shelf::Columns {
                 columns: columns.clone(),
             }),
-            ShelfCmd::Cooldown(days) => pack(&shelf::Cooldown { days: *days }),
+            ShelfCmd::Cooldown(days) => pack(&shelf::Cooldown { days }),
             ShelfCmd::Note(note) => pack(&shelf::Note { note: note.clone() }),
         }
     }
@@ -1438,17 +1420,13 @@ fn shelf_events() -> Decoder<ShelfEvent> {
 }
 
 impl Payload for ShelfEvent {
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
-            ShelfEvent::WasSet(set) => pack(set),
+            ShelfEvent::WasSet(set) => pack(&set),
             ShelfEvent::ColumnsSet(columns) => pack(&shelf::ColumnsSet {
                 columns: columns.clone(),
             }),
-            ShelfEvent::CooldownSet(days) => pack(&shelf::CooldownSet { days: *days }),
+            ShelfEvent::CooldownSet(days) => pack(&shelf::CooldownSet { days }),
             ShelfEvent::Noted(note) => pack(&shelf::Noted { note: note.clone() }),
         }
     }
@@ -1634,12 +1612,8 @@ impl Diagnostic for TooLarge {
 }
 
 impl Payload for ledger::Record {
-    fn to_any(&self) -> Any {
-        pack(self)
-    }
-
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(self.to_any().type_url, self.clone())
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -1652,12 +1626,8 @@ impl Payload for ledger::Record {
 }
 
 impl Payload for ledger::Recorded {
-    fn to_any(&self) -> Any {
-        pack(self)
-    }
-
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(self.to_any().type_url, self.clone())
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -1737,7 +1707,7 @@ impl Policy for Bookkeeping {
         };
         Ok(Some(
             Commands::<Ledger>::none()
-                .send(ledger_root(), &record)
+                .send(ledger_root(), record)
                 .into_outputs(),
         ))
     }
@@ -1766,8 +1736,8 @@ impl Policy for TwoLedgers {
             cents: 0,
         };
         let commands = Commands::<Ledger>::none()
-            .send(two_ledgers_root(0), &record)
-            .send(two_ledgers_root(1), &record);
+            .send(two_ledgers_root(0), record.clone())
+            .send(two_ledgers_root(1), record);
         Ok(Some(commands.into_outputs()))
     }
 }
@@ -1965,7 +1935,7 @@ pub fn nth(n: u128) -> crate::v1::CommandBook {
         1 => AccountCmd::Open,
         _ => AccountCmd::Deposit(n as i64),
     };
-    command(cover("account", 1), payload.to_any()).id(n)
+    command(cover("account", 1), payload.into_any()).id(n)
 }
 
 /// CatchUp's scope of every stream behind, of every source aggregate.
@@ -2008,7 +1978,7 @@ pub fn opened(store: &impl Fed, registry: &Arc<Registry>, n: u128, cents: i64) {
 /// [`opened`], through `kernel`.
 pub fn opened_by(kernel: &crate::testing::Attended, store: &impl Fed, n: u128, cents: i64) {
     for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(cents))] {
-        let book = command(cover("account", n), cmd.to_any()).id(id);
+        let book = command(cover("account", n), cmd.into_any()).id(id);
         let sampled = at(9 + id as i64);
         let handled = kernel.handle::<Account, _>(store, book, &sampled);
         handled.ready().unwrap();
@@ -2086,7 +2056,7 @@ impl crate::Policy for Unlucky {
         };
         Ok(Some(
             crate::markup::Commands::<Ledger>::none()
-                .send(ledger_root(), &record)
+                .send(ledger_root(), record)
                 .into_outputs(),
         ))
     }

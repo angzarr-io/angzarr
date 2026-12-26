@@ -115,7 +115,7 @@ impl Booker {
             source_sequence: at.sequence,
             cents: self.cents.unwrap_or(deposited),
         };
-        let output = angzarr_router::policy::command(Some(ledger_root()), record.to_any());
+        let output = angzarr_router::policy::command(Some(ledger_root()), record.into_any());
         angzarr_router::caused_by(vec![output], at)
     }
 }
@@ -449,7 +449,7 @@ async fn a_restarted_reactor_runs_no_effect_for_what_it_handled() {
     let again = Arc::new(with(&rebuilt));
     let kernel = Kernel::new(Settings::new(again.clone()).on_retryable(crate::toys::no_retries()));
     let deposit = || {
-        let book = crate::toys::command(account(), AccountCmd::Deposit(7).to_any()).id(3);
+        let book = crate::toys::command(account(), AccountCmd::Deposit(7).into_any()).id(3);
         crate::toys::handle::<crate::toys::Account>(
             store,
             &Arc::new(crate::toys::registry()),
@@ -542,7 +542,7 @@ async fn a_skip_verdict_runs_no_effect_and_its_outputs_are_sent() {
 async fn an_undeclared_output_a_skip_carries_is_refused() {
     let store = MemoryStore::new();
     let booker = Booker::new(|_| {
-        let stray = crate::toys::AccountFact::PaymentReceived(1).to_any();
+        let stray = crate::toys::AccountFact::PaymentReceived(1).into_any();
         let output = angzarr_router::policy::fact(account().root, stray);
         let caused = angzarr_router::caused_by(vec![output], Sequence::at(0));
         Ok(verdict(cpb::ReactorVerdict::Skip, caused))
@@ -650,7 +650,7 @@ async fn a_trigger_handed_again_after_its_effect_is_verdicted_again() {
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let inner = store.inner();
     let live = || {
-        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
+        let book = crate::toys::command(account(), AccountCmd::Open.into_any()).id(1);
         crate::toys::handle::<crate::toys::Account>(
             inner,
             &Arc::new(crate::toys::registry()),
@@ -683,7 +683,7 @@ async fn an_output_sent_again_under_its_reaction_id_is_recorded_once() {
     let kernel =
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let live = || {
-        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
+        let book = crate::toys::command(account(), AccountCmd::Open.into_any()).id(1);
         crate::toys::handle::<crate::toys::Account>(
             &store,
             &Arc::new(crate::toys::registry()),
@@ -696,7 +696,7 @@ async fn an_output_sent_again_under_its_reaction_id_is_recorded_once() {
             source_sequence: 0,
             cents: 0,
         };
-        let mut sent = crate::toys::command(the_ledger(), record.to_any());
+        let mut sent = crate::toys::command(the_ledger(), record.into_any());
         if let Some(page) = sent.page.as_mut() {
             page.command_id = reaction(0);
         }
@@ -732,7 +732,7 @@ async fn an_idempotent_reactor_is_never_asked_and_runs_on_every_delivery() {
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let inner = store.inner();
     let live = || {
-        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
+        let book = crate::toys::command(account(), AccountCmd::Open.into_any()).id(1);
         crate::toys::handle::<crate::toys::Account>(
             inner,
             &Arc::new(crate::toys::registry()),
@@ -766,7 +766,7 @@ async fn a_refusal_is_verdicted_before_its_effect() {
     let kernel =
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()));
     let live = || {
-        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
+        let book = crate::toys::command(account(), AccountCmd::Open.into_any()).id(1);
         crate::toys::handle::<crate::toys::Account>(
             &store,
             &Arc::new(crate::toys::registry()),
@@ -799,11 +799,11 @@ async fn a_refusal_is_verdicted_before_its_effect() {
 #[test]
 fn a_reactor_reports_back_to_the_stream_that_triggered_it() {
     let fact = || {
-        let paid = crate::toys::AccountFact::PaymentReceived(1).to_any();
+        let paid = crate::toys::AccountFact::PaymentReceived(1).into_any();
         angzarr_router::policy::fact(account().root, paid)
     };
     let command = || {
-        let deposit = AccountCmd::Deposit(1).to_any();
+        let deposit = AccountCmd::Deposit(1).into_any();
         angzarr_router::policy::command(account().root, deposit)
     };
     let delivering = Booker::delivering;
@@ -844,7 +844,7 @@ fn handed(sequence: u64) -> cpb::ReactRequest {
     let deposited = crate::v1::EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(crate::v1::event_page::Body::Event(
-            AccountEvent::Deposited(1).to_any(),
+            AccountEvent::Deposited(1).into_any(),
         )),
         ..Default::default()
     };
@@ -897,7 +897,7 @@ fn what_names_an_edition_is_refused_before_the_reactor_sees_it() {
         let trial = crate::toys::cover_in("account", 1, edition);
         let mut event = handed(1);
         event.events.as_mut().unwrap().cover = Some(trial.clone());
-        let command = crate::toys::command(trial, AccountCmd::Open.to_any());
+        let command = crate::toys::command(trial, AccountCmd::Open.into_any());
         let to_a_trial = crate::v1::RefusedCommand {
             trigger: handed(1).events,
             command: Some(command),
@@ -935,7 +935,7 @@ fn what_names_an_edition_is_refused_before_the_reactor_sees_it() {
 /// run.
 #[test]
 fn a_skip_on_a_refusal_brings_one_compensation_or_none() {
-    let paid = || crate::toys::AccountFact::PaymentReceived(1).to_any();
+    let paid = || crate::toys::AccountFact::PaymentReceived(1).into_any();
     let fact = || angzarr_router::policy::fact(None, paid());
     let command = || angzarr_router::policy::command(account().root, paid());
     let answered = |compensation| {
@@ -1026,7 +1026,7 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
     use crate::markup::{ReactorContext, Received, Refused};
     let key = crate::v1::Uuid::from_bytes([0x33; 16]);
     let stream = cover("ledger", 9);
-    let event = AccountEvent::Deposited(5).to_any();
+    let event = AccountEvent::Deposited(5).into_any();
     let of = EventRef {
         stream: Some(stream.clone()),
         sequence: Some(Sequence { sequence: 4 }),
@@ -1048,7 +1048,7 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
         key: Some(key.clone()),
         state: None,
     };
-    let command = crate::toys::command(account(), AccountCmd::Deposit(7).to_any());
+    let command = crate::toys::command(account(), AccountCmd::Deposit(7).into_any());
     let refusal = cpb::ReactorRefusal {
         refusal: Some(crate::v1::RefusedCommand {
             command: Some(command.clone()),

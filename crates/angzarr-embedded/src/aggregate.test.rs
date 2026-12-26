@@ -16,7 +16,7 @@ mod ingest {
     fn payment(cents: i64, external_id: &str) -> ReferenceBook {
         fact(
             cover("account", 1),
-            AccountFact::PaymentReceived(cents).to_any(),
+            AccountFact::PaymentReceived(cents).into_any(),
             external_id,
         )
     }
@@ -67,7 +67,7 @@ mod ingest {
         let answer = handle::<Account>(
             &store,
             &registry,
-            command(cover("account", 1), AccountCmd::Deposit(70).to_any()),
+            command(cover("account", 1), AccountCmd::Deposit(70).into_any()),
             &at(41),
         )
         .unwrap();
@@ -195,11 +195,7 @@ mod tx {
     }
 
     impl Payload for ProbeEvent {
-        fn to_message(&self) -> crate::Message {
-            crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-        }
-
-        fn to_any(&self) -> crate::Any {
+        fn into_any(self) -> crate::Any {
             match self {
                 ProbeEvent::Bumped => pack(&Bumped {}),
                 ProbeEvent::Probed(p) => pack(p.as_ref()),
@@ -222,12 +218,8 @@ mod tx {
     }
 
     impl Payload for Probe {
-        fn to_message(&self) -> crate::Message {
-            crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-        }
-
-        fn to_any(&self) -> crate::Any {
-            pack(self)
+        fn into_any(self) -> crate::Any {
+            pack(&self)
         }
 
         fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
@@ -310,7 +302,7 @@ mod tx {
         ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
             Ok(Some(
                 crate::markup::Commands::<ProbeAggregate>::none()
-                    .send(probe_root(), &Probe {})
+                    .send(probe_root(), Probe {})
                     .into_outputs(),
             ))
         }
@@ -380,7 +372,7 @@ mod tx {
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
-        let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any())
+        let book = command(cover("account", 1), AccountCmd::Deposit(5).into_any())
             .id(3)
             .correlated(6);
         kernel
@@ -424,7 +416,7 @@ mod tx {
         );
 
         // Again: the probe stream is at 2 now, and decide sees its state.
-        let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(4);
+        let book = command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(4);
         clock.set(51);
         kernel
             .handle::<Account, _>(&store, book, &at(51))
@@ -466,7 +458,7 @@ mod tx {
     fn the_stream_command_id_and_correlation_reach_the_handler() {
         let registry = Arc::new(registry());
         let store = MemoryStore::new();
-        let book = command(probe_cover(), Probe {}.to_any())
+        let book = command(probe_cover(), Probe {}.into_any())
             .id(2)
             .correlated(12);
         let seen = probed(&store, &registry, book, 5);
@@ -485,7 +477,7 @@ mod tx {
     fn a_handler_receives_the_context() {
         let registry = Arc::new(registry());
         let store = MemoryStore::new();
-        let probe = |id: u128| command(probe_cover(), Probe {}.to_any()).id(id);
+        let probe = |id: u128| command(probe_cover(), Probe {}.into_any()).id(id);
         let context = |seen: Probed| (seen.first, seen.had_prior_events, seen.expected_sequence);
         assert_eq!(
             context(probed(&store, &registry, probe(1), 1)),
@@ -521,7 +513,7 @@ mod tx {
             };
             Ok(Some(
                 crate::markup::Commands::<crate::toys::Ledger>::none()
-                    .send(crate::toys::ledger_root(), &record)
+                    .send(crate::toys::ledger_root(), record)
                     .into_outputs(),
             ))
         }
@@ -559,7 +551,7 @@ mod tx {
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
-        let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
+        let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(3);
 
         let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
         kernel
@@ -669,12 +661,8 @@ mod applier {
     }
 
     impl Payload for Issue {
-        fn to_message(&self) -> crate::Message {
-            crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-        }
-
-        fn to_any(&self) -> crate::Any {
-            pack(self)
+        fn into_any(self) -> crate::Any {
+            pack(&self)
         }
 
         fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
@@ -687,12 +675,8 @@ mod applier {
     }
 
     impl Payload for Issued {
-        fn to_message(&self) -> crate::Message {
-            crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-        }
-
-        fn to_any(&self) -> crate::Any {
-            pack(self)
+        fn into_any(self) -> crate::Any {
+            pack(&self)
         }
 
         fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
@@ -754,7 +738,7 @@ mod applier {
                 Upcaster::new("u", "badge"),
                 |table| {
                     table.on_command("toy.badge.cmd.v1.Issue", |_, _, _| {
-                        Ok(Emit::of([Issued {}.to_any()]).then(|seen: &Seen, _| {
+                        Ok(Emit::of([Issued {}.into_any()]).then(|seen: &Seen, _| {
                             DECIDED.with(|decided| decided.borrow_mut().push(seen.clone()));
                             Ok(Emit::none())
                         }))
@@ -774,7 +758,7 @@ mod applier {
         let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let badge = cover("badge", 1);
-        let issue = |id: u128| command(badge.clone(), Issue {}.to_any()).id(id);
+        let issue = |id: u128| command(badge.clone(), Issue {}.into_any()).id(id);
         for id in 1..=2 {
             accepted(handle::<Badge>(&store, &registry, issue(id), &at(id as i64)).unwrap());
         }

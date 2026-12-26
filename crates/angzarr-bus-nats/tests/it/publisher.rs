@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use angzarr_bus::coded_diagnostic::Diagnostic;
 use angzarr_bus::event_hub::{positions_of, Publisher};
-use angzarr_bus::{Page, Publish};
+use angzarr_bus::Publish;
 use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::CommitNotify as _;
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{Cover, EventPage};
 use tokio::sync::watch;
 
 use crate::world::{failure, ledger, soon, Process, World, HELD};
@@ -27,7 +27,11 @@ struct Counted {
 impl Publish for Counted {
     type Error = NatsError;
 
-    async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [Page]) -> Result<(), NatsError> {
+    async fn publish<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> Result<(), NatsError> {
         let sent = self.to.publish(stream, pages).await;
         if sent.is_err() {
             let root = stream.root.as_ref().expect("a root").value[0];

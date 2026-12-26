@@ -15,7 +15,6 @@
 //!   own `apply`, with the state's codec; the aggregate's handlers are
 //!   registered on it.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -23,9 +22,8 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use angzarr_coordinator_base::{flat_args, DiagnosticToWire};
-use angzarr_ports::{tombstone, BoxFuture, Message, Typed};
-use angzarr_proto::v1::Sequence;
-use angzarr_proto::Any;
+use angzarr_ports::{tombstone, BoxFuture};
+use angzarr_proto::{payload, Any};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
 use angzarr_router::error::{
@@ -37,6 +35,7 @@ use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::aggregate::{restored, Aggregate, State};
 use super::error::PayloadError;
+use super::markup::TypedRefusal;
 use super::payload::{type_name, Payload};
 
 /// An aggregate's typed refusal of a command, as its caller receives it
@@ -46,8 +45,8 @@ use super::payload::{type_name, Payload};
 /// The refusing aggregate recorded nothing.
 ///
 /// An aggregate's handler in this process refused with a value (a generated
-/// aggregate's refusal or choice of refusals, a hand-written aggregate's own), which is kept
-/// beside the object, to match as a value ([`Rejected::rejection`]); a
+/// aggregate's refusal object, a hand-written aggregate's own), which its packed
+/// object still is, to match as a value ([`Rejected::rejection`]); a
 /// refusal from another process is its object alone. Two rejections are
 /// equal when their objects are. Its report is boxed, so a host's
 /// `Result<_, Failure<Rejected>>` stays under clippy's `result_large_err`
@@ -55,8 +54,7 @@ use super::payload::{type_name, Payload};
 #[derive(Clone, Debug)]
 pub struct Rejected {
     report: Box<Report>,
-    refusal: Any,
-    kept: Option<Kept>,
+    refusal: TypedRefusal,
 }
 
 impl PartialEq for Rejected {
@@ -65,41 +63,23 @@ impl PartialEq for Rejected {
     }
 }
 
-/// A [`Typed`] refusal, kept in a [`Rejected`]: shown as `..`, since its
-/// report shows it.
-#[derive(Clone)]
-struct Kept(Typed);
-
-impl fmt::Debug for Kept {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("..")
-    }
-}
-
 impl Rejected {
     /// The typed refusal `refusal`, packed, as the kernel answers it.
     pub(crate) fn of(refusal: Any) -> Rejected {
         Rejected {
             report: Box::new(Report::new(type_name(&refusal.type_url).to_string())),
-            refusal,
-            kept: None,
-        }
-    }
-
-    /// The same rejection, keeping `typed`, the refusal its handler made.
-    pub(crate) fn kept(self, typed: Option<Typed>) -> Rejected {
-        Rejected {
-            kept: typed.map(Kept),
-            ..self
+            refusal: TypedRefusal::packing(refusal),
         }
     }
 
     /// The aggregate's own refusal, as its handler in this process made it,
-    /// if it is an `R`. `None` for a refusal from another process (its
+    /// if it is an `R`; or any that it made, as the [`TypedRefusal`] it is.
+    /// `None` for a refusal from another process (its
     /// object alone: [`Rejected::refusal_object`]), and for any other type.
     pub fn rejection<R: std::any::Any>(&self) -> Option<&R> {
-        let kept: &(dyn std::any::Any + Send + Sync) = &*self.kept.as_ref()?.0;
-        kept.downcast_ref::<R>()
+        let made = payload::object(self.refusal.packed())?;
+        let packed: &dyn std::any::Any = &self.refusal;
+        made.downcast_ref().or_else(|| packed.downcast_ref())
     }
 
     /// The refusal as a report: its key.
@@ -110,12 +90,12 @@ impl Rejected {
     /// The typed refusal object, packed: what a refused policy's HandleRefusal
     /// is handed.
     pub fn refusal_object(&self) -> &Any {
-        &self.refusal
+        self.refusal.packed()
     }
 
     /// The typed refusal object, as `T`, if it is one.
-    pub fn refusal<T: super::markup::DomainMessage>(&self) -> Option<T> {
-        super::markup::decode_message(&self.refusal).ok().flatten()
+    pub fn refusal<T: super::markup::DomainMessage>(&self) -> Option<Arc<T>> {
+        self.refusal.object()
     }
 }
 
@@ -168,95 +148,11 @@ pub(crate) fn from_handler(error: CodedError) -> CodedError {
 /// kernel's caller, typed ([`Rejected::rejection`]), when the kernel
 /// dispatched the handler in this process.
 pub fn rejection<R: Send + Sync + 'static>(rejection: R, refusal: Any) -> HandlerError {
-    offer(rejection);
-    HandlerError::Refused(Refusal::new(refusal))
-}
-
-/// What a dispatch to an aggregate's handlers made in this process, kept
-/// beside its protobuf answer ([`catching`]): the refusal its handler
-/// offered, as it made it, and the events it emitted, typed, in the order
-/// the answer lists them. A handler in another process offers neither.
-#[derive(Default)]
-pub(crate) struct Caught {
-    /// The refusal, as its handler made it.
-    pub(crate) refusal: Option<Typed>,
-    /// The events, as its handler made them.
-    pub(crate) events: Vec<Message>,
-}
-
-thread_local! {
-    /// What is kept for the dispatch being polled on this thread
-    /// ([`catching`]): `None` outside one; inside, what its handler
-    /// offered so far.
-    static CATCHING: RefCell<Option<Caught>> = const { RefCell::new(None) };
-
-    /// The typed payloads handed beside the dispatch to an event handler
-    /// being polled on this thread ([`handing`]): `None` outside one.
-    static HANDING: RefCell<Option<Handed>> = const { RefCell::new(None) };
-}
-
-/// Keep `rejection`, a handler's refusal as it made it, for the dispatch
-/// being polled ([`catching`]); outside one, nothing is kept.
-pub(crate) fn offer<R: std::any::Any + Send + Sync>(rejection: R) {
-    CATCHING.with(|catching| {
-        if let Some(caught) = catching.borrow_mut().as_mut() {
-            caught.refusal = Some(Arc::new(rejection));
-        }
-    });
-}
-
-/// Keep `events`, a decision's events as its handler made them, after any
-/// kept before them, for the dispatch being polled ([`catching`]);
-/// outside one, nothing is kept.
-pub(crate) fn offer_events(events: impl IntoIterator<Item = Message>) {
-    CATCHING.with(|catching| {
-        if let Some(caught) = catching.borrow_mut().as_mut() {
-            caught.events.extend(events);
-        }
-    });
-}
-
-/// The dispatch to an aggregate's handlers `dispatch` makes, run, and what
-/// its handler kept ([`offer`], [`offer_events`]) while it was made (a
-/// handler in process may run as its future is made) or polled: on
-/// whatever thread polls it, each poll sees only this dispatch's slot, so
-/// concurrent dispatches never share one.
-pub(crate) async fn catching<F: Future>(dispatch: impl FnOnce() -> F) -> (F::Output, Caught) {
-    let mut caught = Caught::default();
-    let work = {
-        let _catch = Slot::enter(&CATCHING, &mut caught);
-        dispatch()
-    };
-    let mut work = std::pin::pin!(work);
-    let output = std::future::poll_fn(|cx| {
-        let _catch = Slot::enter(&CATCHING, &mut caught);
-        work.as_mut().poll(cx)
-    })
-    .await;
-    (output, caught)
-}
-
-/// The typed payloads of the events a dispatch to an event handler hands
-/// it ([`handing`]): each by its sequence and type URL, the event a handler in this process reads
-/// without a decode ([`handed`]). A dispatch is of one stream, so they
-/// name one event; a page whose payload is not held in memory (bytes no
-/// codec read) is not among them.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Handed(Vec<(u64, Message)>);
-
-impl Handed {
-    /// `message`, the payload of the event at `at`.
-    pub(crate) fn push(&mut self, at: &Sequence, message: Message) {
-        self.0.push((at.sequence, message));
-    }
-
-    /// The payload of the event at `at` whose type URL is
-    /// `type_url`.
-    fn of(&self, at: &Sequence, type_url: &str) -> Option<&Message> {
-        (self.0.iter())
-            .find(|(held, message)| *held == at.sequence && message.type_url() == type_url)
-            .map(|(_, message)| message)
-    }
+    let type_url = refusal.type_url.clone();
+    let encode = move |_: &R| refusal.value.clone().into();
+    HandlerError::Refused(Refusal::new(payload::made(
+        type_url, rejection, None, encode,
+    )))
 }
 
 /// What the call of business code `call` makes answers, a panic of it (in
@@ -276,81 +172,6 @@ where
             .unwrap_or_else(|_| Poll::Ready(Err(CodedError::panicked())))
     })
     .await
-}
-
-/// The dispatch to an event handler `dispatch` makes, to be run with
-/// `handed`, its events' typed payloads, beside it: what its handler in
-/// this process reads ([`handed`]) while the dispatch is made (a handler in
-/// process may run then) and on every poll, on whatever thread polls it,
-/// each seeing only this dispatch's.
-pub(crate) fn handing<F: Future>(mut handed: Handed, dispatch: impl FnOnce() -> F) -> Handing<F> {
-    let work = {
-        let _hand = Slot::enter(&HANDING, &mut handed);
-        dispatch()
-    };
-    Handing {
-        handed,
-        work: Box::pin(work),
-    }
-}
-
-/// A dispatch to an event handler, polled with its events' typed payloads
-/// beside it ([`handing`]).
-pub(crate) struct Handing<F> {
-    handed: Handed,
-    work: std::pin::Pin<Box<F>>,
-}
-
-impl<F: Future> Future for Handing<F> {
-    type Output = F::Output;
-
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<F::Output> {
-        let this = &mut *self;
-        let _hand = Slot::enter(&HANDING, &mut this.handed);
-        this.work.as_mut().poll(cx)
-    }
-}
-
-/// The typed payload of the event at `at` of type `type_url`, as the
-/// dispatch being polled hands it ([`handing`]): `None` outside one, and
-/// for an event it hands no payload of.
-pub(crate) fn handed(at: &Sequence, type_url: &str) -> Option<Message> {
-    HANDING.with(|handing| {
-        let handing = handing.borrow();
-        handing.as_ref()?.of(at, type_url).cloned()
-    })
-}
-
-/// One poll's slot in `key`: entered with the dispatch's value so far,
-/// and on drop (a panic included) handed back, the slot of whatever was
-/// polling before restored.
-struct Slot<'c, T: 'static> {
-    key: &'static std::thread::LocalKey<RefCell<Option<T>>>,
-    value: &'c mut T,
-    outer: Option<T>,
-}
-
-impl<'c, T: Default + 'static> Slot<'c, T> {
-    fn enter(
-        key: &'static std::thread::LocalKey<RefCell<Option<T>>>,
-        value: &'c mut T,
-    ) -> Slot<'c, T> {
-        let ours = std::mem::take(value);
-        let outer = key.with(|slot| slot.replace(Some(ours)));
-        Slot { key, value, outer }
-    }
-}
-
-impl<T: 'static> Drop for Slot<'_, T> {
-    fn drop(&mut self) {
-        let outer = self.outer.take();
-        if let Some(ours) = self.key.with(|slot| slot.replace(outer)) {
-            *self.value = ours;
-        }
-    }
 }
 
 /// A handler's bug, as the router carries it (decision 14.37): INTERNAL

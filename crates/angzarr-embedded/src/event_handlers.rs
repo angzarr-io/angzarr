@@ -26,8 +26,7 @@ use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey, Turned
 use angzarr_bus::StopHandle;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Opaque, Purge, Spawn, Store,
-    Time,
+    Backoff, BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Purge, Spawn, Store, Time,
 };
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
@@ -224,9 +223,7 @@ impl EventHandlers {
         S: Store + Purge + 'static,
     {
         let handlers = EventHandler::all(kernel, store);
-        let codec = kernel.registry().shared_decoder();
-        let codec = codec.unwrap_or_else(|| Arc::new(Opaque));
-        let events = Arc::new(Events::new(Arc::clone(store), codec));
+        let events = Arc::new(Events::new(Arc::clone(store)));
         let mut running = Vec::with_capacity(handlers.len());
         for handler in handlers {
             let name = handler.name().to_string();

@@ -339,12 +339,12 @@ fn open_then_deposit(
     store: &MemoryStore,
     reports: &crate::toys::Reports,
 ) -> angzarr_bus::Failed {
-    let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     kernel
         .handle::<Account, _>(store, open, &at(1))
         .ready()
         .expect("the account opens");
-    let deposit = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2);
+    let deposit = command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(2);
     let deposited = kernel.handle::<Account, _>(store, deposit, &at(2)).ready();
     assert!(deposited.is_ok(), "the deposit's own answer: {deposited:?}");
     let reported = reports.of("account-ledger");
@@ -938,9 +938,9 @@ fn a_policys_one_failed_output_never_moves_its_position() {
     let reports = crate::toys::Reports::new();
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
         .told(reports.told());
-    let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     let _opened = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
-    let deposit = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2);
+    let deposit = command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(2);
     let held = kernel.handle::<Account, _>(&store, deposit, &at(2)).ready();
     assert!(held.is_ok(), "the deposit's own answer: {held:?}");
     let failed = reports.of("account-ledger");
@@ -1097,7 +1097,7 @@ fn refused_into(error: CodedError) -> (Arc<Registry>, MemoryStore) {
                 })
                 // Its refusal callback compensates with a fact of the
                 // account's.
-                .on_refused(|_, _, _| Ok(Some(AccountFact::PaymentReceived(0).to_any()))),
+                .on_refused(|_, _, _| Ok(Some(AccountFact::PaymentReceived(0).into_any()))),
         )
         .unwrap();
     let registry = Arc::new(registry);
@@ -1107,12 +1107,12 @@ fn refused_into(error: CodedError) -> (Arc<Registry>, MemoryStore) {
 /// The full name of the account's payment fact, the refusal callback's
 /// answer, which the policy sends beside its record.
 fn payment_type() -> String {
-    crate::type_name(&AccountFact::PaymentReceived(0).to_any().type_url).to_string()
+    crate::type_name(&AccountFact::PaymentReceived(0).into_any().type_url).to_string()
 }
 
 /// Account 1's opening, the policy's trigger.
 fn open() -> CommandBook {
-    command(cover("account", 1), AccountCmd::Open.to_any()).id(2)
+    command(cover("account", 1), AccountCmd::Open.into_any()).id(2)
 }
 
 /// A refusal fact its source fails on with its own bug is not recorded, so
@@ -1224,7 +1224,7 @@ fn account_opening_with(
 
 /// Account 1's opening (command `n`, at `n` s) through `kernel`.
 fn opening(kernel: &Kernel, store: &MemoryStore, n: u128) -> Result<Answer, Failure<Infallible>> {
-    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(n);
+    let book = command(cover("account", 1), AccountCmd::Open.into_any()).id(n);
     kernel
         .handle::<Account, _>(store, book, &at(n as i64))
         .ready()
@@ -1244,7 +1244,7 @@ fn a_handlers_bug_is_alerted_and_writes_nothing() {
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
 
-    let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(3);
+    let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(3);
     let (failure, alerts) = alerted(kernel.kernel(), &store, open);
 
     assert!(
@@ -1279,7 +1279,7 @@ fn a_handlers_refusal_is_the_commands_answer() {
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
-    let deposit = command(cover("account", 1), AccountCmd::Deposit(4).to_any()).id(1);
+    let deposit = command(cover("account", 1), AccountCmd::Deposit(4).into_any()).id(1);
 
     let answer = kernel
         .handle::<Account, _>(&store, deposit, &at(1))
@@ -1317,7 +1317,7 @@ fn probing(down_for: usize, step: bool) -> (Arc<Registry>, Arc<AtomicUsize>) {
         }
     };
     let registry = Arc::new(account_opening_with(move || {
-        let opened = Emit::of([crate::toys::AccountEvent::Opened.to_any()]);
+        let opened = Emit::of([crate::toys::AccountEvent::Opened.into_any()]);
         if !step {
             return probe(5).map(|()| opened);
         }

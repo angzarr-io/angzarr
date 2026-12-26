@@ -37,7 +37,7 @@ use crate::{
 use coded_diagnostic::{Diagnostic, Report};
 
 fn deposit(n: u128, cents: i64) -> CommandBook {
-    command(cover("account", 1), AccountCmd::Deposit(cents).to_any()).id(n)
+    command(cover("account", 1), AccountCmd::Deposit(cents).into_any()).id(n)
 }
 
 fn names(names: &[&str]) -> Vec<String> {
@@ -723,7 +723,7 @@ fn a_decision_that_records_nothing_answers_an_empty_projection_for_each_name() {
     let registry = Arc::new(with_views(&[&view]));
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = store();
-    let nothing = command(cover("account", 1), AccountCmd::Sweep.to_any()).id(3);
+    let nothing = command(cover("account", 1), AccountCmd::Sweep.into_any()).id(3);
 
     let synced = kernel
         .handle_sync(&store, nothing, &names(&["balances"]), &at(30))

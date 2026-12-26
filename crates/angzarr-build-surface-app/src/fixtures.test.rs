@@ -39,7 +39,7 @@ pub fn at(seconds: i64) -> Timestamp {
 
 /// A domain value as the `Any` it travels as.
 pub fn any<M: DomainMessage>(message: M) -> Any {
-    markup::pack_message(&message)
+    markup::pack_message(message)
 }
 
 /// The generated aggregates, each registered by its generated function,
@@ -130,7 +130,10 @@ pub fn execute<D: Aggregate>(
     };
     let executed = block_on_ready(stream.execute(book, registry, &sampled));
     match executed? {
-        Executed::Applied(events) => Ok(events.iter().map(|e| e.event().to_any()).collect()),
+        Executed::Applied(events) => Ok(events
+            .iter()
+            .map(|e| e.event().clone().into_any())
+            .collect()),
         Executed::Duplicate(_) => panic!("command {n} is new"),
     }
 }
@@ -162,9 +165,10 @@ pub fn opened(registry: &Arc<Registry>, bonus: i64) -> Stream<adapters::Wallet> 
 #[track_caller]
 pub fn refusal(failure: Failure<Rejected>) -> WalletRefused {
     match failure {
-        Failure::Rejected(rejected) => rejected
-            .refusal::<WalletRefused>()
-            .expect("the wallet's typed refusal"),
+        Failure::Rejected(rejected) => {
+            let refused = rejected.refusal::<WalletRefused>();
+            std::sync::Arc::unwrap_or_clone(refused.expect("the wallet's typed refusal"))
+        }
         other => panic!("refused by the aggregate, not {other:?}"),
     }
 }

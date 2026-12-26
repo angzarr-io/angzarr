@@ -27,10 +27,8 @@ use std::sync::Arc;
 use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{
-    tombstone, BoxFuture, Codec, FailedEvent, Message, Opaque, Page, Purge, Write,
-};
-use angzarr_proto::v1::{ComponentKind, Cover, EventBook, EventPage};
+use angzarr_ports::{tombstone, BoxFuture, FailedEvent, Purge, Write};
+use angzarr_proto::v1::{ComponentKind, Cover, EventPage};
 use angzarr_router::cpb::ProjectResponse;
 use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{code, Diagnostic};
@@ -43,7 +41,7 @@ use super::hatch::Projector;
 use super::log;
 use super::projector::project_request;
 use super::registry::PolicyEntry;
-use super::route::{self, Handed};
+use super::route;
 use super::store::{Store, StoreError};
 use super::suspension;
 use crate::DiagnosticToWire;
@@ -163,31 +161,9 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         }
     }
 
-    /// `page` of `stream` as it is stored: as the application's codec writes it,
-    /// or, one held in memory that the codec does not write, as the store has
-    /// it.
-    async fn stored(&self, stream: &StreamKey, page: &Page) -> Result<EventPage, StoreError> {
-        let codec: &dyn Codec = self.kernel.registry().decoder().unwrap_or(&Opaque);
-        if let Ok(stored) = page.encoded(codec) {
-            return Ok(stored);
-        }
-        let at = page.plain_sequence();
-        let read = self.store.read(stream.at(), at, Some(at + 1)).await?;
-        let missing = StoreError::Discontinuous {
-            stream: Box::new(stream.cover().clone()),
-            expected: at,
-            found: read.next_sequence,
-        };
-        read.pages.into_iter().next().ok_or(missing)
-    }
-
     /// The step on `page` of `book`'s stream, the handler's next, and its one
     /// write: its position past the event, or the event's letter.
-    async fn stepped(&self, book: &Book, page: &Page) -> Handled<Answered> {
-        let stored = match self.stored(&book.stream, page).await {
-            Ok(stored) => stored,
-            Err(error) => return Handled::Away(self.coded(&error), 1),
-        };
+    async fn stepped(&self, book: &Book, page: &EventPage) -> Handled<Answered> {
         let attempts = Attempts {
             kernel: &self.kernel,
             handler: self.name(),
@@ -195,10 +171,11 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             sequence: page.plain_sequence(),
             told: self.told.as_ref(),
         };
-        let at = (&stored, typed(page));
         let stepped = match &self.receives {
-            Receives::Projector(projector) => self.projected(projector, book, at, &attempts).await,
-            Receives::Reacts(policy) => match self.reacted(policy, at, &attempts).await {
+            Receives::Projector(projector) => {
+                self.projected(projector, book, page, &attempts).await
+            }
+            Receives::Reacts(policy) => match self.reacted(policy, page, &attempts).await {
                 Ok(Reacted::Deleted) => return Handled::Moved,
                 Ok(Reacted::Sent) => Ok(Answered::Nothing),
                 Err(ended) => Err(ended),
@@ -212,7 +189,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                 Ok(false) => return Handled::Moved,
                 Ok(true) => {
                     let next = book.next();
-                    let answer = match tombstone::is(&stored) {
+                    let answer = match tombstone::is(page) {
                         true => Answered::Deleted,
                         false => answer,
                     };
@@ -222,7 +199,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         };
         match ended {
             Ended::Away(tried) => Handled::Away(coded(&tried.error), tried.tries.get()),
-            Ended::Failed(tried) => self.given_up(book, &stored, (&attempts, *tried)).await,
+            Ended::Failed(tried) => self.given_up(book, page, (&attempts, *tried)).await,
         }
     }
 
@@ -304,23 +281,18 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         &self,
         projector: &Projector,
         book: &Book,
-        (stored, typed): (&EventPage, Option<&Message>),
+        stored: &EventPage,
         attempts: &Attempts<'_>,
     ) -> Result<Answered, Ended> {
         let catalog = self.kernel.registry().catalog();
         let project = || async move {
             let pages = vec![stored.clone()];
             let request = project_request(catalog, attempts.stream, pages, book.next()).await?;
-            let events = request
-                .events
-                .as_ref()
-                .filter(|book| !book.pages.is_empty());
-            let Some(events) = events else {
+            if (request.events.as_ref()).is_none_or(|book| book.pages.is_empty()) {
                 return Ok(Answered::Nothing);
-            };
+            }
             let left = book.left(self.kernel.time().steady());
-            let handed = handed(events, (attempts.sequence, typed));
-            let work = || route::handing(handed, || projector.service().project(&request, left));
+            let work = || projector.service().project(&request, left);
             let answered = route::guarded(work).await;
             (answered.map(Answered::Projected))
                 .map_err(|error| KernelError::Router(route::from_handler(error)))
@@ -332,11 +304,11 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
     async fn reacted(
         &self,
         policy: &PolicyEntry,
-        (stored, typed): (&EventPage, Option<&Message>),
+        stored: &EventPage,
         attempts: &Attempts<'_>,
     ) -> Result<Reacted, Ended> {
         let sampled = Sampled::at(self.kernel.time());
-        let at = (attempts.stream, stored, typed);
+        let at = (attempts.stream, stored);
         let step = (self.kernel).react_served(&*self.store, policy, at, (&sampled, attempts));
         step.await
     }
@@ -439,30 +411,6 @@ pub(crate) fn coded(error: &KernelError) -> CodedError {
             &fault.cause.to_wire(),
         )
     })
-}
-
-/// `page`'s event, if it is in memory: none where it is carried as its
-/// bytes, which its handler decodes.
-fn typed(page: &Page) -> Option<&Message> {
-    page.event().filter(|event| event.as_opaque().is_none())
-}
-
-/// What of `book` (the event `sequence`, upcast) a projector is handed in
-/// memory: `event`, its payload, where it is still the type it was carried as.
-fn handed(book: &EventBook, (sequence, event): (u64, Option<&Message>)) -> Handed {
-    let mut handed = Handed::default();
-    let Some(event) = event else {
-        return handed;
-    };
-    for upcast in &book.pages {
-        let at = upcast.sequence.unwrap_or_default();
-        let same =
-            angzarr_router::page_event(upcast).is_some_and(|any| any.type_url == event.type_url());
-        if same && at.sequence == sequence {
-            handed.push(&at, event.clone());
-        }
-    }
-    handed
 }
 
 #[cfg(test)]

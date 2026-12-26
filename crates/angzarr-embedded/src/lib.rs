@@ -108,7 +108,6 @@ mod attempts;
 mod book;
 mod catalog;
 mod check;
-mod codec;
 mod coordinator;
 mod dead_letters;
 mod digest;
@@ -199,10 +198,6 @@ pub use angzarr_ports::time::{Backoff, Inert, Time, UnixTime};
 /// held as `dyn`.
 pub use angzarr_ports::BoxFuture;
 pub use angzarr_ports::Spawn;
-/// A payload in memory, and the application's codec port: what the kernel
-/// hands its handlers typed, and what its generated [`MessageCodec`]
-/// implements.
-pub use angzarr_ports::{Codec, CodecError, Message};
 /// angzarr-proto, angzarr's wire types (`io.angzarr.v1`, whose messages
 /// are also [`v1`], and [`ids`]), re-exported so an application names the
 /// copy the kernel is built on without pinning it itself.
@@ -242,7 +237,6 @@ pub use check::{
     check, known_edition, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed,
     Sampled,
 };
-pub use codec::MessageCodec;
 /// coded-diagnostic, the crate every error here implements
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.

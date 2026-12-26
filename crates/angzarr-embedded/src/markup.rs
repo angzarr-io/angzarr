@@ -70,11 +70,11 @@
 //! components on them, in angzarr-build's local test apps.
 
 use std::fmt;
+use std::sync::Arc;
 
-use angzarr_ports::Message;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid};
-use angzarr_proto::Any;
+use angzarr_proto::{payload, Any};
 use angzarr_router::cpb;
 use angzarr_router::error::{HandlerError, PayloadKind};
 use prost_types::Timestamp;
@@ -417,10 +417,15 @@ pub struct TypedRefusal {
 
 impl TypedRefusal {
     /// `object`, packed.
-    pub fn of<T: DomainMessage>(object: &T) -> TypedRefusal {
+    pub fn of<T: DomainMessage>(object: T) -> TypedRefusal {
         TypedRefusal {
             object: pack_message(object),
         }
+    }
+
+    /// `object`, packed already.
+    pub(crate) fn packing(object: Any) -> TypedRefusal {
+        TypedRefusal { object }
     }
 
     /// The object's full type name: its `refusal_type`.
@@ -434,7 +439,7 @@ impl TypedRefusal {
     }
 
     /// The object, as `T`, if it is one.
-    pub fn object<T: DomainMessage>(&self) -> Option<T> {
+    pub fn object<T: DomainMessage>(&self) -> Option<Arc<T>> {
         decode_message(&self.object).ok().flatten()
     }
 }
@@ -664,7 +669,7 @@ impl<T: CommandTarget> Commands<T> {
         C: DomainMessage,
         T: Decides<C>,
     {
-        self.then(root, pack_message(&command), false)
+        self.then(root, pack_message(command), false)
     }
 
     /// These outputs and `fact`, a fact of a type `T` declares one, for
@@ -674,7 +679,7 @@ impl<T: CommandTarget> Commands<T> {
         F: DomainMessage,
         T: Ingests<F>,
     {
-        self.then(root, pack_message(&fact), true)
+        self.then(root, pack_message(fact), true)
     }
 
     /// These outputs and `payload` for `root`, a fact or a command.
@@ -716,8 +721,8 @@ impl<T: Aggregate> Commands<T> {
     /// These commands and `command`, one of `T`'s, for the stream of `T` at
     /// `root`: a hand-written policy's way to send one of an aggregate's
     /// command payload.
-    pub fn send(self, root: Uuid, command: &<T as Aggregate>::Command) -> Commands<T> {
-        self.then(root, command.to_any(), false)
+    pub fn send(self, root: Uuid, command: <T as Aggregate>::Command) -> Commands<T> {
+        self.then(root, command.into_any(), false)
     }
 }
 
@@ -977,9 +982,7 @@ async fn project_book<P: AsyncProjector>(projector: &mut P, book: &EventBook) ->
         let Some(payload) = angzarr_router::page_event(page) else {
             continue;
         };
-        let at = page.sequence.unwrap_or_default();
-        let typed = super::route::handed(&at, &payload.type_url);
-        let event = Received::of(payload, typed);
+        let event = Received::packed(payload);
         let run = projector.project(&event, &ctx);
         if let Some(run) = run {
             run.await?;
@@ -1163,21 +1166,15 @@ fn decided<A: Aggregate>(working: &mut A::State, event: &A::Event, ctx: &Context
 // What the generated adapters call, and a hand-written aggregate, policy or
 // projector calls the same way: stable, public API.
 
-/// `value` packed as its wire message: an `Any` whose type URL is its
-/// wire message's (`/package.Name`). What a hand-written payload enum's
-/// [`Payload::to_any`](super::Payload::to_any) does for a domain type.
-pub fn pack_message<T: DomainMessage>(value: &T) -> Any {
-    super::payload::pack(&value.to_wire())
-}
-
-/// A fact's event as its `FactEmit` takes it: `value` packed
-/// ([`pack_message`]), and the value itself kept for the call recording
-/// the fact, which hands it to the handlers it reaches in this process
-/// as made, never decoded. Outside a call, packed alone. What a generated
-/// fact adapter packs each event with.
-pub fn fact_event<T: DomainMessage>(value: &T) -> Any {
-    super::route::offer_events([message_of(value)]);
-    pack_message(value)
+/// `value` as the `Any` of its wire message, under its type URL
+/// (`/package.Name`): the object itself, encoded when its bytes are first read,
+/// and read in this process as it is ([`decode_message`]). What a hand-written
+/// payload enum's [`Payload::into_any`](super::Payload::into_any) does for a
+/// domain type, and a fact handler for each event of its `FactEmit`.
+pub fn pack_message<T: DomainMessage>(value: T) -> Any {
+    payload::made(type_url_of::<T>(), value, None, |value| {
+        prost::Message::encode_to_vec(&value.to_wire()).into()
+    })
 }
 
 /// `T`'s type URL, its wire message's: `/package.Name`. What a
@@ -1187,43 +1184,18 @@ pub fn type_url_of<T: DomainMessage>() -> String {
     format!("/{}", <T::Wire as prost::Name>::full_name())
 }
 
-/// `value` as a payload in memory: its wire message's type URL and the
-/// value itself, shared and never encoded. What a hand-written payload
-/// enum's [`Payload::to_message`](super::Payload::to_message) does for a
-/// domain type.
-pub fn message_of<T: DomainMessage>(value: &T) -> Message {
-    Message::new(type_url_of::<T>(), value.clone())
-}
-
 /// An event as its handler receives it (a policy's, a projector's): its payload
-/// packed, as the store holds it, and, when the kernel holds it in memory, its
-/// value typed. An event made in this process (an aggregate's, handed on after
-/// its commit) and one the application's codec read back from the store once
-/// are handed typed: [`Received::read`] downcasts it, with no decode. One that
-/// is bytes alone (no codec read it) is decoded by the handler that reads it.
+/// packed. One made in this process is read as the object it is; one that came
+/// as bytes is decoded once for all the handlers it is handed to.
 #[derive(Clone, Debug)]
 pub struct Received<'a> {
     any: &'a Any,
-    typed: Option<Message>,
 }
 
 impl<'a> Received<'a> {
-    /// `any`, its bytes alone: what a handler's own unit test hands it.
+    /// `any`, received.
     pub fn packed(any: &'a Any) -> Received<'a> {
-        Received { any, typed: None }
-    }
-
-    /// `any`, with `typed`, its value in memory.
-    pub fn typed(any: &'a Any, typed: Message) -> Received<'a> {
-        Received {
-            any,
-            typed: Some(typed),
-        }
-    }
-
-    /// `any`, with `typed`, its value in memory if it is held.
-    pub(crate) fn of(any: &'a Any, typed: Option<Message>) -> Received<'a> {
-        Received { any, typed }
+        Received { any }
     }
 
     /// Its payload, packed.
@@ -1236,49 +1208,36 @@ impl<'a> Received<'a> {
         &self.any.type_url
     }
 
-    /// Its value in memory, when the kernel holds it.
-    pub fn message(&self) -> Option<&Message> {
-        self.typed.as_ref()
-    }
-
-    /// The event as a `T`, if it is one: `Ok(None)` for an event of another
-    /// type, so a caller tries each of its types in turn. Typed, it is the
-    /// value itself, shared, with no decode; bytes alone, it is decoded as
-    /// [`decode_message`] decodes it, failing as that does.
-    pub fn read<T: DomainMessage>(&self) -> Result<Option<std::sync::Arc<T>>, PayloadError> {
-        if super::payload::type_name(self.type_url()) != <T::Wire as prost::Name>::full_name() {
-            return Ok(None);
-        }
-        if let Some(value) = self.typed.as_ref().and_then(Message::downcast::<T>) {
-            return Ok(Some(value));
-        }
-        decode_message::<T>(self.any).map(|value| value.map(std::sync::Arc::new))
+    /// The event as a `T`, as [`decode_message`] reads it.
+    pub fn read<T: DomainMessage>(&self) -> Result<Option<Arc<T>>, PayloadError> {
+        decode_message(self.any)
     }
 }
 
-/// `any` as a `T`, if it is one: `Ok(None)` for a payload of another
+/// `any` as a `T`, if it is one, shared: the object it was made from, else what
+/// its bytes decode to. `Ok(None)` for a payload of another
 /// type, so a caller tries each of its types in turn; a payload of `T`'s
 /// type whose bytes do not decode is [`PayloadError::Decode`], and one
 /// that decodes but is not a valid `T` ([`DomainMessage::from_wire`]
 /// refused it) is [`PayloadError::Invalid`]. What a hand-written payload
 /// enum's [`Payload::from_any`](super::Payload::from_any), a policy's
 /// `on_event` and a projector's `project` decode with.
-pub fn decode_message<T: DomainMessage>(any: &Any) -> Result<Option<T>, PayloadError> {
+pub fn decode_message<T: DomainMessage>(any: &Any) -> Result<Option<Arc<T>>, PayloadError> {
     if super::payload::type_name(&any.type_url) != <T::Wire as prost::Name>::full_name() {
         return Ok(None);
     }
-    let wire = <T::Wire as prost::Message>::decode(any.value.clone()).map_err(|error| {
-        PayloadError::Decode {
+    let decode = |bytes: prost::bytes::Bytes| {
+        let wire = <T::Wire as prost::Message>::decode(bytes);
+        let wire = wire.map_err(|error| PayloadError::Decode {
             type_url: any.type_url.clone(),
             error,
-        }
-    })?;
-    T::from_wire(wire)
-        .map(Some)
-        .map_err(|error| PayloadError::Invalid {
+        })?;
+        T::from_wire(wire).map_err(|error| PayloadError::Invalid {
             type_url: any.type_url.clone(),
             reason: Report::of(&error),
         })
+    };
+    payload::read(any, decode).map(Some)
 }
 
 /// A generated aggregate's handlers, as angzarr-router dispatches them: what
@@ -1315,7 +1274,7 @@ fn input_coded<T: DomainMessage>(
     any: &Any,
 ) -> Result<T, angzarr_router::error::CodedError> {
     match decode_message::<T>(any) {
-        Ok(Some(value)) => Ok(value),
+        Ok(Some(value)) => Ok(Arc::unwrap_or_clone(value)),
         Ok(None) => Err(unreadable(kind, any, None)),
         Err(error) => Err(unreadable(kind, any, Some(error))),
     }
@@ -1349,10 +1308,8 @@ where
     A: Aggregate<State = A>,
 {
     let Emit { events, next } = emit;
-    // Kept typed beside the packed events, for the handlers in this
-    // process the kernel hands them to after its commit.
-    super::route::offer_events(events.iter().map(|event| event.to_message()));
-    let emitted = angzarr_router::aggregate::Emit::of(events.iter().map(|event| event.to_any()));
+    let events = events.into_iter().map(super::Payload::into_any);
+    let emitted = angzarr_router::aggregate::Emit::of(events);
     match next {
         None => emitted,
         Some(step) => emitted.then(move |state: &A, cctx: &CommandContext| {
@@ -1364,16 +1321,14 @@ where
 }
 
 /// A generated handler's failure, as the router carries it (decision
-/// 14.124): a typed refusal (the business's answer, its object packed,
-/// and the refusal kept for an in-process caller), a fatal bug
+/// 14.124): a typed refusal (the business's answer, its object packed), a fatal bug
 /// (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its code the cause), or a
 /// retryable bug under the status it picked.
 fn handler_error(failed: Failed<TypedRefusal>) -> HandlerError {
     use angzarr_router::error::CodedError;
     match failed {
         Failed::Rejected(rejection) => {
-            let object = rejection.object.clone();
-            super::route::rejection(*rejection, object)
+            HandlerError::Refused(angzarr_router::error::Refusal::new(rejection.object))
         }
         Failed::Bug(report) => super::route::bug(&report),
         Failed::RetryableBug { status, report } => HandlerError::Coded(CodedError::retryable_bug(

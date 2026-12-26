@@ -26,11 +26,7 @@ async fn the_stream_takes_the_hosts_storage_and_duplicate_window_over_its_contex
         replicas: 1,
         ..Settings::default()
     };
-    let transport = NatsTransport::with_context(
-        context.clone(),
-        settings.clone(),
-        std::sync::Arc::new(angzarr_bus::Opaque),
-    );
+    let transport = NatsTransport::with_context(context.clone(), settings.clone());
     transport.ensure_stream().await.expect("the stream");
     let mut stream = context.get_stream(&settings.stream).await.expect("made");
     let config = stream.info().await.expect("its info").config.clone();
@@ -52,8 +48,7 @@ async fn the_stream_is_bounded_as_the_host_says_and_drops_nothing_to_make_room()
         max_messages: 1_001,
         ..Settings::default()
     };
-    let codec = std::sync::Arc::new(angzarr_bus::Opaque);
-    let transport = NatsTransport::new(client.clone(), settings.clone(), codec);
+    let transport = NatsTransport::new(client.clone(), settings.clone());
     transport.ensure_stream().await.expect("the stream");
     let context = jetstream::new(client);
     let stream = context.get_stream(&settings.stream).await.expect("made");

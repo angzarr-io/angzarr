@@ -102,11 +102,7 @@ pub enum RunEvent {
 }
 
 impl Payload for RunCmd {
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             RunCmd::Start => pack(&Start {}),
             RunCmd::End => pack(&End {}),
@@ -131,12 +127,8 @@ impl RunCmd {
 }
 
 impl Payload for Outcome {
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-    }
-
-    fn to_any(&self) -> Any {
-        pack(self)
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -149,15 +141,11 @@ impl Payload for Outcome {
 }
 
 impl Payload for RunEvent {
-    fn to_message(&self) -> crate::Message {
-        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
-    }
-
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             RunEvent::Started => pack(&Started {}),
             RunEvent::Ended => pack(&Ended {}),
-            RunEvent::Recorded(r) => pack(r),
+            RunEvent::Recorded(r) => pack(&r),
         }
     }
 
@@ -240,7 +228,7 @@ fn outcome(turn: &str) -> ReferenceBook {
         Outcome {
             turn: turn.to_string(),
         }
-        .to_any(),
+        .into_any(),
         turn,
     )
 }
@@ -249,7 +237,7 @@ fn say(store: &MemoryStore, registry: &Arc<Registry>, cmd: RunCmd, id: u128, sec
     handle::<Run>(
         store,
         registry,
-        command(cover("run", 1), cmd.to_any()).id(id),
+        command(cover("run", 1), cmd.into_any()).id(id),
         &at(seconds),
     )
     .unwrap();

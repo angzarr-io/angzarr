@@ -8,8 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::angzarr_proto::v1::Cover;
+use angzarr_ports::angzarr_proto::v1::EventPage;
 use angzarr_ports::contract::{append, main_stream, page};
-use angzarr_ports::{CommitNotify, EventStore, Follower, Page, StreamRef};
+use angzarr_ports::{CommitNotify, EventStore, Follower, StreamRef};
 
 use super::SqliteStore;
 use crate::connect::{to_write, Settings};
@@ -53,7 +54,8 @@ async fn handed(follower: &mut Follower) -> Vec<Told> {
     let told = tokio::time::timeout(HANGS, follower.next())
         .await
         .expect("the commit is handed over");
-    let sequences = |pages: &[Arc<Page>]| pages.iter().map(|page| page.plain_sequence()).collect();
+    let sequences =
+        |pages: &[Arc<EventPage>]| pages.iter().map(|page| page.plain_sequence()).collect();
     told.into_iter()
         .map(|told| (told.stream, told.head, sequences(&told.pages)))
         .collect()

@@ -23,7 +23,6 @@
 pub mod component;
 pub mod event_hub;
 
-mod decode;
 mod lost;
 mod publish;
 mod report;
@@ -31,7 +30,6 @@ mod retry;
 mod scope;
 mod stop;
 
-pub use decode::DecodeOnce;
 pub use lost::Lost;
 pub use publish::Publish;
 pub use report::{Failed, Fault, Outcome, Report};
@@ -42,9 +40,6 @@ pub use stop::{stop, Fired, Stop, StopHandle};
 /// The host's time, which the hub waits on and draws its jitter from, and
 /// the backoff curve its retries wait on.
 pub use angzarr_ports::{Backoff, Time};
-// The page a broker carries, and the codec a byte transport turns it into
-// bytes and back with: a transport's crate names them here.
-pub use angzarr_ports::{Codec, CodecError, Message, Opaque, Page, PageBody};
 /// The diagnostic crate a failure's cause is.
 pub use coded_diagnostic;
 

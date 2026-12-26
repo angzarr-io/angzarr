@@ -47,16 +47,16 @@ impl CoverExt for Cover {
 /// A [`CommandBook`] built for one client's command.
 pub trait CommandBookExt: Sized {
     /// A client's command carrying `payload` (packed: an aggregate's
-    /// [`Payload::to_any`](super::Payload::to_any), or [`pack`](super::pack)
+    /// [`Payload::into_any`](super::Payload::into_any), or [`pack`](super::pack)
     /// of a message) to `cover`: no command id (the kernel takes the
     /// [`Sampled`](super::Sampled) one), no correlation, no expected
     /// sequence (it is decided on the stream as it is when it is loaded).
     fn command(cover: Cover, payload: Any) -> Self;
 
     /// [`CommandBookExt::command`] of an aggregate's command payload, packed
-    /// by its [`Payload::to_any`](super::Payload::to_any): the generated
+    /// by its [`Payload::into_any`](super::Payload::into_any): the generated
     /// command enum's value, or one of its variants'.
-    fn command_of(cover: Cover, payload: &impl Payload) -> Self;
+    fn command_of(cover: Cover, payload: impl Payload) -> Self;
 
     /// The same book, sent at `head`: its client's expected sequence, the
     /// head its sender read (`ClientProvenance.handling`), judged by the
@@ -83,8 +83,8 @@ impl CommandBookExt for CommandBook {
         }
     }
 
-    fn command_of(cover: Cover, payload: &impl Payload) -> CommandBook {
-        CommandBook::command(cover, payload.to_any())
+    fn command_of(cover: Cover, payload: impl Payload) -> CommandBook {
+        CommandBook::command(cover, payload.into_any())
     }
 
     fn at(mut self, head: u64) -> CommandBook {
@@ -114,8 +114,8 @@ pub trait ReferenceBookExt: Sized {
     fn fact(cover: Cover, payload: Any, origin: FactOrigin) -> Self;
 
     /// [`ReferenceBookExt::fact`] of an aggregate's fact payload, packed by
-    /// its [`Payload::to_any`](super::Payload::to_any).
-    fn fact_of(cover: Cover, payload: &impl Payload, origin: FactOrigin) -> Self;
+    /// its [`Payload::into_any`](super::Payload::into_any).
+    fn fact_of(cover: Cover, payload: impl Payload, origin: FactOrigin) -> Self;
 }
 
 impl ReferenceBookExt for ReferenceBook {
@@ -130,8 +130,8 @@ impl ReferenceBookExt for ReferenceBook {
         }
     }
 
-    fn fact_of(cover: Cover, payload: &impl Payload, origin: FactOrigin) -> ReferenceBook {
-        ReferenceBook::fact(cover, payload.to_any(), origin)
+    fn fact_of(cover: Cover, payload: impl Payload, origin: FactOrigin) -> ReferenceBook {
+        ReferenceBook::fact(cover, payload.into_any(), origin)
     }
 }
 

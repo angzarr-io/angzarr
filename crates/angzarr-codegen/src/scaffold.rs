@@ -1551,11 +1551,10 @@ fn steps(component: &Component) -> TokenStream {
             if input.fact {
                 let root = root();
                 return quote! {
-                    /// A fact's events, packed, in order, each kept in memory for
-                    /// the handlers it reaches.
+                    /// A fact's events, packed, in order.
                     fn #convert(emits: #emits) -> ::std::vec::Vec<#root::Any> {
                         match emits {
-                            #(#emits::#events(event) => ::std::vec![#root::markup::fact_event(&event)],)*
+                            #(#emits::#events(event) => ::std::vec![#root::markup::pack_message(event)],)*
                             #emits::Each(all) => all.into_iter().flat_map(Self::#convert).collect(),
                         }
                     }
@@ -1988,11 +1987,11 @@ impl<'a> Delegate<'a> {
                 0 => (quote!(()), quote!(::core::option::Option::None)),
                 1 => (
                     quote!(compensation),
-                    quote!(compensation.map(|fact| #root::markup::pack_message(&fact))),
+                    quote!(compensation.map(#root::markup::pack_message)),
                 ),
                 _ => (
                     quote!(compensation),
-                    quote!(compensation.map(|fact| #root::Payload::to_any(&fact))),
+                    quote!(compensation.map(#root::Payload::into_any)),
                 ),
             };
         // A policy's reads the refused answer itself, a reactor's its context.

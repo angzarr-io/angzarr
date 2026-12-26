@@ -54,16 +54,6 @@ pub enum NatsError {
         /// The client's text.
         ext_err_txt: String,
     },
-    /// An event's value is of a type the application's codec does not
-    /// know, so it could not be put on the wire: nothing was published.
-    Unencodable {
-        /// The subject it was to be published to.
-        subject: String,
-        /// The event's sequence on its stream.
-        sequence: u64,
-        /// The value's type URL.
-        type_url: String,
-    },
 }
 
 impl fmt::Display for NatsError {
@@ -83,7 +73,6 @@ impl Diagnostic for NatsError {
             NatsError::Settle { .. } => code!("settle"),
             NatsError::Close { .. } => code!("close"),
             NatsError::Publish { .. } => code!("publish"),
-            NatsError::Unencodable { .. } => code!("unencodable"),
         }
     }
 
@@ -121,15 +110,6 @@ impl Diagnostic for NatsError {
                 ("subject", text(subject)),
                 ("sequence", Arg::Uint(*sequence)),
                 ("ext_err_txt", text(ext_err_txt)),
-            ],
-            NatsError::Unencodable {
-                subject,
-                sequence,
-                type_url,
-            } => vec![
-                ("subject", text(subject)),
-                ("sequence", Arg::Uint(*sequence)),
-                ("type_url", text(type_url)),
             ],
         }
     }

@@ -2,8 +2,8 @@
 
 use std::future::Future;
 
-use angzarr_ports::{MaybeSend, MaybeSync, Page};
-use angzarr_proto::v1::Cover;
+use angzarr_ports::{MaybeSend, MaybeSync};
+use angzarr_proto::v1::{Cover, EventPage};
 
 /// Puts committed events on the live feed other processes hear of a commit
 /// by. Whatever triggers a publish is the caller's and not the port's: the
@@ -17,9 +17,7 @@ pub trait Publish: MaybeSend + MaybeSync {
     type Error;
 
     /// Publish `pages`, committed on `stream`, in their order: one message
-    /// per stored sequence, ordered by its stream. Each is in memory: a byte
-    /// transport encodes it inside its port, through the application's
-    /// [`Codec`](angzarr_ports::Codec) ([`Page::encoded`]).
+    /// per stored sequence, ordered by its stream.
     /// Resolves once the broker holds every one. Publishing a page again is
     /// harmless: a handler drops what its position covers, and an adapter may
     /// drop it first by its broker's own dedup. A broker that will not take
@@ -28,6 +26,6 @@ pub trait Publish: MaybeSend + MaybeSync {
     fn publish<'a>(
         &'a self,
         stream: &'a Cover,
-        pages: &'a [Page],
+        pages: &'a [EventPage],
     ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend + 'a;
 }

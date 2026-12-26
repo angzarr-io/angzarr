@@ -102,13 +102,13 @@ impl<E> Envelope<E> {
     /// what the store appends and an angzarr reader is served.
     pub fn page(&self) -> EventPage
     where
-        E: Payload,
+        E: Payload + Clone,
     {
         EventPage {
-            body: Some(angzarr_proto::v1::event_page::Body::Event(
-                self.event.to_any(),
-            )),
             meta: Some(self.meta()),
+            body: Some(angzarr_proto::v1::event_page::Body::Event(
+                self.event.clone().into_any(),
+            )),
             sequence: Some(self.at),
         }
     }

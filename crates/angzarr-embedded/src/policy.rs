@@ -518,14 +518,14 @@ impl Refused {
     /// The refused command, as `C`, if it is one and it decodes: `None`
     /// for another type and for a payload of `C`'s that does not decode
     /// alike; [`Refused::try_command`] tells them apart.
-    pub fn command<C: DomainMessage>(&self) -> Option<C> {
+    pub fn command<C: DomainMessage>(&self) -> Option<Arc<C>> {
         self.try_command().ok().flatten()
     }
 
     /// The refused command, as `C`: `Ok(None)` for a command of another
     /// type, and a command of `C`'s type that does not decode is its
     /// [`PayloadError`](super::PayloadError).
-    pub fn try_command<C: DomainMessage>(&self) -> Result<Option<C>, super::PayloadError> {
+    pub fn try_command<C: DomainMessage>(&self) -> Result<Option<Arc<C>>, super::PayloadError> {
         super::markup::decode_message(self.command_payload())
     }
 
@@ -543,14 +543,14 @@ impl Refused {
     /// The target's typed refusal, as `T`, if it is one and it decodes:
     /// `None` for another type and for a refusal of `T`'s that does not
     /// decode alike; [`Refused::try_refusal`] tells them apart.
-    pub fn refusal<T: DomainMessage>(&self) -> Option<T> {
+    pub fn refusal<T: DomainMessage>(&self) -> Option<Arc<T>> {
         self.try_refusal().ok().flatten()
     }
 
     /// The target's typed refusal, as `T`: `Ok(None)` for a refusal of
     /// another type, and one of `T`'s type that does not decode is its
     /// [`PayloadError`](super::PayloadError).
-    pub fn try_refusal<T: DomainMessage>(&self) -> Result<Option<T>, super::PayloadError> {
+    pub fn try_refusal<T: DomainMessage>(&self) -> Result<Option<Arc<T>>, super::PayloadError> {
         super::markup::decode_message(self.refusal_object())
     }
 
@@ -936,9 +936,8 @@ fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
                 sequence: Some(page.sequence),
             };
             let ctx = PolicyContext::of(trigger, page.meta.cloned().unwrap_or_default());
-            let typed = super::route::handed(&page.sequence, &event.type_url);
             let outputs = policy
-                .on_event(&Received::of(event, typed), &ctx)
+                .on_event(&Received::packed(event), &ctx)
                 .map_err(angzarr_router::error::HandlerError::from)?;
             match (outputs, angzarr_router::unwritten(event)) {
                 (Some(outputs), _) => Ok(outputs),

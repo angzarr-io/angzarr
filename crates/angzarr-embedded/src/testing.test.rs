@@ -156,7 +156,7 @@ fn the_store_fails_what_the_test_says() {
 #[test]
 fn a_book_is_handled_as_sent() {
     let mut harness = account();
-    let book = CommandBook::command_of(cover("account", 1), &AccountCmd::Open)
+    let book = CommandBook::command_of(cover("account", 1), AccountCmd::Open)
         .with_id(Samples::command_id(40));
     assert!(matches!(
         harness.when_book(book.clone()).handled(),

@@ -35,16 +35,10 @@
 //! **Editions**: a stream's key has a place for an edition's name, and no
 //! input or read that names one reaches a store ([`check`](super::check)).
 
-use angzarr_proto::v1::{Cover, EventMeta, EventPage, Sequence, Snapshot, Uuid};
-
-use std::collections::HashMap;
-
-use angzarr_ports::{Codec, Message, Page};
-use angzarr_proto::Any;
+use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot, Uuid};
 
 use super::log;
 use super::publish::Publishing;
-use super::route::Handed;
 use super::snapshot_policy::StepState;
 use super::state_cache::StateCache;
 
@@ -71,12 +65,6 @@ pub(crate) struct StorePort<'s, S> {
     publish: Option<Publishing<'s>>,
     /// The streams' latest states, when the kernel keeps them.
     cache: Option<&'s StateCache>,
-    /// The call's events in memory, typed: what it committed, as their
-    /// handlers made them, and what it read back and decoded once.
-    typed: Typed<'s>,
-    /// The typed payloads of the next write's pages ([`StorePort::typing`]),
-    /// kept once it lands.
-    staged: Vec<Option<Message>>,
 }
 
 impl<'s, S> StorePort<'s, S> {
@@ -85,60 +73,7 @@ impl<'s, S> StorePort<'s, S> {
             store,
             publish,
             cache: None,
-            typed: Typed::default(),
-            staged: Vec::new(),
         }
-    }
-
-    /// This port, decoding what it reads back through `codec`, the
-    /// application's, when it has one.
-    pub(crate) fn decoding(mut self, codec: Option<&'s dyn Codec>) -> StorePort<'s, S> {
-        self.typed.codec = codec;
-        self
-    }
-
-    /// The next write's pages typed as `messages` (each page's in order,
-    /// `None` for one held as bytes alone): kept, and published so, once
-    /// the write lands; dropped if it does not, for another writer's event
-    /// may then stand at those sequences.
-    pub(crate) fn typing(&mut self, messages: &[Option<Message>]) {
-        self.staged = messages.to_vec();
-    }
-
-    /// `pages`, committed on `stream`, kept typed as `messages` (each
-    /// page's in order, `None` for one held as bytes alone).
-    pub(crate) fn keep_typed(
-        &mut self,
-        stream: &Cover,
-        pages: &[EventPage],
-        messages: &[Option<Message>],
-    ) {
-        for (page, message) in pages.iter().zip(messages) {
-            if let Some(message) = message {
-                let at = page.sequence.unwrap_or_default();
-                self.typed.keep(stream, &at, message.clone());
-            }
-        }
-    }
-
-    /// The typed payloads of `pages`, events of `stream` a handler is
-    /// handed: each as the call holds it in memory, or, read back from the
-    /// store, decoded once through the application's codec and kept for
-    /// every other handler it is handed to. A page no codec reads (none,
-    /// or bytes it refuses) is handed as bytes alone, which the handler
-    /// decodes, failing as it would.
-    pub(crate) fn handed(&mut self, stream: &Cover, pages: &[EventPage]) -> Handed {
-        let mut handed = Handed::default();
-        for page in pages {
-            let Some(any) = angzarr_router::page_event(page) else {
-                continue;
-            };
-            let at = page.sequence.unwrap_or_default();
-            if let Some(message) = self.typed.read(stream, &at, any) {
-                handed.push(&at, message);
-            }
-        }
-        handed
     }
 
     /// This port, keeping the streams' latest states in `cache`.
@@ -180,25 +115,14 @@ impl<'s, S> StorePort<'s, S> {
     /// answers, so here is where a publish given up is decided, and
     /// reported, once: logged ([`log::publish_given_up`]) and counted
     /// (`Metrics::publish_failed`). Its events still reach a handler
-    /// from the store (`crate::publish`). Each page is published in memory
-    /// ([`Page`]): typed as the call holds it, else decoded once through the
-    /// application's codec, else as its bytes.
+    /// from the store (`crate::publish`).
     async fn published(&mut self, stream: &Cover, pages: &[EventPage]) {
         let (Some(publishing), Some(first), Some(last)) =
             (self.publish, pages.first(), pages.last())
         else {
             return;
         };
-        let pages: Vec<Page> = (pages.iter())
-            .map(|page| {
-                let typed = angzarr_router::page_event(page).and_then(|any| {
-                    let at = page.sequence.unwrap_or_default();
-                    self.typed.read(stream, &at, any)
-                });
-                Page::typed(page.clone(), typed)
-            })
-            .collect();
-        if let Err(given_up) = publishing.committed(stream, &pages).await {
+        if let Err(given_up) = publishing.committed(stream, pages).await {
             let sequences = (first.plain_sequence(), last.plain_sequence());
             let failure = &*given_up.failure;
             log::publish_given_up(stream, sequences, given_up.attempts, failure);
@@ -233,7 +157,6 @@ impl<S: Store> StorePort<'_, S> {
             }),
             ..Write::by(&stream.aggregate)
         };
-        let staged = std::mem::take(&mut self.staged);
         let mut due = state.stored();
         let written = match self.store.write(write(due)).await {
             Err(refused)
@@ -246,7 +169,6 @@ impl<S: Store> StorePort<'_, S> {
             }
             answered => answered?,
         };
-        self.keep_typed(stream, pages, &staged);
         let stored = due.map(Snapshot::plain_sequence).or(state.since);
         self.keep_state(stream, state.snapshot, stored);
         // Committed: the write stands whatever the publish answers.
@@ -337,51 +259,6 @@ impl<S: Store> StorePort<'_, S> {
     ) -> Result<u64, StoreError> {
         let stream = StreamRef::try_from(stream)?;
         self.store.position(PositionKey { handler, stream }).await
-    }
-}
-
-/// A call's events in memory, typed, by stream, sequence and type URL:
-/// those it committed, as their handlers made them, and those it read back
-/// and decoded once through `codec`, the application's, when it has one.
-#[derive(Default)]
-struct Typed<'s> {
-    codec: Option<&'s dyn Codec>,
-    held: HashMap<(StreamKey, u64, String), Message>,
-}
-
-/// A stream, as a key: its aggregate, edition and root.
-type StreamKey = (String, Option<String>, Vec<u8>);
-
-fn stream_key(stream: &Cover) -> StreamKey {
-    let root = stream.root.as_ref().map(|root| root.value.to_vec());
-    (
-        stream.aggregate.clone(),
-        stream.edition.clone(),
-        root.unwrap_or_default(),
-    )
-}
-
-impl Typed<'_> {
-    /// `message`, the payload of `stream`'s event at `at`.
-    fn keep(&mut self, stream: &Cover, at: &Sequence, message: Message) {
-        let key = (
-            stream_key(stream),
-            at.sequence,
-            message.type_url().to_string(),
-        );
-        self.held.insert(key, message);
-    }
-
-    /// The payload `any` of `stream`'s event at `at`, typed: as
-    /// held, or decoded through the codec and held from then on.
-    fn read(&mut self, stream: &Cover, at: &Sequence, any: &Any) -> Option<Message> {
-        let key = (stream_key(stream), at.sequence, any.type_url.clone());
-        if let Some(message) = self.held.get(&key) {
-            return Some(message.clone());
-        }
-        let message = self.codec?.decode(any).ok()?;
-        self.held.insert(key, message.clone());
-        Some(message)
     }
 }
 

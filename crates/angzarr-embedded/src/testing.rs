@@ -205,7 +205,7 @@ impl<D: Aggregate> Harness<D> {
             .zip(events)
             .map(|(sequence, event)| EventPage {
                 sequence: Some(Sequence::at(sequence)),
-                body: Some(event_page::Body::Event(event.to_any())),
+                body: Some(event_page::Body::Event(event.into_any())),
                 meta: Some(meta.clone()),
             })
             .collect();
@@ -221,7 +221,7 @@ impl<D: Aggregate> Harness<D> {
     /// **When**: `command` sent to the stream as a client sends it, at the
     /// next sample.
     pub fn when(&mut self, command: impl Into<D::Command>) -> Then<D> {
-        let book = CommandBook::command_of(self.cover.clone(), &command.into());
+        let book = CommandBook::command_of(self.cover.clone(), command.into());
         self.when_book(book)
     }
 

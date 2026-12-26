@@ -28,7 +28,7 @@ use crate::{
 };
 
 fn deposit(n: u128, cents: i64) -> CommandBook {
-    command(cover("account", 1), AccountCmd::Deposit(cents).to_any()).id(n)
+    command(cover("account", 1), AccountCmd::Deposit(cents).into_any()).id(n)
 }
 
 fn ledger_cover() -> Cover {
@@ -231,7 +231,7 @@ fn a_decision_with_no_events_leaves_the_state_it_was_decided_on() {
     ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
-    let sweep = command(cover("account", 1), AccountCmd::Sweep.to_any()).id(3);
+    let sweep = command(cover("account", 1), AccountCmd::Sweep.into_any()).id(3);
     let handled = kernel
         .handle::<Account, _>(&store, sweep, &at(30))
         .ready()
@@ -352,7 +352,7 @@ fn an_aggregates_refusal_comes_back_typed_as_its_rejection() {
     ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 3);
-    let withdraw = command(cover("account", 1), AccountCmd::Withdraw(10).to_any()).id(3);
+    let withdraw = command(cover("account", 1), AccountCmd::Withdraw(10).into_any()).id(3);
     let answer = kernel
         .handle::<Account, _>(&store, withdraw, &at(30))
         .ready()
@@ -405,7 +405,7 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
     let failure = Kernel::new(Settings::new(registry.clone()))
         .handle::<Account, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
             &at(30),
         )
         .ready()

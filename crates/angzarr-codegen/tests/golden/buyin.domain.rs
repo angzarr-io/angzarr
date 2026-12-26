@@ -668,20 +668,12 @@ impl From<Hold> for WalletCommand {
     }
 }
 impl ::angzarr_embedded::Payload for WalletCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             WalletCommand::Deposit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
             WalletCommand::Hold(value) => ::angzarr_embedded::markup::pack_message(value),
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            WalletCommand::Deposit(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            WalletCommand::Hold(value) => ::angzarr_embedded::markup::message_of(value),
         }
     }
     fn from_any(
@@ -690,10 +682,10 @@ impl ::angzarr_embedded::Payload for WalletCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Deposit,
         >(any)? {
-            return Ok(WalletCommand::Deposit(value));
+            return Ok(WalletCommand::Deposit(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Hold>(any)? {
-            return Ok(WalletCommand::Hold(value));
+            return Ok(WalletCommand::Hold(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -884,23 +876,13 @@ impl From<RefundCaptured> for WalletFact {
     }
 }
 impl ::angzarr_embedded::Payload for WalletFact {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             WalletFact::CaptureHeld(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
             WalletFact::RefundCaptured(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            WalletFact::CaptureHeld(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            WalletFact::RefundCaptured(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -910,12 +892,14 @@ impl ::angzarr_embedded::Payload for WalletFact {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             CaptureHeld,
         >(any)? {
-            return Ok(WalletFact::CaptureHeld(value));
+            return Ok(WalletFact::CaptureHeld(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RefundCaptured,
         >(any)? {
-            return Ok(WalletFact::RefundCaptured(value));
+            return Ok(
+                WalletFact::RefundCaptured(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -958,7 +942,7 @@ impl From<Refunded> for WalletEvent {
     }
 }
 impl ::angzarr_embedded::Payload for WalletEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             WalletEvent::Deposited(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -972,36 +956,26 @@ impl ::angzarr_embedded::Payload for WalletEvent {
             }
         }
     }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            WalletEvent::Deposited(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            WalletEvent::Held(value) => ::angzarr_embedded::markup::message_of(value),
-            WalletEvent::Captured(value) => ::angzarr_embedded::markup::message_of(value),
-            WalletEvent::Refunded(value) => ::angzarr_embedded::markup::message_of(value),
-        }
-    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Deposited,
         >(any)? {
-            return Ok(WalletEvent::Deposited(value));
+            return Ok(WalletEvent::Deposited(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Held>(any)? {
-            return Ok(WalletEvent::Held(value));
+            return Ok(WalletEvent::Held(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Captured,
         >(any)? {
-            return Ok(WalletEvent::Captured(value));
+            return Ok(WalletEvent::Captured(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Refunded,
         >(any)? {
-            return Ok(WalletEvent::Refunded(value));
+            return Ok(WalletEvent::Refunded(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1030,11 +1004,8 @@ impl ::angzarr_embedded::markup::EventSource for WalletEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInCommand {}
 impl ::angzarr_embedded::Payload for BuyInCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match *self {}
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match *self {}
+    fn into_any(self) -> ::angzarr_embedded::Any {
+        match self {}
     }
     fn from_any(
         any: &::angzarr_embedded::Any,
@@ -1166,7 +1137,7 @@ impl From<RecordHoldRefused> for BuyInFact {
     }
 }
 impl ::angzarr_embedded::Payload for BuyInFact {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             BuyInFact::RecordSeatRequested(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -1179,34 +1150,27 @@ impl ::angzarr_embedded::Payload for BuyInFact {
             }
         }
     }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            BuyInFact::RecordSeatRequested(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            BuyInFact::RecordHeld(value) => ::angzarr_embedded::markup::message_of(value),
-            BuyInFact::RecordHoldRefused(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-        }
-    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RecordSeatRequested,
         >(any)? {
-            return Ok(BuyInFact::RecordSeatRequested(value));
+            return Ok(
+                BuyInFact::RecordSeatRequested(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RecordHeld,
         >(any)? {
-            return Ok(BuyInFact::RecordHeld(value));
+            return Ok(BuyInFact::RecordHeld(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RecordHoldRefused,
         >(any)? {
-            return Ok(BuyInFact::RecordHoldRefused(value));
+            return Ok(
+                BuyInFact::RecordHoldRefused(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1244,7 +1208,7 @@ impl From<BuyInFailed> for BuyInEvent {
     }
 }
 impl ::angzarr_embedded::Payload for BuyInEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             BuyInEvent::BuyInStarted(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -1257,34 +1221,25 @@ impl ::angzarr_embedded::Payload for BuyInEvent {
             }
         }
     }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            BuyInEvent::BuyInStarted(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            BuyInEvent::BuyInHeld(value) => ::angzarr_embedded::markup::message_of(value),
-            BuyInEvent::BuyInFailed(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-        }
-    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             BuyInStarted,
         >(any)? {
-            return Ok(BuyInEvent::BuyInStarted(value));
+            return Ok(
+                BuyInEvent::BuyInStarted(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             BuyInHeld,
         >(any)? {
-            return Ok(BuyInEvent::BuyInHeld(value));
+            return Ok(BuyInEvent::BuyInHeld(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             BuyInFailed,
         >(any)? {
-            return Ok(BuyInEvent::BuyInFailed(value));
+            return Ok(BuyInEvent::BuyInFailed(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1325,23 +1280,13 @@ impl From<SeatPlayer> for TableCommand {
     }
 }
 impl ::angzarr_embedded::Payload for TableCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             TableCommand::JoinTable(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
             TableCommand::SeatPlayer(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            TableCommand::JoinTable(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            TableCommand::SeatPlayer(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -1351,12 +1296,14 @@ impl ::angzarr_embedded::Payload for TableCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             JoinTable,
         >(any)? {
-            return Ok(TableCommand::JoinTable(value));
+            return Ok(TableCommand::JoinTable(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             SeatPlayer,
         >(any)? {
-            return Ok(TableCommand::SeatPlayer(value));
+            return Ok(
+                TableCommand::SeatPlayer(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1491,20 +1438,12 @@ impl From<Seated> for TableEvent {
     }
 }
 impl ::angzarr_embedded::Payload for TableEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             TableEvent::SeatRequested(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
             TableEvent::Seated(value) => ::angzarr_embedded::markup::pack_message(value),
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            TableEvent::SeatRequested(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            TableEvent::Seated(value) => ::angzarr_embedded::markup::message_of(value),
         }
     }
     fn from_any(
@@ -1513,10 +1452,12 @@ impl ::angzarr_embedded::Payload for TableEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             SeatRequested,
         >(any)? {
-            return Ok(TableEvent::SeatRequested(value));
+            return Ok(
+                TableEvent::SeatRequested(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Seated>(any)? {
-            return Ok(TableEvent::Seated(value));
+            return Ok(TableEvent::Seated(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1550,7 +1491,7 @@ impl ::core::convert::From<Bug> for Failed<DepositRefused> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<DepositRefused> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: DepositRefused) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1588,7 +1529,7 @@ impl ::core::convert::From<Bug> for Failed<InsufficientFunds> {
 impl ::core::convert::From<InsufficientFunds>
 for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: InsufficientFunds) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1622,7 +1563,7 @@ impl ::core::convert::From<Bug> for Failed<TableFull> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<TableFull> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: TableFull) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1954,39 +1895,6 @@ impl ::angzarr_embedded::markup::DomainMessage for Seated {
         Seated::try_from(wire)
     }
 }
-/// This layer's messages, each its domain type, added to `codec`:
-/// what the application's codec (`codec()`, beside `register`) knows
-/// of them, to decode what it reads back and what a byte transport
-/// carries.
-pub fn codec_messages(
-    codec: ::angzarr_embedded::MessageCodec,
-) -> ::angzarr_embedded::MessageCodec {
-    codec
-        .message::<WalletState>()
-        .message::<Deposit>()
-        .message::<DepositRefused>()
-        .message::<Hold>()
-        .message::<InsufficientFunds>()
-        .message::<CaptureHeld>()
-        .message::<RefundCaptured>()
-        .message::<Deposited>()
-        .message::<Held>()
-        .message::<Captured>()
-        .message::<Refunded>()
-        .message::<BuyInState>()
-        .message::<RecordSeatRequested>()
-        .message::<RecordHeld>()
-        .message::<RecordHoldRefused>()
-        .message::<BuyInStarted>()
-        .message::<BuyInHeld>()
-        .message::<BuyInFailed>()
-        .message::<TableState>()
-        .message::<JoinTable>()
-        .message::<TableFull>()
-        .message::<SeatPlayer>()
-        .message::<SeatRequested>()
-        .message::<Seated>()
-}
 
 /// Wallet: the interface of `buyin.v1.Wallet`, generated from its protos: its
 /// first implementation, `DefaultWallet`, is yours (`angzarr scaffold rust`
@@ -2241,17 +2149,10 @@ impl From<Hold> for BuyInWalletPolicyCommand {
     }
 }
 impl ::angzarr_embedded::Payload for BuyInWalletPolicyCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             BuyInWalletPolicyCommand::Hold(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            BuyInWalletPolicyCommand::Hold(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -2259,7 +2160,9 @@ impl ::angzarr_embedded::Payload for BuyInWalletPolicyCommand {
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Hold>(any)? {
-            return Ok(BuyInWalletPolicyCommand::Hold(value));
+            return Ok(
+                BuyInWalletPolicyCommand::Hold(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -2290,7 +2193,12 @@ impl BuyInWalletPolicyRefusal {
         >(refused.refusal_object())
             .map_err(|_| Bug::new("refusal-unknown"))?
         {
-            return Ok((command, BuyInWalletPolicyRefusal::InsufficientFunds(value)));
+            return Ok((
+                command,
+                BuyInWalletPolicyRefusal::InsufficientFunds(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            ));
         }
         Err(Bug::new("refusal-unknown"))
     }
@@ -2373,17 +2281,10 @@ impl From<SeatPlayer> for WalletTablePolicyCommand {
     }
 }
 impl ::angzarr_embedded::Payload for WalletTablePolicyCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             WalletTablePolicyCommand::SeatPlayer(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            WalletTablePolicyCommand::SeatPlayer(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -2393,7 +2294,11 @@ impl ::angzarr_embedded::Payload for WalletTablePolicyCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             SeatPlayer,
         >(any)? {
-            return Ok(WalletTablePolicyCommand::SeatPlayer(value));
+            return Ok(
+                WalletTablePolicyCommand::SeatPlayer(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -2424,7 +2329,12 @@ impl WalletTablePolicyRefusal {
         >(refused.refusal_object())
             .map_err(|_| Bug::new("refusal-unknown"))?
         {
-            return Ok((command, WalletTablePolicyRefusal::TableFull(value)));
+            return Ok((
+                command,
+                WalletTablePolicyRefusal::TableFull(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            ));
         }
         Err(Bug::new("refusal-unknown"))
     }

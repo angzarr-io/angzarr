@@ -347,7 +347,7 @@ fn an_outputs_id_does_not_depend_on_its_place_in_the_answer() {
 fn a_compensation_is_named_apart_from_its_events_outputs() {
     let (trigger, meta) = (trigger_at(4), recorded_by(2));
     let trigger = (&trigger, &meta);
-    let paid = || crate::Payload::to_any(&crate::toys::AccountFact::PaymentReceived(0));
+    let paid = || crate::Payload::into_any(crate::toys::AccountFact::PaymentReceived(0));
     let own = trigger.0.stream.clone().expect("a stream");
     let outputs = vec![
         (own, OutputBody::Fact(paid())),
@@ -422,17 +422,17 @@ fn a_refusal_reads_back_its_command_and_its_typed_object() {
     assert_eq!(refused.trigger(), &trigger);
     assert_eq!(
         refused.command::<crate::toys::domain::Record>(),
-        Some(crate::toys::domain::Record {
+        Some(std::sync::Arc::new(crate::toys::domain::Record {
             source_sequence: 0,
             cents: 1,
-        }),
+        })),
         "the command read back as its domain type"
     );
     assert_eq!(
         refused.refusal::<crate::toys::domain::Refusal>(),
-        Some(crate::toys::domain::Refusal {
+        Some(std::sync::Arc::new(crate::toys::domain::Refusal {
             code: "toy-ledger-too-large".to_string(),
-        }),
+        })),
         "the refusal read back as its typed object"
     );
     assert_eq!(

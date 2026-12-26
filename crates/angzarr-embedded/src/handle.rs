@@ -235,9 +235,7 @@ impl Kernel {
     /// The store port of a call on `store`: where the kernel publishes, and
     /// the state cache it keeps.
     pub(crate) fn port<'s, S>(&'s self, store: &'s S) -> StorePort<'s, S> {
-        StorePort::new(store, self.publishing())
-            .cached(self.cache.as_ref())
-            .decoding(self.registry().decoder())
+        StorePort::new(store, self.publishing()).cached(self.cache.as_ref())
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.
@@ -468,7 +466,7 @@ impl Kernel {
             let Some(payload) = payload else {
                 return Ok((None, value));
             };
-            let book = CommandBook::command(stream.clone(), payload.to_any()).at(head);
+            let book = CommandBook::command(stream.clone(), payload.into_any()).at(head);
             match self.handle_refusable::<D, S>(store, book, sampled).await {
                 Err(failure) if is_mismatch(&failure) => {
                     self.rerun(stream, &mut tries).await?;
@@ -994,7 +992,6 @@ impl<'k> Run<'k> {
         let (contextual, decided) = self.decided(port, contextual).await?;
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
-            port.typing(&decided.typed);
             let state = (self.kernel.snapshots()).judged(
                 &cover.aggregate,
                 contextual.stored,
@@ -1091,24 +1088,14 @@ impl<'k> Run<'k> {
     /// route, C-0736) is refused whole, a failure of the call as any other,
     /// nothing sent (policies.md §2). A fact that any aggregate may take, and
     /// that this one does not, is told of and left out.
-    async fn orders<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        turn: Turn<'_>,
-    ) -> Result<Vec<Checked>, Ended> {
+    async fn orders(&self, turn: Turn<'_>) -> Result<Vec<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
         let request = &cpb::ReactRequest {
             events: Some(event.clone()),
         };
-        // The events' typed payloads, beside the call: what the call holds
-        // in memory, or decodes once, for every handler it is handed to.
-        let handed = &(event.cover.as_ref())
-            .map(|cover| port.handed(cover, &event.pages))
-            .unwrap_or_default();
         let catalog = self.kernel.registry().catalog();
         let reacted = || async move {
-            let answer = route::handing(handed.clone(), || policy.react(request)).await;
-            let answer = answer.map_err(handlers_own)?;
+            let answer = policy.react(request).await.map_err(handlers_own)?;
             let orders = checked_orders(policy, catalog, event, answer.outputs);
             let orders = orders.map_err(KernelError::Router)?;
             let (orders, left) = taken(policy.declared(), catalog, orders);

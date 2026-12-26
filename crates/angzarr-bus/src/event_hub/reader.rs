@@ -258,7 +258,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         }
         let room = (most as usize).saturating_sub(book.pages.len());
         let came = locked(&self.mail).run(stream, book.next, room);
-        self.events.add(stream, &mut book, came);
+        book.add(came);
         if book.pages.is_empty() {
             return Ok(Read::End);
         }

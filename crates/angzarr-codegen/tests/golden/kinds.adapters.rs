@@ -251,32 +251,30 @@ pub mod adapters {
                 }
             }
         }
-        /// A fact's events, packed, in order, each kept in memory for
-        /// the handlers it reaches.
+        /// A fact's events, packed, in order.
         fn arrived_emits(
             emits: ArrivedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 ArrivedEmits::Posted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 ArrivedEmits::Noted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 ArrivedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::arrived_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order, each kept in memory for
-        /// the handlers it reaches.
+        /// A fact's events, packed, in order.
         fn swept_emits(emits: SweptEmits) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 SweptEmits::Posted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 SweptEmits::Noted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 SweptEmits::Each(all) => {
                     all.into_iter().flat_map(Self::swept_emits).collect()
@@ -783,7 +781,7 @@ pub mod adapters {
                 refused,
             )?;
             ::core::result::Result::Ok(
-                compensation.map(|fact| ::angzarr_embedded::markup::pack_message(&fact)),
+                compensation.map(::angzarr_embedded::markup::pack_message),
             )
         }
     }

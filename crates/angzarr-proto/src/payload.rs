@@ -134,6 +134,14 @@ pub fn object(any: &Any) -> Option<&(dyn StdAny + Send + Sync)> {
     }
 }
 
+/// `messages`, each encoded now, if it was not yet: by the guarded call that
+/// made them, so that a panic of it is that call's.
+pub fn encode<'a>(messages: impl IntoIterator<Item = &'a Any>) {
+    for message in messages {
+        let _: &Bytes = &message.value;
+    }
+}
+
 /// The stream that the root field of the object `any` was made from names
 /// ([`made`]).
 pub fn stream(any: &Any) -> Option<&Cover> {

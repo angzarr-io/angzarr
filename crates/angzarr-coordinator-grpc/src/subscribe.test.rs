@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use angzarr_coordinator::{Exposure, Reach};
 use angzarr_ports::{BoxFuture, CommitSignal};
-use angzarr_proto::v1::{EventPage, Sequence, Uuid as WireUuid};
+use angzarr_proto::payload;
+use angzarr_proto::v1::{event_page, EventPage, Sequence, Uuid as WireUuid};
 
 use super::*;
 
@@ -632,6 +633,26 @@ async fn the_events_dropped_on_the_way_are_read_and_no_others() {
     }
     assert_eq!(sent, [vec![2], vec![3, 4], vec![5, 6], vec![7], vec![8]]);
     assert_eq!(subscriber.books(), 3, "2, then 5 and 6, then 8");
+}
+
+/// Why: a subscriber is sent a new event from the store's word of it, with no
+/// read, though what the store tells of is the object that its handler made: the
+/// call's answer is what encodes it.
+#[tokio::test]
+async fn an_event_told_of_as_an_object_is_sent_without_a_read() {
+    let mut commit = book(&[3]);
+    let event = payload::made("/shop.v1.Paid".to_string(), 7_u8, None, |cents| {
+        vec![*cents].into()
+    });
+    commit.pages[0].body = Some(event_page::Body::Event(event));
+    let reads = Paged::new(vec![(order(1), 9)]);
+    let mut subscriber = subscribed(reads, angzarr_coordinator::Trusted, every_order()).await;
+    let told = Touched::wrote(order(1), &commit.pages);
+    subscriber.commits.wrote(&[told]);
+    run_until_it_waits(&mut subscriber.task);
+    let sent = taken(&mut subscriber.stream).expect("a book");
+    assert_eq!(sent.pages, commit.pages);
+    assert_eq!(subscriber.books(), 0, "read");
 }
 
 /// Why: each subscriber has room for the events that wait for it, and is told by

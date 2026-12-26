@@ -116,7 +116,6 @@ use prost_types::Timestamp;
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::{CommitNotify, Follower, Touched};
-use crate::page::Page;
 use crate::runtime_store::Suspended;
 use crate::store::Purge;
 use crate::store::{
@@ -2713,7 +2712,7 @@ fn handed(follower: &mut Follower, what: &str) -> Vec<Touched> {
 /// any order; none to take if `want` is empty.
 fn assert_handed(follower: &mut Follower, want: &[(StreamRef<'_>, Range<u64>)], what: &str) {
     let handed = handed(follower, what);
-    let sequences = |pages: &[Arc<Page>]| -> Vec<u64> {
+    let sequences = |pages: &[Arc<EventPage>]| -> Vec<u64> {
         pages.iter().map(|page| page.plain_sequence()).collect()
     };
     let handed: Vec<_> = (handed.iter())
@@ -2739,8 +2738,7 @@ async fn assert_handed_as_stored<S: Store>(
 ) {
     let told = handed(follower, what);
     let pages = told.iter().flat_map(|told| &told.pages);
-    let handed = pages.map(|page| page.encoded(&crate::Opaque).expect("its own bytes"));
-    let handed: Vec<EventPage> = handed.collect();
+    let handed: Vec<EventPage> = pages.map(|page| EventPage::clone(page)).collect();
     assert_eq!(handed, pages_read(store, s).await, "{what}");
 }
 

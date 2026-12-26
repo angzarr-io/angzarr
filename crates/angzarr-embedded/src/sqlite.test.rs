@@ -80,12 +80,8 @@ fn unpack<M: prost::Message + prost::Name + Default>(any: &Any) -> Result<M, Pay
 macro_rules! payload {
     ($name:ident) => {
         impl Payload for $name {
-            fn to_any(&self) -> Any {
-                pack(self)
-            }
-
-            fn to_message(&self) -> crate::Message {
-                crate::Message::new(self.to_any().type_url, self.clone())
+            fn into_any(self) -> Any {
+                pack(&self)
             }
 
             fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -224,7 +220,7 @@ fn tally_handlers_through(
         Ok(crate::angzarr_router::aggregate::Emit::of([Added {
             n: cmd.n,
         }
-        .to_any()]))
+        .into_any()]))
     })
 }
 
@@ -251,7 +247,7 @@ fn add(stream: Cover, id: u8, n: i64) -> CommandBook {
         cover: Some(stream),
         page: Some(CommandPage {
             command_id: Some(Uuid::from_bytes([id; 16])),
-            payload: Some(Add { n }.to_any()),
+            payload: Some(Add { n }.into_any()),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
@@ -364,11 +360,11 @@ fn ledger_cover() -> Cover {
 }
 
 fn deposit(n: u128, cents: i64) -> CommandBook {
-    toys::command(cover("account", 1), AccountCmd::Deposit(cents).to_any()).id(n)
+    toys::command(cover("account", 1), AccountCmd::Deposit(cents).into_any()).id(n)
 }
 
 fn open_account() -> CommandBook {
-    toys::command(cover("account", 1), AccountCmd::Open.to_any()).id(1)
+    toys::command(cover("account", 1), AccountCmd::Open.into_any()).id(1)
 }
 
 // ------------------------------------------------------------- carried
@@ -675,7 +671,7 @@ async fn finding_what_is_behind_costs_per_stream_never_per_event() {
     };
     let opened = async |from: u128, to: u128| {
         for n in from..to {
-            let book = toys::command(cover("account", n + 1), AccountCmd::Open.to_any()).id(1);
+            let book = toys::command(cover("account", n + 1), AccountCmd::Open.into_any()).id(1);
             handle::<toys::Account>(&store, &plain, book).await.unwrap();
         }
     };
@@ -684,7 +680,7 @@ async fn finding_what_is_behind_costs_per_stream_never_per_event() {
     opened(20, 40).await;
     let (forty, at_forty) = level().await;
     for n in 0..40u128 {
-        let book = toys::command(cover("account", n + 1), AccountCmd::Deposit(1).to_any()).id(2);
+        let book = toys::command(cover("account", n + 1), AccountCmd::Deposit(1).into_any()).id(2);
         handle::<toys::Account>(&store, &plain, book).await.unwrap();
     }
     let (longer, at_longer) = level().await;
@@ -707,7 +703,7 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_is_handed_its_tom
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let purged = cover("account", 1);
     for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
-        let book = toys::command(purged.clone(), cmd.to_any()).id(id);
+        let book = toys::command(purged.clone(), cmd.into_any()).id(id);
         kernel
             .handle::<toys::Account, _>(&store, book, &sampled(10))
             .await

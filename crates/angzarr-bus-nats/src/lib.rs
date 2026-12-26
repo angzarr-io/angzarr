@@ -22,10 +22,8 @@
 //!   publish, and loses nothing committed, which a handler reads
 //!   from the store when a later event of its stream arrives.
 //!
-//! **Bytes stay inside.** The adapter is handed pages in memory ([`Page`]) and
-//! encodes each it publishes through the application's codec ([`Codec`]),
-//! which the host hands it. On the server a message is the event page's
-//! protobuf, its event under its type URL.
+//! **On the server** a message is the event page's protobuf, its event under
+//! its type URL.
 //!
 //! **What it cannot read.** A message whose body is no event page still names
 //! its stream and sequence, by its subject and its id, so the hub is told of
@@ -72,10 +70,8 @@ mod subject;
 
 use std::time::Duration;
 
-use std::sync::Arc;
-
-use angzarr_bus::{Codec, Page, Publish, Scope};
-use angzarr_proto::v1::Cover;
+use angzarr_bus::{Publish, Scope};
+use angzarr_proto::v1::{Cover, EventPage};
 use async_nats::connection::State;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
 pub use async_nats::jetstream::stream::StorageType;
@@ -197,11 +193,9 @@ impl Default for Settings {
 pub struct NatsTransport {
     context: jetstream::Context,
     settings: Settings,
-    /// The application's codec.
-    codec: Arc<dyn Codec>,
 }
 
-/// Its settings: the context and the codec show nothing of use.
+/// Its settings: the context shows nothing of use.
 impl std::fmt::Debug for NatsTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NatsTransport")
@@ -211,30 +205,17 @@ impl std::fmt::Debug for NatsTransport {
 }
 
 impl NatsTransport {
-    /// Over `client`'s JetStream, as `settings` say, each page encoded
-    /// through `codec`, the application's. The stream is made or
+    /// Over `client`'s JetStream, as `settings` say. The stream is made or
     /// brought to them by [`NatsTransport::ensure_stream`].
-    pub fn new(
-        client: async_nats::Client,
-        settings: Settings,
-        codec: Arc<dyn Codec>,
-    ) -> NatsTransport {
-        NatsTransport::with_context(jetstream::new(client), settings, codec)
+    pub fn new(client: async_nats::Client, settings: Settings) -> NatsTransport {
+        NatsTransport::with_context(jetstream::new(client), settings)
     }
 
     /// Over the JetStream `context` the host built (its domain or API
     /// prefix, for a leaf node or an account's JetStream), as `settings`
-    /// say, through `codec`.
-    pub fn with_context(
-        context: jetstream::Context,
-        settings: Settings,
-        codec: Arc<dyn Codec>,
-    ) -> NatsTransport {
-        NatsTransport {
-            context,
-            settings,
-            codec,
-        }
+    /// say.
+    pub fn with_context(context: jetstream::Context, settings: Settings) -> NatsTransport {
+        NatsTransport { context, settings }
     }
 
     /// Its settings.
@@ -368,34 +349,29 @@ impl Publish for NatsTransport {
     type Error = NatsError;
 
     /// Each page (a stored event) to its stream's
-    /// subject, its payload the page encoded through the codec and its
+    /// subject, its payload the encoded page and its
     /// message id the subject and plain sequence. Each is sent once the server
     /// has stored the one before it: sent together, a refused one would be
     /// stored after its successors at the next attempt ([the order
     /// trap](https://docs.nats.io/learn/jetstream/advanced-publishing)).
-    /// A page the codec cannot encode is refused before anything is sent.
     ///
     /// While the client is not connected it fails at once. The client would
     /// keep the message to send later, and the caller would wait out the
     /// context's timeout to learn what is known already, with every other
     /// stream waiting for its turn. A server that is connected and does not
     /// answer costs that timeout.
-    async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [Page]) -> Result<(), NatsError> {
+    async fn publish<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> Result<(), NatsError> {
         let subject = subject::of(&self.settings.prefix, stream);
         let failed = |sequence: u64, error: &dyn std::fmt::Display| NatsError::Publish {
             subject: subject.clone(),
             sequence,
             ext_err_txt: error.to_string(),
         };
-        let unencodable = |page: &Page| NatsError::Unencodable {
-            subject: subject.clone(),
-            sequence: page.plain_sequence(),
-            type_url: (page.event()).map_or_else(String::new, |event| event.type_url().to_string()),
-        };
-        let encoded = (pages.iter())
-            .map(|page| page.encoded(&*self.codec).map_err(|_| unencodable(page)))
-            .collect::<Result<Vec<_>, _>>()?;
-        for page in encoded {
+        for page in pages {
             let sequence = page.plain_sequence();
             let connection = self.context.client().connection_state();
             if connection != State::Connected {

@@ -18,16 +18,16 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::coded_diagnostic::Report;
 use angzarr_embedded::markup::{
     self, AsyncProjector, Bug, Commands, Context, Decides, DomainMessage, FactEmit, Failed,
-    Ingests, IntoBug as _, Policy, PolicyContext, Projecting, ProjectionContext, Received, Routed,
-    TypedRefusal,
+    Ingests, IntoBug as _, Policy, PolicyContext, Projecting, ProjectionContext, ReactorContext,
+    Received, Routed, TypedRefusal,
 };
 use angzarr_embedded::v1::{
     component_descriptor::Kind, AggregateDescriptor, CommandDescriptor, ComponentDescriptor,
     FactDescriptor, PolicyDescriptor, ProjectorDescriptor, ReactorDescriptor,
 };
 use angzarr_embedded::{
-    Aggregate, Answer, Any, CommandBookExt as _, Deadline, Message, PageContext, Payload,
-    PayloadError, Registry, State, WireError,
+    Aggregate, Answer, Any, CommandBookExt as _, Deadline, PageContext, Payload, PayloadError,
+    Registry, State, WireError,
 };
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -163,21 +163,15 @@ macro_rules! payload {
         })+
 
         impl Payload for $name {
-            fn to_any(&self) -> Any {
+            fn into_any(self) -> Any {
                 match self {
                     $($name::$message(message) => markup::pack_message(message)),+
                 }
             }
 
-            fn to_message(&self) -> Message {
-                match self {
-                    $($name::$message(message) => markup::message_of(message)),+
-                }
-            }
-
             fn from_any(any: &Any) -> Result<Self, PayloadError> {
                 $(if let Some(message) = markup::decode_message::<$message>(any)? {
-                    return Ok($name::$message(message));
+                    return Ok($name::$message(Arc::unwrap_or_clone(message)));
                 })+
                 let type_url = any.type_url.clone();
                 Err(PayloadError::UnknownType { type_url })
@@ -249,7 +243,7 @@ impl Order {
             see(&self.seen, "folded", *event);
         }
         let closed = OrderClosed::new(command.of.scenario, command.of.number);
-        Err(Failed::rejected(TypedRefusal::of(&closed)))
+        Err(Failed::rejected(TypedRefusal::of(closed)))
     }
 }
 
@@ -294,7 +288,7 @@ impl Routed for Inventory {
         let request = |state: &Inventory, fact: RecordStockHoldRequest, _: &Context| {
             see(&state.0, "inventory", fact.made);
             let reserved = StockReserved::new(fact.of.scenario, fact.of.number);
-            Ok(FactEmit::of([markup::fact_event(&reserved)]))
+            Ok(FactEmit::of([markup::pack_message(reserved)]))
         };
         table
             .on_command(&ReserveStock::full_name(), move |any, state, ctx| {
@@ -386,7 +380,12 @@ impl cpb::ReactorService for Acting {
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
         let answered = self.0.answered(&Received::from(request));
-        let outputs = answered.map(Commands::into_outputs);
+        let cause = ReactorContext::from(request).trigger().sequence;
+        let outputs = answered.map(|sent| {
+            let outputs = sent.into_outputs().into_iter();
+            let of = |output| cpb::Output { cause, ..output };
+            outputs.map(of).collect()
+        });
         let answer = outputs.map(|outputs| cpb::ReactorResponse {
             outputs,
             state: None,
@@ -555,7 +554,7 @@ impl Objects {
 }
 
 /// `command` sent to order `order` of the Rust aggregate.
-fn sent<'w, C: DomainMessage>(w: &'w mut Coordinator, order: &str, command: &C) -> &'w Answer {
+fn sent<'w, C: DomainMessage>(w: &'w mut Coordinator, order: &str, command: C) -> &'w Answer {
     let cover = w.cover("order", order);
     let book = angzarr_embedded::v1::CommandBook::command(cover, markup::pack_message(command));
     w.sent_to_app(book.into());
@@ -620,7 +619,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the business logic of "order" answers a command with an OrderPlaced event$"#,
         |w, _| {
             let place = PlaceOrder::new(w.apps.objects.scenario, 1);
-            let answer = sent(w, "order-1", &place);
+            let answer = sent(w, "order-1", place);
             assert!(matches!(answer, Answer::Accepted(_)), "{answer:?}");
             done()
         },
@@ -655,7 +654,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Objects::begin(w).order = true;
             for number in 1..=3 {
                 let place = PlaceOrder::new(w.apps.objects.scenario, number);
-                let answer = sent(w, c.text(0), &place);
+                let answer = sent(w, c.text(0), place);
                 assert!(matches!(answer, Answer::Accepted(_)), "{answer:?}");
             }
             w.hosted().crash();
@@ -668,7 +667,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^a client sends order "([\w-]+)" an AddItem command, which its business logic refuses after being given all three$"#,
         |w, c| {
             let add = AddItem::new(w.apps.objects.scenario, 4);
-            let answer = sent(w, c.text(0), &add);
+            let answer = sent(w, c.text(0), add);
             assert!(matches!(answer, Answer::Refused(_)), "{answer:?}");
             assert_eq!(w.apps.objects.seen("folded").len(), 3);
             done()

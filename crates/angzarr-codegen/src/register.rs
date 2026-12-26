@@ -136,16 +136,7 @@ fn registration(
             const #table: &[(&str, &[u8])] = &[#(#entries),*];
         }
     });
-    let codec = match generation {
-        Generation::Ordinary => {
-            let layers = (kept.iter())
-                .map(|c| home(c, &components, *generation).path(domain).to_string())
-                .collect::<Vec<_>>();
-            Some(codec(&layers))
-        }
-        Generation::PoliciesAlone => None,
-    };
-    let first = everything(&kept, rules_version, codec.is_some());
+    let first = everything(&kept, rules_version);
     let registers = kept
         .iter()
         .map(|c| {
@@ -155,7 +146,6 @@ fn registration(
         .collect::<Vec<_>>();
     let source = file(quote! {
         #first
-        #codec
         #(#registers)*
         #table
     });
@@ -168,41 +158,8 @@ fn registration(
     ))
 }
 
-/// `codec()`, the application's codec: every message of each domain layer
-/// at `layers` (each once), through the layer's `codec_messages`.
-fn codec(layers: &[String]) -> TokenStream {
-    let root = root();
-    let mut distinct: Vec<&String> = Vec::new();
-    for layer in layers {
-        if !distinct.contains(&layer) {
-            distinct.push(layer);
-        }
-    }
-    // Each layer's messages added in turn, the first's to a codec that
-    // knows none.
-    let known = distinct
-        .into_iter()
-        .fold(quote!(#root::MessageCodec::new()), |codec, layer| {
-            let layer: syn::Path = syn::parse_str(layer).expect("a path that parses");
-            quote!(#layer::codec_messages(#codec))
-        });
-    let doc = [
-        " The application's codec: every message its components' domain layers".to_string(),
-        " declare, each its domain type, by type URL. `register` hands it to the".to_string(),
-        " registry, which decodes through it, once, each event a call reads back".to_string(),
-        " from the store; a host hands it to each byte transport it wires in.".to_string(),
-    ];
-    quote! {
-        #(#[doc = #doc])*
-        pub fn codec() -> #root::MessageCodec {
-            #known
-        }
-    }
-}
-
-/// `register`, every kept component over its first implementation, and,
-/// when the generation has one (`coded`), the application's codec.
-fn everything(kept: &[&Component], rules_version: &str, coded: bool) -> TokenStream {
+/// `register`, every kept component over its first implementation.
+fn everything(kept: &[&Component], rules_version: &str) -> TokenStream {
     let root = root();
     let calls = kept.iter().map(|component| {
         let function = function(component);
@@ -220,8 +177,7 @@ fn everything(kept: &[&Component], rules_version: &str, coded: bool) -> TokenStr
     });
     // Every aggregate remote leaves the body empty: the registry is still
     // taken, for one signature, and bound so the build warns of nothing.
-    let unused = (kept.is_empty() && !coded).then(|| quote!(let _ = registry;));
-    let codec = coded.then(|| quote!(registry.codec(codec());));
+    let unused = (kept.is_empty()).then(|| quote!(let _ = registry;));
     let doc = [
         format!(" Registers every component of the project with {RUNTIME}, which dispatches"),
         " each through angzarr-router, over its first implementation".to_string(),
@@ -236,7 +192,6 @@ fn everything(kept: &[&Component], rules_version: &str, coded: bool) -> TokenStr
         #(#[doc = #doc])*
         pub fn register(registry: &mut #root::Registry) -> ::core::result::Result<(), #root::Misconfigured> {
             #unused
-            #codec
             #(#calls)*
             ::core::result::Result::Ok(())
         }

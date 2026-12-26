@@ -1,22 +1,22 @@
-//! Typed delivery: an event reaches the handlers in this process typed.
-//! Every handler is fed by the bus (decision 14.171), which reads what a
-//! call committed back from the store: each event is decoded once,
-//! through the application's codec, however many handlers it reaches, and
-//! never encoded again.
+//! Typed delivery of events read back from the store: what one reading brings
+//! is decoded once, and never encoded again.
+//! [`Attended`](crate::testing::Attended) tells its handlers of a commit by the
+//! stream's head alone, so here they read every event. That the object itself
+//! is handed on is C-2110, on an App.
 //!
-//! Why: decoding every event once per handler is work the in-process
-//! path never needs (owner's rulings on typed delivery). Each test proves
-//! its claim twice: the event's domain value carries a field its wire
-//! message does not, so a handler sees whether it was handed the value
-//! made or a decoded copy; and the application's codec is counted.
+//! Why: a second decode of what was read is work that the in-process path never
+//! needs (the owner's rulings on typed delivery). Each test proves its claim
+//! twice: the event's domain value carries a field its wire message does not,
+//! so a handler sees whether it was handed the value made or a decoded copy; and
+//! the message counts what is done to it.
 
 use crate::Settings;
+use std::cell::Cell;
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{Codec, CodecError, Message};
+use angzarr_ports::BoxFuture;
 use angzarr_proto::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, PolicyDescriptor,
@@ -24,6 +24,9 @@ use angzarr_proto::v1::{
 };
 use angzarr_proto::Any;
 use angzarr_router::aggregate::AggregateDispatch;
+use angzarr_router::cpb::{self, CommandHandlerService};
+use angzarr_router::error::CodedError;
+use angzarr_router::Deadline;
 use prost_types::Timestamp;
 
 use crate::markup::{
@@ -31,8 +34,8 @@ use crate::markup::{
     Projecting, ProjectionContext, Received, Routed, TypeName, Unrefusable,
 };
 use crate::{
-    Aggregate, Answer, Handled, Kernel, MessageCodec, Payload, PayloadError, Registry, Sampled,
-    State, WireError,
+    Aggregate, Answer, Failure, Handled, Kernel, KernelError, Payload, PayloadError, Registry,
+    Sampled, State, WireError,
 };
 
 mod wire {
@@ -87,6 +90,21 @@ struct Tallied {
     made: Made,
 }
 
+/// The amount of a `Tallied` whose encoding panics.
+const NOT_WRITTEN: i64 = 13;
+
+thread_local! {
+    /// How often a `Tallied` was encoded, and decoded, by the test on this
+    /// thread: its runtime has no other.
+    static ENCODED: Cell<usize> = const { Cell::new(0) };
+    static DECODED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How often a `Tallied` was encoded, and decoded, since this was last asked.
+fn counted() -> (usize, usize) {
+    (ENCODED.take(), DECODED.take())
+}
+
 impl DomainMessage for Tally {
     type Wire = wire::Tally;
 
@@ -103,10 +121,13 @@ impl DomainMessage for Tallied {
     type Wire = wire::Tallied;
 
     fn to_wire(&self) -> wire::Tallied {
+        assert_ne!(self.by, NOT_WRITTEN, "it cannot be encoded");
+        ENCODED.set(ENCODED.get() + 1);
         wire::Tallied { by: self.by }
     }
 
     fn from_wire(wire: wire::Tallied) -> Result<Self, WireError> {
+        DECODED.set(DECODED.get() + 1);
         Ok(Tallied {
             by: wire.by,
             made: Made::Decoded,
@@ -120,19 +141,14 @@ enum TallyCommand {
 }
 
 impl Payload for TallyCommand {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         let TallyCommand::Tally(command) = self;
         markup::pack_message(command)
     }
 
-    fn to_message(&self) -> Message {
-        let TallyCommand::Tally(command) = self;
-        markup::message_of(command)
-    }
-
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         match markup::decode_message::<Tally>(any)? {
-            Some(command) => Ok(TallyCommand::Tally(command)),
+            Some(command) => Ok(TallyCommand::Tally(Arc::unwrap_or_clone(command))),
             None => Err(PayloadError::UnknownType {
                 type_url: any.type_url.clone(),
             }),
@@ -156,19 +172,14 @@ impl From<Tallied> for TallyEvent {
 }
 
 impl Payload for TallyEvent {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         let TallyEvent::Tallied(event) = self;
         markup::pack_message(event)
     }
 
-    fn to_message(&self) -> Message {
-        let TallyEvent::Tallied(event) = self;
-        markup::message_of(event)
-    }
-
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         match markup::decode_message::<Tallied>(any)? {
-            Some(event) => Ok(TallyEvent::Tallied(event)),
+            Some(event) => Ok(TallyEvent::Tallied(Arc::unwrap_or_clone(event))),
             None => Err(PayloadError::UnknownType {
                 type_url: any.type_url.clone(),
             }),
@@ -239,18 +250,17 @@ impl Routed for Tallies {
 
 impl Decides<Tally> for Tallies {}
 
-/// What a handler was handed: each `Tallied`'s amount, where its value
-/// came from, and whether it came typed (no decode in the handler).
-type Seen = Arc<Mutex<Vec<(i64, Made, bool)>>>;
+/// What a handler was handed: each `Tallied`'s amount, and where its value
+/// came from.
+type Seen = Arc<Mutex<Vec<(i64, Made)>>>;
 
 fn note(seen: &Seen, event: &Received<'_>) -> Result<(), Bug> {
-    let typed = event.message().is_some();
     let read = event.read::<Tallied>().map_err(|e| {
         use crate::markup::IntoBug as _;
         coded_diagnostic::Report::of(&e).into_bug()
     })?;
     if let Some(tallied) = read {
-        seen.lock().unwrap().push((tallied.by, tallied.made, typed));
+        seen.lock().unwrap().push((tallied.by, tallied.made));
     }
     Ok(())
 }
@@ -307,39 +317,6 @@ fn projector_descriptor(name: &str) -> ComponentDescriptor {
     }
 }
 
-/// The application's codec, counting what goes through it.
-#[derive(Clone, Default)]
-struct Counted {
-    decodes: Arc<AtomicUsize>,
-    encodes: Arc<AtomicUsize>,
-}
-
-impl Counted {
-    fn codec() -> MessageCodec {
-        MessageCodec::new().message::<Tally>().message::<Tallied>()
-    }
-
-    fn decodes(&self) -> usize {
-        self.decodes.load(Ordering::SeqCst)
-    }
-
-    fn encodes(&self) -> usize {
-        self.encodes.load(Ordering::SeqCst)
-    }
-}
-
-impl Codec for Counted {
-    fn decode(&self, any: &Any) -> Result<Message, CodecError> {
-        self.decodes.fetch_add(1, Ordering::SeqCst);
-        Counted::codec().decode(any)
-    }
-
-    fn encode(&self, message: &Message) -> Result<Any, CodecError> {
-        self.encodes.fetch_add(1, Ordering::SeqCst);
-        Counted::codec().encode(message)
-    }
-}
-
 /// The tally at the one root, `Tally { by }` sent to it as command `n`.
 fn tally(by: i64, n: u8) -> (CommandBook, Sampled) {
     let book = CommandBook {
@@ -349,7 +326,7 @@ fn tally(by: i64, n: u8) -> (CommandBook, Sampled) {
             edition: None,
         }),
         page: Some(CommandPage {
-            payload: Some(markup::pack_message(&Tally { by })),
+            payload: Some(markup::pack_message(Tally { by })),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
@@ -388,107 +365,69 @@ fn tally_alone() -> Registry {
     registry
 }
 
-/// The tally, two policies and a projector on its events, each noting
-/// what it is handed into its own list, read back through `codec`.
-fn tally_handled(codec: &Counted, seen: [&Seen; 3]) -> Registry {
+/// The tally, a policy and a projector on its events, each noting
+/// what it is handed into its own list.
+fn tally_handled(seen: [&Seen; 2]) -> Registry {
     let mut registry = tally_alone();
     registry
         .policy(policy_descriptor("tally-one"), Noting(Arc::clone(seen[0])))
-        .expect("the first policy registers");
-    registry
-        .policy(policy_descriptor("tally-two"), Noting(Arc::clone(seen[1])))
-        .expect("the second policy registers");
+        .expect("the policy registers");
     registry
         .projector(
             projector_descriptor("tally-view"),
-            Watching(Arc::clone(seen[2])),
+            Watching(Arc::clone(seen[1])),
         )
         .expect("the projector registers");
-    registry.codec(codec.clone());
     registry
 }
 
-/// An event a call commits reaches every handler in this process typed,
-/// read back by the bus: decoded once through the codec, whatever number
-/// of handlers it reaches, and never encoded again.
-#[test]
-fn a_committed_event_reaches_the_handlers_typed_decoded_once() {
-    let codec = Counted::default();
-    let seen: [Seen; 3] = Default::default();
-    let registry = Arc::new(tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]));
-    let store = MemoryStore::default();
-    handle(&registry, &store, tally(3, 1));
-    for (handler, seen) in ["tally-one", "tally-two", "tally-view"].iter().zip(&seen) {
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [(3, Made::Decoded, true)],
-            "{handler} is handed the value, typed"
-        );
+/// A projector that notes its events, and whose first call fails, as
+/// one that may pass.
+struct FailsOnce(Watching, bool);
+
+impl AsyncProjector for FailsOnce {
+    fn project<'a>(
+        &'a mut self,
+        event: &'a Received<'a>,
+        ctx: &'a ProjectionContext,
+    ) -> Option<Projecting<'a>> {
+        let noted = self.0.project(event, ctx);
+        if std::mem::replace(&mut self.1, true) {
+            return noted;
+        }
+        let away = Bug::retryable(markup::RetryableStatus::Unavailable, "AWAY", []);
+        Some(Box::pin(std::future::ready(Err(away))))
     }
-    assert_eq!((codec.decodes(), codec.encodes()), (1, 0));
 }
 
-/// Events read back from the store (committed before the handlers were
-/// there, and the call's own) are decoded through the codec once each,
-/// however many handlers they reach, and handed to each typed.
+/// Why: an event that fails is tried again from what was read of it, so a retry
+/// costs no decode. Three handlers that each read it decode it three times:
+/// nothing keeps an object for the next reading.
 #[test]
-fn events_read_back_from_the_store_are_decoded_once_each_not_once_per_handler() {
-    let store = MemoryStore::default();
-    let alone = Arc::new(tally_alone());
-    handle(&alone, &store, tally(1, 1));
-    handle(&alone, &store, tally(2, 2));
-
-    let codec = Counted::default();
+fn an_event_is_decoded_once_a_reading_however_often_it_is_tried() {
     let seen: [Seen; 3] = Default::default();
-    let registry = Arc::new(tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]));
-    handle(&registry, &store, tally(3, 3));
-
-    let expected = [
-        (1, Made::Decoded, true),
-        (2, Made::Decoded, true),
-        (3, Made::Decoded, true),
-    ];
-    for (handler, seen) in ["tally-one", "tally-two", "tally-view"].iter().zip(&seen) {
-        assert_eq!(*seen.lock().unwrap(), expected, "{handler}");
-    }
-    assert_eq!(
-        codec.decodes(),
-        3,
-        "once per event read back, not per handler"
-    );
-    assert_eq!(codec.encodes(), 0);
-}
-
-/// Without a codec, an event read back is handed as bytes, and the
-/// handler that reads it decodes it: what a registry the host gave no
-/// codec does.
-#[test]
-fn without_a_codec_an_event_read_back_is_handed_as_bytes_the_handler_decodes() {
-    let store = MemoryStore::default();
-    handle(&Arc::new(tally_alone()), &store, tally(1, 1));
-
-    let seen: Seen = Seen::default();
-    let mut registry = tally_alone();
+    let mut registry = tally_handled([&seen[0], &seen[1]]);
+    let fails = FailsOnce(Watching(Arc::clone(&seen[2])), false);
     registry
-        .policy(policy_descriptor("tally-one"), Noting(Arc::clone(&seen)))
-        .expect("the policy registers");
-    let registry = Arc::new(registry);
-    handle(&registry, &store, tally(2, 2));
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [(1, Made::Decoded, false), (2, Made::Decoded, false)]
-    );
+        .projector(projector_descriptor("tally-fails"), fails)
+        .expect("the projector registers");
+    let store = MemoryStore::default();
+    handle(&Arc::new(registry), &store, tally(3, 1));
+    let once = [(3, Made::Decoded)];
+    let twice = [(3, Made::Decoded), (3, Made::Decoded)];
+    assert_eq!(*seen[0].lock().unwrap(), once);
+    assert_eq!(*seen[1].lock().unwrap(), once);
+    assert_eq!(*seen[2].lock().unwrap(), twice, "tried again");
+    assert_eq!(counted(), (1, 3), "encoded for the store");
 }
 
 /// A SIMPLE call's resend is a DUPLICATE whose named projector, still
 /// behind the command's events (the first call was not SIMPLE, and no
-/// handler ran), is handed them read back from the store: decoded once
-/// through the codec and handed typed, as any event read back is, never
-/// left to the projector to decode.
+/// handler ran), is handed them read back from the store, as any event it
+/// missed is, decoded once.
 #[test]
-fn a_resends_named_projector_behind_the_events_is_handed_them_typed() {
+fn a_resends_named_projector_behind_the_events_is_handed_them_from_the_store() {
     let store = MemoryStore::default();
-    let codec = Counted::default();
     let seen = Seen::default();
     let mut registry = tally_alone();
     registry
@@ -497,7 +436,6 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_typed() {
             Watching(Arc::clone(&seen)),
         )
         .expect("the projector registers");
-    registry.codec(codec.clone());
     let registry = Arc::new(registry);
     let kernel = Kernel::new(Settings::new(registry.clone()));
     let attended = crate::testing::Attended::new(kernel.clone());
@@ -518,7 +456,7 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_typed() {
     assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
     assert_eq!(
         *seen.lock().unwrap(),
-        [] as [(i64, Made, bool); 0],
+        [] as [(i64, Made); 0],
         "no projector run by the call"
     );
     let (book, sampled) = sampled_at(2);
@@ -526,8 +464,68 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_typed() {
     assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
     assert_eq!(
         *seen.lock().unwrap(),
-        [(3, Made::Decoded, true)],
-        "handed as read back, typed"
+        [(3, Made::Decoded)],
+        "handed as read back"
     );
-    assert_eq!(codec.decodes(), 1);
+    assert_eq!(counted(), (1, 1));
+}
+
+/// The tally written by hand on its service, with no router: it answers every
+/// command with one `Tallied`, made here, that cannot be encoded.
+struct ByHand;
+
+impl CommandHandlerService for ByHand {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        let event = markup::pack_message(Tallied {
+            by: NOT_WRITTEN,
+            made: Made::ByItsHandler,
+        });
+        let accepted = cpb::Accepted {
+            events: vec![event],
+            state: None,
+        };
+        Box::pin(std::future::ready(Ok(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
+            rules_version: "v1".to_string(),
+        })))
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        unreachable!("a tally takes no fact")
+    }
+}
+
+/// Why: an event is encoded when its bytes are first read, which is the store's
+/// write. A panic there is the handler's crash all the same, answered as one,
+/// with nothing stored, and never unwinds into the store.
+#[test]
+fn an_event_that_cannot_be_encoded_is_its_handlers_crash() {
+    let mut by_hand = Registry::new();
+    by_hand
+        .command_handler(Tallies::NAME, ByHand, Tallies::descriptor())
+        .expect("the tally registers");
+    for registry in [tally_alone(), by_hand] {
+        let store = MemoryStore::default();
+        let kernel = Kernel::new(Settings::new(Arc::new(registry)));
+        let (book, sampled) = tally(NOT_WRITTEN, 1);
+        let stream = book.cover.clone().expect("a stream");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let failed = runtime.block_on(kernel.handle_any(&store, book, &sampled));
+        let failed = failed.expect_err("crashed");
+        let Failure::Kernel(KernelError::Router(crash)) = failed else {
+            panic!("the handler's: {failed:?}");
+        };
+        assert_eq!(crash.args["cause"], "ANGZARR_REASON_HANDLER_PANICKED");
+        assert_eq!(crate::toys::pages(&store, &stream), []);
+    }
 }

@@ -58,7 +58,7 @@ pub mod adapters {
                 refused,
             )?;
             ::core::result::Result::Ok(
-                compensation.map(|fact| ::angzarr_embedded::markup::pack_message(&fact)),
+                compensation.map(::angzarr_embedded::markup::pack_message),
             )
         }
     }

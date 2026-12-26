@@ -71,16 +71,6 @@
 //! and the coordinators measure through it and this crate is one either
 //! may depend on. [`metrics::Recorder`] keeps every measure for a test.
 //!
-//! # Messages
-//!
-//! [`Message`] is a payload in memory, typed, and [`Codec`] what turns one
-//! into bytes and back, an application's (generated): typed in process,
-//! bytes only in the store and inside a byte transport ([`message`]).
-//! [`Page`] is an event page in memory, what a bus carries: a byte
-//! transport turns the store's pages into it and back through the codec,
-//! inside its port, and what the codec does not know travels as its bytes
-//! ([`Opaque`]).
-//!
 //! # Time
 //!
 //! [`Time`] is the host's clock, timer and randomness: every part of
@@ -98,9 +88,7 @@ pub mod admission;
 mod error;
 pub mod import;
 pub mod jitter;
-pub mod message;
 mod notify;
-mod page;
 mod runtime_store;
 mod send;
 mod store;
@@ -124,12 +112,10 @@ pub mod memory;
 
 pub use dyn_store::{BoxFuture, DynReadUntilTime};
 pub use error::{store_error_samples, Arg, Cause, Recovery, StoreError, Unavailability};
-pub use message::{Codec, CodecError, Message, Typed};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
-pub use page::{Opaque, Page, PageBody};
 pub use runtime_store::{RuntimeStore, Suspended, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
@@ -165,16 +151,13 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
     include!(concat!(env!("OUT_DIR"), "/locales.rs")),
 );
 
-/// One value of every [`StoreError`] and [`CodecError`] variant, each
-/// once, for the catalog parity test: each one's code must have a message
+/// One value of every [`StoreError`] variant, each once, for the catalog parity test: each one's code must have a message
 /// in every locale, using exactly its args
 /// ([`coded_diagnostic::catalog::check`]).
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    let stores = (store_error_samples().into_iter())
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    let codecs = (message::samples().into_iter())
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    stores.chain(codecs).collect()
+    (store_error_samples().into_iter())
+        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>)
+        .collect()
 }
 
 /// The wire types and `uuid`, as the ports use them.

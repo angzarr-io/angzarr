@@ -378,7 +378,7 @@ fn test_a_compensation_is_one_of_the_followed_aggregates_facts_that_are_sent() {
     let answer = "ctx: &Refused) -> Result<Option<OrderToInventoryPolicyCompensation>, Bug>;";
     assert!(flat(interface).contains(&flat(answer)), "{interface}");
     let adapters = adapters(&descriptors(PARTLY), PARTLY, &[]).unwrap();
-    let packed = "compensation.map(|fact| ::angzarr_embedded::Payload::to_any(&fact))";
+    let packed = "compensation.map(::angzarr_embedded::Payload::into_any)";
     assert!(squash(&adapters).contains(&squash(packed)), "{adapters}");
 }
 
@@ -582,7 +582,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
         text(&callback.block),
         "{let(command,refusal)=WalletTablePolicyRefusal::read(refused)?;\
          letcompensation=crate::domain::WalletTablePolicy::refused(&self.0,command,refusal,refused,)?;\
-         ::core::result::Result::Ok(compensation.map(|fact|::angzarr_embedded::markup::pack_message(&fact)),)}"
+         ::core::result::Result::Ok(compensation.map(::angzarr_embedded::markup::pack_message),)}"
     );
     // A policy sending only facts has none.
     let other = inherent_impl(&file, "TableBuyInPolicy");

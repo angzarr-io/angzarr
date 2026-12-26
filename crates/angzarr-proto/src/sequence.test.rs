@@ -27,6 +27,38 @@ fn a_page_answers_the_plain_sequence_of_its_stored_event() {
     assert_eq!(v1::EventPage::default().plain_sequence(), 0);
 }
 
+/// What waits in memory has a limit of bytes (C-2297). The names in an event's
+/// metadata are as long as their writer made them, and an event that is still the
+/// object it was made from is as large as any other: left out of its size, either
+/// would go past the limit with nothing saying so.
+#[test]
+fn a_pages_size_counts_its_metadata_and_its_event_whole() {
+    let size = |names: usize, event: crate::Any| {
+        let meta = v1::EventMeta {
+            rules_version: "v".repeat(names),
+            ..Default::default()
+        };
+        let page = v1::EventPage {
+            meta: Some(meta),
+            body: Some(v1::event_page::Body::Event(event)),
+            ..Default::default()
+        };
+        page.size()
+    };
+    let bytes = |length: usize| crate::Any {
+        value: vec![7; length].into(),
+        ..Default::default()
+    };
+    let object = |length: usize| {
+        crate::payload::made(String::new(), length, None, |length| {
+            vec![7; *length].into()
+        })
+    };
+    assert!(size(9000, bytes(0)) >= size(0, bytes(0)) + 9000);
+    assert_eq!(size(0, bytes(9000)), size(0, bytes(0)) + 9000);
+    assert_eq!(size(0, object(9000)), size(0, bytes(9000)));
+}
+
 /// A book's head and a snapshot's place are counted in plain sequences
 /// (as positions and expected sequences are): an unset one is
 /// 0, as an unset `uint64` was, so a fresh stream's head is 0.

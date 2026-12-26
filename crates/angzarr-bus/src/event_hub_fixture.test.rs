@@ -30,7 +30,7 @@ use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, EventStore, FailedEvent,
-    Follower, Letter, LetterFailure, Mark, Opaque, PositionKey, PositionStore, Slice, StoreError,
+    Follower, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError,
     StreamRef, Touched, Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
@@ -568,7 +568,7 @@ impl Ledger {
     ) -> Handled<u64> {
         let page = &book.pages[0];
         let position = page.plain_sequence();
-        let stored = page.encoded(&Opaque).expect("as it was stored");
+        let stored = page.clone();
         let failed = LetterFailure {
             at: Default::default(),
             why: Why::Reason(Diagnostic {
@@ -613,7 +613,7 @@ fn runs_on(book: &Book) {
     let mut next = book.position;
     for page in &book.pages {
         let sequence = page.plain_sequence();
-        let follows = sequence == next || (sequence > next && page.is_tombstone());
+        let follows = sequence == next || (sequence > next && angzarr_ports::tombstone::is(page));
         assert!(follows, "{sequence} given where {next} is next");
         next = sequence + 1;
     }
@@ -939,7 +939,7 @@ impl World {
         let parts = Parts {
             handler: Arc::clone(&self.ledger),
             positions: positions_of(Arc::clone(&self.disk), COMPONENT),
-            events: Arc::new(Events::new(Arc::clone(events), Arc::new(Opaque))),
+            events: Arc::new(Events::new(Arc::clone(events))),
             commits,
             instances: some(instances),
             retry: RETRY,

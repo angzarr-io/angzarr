@@ -124,7 +124,7 @@ fn test_a_choice_of_refusals_boxes_every_refusal() {
     assert!(flat.contains(&squash(choice)), "{flat}");
     for built in [
         "PostRefuses::Listed(::std::boxed::Box::new(refusal))",
-        "PostRefuses::Listed(refusal)=>{::angzarr_embedded::markup::TypedRefusal::of(&*refusal)",
+        "PostRefuses::Listed(refusal)=>{::angzarr_embedded::markup::TypedRefusal::of(*refusal)",
         "PostRefuses::Listed(refusal)=>{::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)",
     ] {
         assert!(flat.contains(built), "{built}:\n{flat}");

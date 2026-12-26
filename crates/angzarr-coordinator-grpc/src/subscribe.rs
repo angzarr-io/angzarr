@@ -18,9 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
-use angzarr_ports::{
-    BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Opaque, Time, Touched,
-};
+use angzarr_ports::{BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Time, Touched};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
@@ -173,16 +171,14 @@ impl Target {
 }
 
 /// The events that `told` carries from the sequence `from` on, each following the
-/// one before it, up to `limit`, as the wire has them. One that has no bytes of
-/// its own ends them: it is read.
+/// one before it, up to `limit`.
 fn carried(told: &Touched, from: u64, limit: u64) -> Vec<EventPage> {
     let ahead = told
         .pages
         .partition_point(|page| page.plain_sequence() < from);
     let run = (from..limit).zip(&told.pages[ahead..]);
     let run = run.take_while(|(next, page)| page.plain_sequence() == *next);
-    run.map_while(|(_, page)| page.encoded(&Opaque).ok())
-        .collect()
+    run.map(|(_, page)| EventPage::clone(page)).collect()
 }
 
 /// The read of `stream`'s events in `span`.

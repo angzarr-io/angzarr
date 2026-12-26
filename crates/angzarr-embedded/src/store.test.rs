@@ -49,11 +49,11 @@ impl angzarr_bus::Publish for Broker {
     fn publish<'a>(
         &'a self,
         stream: &'a Cover,
-        pages: &'a [angzarr_ports::Page],
+        pages: &'a [crate::v1::EventPage],
     ) -> impl Future<Output = Result<(), BrokerDown>> + angzarr_ports::MaybeSend + 'a {
         let sequences: Vec<u64> = pages
             .iter()
-            .map(angzarr_ports::Page::plain_sequence)
+            .map(crate::v1::EventPage::plain_sequence)
             .collect();
         let mut tried = self.tried.lock().unwrap();
         let fails = tried.len() < self.failing;

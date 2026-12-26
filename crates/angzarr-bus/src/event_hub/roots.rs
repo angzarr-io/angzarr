@@ -27,13 +27,14 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use angzarr_ports::{Page, Touched};
+use angzarr_ports::{tombstone, Touched};
+use angzarr_proto::v1::EventPage;
 
 use super::reader::Ended;
 use super::StreamKey;
 use crate::component::Cancellation;
 
-/// The bytes of events ([`Page::size`]) kept for a handler, of all its streams
+/// The bytes of events ([`EventPage::size`]) kept for a handler, of all its streams
 /// together. An event that comes past it is dropped, and read from the store in
 /// its turn.
 const KEPT: usize = 1 << 20;
@@ -51,7 +52,7 @@ struct Root<T> {
     since: BTreeMap<u64, T>,
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
-    pages: BTreeMap<u64, Arc<Page>>,
+    pages: BTreeMap<u64, Arc<EventPage>>,
     /// The highest head an event was written to, as far as was told.
     told: u64,
     /// The same, as far as was told before the step's write began.
@@ -104,7 +105,7 @@ impl<T> Roots<T> {
         for page in &touched.pages {
             let sequence = page.plain_sequence();
             let deleted = &self.root(stream).deleted;
-            if page.is_tombstone() {
+            if tombstone::is(page) {
                 deleted.fetch_max(sequence + 1, Ordering::Relaxed);
                 self.passed(stream, sequence);
             } else if sequence < deleted.load(Ordering::Relaxed) {
@@ -136,7 +137,7 @@ impl<T> Roots<T> {
         self.passed(stream, position);
         let root = self.root(stream);
         let first = root.pages.first_key_value();
-        let first = first.map(|(sequence, page)| match page.is_tombstone() {
+        let first = first.map(|(sequence, page)| match tombstone::is(page) {
             true => position,
             false => *sequence,
         });
@@ -145,12 +146,12 @@ impl<T> Roots<T> {
 
     /// The events of `stream` that wait from `next` on, each following the one
     /// before it, at most `most`. They are kept: an attempt may fail.
-    pub(super) fn run(&mut self, stream: &StreamKey, mut next: u64, most: usize) -> Vec<Page> {
+    pub(super) fn run(&mut self, stream: &StreamKey, mut next: u64, most: usize) -> Vec<EventPage> {
         let waiting = self.root(stream).pages.range(next..).take(most);
         let run = waiting.map_while(|(sequence, page)| {
-            let follows = *sequence == next || page.is_tombstone();
+            let follows = *sequence == next || tombstone::is(page);
             next = sequence + 1;
-            follows.then(|| Page::clone(page))
+            follows.then(|| EventPage::clone(page))
         });
         run.collect()
     }

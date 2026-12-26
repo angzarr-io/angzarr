@@ -706,7 +706,7 @@ impl From<Raw> for LedgerCommand {
     }
 }
 impl ::angzarr_embedded::Payload for LedgerCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             LedgerCommand::Post(value) => ::angzarr_embedded::markup::pack_message(value),
             LedgerCommand::Open(value) => ::angzarr_embedded::markup::pack_message(value),
@@ -723,44 +723,33 @@ impl ::angzarr_embedded::Payload for LedgerCommand {
             LedgerCommand::Raw(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            LedgerCommand::Post(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerCommand::Open(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerCommand::Four(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerCommand::Maybe(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerCommand::MaybeBoth(value) => {
-                ::angzarr_embedded::markup::message_of(value)
-            }
-            LedgerCommand::Batch(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerCommand::Raw(value) => ::angzarr_embedded::markup::message_of(value),
-        }
-    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Post>(any)? {
-            return Ok(LedgerCommand::Post(value));
+            return Ok(LedgerCommand::Post(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Open>(any)? {
-            return Ok(LedgerCommand::Open(value));
+            return Ok(LedgerCommand::Open(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Four>(any)? {
-            return Ok(LedgerCommand::Four(value));
+            return Ok(LedgerCommand::Four(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Maybe>(any)? {
-            return Ok(LedgerCommand::Maybe(value));
+            return Ok(LedgerCommand::Maybe(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             MaybeBoth,
         >(any)? {
-            return Ok(LedgerCommand::MaybeBoth(value));
+            return Ok(
+                LedgerCommand::MaybeBoth(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Batch>(any)? {
-            return Ok(LedgerCommand::Batch(value));
+            return Ok(LedgerCommand::Batch(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Raw>(any)? {
-            return Ok(LedgerCommand::Raw(value));
+            return Ok(LedgerCommand::Raw(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1228,16 +1217,10 @@ impl From<Swept> for LedgerFact {
     }
 }
 impl ::angzarr_embedded::Payload for LedgerFact {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             LedgerFact::Arrived(value) => ::angzarr_embedded::markup::pack_message(value),
             LedgerFact::Swept(value) => ::angzarr_embedded::markup::pack_message(value),
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            LedgerFact::Arrived(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerFact::Swept(value) => ::angzarr_embedded::markup::message_of(value),
         }
     }
     fn from_any(
@@ -1246,10 +1229,10 @@ impl ::angzarr_embedded::Payload for LedgerFact {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Arrived,
         >(any)? {
-            return Ok(LedgerFact::Arrived(value));
+            return Ok(LedgerFact::Arrived(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Swept>(any)? {
-            return Ok(LedgerFact::Swept(value));
+            return Ok(LedgerFact::Swept(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1292,7 +1275,7 @@ impl From<Closed> for LedgerEvent {
     }
 }
 impl ::angzarr_embedded::Payload for LedgerEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             LedgerEvent::Posted(value) => ::angzarr_embedded::markup::pack_message(value),
             LedgerEvent::Noted(value) => ::angzarr_embedded::markup::pack_message(value),
@@ -1302,30 +1285,22 @@ impl ::angzarr_embedded::Payload for LedgerEvent {
             LedgerEvent::Closed(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            LedgerEvent::Posted(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerEvent::Noted(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerEvent::Cleared(value) => ::angzarr_embedded::markup::message_of(value),
-            LedgerEvent::Closed(value) => ::angzarr_embedded::markup::message_of(value),
-        }
-    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Posted>(any)? {
-            return Ok(LedgerEvent::Posted(value));
+            return Ok(LedgerEvent::Posted(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Noted>(any)? {
-            return Ok(LedgerEvent::Noted(value));
+            return Ok(LedgerEvent::Noted(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Cleared,
         >(any)? {
-            return Ok(LedgerEvent::Cleared(value));
+            return Ok(LedgerEvent::Cleared(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Closed>(any)? {
-            return Ok(LedgerEvent::Closed(value));
+            return Ok(LedgerEvent::Closed(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1361,17 +1336,10 @@ impl From<RunAudit> for AuditCommand {
     }
 }
 impl ::angzarr_embedded::Payload for AuditCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             AuditCommand::RunAudit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            AuditCommand::RunAudit(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -1381,7 +1349,7 @@ impl ::angzarr_embedded::Payload for AuditCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RunAudit,
         >(any)? {
-            return Ok(AuditCommand::RunAudit(value));
+            return Ok(AuditCommand::RunAudit(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1460,14 +1428,9 @@ impl From<Audited> for AuditEvent {
     }
 }
 impl ::angzarr_embedded::Payload for AuditEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             AuditEvent::Audited(value) => ::angzarr_embedded::markup::pack_message(value),
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            AuditEvent::Audited(value) => ::angzarr_embedded::markup::message_of(value),
         }
     }
     fn from_any(
@@ -1476,7 +1439,7 @@ impl ::angzarr_embedded::Payload for AuditEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Audited,
         >(any)? {
-            return Ok(AuditEvent::Audited(value));
+            return Ok(AuditEvent::Audited(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1506,7 +1469,7 @@ impl ::core::convert::From<Bug> for Failed<PostRefused> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<PostRefused> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: PostRefused) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1611,7 +1574,7 @@ impl ::core::convert::From<Bug> for Failed<Unreasoned> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<Unreasoned> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: Unreasoned) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1652,7 +1615,7 @@ impl ::core::convert::From<Bug> for Failed<Listed> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<Listed> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: Listed) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1683,7 +1646,7 @@ impl ::core::convert::From<Bug> for Failed<Elsewhere> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<Elsewhere> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: Elsewhere) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1724,7 +1687,7 @@ impl ::core::convert::From<Bug> for Failed<Mislabeled> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<Mislabeled> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: Mislabeled) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1790,19 +1753,19 @@ impl ::core::convert::From<PostRefuses> for ::angzarr_embedded::markup::TypedRef
     fn from(choice: PostRefuses) -> Self {
         match choice {
             PostRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             PostRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             PostRefuses::Listed(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             PostRefuses::Elsewhere(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             PostRefuses::Mislabeled(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
         }
     }
@@ -1891,10 +1854,10 @@ for ::angzarr_embedded::markup::TypedRefusal {
     fn from(choice: RunAuditRefuses) -> Self {
         match choice {
             RunAuditRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             RunAuditRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
         }
     }
@@ -2182,35 +2145,6 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
         Audited::try_from(wire)
     }
 }
-/// This layer's messages, each its domain type, added to `codec`:
-/// what the application's codec (`codec()`, beside `register`) knows
-/// of them, to decode what it reads back and what a byte transport
-/// carries.
-pub fn codec_messages(
-    codec: ::angzarr_embedded::MessageCodec,
-) -> ::angzarr_embedded::MessageCodec {
-    codec
-        .message::<Post>()
-        .message::<PostRefused>()
-        .message::<Unreasoned>()
-        .message::<Listed>()
-        .message::<Elsewhere>()
-        .message::<Mislabeled>()
-        .message::<Open>()
-        .message::<Four>()
-        .message::<Maybe>()
-        .message::<MaybeBoth>()
-        .message::<Batch>()
-        .message::<Raw>()
-        .message::<Arrived>()
-        .message::<Swept>()
-        .message::<Posted>()
-        .message::<Noted>()
-        .message::<Cleared>()
-        .message::<Closed>()
-        .message::<RunAudit>()
-        .message::<Audited>()
-}
 
 /// Ledger: the interface of `kinds.v1.Ledger`, generated from its protos: its
 /// first implementation, `DefaultLedger`, is yours (`angzarr scaffold rust`
@@ -2388,17 +2322,10 @@ impl From<RunAudit> for LedgerAuditPolicyCommand {
     }
 }
 impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             LedgerAuditPolicyCommand::RunAudit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn to_message(&self) -> ::angzarr_embedded::Message {
-        match self {
-            LedgerAuditPolicyCommand::RunAudit(value) => {
-                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -2408,7 +2335,11 @@ impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RunAudit,
         >(any)? {
-            return Ok(LedgerAuditPolicyCommand::RunAudit(value));
+            return Ok(
+                LedgerAuditPolicyCommand::RunAudit(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -2440,14 +2371,24 @@ impl LedgerAuditPolicyRefusal {
         >(refused.refusal_object())
             .map_err(|_| Bug::new("refusal-unknown"))?
         {
-            return Ok((command, LedgerAuditPolicyRefusal::PostRefused(value)));
+            return Ok((
+                command,
+                LedgerAuditPolicyRefusal::PostRefused(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            ));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Unreasoned,
         >(refused.refusal_object())
             .map_err(|_| Bug::new("refusal-unknown"))?
         {
-            return Ok((command, LedgerAuditPolicyRefusal::Unreasoned(value)));
+            return Ok((
+                command,
+                LedgerAuditPolicyRefusal::Unreasoned(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            ));
         }
         Err(Bug::new("refusal-unknown"))
     }

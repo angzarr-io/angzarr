@@ -110,7 +110,7 @@ fn handled<D: Aggregate>(
 
 /// `Open`, command 1, to account 1.
 fn open() -> CommandBook {
-    command(cover("account", 1), AccountCmd::Open.to_any()).id(1)
+    command(cover("account", 1), AccountCmd::Open.into_any()).id(1)
 }
 
 /// A projector's failure is never the caller's (decision 14.171): the
@@ -193,7 +193,7 @@ fn a_hand_written_projector_projects_the_aggregates_it_is_registered_for() {
     handled::<Ledger>(
         &store,
         &registry,
-        command(to_ledger, record.to_any()).id(2),
+        command(to_ledger, record.into_any()).id(2),
         2,
     )
     .unwrap();
@@ -271,7 +271,7 @@ fn every_projector_of_a_book_shares_its_payloads_allocation() {
     let registry = Arc::new(registry);
     let store = MemoryStore::new();
     handled::<Account>(&store, &registry, open(), 1).unwrap();
-    let deposit = command(cover("account", 1), AccountCmd::Deposit(70).to_any()).id(2);
+    let deposit = command(cover("account", 1), AccountCmd::Deposit(70).into_any()).id(2);
     handled::<Account>(&store, &registry, deposit, 2).unwrap();
     let (first, second) = (first.seen(), second.seen());
     assert_eq!(first, second, "both are handed the same events");

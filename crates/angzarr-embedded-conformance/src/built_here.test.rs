@@ -13,8 +13,8 @@ use angzarr_embedded::angzarr_router::PageContext;
 use angzarr_embedded::coded_diagnostic::Report;
 use angzarr_embedded::v1::{ComponentDescriptor, Sequence};
 use angzarr_embedded::{
-    markup, Aggregate, Any, Decoder, Message, NotSnapshotted, Payload, PayloadError, Registry,
-    State, Upcaster,
+    markup, Aggregate, Any, Decoder, NotSnapshotted, Payload, PayloadError, Registry, State,
+    Upcaster,
 };
 
 use crate::tests::policy::locked;
@@ -46,12 +46,8 @@ impl State for Built {
 struct AnyEvent(Any);
 
 impl Payload for AnyEvent {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         self.0.clone()
-    }
-
-    fn to_message(&self) -> Message {
-        Message::new(self.0.type_url.clone(), self.0.clone())
     }
 
     fn from_any(any: &Any) -> Result<AnyEvent, PayloadError> {

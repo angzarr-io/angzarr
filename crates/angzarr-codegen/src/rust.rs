@@ -245,7 +245,6 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
         }
     }
     let root = root();
-    let mut names = Vec::new();
     for message in messages {
         let name = ident(&message_name(message));
         let w = at.wire_type(message);
@@ -262,17 +261,7 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
                 }
             }
         });
-        names.push(name);
     }
-    items.extend(quote! {
-        /// This layer's messages, each its domain type, added to `codec`:
-        /// what the application's codec (`codec()`, beside `register`) knows
-        /// of them, to decode what it reads back and what a byte transport
-        /// carries.
-        pub fn codec_messages(codec: #root::MessageCodec) -> #root::MessageCodec {
-            codec #(.message::<#names>())*
-        }
-    });
     items
 }
 
@@ -679,7 +668,7 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
         /// This refusal, packed as the kernel answers it.
         impl ::core::convert::From<#name> for ::angzarr_embedded::markup::TypedRefusal {
             fn from(refusal: #name) -> Self {
-                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(refusal)
             }
         }
 
@@ -737,7 +726,7 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
         impl ::core::convert::From<#name> for ::angzarr_embedded::markup::TypedRefusal {
             fn from(choice: #name) -> Self {
                 match choice {
-                    #(#name::#types(refusal) => ::angzarr_embedded::markup::TypedRefusal::of(&*refusal),)*
+                    #(#name::#types(refusal) => ::angzarr_embedded::markup::TypedRefusal::of(*refusal),)*
                 }
             }
         }
@@ -1108,7 +1097,7 @@ fn returned_choice(
             if let Some(value) = #m::decode_message::<#ty>(refused.refusal_object())
                 .map_err(|_| Bug::new("refusal-unknown"))?
             {
-                return Ok((command, #name::#v(value)));
+                return Ok((command, #name::#v(::std::sync::Arc::unwrap_or_clone(value))));
             }
         }
     });
@@ -1156,28 +1145,16 @@ fn typed_payload(name: &syn::Ident, typed: &[(syn::Ident, TokenStream)]) -> Toke
     let m = quote!(#root::markup);
     let variants: Vec<&syn::Ident> = typed.iter().map(|(v, _)| v).collect();
     let types: Vec<&TokenStream> = typed.iter().map(|(_, ty)| ty).collect();
-    let (packing, typing) = if variants.is_empty() {
-        (quote!(match *self {}), quote!(match *self {}))
-    } else {
-        (
-            quote!(match self { #(#name::#variants(value) => #m::pack_message(value),)* }),
-            quote!(match self { #(#name::#variants(value) => #m::message_of(value),)* }),
-        )
-    };
     quote! {
         impl #root::Payload for #name {
-            fn to_any(&self) -> #root::Any {
-                #packing
-            }
-
-            fn to_message(&self) -> #root::Message {
-                #typing
+            fn into_any(self) -> #root::Any {
+                match self { #(#name::#variants(value) => #m::pack_message(value),)* }
             }
 
             fn from_any(any: &#root::Any) -> Result<Self, #root::PayloadError> {
                 #(
                     if let Some(value) = #m::decode_message::<#types>(any)? {
-                        return Ok(#name::#variants(value));
+                        return Ok(#name::#variants(::std::sync::Arc::unwrap_or_clone(value)));
                     }
                 )*
                 Err(#root::PayloadError::UnknownType {

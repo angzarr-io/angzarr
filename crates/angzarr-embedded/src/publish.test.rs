@@ -49,21 +49,18 @@ impl angzarr_bus::Publish for Recorder {
     fn publish<'a>(
         &'a self,
         stream: &'a Cover,
-        published: &'a [angzarr_ports::Page],
+        published: &'a [crate::v1::EventPage],
     ) -> impl std::future::Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a
     {
         let held = pages(&self.store, stream);
-        let committed = (published.iter()).all(|page| {
-            page.encoded(&angzarr_ports::Opaque)
-                .is_ok_and(|page| held.contains(&page))
-        });
+        let committed = (published.iter()).all(|page| held.contains(page));
         let sequences = published.iter().map(|page| page.plain_sequence()).collect();
         (self.published.lock().unwrap()).push((stream.clone(), sequences, committed));
         std::future::ready(match self.failing {
             true => Err(BrokerDown::at(
                 published
                     .first()
-                    .map_or(0, angzarr_ports::Page::plain_sequence),
+                    .map_or(0, crate::v1::EventPage::plain_sequence),
             )),
             false => Ok(()),
         })
@@ -71,7 +68,7 @@ impl angzarr_bus::Publish for Recorder {
 }
 
 fn deposit() -> crate::v1::CommandBook {
-    command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(7)
+    command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(7)
 }
 
 fn ledger() -> Cover {
@@ -185,9 +182,7 @@ fn a_brokers_error_is_erased_with_its_code_args_and_source() {
     let store = Arc::new(MemoryStore::new());
     opened(&store, &Arc::new(registry()), 1, 0);
     let account = cover("account", 1);
-    let committed: Vec<angzarr_ports::Page> = (pages(&store, &account).into_iter())
-        .map(|page| angzarr_ports::Page::decoded(page, &angzarr_ports::Opaque))
-        .collect();
+    let committed = pages(&store, &account);
     let recorder = Recorder::new(&store, true);
     let publishes: &dyn crate::Publishes = &recorder;
     let failed = publishes.publish_committed(&account, &committed).ready();

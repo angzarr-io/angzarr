@@ -16,8 +16,9 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use angzarr_proto::payload;
 use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::CommandCause;
+use angzarr_proto::v1::{CommandCause, ComponentKind, Diagnostic};
 
 use super::*;
 use crate::contract::{command, edition_stream, main_stream, page};
@@ -387,4 +388,58 @@ fn a_stream_written_under_held_read_units_reads_whole() {
             "a unit begun at {began}"
         );
     }
+}
+
+/// A step's events are the objects their handler made, and a follower is told
+/// of those. Why a read answers bytes alone, a letter's event among them: from a
+/// store that handed the objects back, a test would never see that one does not
+/// come back from its bytes.
+#[test]
+fn what_is_read_back_is_bytes_alone_and_a_follower_is_told_of_the_object() {
+    let made = |page: &EventPage| match &page.body {
+        Some(event_page::Body::Event(event)) => payload::object(event).is_some(),
+        _ => false,
+    };
+    let store = MemoryStore::new();
+    let mut follower = CommitNotify::follow(&store);
+    let s = main_stream("account", 1);
+    let written = EventPage {
+        body: Some(event_page::Body::Event(payload::made(
+            "/bank.v1.Opened".to_string(),
+            7_u8,
+            None,
+            |number| vec![*number].into(),
+        ))),
+        ..by(0, command_no(1))
+    };
+    assert_eq!(put(&store, s, 0, std::slice::from_ref(&written)), 1);
+    let why = crate::LetterFailure {
+        at: Timestamp::default(),
+        why: crate::Why::Reason(Diagnostic::default()),
+    };
+    let write = Write {
+        failure: Some(FailedEvent {
+            stream: s,
+            position: 0,
+            handler_kind: ComponentKind::Projector,
+            event: &written,
+            tries: NonZeroU32::MIN,
+            first: &why,
+            latest: &why,
+            counts: None,
+        }),
+        ..Write::by("view")
+    };
+    now(store.write(write)).expect("the letter lands");
+    let letters = now(store.letters(None, None, None, 9)).expect("a read");
+    let read = [
+        read(&store, s, 0, None).pages.remove(0),
+        find(&store, s, command_no(1)).remove(0),
+        letters[0].event.clone(),
+    ];
+    for page in read {
+        assert_eq!(page, written);
+        assert!(!made(&page), "read back as an object");
+    }
+    assert!(made(&now(follower.next())[0].pages[0]));
 }

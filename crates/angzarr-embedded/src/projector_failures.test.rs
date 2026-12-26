@@ -82,7 +82,7 @@ impl crate::angzarr_router::cpb::ProjectorService for Fails {
                         [],
                     )),
                     How::Publishes => Ok(cpb::ProjectResponse {
-                        publish: vec![AccountEvent::Deposited(1).to_any()],
+                        publish: vec![AccountEvent::Deposited(1).into_any()],
                         ..Default::default()
                     }),
                 };
@@ -104,7 +104,7 @@ impl crate::toys::Named for Fails {
 
 /// Account `n`'s deposit of `cents`, its command id `id`.
 fn deposit(n: u128, cents: i64, id: u128) -> CommandBook {
-    command(cover("account", n), AccountCmd::Deposit(cents).to_any()).id(id)
+    command(cover("account", n), AccountCmd::Deposit(cents).into_any()).id(id)
 }
 
 /// The registry with `projector` registered for the accounts.
@@ -227,7 +227,7 @@ fn a_retryable_failure_is_tried_three_times_and_again_with_the_next_event() {
 fn a_projector_that_crashes_in_the_router_is_tried_again() {
     let calls = Arc::new(AtomicU32::new(0));
     let called = calls.clone();
-    let opened_type = AccountEvent::Opened.to_any().type_url;
+    let opened_type = AccountEvent::Opened.into_any().type_url;
     let projector = ProjectorDispatch::new("summary", || ()).on_event(
         type_name(&opened_type),
         move |_, _, _| {
@@ -239,7 +239,7 @@ fn a_projector_that_crashes_in_the_router_is_tried_again() {
     (registry.handler_projector(&["account"], projector)).unwrap();
     let store = MemoryStore::new();
 
-    let open = command(cover("account", 1), AccountCmd::Open.to_any());
+    let open = command(cover("account", 1), AccountCmd::Open.into_any());
 
     let handled = crate::testing::Attended::new(Kernel::new(Settings::new(registry)))
         .handle::<Account, _>(&store, open.id(1), &at(10))
@@ -265,7 +265,7 @@ fn a_projector_that_answers_unavailable_in_the_router_is_tried_as_set() {
     for (tries, times) in [(OnRetryable::default(), 3), (five, 5)] {
         let calls = Arc::new(AtomicU32::new(0));
         let called = calls.clone();
-        let opened_type = AccountEvent::Opened.to_any().type_url;
+        let opened_type = AccountEvent::Opened.into_any().type_url;
         let projector = ProjectorDispatch::new("summary", || ()).on_event(
             type_name(&opened_type),
             move |_, _, _| {
@@ -278,7 +278,7 @@ fn a_projector_that_answers_unavailable_in_the_router_is_tried_as_set() {
         (registry.handler_projector(&["account"], projector)).unwrap();
         let store = MemoryStore::new();
         let settings = Settings::new(registry).on_retryable(tries);
-        let open = command(cover("account", 1), AccountCmd::Open.to_any());
+        let open = command(cover("account", 1), AccountCmd::Open.into_any());
         let handled = crate::testing::Attended::new(Kernel::new(settings))
             .handle::<Account, _>(&store, open.id(1), &at(10))
             .ready();

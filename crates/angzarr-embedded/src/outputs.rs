@@ -258,7 +258,7 @@ impl<M> Outputs<M> {
         M: Sends<C>,
         C: Rooted,
     {
-        self.rooted(&input)
+        self.rooted(input)
     }
 
     /// These outputs and `input`, of a type naming no stream: sent to
@@ -268,7 +268,7 @@ impl<M> Outputs<M> {
         M: Sends<C>,
         C: Unrooted,
     {
-        self.push(root.uuid().clone(), &input)
+        self.push(root.uuid().clone(), input)
     }
 
     /// These outputs and `fact`, of a type that any aggregate may take, sent
@@ -282,7 +282,7 @@ impl<M> Outputs<M> {
         self.sent.push(Sent {
             aggregate: R::AGGREGATE,
             root: root.uuid().clone(),
-            payload: pack_message(&fact),
+            payload: pack_message(fact),
             fact: true,
         });
         self
@@ -332,14 +332,14 @@ impl<M> Outputs<M> {
 
     /// These outputs and `input`, sent to the root its `(root)` field
     /// names.
-    fn rooted<C: Rooted>(self, input: &C) -> Self {
+    fn rooted<C: Rooted>(self, input: C) -> Self {
         match input.root() {
             Ok(root) => self.push(root, input),
             Err(error) => self.fail(error),
         }
     }
 
-    fn push<C: Sendable>(mut self, root: Uuid, input: &C) -> Self {
+    fn push<C: Sendable>(mut self, root: Uuid, input: C) -> Self {
         self.sent.push(Sent {
             aggregate: C::AGGREGATE,
             root,

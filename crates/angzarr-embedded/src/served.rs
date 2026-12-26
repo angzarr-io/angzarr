@@ -4,8 +4,6 @@
 //! ([`EventHandler`](crate::EventHandler)), and saves its position past the
 //! event once every message is answered.
 
-use angzarr_ports::Message;
-
 use super::*;
 
 impl Kernel {
@@ -25,14 +23,13 @@ impl Kernel {
         &self,
         store: &S,
         policy: &PolicyEntry,
-        (source, page, typed): (&Cover, &EventPage, Option<&Message>),
+        (source, page): (&Cover, &EventPage),
         (sampled, tries): (&Sampled, &Attempts<'_>),
     ) -> Result<Reacted, Ended> {
         if angzarr_router::page_event(page).is_none() {
             return Ok(Reacted::Sent);
         }
         let mut port = self.port(store);
-        port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let event = tries.trying(|| self.upcast_trigger(source, page)).await?;
         let turn = Turn {
             policy,
@@ -40,7 +37,7 @@ impl Kernel {
             tries,
         };
         let mut run = Run::new(self, sampled);
-        let due = run.orders(&mut port, turn).await?;
+        let due = run.orders(turn).await?;
         run.deliver(&mut port, turn, due).await
     }
 

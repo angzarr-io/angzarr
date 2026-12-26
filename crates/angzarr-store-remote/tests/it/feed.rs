@@ -22,8 +22,8 @@ use angzarr_bus::event_hub::{
 use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    contract, tombstone, Backoff, BoxFuture, CommitSignal, EventRead, EventStore, Opaque, Purge,
-    Slice, StoreError, StreamRef, Write,
+    contract, tombstone, Backoff, BoxFuture, CommitSignal, EventRead, EventStore, Purge, Slice,
+    StoreError, StreamRef, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, Cover, EventPage, Uuid};
@@ -116,8 +116,7 @@ impl Handler for Runner {
             let stream = book.stream.cover().clone();
             let root = stream.root.as_ref().map_or(0, |root| root.value[0]);
             let does = (self.next.lock().unwrap().get_mut(&root)).and_then(VecDeque::pop_front);
-            let pages = book.pages.iter().map(|page| page.encoded(&Opaque));
-            let pages: Vec<EventPage> = pages.map(|page| page.expect("encoded")).collect();
+            let pages: Vec<EventPage> = book.pages.clone();
             let given = || self.given.send((stream.clone(), pages.clone()));
             match does {
                 Some(Does::Away) => {
@@ -205,7 +204,7 @@ impl Process {
         let parts = Parts {
             handler: Arc::clone(&runner),
             positions: positions_of(Arc::clone(own), RUNNER),
-            events: Arc::new(Events::new(Arc::clone(&reads), Arc::new(Opaque))),
+            events: Arc::new(Events::new(Arc::clone(&reads))),
             commits: CommitSignal::new().follow(),
             instances: NonZeroUsize::new(2).expect("two"),
             retry: Backoff {

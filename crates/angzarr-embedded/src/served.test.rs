@@ -137,7 +137,7 @@ async fn stepped<S: crate::Store + angzarr_ports::Purge>(
         sequence: page.plain_sequence(),
         told: None,
     };
-    let (at, sampled) = ((&account, page, None), at_clock());
+    let (at, sampled) = ((&account, page), at_clock());
     let step = kernel.react_served(store, policy, at, (&sampled, &tries));
     step.await.map(drop)
 }
@@ -157,7 +157,7 @@ fn deposit(store: &impl crate::toys::Fed, registry: &Arc<Registry>, n: u128, id:
     crate::toys::handle::<Account>(
         store,
         registry,
-        command(cover("account", n), AccountCmd::Deposit(cents).to_any()).id(id),
+        command(cover("account", n), AccountCmd::Deposit(cents).into_any()).id(id),
         &at(20 + id as i64),
     )
     .unwrap();
@@ -249,7 +249,9 @@ impl crate::Policy for Answering {
     }
 
     fn on_refused(&self, _: &crate::Refused) -> Result<Option<crate::Any>, crate::markup::Bug> {
-        Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any()))
+        Ok(Some(
+            crate::toys::AccountFact::PaymentReceived(0).into_any(),
+        ))
     }
 }
 
@@ -513,7 +515,9 @@ impl crate::Policy for Echoing {
                 crate::markup::Report::new("toy-echoing-no-trigger"),
             ));
         }
-        Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any()))
+        Ok(Some(
+            crate::toys::AccountFact::PaymentReceived(0).into_any(),
+        ))
     }
 }
 
@@ -694,7 +698,7 @@ impl angzarr_router::cpb::PolicyService for BadFact {
                 true => vec![crate::outputs::output(
                     "account",
                     crate::toys::root(2),
-                    crate::toys::AccountEvent::Opened.to_any(),
+                    crate::toys::AccountEvent::Opened.into_any(),
                     true,
                 )],
                 false => Vec::new(),

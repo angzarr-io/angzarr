@@ -132,16 +132,13 @@ impl From<&cpb::ReactorRefusal> for ReactorContext {
     }
 }
 
-/// The trigger's event, typed where the kernel holds it; of no type where it
-/// names none.
+/// The trigger's event; of no type where it names none.
 impl<'a> From<&'a cpb::ReactorTrigger> for Received<'a> {
     fn from(trigger: &'a cpb::ReactorTrigger) -> Received<'a> {
         static NONE: LazyLock<Any> = LazyLock::new(Any::default);
         let page = trigger.trigger.as_ref().and_then(|book| book.pages.first());
         let event = page.and_then(angzarr_router::page_event).unwrap_or(&NONE);
-        let at = page.and_then(|page| page.sequence.as_ref());
-        let typed = at.and_then(|at| super::route::handed(at, &event.type_url));
-        Received::of(event, typed)
+        Received::packed(event)
     }
 }
 

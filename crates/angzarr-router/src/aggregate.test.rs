@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_proto::Any;
+use angzarr_proto::{payload, Any};
 use prost::Message;
 
 use crate::aggregate::{AggregateDispatch, Continues, Emit, FactEmit, InputArm, NotIdempotent};
@@ -247,6 +247,24 @@ fn a_refusal_in_any_step_refuses_the_whole_decision() {
         .handle(&command_for(typed("test.Bump", "")))
         .expect("a refusal is an answer");
     assert_eq!(refused(&resp), &cover_any("no"));
+}
+
+// Why: an event is encoded when its bytes are first read, which is after the
+// call. A panic there is still the handler's crash, and never its caller's.
+#[test]
+fn an_event_that_cannot_be_encoded_is_a_panic_of_the_step_that_made_it() {
+    fn unwritable() -> Any {
+        payload::made(type_url("test.Bumped"), (), None, |()| panic!("unwritable"))
+    }
+    let mut dispatches = vec![chained(Applied::default(), || Emit::of([unwritable()]))];
+    dispatches.push(chained(Applied::default(), || {
+        Emit::of([cover_any("a")]).then(|_state, _ctx| Ok(Emit::of([unwritable()])))
+    }));
+    for dispatch in dispatches {
+        let command = command_for(typed("test.Bump", ""));
+        let crash = dispatch.handle(&command).expect_err("a crash");
+        assert_eq!(crash.args["cause"], "ANGZARR_REASON_HANDLER_PANICKED");
+    }
 }
 
 // C-0967: a bug in any step fails the whole decision: a status, no answer.

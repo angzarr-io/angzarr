@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{CommitNotify, Opaque, Page};
+use angzarr_ports::CommitNotify;
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 use coded_diagnostic::{Arg, Diagnostic};
 
@@ -79,7 +79,7 @@ impl Broker {
 impl Publish for Broker {
     type Error = Away;
 
-    async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [Page]) -> Result<(), Away> {
+    async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [EventPage]) -> Result<(), Away> {
         let mut sent = locked(&self.0);
         sent.attempts += 1;
         if sent.refuses.pop_front().unwrap_or(false) {
@@ -117,7 +117,7 @@ impl World {
         let parts = Parts {
             handler: Arc::new(publisher),
             positions,
-            events: Arc::new(Events::new(Arc::clone(&self.store), Arc::new(Opaque))),
+            events: Arc::new(Events::new(Arc::clone(&self.store))),
             commits: self.store.inner().follow(),
             instances: some(1),
             retry: RETRY,
