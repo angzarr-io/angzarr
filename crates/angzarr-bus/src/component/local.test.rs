@@ -480,7 +480,7 @@ fn a_clock_set_back_before_the_first_poll_does_not_move_the_deadline() {
 fn a_call_is_told_its_deadline_and_what_holds_its_stream() {
     let (_running, mut rig) = Rig::new(4, 1);
     let second = Duration::from_secs(1);
-    let ends = rig.time.now().checked_add(second);
+    let ends = Some(rig.time.steady() + second);
     let call = rig.client.call(ledger(1), 1, Deadline::within(second));
     let _answer = rig.pool.spawn_watched(call);
     rig.gated.open(1);
@@ -514,7 +514,7 @@ fn a_clock_set_back_does_not_lengthen_the_time_a_step_has_left() {
     rig.time.set_back(3600 * second);
 
     let (_, ends) = rig.gated.last_asked();
-    let left = super::super::left(ends, rig.time.now());
+    let left = super::super::left(ends, rig.time.steady());
     assert_eq!(left, Deadline::within(second * 3 / 4));
 }
 

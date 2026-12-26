@@ -99,7 +99,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Follower, MaybeSend, MaybeSync, Spawn, Time, Touched, UnixTime};
+use angzarr_ports::{BoxFuture, Follower, MaybeSend, MaybeSync, Spawn, Time, Touched};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::{mpsc, oneshot};
@@ -248,26 +248,27 @@ pub struct Asked<Req> {
     pub look: bool,
     /// The failure the stream is held by; none, it is not held.
     pub hold: Option<Hold>,
-    /// The instant its caller stops waiting, for a handler that has to be
-    /// told ([`Asked::left`]): the caller's leaving cancels the call by
-    /// itself.
-    pub deadline: Option<UnixTime>,
+    /// When its caller stops waiting, as the component's own time counts what
+    /// has passed ([`Time::steady`]), for a handler that has to be told
+    /// ([`Asked::left`]): the caller's leaving cancels the call by itself.
+    pub deadline: Option<Duration>,
     /// Whether the caller may still cancel it.
     pub cancellation: Cancellation,
 }
 
 impl<Req> Asked<Req> {
-    /// The time left at `now`, on the component's own clock, until its
-    /// caller stops waiting: what the step gives a service it asks. No time
-    /// once the instant has come; no bound where the caller set none.
-    pub fn left(&self, now: UnixTime) -> Deadline {
+    /// The time left at `now`, what has passed on the component's own time
+    /// ([`Time::steady`]), until its caller stops waiting: what the step gives
+    /// a service it asks. No time once that has come; no bound where the caller
+    /// set none.
+    pub fn left(&self, now: Duration) -> Deadline {
         left(self.deadline, now)
     }
 }
 
 /// The time left at `now` until `deadline`; no bound where there is none.
-pub(crate) fn left(deadline: Option<UnixTime>, now: UnixTime) -> Deadline {
-    let left = deadline.map(|fell| fell.duration_since(now));
+pub(crate) fn left(deadline: Option<Duration>, now: Duration) -> Deadline {
+    let left = deadline.map(|ends| ends.saturating_sub(now));
     left.map_or(Deadline::NONE, Deadline::within)
 }
 

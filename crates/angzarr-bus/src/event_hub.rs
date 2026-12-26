@@ -113,10 +113,11 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use angzarr_ports::{
     Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Page, Spawn, StoreError,
-    Time, UnixTime,
+    Time,
 };
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
@@ -244,9 +245,9 @@ pub struct Book {
     position: u64,
     /// The position once every page is handled.
     next: u64,
-    /// The instant the caller that waits for it stops waiting; none, nobody
-    /// does.
-    deadline: Option<UnixTime>,
+    /// When the caller that waits for it stops waiting ([`Time::steady`]);
+    /// none, nobody does.
+    deadline: Option<Duration>,
     /// What a caller that leaves may still cut short.
     cancellation: Cancellation,
     /// Closed as the step's write begins: what is told of from then on is after
@@ -257,10 +258,11 @@ pub struct Book {
 }
 
 impl Book {
-    /// The time left at `now`, on the hub's own clock, until the caller that
-    /// waits for it stops waiting ([`Hub::call`]): what the step gives a
-    /// service it asks. No bound where nobody waits.
-    pub fn left(&self, now: UnixTime) -> Deadline {
+    /// The time left at `now`, what has passed on the hub's own time
+    /// ([`Time::steady`]), until the caller that waits for it stops waiting
+    /// ([`Hub::call`]): what the step gives a service it asks. No bound where
+    /// nobody waits.
+    pub fn left(&self, now: Duration) -> Deadline {
         component::left(self.deadline, now)
     }
 

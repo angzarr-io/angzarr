@@ -81,7 +81,7 @@ struct Seen {
     finished: Vec<u32>,
     dropped: Vec<u32>,
     handed: Vec<Behind>,
-    asked: Vec<(Option<Hold>, Option<UnixTime>)>,
+    asked: Vec<(Option<Hold>, Option<Duration>)>,
 }
 
 /// A gate: open, or the waker of the step waiting on it.
@@ -162,7 +162,7 @@ impl Gated {
     }
 
     /// The hold and the deadline the last call was given.
-    pub(crate) fn last_asked(&self) -> (Option<Hold>, Option<UnixTime>) {
+    pub(crate) fn last_asked(&self) -> (Option<Hold>, Option<Duration>) {
         let seen = locked(&self.seen);
         seen.asked.last().cloned().expect("a call was started")
     }

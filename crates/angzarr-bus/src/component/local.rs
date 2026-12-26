@@ -82,7 +82,7 @@ impl<Req, Resp> Reach<Req, Resp> {
         self: Arc<Self>,
         stream: Cover,
         request: Req,
-        deadline: Option<UnixTime>,
+        deadline: Option<Duration>,
     ) -> Result<Pending<Req, Resp>, CodedError> {
         let (reply, answer) = oneshot::channel();
         let call = Message::Call {
@@ -192,13 +192,14 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> LocalClient<Req, Resp>
         // Past the last instant a clock can name: no deadline at all.
         let timed = deadline.span().and_then(|span| {
             let fell = reach.time.now().checked_add(span)?;
-            Some((fell, Timer::start(Arc::clone(&reach.time), span)))
+            let ends = reach.time.steady().saturating_add(span);
+            Some((fell, ends, Timer::start(Arc::clone(&reach.time), span)))
         });
         Box::pin(async move {
-            let Some((fell, timer)) = timed else {
+            let Some((fell, ends, timer)) = timed else {
                 return reach.send(stream, request, None)?.await;
             };
-            let answer = reach.send(stream, request, Some(fell))?;
+            let answer = reach.send(stream, request, Some(ends))?;
             cut_at(answer, timer, fell).await
         })
     }

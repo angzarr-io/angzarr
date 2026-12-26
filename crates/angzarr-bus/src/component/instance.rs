@@ -6,8 +6,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Time, UnixTime};
+use angzarr_ports::{BoxFuture, Time};
 use angzarr_proto::CodedError;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_channel::oneshot;
@@ -19,7 +20,7 @@ use crate::{RetryPolicy, Stop};
 /// A call an instance is given: what it asks, and where its answer goes.
 pub(super) struct Call<Req, Resp> {
     pub(super) request: Req,
-    pub(super) deadline: Option<UnixTime>,
+    pub(super) deadline: Option<Duration>,
     pub(super) reply: Reply<Resp>,
 }
 

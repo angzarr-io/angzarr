@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, EventRead, MaybeSend, StoreError, Time, Touched, UnixTime};
+use angzarr_ports::{BoxFuture, EventRead, MaybeSend, StoreError, Time, Touched};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{reason_args, Cover};
 use angzarr_proto::CodedError;
@@ -97,8 +97,8 @@ struct Task {
     look: bool,
     /// How many attempts in a row have failed before this one.
     failures: u32,
-    /// The instant its caller stops waiting; none, nobody waits.
-    deadline: Option<UnixTime>,
+    /// When its caller stops waiting ([`Time::steady`]); none, nobody waits.
+    deadline: Option<Duration>,
     /// Closed before the step writes anything.
     cancellation: Cancellation,
 }

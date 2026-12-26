@@ -165,7 +165,7 @@ fn failure() -> CodedError {
 }
 
 /// A service on tasks, as a component of this process is: called only.
-struct Lanes<Svc: ?Sized>(Arc<Svc>);
+struct Lanes<Svc: ?Sized>(TokioTime, Arc<Svc>);
 
 impl<Svc: Called + Send + Sync + ?Sized + 'static> Step for Lanes<Svc> {
     type Request = Svc::Request;
@@ -183,8 +183,8 @@ impl<Svc: Called + Send + Sync + ?Sized + 'static> Step for Lanes<Svc> {
         Box::pin(async move {
             Answered {
                 answer: self
-                    .0
-                    .ask(&asked.request, asked.left(TokioTime::new().now()))
+                    .1
+                    .ask(&asked.request, asked.left(self.0.steady()))
                     .await,
                 outcome: None,
             }
@@ -197,16 +197,17 @@ fn in_process<Svc>(service: Arc<Svc>) -> Running<Svc::Request, Svc::Response>
 where
     Svc: Called + Send + Sync + ?Sized + 'static,
 {
+    let time = TokioTime::new();
     start(
         COMPONENT,
-        Arc::new(Lanes(service)),
+        Arc::new(Lanes(time.clone(), service)),
         CommitSignal::new().follow(),
         Limits {
             instances: NonZeroUsize::MIN,
             waiting: 4,
         },
         &TokioSpawn::current(),
-        Arc::new(TokioTime::new()),
+        Arc::new(time),
     )
 }
 

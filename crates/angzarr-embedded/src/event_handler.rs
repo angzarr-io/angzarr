@@ -318,7 +318,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             let Some(events) = events else {
                 return Ok(Answered::Nothing);
             };
-            let left = book.left(self.kernel.time().now());
+            let left = book.left(self.kernel.time().steady());
             let handed = handed(events, (attempts.sequence, typed));
             let work = || route::handing(handed, || projector.service().project(&request, left));
             let answered = route::guarded(work).await;
