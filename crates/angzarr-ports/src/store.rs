@@ -478,7 +478,8 @@ pub trait PositionStore: MaybeSend + MaybeSync {
 /// ```
 pub trait Store: EventStore + SnapshotStore + PositionStore {
     /// The operational state it keeps: its own, or for a store over another
-    /// that of the one underneath (`runtime_store_contract!` holds it to).
+    /// that of the one underneath. `runtime_store_contract!` holds a store
+    /// that keeps its own to it, and no store over another.
     fn runtime_store(&self) -> &impl crate::RuntimeStore;
 }
 

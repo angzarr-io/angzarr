@@ -18,7 +18,8 @@
 //! **What the kernel needs of a store** is the base ports, [`Store`]: it
 //! reads snapshots, streams and positions, looks commands up, and writes,
 //! an event a handler gave up among it ([`FailedEvent`], read back from a
-//! store that is a [`DeadLetterStore`]).
+//! store that is a [`DeadLetterStore`]); and it asks for a handler's
+//! suspensions and lifts them ([`Store::runtime_store`]).
 //! The rest (purge, read units, watch) is the
 //! application's, through the store directly.
 //!
