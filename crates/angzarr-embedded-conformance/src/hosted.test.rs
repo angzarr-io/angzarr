@@ -52,12 +52,12 @@ use crate::tests::world::Coordinator;
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
     "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
-    "C-0838", "C-0880", "C-0965", "C-1120", "C-1124#1", "C-1125", "C-1185", "C-1189", "C-1190",
-    "C-1210", "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1504", "C-1538", "C-1530",
-    "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805", "C-1806",
-    "C-1810", "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106",
-    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251", "C-2264",
-    "C-2306", "C-2307", "C-2308",
+    "C-0838", "C-0880", "C-0965", "C-1120", "C-1124#1", "C-1125", "C-1185", "C-1188", "C-1189",
+    "C-1190", "C-1199", "C-1210", "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1504",
+    "C-1538", "C-1530", "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804",
+    "C-1805", "C-1806", "C-1810", "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104",
+    "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123",
+    "C-2251", "C-2264", "C-2269", "C-2294", "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -97,6 +97,9 @@ pub(crate) struct Hosted {
     pub(crate) component_within: Option<(String, Option<Duration>)>,
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
+    /// The delays between the tries of what waits for the store, if a Given
+    /// says.
+    pub(crate) retry_on: Option<Backoff>,
     /// Whether the App contains the scheduler (angzarr-scheduler), its list in
     /// the file.
     pub(crate) scheduled: bool,
@@ -269,6 +272,7 @@ impl Hosted {
             settles: true,
             refuses_busy: false,
             refuses_writes: false,
+            retry_on: None,
             room: None,
             logic_within: None,
             component_within: None,
@@ -413,6 +417,11 @@ impl Hosted {
         }
     }
 
+    /// Whether the App runs.
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// The process ends with no stop: every task is dropped where it is, and
     /// every connection with it.
     pub(crate) fn crash(&mut self) {
@@ -450,6 +459,12 @@ pub(crate) struct Stopping {
 }
 
 impl Stopping {
+    /// `work` on the runtime of what stops, to its end.
+    pub(crate) fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
+        let net = async { tokio::time::timeout(SAFETY_NET, work).await };
+        (self.runtime.block_on(net)).unwrap_or_else(|_| panic!("never ended"))
+    }
+
     /// Whether it ends with no more time passing on the clock, and what `then`
     /// answers at that moment, before the process ends too, which would end
     /// whatever the stop left running.
@@ -619,6 +634,10 @@ impl Coordinator {
             });
         let builder = match snapshots {
             Some(policy) => builder.snapshot_policy(policy),
+            None => builder,
+        };
+        let builder = match hosted.retry_on {
+            Some(delays) => builder.retry_on(delays),
             None => builder,
         };
         let builder = match hosted.room {

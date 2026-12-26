@@ -65,14 +65,6 @@ const UNBOUND_ROUTER: Tag = Tag {
           this runner stands in for the router and the business logic at once",
 };
 
-/// The host's component discovery (a child described once serving, its
-/// descriptor validated), a component's serving status and a stop's end of it drive a child
-/// process: no binding runs one here yet. The host's own tests pin them.
-const UNBOUND_HOST: Tag = Tag {
-    name: "unbound_host",
-    why: "the host's: a child's discovery, its serving status and its end at a stop; no binding runs a child process yet",
-};
-
 /// The embedded runtime takes a component's shape (its name, kind and
 /// routing) only when it starts: its kernel routes by it for good. A
 /// restarted child describing another component than its first child did
@@ -110,34 +102,11 @@ const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     why: "the stamp, the update at an open and its refusals are angzarr-store-sqlite's, under its own tests; no binding here makes the store of an earlier release",
 };
 
-/// A runtime's own liveness and readiness (decision 14.164) asked of its
-/// host's health service and readiness admin: the runtime's conditions are
-/// the App's (`App::runtime_conditions`, set by its start, its shutdown and
-/// its calls' store outcomes) and the statuses angzarr-coordinator-grpc's
-/// `Server::runtime` serves from them, each proved by those crates' own
-/// tests (`tests/it/runtime_health.rs`, `runtime_health.test.rs`). C-1185
-/// and C-1189 are bound, on an App; no step drives these on one yet.
-const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
-    name: "unbound_runtime_health",
-    why: "a runtime's health statuses and runtime readiness (decision 14.164) are an App's served by a bound listener, proved by angzarr-coordinator-grpc's and angzarr-embedded-host's own tests; no step here drives it on this runner's App yet",
-};
-
-/// What decision 14.164 asks of an App beyond reporting its conditions
-/// that is built: the test write that finds a refused write's store takes
-/// writes again (C-1188: `Observed::recover`, a task of the App's), which
-/// leaves nothing in the store (angzarr-store-sqlite's
-/// `probe_write.test.rs`) and backs off until work lands (C-1503), a stuck
-/// handler that never drains the runtime (C-1195), and a store damaged alerted and conditioned
-/// by the App's store (`Observed`) and never dead-lettered for, its step
-/// held to be run again (C-1192:
-/// `handle_retries.test.rs`, `served.test.rs`), each proved by
-/// angzarr-embedded's and angzarr-embedded-host's own tests
-/// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`,
-/// `handlers.test.rs`). C-1190, no new delivery while unwritable, is bound, on
-/// an App; no step drives these on one yet.
-const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
-    name: "unbound_app_runtime_health",
-    why: "decision 14.164's test write after a refused one, undrained runtime beside a stuck handler and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; no step here drives it on this runner's App yet",
+/// What an operator is alerted of when the store itself is in trouble
+/// (STORE-FAIL-001, STORE-FAIL-002).
+const PENDING_STORE_ALERTS: Tag = Tag {
+    name: "pending_store_alerts",
+    why: "not as worded: the alert of a damaged store names its failure, not which store it is nor that a repair is needed; a lost, locked or wedged store, and a full disk found still full, set a condition and log no alert, and the condition of a full disk does not say which store it is",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -309,11 +278,22 @@ const PENDING_SCHEDULER: Tag = Tag {
     why: "not built: the scheduler has no clock yet, so nothing finds an alarm due and none fires",
 };
 
-/// What a platform hands an application, how its parts reach each other, and
-/// what keeps it from starting: an App's.
-const UNBOUND_APPLICATION: Tag = Tag {
-    name: "unbound_application",
-    why: "an App's: what its host hands it and what refuses its start; no step drives it on this runner's App yet",
+/// What an application does beyond what its host hands it (C-2100).
+const UNBOUND_HANDED: Tag = Tag {
+    name: "unbound_handed",
+    why: "nothing here watches what a process opens, starts, listens on or reads of its environment; each crate's own tests count what it does with what it was handed",
+};
+
+/// What a platform is told of a setting that is too small.
+const PENDING_LEAST_SETTING: Tag = Tag {
+    name: "pending_least_setting",
+    why: "not as worded: a setting that may not be 0 is refused by its name, but as one that is no u32 (angzarr-yaml), not as one that is at least 1",
+};
+
+/// An application with no store.
+const UNBOUND_STORE_GIVEN: Tag = Tag {
+    name: "unbound_store_given",
+    why: "an App cannot be made without the store of its aggregates: it is an argument of App::builder, so nothing answers ANGZARR_REASON_AGGREGATE_NO_STORE",
 };
 
 /// A policy's answer to an event whose stream another process deleted
@@ -394,7 +374,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1229", UNBUILT_ADMIN_APPLICATION),
     // answer_declarations.feature
     // application.feature
-    ("C-2100", UNBOUND_APPLICATION),
+    ("C-2100", UNBOUND_HANDED),
     ("C-2101#4", PENDING_COMMAND_BUS),
     ("C-2101#5", PENDING_COMMAND_BUS),
     ("C-2300", PENDING_COMMAND_BUS),
@@ -413,9 +393,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2306#5", PARKED),
     ("C-2308#3", PENDING_COMMAND_BUS),
     ("C-2308#4", PENDING_COMMAND_BUS),
-    ("C-2106#3", UNBOUND_APPLICATION),
-    ("C-2106#4", UNBOUND_APPLICATION),
-    ("C-2107", UNBOUND_APPLICATION),
+    ("C-2106#3", PENDING_LEAST_SETTING),
+    ("C-2106#4", UNBOUND_STORE_GIVEN),
+    ("C-2107", PENDING_STORE_ALERTS),
     ("C-2108", PENDING_STORE_REASONS),
     // catch_up.feature
     ("C-1215#2", UNBOUND_HANDLER_KIND),
@@ -432,18 +412,17 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
     // component_admission.feature
-    ("C-1199", UNBOUND_RUNTIME_HEALTH),
     ("C-2272", PENDING_SCHEDULER),
-    ("C-2114", UNBOUND_HOST),
+    ("C-2114", PARKED),
     // component_discovery.feature
-    ("C-0561", UNBOUND_HOST),
-    ("C-0562", UNBOUND_HOST),
-    ("C-0563", UNBOUND_HOST),
+    ("C-0561", PARKED),
+    ("C-0562", PARKED),
+    ("C-0563", PARKED),
     ("C-1127", SHAPE_AT_START),
-    ("C-0564", UNBOUND_HOST),
-    ("C-0687", UNBOUND_HOST),
-    ("C-0836", UNBOUND_HOST),
-    ("C-0566", UNBOUND_HOST),
+    ("C-0564", PARKED),
+    ("C-0687", PARKED),
+    ("C-0836", PARKED),
+    ("C-0566", PARKED),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
     ("C-1719", PENDING_MESSAGE_IDS),
@@ -615,9 +594,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // rules_version.feature
     ("C-1435#1", STATE_ALWAYS_BYTES),
     // runtime_health.feature
-    ("C-1186", UNBOUND_RUNTIME_HEALTH),
-    ("C-2294", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
+    ("C-1186", PARKED),
+    ("C-1195", PARKED),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1541#2", PARKED),
@@ -648,14 +626,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0293#3", UNBOUND_FOLD),
     ("C-0288#1", UNBOUND_FOLD),
     // store_failure.feature
-    ("C-1187", UNBOUND_RUNTIME_HEALTH),
-    ("C-2268", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1188", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-2269", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1503", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1191", UNBOUND_RUNTIME_HEALTH),
-    ("C-1192", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1193", UNBOUND_APP_RUNTIME_HEALTH),
+    ("C-1187", PENDING_STORE_ALERTS),
+    ("C-2268", PENDING_STORE_ALERTS),
+    ("C-1503", PENDING_STORE_ALERTS),
+    ("C-1191", PENDING_STORE_ALERTS),
+    ("C-1192", PENDING_STORE_ALERTS),
+    ("C-1193", PENDING_STORE_ALERTS),
     // store_keeping.feature
     ("C-1800#2", UNBOUND_POWER_LOSS),
     ("C-1800#3", UNBOUND_POWER_LOSS),

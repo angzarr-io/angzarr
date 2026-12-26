@@ -84,6 +84,8 @@ pub(crate) mod handler_deletes;
 pub(crate) mod handler_failure;
 #[path = "steps/handler_kinds.test.rs"]
 mod handler_kinds;
+#[path = "steps/health.test.rs"]
+mod health;
 #[path = "steps/history.test.rs"]
 mod history;
 #[path = "steps/ingesters.test.rs"]
@@ -239,6 +241,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         moved_store::STEPS,
         kept_store::STEPS,
         on_tasks::STEPS,
+        health::STEPS,
         versions::STEPS,
     ])
 }
