@@ -264,9 +264,9 @@ fn migration_rows() -> Vec<Row> {
                 version: 2,
                 name: "commit position".to_string(),
             },
-            "angzarr-ports-store-migration-changed",
-            Code::Internal,
-            [("version", "2"), ("name", "commit position")],
+            "ANGZARR_REASON_STORE_BEFORE_FIRST_RELEASE",
+            Code::FailedPrecondition,
+            [],
         ),
         row(
             StoreError::MigrationMissing { version: 2 },

@@ -1183,32 +1183,10 @@ fn test_a_store_an_older_generation_wrote_is_refused_naming_the_migration() {
             "{error:?}"
         );
         assert_eq!(
-            args(&error),
-            [
-                ("version", "8".to_string()),
-                ("name", "editions".to_string())
-            ]
+            store_cause(&error).code(),
+            "ANGZARR_REASON_STORE_BEFORE_FIRST_RELEASE"
         );
     }
     assert_eq!(home.read(&path), before, "the file as it was");
     assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
-}
-
-/// What the refusal tells a person is the one thing that helps, a fresh
-/// store: nothing carries an older store's data over (ruling 415).
-#[test]
-fn test_a_changed_migrations_message_names_the_fresh_store() {
-    let changed = StoreError::MigrationChanged {
-        version: 8,
-        name: "editions".to_string(),
-    };
-    let id = format!("{} =", Diagnostic::code(&changed));
-    let (_, text) = angzarr_ports::EN_US;
-    let message = text
-        .lines()
-        .find(|line| line.starts_with(&id))
-        .expect("the code in the en-US catalog");
-    for named in ["fresh store", "{ $version }", "{ $name }"] {
-        assert!(message.contains(named), "{named}: {message}");
-    }
 }

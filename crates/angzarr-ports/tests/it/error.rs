@@ -233,8 +233,8 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
                 version: 2,
                 name: "editions".to_string(),
             },
-            code!("store-migration-changed"),
-            Bug,
+            "ANGZARR_REASON_STORE_BEFORE_FIRST_RELEASE",
+            Invalid,
         ),
         (
             StoreError::MigrationMissing { version: 2 },
