@@ -270,7 +270,8 @@ fn an_id_part_marks_a_fact_alone() {
 /// where one element ends, so two facts would share an id and the second be lost;
 /// a map has no order, so one fact would be recorded twice. Neither is a part, nor
 /// is a message that holds one, however deep; a message that holds itself is
-/// looked at once. The author is told which field.
+/// looked at once. An Any may hold any message, one with a map among them, so it is
+/// no part either. The author is told which field.
 #[test]
 fn a_list_or_a_map_is_no_part_of_an_id_nor_is_a_message_that_holds_one() {
     let field = |name: &str, number: u32, ty: &str| Field {
@@ -295,6 +296,8 @@ fn a_list_or_a_map_is_no_part_of_an_id_nor_is_a_message_that_holds_one() {
         ("order.Street", false, false),
         ("order.Itself", false, true),
         ("order.ItselfAndList", false, false),
+        ("google.protobuf.Any", false, false),
+        ("order.Sealed", false, false),
     ] {
         let mut p = orders();
         p.message("order.Shop").fields = vec![field("name", 1, "string")];
@@ -304,6 +307,7 @@ fn a_list_or_a_map_is_no_part_of_an_id_nor_is_a_message_that_holds_one() {
             field("shop", 1, "order.Shop"),
             field("shelves", 2, "order.Shelves"),
         ];
+        p.message("order.Sealed").fields = vec![field("held", 1, "google.protobuf.Any")];
         p.message("order.Itself").fields =
             vec![field("name", 1, "string"), field("next", 2, "order.Itself")];
         p.message("order.ItselfAndList").fields = vec![
