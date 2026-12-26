@@ -39,26 +39,31 @@ fn failed(failure: &Failure<Infallible>) -> CodedError {
 }
 
 /// The events of `handled` that the stream `cover` names recorded: an empty book
-/// under its cover where none were.
-fn events(handled: &Handled, cover: Option<Cover>) -> EventBook {
+/// under its cover where none were, and no book where another coordinator's answer
+/// came without them.
+fn events(handled: &Handled, cover: Option<Cover>) -> Option<EventBook> {
+    if handled.events_left_out() {
+        return None;
+    }
     let mut books = handled.books().into_iter();
-    books.find(|book| book.cover == cover).unwrap_or(EventBook {
+    let book = books.find(|book| book.cover == cover);
+    Some(book.unwrap_or(EventBook {
         cover,
         ..EventBook::default()
-    })
+    }))
 }
 
 fn accepted(handled: &Handled, cover: Option<Cover>) -> Accepted {
     Accepted {
         delivery: handled.delivery().into(),
-        events: Some(events(handled, cover)),
+        events: events(handled, cover),
     }
 }
 
 fn accepted_sync(synced: HandledSync, cover: Option<Cover>) -> AcceptedSync {
     AcceptedSync {
         delivery: synced.handled.delivery().into(),
-        events: Some(events(&synced.handled, cover)),
+        events: events(&synced.handled, cover),
         results: synced.results,
     }
 }

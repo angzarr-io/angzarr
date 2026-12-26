@@ -48,6 +48,10 @@ fn any(type_url: &str) -> Any {
 enum Reply {
     /// Accepted, with these events and this outcome.
     Events(DeliveryOutcome, Vec<Any>),
+    /// Accepted, with this outcome, and its events left out on the way.
+    Without(DeliveryOutcome),
+    /// Neither accepted nor refused.
+    Neither,
     /// Refused, with this typed refusal (`Handle`'s refused arm).
     Refused(Any),
     /// An error status, as the router carries one.
@@ -86,7 +90,13 @@ impl FakeCoordinator {
     fn reply(&self, cover: Option<&crate::v1::Cover>) -> Result<CommandResult, CodedError> {
         let answer = match self.reply.clone() {
             Reply::Failed(error) => return Err(error),
+            Reply::Neither => return Ok(CommandResult::default()),
             Reply::Refused(refusal) => command_result::Answer::Refused(refusal),
+            Reply::Without(delivery) => {
+                let mut accepted = Accepted::default();
+                accepted.set_delivery(delivery);
+                command_result::Answer::Accepted(accepted)
+            }
             Reply::Events(delivery, payloads) => {
                 let page = |(n, payload): (usize, Any)| EventPage {
                     sequence: Some(Sequence::at(n as u64)),
@@ -343,6 +353,32 @@ fn a_remote_command_is_handed_on_with_its_senders_id() {
         .map(|book| book.page.expect("a page").command_id)
         .collect();
     assert_eq!(handed, [Some(crate::toys::command_id(7))]);
+}
+
+/// Why (ruling 533): a transport may leave out events that it cannot carry. Who
+/// has the outcome can tell that from a call that recorded nothing, however that
+/// is answered; the events themselves are none in both.
+#[test]
+fn events_left_out_on_the_way_are_not_taken_for_none() {
+    let nothing = |delivery| (Reply::Events(delivery, Vec::new()), delivery, false);
+    let without = |delivery| (Reply::Without(delivery), delivery, true);
+    for (reply, delivery, left_out) in [
+        nothing(DeliveryOutcome::Applied),
+        nothing(DeliveryOutcome::Duplicate),
+        (Reply::Neither, DeliveryOutcome::Applied, false),
+        without(DeliveryOutcome::Applied),
+        without(DeliveryOutcome::Duplicate),
+    ] {
+        let coordinator = FakeCoordinator::answering(reply);
+        let kernel = Kernel::new(Settings::new(Arc::new(registry_with(&coordinator))));
+        let store = MemoryStore::new();
+        let handled = kernel.handle_any(&store, deposit(1), at(1)).ready();
+        let handled = handled.expect("handled remotely");
+        let handled = handled.accepted().expect("accepted");
+        assert_eq!(handled.delivery(), delivery);
+        assert_eq!(handled.events_left_out(), left_out);
+        assert!(handled.books().iter().all(|book| book.pages.is_empty()));
+    }
 }
 
 /// The coordinator's DUPLICATE is the kernel's duplicate, with its events.

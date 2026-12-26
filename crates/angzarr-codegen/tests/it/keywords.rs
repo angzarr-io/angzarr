@@ -194,12 +194,17 @@ fn beside(
 }
 
 /// Why: what an input may record is a choice of its events, and of several of them
-/// or a step more. An event named as one of those is a second arm of that name,
-/// which does not compile. The author is told which event to rename, and only
-/// where there is such an arm.
+/// or, for a command, a step more on its state `S`. An event named as one of those
+/// takes its name there, which does not compile. The author is told which event to
+/// rename, and only where there is such a name.
 #[test]
 fn an_event_named_as_a_part_of_what_is_recorded_is_refused() {
-    for (kind, event) in [("command", "Each"), ("command", "Then"), ("fact", "Each")] {
+    for (kind, event) in [
+        ("command", "Each"),
+        ("command", "Then"),
+        ("command", "S"),
+        ("fact", "Each"),
+    ] {
         let refused = ProtoError::MemberTaken {
             declared: format!("beside.v1.{event}"),
             name: event.to_string(),
@@ -208,7 +213,9 @@ fn an_event_named_as_a_part_of_what_is_recorded_is_refused() {
         let layer = beside(kind, "Make", event, false);
         assert_eq!(layer, Err(CodegenError::Proto(refused)), "{kind}");
     }
-    beside("fact", "Make", "Then", false).expect("a fact has no step more");
+    for event in ["Then", "S"] {
+        beside("fact", "Make", event, false).expect("a fact has no step more");
+    }
 }
 
 /// Why: an aggregate that keeps a state has a function that gives its snapshot and

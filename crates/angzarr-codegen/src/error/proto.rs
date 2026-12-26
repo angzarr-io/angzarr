@@ -62,9 +62,9 @@ pub enum ProtoError {
         component: String,
     },
     /// `declared`, a field, a message or an event of the author's, takes `name`
-    /// in the generated `item`, which has a function or an arm of that name
-    /// itself: a client's call its sending, a client its making, what an input
-    /// records several events or a step more, an aggregate its snapshots.
+    /// in the generated `item`, which has that name itself: a client's call
+    /// for its sending, a client for its making, what an input records for several
+    /// events, a step more or its state, an aggregate for its snapshots.
     MemberTaken {
         declared: String,
         name: String,

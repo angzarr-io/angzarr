@@ -730,6 +730,7 @@ impl Kernel {
             }
             Origin::Forwarded(Forwarded::Duplicate(events)) => Ok(Handled::Duplicate(events)),
             Origin::Forwarded(Forwarded::Applied(events)) => {
+                run.recorded.left_out = events.cover.is_none();
                 run.answered(events);
                 (self.wait_for_projectors(store, run.recorded.steps.last(), waited)).await;
                 Ok(Handled::Applied(run.recorded))

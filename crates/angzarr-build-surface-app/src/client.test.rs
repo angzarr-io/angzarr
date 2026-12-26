@@ -17,13 +17,13 @@ use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-    Accepted, AcceptedSync, CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
+    Accepted, AcceptedSync, CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest, command_result,
 };
 use angzarr_embedded::markup::{AggregateRoot as _, decode_message, type_url_of};
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::diagnostic_arg::Value;
 use angzarr_embedded::v1::handler_result::Outcome;
-use angzarr_embedded::v1::{command_page, Sequence, CommandBook, Cover, DeliveryOutcome, HandlerResult, ReferenceBook, Uuid};
+use angzarr_embedded::v1::{EventBook, command_page, Sequence, CommandBook, Cover, DeliveryOutcome, HandlerResult, ReferenceBook, Uuid};
 use angzarr_embedded::{
     CodedError, CommandHandlerCoordinatorService, Deadline,
     KernelError, Recovery, Registry, Remote, SendOptions, Time, UnixTime,
@@ -815,6 +815,94 @@ async fn a_fact_known_by_its_parts_goes_through_an_application_to_another() {
     let stream = asked[0].cover.as_ref().expect("a cover");
     let events = there.events(stream).await.expect("read");
     assert_eq!(events.len(), 2, "one for each till");
+}
+
+/// The coordinator of another program, whose answer to everything is `0`.
+struct Short(Accepted);
+
+impl CommandHandlerCoordinatorService for Short {
+    fn handle<'a>(
+        &'a self,
+        _: &'a CommandBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        let answer = Some(command_result::Answer::Accepted(self.0.clone()));
+        Box::pin(std::future::ready(Ok(CommandResult { answer })))
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a ReferenceBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
+        Box::pin(std::future::ready(Ok(self.0.clone())))
+    }
+
+    fn handle_sync<'a>(
+        &'a self,
+        _: &'a HandleSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandSyncResult, CodedError>> {
+        unreachable!("an application waits for its own handlers alone")
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        _: &'a RecordSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
+        unreachable!("an application waits for its own handlers alone")
+    }
+}
+
+/// Why (ruling 533): an application that hands a message on hands the answer back
+/// as it came. Events that the transport left out are not told as none, however
+/// many applications are between; and none recorded is no error. No handler of
+/// another program's aggregate runs here, so none can be waited for through one.
+#[tokio::test]
+async fn events_left_out_on_the_way_to_an_application_are_told_by_it() {
+    for delivery in [DeliveryOutcome::Applied, DeliveryOutcome::Duplicate] {
+        for events in [None, Some(EventBook::default())] {
+            let left_out = events.is_none();
+            let mut answer = Accepted {
+                events,
+                ..Accepted::default()
+            };
+            answer.set_delivery(delivery);
+            let mut registry = Registry::new();
+            let there = Remote::new(Short(answer));
+            registry.remote("wallet", there).unwrap();
+            let next = application(registry, Arc::<Hurried>::default()).await;
+            let mut registry = Registry::new();
+            registry.remote("wallet", Remote::new(next)).unwrap();
+            let here = application(registry, Arc::<Hurried>::default()).await;
+            let wallet = WalletClient::new(here);
+
+            let note = || wallet.note(WalletRoot::of(id(1)));
+            let gift = || wallet.gift(WalletRoot::of(id(1))).cents(5);
+            let noted = note().send(id(2), LIMIT).await.unwrap();
+            let noted = noted.accepted().expect("accepted");
+            let gifted = gift().send("gift-1", LIMIT).await.unwrap();
+            for accepted in [noted, gifted] {
+                assert_eq!(accepted.delivery(), delivery);
+                let stream = Box::new(cover("wallet", id(1)));
+                let told = match left_out {
+                    true => Err(KernelError::EventsNotSentBack { stream }),
+                    false => Ok(Vec::new()),
+                };
+                assert_eq!(accepted.events(), told, "{delivery:?}");
+            }
+
+            let waiting = SendOptions::new(id(3), LIMIT).wait_for(["projector-balances"]);
+            let noted = note().send_with(waiting).await.map(drop);
+            let waiting = SendOptions::new("gift-2", LIMIT).wait_for(["projector-balances"]);
+            let gifted = gift().send_with(waiting).await.map(drop);
+            for refused in [noted, gifted] {
+                let (key, _) = told(&refused.unwrap_err());
+                assert_eq!(key, "ANGZARR_REASON_SYNC_HANDLER_NOT_SUBSCRIBED");
+            }
+        }
+    }
 }
 
 // ------------------------------------------------ the generated policies
