@@ -47,6 +47,8 @@ pub(crate) struct Apps {
     pub(crate) first: Option<crate::tests::hosted::UnderWay>,
     /// Calls under way at once, each by its stream.
     pub(crate) calls: Vec<crate::tests::application::Call>,
+    /// The handler that names some events, whose table is the router's.
+    pub(crate) listed: Option<crate::tests::listed_events::Listed>,
 }
 
 /// How many streams one handler handles at once (angzarr-embedded's

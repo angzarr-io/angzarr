@@ -125,6 +125,9 @@ pub(crate) struct Coordinator {
     pub(crate) writes: Vec<WriteRecord>,
     /// How the store refuses the next write that holds a snapshot, if it does.
     pub(crate) snapshot_refused: Option<StoreError>,
+    /// What goes wrong with the writes of the next call, and of what it leads
+    /// to, one after another.
+    pub(crate) faults: Vec<Fault>,
     /// When a snapshot is due: at each write, so that one that must not be
     /// made would show, unless the scenario's platform says otherwise.
     pub(crate) snapshots: Option<SnapshotPolicy>,
@@ -551,6 +554,7 @@ impl Coordinator {
             apps: Default::default(),
             writes: Vec::new(),
             snapshot_refused: None,
+            faults: Vec::new(),
             snapshots: Some(SnapshotPolicy::every(NonZeroU64::MIN)),
             aggregates: BTreeMap::new(),
             built_here: None,
@@ -936,6 +940,9 @@ impl Coordinator {
         }
         self.apps.objects.register(&mut registry);
         self.reactors.register(&mut registry);
+        if let Some(listed) = &self.apps.listed {
+            listed.register(&mut registry);
+        }
         if let Some(projector) = &self.apps.own_database {
             projector.register(&mut registry);
         }
@@ -1102,6 +1109,7 @@ impl Coordinator {
             return self.sent_to_app(input.into());
         }
         let store = FaultyStore::new(self.store.clone());
+        store.fail(std::mem::take(&mut self.faults));
         if let Some(refused) = self.snapshot_refused.take() {
             store.fail_snapshot_write_with(1, refused);
         }

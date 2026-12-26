@@ -14,19 +14,30 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ReactorService;
-use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::ids::{reaction_id, trigger_key};
+use angzarr_embedded::ids::{callback_key, reaction_id, trigger_key};
 use angzarr_embedded::v1::{
-    component_descriptor, fact_page, ComponentDescriptor, Cover, EventBook, EventRef, FactPage,
-    Produced, ReactorDescriptor, ReferenceBook, Sequence, Uuid,
+    command_page, component_descriptor, fact_page, ComponentDescriptor, Cover, EventBook, EventRef,
+    FactPage, Produced, ReactorDescriptor, ReferenceBook, Sequence, Uuid,
 };
 use angzarr_embedded::{Any, Registry, StreamRef};
 
+use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
+
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::business::{rejection, Business};
+use crate::tests::dead_letter_queue::puts_back;
+use crate::tests::policies::quoted;
 use crate::tests::policy::{bare, locked, payload, Arm};
 use crate::tests::world::{package, placed, root, Coordinator};
+
+/// What kept an effect's messages from all being handled, in C-1709's rows, and
+/// the one of them that no crash is.
+const STOPPED: &str = "what stopped it";
+const UNREACHED: &str =
+    "shipping could not be reached, so the event left a dead letter after a few tries";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -38,7 +49,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 output_aggregate: c.arg(4),
                 output: c.arg(3),
                 arm: Arm::Fact,
-                another_root: false,
+                to: To::ItsTriggers,
             };
             declared(w, c.arg(0), c.arg(2), effect, false);
             done()
@@ -52,7 +63,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 output_aggregate: c.arg(3),
                 output: c.arg(2),
                 arm: Arm::Fact,
-                another_root: true,
+                to: To::Another,
             };
             declared(w, c.arg(0), "order".to_string(), effect, true);
             done()
@@ -64,7 +75,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             output_aggregate: "shipping".to_string(),
             output: "ShipmentBooked".to_string(),
             arm: Arm::Fact,
-            another_root: false,
+            to: To::ItsTriggers,
         };
         declared(w, c.arg(0), c.arg(1), effect, false);
         done()
@@ -119,6 +130,141 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         the_reactor(w, &c.arg::<String>(0)).verdict = Verdict::Unset;
         done()
     }),
+    given(
+        r#"^"(\w+)" answers DELIVER with a message, which only its effect may answer$"#,
+        |w, c| {
+            the_reactor(w, &c.arg::<String>(0)).verdict = Verdict::Oversteps;
+            done()
+        },
+    ),
+    given(
+        r#"^the carrier cannot be reached, so every verdict of "(\w+)" fails UNAVAILABLE$"#,
+        |w, c| {
+            the_reactor(w, &c.arg::<String>(0)).verdict = Verdict::Away;
+            done()
+        },
+    ),
+    // C-1709
+    given(
+        r#"^"(\w+)" booked a carrier for the order's "\w+", and answered "(\w+)" for "([\w-]+)" "inv-7" and then "(\w+)"$"#,
+        |w, c| {
+            answers_first(w, c.text(0), (c.text(2), c.text(1)));
+            assert_eq!(the_one(w).effect.output, c.text(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"inventory" "inv-7" handled "(\w+)", and <what stopped it>$"#,
+        |w, c| {
+            Box::pin(async move {
+                let first = the_one(w).first.clone().expect("what it answers first");
+                assert_eq!(first.output, c.text(0));
+                if w.row[STOPPED] == UNREACHED {
+                    return left_a_letter(w).await;
+                }
+                let name = the_one(w).name.clone();
+                booked(w, &name);
+                sent_before(w, &name, &first).await;
+            })
+        },
+    ),
+    when(
+        r#"^<it comes back>, and "(\w+)" answers SKIP, carrying (.+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                let name = c.text(0);
+                the_reactor(w, name).answers = Some(quoted(c.text(1)));
+                locked(&the_one(w).outside).asked.clear();
+                begin(w);
+                if w.row[STOPPED] != UNREACHED {
+                    return deliver(w, name).await;
+                }
+                w.business("shipping").turns_away(None);
+                puts_back(w, Some(Which::Handler(name.to_string()))).await;
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" was asked for its verdict before anything was sent again, and no carrier booking is made$"#,
+        |w, c| {
+            let carried = the_one(w).answers.clone().expect("what it carries");
+            answered(w, c.arg(0), Answered::Skip(carried));
+            let then = locked(&the_one(w).outside).handed_by_then.last().copied();
+            assert_eq!(then, Some(0), "handed anything since it came back");
+            made(w, "no".to_string());
+            done()
+        },
+    ),
+    then(
+        r#"^"inventory" "([\w-]+)" holds what it recorded for "(\w+)" once, and shipping holds "(\w+)" once$"#,
+        |w, c| {
+            let stock = w.cover("inventory", c.text(0));
+            let to = output_stream(w, the_one(w));
+            for (stream, holds) in [(stock, c.text(1)), (to, c.text(2))] {
+                let pages = w.pages(&stream);
+                let events = pages.iter();
+                let events = events.filter_map(angzarr_embedded::angzarr_router::page_event);
+                let names: Vec<String> = events.map(bare).collect();
+                assert_eq!(names, [crate::tests::business::recorded(holds)]);
+            }
+            done()
+        },
+    ),
+    // C-2262
+    given(
+        r#"^"(\w+)" booked a carrier for the order's "\w+" and answered "(\w+)", and answers a refusal by cancelling the booking$"#,
+        |w, c| {
+            answers_first(w, c.text(0), ("inventory", c.text(1)));
+            the_reactor(w, c.text(0)).answers = Some(vec![c.arg(1)]);
+            booked(w, c.text(0));
+            done()
+        },
+    ),
+    given(
+        r#"^"inventory" refuses "(\w+)" with (\w+), and (the booking still stands|"\w+" cancelled the booking and crashed before it answered)$"#,
+        |w, c| {
+            let inventory = w.business("inventory");
+            inventory.declare_refusal(c.text(0), c.text(1));
+            let refusal = rejection("/inventory.v1.", c.text(1));
+            inventory.every(|answer| answer.refuse = Some(refusal));
+            if c.text(2) != "the booking still stands" {
+                let key = refusal_key(w);
+                locked(&the_one(w).outside).cancelled.push(key);
+            }
+            done()
+        },
+    ),
+    when(r#"^the refusal is to be handed to "(\w+)"$"#, |w, c| {
+        Box::pin(async move { delivered(w, c.arg(0)).await })
+    }),
+    then(
+        r"^it is first asked for its verdict on that refusal, and answers (DELIVER|SKIP)$",
+        |w, c| {
+            let answer = match c.text(0) {
+                "DELIVER" => Answered::Deliver,
+                _ => Answered::Skip(Vec::new()),
+            };
+            let key = refusal_key(w);
+            let seen = locked(&the_one(w).outside);
+            assert_eq!(seen.asked_of_refusals, [(key, answer)]);
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed the refusal, and cancels the booking once$"#,
+        |w, c| {
+            cancels(w, c.text(0), 1);
+            done()
+        },
+    ),
+    then(
+        r"^it is not handed the refusal, and cancels nothing$",
+        |w, _| {
+            let name = the_one(w).name.clone();
+            cancels(w, &name, 0);
+            done()
+        },
+    ),
     given(
         r#"^"(\w+)" sent the receipt for the order's "(\w+)" and its position did not move past sequence (\d+)$"#,
         |w, c| {
@@ -191,6 +337,39 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         lettered(w, None);
         done()
     }),
+    then(
+        r"^no carrier booking is made, and nothing is sent$",
+        |w, _| {
+            made(w, "no".to_string());
+            sent_nothing(w);
+            done()
+        },
+    ),
+    then(
+        r#"^the position of "(\w+)" on the order does not pass sequence (\d+)$"#,
+        |w, c| {
+            let (cover, _) = trigger(w);
+            assert_eq!(w.position(c.text(0), &cover), c.arg::<u64>(1));
+            done()
+        },
+    ),
+    then(r"^<what follows>$", |w, _| {
+        Box::pin(async move {
+            let words = w.row["what follows"].clone();
+            match &*words {
+                "the trigger is dead-lettered and alerted" => lettered(w, None),
+                "the trigger is dead-lettered with INTERNAL ANGZARR_REASON_REACTOR_VERDICT_INVALID, and alerted" => {
+                    let invalid = ["INTERNAL", "ANGZARR_REASON_REACTOR_VERDICT_INVALID"];
+                    let [status, reason] = invalid.map(str::to_string);
+                    lettered(w, Some((status, reason)));
+                }
+                "the trigger is dead-lettered after a few tries, and alerted, and once the carrier can be reached and the dead letter is put back the booking is made once" => {
+                    booked_once_reached(w).await;
+                }
+                other => panic!("nothing follows so: {other}"),
+            }
+        })
+    }),
     then(r#"^"(\w+)" is never asked for a verdict$"#, |w, c| {
         never_asked(w, c.arg(0));
         done()
@@ -236,15 +415,25 @@ impl Reactors {
 
 /// What a reactor's effect does for each trigger of its type: makes its
 /// outside record under the trigger's key, and answers one `output` on
-/// `output_aggregate`, in its arm, at the trigger's root (its trigger's own
-/// stream, for one reporting back to it), or at a root of its own.
+/// `output_aggregate`, in its arm.
 #[derive(Clone)]
 struct Effect {
     on: String,
     output_aggregate: String,
     output: String,
     arm: Arm,
-    another_root: bool,
+    to: To,
+}
+
+/// The stream an output is for.
+#[derive(Clone, Copy)]
+enum To {
+    /// The one at the trigger's root: its trigger's own, for an effect that
+    /// reports back to it.
+    ItsTriggers,
+    /// One at a root of its own.
+    Another,
+    Named(&'static str),
 }
 
 /// How a reactor's verdict answers.
@@ -257,6 +446,10 @@ enum Verdict {
     Fails,
     /// Unset, which is no verdict.
     Unset,
+    /// DELIVER, with what only the effect may answer.
+    Oversteps,
+    /// It cannot reach the outside world to look.
+    Away,
 }
 
 /// What a verdict answered.
@@ -288,6 +481,14 @@ struct Seen {
     records_before: usize,
     /// How many effects had run when the scenario's when began.
     effects_before: usize,
+    /// How many messages business logic had been handed at each verdict.
+    handed_by_then: Vec<usize>,
+    /// Each verdict asked on a refusal: its key, and the answer.
+    asked_of_refusals: Vec<(Option<Uuid>, Answered)>,
+    /// How many refusals it was handed, and the keys of the records it
+    /// cancelled for them.
+    refusals: usize,
+    cancelled: Vec<Option<Uuid>>,
 }
 
 /// A reactor as declared, and its outside world.
@@ -295,8 +496,13 @@ struct Def {
     name: String,
     source: String,
     effect: Effect,
-    /// What it may send beside its effect's output.
-    also: Option<Effect>,
+    /// What it answers before its effect's output.
+    first: Option<Effect>,
+    /// What it answers of the two, in its order, by name: both where a
+    /// scenario says nothing else.
+    answers: Option<Vec<String>>,
+    /// The business logic it sends to.
+    told: Vec<Arc<Business>>,
     idempotent: bool,
     verdict: Verdict,
     outside: Arc<Mutex<Seen>>,
@@ -307,7 +513,7 @@ struct Def {
 
 impl Def {
     fn descriptor(&self) -> ComponentDescriptor {
-        let sends = std::iter::once(&self.effect).chain(&self.also);
+        let sends = std::iter::once(&self.effect).chain(&self.first);
         ComponentDescriptor {
             name: self.name.clone(),
             rules_version: "conformance".to_string(),
@@ -328,6 +534,9 @@ impl Def {
         let handed = self.handed.last().cloned().unwrap_or_default();
         Instance {
             effect: self.effect.clone(),
+            first: self.first.clone(),
+            answers: self.answers.clone(),
+            told: self.told.clone(),
             verdict: self.verdict.clone(),
             outside: Arc::clone(&self.outside),
             handed,
@@ -344,6 +553,9 @@ fn full_name(aggregate: &str, name: &str) -> String {
 #[derive(Clone)]
 struct Instance {
     effect: Effect,
+    first: Option<Effect>,
+    answers: Option<Vec<String>>,
+    told: Vec<Arc<Business>>,
     verdict: Verdict,
     outside: Arc<Mutex<Seen>>,
     handed: Arc<Mutex<Vec<u64>>>,
@@ -364,35 +576,60 @@ fn trigger_of(book: &EventBook) -> (Cover, u64, String) {
 }
 
 impl Instance {
-    /// The outputs its effect answers for `book`'s trigger: one of its
-    /// output type, caused by the trigger, for a trigger of its type.
+    /// The outputs its effect answers for `book`'s trigger, caused by the
+    /// trigger, for a trigger of its type.
     fn outputs(&self, book: &EventBook) -> Vec<cpb::Output> {
         let (stream, at, name) = trigger_of(book);
         if name != self.effect.on {
             return Vec::new();
         }
-        vec![self.output(&stream, at, &self.effect.output)]
+        let both: Vec<&Effect> = self.first.iter().chain([&self.effect]).collect();
+        let answered = match &self.answers {
+            None => both,
+            Some(names) => (names.iter())
+                .flat_map(|name| both.iter().filter(move |one| one.output == *name))
+                .copied()
+                .collect(),
+        };
+        let outputs = answered.into_iter();
+        outputs
+            .map(|effect| self.output(&stream, at, effect))
+            .collect()
     }
 
-    /// An output of type `name` on the output aggregate, in the effect's
-    /// arm, naming the carrier booked, for the trigger at `at` of `stream`.
-    fn output(&self, stream: &Cover, at: u64, name: &str) -> cpb::Output {
+    /// How it answers a verdict asked on a refusal whose key is `key`: SKIP when
+    /// its record is cancelled, else DELIVER.
+    fn on_refusal(&self, key: &Option<Uuid>) -> cpb::VerdictResponse {
+        let mut seen = self.seen();
+        let (answer, response) = match seen.cancelled.contains(key) {
+            true => (Answered::Skip(Vec::new()), cpb::ReactorVerdict::Skip),
+            false => (Answered::Deliver, cpb::ReactorVerdict::Deliver),
+        };
+        seen.asked_of_refusals.push((key.clone(), answer));
+        verdict(response)
+    }
+
+    /// `effect`'s output, naming the carrier booked, for the trigger at `at` of
+    /// `stream`.
+    fn output(&self, stream: &Cover, at: u64, effect: &Effect) -> cpb::Output {
         let trigger_root = stream.root.clone().unwrap_or_default();
-        let root = match self.effect.another_root {
-            true => root(&format!("{trigger_root}+receipt")),
-            false => trigger_root,
+        let root = match effect.to {
+            To::Another => root(&format!("{trigger_root}+receipt")),
+            To::ItsTriggers => trigger_root,
+            To::Named(name) => root(name),
         };
         let any = Any {
             value: self.seen().carrier.clone().into_bytes().into(),
-            ..payload(&self.effect.output_aggregate, name)
+            ..payload(&effect.output_aggregate, &effect.output)
         };
         cpb::Output {
             cover: Some(angzarr_embedded::v1::Cover {
+                aggregate: effect.output_aggregate.clone(),
                 root: Some(root),
                 ..Default::default()
             }),
             cause: Some(Sequence::at(at)),
-            body: Some(match self.effect.arm {
+            body: Some(match effect.arm {
                 Arm::Fact => cpb::output::Body::Fact(any),
                 Arm::Command => cpb::output::Body::Command(any),
             }),
@@ -437,8 +674,10 @@ impl ReactorService for Instance {
     ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
         Box::pin(async move {
             use cpb::verdict_request::Cause;
-            let Some(Cause::Trigger(trigger)) = &req.cause else {
-                panic!("a verdict on a trigger, not {req:?}");
+            let trigger = match &req.cause {
+                Some(Cause::Trigger(trigger)) => trigger,
+                Some(Cause::Refusal(refusal)) => return Ok(self.on_refusal(&refusal.key)),
+                None => panic!("a verdict on something: {req:?}"),
             };
             let book = trigger.trigger.clone().unwrap_or_default();
             let (_, at, _) = trigger_of(&book);
@@ -458,15 +697,44 @@ impl ReactorService for Instance {
                     Answered::Unset,
                     Ok(verdict(cpb::ReactorVerdict::Unspecified)),
                 ),
+                Verdict::Oversteps => {
+                    let response = cpb::VerdictResponse {
+                        outputs: self.outputs(&book),
+                        ..verdict(cpb::ReactorVerdict::Deliver)
+                    };
+                    (Answered::Deliver, Ok(response))
+                }
+                Verdict::Away => {
+                    let error = CodedError {
+                        code: Code::Unavailable,
+                        ..CodedError::bug("CARRIER_AWAY", [])
+                    };
+                    (Answered::Failed, Err(error))
+                }
             };
+            let handed = self.told.iter().map(|to| to.delivered().len()).sum();
             let mut seen = self.seen();
             if let Ok(response) = &response {
                 seen.carried.extend(carriers(&response.outputs));
             }
             seen.asked.push((at, key, answer));
+            seen.handed_by_then.push(handed);
             drop(seen);
             response
         })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        request: &'a cpb::ReactorRefusal,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        let mut seen = self.seen();
+        seen.refusals += 1;
+        seen.cancelled.push(request.key.clone());
+        Box::pin(std::future::ready(
+            Ok(cpb::HandleRefusalResponse::default()),
+        ))
     }
 }
 
@@ -569,15 +837,27 @@ fn reaction(w: &Coordinator, name: &str) -> Uuid {
     reaction_id(&trigger_ref(w), name, placed(&to, &output)).expect("a reaction id")
 }
 
+/// The id of `sent`, one of reactor `name`'s outputs on the trigger.
+fn sent_id(w: &Coordinator, name: &str, sent: &Effect) -> Uuid {
+    let (stream, at) = trigger(w);
+    let to = reactor(w, name).instance().output(&stream, at, sent);
+    let output = full_name(&sent.output_aggregate, &sent.output);
+    let to = placed(to.cover.as_ref().expect("its stream"), &output);
+    reaction_id(&trigger_ref(w), name, to).expect("a reaction id")
+}
+
+/// The key of the refusal of what the scenario's reactor answers first.
+fn refusal_key(w: &Coordinator) -> Option<Uuid> {
+    let def = the_one(w);
+    let refused = def.first.as_ref().expect("a command");
+    callback_key(&sent_id(w, &def.name, refused), &def.name).ok()
+}
+
 /// The stream `def`'s output on the trigger lands on.
 fn output_stream(w: &Coordinator, def: &Def) -> Cover {
     let (stream, at) = trigger(w);
-    let output = def.instance().output(&stream, at, &def.effect.output);
-    Cover {
-        aggregate: def.effect.output_aggregate.clone(),
-        root: output.cover.and_then(|cover| cover.root),
-        edition: None,
-    }
+    let output = def.instance().output(&stream, at, &def.effect);
+    output.cover.expect("its stream")
 }
 
 /// The events of type `name` on `cover`'s stream, each with its fact id.
@@ -598,11 +878,14 @@ fn declared(w: &mut Coordinator, name: String, source: String, effect: Effect, i
     w.aggregate(&source);
     w.business(&effect.output_aggregate)
         .declare_fact(&effect.output);
+    let told = vec![w.business(&effect.output_aggregate)];
     w.reactors.reactors.push(Def {
         name,
         source,
         effect,
-        also: None,
+        first: None,
+        answers: None,
+        told,
         idempotent,
         verdict: Verdict::Knows,
         outside: Arc::default(),
@@ -646,6 +929,84 @@ async fn applied_before(w: &mut Coordinator, name: String) {
         seen.effects.push(key);
     }
     records_output(w, &name).await;
+}
+
+/// `name` answers `command`, one of `aggregate`, before its effect's output.
+fn answers_first(w: &mut Coordinator, name: &str, (aggregate, command): (&str, &str)) {
+    let business = w.business(aggregate);
+    business.sent(command);
+    let on = the_one(w).effect.on.clone();
+    let def = the_reactor(w, name);
+    def.told.push(business);
+    def.first = Some(Effect {
+        on,
+        output_aggregate: aggregate.to_string(),
+        output: command.to_string(),
+        arm: Arm::Command,
+        to: To::Named("inv-7"),
+    });
+}
+
+/// `name`'s booking for the trigger made outside, and nothing sent.
+fn booked(w: &Coordinator, name: &str) {
+    let key = key(w, name);
+    locked(&reactor(w, name).outside).records.push(key);
+}
+
+/// The trigger handed to the scenario's reactor for the first time, while
+/// shipping cannot be reached.
+async fn left_a_letter(w: &mut Coordinator) {
+    let away = CodedError {
+        code: Code::Unavailable,
+        ..CodedError::bug("SHIPPING_AWAY", [])
+    };
+    let to = output_stream(w, the_one(w)).root.expect("a root");
+    w.business("shipping").turns_away(Some((to, away)));
+    let name = the_one(w).name.clone();
+    deliver(w, &name).await;
+    assert_eq!(w.business("shipping").delivered().len(), 3, "a few tries");
+    assert_eq!(w.letters().len(), 1);
+    assert_eq!(locked(&the_one(w).outside).records.len(), 1, "booked once");
+}
+
+/// The carrier was asked for a few times; once it can be reached, the letter put
+/// back has the booking made.
+async fn booked_once_reached(w: &mut Coordinator) {
+    lettered(w, None);
+    assert_eq!(locked(&the_one(w).outside).asked.len(), 3, "a few tries");
+    let name = the_one(w).name.clone();
+    the_reactor(w, &name).verdict = Verdict::Knows;
+    puts_back(w, Some(Which::Handler(name.clone()))).await;
+    made(w, "one".to_string());
+    assert_eq!(w.letters(), []);
+    past(w, name, trigger(w).1);
+}
+
+/// `name` was handed `times` refusals, and cancelled its booking for each.
+fn cancels(w: &Coordinator, name: &str, times: usize) {
+    let key = refusal_key(w);
+    let seen = locked(&reactor(w, name).outside);
+    assert_eq!(seen.refusals, times);
+    assert_eq!(seen.cancelled, [key], "cancelled once in all");
+}
+
+/// `sent`, one of `name`'s outputs on the trigger, handled at its destination
+/// under its reaction id, as `name`'s delivery sent it.
+async fn sent_before(w: &mut Coordinator, name: &str, sent: &Effect) {
+    let (stream, at) = trigger(w);
+    let to = reactor(w, name).instance().output(&stream, at, sent);
+    let cover = to.cover.expect("its stream");
+    let mut book = w.command(&cover, &sent.output);
+    let id = sent_id(w, name, sent);
+    let page = book.page.as_mut().expect("a page");
+    page.command_id = Some(id);
+    page.provenance = Some(command_page::Provenance::Produced(Produced {
+        causation: Some(trigger_ref(w)),
+        component: name.to_string(),
+        depth: 1,
+    }));
+    w.handle(book).await;
+    assert_eq!(w.pages(&cover).len(), 1, "{} handled", sent.output);
 }
 
 /// `name`'s output on the trigger recorded at its destination, as its

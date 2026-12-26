@@ -82,12 +82,16 @@ pub(crate) mod failed_messages;
 pub(crate) mod handler_deletes;
 #[path = "steps/handler_failure.test.rs"]
 pub(crate) mod handler_failure;
+#[path = "steps/handler_kinds.test.rs"]
+mod handler_kinds;
 #[path = "steps/history.test.rs"]
 mod history;
 #[path = "steps/ingesters.test.rs"]
 mod ingesters;
 #[path = "steps/late_copies.test.rs"]
 pub(crate) mod late_copies;
+#[path = "steps/listed_events.test.rs"]
+pub(crate) mod listed_events;
 #[path = "steps/messages.test.rs"]
 pub(crate) mod messages;
 #[path = "steps/metrics.test.rs"]
@@ -198,8 +202,10 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         facts::STEPS,
         failed_messages::STEPS,
         handler_failure::STEPS,
+        handler_kinds::STEPS,
         history::STEPS,
         ingesters::STEPS,
+        listed_events::STEPS,
         messages::STEPS,
         metrics::STEPS,
         objects::STEPS,

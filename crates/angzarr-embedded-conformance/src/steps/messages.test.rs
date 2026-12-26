@@ -1198,13 +1198,13 @@ async fn sends_keyed(w: &mut Coordinator, words: &str, cover: Cover, key: Vec<u8
 
 /// A message holding `value` in its field 1, a string's, a message's or some
 /// bytes, as the wire has it.
-fn field(value: &[u8]) -> Vec<u8> {
+pub(crate) fn field(value: &[u8]) -> Vec<u8> {
     let len = u8::try_from(value.len()).expect("a short value");
     [&[0x0a, len], value].concat()
 }
 
 /// The "inventory" stream that the key `sku` names.
-fn keyed(sku: &str) -> Cover {
+pub(crate) fn keyed(sku: &str) -> Cover {
     Cover {
         aggregate: "inventory".to_string(),
         root: angzarr_embedded::ids::compute_root("inventory", sku).ok(),

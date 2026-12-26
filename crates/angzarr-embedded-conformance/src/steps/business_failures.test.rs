@@ -23,7 +23,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             w.business("order").sent("AddItem");
             match c.text(2) {
-                "with events larger than the store takes" => too_large(w),
+                "with events larger than the store takes" => w.started().store.fail(too_large()),
                 words => fails_with(w, words),
             }
             done()
@@ -169,15 +169,13 @@ fn name_before(words: &str) -> String {
         .to_string()
 }
 
-/// The store takes the next write for larger than one may be, without its
-/// snapshot too: a third fault, or one left over, would fail a later step.
-fn too_large(w: &mut Coordinator) {
+/// The store takes a write for larger than one may be, without its snapshot
+/// too: a third fault, or one left over, would fail a later step.
+pub(crate) fn too_large() -> Vec<Fault> {
     let refused = StoreError::TooLarge {
         cause: Cause::new("x-too-large", []),
     };
-    w.started()
-        .store
-        .fail([refused.clone(), refused].map(Fault::Error));
+    [refused.clone(), refused].map(Fault::Error).to_vec()
 }
 
 /// A client of the App sends order `order` an AddItem command over gRPC.

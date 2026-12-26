@@ -4,11 +4,13 @@
 //! policy_facts.feature, policy_refusal.feature).
 
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
+use angzarr_embedded::testing::Fault;
 use angzarr_embedded::Input;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Delivered, Race, Rule};
+use crate::tests::business_failures::too_large;
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::handler_failure::handed_to;
 use crate::tests::policies::{
@@ -235,12 +237,17 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"inventory" (?:fails every (?:\w+) (?:command|fact) INTERNAL with reason (\w+)|answers every (\w+) command with an event its emits does not list)$"#,
+        r#"^"inventory" (?:fails every (?:\w+) (?:command|fact) INTERNAL with reason (\w+)|answers every (\w+) command with (an event its emits does not list|more than its store takes))$"#,
         |w, c| {
             let inventory = w.business("inventory");
             if c.text(1).is_empty() {
                 let fails = internal(c.text(0));
                 inventory.every(|answer| answer.refuse = Some(fails.into()));
+                return done();
+            }
+            if c.text(2) == "more than its store takes" {
+                // After the write of the event that led to it.
+                w.faults = [vec![Fault::Sound], too_large()].concat();
                 return done();
             }
             inventory.declare_emits(c.text(1), &["StockReserved"]);
@@ -252,9 +259,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the \w+ (?:command|fact) is not sent again, one dead letter of the (?:policy|reactor) "\w+" holds the OrderPlaced event with the target's own reason, and an alert is raised once$"#,
         |w, _| {
             assert_eq!(handed(w, "inventory", STOCK).len(), 1);
-            let reason = match w.row["error"].contains("emits does not list") {
-                true => "ANGZARR_REASON_UNDECLARED_EVENT",
-                false => "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+            let reason = match w.row["error"].rsplit("command with ").next() {
+                Some("an event its emits does not list") => "ANGZARR_REASON_UNDECLARED_EVENT",
+                Some("more than its store takes") => "ANGZARR_REASON_WRITE_TOO_LARGE",
+                _ => "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
             };
             the_events_letter(w, PLACED, reason);
             assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
