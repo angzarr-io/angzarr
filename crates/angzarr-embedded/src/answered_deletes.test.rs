@@ -936,8 +936,10 @@ mod on_sqlite {
         assert!(matches!(asked().await, Some(Outcome::Deleted(_))));
         assert!(logged() > 0, "the reader keeps it");
         let left = stored(&store, &order).await;
+        // A dropped read ends on its connection's own thread, some time after:
+        // it has left the file once its store is closed, which waits for it.
         drop(reader);
-        drop(readers);
+        readers.close().await.expect("closed");
         assert!(matches!(asked().await, Some(Outcome::Deleted(_))));
         assert_eq!(logged(), 0);
         assert_eq!(stored(&store, &order).await, left);
