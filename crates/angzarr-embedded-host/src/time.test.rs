@@ -1,4 +1,4 @@
-//! The App's default [`Time`]: on the host's tokio timer, with no thread of
+//! A host's [`Time`] on tokio: on the host's tokio timer, with no thread of
 //! its own, its randomness the host's when handed, its instants the system
 //! clock's, and what has passed on it tokio's count.
 
@@ -276,8 +276,8 @@ impl crate::described::Named for Silent {
     }
 }
 
-/// Why: the App is the host's convenience layer, and its default timer must
-/// be the host's runtime's (finding F9): a HandleSync whose projector has not
+/// Why: the App waits on the time that its host gave it, here the host's
+/// runtime's (finding F9): a HandleSync whose projector has not
 /// answered is failed once the SIMPLE deadline (30 s) has passed on the
 /// host's clock, started no thread, and is never held past it. The host's
 /// clock here is paused, so only a wait on its timer can see 30 s pass; one
