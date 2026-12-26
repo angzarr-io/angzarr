@@ -158,11 +158,13 @@ fn fields_and_messages_that_prost_gives_one_name_are_refused() {
 }
 
 /// The domain layer of an aggregate that takes `input`, a command or a fact by
-/// `kind`, recording `event`, and that keeps a state if `keeps`.
+/// `kind`, recording `event` or refused with one of `refusals`, and that keeps a
+/// state if `keeps`.
 fn beside(
     kind: &str,
     input: &str,
     event: &str,
+    refusals: &[&str],
     keeps: bool,
 ) -> Result<Vec<Generated>, CodegenError> {
     const FILE: &str = "beside/v1/beside.proto";
@@ -170,6 +172,16 @@ fn beside(
         true => "message Keeps { Kept kept = 1; }",
         false => "",
     };
+    let numbered = refusals.iter().zip(1..);
+    let refuses: String = (numbered.map(|(name, n)| format!("{name} why{n} = {n};"))).collect();
+    let refuses = match refusals {
+        [] => String::new(),
+        _ => format!("message Refuses {{ {refuses} }}"),
+    };
+    let declared: String = refusals
+        .iter()
+        .map(|name| format!("message {name} {{}} "))
+        .collect();
     let source = format!(
         r#"syntax = "proto3";
         package beside.v1;
@@ -186,7 +198,9 @@ fn beside(
         message {input} {{
           option (io.angzarr.v1.{kind}) = {{}};
           message Emits {{ {event} recorded = 1; }}
+          {refuses}
         }}
+        {declared}
         message {event} {{}}"#
     );
     let set = descriptors_of(&[(FILE, &source)], &[FILE]);
@@ -210,11 +224,11 @@ fn an_event_named_as_a_part_of_what_is_recorded_is_refused() {
             name: event.to_string(),
             item: "MakeEmits".to_string(),
         };
-        let layer = beside(kind, "Make", event, false);
+        let layer = beside(kind, "Make", event, &[], false);
         assert_eq!(layer, Err(CodegenError::Proto(refused)), "{kind}");
     }
     for event in ["Then", "S"] {
-        beside("fact", "Make", event, false).expect("a fact has no step more");
+        beside("fact", "Make", event, &[], false).expect("a fact has no step more");
     }
 }
 
@@ -232,8 +246,26 @@ fn a_message_named_as_a_function_of_the_snapshots_is_refused() {
             name: name.to_string(),
             item: "Thing".to_string(),
         };
-        let layer = beside(kind, input, "Made", true);
+        let layer = beside(kind, input, "Made", &[], true);
         assert_eq!(layer, Err(CodegenError::Proto(refused)), "{input}");
-        beside(kind, input, "Made", false).expect("it keeps no state");
+        beside(kind, input, "Made", &[], false).expect("it keeps no state");
     }
+}
+
+/// Why: what a command may record is over its state `S`, and a step more is given
+/// by a function over `O` and `F`; each also names the command's only refusal. A
+/// refusal of one of those names is taken for that, which does not compile. One of
+/// several is named by the choice of them alone.
+#[test]
+fn an_only_refusal_named_as_a_type_that_the_step_more_is_over_is_refused() {
+    for name in ["S", "O", "F"] {
+        let refused = ProtoError::MemberTaken {
+            declared: format!("beside.v1.{name}"),
+            name: name.to_string(),
+            item: "MakeEmits".to_string(),
+        };
+        let layer = beside("command", "Make", "Made", &[name], false);
+        assert_eq!(layer, Err(CodegenError::Proto(refused)));
+    }
+    beside("command", "Make", "Made", &["S", "O", "F"], false).expect("one of several");
 }

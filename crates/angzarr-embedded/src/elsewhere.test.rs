@@ -357,7 +357,8 @@ fn a_remote_command_is_handed_on_with_its_senders_id() {
 
 /// Why (ruling 533): a transport may leave out events that it cannot carry. Who
 /// has the outcome can tell that from a call that recorded nothing, however that
-/// is answered; the events themselves are none in both.
+/// is answered; there are no pages in both. Read as events, the ones left out are an
+/// error.
 #[test]
 fn events_left_out_on_the_way_are_not_taken_for_none() {
     let nothing = |delivery| (Reply::Events(delivery, Vec::new()), delivery, false);
@@ -370,7 +371,8 @@ fn events_left_out_on_the_way_are_not_taken_for_none() {
         without(DeliveryOutcome::Duplicate),
     ] {
         let coordinator = FakeCoordinator::answering(reply);
-        let kernel = Kernel::new(Settings::new(Arc::new(registry_with(&coordinator))));
+        let registry = Arc::new(registry_with(&coordinator));
+        let kernel = Kernel::new(Settings::new(Arc::clone(&registry)));
         let store = MemoryStore::new();
         let handled = kernel.handle_any(&store, deposit(1), at(1)).ready();
         let handled = handled.expect("handled remotely");
@@ -378,6 +380,20 @@ fn events_left_out_on_the_way_are_not_taken_for_none() {
         assert_eq!(handled.delivery(), delivery);
         assert_eq!(handled.events_left_out(), left_out);
         assert!(handled.books().iter().all(|book| book.pages.is_empty()));
+        let Handled::Applied(recorded) = &handled else {
+            continue;
+        };
+        let typed = |stream| {
+            let events = recorded.events::<crate::toys::Account>(&stream, &registry);
+            events.map(|events| events.len())
+        };
+        let stream = Box::new(cover("bank", 1));
+        let told = match left_out {
+            true => Err(KernelError::EventsNotSentBack { stream }),
+            false => Ok(0),
+        };
+        assert_eq!(typed(cover("bank", 1)), told);
+        assert_eq!(typed(cover("bank", 2)), Ok(0), "the call was not on it");
     }
 }
 

@@ -8,6 +8,7 @@
 
 use angzarr_proto::v1::RootKind;
 use proc_macro2::TokenStream;
+use prost_reflect::MessageDescriptor;
 use quote::{format_ident, quote};
 
 use crate::common::{emits_name, message_name, root_type_name};
@@ -36,18 +37,26 @@ pub(crate) fn shared_fact(fact: &prost_reflect::MessageDescriptor) -> TokenStrea
 }
 
 /// Each event that an input of `component` may record, an arm beside `Each` and, for
-/// a command, `Then`, over its state `S`.
+/// a command, `Then`, over its state `S`; and a command's only refusal, named beside
+/// that state and the types `O` and `F` of the function `then`.
 pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
     component.inputs.iter().flat_map(|input| {
-        input.emits.iter().map(|event| Member {
-            declared: event.full_name().to_string(),
-            name: message_name(event),
+        let member = |message: &MessageDescriptor, own| Member {
+            declared: message.full_name().to_string(),
+            name: message_name(message),
             item: emits_name(component, input),
-            own: match input.fact {
-                true => &["Each"],
-                false => &["Each", "Then", "S"],
-            },
-        })
+            own,
+        };
+        let arms: &[&str] = match input.fact {
+            true => &["Each"],
+            false => &["Each", "Then", "S"],
+        };
+        let events = input.emits.iter().map(move |event| member(event, arms));
+        let only = match input.refuses.as_slice() {
+            [refusal] => Some(member(refusal, &["S", "O", "F"])),
+            _ => None,
+        };
+        events.chain(only)
     })
 }
 

@@ -133,7 +133,7 @@ impl Handled {
     /// stands. False where nothing was recorded.
     pub fn events_left_out(&self) -> bool {
         match self {
-            Handled::Applied(recorded) => recorded.left_out,
+            Handled::Applied(recorded) => recorded.left_out.is_some(),
             Handled::Duplicate(book) => book.cover.is_none(),
         }
     }
@@ -170,34 +170,43 @@ pub struct Recorded {
     /// Each step's events, one book per step that wrote any, in the order
     /// written.
     pub(crate) steps: Vec<EventBook>,
-    /// Whether the call's events are missing ([`Handled::events_left_out`]).
-    pub(crate) left_out: bool,
+    /// The call's stream, where its events are missing
+    /// ([`Handled::events_left_out`]).
+    pub(crate) left_out: Option<Cover>,
 }
 
 impl Recorded {
     /// Each committed step's events, one book per step (a step that wrote
     /// no event is not listed), in the order written: a call's, its
     /// command's alone (its receivers run apart, decision 14.171); a
-    /// handler's step, each output's and refusal fact's it sent.
+    /// handler's step, each output's and refusal fact's it sent. Events that
+    /// are missing are not told of here, but by
+    /// [`Handled::events_left_out`].
     pub fn steps(&self) -> &[EventBook] {
         &self.steps
     }
 
     /// What the chain appended, as `EventBook`s: every page with its
-    /// `EventMeta`.
+    /// `EventMeta`. Events that are missing are not told of here, but by
+    /// [`Handled::events_left_out`].
     pub fn books(&self) -> &[EventBook] {
         &self.books
     }
 
     /// The events the chain recorded in `stream`, decoded as `D`'s
     /// ([`Stream::decode_book`]), when asked: none for a stream the chain
-    /// did not touch; [`KernelError::Replay`] for one that is not a `D`
+    /// did not touch; [`KernelError::EventsNotSentBack`] for one whose events
+    /// are missing; [`KernelError::Replay`] for one that is not a `D`
     /// stream.
     pub fn events<D: Aggregate>(
         &self,
         stream: &Cover,
         registry: &Registry,
     ) -> Result<Vec<Envelope<D::Event>>, KernelError> {
+        if self.left_out.as_ref() == Some(stream) {
+            let stream = Box::new(stream.clone());
+            return Err(KernelError::EventsNotSentBack { stream });
+        }
         match self.books.iter().find(|b| b.cover.as_ref() == Some(stream)) {
             Some(book) => Stream::<D>::decode_book(book, registry),
             None => Ok(Vec::new()),

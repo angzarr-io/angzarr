@@ -34,6 +34,11 @@ impl Alarms {
 /// table is on `pool`, the host's, and is made if there is none; it may be in the
 /// event store's file, and is backed up and moved together with it.
 ///
+/// Two schedulers must not share one database, for their lists would be one table:
+/// each clock would tell its own scheduler of the other's alarms, again and again
+/// and to no effect, and of an alarm that both have, of one name for one target, one
+/// would take the other's row, which then may never fire.
+///
 /// # Errors
 ///
 /// The table cannot be made, or the registry holds a component of one of their
