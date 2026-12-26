@@ -81,6 +81,11 @@ an event stream. Then it waits on the platform's timer until the next instant, b
 set, a minute if it does not. The pause covers a computer that slept, or a time that was changed. A new row
 wakes the clock at once.
 
+**Who waits can be exchanged.** The clock is an ordinary client, and the platform decides whether to run it. An outside service can
+wait in its place: a reactor follows `AlarmArmed` and `AlarmCancelled` and books or cancels the call there *(planned)*. Such a driver is a
+package of its own, for [scheduled messages of NATS](../../prior-art.md#scheduled-delivery) or for a cloud's scheduler, which is the way where
+no program keeps running.
+
 **Firing.** The clock's fact has a fixed id: the sequence of the event that set the alarm. Sent twice, by two copies of
 the clock for instance, it is recorded once. Without an answer the clock alerts, goes on with the
 other rows, and tries that one again after the pause. `RecordAlarm` has the id of any handler's message, so the target
