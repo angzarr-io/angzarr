@@ -20,7 +20,8 @@
 //!   is not tried without end: its handler is suspended, or something is away. The
 //!   task begins with it again once it has nothing else to do, at the earliest after
 //!   the age, or the longest pause of the backoff where something was away; and when a
-//!   handler is resumed.
+//!   handler is resumed. It begins sooner where it finds one stamped ahead of the
+//!   clock (below) while another waits for its age: then as soon as that other is due.
 //! - **The clock may be set**, back or forward, and a dead letter is stamped with what
 //!   it read. One stamped later than it reads now failed before it was set back, and
 //!   has its turn at the next look, before any that waits for its age: else it would

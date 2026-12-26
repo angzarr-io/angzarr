@@ -94,6 +94,7 @@ impl<I> SendOptions<I> {
     }
 
     /// It is answered once each of `handlers`, by name, has handled its events.
+    /// Said again, it replaces the handlers named before.
     pub fn wait_for(self, handlers: impl IntoIterator<Item = impl Into<String>>) -> SendOptions<I> {
         let handlers = handlers.into_iter().map(Into::into).collect();
         SendOptions { handlers, ..self }
