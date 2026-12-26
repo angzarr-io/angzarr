@@ -162,12 +162,25 @@ impl Markup {
         marked(&self.root, message)
     }
 
-    /// The fields of `message` marked `(id_part)`, in the order of their
-    /// numbers.
-    pub fn id_parts(&self, message: &MessageDescriptor) -> Vec<FieldDescriptor> {
-        let mut parts = marked(&self.id_part, message);
-        parts.sort_by_key(FieldDescriptor::number);
-        parts
+    /// The fields of `message` marked `(id_part)`.
+    pub fn marked_id_parts(&self, message: &MessageDescriptor) -> Vec<FieldDescriptor> {
+        marked(&self.id_part, message)
+    }
+
+    /// The numbers of the fields that the fact `message` marks `(id_part)`,
+    /// ascending; refused when one of them is, or holds, a list or a map
+    /// (identity-and-streams.md section 3.3).
+    pub fn id_parts(&self, message: &MessageDescriptor) -> Result<Vec<u32>, MarkupError> {
+        let parts = self.marked_id_parts(message);
+        if let Some(field) = parts.iter().find(|field| has_many(field)) {
+            return Err(MarkupError::IdPartFieldType {
+                message: message.full_name().to_string(),
+                field: field.name().to_string(),
+            });
+        }
+        let mut numbers: Vec<u32> = parts.iter().map(FieldDescriptor::number).collect();
+        numbers.sort_unstable();
+        Ok(numbers)
     }
 
     /// The `(root)` field of the input `message`, and its kind: a singular
@@ -201,6 +214,24 @@ impl Markup {
         };
         Ok(Some(Root { field, kind }))
     }
+}
+
+/// Whether `field` is a list or a map, or its message holds one, at any depth;
+/// each message is looked at once, for one may hold itself.
+fn has_many(field: &FieldDescriptor) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut fields = vec![field.clone()];
+    while let Some(field) = fields.pop() {
+        if field.is_list() || field.is_map() {
+            return true;
+        }
+        if let Kind::Message(held) = field.kind()
+            && seen.insert(held.full_name().to_string())
+        {
+            fields.extend(held.fields());
+        }
+    }
+    false
 }
 
 /// The declaration of `message` holds or names `type_name`, which it does

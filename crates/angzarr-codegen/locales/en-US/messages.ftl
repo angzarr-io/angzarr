@@ -18,6 +18,7 @@ app-unknown-language = { $name } is in { $language }, which has no default launc
 app-empty-launch = { $name }'s launch names no program
 aggregate-name = the aggregate of { $component } is "{ $aggregate }"; name it with ASCII letters, digits, - and _, starting with a letter
 id-part-on-non-fact = the field { $field } of { $message } is marked (id_part), but { $message } is no fact
+id-part-field-type = the field { $field } of { $message } is marked (id_part), but it is a list or a map, or a message that holds one, which no id can be made from
 event-elsewhere = { $handler } follows { $event }, whose aggregate is generated elsewhere
 idle-component = { $component } takes nothing
 never-refused = { $command } refuses nothing: it is never refused, so should this be a fact?

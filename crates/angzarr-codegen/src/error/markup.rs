@@ -2,7 +2,7 @@
 //! fact, and the words nested in them) breaking a rule of
 //! component-options.md. Each names the declaration to change, and is refused
 //! under its spec key and args (decision 14.157; reason-keys.md section 13),
-//! its English the spec's catalog (`angzarr_proto::REASONS_EN_US`); the two
+//! its English the spec's catalog (`angzarr_proto::REASONS_EN_US`); the three
 //! that the spec keys no reason for keep this crate's code.
 
 use std::fmt;
@@ -84,6 +84,10 @@ pub enum MarkupError {
     CommutingNotOwn { event: String, other: String },
     /// A field marked `(id_part)` of a message that is no fact (C-2271).
     IdPartOnNonFact { message: String, field: String },
+    /// A field marked `(id_part)` that is a list or a map, or a message that
+    /// holds one: nothing in its bytes says where an element ends, or in which
+    /// order they come.
+    IdPartFieldType { message: String, field: String },
     /// Two components of the set with one `component_name` (C-1039): the
     /// name seeds derived ids and routing.
     DuplicateName {
@@ -123,7 +127,9 @@ impl MarkupError {
             E::SendsNotInput { .. } => K::SendsNotInput,
             E::DuplicateName { .. } => K::DuplicateComponent,
             E::CommutingNotOwn { .. } => K::CommutingNotOwnEvent,
-            E::AggregateName { .. } | E::IdPartOnNonFact { .. } => return None,
+            E::AggregateName { .. } | E::IdPartOnNonFact { .. } | E::IdPartFieldType { .. } => {
+                return None;
+            }
         })
     }
 }
@@ -133,6 +139,7 @@ impl Diagnostic for MarkupError {
         match self {
             MarkupError::AggregateName { .. } => code!("aggregate-name"),
             MarkupError::IdPartOnNonFact { .. } => code!("id-part-on-non-fact"),
+            MarkupError::IdPartFieldType { .. } => code!("id-part-field-type"),
             _ => self.key().map_or("", |key| key.as_str_name()),
         }
     }
@@ -144,7 +151,8 @@ impl Diagnostic for MarkupError {
                 component,
                 aggregate,
             } => texts![component, aggregate],
-            MarkupError::IdPartOnNonFact { message, field } => texts![message, field],
+            MarkupError::IdPartOnNonFact { message, field }
+            | MarkupError::IdPartFieldType { message, field } => texts![message, field],
             _ => (self.key().map_or(&[][..], |key| key.args()).iter())
                 .zip(self.values())
                 .map(|(name, value)| (*name, Arg::from(value.as_str())))
@@ -162,6 +170,7 @@ impl MarkupError {
             E::RootFieldType { message, field }
             | E::RootOnNonInput { message, field }
             | E::IdPartOnNonFact { message, field }
+            | E::IdPartFieldType { message, field }
             | E::TwoRootFields {
                 message,
                 other: field,
@@ -272,6 +281,10 @@ fn message_samples() -> Vec<MarkupError> {
             other: text("field"),
         },
         E::IdPartOnNonFact {
+            message: text("message"),
+            field: text("field"),
+        },
+        E::IdPartFieldType {
             message: text("message"),
             field: text("field"),
         },
