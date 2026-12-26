@@ -2,7 +2,10 @@
 // a JSON value whose objects keep their order, the trait each wire type
 // implements, the registry an `Any` is expanded through, and the
 // well-known types' text. It names only `serde`, `prost`, `prost_types` and
-// `angzarr_proto`, which a wire crate depends on.
+// `angzarr_proto`, which a wire crate depends on; its instants and durations are
+// jiff's, by `angzarr_proto::time`.
+
+use ::angzarr_proto::time::{SignedDuration, Timestamp, WireTime};
 
 /// A JSON value. An object keeps its keys in the order they were written
 /// (or read), so a message's JSON is the same bytes every time.
@@ -41,7 +44,7 @@ pub enum JsonError {
     /// An `Any` of a type the registry does not know.
     UnknownType { type_url: String },
     /// A value the canonical mapping cannot write: a UUID not 16 bytes, a
-    /// timestamp or duration out of the proto3 range.
+    /// timestamp or duration that jiff cannot hold.
     Unwritable { at: String, expected: &'static str },
 }
 
@@ -450,126 +453,42 @@ impl EnumNames {
 
 // region well-known types
 
-const SECONDS_MIN: i64 = -62_135_596_800;
-const SECONDS_MAX: i64 = 253_402_300_799;
-const DURATION_MAX: i64 = 315_576_000_000;
-
-/// Nanoseconds as a fraction: none, or 3, 6 or 9 digits, as the canonical
-/// mapping writes them.
-fn fraction(nanos: u32) -> String {
-    match nanos {
-        0 => String::new(),
-        n if n % 1_000_000 == 0 => format!(".{:03}", n / 1_000_000),
-        n if n % 1_000 == 0 => format!(".{:06}", n / 1_000),
-        n => format!(".{n:09}"),
-    }
-}
-
-/// A fraction's digits as nanoseconds: one to nine digits.
-fn read_fraction(digits: &str) -> Option<i32> {
-    if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    format!("{digits:0<9}").parse().ok()
-}
-
-/// A timestamp's JSON: RFC 3339 in UTC, `Z`.
+/// A timestamp's JSON: jiff's text, RFC 3339 in UTC with `Z`.
 pub fn timestamp(value: &::prost_types::Timestamp, at: &str) -> Result<Json, JsonError> {
-    if !(SECONDS_MIN..=SECONDS_MAX).contains(&value.seconds)
-        || !(0..1_000_000_000).contains(&value.nanos)
-    {
-        return Err(JsonError::Unwritable {
-            at: at.to_string(),
-            expected: "a timestamp from 0001 to 9999",
-        });
-    }
-    // prost-types' RFC 3339 text: four-digit years within the range, a
-    // fraction of 0, 3, 6 or 9 digits, `Z`.
-    Ok(Json::String(value.to_string()))
+    let held = value.time().ok_or_else(|| JsonError::Unwritable {
+        at: at.to_string(),
+        expected: "a timestamp that jiff holds",
+    })?;
+    Ok(Json::String(held.to_string()))
 }
 
-/// A timestamp read: RFC 3339, `Z` or an offset.
+/// A timestamp read: what jiff reads as an instant, which is more than RFC 3339
+/// (a space for the `T`, a zone in brackets), up to 9999-12-30T22:00Z.
 pub fn read_timestamp(json: &Json, at: &str) -> Result<::prost_types::Timestamp, JsonError> {
-    let text = read_string(json, at)?;
-    parse_timestamp(&text).ok_or_else(|| invalid(at, "RFC 3339 timestamp"))
+    let read = read_string(json, at)?.parse::<Timestamp>();
+    read.map(WireTime::of)
+        .map_err(|_| invalid(at, "RFC 3339 timestamp"))
 }
 
-/// prost-types' reading, held to RFC 3339's one form, which it takes more than:
-/// a day alone, a space for the `T`, no seconds, no offset, a leap second.
-fn parse_timestamp(text: &str) -> Option<::prost_types::Timestamp> {
-    let (date_time, rest) = text.split_at_checked(19)?;
-    let zone = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
-    let fraction = &rest[..rest.len() - zone.len()];
-    let whole = fraction.is_empty() || read_fraction(fraction.strip_prefix('.')?).is_some();
-    let zoned = matches!(zone, "Z" | "z") || is_like(&zone.replace('-', "+"), "+00:00");
-    let dated = is_like(&date_time.replace('t', "T"), "0000-00-00T00:00:00");
-    if !(dated && whole && zoned) || date_time.ends_with(":60") {
-        return None;
-    }
-    let read = text.parse::<::prost_types::Timestamp>().ok()?;
-    (SECONDS_MIN..=SECONDS_MAX)
-        .contains(&read.seconds)
-        .then_some(read)
-}
-
-/// Whether `text` is of the `form`, a `0` of which stands for any digit.
-fn is_like(text: &str, form: &str) -> bool {
-    let like = |(c, f): (u8, u8)| c == f || (f == b'0' && c.is_ascii_digit());
-    text.len() == form.len() && text.bytes().zip(form.bytes()).all(like)
-}
-
-/// A duration's JSON: its seconds, a fraction of 0, 3, 6 or 9 digits,
-/// and `s`.
+/// A duration's JSON: its seconds, the fraction there is, and `s`, which jiff
+/// reads but does not write.
 pub fn duration(value: &::prost_types::Duration, at: &str) -> Result<Json, JsonError> {
-    let (s, n) = (value.seconds, value.nanos);
-    if s.abs() > DURATION_MAX || n.abs() >= 1_000_000_000 || (s > 0 && n < 0) || (s < 0 && n > 0) {
-        return Err(JsonError::Unwritable {
-            at: at.to_string(),
-            expected: "a duration within 10000 years, its parts of one sign",
-        });
-    }
-    let sign = if s < 0 || n < 0 { "-" } else { "" };
-    Ok(Json::String(format!(
-        "{sign}{}{}s",
-        s.unsigned_abs(),
-        fraction(n.unsigned_abs())
-    )))
+    let held = value.time().ok_or_else(|| JsonError::Unwritable {
+        at: at.to_string(),
+        expected: "a duration, its parts of one sign",
+    })?;
+    let sign = if held.is_negative() { "-" } else { "" };
+    let held = held.unsigned_abs();
+    let text = format!("{sign}{}.{:09}", held.as_secs(), held.subsec_nanos());
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    Ok(Json::String(format!("{text}s")))
 }
 
-/// A duration read: seconds, an optional fraction, `s`.
+/// A duration read: what jiff reads as one, which is more than seconds (`1h 30m`,
+/// `PT1H`).
 pub fn read_duration(json: &Json, at: &str) -> Result<::prost_types::Duration, JsonError> {
-    let text = read_string(json, at)?;
-    parse_duration(&text).ok_or_else(|| invalid(at, "duration"))
-}
-
-fn parse_duration(text: &str) -> Option<::prost_types::Duration> {
-    let body = text.strip_suffix('s')?;
-    let (negative, body) = match body.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, body),
-    };
-    let (whole, frac) = match body.split_once('.') {
-        Some((w, f)) => (w, read_fraction(f)?),
-        None => (body, 0),
-    };
-    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let seconds: i64 = whole.parse().ok()?;
-    if seconds > DURATION_MAX {
-        return None;
-    }
-    Some(if negative {
-        ::prost_types::Duration {
-            seconds: -seconds,
-            nanos: -frac,
-        }
-    } else {
-        ::prost_types::Duration {
-            seconds,
-            nanos: frac,
-        }
-    })
+    let read = read_string(json, at)?.parse::<SignedDuration>();
+    read.map(WireTime::of).map_err(|_| invalid(at, "duration"))
 }
 
 /// A UUID's JSON: its canonical hyphenated text; one not 16 bytes cannot

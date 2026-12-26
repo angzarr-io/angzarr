@@ -3,6 +3,12 @@
 //! packages, and every message they reach, its `JsonMessage` impl, and for
 //! the files' own its `serde` impls. The canonical mapping, but where the
 //! codegen options (`io.angzarr.codegen.v1`) say otherwise.
+//!
+//! An instant and a duration are read and written by jiff (ruling 552): one that
+//! jiff cannot hold (from 9999-12-30T22:00:01Z on) is refused, and more is read
+//! than Protobuf's grammar allows (a space for the `T`, a time without seconds, an
+//! offset without a colon, a leap second as the second before it, a zone in
+//! brackets; `1h` or `PT1H` for a duration).
 
 use proc_macro2::TokenStream;
 use prost_reflect::{EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor, OneofDescriptor};
