@@ -258,7 +258,7 @@ fn answer(component: &Component, input: &Input) -> Option<TokenStream> {
     );
     Some(quote! {
         #[doc = #doc]
-        pub type #name = #root::Answer<#root::Done<#events>, #refusal>;
+        pub type #name = #root::Answer<#root::Accepted<#events>, #refusal>;
     })
 }
 
@@ -283,7 +283,7 @@ fn send(component: &Component, input: &Input, fields: &[Field]) -> TokenStream {
             let answer = format_ident!("{answer}");
             quote!(#answer)
         }
-        None => quote!(#root::Done<#events>),
+        None => quote!(#root::Accepted<#events>),
     };
     let naming = input.root.as_ref().map(|_| quote!(.naming(&message)?));
     let (known, id, sent) = match (input.fact, input.id_parts.is_empty()) {

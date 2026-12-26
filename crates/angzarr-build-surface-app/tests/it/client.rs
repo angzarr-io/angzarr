@@ -33,7 +33,7 @@ fn a_refusal_left_out_does_not_compile() {
     let matched = |funds: &str| {
         format!(
             "{HOLD}\n    match answer {{\n        \
-                 HoldAnswer::Accepted(done) => {{ let _: Vec<WalletEvent> = done.events()?; }}\n        \
+                 HoldAnswer::Accepted(accepted) => {{ let _: Vec<WalletEvent> = accepted.events()?; }}\n        \
                  {funds}\n        \
                  HoldAnswer::Refused(HoldRefuses::WalletClosed(_)) => {{}}\n    \
              }}"
@@ -51,12 +51,12 @@ fn a_refusal_left_out_does_not_compile() {
 /// answer nor that of a command that declares no refusal has one to match.
 #[test]
 fn a_fact_and_a_command_that_nobody_refuses_answer_what_was_done() {
-    let gift = "let done = wallet.gift(at).cents(5).send(\"gift-1\", limit).await?;\n    \
-                let _: Vec<WalletEvent> = done.events()?;";
+    let gift = "let accepted = wallet.gift(at).cents(5).send(\"gift-1\", limit).await?;\n    \
+                let _: Vec<WalletEvent> = accepted.events()?;";
     assert_eq!(calling(gift), None);
     let restock = "let restock = market.restock(stock).call(\"a\").send_(true).expected_sequence_(1);\n    \
-                   let done = restock.correlation_id_(\"c\").wait_for_(2).send(id, limit).await?;\n    \
-                   let _: Vec<MarketEvent> = done.events()?;";
+                   let accepted = restock.correlation_id_(\"c\").wait_for_(2).send(id, limit).await?;\n    \
+                   let _: Vec<MarketEvent> = accepted.events()?;";
     assert_eq!(calling(restock), None);
 }
 

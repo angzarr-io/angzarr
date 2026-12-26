@@ -1,6 +1,6 @@
 //! What a generated client of an aggregate is made of (angzarr-codegen's
 //! `<Aggregate>Client`): whom it calls ([`Client`]), one call of it ([`Call`])
-//! and what the call came to ([`Done`], in an [`Answer`] where the command
+//! and what the call came to ([`Accepted`], in an [`Answer`] where the command
 //! declares refusals). Only what differs between messages is generated: a
 //! function for each, a step for each field, and the types.
 //!
@@ -18,8 +18,8 @@ use angzarr_proto::v1::{
 };
 use angzarr_proto::{Any, CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
-    command_result, command_sync_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService,
-    HandleSyncRequest, RecordSyncRequest,
+    self as distributed, command_result, command_sync_result, AcceptedSync,
+    CommandHandlerCoordinatorService, HandleSyncRequest, RecordSyncRequest,
 };
 use coded_diagnostic::Report;
 
@@ -123,7 +123,7 @@ impl Call {
         message: M,
         id: Uuid,
         limit: Duration,
-    ) -> Result<Answer<Done<E>, R>, KernelError>
+    ) -> Result<Answer<Accepted<E>, R>, KernelError>
     where
         M: DomainMessage,
         R: Refusals,
@@ -152,10 +152,10 @@ impl Call {
                 refused(&refusal).map(Answer::Refused)
             }
             Some(command_sync_result::Answer::Accepted(accepted)) => {
-                Ok(Answer::Accepted(Done::of(accepted)))
+                Ok(Answer::Accepted(Accepted::of(accepted)))
             }
             // An answer with neither arm is accepted with nothing.
-            None => Ok(Answer::Accepted(Done::of(AcceptedSync::default()))),
+            None => Ok(Answer::Accepted(Accepted::of(AcceptedSync::default()))),
         }
     }
 
@@ -165,7 +165,7 @@ impl Call {
         message: M,
         id: Uuid,
         limit: Duration,
-    ) -> Result<Done<E>, KernelError>
+    ) -> Result<Accepted<E>, KernelError>
     where
         M: DomainMessage,
     {
@@ -173,7 +173,7 @@ impl Call {
             .command::<M, E, Unrefusable>(message, id, limit)
             .await?
         {
-            Answer::Accepted(done) => Ok(done),
+            Answer::Accepted(accepted) => Ok(accepted),
             Answer::Refused(never) => match never {},
         }
     }
@@ -186,7 +186,7 @@ impl Call {
         message: M,
         id: Option<&str>,
         limit: Duration,
-    ) -> Result<Done<E>, KernelError>
+    ) -> Result<Accepted<E>, KernelError>
     where
         M: DomainMessage,
     {
@@ -211,7 +211,7 @@ impl Call {
             };
             self.calls.record_sync(&request, deadline).await
         };
-        accepted.map(Done::of).map_err(KernelError::Router)
+        accepted.map(Accepted::of).map_err(KernelError::Router)
     }
 }
 
@@ -226,7 +226,7 @@ fn waited(answer: command_result::Answer) -> command_sync_result::Answer {
 }
 
 /// `accepted`, of a call that named no handler.
-fn unwaited(accepted: Accepted) -> AcceptedSync {
+fn unwaited(accepted: distributed::Accepted) -> AcceptedSync {
     AcceptedSync {
         events: accepted.events,
         delivery: accepted.delivery,
@@ -283,16 +283,16 @@ impl Refusals for Unrefusable {
 
 /// What a command that was accepted, or a fact, came to: its events, of the
 /// aggregate's type `E`, and what the handlers that its caller waited for did.
-pub struct Done<E> {
+pub struct Accepted<E> {
     book: EventBook,
     delivery: DeliveryOutcome,
     results: Vec<HandlerResult>,
     events: PhantomData<fn() -> E>,
 }
 
-impl<E> std::fmt::Debug for Done<E> {
+impl<E> std::fmt::Debug for Accepted<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Done")
+        f.debug_struct("Accepted")
             .field("book", &self.book)
             .field("delivery", &self.delivery)
             .field("results", &self.results)
@@ -300,9 +300,9 @@ impl<E> std::fmt::Debug for Done<E> {
     }
 }
 
-impl<E> Done<E> {
-    fn of(accepted: AcceptedSync) -> Done<E> {
-        Done {
+impl<E> Accepted<E> {
+    fn of(accepted: AcceptedSync) -> Accepted<E> {
+        Accepted {
             delivery: accepted.delivery(),
             book: accepted.events.unwrap_or_default(),
             results: accepted.results,
@@ -323,7 +323,7 @@ impl<E> Done<E> {
     }
 }
 
-impl<E: Payload> Done<E> {
+impl<E: Payload> Accepted<E> {
     /// The events that were recorded, in order. One of a type that this program
     /// does not know is an error naming it; what was recorded stands.
     pub fn events(&self) -> Result<Vec<E>, KernelError> {

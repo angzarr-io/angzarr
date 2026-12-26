@@ -121,7 +121,7 @@ fn test_a_fact_of_another_package_is_each_aggregates_own_call() {
         "pub fn ring(&self, root: ShelfRoot) -> ShelfRingCall",
         "pub fn how(mut self, value: crate::alarms::RingHow) -> Self",
         "id: &str, limit: ::std::time::Duration)",
-        "Result<::angzarr_embedded::Done<ShelfEvent>, ::angzarr_embedded::KernelError>",
+        "Result<::angzarr_embedded::Accepted<ShelfEvent>, ::angzarr_embedded::KernelError>",
     ] {
         assert!(flat.contains(&squash(wanted)), "{wanted}:\n{source}");
     }

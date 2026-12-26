@@ -14,11 +14,12 @@ use angzarr_proto::v1::{
 };
 use angzarr_proto::{Any, CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
-    command_result, command_sync_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService,
-    CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
+    self as distributed, command_result, command_sync_result, AcceptedSync,
+    CommandHandlerCoordinatorService, CommandResult, CommandSyncResult, HandleSyncRequest,
+    RecordSyncRequest,
 };
 
-use super::{required, Client, Done, Refusals as _};
+use super::{required, Accepted, Client, Refusals as _};
 use crate::markup::{
     natural_root, pack_message, AggregateRoot, DomainMessage, RootError, Rooted, Sendable,
     Unrefusable,
@@ -143,8 +144,8 @@ impl Coordinator {
     }
 }
 
-fn plain(accepted: AcceptedSync) -> Accepted {
-    Accepted {
+fn plain(accepted: AcceptedSync) -> distributed::Accepted {
+    distributed::Accepted {
         events: accepted.events,
         delivery: accepted.delivery,
     }
@@ -186,7 +187,7 @@ impl CommandHandlerCoordinatorService for Coordinator {
         &'a self,
         book: &'a ReferenceBook,
         deadline: Deadline,
-    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
+    ) -> BoxFuture<'a, Result<distributed::Accepted, CodedError>> {
         let accepted = self.accept(Given::Fact(book.clone(), Vec::new()), deadline);
         Box::pin(std::future::ready(accepted.map(plain)))
     }
@@ -273,10 +274,10 @@ fn a_command_says_what_its_caller_said_and_no_more() {
     let (shop, coordinator) = client(did(vec![event(Bought("lamp".to_string()))]));
     let call = shop.call().naming(&buy()).expect("a sku");
     let answer = block_on_ready(call.command::<_, Bought, SoldOut>(buy(), id(1), LIMIT));
-    let done = answer.expect("answered").accepted().expect("accepted");
-    assert_eq!(done.events().unwrap(), [Bought("lamp".to_string())]);
-    assert_eq!(done.delivery(), DeliveryOutcome::Applied);
-    assert!(done.results().is_empty(), "nobody was waited for");
+    let accepted = answer.expect("answered").accepted().expect("accepted");
+    assert_eq!(accepted.events().unwrap(), [Bought("lamp".to_string())]);
+    assert_eq!(accepted.delivery(), DeliveryOutcome::Applied);
+    assert!(accepted.results().is_empty(), "nobody was waited for");
 
     let (Given::Command(book, handlers), deadline) = given(&coordinator) else {
         panic!("a command")
@@ -306,8 +307,8 @@ fn a_command_carries_what_its_caller_says_besides() {
     let (shop, coordinator) = client(did(Vec::new()));
     let call = shop.call().to(ShopRoot::of(id(9))).expected_sequence(3);
     let call = call.correlation_id(id(7)).wait_for(["stock"]);
-    let done = block_on_ready(call.unrefusable::<_, Bought>(buy(), id(1), LIMIT));
-    assert_eq!(done.expect("accepted").results(), [result()]);
+    let accepted = block_on_ready(call.unrefusable::<_, Bought>(buy(), id(1), LIMIT));
+    assert_eq!(accepted.expect("accepted").results(), [result()]);
 
     let (Given::Command(book, handlers), deadline) = given(&coordinator) else {
         panic!("a command")
@@ -336,8 +337,9 @@ fn a_fact_goes_under_its_senders_name_for_it_or_none() {
     for named in [Some("sale-1"), None] {
         let (shop, coordinator) = client(did(Vec::new()));
         let call = shop.call().to(ShopRoot::of(id(9))).correlation_id(id(7));
-        let done = block_on_ready(call.fact::<_, Bought>(buy(), named, LIMIT)).expect("recorded");
-        assert!(done.results().is_empty(), "nobody was waited for");
+        let accepted =
+            block_on_ready(call.fact::<_, Bought>(buy(), named, LIMIT)).expect("recorded");
+        assert!(accepted.results().is_empty(), "nobody was waited for");
         let (Given::Fact(book, handlers), deadline) = given(&coordinator) else {
             panic!("a fact")
         };
@@ -381,8 +383,8 @@ fn a_fact_under_an_empty_name_is_refused_before_anything_is_sent() {
 fn a_fact_waits_for_the_handlers_named() {
     let (shop, coordinator) = client(did(Vec::new()));
     let call = shop.call().to(ShopRoot::of(id(9))).wait_for(["stock"]);
-    let done = block_on_ready(call.fact::<_, Bought>(buy(), Some("sale-1"), LIMIT));
-    assert_eq!(done.expect("recorded").results(), [result()]);
+    let accepted = block_on_ready(call.fact::<_, Bought>(buy(), Some("sale-1"), LIMIT));
+    assert_eq!(accepted.expect("recorded").results(), [result()]);
     let (Given::Fact(_, handlers), deadline) = given(&coordinator) else {
         panic!("a fact")
     };
@@ -394,7 +396,7 @@ fn a_fact_waits_for_the_handlers_named() {
 
 /// What the command comes to where its coordinator refuses with `refusal`,
 /// waited for or not.
-fn refused_with(refusal: Any) -> [Result<Answer<Done<Bought>, SoldOut>, KernelError>; 2] {
+fn refused_with(refusal: Any) -> [Result<Answer<Accepted<Bought>, SoldOut>, KernelError>; 2] {
     [&[][..], &["stock"][..]].map(|handlers: &[&str]| {
         let reply = command_sync_result::Answer::Refused(refusal.clone());
         let (shop, _) = client(Some(Ok(Some(reply))));
@@ -533,9 +535,10 @@ fn the_events_are_the_aggregates_own() {
         kind: Some(meta_event::Kind::Ended(StreamEnded::default())),
     });
     let bought = || event(Bought("lamp".to_string()));
-    let done: Done<Bought> = Done::of(accepted(vec![bought(), ended]));
-    assert_eq!(done.events().unwrap(), [Bought("lamp".to_string())]);
-    let newer: Done<Bought> = Done::of(accepted(vec![bought(), event(SoldOut("x".to_string()))]));
+    let own: Accepted<Bought> = Accepted::of(accepted(vec![bought(), ended]));
+    assert_eq!(own.events().unwrap(), [Bought("lamp".to_string())]);
+    let newer: Accepted<Bought> =
+        Accepted::of(accepted(vec![bought(), event(SoldOut("x".to_string()))]));
     let Err(KernelError::Unreadable {
         stream,
         sequence,
@@ -569,7 +572,7 @@ fn nothing_reads_as_the_refusal_of_a_command_that_declares_none() {
 fn an_answer_with_neither_arm_is_accepted_with_nothing() {
     let (shop, _) = client(Some(Ok(None)));
     let call = shop.call().to(ShopRoot::of(id(9)));
-    let done = block_on_ready(call.unrefusable::<_, Bought>(buy(), id(1), LIMIT)).unwrap();
-    assert_eq!(done.events().unwrap(), []);
-    assert_eq!(done.delivery(), DeliveryOutcome::Unspecified);
+    let accepted = block_on_ready(call.unrefusable::<_, Bought>(buy(), id(1), LIMIT)).unwrap();
+    assert_eq!(accepted.events().unwrap(), []);
+    assert_eq!(accepted.delivery(), DeliveryOutcome::Unspecified);
 }

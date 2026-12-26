@@ -351,14 +351,14 @@ async fn a_command_is_accepted_once_or_refused_by_type() {
         let wallet = program.opened(id(1)).await;
         for delivery in [DeliveryOutcome::Applied, DeliveryOutcome::Duplicate] {
             let hold = wallet.hold().wallet(id(1)).cents(30);
-            let HoldAnswer::Accepted(done) = hold.send(id(2), LIMIT).await.unwrap() else {
+            let HoldAnswer::Accepted(accepted) = hold.send(id(2), LIMIT).await.unwrap() else {
                 panic!("it has 100")
             };
             assert_eq!(
-                done.events().unwrap(),
+                accepted.events().unwrap(),
                 [WalletEvent::Held(Held { cents: 30 })]
             );
-            assert_eq!(done.delivery(), delivery);
+            assert_eq!(accepted.delivery(), delivery);
         }
         let hold = wallet.hold().wallet(id(1)).cents(80);
         match hold.send(id(3), LIMIT).await.unwrap() {
@@ -386,12 +386,12 @@ async fn a_fact_is_recorded_once() {
         let wallet = program.wallet();
         for delivery in [DeliveryOutcome::Applied, DeliveryOutcome::Duplicate] {
             let gift = wallet.gift(WalletRoot::of(id(1))).cents(5);
-            let done = gift.send("gift-1", LIMIT).await.unwrap();
+            let accepted = gift.send("gift-1", LIMIT).await.unwrap();
             assert!(matches!(
-                &done.events().unwrap()[..],
+                &accepted.events().unwrap()[..],
                 [WalletEvent::Deposited(Deposited { cents: 5, .. })]
             ));
-            assert_eq!(done.delivery(), delivery);
+            assert_eq!(accepted.delivery(), delivery);
         }
         let market = program.market();
         let sale = |till: u32, cents| {
@@ -403,12 +403,12 @@ async fn a_fact_is_recorded_once() {
             (7, 6, DeliveryOutcome::Duplicate, 5),
             (8, 6, DeliveryOutcome::Applied, 6),
         ] {
-            let done = sale(till, cents).await.unwrap();
+            let accepted = sale(till, cents).await.unwrap();
             assert_eq!(
-                done.events().unwrap(),
+                accepted.events().unwrap(),
                 [MarketEvent::SaleRecorded(SaleRecorded { cents: recorded })]
             );
-            assert_eq!(done.delivery(), delivery);
+            assert_eq!(accepted.delivery(), delivery);
         }
     })
     .await;
@@ -541,7 +541,7 @@ async fn a_field_that_must_be_there_is_named_and_nothing_is_sent() {
             .expected_sequence_(1)
             .correlation_id_("c")
             .wait_for_(2);
-        let done = restock
+        let accepted = restock
             .note("n".to_string())
             .send(id(1), LIMIT)
             .await
@@ -551,7 +551,10 @@ async fn a_field_that_must_be_there_is_named_and_nothing_is_sent() {
             note: Some("n".to_string()),
             ..Restocked::default()
         };
-        assert_eq!(done.events().unwrap(), [MarketEvent::Restocked(restocked)]);
+        assert_eq!(
+            accepted.events().unwrap(),
+            [MarketEvent::Restocked(restocked)]
+        );
     })
     .await;
 }
@@ -707,9 +710,9 @@ async fn a_fact_known_by_its_parts_goes_through_an_application_to_another() {
         sale.till(till).cents(cents).send(None, LIMIT)
     };
     for (till, cents, recorded) in [(7, 5, 5), (7, 6, 5), (8, 6, 6)] {
-        let done = sale(till, cents).await.expect("recorded there");
+        let accepted = sale(till, cents).await.expect("recorded there");
         assert_eq!(
-            done.events().unwrap(),
+            accepted.events().unwrap(),
             [MarketEvent::SaleRecorded(SaleRecorded { cents: recorded })]
         );
     }

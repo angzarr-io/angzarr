@@ -2023,7 +2023,7 @@ impl LedgerClient {
 }
 /// What `Post` answers: accepted, or one of its refusals.
 pub type PostAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<LedgerEvent>,
+    ::angzarr_embedded::Accepted<LedgerEvent>,
     PostRefuses,
 >;
 /// A call of `Post`: a step for each field, then `send`.
@@ -2113,7 +2113,10 @@ impl OpenCall {
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = Open {};
         self.call.unrefusable(message, id.into(), limit).await
     }
@@ -2159,7 +2162,10 @@ impl FourCall {
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = Four {};
         self.call.unrefusable(message, id.into(), limit).await
     }
@@ -2205,7 +2211,10 @@ impl MaybeCall {
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = Maybe {};
         self.call.unrefusable(message, id.into(), limit).await
     }
@@ -2251,14 +2260,17 @@ impl MaybeBothCall {
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = MaybeBoth {};
         self.call.unrefusable(message, id.into(), limit).await
     }
 }
 /// What `Batch` answers: accepted, or one of its refusals.
 pub type BatchAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<LedgerEvent>,
+    ::angzarr_embedded::Accepted<LedgerEvent>,
     PostRefused,
 >;
 /// A call of `Batch`: a step for each field, then `send`.
@@ -2348,7 +2360,10 @@ impl RawCall {
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = Raw {};
         self.call.unrefusable(message, id.into(), limit).await
     }
@@ -2388,7 +2403,10 @@ impl ArrivedCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = Arrived {};
         self.call.fact(message, Some(id), limit).await
     }
@@ -2428,7 +2446,10 @@ impl SweptCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<LedgerEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = Swept {};
         self.call.fact(message, Some(id), limit).await
     }
@@ -2457,7 +2478,7 @@ impl AuditClient {
 }
 /// What `RunAudit` answers: accepted, or one of its refusals.
 pub type RunAuditAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<AuditEvent>,
+    ::angzarr_embedded::Accepted<AuditEvent>,
     RunAuditRefuses,
 >;
 /// A call of `RunAudit`: a step for each field, then `send`.

@@ -1631,7 +1631,7 @@ impl WalletClient {
 }
 /// What `Deposit` answers: accepted, or one of its refusals.
 pub type DepositAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<WalletEvent>,
+    ::angzarr_embedded::Accepted<WalletEvent>,
     DepositRefused,
 >;
 /// A call of `Deposit`: a step for each field, then `send`.
@@ -1693,7 +1693,7 @@ impl DepositCall {
 }
 /// What `Hold` answers: accepted, or one of its refusals.
 pub type HoldAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<WalletEvent>,
+    ::angzarr_embedded::Accepted<WalletEvent>,
     InsufficientFunds,
 >;
 /// A call of `Hold`: a step for each field, then `send`.
@@ -1808,7 +1808,10 @@ impl CaptureHeldCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<WalletEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<WalletEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = CaptureHeld {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.CaptureHeld",
@@ -1864,7 +1867,10 @@ impl RefundCapturedCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<WalletEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<WalletEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = RefundCaptured {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.RefundCaptured",
@@ -1964,7 +1970,10 @@ impl RecordSeatRequestedCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<BuyInEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<BuyInEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = RecordSeatRequested {
             wallet: ::angzarr_embedded::markup::required(
                 "buyin.v1.RecordSeatRequested",
@@ -2025,7 +2034,10 @@ impl RecordHeldCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<BuyInEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<BuyInEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = RecordHeld {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.RecordHeld",
@@ -2076,7 +2088,10 @@ impl RecordHoldRefusedCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
-    ) -> Result<::angzarr_embedded::Done<BuyInEvent>, ::angzarr_embedded::KernelError> {
+    ) -> Result<
+        ::angzarr_embedded::Accepted<BuyInEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = RecordHoldRefused {
             short: ::angzarr_embedded::markup::required(
                 "buyin.v1.RecordHoldRefused",
@@ -2121,7 +2136,7 @@ impl TableClient {
 }
 /// What `JoinTable` answers: accepted, or one of its refusals.
 pub type JoinTableAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<TableEvent>,
+    ::angzarr_embedded::Accepted<TableEvent>,
     TableFull,
 >;
 /// A call of `JoinTable`: a step for each field, then `send`.
@@ -2203,7 +2218,7 @@ impl JoinTableCall {
 }
 /// What `SeatPlayer` answers: accepted, or one of its refusals.
 pub type SeatPlayerAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<TableEvent>,
+    ::angzarr_embedded::Accepted<TableEvent>,
     TableFull,
 >;
 /// A call of `SeatPlayer`: a step for each field, then `send`.

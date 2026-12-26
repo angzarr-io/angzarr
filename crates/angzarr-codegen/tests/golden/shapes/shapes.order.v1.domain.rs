@@ -758,7 +758,7 @@ impl OrderClient {
 }
 /// What `PlaceOrder` answers: accepted, or one of its refusals.
 pub type PlaceOrderAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<OrderEvent>,
+    ::angzarr_embedded::Accepted<OrderEvent>,
     OrderRefused,
 >;
 /// A call of `PlaceOrder`: a step for each field, then `send`.

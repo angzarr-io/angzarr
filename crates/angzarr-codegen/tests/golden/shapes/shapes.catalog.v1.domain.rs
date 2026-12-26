@@ -578,7 +578,7 @@ impl CatalogClient {
 }
 /// What `ListItem` answers: accepted, or one of its refusals.
 pub type ListItemAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<CatalogEvent>,
+    ::angzarr_embedded::Accepted<CatalogEvent>,
     ItemRefused,
 >;
 /// A call of `ListItem`: a step for each field, then `send`.
