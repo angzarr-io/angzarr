@@ -9,7 +9,8 @@ use std::sync::Arc;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::v1::{
-    command_page, event_meta, fact_page, ConflictMode, Cover, EventRef, Produced, Sequence,
+    command_page, event_meta, fact_page, ConflictMode, Cover, EventRef, FactOrigin, Produced,
+    Sequence,
 };
 use angzarr_embedded::{Answer, Input};
 use cucumber::codegen::Regex;
@@ -141,6 +142,53 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 without_an_id(&mut message);
                 sends(w, message).await;
             })
+        },
+    ),
+    // C-1719#3, C-1720, C-1721: a RecordPriceSeen has a shop, a day and when it
+    // was sent, and marks the first two.
+    when(
+        r"^a client sends a RecordPriceSeen fact without an id, its type marking shop and day, and both are empty$",
+        |w, _| {
+            let seen = price_seen(w, "", ("", 0), NOON);
+            Box::pin(sends(w, seen))
+        },
+    ),
+    given(
+        r"^RecordPriceSeen marks shop and day as the parts of its id(?:, and not the time it was sent)?$",
+        |w, _| {
+            marks_its_parts(w);
+            done()
+        },
+    ),
+    given(
+        r#"^order "order-1" recorded a RecordPriceSeen fact (?:without an id|with the id "([\w-]+)"), for shop "(\w+)" and day (\d+)$"#,
+        |w, c| {
+            let seen = price_seen(w, c.text(0), (c.text(1), c.arg(2)), NOON);
+            Box::pin(async move {
+                sends(w, seen).await;
+                assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+            })
+        },
+    ),
+    when(
+        r#"^a client sends (?:another without an id|one with the id "([\w-]+)"), for shop "(\w+)" and day (\d+)(, sent an hour later)?$"#,
+        |w, c| {
+            let at = if c.text(3).is_empty() { NOON } else { NOON + 1 };
+            let seen = price_seen(w, c.text(0), (c.text(1), c.arg(2)), at);
+            Box::pin(sends(w, seen))
+        },
+    ),
+    then(
+        r#"^the answer is accepted, with delivery (\w+), and order "order-1" holds (one event|two events) of such facts$"#,
+        |w, c| {
+            assert_eq!(w.answer().delivery(), Some(c.text(0)), "{:?}", w.answer());
+            let order = w.order();
+            let pages = w.pages(&order);
+            let seen = (pages.iter()).filter_map(angzarr_embedded::angzarr_router::page_event);
+            let seen = seen.filter(|event| event.type_url.ends_with(".PriceSeen"));
+            let held = if c.text(1) == "one event" { 1 } else { 2 };
+            assert_eq!(seen.count(), held);
+            done()
         },
     ),
     then(
@@ -1117,6 +1165,43 @@ pub(crate) fn without_an_id(message: &mut Input) {
             page.provenance = Some(fact_page::Provenance::External(Default::default()));
         }
     }
+}
+
+/// The hour that a price was seen at, unless a scenario says a later one.
+const NOON: u8 = 12;
+
+/// The order's RecordPriceSeen marks its fields 1, the shop, and 2, the day; its
+/// field 3 is when it was sent.
+fn marks_its_parts(w: &mut Coordinator) {
+    let order = w.business("order");
+    order.declare_fact("RecordPriceSeen");
+    order.mark_id_parts("RecordPriceSeen", &[1, 2]);
+}
+
+/// A client's RecordPriceSeen of `shop` and `day`, sent at the hour `at`, with
+/// the id `id`, or none if it is empty. A field that is empty is not on the wire.
+fn price_seen(w: &mut Coordinator, id: &str, (shop, day): (&str, u8), at: u8) -> Input {
+    marks_its_parts(w);
+    let order = w.order();
+    let mut message = message(w, "a client's RecordPriceSeen fact", &order, None);
+    let origin = FactOrigin {
+        external_id: id.to_string(),
+        ..FactOrigin::default()
+    };
+    if let Input::Fact(book) = &mut message {
+        let page = book.page.as_mut().expect("a page");
+        page.provenance = Some(fact_page::Provenance::External(origin));
+    }
+    let mut bytes = Vec::new();
+    if !shop.is_empty() {
+        bytes.extend(field(shop.as_bytes()));
+    }
+    if day != 0 {
+        bytes.extend([0x10, day]);
+    }
+    bytes.extend([0x18, at]);
+    content(&mut message, bytes);
+    message
 }
 
 /// `message`, stating the sequence `stated`: only a client's command can, and
