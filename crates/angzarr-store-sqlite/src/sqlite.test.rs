@@ -1319,7 +1319,8 @@ async fn migrated_in_rollback_mode(path: &Path) {
         .connect()
         .await
         .unwrap();
-    MIGRATOR.run(&mut conn).await.unwrap();
+    let latest = *build_versions().last().unwrap();
+    (crate::migrations::run_to(&mut conn, None, &MIGRATOR, latest).await).unwrap();
     conn.close().await.unwrap();
     assert_eq!(journal_mode(path).await, "delete");
 }
@@ -2871,6 +2872,8 @@ async fn a_store_that_a_newer_release_updated_is_not_written() {
          VALUES (9999, 'from a newer build', TRUE, x'00', 0)",
         "UPDATE wire_stamp SET newest = newest + 1",
         "ALTER TABLE wire_stamp RENAME TO formats",
+        "ALTER TABLE wire_stamp RENAME COLUMN newest TO latest",
+        "ALTER TABLE _sqlx_migrations RENAME COLUMN version TO number",
     ] {
         let path = places.next();
         let store = open(&path).await.unwrap();

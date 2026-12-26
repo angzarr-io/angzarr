@@ -205,10 +205,12 @@ impl RemoteCommandHandler {
         self.inner.link.generation.subscribe()
     }
 
-    /// The aggregate this handler is configured for: its `component` entry
-    /// name.
+    /// The aggregate that its component owns, as its first child described it.
     pub fn aggregate(&self) -> &str {
-        &self.inner.name
+        match &self.inner.descriptor.kind {
+            Some(pb::component_descriptor::Kind::Aggregate(owned)) => &owned.aggregate,
+            _ => "",
+        }
     }
 
     /// The descriptor its current child answered `Describe` with (its
@@ -227,7 +229,7 @@ impl RemoteCommandHandler {
 impl std::fmt::Debug for RemoteCommandHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteCommandHandler")
-            .field("aggregate", &self.inner.name)
+            .field("aggregate", &self.aggregate())
             .finish_non_exhaustive()
     }
 }

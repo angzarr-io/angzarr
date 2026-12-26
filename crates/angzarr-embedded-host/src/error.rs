@@ -115,8 +115,9 @@ pub enum HostError {
     /// `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
     NotExposable { aggregate: String, kind: String },
     /// The child's descriptor fails the coordinator's validation
-    /// (decision 14.42, C-0687; `angzarr_embedded::validate_descriptor`):
-    /// answered as `cause`, its key and args.
+    /// (decision 14.42, C-0687; `angzarr_embedded::validate_descriptor`), or is
+    /// of another component than its entry names: answered as `cause`, its key
+    /// and args.
     Descriptor {
         aggregate: String,
         cause: angzarr_embedded::Misconfigured,

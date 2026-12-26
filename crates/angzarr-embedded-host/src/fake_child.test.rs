@@ -284,10 +284,10 @@ pub(crate) fn launch() -> Vec<String> {
     ]
 }
 
-/// An aggregate whose child is the fake in `mode`, describing itself as
-/// `name`. Its language is Python, whose default launch (uv) the config's
-/// `launch` overrides: the fake is what runs.
-pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentConfig {
+/// The entry of component `name`, which owns the aggregate `owns`, its child
+/// the fake in `mode`. Its language is Python, whose default launch (uv) the
+/// config's `launch` overrides: the fake is what runs.
+pub(crate) fn aggregate(owns: &str, name: &str, mode: &str) -> ComponentConfig {
     ComponentConfig {
         name: name.to_string(),
         language: "python".to_string(),
@@ -298,8 +298,8 @@ pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentCon
         dir: None,
         env: BTreeMap::from([
             (MODE_ENV.to_string(), mode.to_string()),
-            (NAME_ENV.to_string(), described.to_string()),
-            (AGGREGATE_ENV.to_string(), name.to_string()),
+            (NAME_ENV.to_string(), name.to_string()),
+            (AGGREGATE_ENV.to_string(), owns.to_string()),
         ]),
         inherit_env: false,
         expose: Default::default(),
@@ -840,8 +840,8 @@ impl ComponentService for Fake {
         let renamed =
             std::env::var_os(RENAMED_ENV).and_then(|path| crate::disk::read_to_string(path).ok());
         // The aggregate it serves: the one it is renamed to
-        // ([`RENAMED_ENV`]), else its component entry's name
-        // ([`AGGREGATE_ENV`]), else its described name.
+        // ([`RENAMED_ENV`]), else [`AGGREGATE_ENV`]'s, else its described
+        // name.
         let aggregate = match (&renamed, env(AGGREGATE_ENV)) {
             (Some(renamed), _) => renamed.clone(),
             (None, named) if !named.is_empty() => named,

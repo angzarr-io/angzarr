@@ -31,7 +31,7 @@
 //! here.
 
 use angzarr_coordinator::{Exposure, Reach};
-use angzarr_embedded::{OnRetryable, SnapshotPolicy};
+use angzarr_embedded::{Catalog, OnRetryable, SnapshotPolicy};
 pub use angzarr_embedded_host_config::{
     loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, Expose, Fraction,
     HostConfig, Language, Languages, Launch, Multiplier, Placement, RetryConfig, SnapshotsConfig,
@@ -114,16 +114,24 @@ pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError
     parse(&text, &path.display().to_string())
 }
 
-/// Who may reach each of `config`'s components from outside: each entry's
-/// `expose`, by its name.
-pub fn exposure(config: &HostConfig) -> Exposure {
-    Exposure::new(config.components.iter().map(|component| {
-        let reach = match component.expose {
+/// Who may reach each aggregate of `catalog` from outside: as far as the
+/// `expose` of the entry that names the component which owns it. A caller asks
+/// for an aggregate and an entry gives a component's name, so this is the one
+/// place that goes from one to the other. An aggregate whose component no entry
+/// names is exposed to nobody, and an entry whose component `catalog` lacks
+/// exposes nothing.
+pub fn exposure(config: &HostConfig, catalog: &Catalog) -> Exposure {
+    Exposure::new(catalog.aggregates().filter_map(|aggregate| {
+        let owner = catalog.component_name(aggregate)?;
+        let mut entries = config.components.iter();
+        let entry =
+            entries.find(|c| c.kind == ComponentKindConfig::Aggregate && c.name == owner)?;
+        let reach = match entry.expose {
             Expose::None => Reach::None,
             Expose::Loopback => Reach::Loopback,
             Expose::Ip => Reach::Ip,
         };
-        (component.name.as_str(), reach)
+        Some((aggregate, reach))
     }))
 }
 

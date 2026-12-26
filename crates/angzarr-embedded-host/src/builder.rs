@@ -169,7 +169,7 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// Who may reach each aggregate from outside, by `component` name, for
+    /// Who may reach each aggregate from outside, by the aggregate, for
     /// every edge in front of the application to ask ([`App::exposure`]):
     /// nobody, until given.
     pub fn exposed(mut self, exposure: Exposure) -> AppBuilder<R> {

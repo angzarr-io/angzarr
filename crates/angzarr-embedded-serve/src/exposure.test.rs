@@ -20,7 +20,7 @@ use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore, StreamRef, Time, Un
 use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_embedded::Any;
-use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{config, App, AppBuilder, Host, TokioSpawn, TokioTime};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService as _;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService as _;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService as _;
@@ -32,7 +32,7 @@ use tokio::sync::watch;
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::{Code, Request, Status};
 
-use crate::served::tests::{command, fact, served, tables, TableApp, SUMMARY};
+use crate::served::tests::{command, fact, register, served, tables, TableApp, SUMMARY};
 use crate::ServedApp;
 
 /// Exposed to the network, to this machine, to nobody; one nobody ever
@@ -211,14 +211,20 @@ async fn subject(allowlist: Allowlist) -> Subject {
     let app = App::builder(
         Arc::new(store.clone()),
         tables(&[PUBLIC, INSIDE, HIDDEN]),
-        angzarr_embedded_host::TokioTime::new(),
-    )
-    .spawn_on(Arc::new(TokioSpawn::current()))
-    .exposed(exposure())
-    .start()
-    .await
-    .expect("the app starts");
-    let app = Arc::new(app);
+        TokioTime::new(),
+    );
+    subject_of(app.exposed(exposure()), store, allowlist).await
+}
+
+/// The application that `app` starts on `store`, its edge behind a gate that
+/// allows `allowlist`, as [`subject`]'s.
+async fn subject_of(
+    app: AppBuilder<Arc<MemoryStore>>,
+    store: MemoryStore,
+    allowlist: Allowlist,
+) -> Subject {
+    let app = app.spawn_on(Arc::new(TokioSpawn::current())).start().await;
+    let app = Arc::new(app.expect("the app starts"));
     let mut samples = Samples::starting_at(1_600_000_000);
     for aggregate in [PUBLIC, INSIDE, HIDDEN] {
         let mut book = command(1, "test.table.v1.Seat");
@@ -488,6 +494,41 @@ async fn every_edge_answers_the_table() {
                 answer == NotThere || !matches!(seen, Seen::Failed(..)),
                 "{row}: {seen:?}"
             );
+        }
+    }
+}
+
+/// Why: a host writes an entry for a component, and a caller names an aggregate.
+/// Here each component is named like an aggregate that another owns, one that is
+/// to be reached otherwise, so an entry taken for the aggregate it is named like
+/// opens a hidden one to the network. Every call and every listing reaches what
+/// the entries of the owners say, and no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_configured_component_opens_the_aggregate_it_owns() {
+    let text = config::stamped(&format!(
+        "component:\n\
+         - {{name: {HIDDEN}, kind: aggregate, language: rust, expose: ip}}\n\
+         - {{name: {PUBLIC}, kind: aggregate, language: rust, expose: loopback}}\n\
+         - {{name: {INSIDE}, kind: aggregate, language: rust, expose: none}}\n\
+         - {{name: {SUMMARY}, kind: projector, language: rust}}\n"
+    ));
+    let config = config::parse(&text, "angzarr.yaml").expect("a config");
+    let owners = [(HIDDEN, PUBLIC), (PUBLIC, INSIDE), (INSIDE, HIDDEN)];
+    let languages = config::Languages::builtin();
+    let app = App::from_config(&config, &languages, Host::none(), |registry| {
+        register(registry, &owners)
+    });
+    let store = MemoryStore::new();
+    let app = (app.await.expect("it is as its config says"))
+        .stores(Arc::new(store.clone()), TokioTime::new());
+    let subject = subject_of(app, store, everything()).await;
+    for call in CALLS {
+        let not_there = subject.ask(call, NOBODY, Arrival::Ip).await;
+        for (aggregate, arrival, admitted, _) in TABLE {
+            let seen = subject.ask(call, aggregate, arrival).await;
+            let there = admitted && aggregate != ABSENT;
+            let row = format!("{call:?} of {aggregate} from {arrival:?}: {seen:?}");
+            assert_eq!(seen != not_there, there, "{row}");
         }
     }
 }

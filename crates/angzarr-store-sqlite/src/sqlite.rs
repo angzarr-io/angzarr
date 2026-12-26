@@ -654,7 +654,7 @@ pub(crate) async fn empty(conn: &mut SqliteConnection) -> Result<bool, StoreErro
 /// once if any connection holds a lock, so after such a failure `BEGIN
 /// EXCLUSIVE` waits (the busy timeout) until none does, lets go, and the
 /// move is tried again. It cannot run inside a transaction, so it runs
-/// before migrating, tried `attempts` times. A file system that cannot
+/// before or after migrating, tried `attempts` times. A file system that cannot
 /// hold WAL's shared memory leaves the file in its rollback journal, where
 /// the store still works and a reader waits only on a writer's commit.
 pub(crate) async fn into_wal(
