@@ -227,7 +227,7 @@ struct Following {
     channel: Channel,
     edge_spawner: Arc<support::Counting>,
     server_spawner: Arc<support::Counting>,
-    _running: Running,
+    running: Running,
     _dir: TestDir,
 }
 
@@ -269,7 +269,7 @@ where
         channel,
         edge_spawner,
         server_spawner,
-        _running: running,
+        running,
         _dir: dir,
     }
 }
@@ -681,6 +681,30 @@ async fn a_stream_taken_from_its_subscriber_is_sent_no_more() {
         BTreeMap::from([(2, vec![1])])
     );
     assert_eq!(served.tokens.denied(), Vec::<String>::new(), "a filter");
+}
+
+/// Why (C-2272): a subscription never ends of itself, so a stop that waited for one
+/// would never end, and one that only dropped it would leave its subscriber to
+/// guess. Each is told that the server stops, under the key a call then gets, and
+/// may subscribe again elsewhere.
+#[tokio::test]
+async fn a_stop_ends_every_subscription_and_tells_why() {
+    let served = serve("sub-stopped", pushed()).await;
+    let mut streams = served.subscribe(WRITER, every_stream()).await.unwrap();
+    let mut one = served.subscribe(WRITER, to(1)).await.unwrap();
+    served.write(1, 1, "seen").await;
+    assert_eq!(sequences(&mut one, 1).await, vec![0]);
+    assert_eq!(sequences(&mut streams, 1).await, vec![0]);
+    let stopping = tokio::spawn(served.running.shutdown());
+    for books in [&mut streams, &mut one] {
+        let told = ended_with(books).await;
+        assert_eq!(told.code(), Code::Unavailable);
+        assert_eq!(reason(&told), "ANGZARR_REASON_COMPONENT_STOPPED");
+        assert_eq!(from_status(&told).args["component"], AGGREGATE);
+    }
+    let stopped = tokio::time::timeout(PATIENCE, stopping).await;
+    let stopped = stopped.expect("the stop waits for no subscription");
+    stopped.unwrap().expect("stops");
 }
 
 /// Why (decision 14.143): a caller that named a stream is told when it may
