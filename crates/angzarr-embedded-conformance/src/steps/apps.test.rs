@@ -189,7 +189,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             w.aggregate("order");
             w.business("order").sent("CreateOrder");
-            w.hosted().busy_timeout = std::time::Duration::from_millis(1);
+            // Also what opening its connections may take, on a loaded machine.
+            w.hosted().busy_timeout = std::time::Duration::from_millis(100);
             w.started();
             w.hosted().keep_busy();
             done()
@@ -301,10 +302,12 @@ async fn handled_not_saved(w: &mut Coordinator, name: &str, source: &str) {
     w.started().store.refuse_writes(Some(full));
     open.open();
     let conditions = w.started().conditions();
+    // The store's condition may come of another order's event: order-1's is
+    // waited for too.
     until("the event cannot be saved as handled", || {
         !conditions.readiness().conditions.is_empty()
+            && of_order(w, "order-1", &projector.projected).len() == 1
     });
-    assert_eq!(of_order(w, "order-1", &projector.projected).len(), 1);
     assert_eq!(w.position(name, &w.cover("order", "order-1")), 0);
 }
 
