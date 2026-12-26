@@ -6,6 +6,7 @@ use angzarr_embedded::{Any, Timestamp, pack};
 
 use super::*;
 use crate::domain::AlarmCancelled;
+use crate::wire::alarm_delivery_policy::Follows;
 
 const AT: Timestamp = Timestamp {
     seconds: 900,
@@ -82,4 +83,21 @@ fn an_undecodable_event_is_a_failure() {
     let ctx = PolicyContext::new(EventRef::default(), Uuid::default(), AT);
     let answered = Delivery.on_event(&Received::packed(&broken), &ctx);
     assert!(answered.is_err());
+}
+
+/// Why: Delivery is written by hand, so what it answers is held to what the
+/// specification declares that it follows. An event added there stops this from
+/// compiling; one that Delivery does not answer would be passed over in silence.
+#[test]
+fn every_event_that_its_declaration_follows_is_answered() {
+    let fired = AlarmFired {
+        target: cover("order", 2),
+        alarm_id: "payment".to_string(),
+        at: AT,
+    };
+    let declared = Follows {
+        alarm_fired: Some(fired.into()),
+    };
+    let followed = declared.alarm_fired.as_ref().map(pack).expect("an event");
+    assert!(answered(&followed).is_some());
 }

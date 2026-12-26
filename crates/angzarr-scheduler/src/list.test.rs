@@ -8,6 +8,7 @@ use angzarr_store_sqlite::sqlx::sqlite::SqliteConnectOptions;
 use test_dir::TestDir;
 
 use super::*;
+use crate::wire;
 
 const PAYMENT: &str = "payment";
 const REMINDER: &str = "reminder";
@@ -243,4 +244,36 @@ async fn a_table_that_cannot_be_written_fails_under_its_code() {
         .err()
         .expect("a closed pool");
     assert!(matches!(&refused, SchedulerError::List { list, .. } if list == LIST));
+}
+
+/// Why: the list is written by hand, so what it keeps is held to what the
+/// specification declares that it follows. An event added there stops this from
+/// compiling; one that the list passes over would leave a row that is wrong.
+#[test]
+fn every_event_that_its_declaration_follows_changes_the_list() {
+    let armed = wire::AlarmArmed {
+        target: Some(cover("order", 0x11)),
+        alarm_id: PAYMENT.to_string(),
+        at: Some(at(900)),
+    };
+    let declared = wire::alarm_list_projector::Follows {
+        alarm_fired: Some(wire::AlarmFired {
+            target: armed.target.clone(),
+            alarm_id: PAYMENT.to_string(),
+            at: armed.at,
+        }),
+        alarm_cancelled: Some(wire::AlarmCancelled {
+            alarm_id: PAYMENT.to_string(),
+        }),
+        alarm_armed: Some(armed),
+    };
+    let followed = [
+        declared.alarm_armed.as_ref().map(pack),
+        declared.alarm_fired.as_ref().map(pack),
+        declared.alarm_cancelled.as_ref().map(pack),
+    ];
+    for event in followed.into_iter().flatten() {
+        let change = changes(&Received::packed(&event)).expect("it decodes");
+        assert!(change.is_some(), "{}", event.type_url);
+    }
 }
