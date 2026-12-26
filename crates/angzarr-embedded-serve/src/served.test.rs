@@ -112,10 +112,10 @@ impl Summary {
     }
 }
 
-/// The table's descriptor, as an aggregate named `aggregate`.
+/// The table's descriptor, as the aggregate and the component `aggregate`.
 pub(crate) fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
-        name: "Table".to_string(),
+        name: aggregate.to_string(),
         rules_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: aggregate.to_string(),
