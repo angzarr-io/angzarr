@@ -356,6 +356,26 @@ fn a_fact_goes_under_its_senders_name_for_it_or_none() {
     }
 }
 
+/// Why: an empty name is one that its sender forgot to fill in. Read as none, a
+/// fact would be known by its marked parts, and its sender not told that the name
+/// was lost.
+#[test]
+fn a_fact_under_an_empty_name_is_refused_before_anything_is_sent() {
+    let (shop, coordinator) = client(None);
+    let call = shop.call().to(ShopRoot::of(id(9)));
+    let empty = block_on_ready(call.fact::<_, Bought>(buy(), Some(""), LIMIT));
+    let (code, key, args, recovery) = told(&empty.unwrap_err());
+    assert_eq!(
+        (code, &*key),
+        (
+            Code::InvalidArgument,
+            "angzarr-embedded-malformed-empty-external-id"
+        )
+    );
+    assert_eq!((args, recovery), (Vec::new(), Recovery::Business));
+    assert!(coordinator.given.lock().unwrap().is_empty());
+}
+
 /// Why: as for a command, a fact's sender may wait for a handler.
 #[test]
 fn a_fact_waits_for_the_handlers_named() {

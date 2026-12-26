@@ -50,17 +50,23 @@ test-dir.workspace = true
 # The messages of the components written in Rust (src/steps/objects.test.rs), as
 # an application that writes its own has them.
 prost.workspace = true
+# The descriptors of an application's own messages, which an export reads its
+# payloads by (C-1210), as an application hands them over.
+prost-types.workspace = true
 # An import that is refused (C-1816).
 angzarr-store-transfer = { path = "../angzarr-store-transfer" }
 # Another writer of that file, holding its write lock (C-1189): a connection
 # of its own, which angzarr-store-sqlite gives no way to leave mid-write. At
-# that store's version and features.
-sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio"] }
+# that store's version and features. `migrate`: the store of an earlier release
+# is made by the migrations that it had (src/steps/earlier_release.test.rs).
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
 # `macros`: the clock a test moves (angzarr-embedded-host's clock.test.rs)
 # selects between its own time and tokio's.
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 # `transport`: what reaches a scenario's App over a connection.
 tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"] }
+# The log of a scenario's App, on each thread of the runtime that serves it.
+tracing.workspace = true
 # A health check, asked as a platform's probe asks it (C-1185).
 tonic-health = "0.14"
 # The channel of a scenario's App over a connection that was opened to it

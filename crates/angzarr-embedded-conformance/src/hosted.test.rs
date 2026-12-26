@@ -19,9 +19,9 @@
 
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -32,7 +32,9 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::v1::{Cover, EventPage};
 use angzarr_embedded::Backoff;
-use angzarr_embedded::{Answer, Failure, Input, OnRetryable, Registry, Spawn, Time, Timestamp};
+use angzarr_embedded::{
+    Answer, Failure, Input, OnRetryable, Registry, Spawn, Time, Timestamp, UnixTime,
+};
 use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
@@ -40,28 +42,36 @@ use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, StreamCatchUp};
 use angzarr_store_sqlite::{connect, SqliteStore};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::ConnectOptions as _;
+use sqlx::{ConnectOptions as _, Connection as _};
 use test_dir::TestDir;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
+use crate::tests::policy::locked;
 use crate::tests::processed::Midway;
 use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
-    "C-0569", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0880", "C-1120", "C-1124",
-    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1494#3", "C-1504",
-    "C-1531", "C-1538", "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104",
-    "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251",
-    "C-2264", "C-2300", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308",
+    "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
+    "C-0808", "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965", "C-1120",
+    "C-1124", "C-1125", "C-1185", "C-1188", "C-1189", "C-1190", "C-1191", "C-1193", "C-1199",
+    "C-1210", "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1494#3", "C-1503", "C-1504",
+    "C-1530", "C-1531", "C-1538", "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803",
+    "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1812", "C-1816", "C-2101", "C-2102",
+    "C-2103#1", "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113",
+    "C-2120", "C-2123", "C-2251", "C-2264", "C-2268", "C-2269", "C-2294", "C-2300", "C-2301",
+    "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
 /// that never does what it is waited for, never the way a scenario passes.
 pub(crate) const SAFETY_NET: Duration = Duration::from_secs(20);
+
+/// The name of the comparison that a write hangs at.
+const HANGS: &str = "hangs";
 
 /// What the clock reads as a scenario begins, since the epoch.
 const NOW: Duration = Duration::from_secs(1_700_000_000);
@@ -77,13 +87,22 @@ pub(crate) struct Hosted {
     outside: Runtime,
     /// Another writer's connection, its write begun and not ended.
     busy: Option<SqliteConnection>,
+    /// Another reader's connection, its read begun and not ended.
+    reader: Option<SqliteConnection>,
     pub(crate) clock: Arc<ManualClock>,
+    /// Every wait that the App asks of it.
+    pub(crate) slept: Arc<Mutex<Vec<Duration>>>,
     /// Whether a call is followed by a wait until the handlers have done all
     /// that it led to: not where a Given has one hang or a store refuse.
     pub(crate) settles: bool,
     /// Whether the App's store refuses a write at once while another writer
     /// has the file, in place of waiting for its turn.
     pub(crate) refuses_busy: bool,
+    /// Where a write of the App's hangs with the store in its hands, if a Given
+    /// has it do so ([`Hosted::hangs_midway`]).
+    pub(crate) write_hangs: Option<Arc<Hold>>,
+    /// Whether a step has the App's store refuse every write.
+    pub(crate) refuses_writes: bool,
     /// How many calls the App lets into an aggregate at once, if a Given says.
     pub(crate) room: Option<NonZeroUsize>,
     /// How long business logic may take, if a Given says, and one component by
@@ -97,11 +116,14 @@ pub(crate) struct Hosted {
     pub(crate) overtakes: Option<(String, Arc<Midway>)>,
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
+    /// The delays between the tries of what waits for the store, if a Given
+    /// says.
+    pub(crate) retry_on: Option<Backoff>,
     /// Whether the App contains the scheduler (angzarr-scheduler), its list in
     /// the file.
     pub(crate) scheduled: bool,
     file: PathBuf,
-    _dir: TestDir,
+    dir: TestDir,
 }
 
 /// One run of it, from a start to its stop or crash.
@@ -124,6 +146,31 @@ struct Tasks {
     logged: Logged,
     halted: Arc<AtomicBool>,
     living: Arc<AtomicUsize>,
+}
+
+/// The scenario's time, handed to the App, and what it is asked to wait.
+struct Slept {
+    clock: Arc<ManualClock>,
+    asked: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Time for Slept {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        locked(&self.asked).push(after);
+        Time::sleep(&*self.clock, after)
+    }
+
+    fn now(&self) -> UnixTime {
+        Time::now(&*self.clock)
+    }
+
+    fn steady(&self) -> Duration {
+        Time::steady(&*self.clock)
+    }
+
+    fn draw(&self) -> f64 {
+        Time::draw(&*self.clock)
+    }
 }
 
 /// A task that has not ended.
@@ -186,10 +233,16 @@ impl Publishes for Overtaken {
     }
 }
 
-/// A runtime of `workers` threads.
-fn runtime(workers: usize) -> Runtime {
+/// A runtime of `workers` threads, whose every task logs to `logged`, if it is
+/// said: what serves a connection starts tasks of its own.
+pub(crate) fn runtime(workers: usize, logged: Option<&Logged>) -> Runtime {
+    let dispatch = logged.map(Logged::dispatch);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        .on_thread_start(move || {
+            // For as long as the thread lives.
+            std::mem::forget(dispatch.as_ref().map(tracing::dispatcher::set_default));
+        })
         .enable_all()
         .build()
         .expect("a runtime")
@@ -207,8 +260,13 @@ async fn schedule(registry: &mut Registry, file: &std::path::Path) {
 /// The store on `file`, over connections of its own. If it `refuses_busy`, its
 /// connections say so to SQLite alone: `Settings::busy_timeout` is also how long
 /// an open and a call wait for a connection, which has nothing to do with
-/// another writer.
-async fn store_on(file: &std::path::Path, refuses_busy: bool) -> SqliteStore {
+/// another writer. A comparison that a write makes by [`HANGS`] is where it
+/// `hangs`.
+async fn store_on(
+    file: &std::path::Path,
+    refuses_busy: bool,
+    hangs: Option<Arc<Hold>>,
+) -> SqliteStore {
     let mut settings = connect::Settings {
         connections: 2,
         readers: 1,
@@ -216,6 +274,13 @@ async fn store_on(file: &std::path::Path, refuses_busy: bool) -> SqliteStore {
     };
     if refuses_busy {
         settings.options = settings.options.pragma("busy_timeout", "0");
+    }
+    if let Some(hold) = hangs {
+        let compared = move |_: &str, _: &str| {
+            hold.block();
+            std::cmp::Ordering::Equal
+        };
+        settings.options = settings.options.collation(HANGS, compared);
     }
     let connections = connect::to_write(file, &settings).await;
     SqliteStore::over(connections.expect("the store's file opens"))
@@ -240,12 +305,38 @@ pub(crate) fn until_passing(clock: &ManualClock, what: &str, mut holds: impl FnM
     });
 }
 
+/// A second process that shares the store of the first: connections of its own
+/// to the file, of which the first hears nothing.
+pub(crate) struct Beside {
+    pub(crate) store: SqliteStore,
+    runtime: Runtime,
+}
+
+impl Beside {
+    /// One beside the App of `hosted`.
+    pub(crate) fn of(hosted: &Hosted) -> Beside {
+        Beside::on(&hosted.file)
+    }
+
+    /// One on `file`.
+    pub(crate) fn on(file: &Path) -> Beside {
+        let runtime = runtime(1, None);
+        let store = runtime.block_on(store_on(file, false, None));
+        Beside { store, runtime }
+    }
+
+    /// `work`, by the second process, to its end.
+    pub(crate) fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
+        self.runtime.block_on(work)
+    }
+}
+
 impl Hosted {
     pub(crate) fn new() -> Hosted {
         let dir = TestDir::new("angzarr-conformance-app");
         let file = dir.path().join("store.db");
-        let outside = runtime(1);
-        let seen = outside.block_on(store_on(&file, false));
+        let outside = runtime(1, None);
+        let seen = outside.block_on(store_on(&file, false, None));
         let clock = ManualClock::new();
         clock.set_ahead(NOW);
         // Something always sleeps on the clock, so a step moves it whether or
@@ -257,9 +348,14 @@ impl Hosted {
             seen,
             outside,
             busy: None,
+            reader: None,
             clock,
+            slept: Arc::default(),
             settles: true,
             refuses_busy: false,
+            write_hangs: None,
+            refuses_writes: false,
+            retry_on: None,
             room: None,
             logic_within: None,
             component_within: None,
@@ -268,7 +364,7 @@ impl Hosted {
             next_hangs: None,
             scheduled: false,
             file,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -278,6 +374,22 @@ impl Hosted {
         F: Future<Output = T> + 's,
     {
         self.outside.block_on(asked(&self.seen))
+    }
+
+    /// The file `name` beside the App's.
+    pub(crate) fn beside(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// The App, which has not started, is on `file` from here on, which the
+    /// scenario opens as an application does.
+    pub(crate) fn moves_to(&mut self, file: PathBuf) {
+        assert!(self.running.is_none(), "it has not started");
+        self.outside.block_on(async {
+            self.seen.close().await.expect("closed");
+            self.seen = store_on(&file, false, None).await;
+        });
+        self.file = file;
     }
 
     /// `work`, on the scenario's own runtime, to its end.
@@ -307,6 +419,87 @@ impl Hosted {
             begun.expect("no other write runs");
             writer
         }));
+    }
+
+    /// The file of the App's store.
+    pub(crate) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// `statement`, run on the file by another process.
+    fn runs(&self, statement: String) {
+        let options = SqliteConnectOptions::new().filename(&self.file);
+        self.outside.block_on(async {
+            let mut other = options.connect().await.expect("the file opens");
+            let run = sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+                .execute(&mut other)
+                .await;
+            run.expect("the statement runs");
+        });
+    }
+
+    /// The store fails at the event at `sequence` of any stream, with the rows
+    /// that the same statement put before it still there, until it is undone
+    /// ([`Hosted::fails_no_more`]).
+    pub(crate) fn fails_at_sequence(&self, sequence: u64) {
+        self.fails_midway(&format!(
+            "BEFORE INSERT ON events WHEN NEW.sequence = {sequence}"
+        ));
+    }
+
+    /// The store fails at `moment` of a write, as SQL words a trigger's, with
+    /// what the write did before it still there, until it is undone.
+    pub(crate) fn fails_midway(&self, moment: &str) {
+        self.runs(format!(
+            "CREATE TRIGGER fails_midway {moment} BEGIN SELECT RAISE(FAIL, 'midway'); END"
+        ));
+    }
+
+    /// The App's next write of an event hangs with the store in its hands
+    /// ([`Hosted::write_hangs`]).
+    pub(crate) fn hangs_midway(&self) {
+        self.runs(format!(
+            "CREATE TRIGGER hangs_midway BEFORE INSERT ON events \
+             WHEN CAST(NEW.sequence AS TEXT) = 'none' COLLATE {HANGS} \
+             BEGIN SELECT 1; END"
+        ));
+    }
+
+    /// The store takes every write whole again.
+    pub(crate) fn fails_no_more(&self) {
+        self.runs("DROP TRIGGER fails_midway".to_string());
+    }
+
+    /// A backup copy of the file, beside it.
+    pub(crate) fn backed_up(&self) -> PathBuf {
+        let copy = self.file.with_file_name("backup.db");
+        self.runs(format!("VACUUM INTO '{}'", copy.display()));
+        copy
+    }
+
+    /// Another process begins a read of the file, and does not end it.
+    pub(crate) fn is_read_beside(&mut self) {
+        let options = SqliteConnectOptions::new().filename(&self.file);
+        self.reader = Some(self.outside.block_on(async {
+            let mut reader = options.connect().await.expect("the file opens");
+            // The read fixes its moment: a transaction alone does not.
+            let begun = sqlx::raw_sql("BEGIN; SELECT count(*) FROM events");
+            begun.execute(&mut reader).await.expect("it reads");
+            reader
+        }));
+    }
+
+    /// Every connection to the file is closed: the App's, whose process ends,
+    /// the other reader's and the scenario's.
+    pub(crate) fn closes(&mut self) {
+        self.crash();
+        let reader = self.reader.take();
+        self.outside.block_on(async {
+            if let Some(reader) = reader {
+                reader.close().await.expect("closed");
+            }
+            self.seen.close().await.expect("closed");
+        });
     }
 
     /// A newer release opens the file, which brings it up to date, and closes
@@ -343,6 +536,11 @@ impl Hosted {
         }
     }
 
+    /// Whether the App runs.
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// The process ends with no stop: every task is dropped where it is, and
     /// every connection with it.
     pub(crate) fn crash(&mut self) {
@@ -352,6 +550,9 @@ impl Hosted {
     /// Whether the run, if there is one, ended as at a [`Hosted::crash`].
     fn ends(&mut self) -> bool {
         self.settles = true;
+        // A connection that a task still held goes back to its pool as the task
+        // is dropped, which a runtime does.
+        let _entered = self.outside.enter();
         self.running.take().is_none_or(|running| {
             running.halted.store(true, Ordering::SeqCst);
             ends(running.runtime)
@@ -377,6 +578,12 @@ pub(crate) struct Stopping {
 }
 
 impl Stopping {
+    /// `work` on the runtime of what stops, to its end.
+    pub(crate) fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
+        let net = async { tokio::time::timeout(SAFETY_NET, work).await };
+        (self.runtime.block_on(net)).unwrap_or_else(|_| panic!("never ended"))
+    }
+
     /// Whether it ends with no more time passing on the clock, and what `then`
     /// answers at that moment, before the process ends too, which would end
     /// whatever the stop left running.
@@ -527,12 +734,17 @@ impl Coordinator {
         let logged = self.logged.clone();
         let snapshots = self.snapshots.clone();
         let hosted = self.hosted();
-        let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy));
+        let hangs = hosted.write_hangs.clone();
+        let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy, hangs));
         let store = Arc::new(FaultyStore::new(opened));
         if hosted.scheduled {
             runtime.block_on(schedule(&mut registry, &hosted.file));
         }
-        let builder = App::builder(Arc::clone(&store), registry, Arc::clone(&hosted.clock))
+        let time = Slept {
+            clock: Arc::clone(&hosted.clock),
+            asked: Arc::clone(&hosted.slept),
+        };
+        let builder = App::builder(Arc::clone(&store), registry, time)
             .on_retryable(retry)
             .exposed(exposure)
             .spawn_on(Arc::new(Tasks {
@@ -547,6 +759,10 @@ impl Coordinator {
             });
         let builder = match snapshots {
             Some(policy) => builder.snapshot_policy(policy),
+            None => builder,
+        };
+        let builder = match hosted.retry_on {
+            Some(delays) => builder.retry_on(delays),
             None => builder,
         };
         let builder = match hosted.room {
@@ -578,7 +794,7 @@ impl Coordinator {
     where
         F: Future<Output = T>,
     {
-        let runtime = runtime(1);
+        let runtime = runtime(1, None);
         let (builder, _store) = self.built(&runtime, &Arc::default(), &Arc::default());
         runtime.block_on(asked(builder.runtime_conditions()))
     }
@@ -586,7 +802,7 @@ impl Coordinator {
     /// The App, started if it does not run.
     pub(crate) fn started(&mut self) -> &Running {
         if self.hosted().running.is_none() {
-            let runtime = runtime(2);
+            let runtime = runtime(2, Some(&self.logged));
             let halted = Arc::<AtomicBool>::default();
             let living = Arc::<AtomicUsize>::default();
             let (builder, store) = self.built(&runtime, &halted, &living);
@@ -605,7 +821,7 @@ impl Coordinator {
 
     /// Why the App, its start asked for, does not start.
     pub(crate) fn refused_start(&mut self) -> HostError {
-        let runtime = runtime(2);
+        let runtime = runtime(2, None);
         let (builder, _store) = self.built(&runtime, &Arc::default(), &Arc::default());
         let started = runtime.block_on(builder.start());
         started.err().expect("the start fails")
@@ -652,6 +868,31 @@ impl Coordinator {
         let answer = running.block_on("the call", logged.during(call));
         self.handled.push((input, answer));
         self.settled();
+    }
+
+    /// `input` sent to the App through HandleSync or RecordSync naming
+    /// `projectors`, and kept with its answer, its results apart.
+    pub(crate) fn synced_on_app(&mut self, input: Input, projectors: &[String]) {
+        let logged = self.logged.clone();
+        let running = self.started();
+        let app = &running.app;
+        let call = async {
+            match input.clone() {
+                Input::Command(book) => app.handle_sync(book, projectors).await,
+                Input::Fact(book) => {
+                    (app.record_sync(book, projectors).await).map(Answer::Accepted)
+                }
+            }
+        };
+        let answer = match running.block_on("the call", logged.during(call)) {
+            Ok(Answer::Accepted(synced)) => {
+                self.results = synced.results;
+                Ok(Answer::Accepted(synced.handled))
+            }
+            Ok(Answer::Refused(refused)) => Ok(Answer::Refused(refused)),
+            Err(failure) => Err(failure),
+        };
+        self.handled.push((input, answer));
     }
 
     /// Every handler has done what it was told of, unless one hangs or is

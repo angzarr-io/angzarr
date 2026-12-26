@@ -459,9 +459,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     when(
-        r#"^(a client|a policy|a carrier) sends (an? [A-Z]\w+ (?:command|fact)(?: that states no sequence)?) to (order "[\w-]+"|a new order)$"#,
+        r#"^(a client|a policy|a carrier) sends (an? [A-Z]\w+ (?:command|fact)(?: that states no sequence)?) to (order "[\w-]+"|a new order(?: that follows one that was deleted)?)$"#,
         |w, c| {
             Box::pin(async move {
+                if c.text(2).ends_with("deleted") {
+                    let gone = w.cover("order", "order-gone");
+                    w.write(&gone, &["OrderCreated"]);
+                    crate::tests::deletes::deletes(w, &gone).await;
+                }
                 let cover = stream(w, c.text(2));
                 w.speak_of_stream(cover.clone());
                 let words = format!("{}'s {}", c.text(0), c.text(1));
@@ -586,7 +591,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^a client sends (an AddItem command that does not say who sent it, through Handle|a RecordShipmentDispatch fact that does not say where it came from, through Record|a command with no content|a command for the aggregate "\w+"|an? \w+ (?:command|fact), (?:unknown to "order"|as a (?:command|fact))|an AddLine command)$"#,
+        r#"^a client sends (an AddItem command that does not say who sent it, through Handle|a RecordShipmentDispatch fact that does not say where it came from, through Record|a command with no content|an AddItem command whose content does not decode|a command for the aggregate "\w+"|an? \w+ (?:command|fact), (?:unknown to "order"|as a (?:command|fact))|an AddLine command)$"#,
         |w, c| Box::pin(async move { sends_faulty(w, c.text(0)).await }),
     ),
     when(
@@ -769,7 +774,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the answer is accepted, with delivery (APPLIED), holding (an? .+)$",
+        r"^the answer is accepted, with delivery (APPLIED), holding (an? \w+ event.*)$",
         |w, c| {
             assert_eq!(w.answer().delivery(), Some(c.text(0)), "{:?}", w.answer());
             let (_, answer) = w.handled.last().expect("an answer");
@@ -983,6 +988,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                         use angzarr_embedded::v1::RootKind;
                         let inventory = w.business("inventory");
                         inventory.declare_root(name, 1, RootKind::NaturalKey);
+                        let reserved = Some(vec!["StockReserved".to_string()]);
+                        inventory.every(|answer| answer.events = reserved);
                         sends_keyed(w, &words, cover, field(sku.as_bytes())).await;
                     }
                     None => {
@@ -1307,13 +1314,13 @@ async fn sends_keyed(w: &mut Coordinator, words: &str, cover: Cover, key: Vec<u8
 
 /// A message holding `value` in its field 1, a string's, a message's or some
 /// bytes, as the wire has it.
-fn field(value: &[u8]) -> Vec<u8> {
+pub(crate) fn field(value: &[u8]) -> Vec<u8> {
     let len = u8::try_from(value.len()).expect("a short value");
     [&[0x0a, len], value].concat()
 }
 
 /// The "inventory" stream that the key `sku` names.
-fn keyed(sku: &str) -> Cover {
+pub(crate) fn keyed(sku: &str) -> Cover {
     Cover {
         aggregate: "inventory".to_string(),
         root: angzarr_embedded::ids::compute_root("inventory", sku).ok(),
@@ -1361,6 +1368,11 @@ async fn sends_faulty(w: &mut Coordinator, words: &str) {
                 page.provenance = None;
             }
         }
+    }
+    if words.ends_with("does not decode") {
+        // Business logic with a router of its own, which decodes for it.
+        crate::tests::objects::order_in_rust(w);
+        content(&mut message, b"\xff".to_vec());
     }
     sends(w, message).await;
 }
@@ -1437,7 +1449,10 @@ fn troubled(w: &mut Coordinator, trouble: Option<&str>) {
         w.sidecar("order").down = false;
     }
     let refuse = refuse.map(Into::into);
-    w.business("order").every(|answer| answer.refuse = refuse);
+    w.business("order").every(|answer| {
+        answer.refuse = refuse;
+        answer.crashes = false;
+    });
 }
 
 /// The projector `name`, following `aggregate`.
@@ -1509,6 +1524,9 @@ async fn both_answered(w: &mut Coordinator) {
 
 /// How often the business logic was asked about the message.
 fn asked(w: &mut Coordinator) -> usize {
+    if w.apps.objects.has_the_order() {
+        return w.apps.objects.asked_to_add();
+    }
     let message = w.said.message.clone().expect("a message");
     let name = aggregate(&message);
     match w.aggregates.contains_key(&name) {
@@ -1657,10 +1675,19 @@ fn names_args(w: &Coordinator, answer: &Answered, naming: &str) {
         let stream = crate::tests::streams::text(cover.expect("a cover"));
         assert_eq!(answer.arg("stream"), Some(stream.as_str()), "{answer:?}");
     }
-    let of = Regex::new(r#"(\w+) (?:"([^"]*)"|([A-Z]\w+))"#).unwrap();
+    if naming == "with no cause" {
+        assert_eq!(answer.arg("cause"), None, "{answer:?}");
+    }
+    if naming.ends_with(" and its type") {
+        let message = w.said.message.as_ref().and_then(Input::payload);
+        let sent = &message.expect("a payload").type_url;
+        assert_eq!(answer.arg("type_url"), Some(sent.as_str()), "{answer:?}");
+    }
+    let of = Regex::new(r#"([\w.]+) (?:"([^"]*)"|([A-Z]\w+))"#).unwrap();
     for arg in of.captures_iter(naming) {
         let name = match &arg[1] {
             "type" => "input_type",
+            "naming" if answer.arg("aggregate").is_none() => "component",
             "naming" => "aggregate",
             other => other,
         };

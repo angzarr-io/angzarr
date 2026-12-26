@@ -2,13 +2,17 @@
 //! answer, stamped on what the answer produced, and the rule by which a
 //! stored snapshot is offered with a delivery.
 
+use std::num::NonZeroU64;
+
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::v1::event_page;
-use angzarr_embedded::{log, SnapshotPolicy, StoreError};
+use angzarr_embedded::{log, Input, SnapshotPolicy, StoreError};
+use prost::Message as _;
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::built_here::BuiltHere;
+use crate::tests::built_here::{BuiltHere, OrderState};
+use crate::tests::policy::locked;
 use crate::tests::world::{root, Coordinator};
 
 /// The order stream `name`, from here on the one the scenario speaks of.
@@ -22,6 +26,21 @@ fn events_up_to(w: &mut Coordinator, cover: &angzarr_embedded::v1::Cover, last: 
     let head = w.pages(cover).len() as u64;
     let missing: Vec<&str> = (head..=last).map(|_| "ItemAdded").collect();
     w.write(cover, &missing);
+}
+
+/// `order` holding an event, and then an ItemAdded whose content does not
+/// decode, of an aggregate that builds its state here.
+pub(crate) fn holds_a_damaged_event(w: &mut Coordinator, order: &str) {
+    w.built_here = Some(BuiltHere::default());
+    w.aggregate("order").state_type = BuiltHere::state_type();
+    let cover = order_named(w, order);
+    events_up_to(w, &cover, 0);
+    let mut damaged = w.pages(&cover);
+    damaged[0].sequence = Some(angzarr_embedded::v1::Sequence::at(1));
+    if let Some(event_page::Body::Event(event)) = damaged[0].body.as_mut() {
+        event.value = b"\xff".as_slice().into();
+    }
+    w.append_pages(&cover, &damaged);
 }
 
 /// This module's steps, bound.
@@ -77,16 +96,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^order "([\w-]+)" holds an ItemAdded event whose content does not decode$"#,
         |w, c| {
-            w.built_here = Some(BuiltHere::default());
-            w.aggregate("order").state_type = BuiltHere::state_type();
-            let cover = order_named(w, c.text(0));
-            events_up_to(w, &cover, 0);
-            let mut damaged = w.pages(&cover);
-            damaged[0].sequence = Some(angzarr_embedded::v1::Sequence::at(1));
-            if let Some(event_page::Body::Event(event)) = damaged[0].body.as_mut() {
-                event.value = b"\xff".as_slice().into();
-            }
-            w.append_pages(&cover, &damaged);
+            holds_a_damaged_event(w, c.text(0));
             done()
         },
     ),
@@ -171,6 +181,59 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-0519
+    given(
+        r#"^a snapshot of order "([\w-]+)" is due with its next events, and its last event is at sequence (\d+)$"#,
+        |w, c| {
+            let last: u64 = c.arg(1);
+            w.built_here = Some(BuiltHere::recording_two());
+            // Not with those that it has.
+            w.snapshots = Some(SnapshotPolicy::every(
+                NonZeroU64::MIN.saturating_add(last + 1),
+            ));
+            events_at(w, c.arg(0), 0, last);
+            done()
+        },
+    ),
+    when(
+        r"^an? (\w+) (command|fact) records two events on it$",
+        |w, c| {
+            Box::pin(async move {
+                let order = w.order();
+                let input: Input = match c.text(1) {
+                    "command" => w.command(&order, c.text(0)).into(),
+                    _ => {
+                        w.business("order").declare_fact(c.text(0));
+                        w.fact(&order, c.text(0), "delivery-1").into()
+                    }
+                };
+                w.handle(input).await;
+                assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+            })
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" has a snapshot at sequence (\d+), holding the state that all its events give$"#,
+        |w, c| {
+            let cover = w.cover("order", c.text(0));
+            let stored = w.stored_snapshot(&cover).expect("a snapshot");
+            assert_eq!(stored.plain_sequence(), c.arg::<u64>(1));
+            let state = stored.state.expect("a state");
+            let state = OrderState::decode(&state.value[..]).expect("its state");
+            assert_eq!(state.events, w.pages(&cover).len() as u64);
+            done()
+        },
+    ),
+    then(
+        r#"^the snapshot names the state's type, (\w+), and rules version "([^"]+)"$"#,
+        |w, c| {
+            let stored = w.stored_snapshot(&w.order()).expect("a snapshot");
+            let state = stored.state.expect("a state");
+            assert_eq!(state.type_url, format!("/orders.v1.{}", c.text(0)));
+            assert_eq!(stored.rules_version, c.text(1));
+            done()
+        },
+    ),
     when(r"^an AddItem command records one event on it$", |w, _| {
         Box::pin(async move {
             let order = w.order();
@@ -218,6 +281,83 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
+    given(
+        r#"^the "order" business logic runs as two copies, at versions "([^"]+)" and "([^"]+)"$"#,
+        |w, c| {
+            w.apps.copies = Some([c.arg(0), c.arg(1)]);
+            done()
+        },
+    ),
+    when(
+        r#"^the first copy decides a command that records an ItemAdded and a ShippingQuoted event on order "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                copy_decides(w, 0, c.text(0), &["ItemAdded", "ShippingQuoted"]).await;
+            })
+        },
+    ),
+    when(
+        r"^the second copy then decides a command that records an ItemAdded event on it$",
+        |w, _| Box::pin(async move { copy_decides(w, 1, "order-1", &["ItemAdded"]).await }),
+    ),
+    then(
+        r#"^the first two events name version "([^"]+)", and the third "([^"]+)"$"#,
+        |w, c| {
+            let pages = w.pages(&w.order());
+            let metas = pages.iter().map(|page| page.meta.clone().expect("a meta"));
+            let versions: Vec<_> = metas.map(|meta| meta.rules_version).collect();
+            assert_eq!(versions, [c.text(0), c.text(0), c.text(1)]);
+            done()
+        },
+    ),
+    // C-0204
+    given(
+        r"^the store fails while it records the second of a command's three events$",
+        |w, _| {
+            w.caught.inline = true;
+            let types = ["ItemAdded", "ShippingQuoted"];
+            let order = w.business("order");
+            order.sent("AddItem");
+            order.declare_emits("AddItem", &types);
+            w.started();
+            w.hosted().fails_at_sequence(4);
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends that command to order "([\w-]+)" through Handle$"#,
+        |w, c| {
+            Box::pin(async move {
+                let three = ["ItemAdded", "ItemAdded", "ShippingQuoted"];
+                let order = w.business("order");
+                order.every(|answer| answer.events = Some(three.map(str::to_string).to_vec()));
+                let cover = w.cover("order", c.text(0));
+                let book = w.command(&cover, "AddItem");
+                w.handle(book).await;
+            })
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" holds the same 3 events, and no handler is ever given one of the command's$"#,
+        |w, c| {
+            let cover = w.cover("order", c.text(0));
+            assert_eq!(sequences(&w.pages(&cover)), [0, 1, 2]);
+            // Nor once each is asked for all that it is behind on.
+            for name in ["OrderSummary", "OrderAudit"] {
+                w.started().caught_up(name);
+                let books = locked(&w.projectors[name].books).clone();
+                let handed = books.iter().flat_map(|book| sequences(&book.pages));
+                assert_eq!(handed.collect::<Vec<_>>(), [0, 1, 2], "{name}");
+            }
+            let policy = "OrderFulfillment";
+            w.started().caught_up(policy);
+            let script = w.policies.iter().find(|def| def.name == policy);
+            let sources = locked(&script.expect("the policy").script).sources.clone();
+            let handed = sources.iter().flat_map(|book| sequences(&book.pages));
+            assert_eq!(handed.collect::<Vec<_>>(), [0, 1, 2], "{policy}");
+            done()
+        },
+    ),
     when(
         r#"^the coordinator delivers (?:an|the next) AddItem command for order "([\w-]+)"$"#,
         |w, c| Box::pin(async move { delivers_add_item(w, c.arg(0)).await }),
@@ -230,6 +370,26 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
 ];
+
+/// The copy of the order's business logic numbered `copy` decides a command, on
+/// order `order`, that records `events`.
+async fn copy_decides(w: &mut Coordinator, copy: usize, order: &str, events: &[&str]) {
+    let versions = w.apps.copies.clone().expect("two copies");
+    w.registered_at("order", &versions[copy]);
+    let events = events.iter().map(|event| event.to_string()).collect();
+    (w.business("order")).every(|answer| answer.events = Some(events));
+    let cover = w.cover("order", order);
+    let book = w.command(&cover, "AddItem");
+    w.handle(book).await;
+    assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+}
+
+/// The sequence of each of `pages`.
+fn sequences(pages: &[angzarr_embedded::v1::EventPage]) -> Vec<u64> {
+    let each = pages.iter();
+    each.map(angzarr_embedded::v1::EventPage::plain_sequence)
+        .collect()
+}
 
 fn registered_with(w: &mut Coordinator, aggregate: String, state_type: String, version: String) {
     w.aggregate(&aggregate).state_type = state_type;

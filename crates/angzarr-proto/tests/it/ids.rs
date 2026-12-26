@@ -133,8 +133,8 @@ fn an_external_facts_id_is_uuidv5_of_external_id_in_its_own_namespace() {
 /// Why (C-1720, identity-and-streams.md §3.3): every coordinator, whatever it is
 /// written in, must derive one id from the same fact, or a repeat that reaches
 /// another release is recorded twice. The values are the encoding's own, worked
-/// out apart from this code. A field of each wire type; a repeated field's
-/// values; an unmarked field and one that is not set count for nothing.
+/// out apart from this code. A field of each wire type; an unmarked field and one
+/// that is not set count for nothing.
 #[test]
 fn a_fact_without_an_external_id_has_the_id_its_marked_fields_make() {
     let root: Uuid = "01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f".parse().unwrap();
@@ -149,14 +149,75 @@ fn a_fact_without_an_external_id_has_the_id_its_marked_fields_make() {
     assert_eq!(id(&seen, &[1, 2, 7]), north_3, "a field that is not set");
     let north = Some("2f0536ad-d8db-54f8-b025-916ee83b683d".to_string());
     assert_eq!(id(&seen, &[1]), north);
-    // A fixed64 of 1, a fixed32 of 2, and the strings "ab" and "c".
+    // A fixed64 of 1, a fixed32 of 2, and the string "ab".
     let mut fixed = vec![0x21, 1, 0, 0, 0, 0, 0, 0, 0, 0x2d, 2, 0, 0, 0];
-    fixed.extend([0x32, 2, b'a', b'b', 0x32, 1, b'c']);
-    let of_each = Some("f7d347dd-23cc-5f0c-b861-5f462b669afe".to_string());
+    fixed.extend([0x32, 2, b'a', b'b']);
+    let of_each = Some("ed8e9cd0-81a4-5116-bcce-2f7510c2e75a".to_string());
     assert_eq!(id(&fixed, &[4, 5, 6]), of_each);
     assert_eq!(id(&seen, &[]), None, "its type marks none");
     assert_eq!(id(&seen, &[7]), None, "none is set");
     assert_eq!(id(&[], &[1, 2]), None);
+}
+
+/// The id of the shop's fact `payload`, whose type marks `parts`.
+fn shops_id(payload: &[u8], parts: &[u32]) -> Option<String> {
+    let root: Uuid = TEXT.parse().unwrap();
+    let id = marked_fact_id("shop", &root, "prices.v1.RecordPriceSeen", payload, parts);
+    id.map(|id| id.to_string())
+}
+
+/// Why (identity-and-streams.md section 3.3): the bytes of a list do not say
+/// where one element ends, and the order of a map is not fixed. Of a descriptor
+/// that marks one all the same, the fact has no id and is refused, rather than
+/// lost as the repeat of another or recorded twice.
+#[test]
+fn a_marked_field_that_is_there_more_than_once_makes_no_id() {
+    let north = [&[0x0a, 5][..], b"north"].concat();
+    // The strings "ab" and "c", and "a" and "bc".
+    let lists = [
+        [0x32, 2, b'a', b'b', 0x32, 1, b'c'],
+        [0x32, 1, b'a', 0x32, 2, b'b', b'c'],
+    ];
+    for list in lists {
+        let payload = [&north[..], &list].concat();
+        assert_eq!(shops_id(&payload, &[1, 6]), None);
+        assert!(shops_id(&payload, &[1]).is_some(), "it is not marked");
+    }
+}
+
+/// Why: a group is a field as any other, and every decoder reads what is after
+/// it. Read as the end of the message, it hides the parts behind it: two facts
+/// that differ in them have one id, and the second is lost.
+#[test]
+fn a_group_does_not_hide_the_parts_after_it() {
+    let north = [&[0x0a, 5][..], b"north"].concat();
+    let north_3 = Some("530e377f-0870-5340-a5d0-827948dba81a".to_string());
+    let groups: [&[u8]; 3] = [
+        // Field 9: empty; holding a varint; holding a group and a string.
+        &[0x4b, 0x4c],
+        &[0x4b, 0x10, 4, 0x4c],
+        &[0x4b, 0x53, 0x10, 4, 0x54, 0x12, 1, 0x4c, 0x4c],
+    ];
+    for group in groups {
+        let payload = [&north[..], group, &[0x10, 3]].concat();
+        assert_eq!(shops_id(&payload, &[1, 2]), north_3, "{group:?}");
+    }
+    // A part that is one is the bytes that it holds.
+    let part = [0x4b, 0x08, 7, 0x4c];
+    let id = shops_id(&part, &[9]);
+    assert_eq!(id.as_deref(), Some("251098fa-f162-501c-a6f3-3e91a0747d72"));
+}
+
+/// Why: the numbers come from a descriptor that may be of another language's
+/// making. A coordinator that is given them in another order, or one twice, makes
+/// the same id.
+#[test]
+fn the_parts_make_one_id_in_whatever_order_they_are_listed() {
+    let seen = [&[0x0a, 5][..], b"north", &[0x10, 3]].concat();
+    let id = shops_id(&seen, &[1, 2]);
+    assert!(id.is_some());
+    assert_eq!(shops_id(&seen, &[2, 1]), id);
+    assert_eq!(shops_id(&seen, &[1, 2, 1]), id);
 }
 
 const SCHEDULE: &str = "reminders.v1.ScheduleReminder";

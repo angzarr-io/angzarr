@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_ports::UnixTime;
+use angzarr_embedded::angzarr_ports::{Cause, UnixTime};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{event_meta, Uuid};
-use angzarr_embedded::{Input, Time as _};
+use angzarr_embedded::{Input, StoreError, Time as _};
 
 use crate::tests::answer::{status, Answered};
 use crate::tests::apps::{records_each, sends as reaction};
@@ -350,6 +350,14 @@ pub(crate) fn troubled(w: &mut Coordinator, words: &str) {
             hold.blocks(1);
             w.apps.hangs = Some(hold);
         }
+        "business logic crashes on the message, though its process lives" => {
+            business.every(|answer| answer.crashes = true);
+        }
+        "the store cannot be written" => {
+            let full = StoreError::unwritable(Cause::new("x-disk-full", []));
+            w.started().store.refuse_writes(Some(full));
+            w.hosted().refuses_writes = true;
+        }
         r#""order" has stopped"# => {
             w.started();
             stops(w, Duration::ZERO);
@@ -366,6 +374,10 @@ pub(crate) fn passes(w: &mut Coordinator) {
     }
     match w.apps.hangs.take() {
         Some(hold) => w.hosted().running().lets_go(&hold),
+        None if w.hosted().refuses_writes => {
+            w.hosted().refuses_writes = false;
+            w.started().store.refuse_writes(None);
+        }
         None => w.hosted().crash(),
     }
     if w.apps.first.is_some() {

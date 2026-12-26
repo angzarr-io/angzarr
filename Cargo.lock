@@ -331,12 +331,14 @@ dependencies = [
  "hyper-util",
  "os",
  "prost",
+ "prost-types",
  "sqlx",
  "test-dir",
  "tokio",
  "tonic",
  "tonic-health",
  "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -558,6 +560,7 @@ version = "0.1.0"
 dependencies = [
  "angzarr-build",
  "angzarr-embedded",
+ "angzarr-embedded-host",
  "angzarr-project",
  "angzarr-proto",
  "angzarr-store-sqlite",

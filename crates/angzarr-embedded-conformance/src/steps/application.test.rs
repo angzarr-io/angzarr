@@ -25,6 +25,7 @@ use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
 use crate::tests::refusals::events_of;
 use crate::tests::server::NatsServer;
 use crate::tests::world::{package, Coordinator, Waits};
+use angzarr_embedded_host::angzarr_embedded_host_config::{stamped, HostConfig};
 
 /// A call under way: its stream's name in the scenario, and its answer.
 pub(crate) struct Call {
@@ -49,6 +50,27 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             w.policy(c.text(0), c.text(1), "order");
             w.absent.insert(c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^an application whose parts are a projector "(\w+)", which its platform sets to be suspended once 0 streams have stopped it$"#,
+        |w, c| {
+            run_inline(w, c.text(0), "order");
+            // The builder's own setting takes no 0.
+            let settings = stamped("retry:\n  suspend_after: 0\n");
+            let refused = HostConfig::from_yaml(&settings, "the platform's settings");
+            w.apps.refused = Some(Report::of(&refused.expect_err("refused")));
+            done()
+        },
+    ),
+    then(
+        r"^the start fails, and the platform is told which setting is wrong, and that the number is at least 1$",
+        |w, _| {
+            let refused = w.apps.refused.as_ref().expect("the start fails");
+            let said = format!("{refused:?}");
+            assert!(said.contains("retry.suspend_after"), "{said}");
+            assert!(said.contains("u32-from-1"), "{said}");
             done()
         },
     ),

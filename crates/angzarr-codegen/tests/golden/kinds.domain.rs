@@ -1954,7 +1954,11 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for RunAuditRefuses {
 /// Calls to `ledger`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
 #[derive(Clone)]
 pub struct LedgerClient(::angzarr_embedded::markup::Client);
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl LedgerClient {
     /// The client over `calls`: tonic's client, or the application itself.
     pub fn new(
@@ -2027,7 +2031,11 @@ pub type PostAnswer = ::angzarr_embedded::Answer<
 pub struct PostCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl PostCall {
     /// The command is decided on the stream at `head`: on one that has
     /// moved past it, as the command declares.
@@ -2069,7 +2077,11 @@ impl PostCall {
 pub struct OpenCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl OpenCall {
     /// The command is decided on the stream at `head`: on one that has
     /// moved past it, as the command declares.
@@ -2111,7 +2123,11 @@ impl OpenCall {
 pub struct FourCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl FourCall {
     /// The command is decided on the stream at `head`: on one that has
     /// moved past it, as the command declares.
@@ -2153,7 +2169,11 @@ impl FourCall {
 pub struct MaybeCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl MaybeCall {
     /// The command is decided on the stream at `head`: on one that has
     /// moved past it, as the command declares.
@@ -2195,7 +2215,11 @@ impl MaybeCall {
 pub struct MaybeBothCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl MaybeBothCall {
     /// The command is decided on the stream at `head`: on one that has
     /// moved past it, as the command declares.
@@ -2242,7 +2266,11 @@ pub type BatchAnswer = ::angzarr_embedded::Answer<
 pub struct BatchCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl BatchCall {
     /// The command is decided on the stream at `head`: on one that has
     /// moved past it, as the command declares.
@@ -2284,7 +2312,11 @@ impl BatchCall {
 pub struct RawCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl RawCall {
     /// The command is decided on the stream at `head`: on one that has
     /// moved past it, as the command declares.
@@ -2326,7 +2358,11 @@ impl RawCall {
 pub struct ArrivedCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl ArrivedCall {
     /// What the call belongs to.
     pub fn correlation_id(
@@ -2362,7 +2398,11 @@ impl ArrivedCall {
 pub struct SweptCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl SweptCall {
     /// What the call belongs to.
     pub fn correlation_id(
@@ -2396,7 +2436,11 @@ impl SweptCall {
 /// Calls to `audit`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
 #[derive(Clone)]
 pub struct AuditClient(::angzarr_embedded::markup::Client);
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl AuditClient {
     /// The client over `calls`: tonic's client, or the application itself.
     pub fn new(
@@ -2421,7 +2465,11 @@ pub type RunAuditAnswer = ::angzarr_embedded::Answer<
 pub struct RunAuditCall {
     call: ::angzarr_embedded::markup::Call,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl RunAuditCall {
     /// The command is decided on the stream at `head`: on one that has
     /// moved past it, as the command declares.

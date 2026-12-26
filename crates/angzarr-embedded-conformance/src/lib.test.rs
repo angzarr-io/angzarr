@@ -63,6 +63,8 @@ mod arrivals;
 pub(crate) mod asked_deletes;
 #[path = "steps/begun_writes.test.rs"]
 pub(crate) mod begun_writes;
+#[path = "steps/business_failures.test.rs"]
+mod business_failures;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
 #[path = "steps/command_buses.test.rs"]
@@ -81,6 +83,8 @@ pub(crate) mod deletes;
 mod deliveries;
 #[path = "steps/delivery_configurations.test.rs"]
 pub(crate) mod delivery_configurations;
+#[path = "steps/earlier_release.test.rs"]
+mod earlier_release;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/failed_messages.test.rs"]
@@ -89,20 +93,32 @@ pub(crate) mod failed_messages;
 pub(crate) mod handler_deletes;
 #[path = "steps/handler_failure.test.rs"]
 pub(crate) mod handler_failure;
+#[path = "steps/handler_kinds.test.rs"]
+mod handler_kinds;
+#[path = "steps/health.test.rs"]
+mod health;
 #[path = "steps/history.test.rs"]
 mod history;
 #[path = "steps/ingesters.test.rs"]
 mod ingesters;
+#[path = "steps/kept_store.test.rs"]
+mod kept_store;
 #[path = "steps/late_copies.test.rs"]
 pub(crate) mod late_copies;
+#[path = "steps/listed_events.test.rs"]
+pub(crate) mod listed_events;
 #[path = "steps/messages.test.rs"]
 pub(crate) mod messages;
 #[path = "steps/metrics.test.rs"]
 mod metrics;
+#[path = "steps/moved_store.test.rs"]
+mod moved_store;
 #[path = "steps/nothing_written.test.rs"]
 pub(crate) mod nothing_written;
 #[path = "steps/objects.test.rs"]
 pub(crate) mod objects;
+#[path = "steps/on_tasks.test.rs"]
+mod on_tasks;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
 #[path = "steps/own_database.test.rs"]
@@ -119,14 +135,20 @@ pub(crate) mod projecting;
 pub(crate) mod queries;
 #[path = "steps/reactors.test.rs"]
 pub(crate) mod reactors;
+#[path = "steps/reads.test.rs"]
+pub(crate) mod reads;
 #[path = "steps/refusals.test.rs"]
 pub(crate) mod refusals;
 #[path = "steps/scheduler.test.rs"]
 mod scheduler;
 #[path = "steps/script.test.rs"]
 mod script;
+#[path = "steps/state_building.test.rs"]
+mod state_building;
 #[path = "steps/stops.test.rs"]
 pub(crate) mod stops;
+#[path = "steps/store_alerts.test.rs"]
+mod store_alerts;
 #[path = "steps/store_transfer.test.rs"]
 mod store_transfer;
 #[path = "steps/streams.test.rs"]
@@ -137,6 +159,8 @@ pub(crate) mod subscriptions;
 pub(crate) mod suspension;
 #[path = "steps/sync_modes.test.rs"]
 pub(crate) mod sync_modes;
+#[path = "steps/told.test.rs"]
+mod told;
 #[path = "steps/upcasting.test.rs"]
 mod upcasting;
 #[path = "steps/versions.test.rs"]
@@ -187,6 +211,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         apps::STEPS,
         arrivals::STEPS,
         begun_writes::STEPS,
+        business_failures::STEPS,
         own_database::STEPS,
         stops::STEPS,
         catch_up::STEPS,
@@ -205,8 +230,10 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         facts::STEPS,
         failed_messages::STEPS,
         handler_failure::STEPS,
+        handler_kinds::STEPS,
         history::STEPS,
         ingesters::STEPS,
+        listed_events::STEPS,
         messages::STEPS,
         metrics::STEPS,
         objects::STEPS,
@@ -216,6 +243,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         processed::STEPS,
         queries::STEPS,
         reactors::STEPS,
+        reads::STEPS,
         refusals::STEPS,
         scheduler::STEPS,
         script::STEPS,
@@ -225,6 +253,14 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         sync_modes::STEPS,
         upcasting::STEPS,
         store_transfer::STEPS,
+        told::STEPS,
+        moved_store::STEPS,
+        kept_store::STEPS,
+        on_tasks::STEPS,
+        health::STEPS,
+        store_alerts::STEPS,
+        earlier_release::STEPS,
+        state_building::STEPS,
         versions::STEPS,
     ])
 }

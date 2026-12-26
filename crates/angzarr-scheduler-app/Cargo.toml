@@ -1,8 +1,8 @@
 # A test-only member: an application with alarms, as one outside this repository
 # wires it: the policy that sets them, generated alone, between the shop's
 # aggregates (angzarr-scheduler-shop-app) and the scheduler. Its tests
-# (src/*.test.rs) run all of them, telling the scheduler by hand that an alarm
-# is due.
+# (src/*.test.rs) run all of them: on the kernel, telling the scheduler by hand
+# that an alarm is due, and on an App, with the scheduler's clock.
 [package]
 name = "angzarr-scheduler-app"
 version = "0.0.0"
@@ -23,10 +23,10 @@ angzarr-scheduler-shop-app = { path = "../angzarr-scheduler-shop-app" }
 [dev-dependencies]
 angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
 # The App over a SQLite file that holds the list too, as a host builds it.
-angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["purge"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 test-dir.workspace = true
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [build-dependencies]
 angzarr-build.workspace = true

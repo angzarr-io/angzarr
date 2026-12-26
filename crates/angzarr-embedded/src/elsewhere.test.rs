@@ -29,7 +29,7 @@ use crate::toys::{at, command, command_id, cover, Edit};
 use crate::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     ComponentDescriptor, DeliveryOutcome, EventBook, EventPage, ReferenceBook, Sequence,
-    StateDescriptor,
+    StateDescriptor, Uuid,
 };
 use crate::{
     pack, Answer, Any, Failure, Handled, Kernel, KernelError, Malformed, Misconfigured, Registry,
@@ -672,6 +672,76 @@ fn a_fact_for_a_remote_aggregate_is_recorded_by_its_coordinator() {
     );
     assert_eq!(handled.delivery(), DeliveryOutcome::Applied);
     assert_eq!(handled.books().len(), 1);
+}
+
+/// `fact` without a name of its sender's, its id `id`.
+fn unnamed(id: Option<Uuid>) -> ReferenceBook {
+    let mut fact = crate::toys::fact(cover("bank", 1), any("/toy.bank.v1.Paid"), "");
+    fact.page.as_mut().expect("a page").fact_id = id;
+    fact
+}
+
+/// Why (identity-and-streams.md section 3.3): only the program that has the
+/// aggregate knows which fields of a fact make its id. This one hands the fact on
+/// as it was sent and makes no id up, and what is wrong with it is said there.
+#[test]
+fn a_fact_without_an_external_id_is_identified_where_its_aggregate_is() {
+    for sent in [None, Some(command_id(7))] {
+        let coordinator =
+            FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
+        let kernel = Kernel::new(Settings::new(registry_with(&coordinator)));
+        let book = unnamed(sent.clone());
+        let handled = kernel
+            .record_any(&MemoryStore::new(), book, at(1))
+            .ready()
+            .expect("recorded remotely");
+        assert_eq!(handled.delivery(), DeliveryOutcome::Applied);
+        let page = coordinator.recorded()[0].page.clone().unwrap();
+        assert_eq!((page.fact_id, page.correlation_id), (sent, None));
+    }
+    let malformed = command_id(7);
+    let short = Uuid {
+        value: malformed.value.slice(..3),
+    };
+    let coordinator =
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
+    let refused = Kernel::new(Settings::new(registry_with(&coordinator)))
+        .record_any(&MemoryStore::new(), unnamed(Some(short)), at(1))
+        .ready();
+    assert!(matches!(
+        refused,
+        Err(Failure::Kernel(KernelError::Malformed(
+            Malformed::BadCommandId { len: 3 }
+        )))
+    ));
+    assert!(coordinator.recorded().is_empty());
+}
+
+/// Why (AGG-RECORD-002): the line of a fact that did not arrive says what is
+/// known of it. An id that was not made here is not: a made-up one would be
+/// looked for in vain.
+#[test]
+fn an_unnamed_fact_that_did_not_arrive_is_told_of_without_an_id() {
+    let away = CodedError::retryable_bug(
+        angzarr_router::error::RetryableStatus::Unavailable,
+        "test-away",
+        [],
+    );
+    let coordinator = FakeCoordinator::answering(Reply::Failed(away));
+    let settings = Settings::new(registry_with(&coordinator));
+    let kernel = Kernel::new(settings.on_retryable(crate::toys::no_retries()));
+    let store = MemoryStore::new();
+    let logged = crate::testing::Logged::new();
+    let answer = logged
+        .during(kernel.record_any(&store, unnamed(None), at(1)))
+        .ready();
+    assert!(answer.is_err());
+    assert_eq!(coordinator.recorded().len(), 1, "it was sent");
+    let [line] = &logged.of(crate::log::FACT)[..] else {
+        panic!("one line")
+    };
+    assert_eq!(line.field(crate::log::FACT_ID), None);
+    assert_eq!(line.field(crate::log::FACT_TYPE), Some("toy.bank.v1.Paid"));
 }
 
 /// A till that records facts and has no `Handle`.

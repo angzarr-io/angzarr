@@ -5,20 +5,21 @@
 //! once: a row is put there, or taken away, by its key.
 
 use angzarr_embedded::markup::{
-    AsyncProjector, Bug, Projecting, ProjectionContext, Received, Report, RetryableStatus,
-    projecting,
+    AggregateRoot as _, AsyncProjector, Bug, Projecting, ProjectionContext, Received, Report,
+    RetryableStatus, projecting,
 };
 use angzarr_embedded::v1::{ComponentDescriptor, Cover, StreamDeleted, StreamEnded, Uuid};
 use angzarr_embedded::{
     DiagnosticToWire as _, GeneratedDescriptors as _, Misconfigured, Payload as _, PayloadError,
-    type_name,
+    Timestamp, type_name,
 };
 use angzarr_store_sqlite::sqlx::{self, AssertSqlSafe, SqlitePool};
 use prost::Name as _;
+use tokio::sync::watch;
 
 use crate::SchedulerError;
 use crate::descriptors::DESCRIPTORS;
-use crate::domain::{AlarmArmed, SchedulerAggregateEvent};
+use crate::domain::{AlarmArmed, SchedulerAggregateEvent, SchedulerAggregateRoot};
 
 /// The name that the list is declared by.
 const DECLARED: &str = "projector-scheduler-list";
@@ -32,12 +33,47 @@ pub(crate) fn declared(named: Option<&str>) -> Result<ComponentDescriptor, Misco
     Ok(descriptor)
 }
 
-/// The list named `name`, in the table of that name.
+/// The list named `name`, in the table of that name. Its clones are one list: the
+/// projector's writes to it, the clocks' read it.
+#[derive(Clone, Debug)]
 pub(crate) struct AlarmList {
     pool: SqlitePool,
     name: String,
     /// `name`, quoted as SQLite's identifier.
     table: String,
+    /// Told of each alarm that this process puts there.
+    set: watch::Sender<()>,
+}
+
+/// An alarm that is due, as its row has it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DueAlarm {
+    pub(crate) scheduler: SchedulerAggregateRoot,
+    pub(crate) alarm_id: String,
+    pub(crate) target: Cover,
+    /// None for a row that has none.
+    pub(crate) correlation: Option<Uuid>,
+    /// Where the event that set it stands in the scheduler's stream.
+    pub(crate) armed_at: u64,
+}
+
+/// The columns that [`DueAlarm`] is read from.
+type DueRow = (Vec<u8>, String, String, Vec<u8>, Vec<u8>, i64);
+
+impl From<DueRow> for DueAlarm {
+    fn from((scheduler, alarm_id, aggregate, target, correlation, armed_at): DueRow) -> DueAlarm {
+        DueAlarm {
+            scheduler: SchedulerAggregateRoot::of(uuid(scheduler)),
+            alarm_id,
+            target: Cover {
+                aggregate,
+                root: Some(uuid(target)),
+                edition: None,
+            },
+            correlation: (!correlation.is_empty()).then(|| uuid(correlation)),
+            armed_at: armed_at.cast_unsigned(),
+        }
+    }
 }
 
 /// What an event changes in the list.
@@ -57,6 +93,7 @@ impl AlarmList {
             table: quoted(name),
             name: name.to_string(),
             pool,
+            set: watch::Sender::default(),
         };
         let made = list.make().await;
         made.map_err(|error| SchedulerError::in_list(name, &error))?;
@@ -89,7 +126,11 @@ impl AlarmList {
         let table = &self.table;
         let scheduler = root_of(ctx.stream());
         match change {
-            Change::Set(armed) => self.put(armed, scheduler, ctx).await,
+            Change::Set(armed) => {
+                self.put(armed, scheduler, ctx).await?;
+                self.set.send_replace(());
+                Ok(())
+            }
             Change::Gone(alarm_id) => {
                 let gone = format!("DELETE FROM {table} WHERE scheduler_root = ? AND alarm_id = ?");
                 let gone = sqlx::query(AssertSqlSafe(gone)).bind(scheduler);
@@ -127,6 +168,40 @@ impl AlarmList {
             .execute(&self.pool)
             .await
             .map(drop)
+    }
+
+    /// Told of each alarm that this process puts in the list from now on.
+    pub(crate) fn watched(&self) -> watch::Receiver<()> {
+        self.set.subscribe()
+    }
+
+    /// The alarms whose instant is `now` or has passed, earliest first.
+    pub(crate) async fn due(&self, now: Timestamp) -> Result<Vec<DueAlarm>, SchedulerError> {
+        let due = format!(
+            "SELECT scheduler_root, alarm_id, target_aggregate, target_root, correlation, \
+                 armed_at_sequence \
+             FROM {} WHERE (at_seconds, at_nanos) <= (?, ?) ORDER BY at_seconds, at_nanos",
+            self.table
+        );
+        let due = sqlx::query_as::<_, DueRow>(AssertSqlSafe(due));
+        let due = due.bind(now.seconds).bind(now.nanos);
+        let rows = due.fetch_all(&self.pool).await;
+        let rows = rows.map_err(|error| SchedulerError::in_list(&self.name, &error))?;
+        Ok(rows.into_iter().map(DueAlarm::from).collect())
+    }
+
+    /// The first instant after `now` that an alarm is set for.
+    pub(crate) async fn next(&self, now: Timestamp) -> Result<Option<Timestamp>, SchedulerError> {
+        let next = format!(
+            "SELECT at_seconds, at_nanos FROM {} \
+             WHERE (at_seconds, at_nanos) > (?, ?) ORDER BY at_seconds, at_nanos LIMIT 1",
+            self.table
+        );
+        let next = sqlx::query_as::<_, (i64, i32)>(AssertSqlSafe(next));
+        let next = next.bind(now.seconds).bind(now.nanos);
+        let row = next.fetch_optional(&self.pool).await;
+        let row = row.map_err(|error| SchedulerError::in_list(&self.name, &error))?;
+        Ok(row.map(|(seconds, nanos)| Timestamp { seconds, nanos }))
     }
 }
 
@@ -183,6 +258,13 @@ fn retried(error: &SchedulerError) -> Bug {
 /// The bytes of `stream`'s root.
 fn root_of(stream: &Cover) -> Vec<u8> {
     stream.root.as_ref().map(bytes).unwrap_or_default()
+}
+
+/// The UUID of the bytes that a row holds.
+fn uuid(value: Vec<u8>) -> Uuid {
+    Uuid {
+        value: value.into(),
+    }
 }
 
 /// The bytes of `uuid`.

@@ -16,6 +16,7 @@ message Market {
   message Takes {
     Restock restock = 1;
     RecordSale record_sale = 2;
+    Cmp cmp = 3;
   }
 }
 
@@ -33,6 +34,38 @@ message Restock {
   int64 expected_sequence = 6;
   string correlation_id = 7;
   int64 wait_for = 8;
+}
+
+// Its name, and those of its fields, are functions of Rust's own traits, which
+// its client has as functions of another shape.
+message Cmp {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Restocked restocked = 1;
+  }
+
+  int64 add = 1;
+  int64 sub = 2;
+  int64 mul = 3;
+  int64 div = 4;
+  int64 rem = 5;
+  int64 shl = 6;
+  int64 shr = 7;
+  int64 bitand = 8;
+  int64 bitor = 9;
+  int64 bitxor = 10;
+  int64 not = 11;
+  int64 neg = 12;
+  string from_str = 13;
+  int64 default = 14;
+  int64 next = 15;
+  int64 eq = 16;
+  int64 clone = 17;
+  int64 drop = 18;
+  int64 borrow = 19;
+  int64 hash = 20;
+  int64 index = 21;
+  int64 into_iter = 22;
 }
 
 message Restocked {

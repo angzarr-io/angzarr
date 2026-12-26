@@ -98,6 +98,8 @@ pub(crate) struct Script {
     pub(crate) fails_first: Vec<CodedError>,
     /// The events, by stream and bare type name, it fails on with its bug.
     pub(crate) fails_on: Vec<(angzarr_embedded::v1::Cover, String)>,
+    /// The streams it fails on, whatever they hold, each with its failure.
+    pub(crate) stuck: Vec<(Cover, CodedError)>,
     /// The bare names of what it lists in its sends, when a scenario names
     /// them; otherwise it lists what its reactions send.
     pub(crate) sends: Option<Vec<String>>,
@@ -109,6 +111,9 @@ pub(crate) struct Script {
     pub(crate) sends_deletes: bool,
     /// Its verdict, as a reactor: the effect is already done.
     pub(crate) done: bool,
+    /// Every event it was asked for its verdict on, each with how many it had
+    /// been handed by then.
+    pub(crate) asked: Vec<(EventBook, usize)>,
     /// A stream that is deleted before its next answer, in this store.
     pub(crate) meanwhile: Option<(MemoryStore, Cover)>,
     /// Where it hangs before each answer.
@@ -134,6 +139,9 @@ pub(crate) struct Script {
 fn own_failure(script: &Script, source: &EventBook) -> Option<CodedError> {
     use angzarr_embedded::angzarr_router::error::PayloadKind;
     let stream = source.cover.as_ref()?;
+    if let Some((_, why)) = script.stuck.iter().find(|(at, _)| at == stream) {
+        return Some(why.clone());
+    }
     let events = || {
         source
             .pages
@@ -314,6 +322,24 @@ impl Reaction {
     }
 }
 
+impl Policy {
+    /// What it answers `source` with, once it no longer hangs and what is to
+    /// happen meanwhile has.
+    async fn answers(&self, source: &EventBook) -> Result<Vec<cpb::Output>, CodedError> {
+        let outputs = locked(&self.script).answers(source);
+        let hangs = locked(&self.script).hangs.clone();
+        if let Some(hold) = hangs {
+            hold.block();
+        }
+        let outputs = outputs?;
+        let meanwhile = locked(&self.script).meanwhile.take();
+        if let Some((store, stream)) = meanwhile {
+            deleted_meanwhile(&store, &stream).await;
+        }
+        Ok(outputs)
+    }
+}
+
 impl PolicyService for Policy {
     fn react<'a>(
         &'a self,
@@ -322,15 +348,7 @@ impl PolicyService for Policy {
     ) -> BoxFuture<'a, Result<ReactResponse, CodedError>> {
         Box::pin(async move {
             let source = request.events.clone().unwrap_or_default();
-            let outputs = locked(&self.script).answers(&source)?;
-            let hangs = locked(&self.script).hangs.clone();
-            if let Some(hold) = hangs {
-                hold.block();
-            }
-            let meanwhile = locked(&self.script).meanwhile.take();
-            if let Some((store, stream)) = meanwhile {
-                deleted_meanwhile(&store, &stream).await;
-            }
+            let outputs = self.answers(&source).await?;
             Ok(ReactResponse { outputs })
         })
     }
@@ -354,7 +372,7 @@ impl ReactorService for Policy {
     ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
         Box::pin(async move {
             let source = request.trigger.clone().unwrap_or_default();
-            let outputs = locked(&self.script).answers(&source)?;
+            let outputs = self.answers(&source).await?;
             Ok(cpb::ReactorResponse {
                 state: None,
                 outputs,
@@ -370,6 +388,11 @@ impl ReactorService for Policy {
         Box::pin(async move {
             use cpb::verdict_request::Cause;
             let mut script = locked(&self.script);
+            if let Some(Cause::Trigger(trigger)) = &request.cause {
+                let handed = script.sources.len();
+                let on = trigger.trigger.clone().unwrap_or_default();
+                script.asked.push((on, handed));
+            }
             let (verdict, outputs) = match &request.cause {
                 Some(Cause::Trigger(trigger)) if script.done => {
                     let source = trigger.trigger.clone().unwrap_or_default();

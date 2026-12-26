@@ -51,7 +51,7 @@ pub(crate) struct Stop {
 /// What a runtime's platform is answered: its liveness, its readiness and its
 /// overall status, and its conditions.
 pub(crate) struct Health {
-    statuses: [ServingStatus; 3],
+    pub(crate) statuses: [ServingStatus; 3],
     conditions: Vec<RuntimeCondition>,
 }
 
@@ -68,7 +68,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(r"^its health is asked$", |w, _| {
-        w.apps.health = Some(w.unstarted(health_of));
+        w.apps.health = Some(match w.hosted().is_running() {
+            true => {
+                let running = w.hosted().running();
+                running.block_on("its health", health_of(running.conditions()))
+            }
+            false => w.unstarted(health_of),
+        });
         done()
     }),
     then(r"^its liveness is serving$", |w, _| {
@@ -281,7 +287,7 @@ fn health(w: &Coordinator) -> &Health {
 
 /// The health of a runtime whose conditions are `conditions`, asked over a
 /// connection to its listener, as a probe asks it.
-async fn health_of(
+pub(crate) async fn health_of(
     conditions: angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions,
 ) -> Health {
     let readiness = ReadinessAdminServiceServer::new(RuntimeReadiness::new(conditions.clone()));

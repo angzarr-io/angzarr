@@ -125,6 +125,9 @@ pub(crate) struct Coordinator {
     pub(crate) writes: Vec<WriteRecord>,
     /// How the store refuses the next write that holds a snapshot, if it does.
     pub(crate) snapshot_refused: Option<StoreError>,
+    /// What goes wrong with the writes of the next call, and of what it leads
+    /// to, one after another.
+    pub(crate) faults: Vec<Fault>,
     /// When a snapshot is due: at each write, so that one that must not be
     /// made would show, unless the scenario's platform says otherwise.
     pub(crate) snapshots: Option<SnapshotPolicy>,
@@ -551,6 +554,7 @@ impl Coordinator {
             apps: Default::default(),
             writes: Vec::new(),
             snapshot_refused: None,
+            faults: Vec::new(),
             snapshots: Some(SnapshotPolicy::every(NonZeroU64::MIN)),
             aggregates: BTreeMap::new(),
             built_here: None,
@@ -806,9 +810,14 @@ impl Coordinator {
             }),
             rules_version: rules_version.to_string(),
         };
+        self.keep_snapshot(cover, &snapshot);
+    }
+
+    /// `snapshot`, kept of `cover`.
+    pub(crate) fn keep_snapshot(&mut self, cover: &Cover, snapshot: &Snapshot) {
         let mut write = Write::append("given", sref(cover), self.head(cover), &[]);
         if let Some(append) = write.events.as_mut() {
-            append.snapshot = Some(&snapshot);
+            append.snapshot = Some(snapshot);
         }
         stored!(self, store => store.write(write));
     }
@@ -944,6 +953,9 @@ impl Coordinator {
         }
         self.apps.objects.register(&mut registry);
         self.reactors.register(&mut registry);
+        if let Some(listed) = &self.apps.listed {
+            listed.register(&mut registry);
+        }
         if let Some(projector) = &self.apps.own_database {
             projector.register(&mut registry);
         }
@@ -1110,6 +1122,7 @@ impl Coordinator {
             return self.sent_to_app(input.into());
         }
         let store = FaultyStore::new(self.store.clone());
+        store.fail(std::mem::take(&mut self.faults));
         if let Some(refused) = self.snapshot_refused.take() {
             store.fail_snapshot_write_with(1, refused);
         }
@@ -1149,8 +1162,11 @@ impl Coordinator {
     /// apart.
     pub(crate) async fn handle_sync(&mut self, input: impl Into<Input>, projectors: &[String]) {
         let input = input.into();
+        if self.hosted.is_some() {
+            return self.synced_on_app(input, projectors);
+        }
         let mut registry = self.registry();
-        if !self.configured.registered {
+        if !self.configured.registered && !self.caught.inline {
             self.register_projectors(&mut registry);
         }
         let registry = Arc::new(registry);

@@ -183,6 +183,29 @@ async fn a_stream_that_is_over_takes_its_rows_with_it() {
     }
 }
 
+/// Why (SCHED-FIRE-001): an instant has nanoseconds. One of the same second that is
+/// still ahead is not due, or it would fire early, and it is what the clock waits
+/// for next.
+#[tokio::test]
+async fn what_is_due_and_what_is_next_go_by_the_nanosecond() {
+    let dir = TestDir::new("angzarr-scheduler-list");
+    let mut list = AlarmList::on(pool(&dir).await, LIST).await.expect("made");
+    handed(&mut list, 1, 0, armed(PAYMENT, 900))
+        .await
+        .expect("kept");
+    let at = |seconds, nanos| Timestamp { seconds, nanos };
+    let set_for = at(900, 7);
+    for (now, due, next) in [
+        (at(899, 999_999_999), 0, Some(set_for)),
+        (at(900, 6), 0, Some(set_for)),
+        (set_for, 1, None),
+        (at(901, 0), 1, None),
+    ] {
+        assert_eq!(list.due(now).await.expect("read").len(), due, "{now:?}");
+        assert_eq!(list.next(now).await.expect("read"), next, "{now:?}");
+    }
+}
+
 /// Why: a list that lost its rows, or whose columns change, is given a new name
 /// and filled again from the start (scheduler-design.md, "The list's storage"):
 /// it must not find the rows of the old one. A start under the old name finds
@@ -239,10 +262,7 @@ async fn a_table_that_cannot_be_written_fails_under_its_code() {
         assert!(text.contains(part), "{part}: {text}");
     }
     pool.close().await;
-    let refused = AlarmList::on(pool, LIST)
-        .await
-        .err()
-        .expect("a closed pool");
+    let refused = AlarmList::on(pool, LIST).await.expect_err("a closed pool");
     assert!(matches!(&refused, SchedulerError::List { list, .. } if list == LIST));
 }
 

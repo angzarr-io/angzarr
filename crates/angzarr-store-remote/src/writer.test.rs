@@ -183,13 +183,15 @@ impl EventQueryService for Writer {
         else {
             return Ok(Response::new(answering(Vec::new(), Then::End)));
         };
+        let selected = pages.iter().filter(|page| within(page, range.as_ref()));
+        let selected: Vec<EventPage> = selected.cloned().collect();
+        // As the reads engine answers: after the last of them, or the head.
+        let next = selected.last().or(pages.last());
+        let next = next.map_or(0, |last| last.plain_sequence() + 1);
         let book = EventBook {
             cover: Some(stream.clone()),
-            pages: (pages.iter())
-                .filter(|page| within(page, range.as_ref()))
-                .cloned()
-                .collect(),
-            next_sequence: Some(Sequence::at(pages.len() as u64)),
+            pages: selected,
+            next_sequence: Some(Sequence::at(next)),
             ..EventBook::default()
         };
         Ok(Response::new(answering(vec![book], Then::End)))

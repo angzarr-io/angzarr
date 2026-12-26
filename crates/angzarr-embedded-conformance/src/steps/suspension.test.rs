@@ -18,7 +18,7 @@ use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, ResumeSuspensionRe
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::{asks_catch_up, the_caught};
-use crate::tests::dead_letter_queue::{letter, puts_back};
+use crate::tests::dead_letter_queue::{letter, lists_of, puts_back};
 use crate::tests::deletes::deletes;
 use crate::tests::handler_failure::handed_to;
 use crate::tests::policies::{reaction, reacts, Header};
@@ -98,6 +98,43 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             handed_nothing_and_suspended(w, c.text(0));
         })
     }),
+    // C-1501
+    given(
+        r#"^a projector "(\w+)" of aggregate "order" that angzarr has suspended, with a dead letter for each order that it failed on$"#,
+        |w, c| {
+            Box::pin(async move {
+                suspends_after(w, 3);
+                suspended_by(w, c.text(0), 3).await;
+                w.dlq.before = w.letters();
+                assert_eq!(w.dlq.before.len(), 3);
+            })
+        },
+    ),
+    when(
+        r#"^an operator asks many times for the dead letters of "(\w+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                for _ in 0..8 {
+                    lists_of(w, c.text(0)).await;
+                }
+            })
+        },
+    ),
+    then(r"^every answer is the same$", |w, _| {
+        let every = &w.dlq.every;
+        assert_eq!(every.len(), 8);
+        assert_eq!(every[0].len(), 3, "each letter");
+        assert!(every.iter().all(|one| *one == every[0]), "{every:?}");
+        done()
+    }),
+    then(
+        r#"^"(\w+)" is handed no event, its dead letters are unchanged, and the suspension stands$"#,
+        |w, c| {
+            handed_nothing_and_suspended(w, c.text(0));
+            assert_eq!(w.letters(), w.dlq.before);
+            done()
+        },
+    ),
     // C-1717
     given(
         r#"^a projector "(\w+)" of aggregate "order", its business logic running <logic runs>, its platform setting three$"#,

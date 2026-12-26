@@ -16,6 +16,7 @@ use angzarr_embedded::v1::{Cover, EventBook};
 use angzarr_embedded::StreamRef;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::hold::Hold;
 use crate::tests::policy::locked;
 use crate::tests::world::Coordinator;
 
@@ -35,6 +36,8 @@ pub(crate) struct Projected {
     pub(crate) fails_at: Option<u64>,
     /// Its next run waits in the middle of it, if set.
     pub(crate) pauses: Arc<Mutex<Option<Arc<Midway>>>>,
+    /// Where every run hangs, if set.
+    pub(crate) hangs: Arc<Mutex<Option<Arc<Hold>>>>,
 }
 
 /// A run stopped in the middle of what it was handed.
@@ -56,6 +59,7 @@ impl Projected {
             fails_on: self.fails_on.clone(),
             fails_at: self.fails_at,
             pauses: Arc::clone(&self.pauses),
+            hangs: Arc::clone(&self.hangs),
         }
     }
 }
@@ -68,6 +72,7 @@ pub(crate) struct Recording {
     fails_on: Option<String>,
     fails_at: Option<u64>,
     pauses: Arc<Mutex<Option<Arc<Midway>>>>,
+    hangs: Arc<Mutex<Option<Arc<Hold>>>>,
 }
 
 impl ProjectorService for Recording {
@@ -89,6 +94,10 @@ impl ProjectorService for Recording {
             if let Some(midway) = pause {
                 midway.reached.notify_one();
                 midway.goes_on.notified().await;
+            }
+            let hangs = self.hangs.lock().unwrap().clone();
+            if let Some(hold) = hangs {
+                hold.block();
             }
             if let Some(error) = self.down.lock().unwrap().clone() {
                 return Err(error);

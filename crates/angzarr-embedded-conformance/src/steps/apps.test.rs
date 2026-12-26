@@ -45,12 +45,34 @@ pub(crate) struct Apps {
     pub(crate) refused: Option<Report>,
     /// Where business logic hangs, if it does.
     pub(crate) hangs: Option<std::sync::Arc<crate::tests::hold::Hold>>,
+    /// The versions of the two copies that the order's business logic runs as.
+    pub(crate) copies: Option<[String; 2]>,
     /// A stop under way.
     pub(crate) stopping: Option<tokio::task::JoinHandle<()>>,
     /// A call under way, of a first caller.
     pub(crate) first: Option<crate::tests::hosted::UnderWay>,
     /// Calls under way at once, each by its stream.
     pub(crate) calls: Vec<crate::tests::application::Call>,
+    /// The handler that names some events, whose table is the router's.
+    pub(crate) listed: Option<crate::tests::listed_events::Listed>,
+    /// What reading a stream must leave as it was.
+    pub(crate) before: Option<crate::tests::reads::Before>,
+    /// What a store held that was then exported.
+    pub(crate) moved: crate::tests::moved_store::Moved,
+    /// What the store_keeping scenarios hold between their steps.
+    pub(crate) kept: crate::tests::kept_store::Kept,
+    /// A client's subscription at the App.
+    pub(crate) subscription: Option<crate::tests::processes::Subscription>,
+    /// A store of an earlier release, or a new one.
+    pub(crate) earlier: crate::tests::earlier_release::Earlier,
+    /// The store's trouble, and what became of it.
+    pub(crate) trouble: crate::tests::health::Trouble,
+    /// What an operator is alerted of it.
+    pub(crate) alerted: crate::tests::store_alerts::Alerted,
+    /// Handlers that go on running between the steps.
+    pub(crate) on_tasks: crate::tests::on_tasks::OnTasks,
+    /// The handler that is to be told of a message, by name.
+    pub(crate) told: Option<String>,
 }
 
 /// How many streams one handler handles at once (angzarr-embedded's

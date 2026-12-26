@@ -25,7 +25,7 @@ pub(crate) fn named(text: &str) -> BTreeMap<String, String> {
         return args;
     }
     let mut args = BTreeMap::new();
-    for arg in ["refusal_type", "input_type", "event_type"] {
+    for arg in ["refusal_type", "input_type", "event_type", "cause"] {
         let Some(after) = text.split(&format!("{arg} ")).nth(1) else {
             continue;
         };

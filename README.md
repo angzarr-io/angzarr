@@ -53,7 +53,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
-| `angzarr-scheduler` | alarms for an application: the scheduler aggregate, its list and its delivery |
+| `angzarr-scheduler` | alarms for an application: the scheduler aggregate, its list, its clock and its delivery |
 | `angzarr-scheduler-app` | test-only: an application with alarms, the policy that sets them and the tests that run it |
 | `angzarr-scheduler-shop-app` | test-only: the aggregates of that application, which take the scheduler's fact |
 | `angzarr-embedded-catalog-check` | test-only: error codes against Fluent catalogs |

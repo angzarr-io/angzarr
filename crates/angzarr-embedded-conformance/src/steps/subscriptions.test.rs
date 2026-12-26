@@ -71,6 +71,52 @@ pub(crate) struct Subscribed {
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<World>] = &[
+    // C-2120
+    given(
+        r#"^a client subscribed to order "([\w-]+)" at one process, and a second process that shares its store, SQLite$"#,
+        |w, c| {
+            w.speak_of(c.text(0));
+            // The App knows its registry from its start.
+            w.business("order").sent("RecordOrderNoted");
+            let subscription = w.subscribes(&w.order());
+            w.apps.subscription = Some(subscription);
+            done()
+        },
+    ),
+    when(
+        r#"^the second process commits the event at sequence (\d+) to order "([\w-]+)", and then the first the event at sequence (\d+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(1));
+                // Over connections of its own, so the App hears nothing of it.
+                w.write(&order, &["ItemAdded"]);
+                w.record(&order, "OrderNoted", None).await;
+                let held = w.pages(&order).into_iter().rev().take(2);
+                let held: Vec<u64> = held.map(|page| page.plain_sequence()).collect();
+                assert_eq!(held, [c.arg::<u64>(2), c.arg::<u64>(0)]);
+            })
+        },
+    ),
+    then(
+        r"^the client receives the page at sequence (\d+) and no other$",
+        |w, c| {
+            let subscription = w.apps.subscription.take().expect("subscribed");
+            assert_eq!(subscription.sent(w, c.arg(0)), [c.arg::<u64>(0)]);
+            done()
+        },
+    ),
+    then(
+        r#"^a query of order "([\w-]+)" answers both events$"#,
+        |w, c| {
+            let order = w.cover("order", c.text(0));
+            let runs = w.started();
+            let read = runs.block_on("the read", runs.app.events(&order));
+            let read = read.expect("read").into_iter().rev().take(2);
+            let read: Vec<u64> = read.map(|page| page.plain_sequence()).collect();
+            assert_eq!(read, [6, 5]);
+            done()
+        },
+    ),
     given(r#"^payment "([\w-]+)" has events$"#, |w, c| {
         payment_has_events(w, c.arg(0));
         done()

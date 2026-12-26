@@ -28,9 +28,10 @@
 //!   alerts:
 //!
 //!   - an aggregate's handler that failed for good or crashed, the call's tries
-//!     over (C-1714): the line is under [`HANDLER`] then, and names the
+//!     over (C-1714), or a rule of its upcaster that failed (C-1003): the line is under [`HANDLER`] then, and names the
 //!     aggregate ([`COMPONENT`]). Not one that a component sent: its sender's
-//!     letter is the alert.
+//!     letter is the alert. Nor a message that does not decode: its sender is
+//!     told, whose mistake it is.
 //!   - an event handler's command to a stream that ended or was deleted
 //!     (BUS-ORDER-003): nobody will take it, and its event is handled all the
 //!     same. A fact to such a stream is no alert, but for a refusal's
@@ -85,6 +86,14 @@
 //!   at error under [`STORE`], naming the store's failure: its code
 //!   ([`REASON`]) and its code and args ([`ERROR`]). The runtime's
 //!   readiness reports STORE_DAMAGED beside it (`crate::Observed`).
+//!
+//! - a store that cannot be written, at each write that its medium refuses, a
+//!   test write too (STORE-FAIL-001); one that is lost, at each call that finds
+//!   it so (STORE-FAIL-002); and a write that hangs past the wedge bound, once
+//!   as it is found out (C-2268): the alert, at error under [`STORE`], naming the
+//!   store, by the host's name for it ([`STORE_NAME`]), and its failure: its code
+//!   ([`REASON`]) and its code and args ([`ERROR`]). It says who holds a store
+//!   whose write hangs, and whether a restart is needed.
 //!
 //! - a snapshot too large for the store, left out of the write of its events
 //!   (ruling 271): at warn under [`STORE`], naming the stream ([`STREAM`]) and
@@ -149,12 +158,13 @@ use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{fact_page, reason_args as args, AngzarrReason, Cover, EventRef, Uuid};
 use angzarr_proto::Any;
+use angzarr_router::error::{CodedError, PayloadKind};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::answer::undeclared;
 use super::catalog::Catalog;
 use super::check::{Arm, Identified, Input};
-use super::error::{cover_text, crashed, Failure, KernelError};
+use super::error::{cover_text, crashed, Failure, KernelError, UpcastError};
 use super::handle::is_mismatch;
 use super::payload::type_name;
 use super::route::{is_handler_fault, Rejected};
@@ -405,7 +415,7 @@ impl<'a> Arrival<'a> {
             return;
         }
         let line = line("failed");
-        match !self.input.is_reaction() && handlers_fault(error) {
+        match !self.input.is_reaction() && handlers_fault(error, self.input.payload()) {
             true => line.of_a_handler(self.input.aggregate()),
             false if over => line.of_a_stream_that_is_over(),
             false => line.warned(),
@@ -428,7 +438,10 @@ impl<'a> Arrival<'a> {
             arm: self.input.arm(),
             stream: Some(self.input.cover()),
             payload: Some(self.input.payload()),
-            id: Some(Cow::Borrowed(self.input.command_id())),
+            // Empty, it is made elsewhere.
+            id: Some(self.input.command_id())
+                .filter(|id| id.is_well_formed())
+                .map(Cow::Borrowed),
             outcome,
             recorded: None,
             reason: None,
@@ -627,13 +640,40 @@ fn text_of<'a>(args: &'a [(&str, Arg)], name: &str) -> Option<&'a str> {
     })
 }
 
-/// Whether `error` is an aggregate's handler's bug, or a crash of it.
-fn handlers_fault(error: &KernelError) -> bool {
+/// Whether `error` is a bug of an aggregate's handler or of its upcaster, a crash
+/// of the handler, or damage to what is stored: whatever a person is to hear of.
+/// Not that the message `sent` does not decode, which is its sender's mistake
+/// (AGG-FAIL-001).
+fn handlers_fault(error: &KernelError, sent: &Any) -> bool {
     match error {
-        KernelError::Router(coded) => crashed(error) || is_handler_fault(coded),
+        KernelError::Router(coded) => {
+            crashed(error) || (is_handler_fault(coded) && !is_message_unread(coded))
+        }
         KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
+        KernelError::Upcast { error, .. } => is_upcasters_fault(error, &sent.type_url),
         _ => false,
     }
+}
+
+/// Whether `error` is an upcaster's bug, or damage to what it was to read: a rule
+/// that failed, or that answered what it must not. Not an upcaster that is away,
+/// nor `sent`, the message's own type, whose content does not decode.
+fn is_upcasters_fault(error: &UpcastError, sent: &str) -> bool {
+    match error {
+        UpcastError::Unavailable { .. } => false,
+        UpcastError::Rule { source, error } => {
+            error.code() != code!("payload-decode") || type_name(source) != type_name(sent)
+        }
+        UpcastError::Payload(_) | UpcastError::AnswerKeys | UpcastError::AnswerType { .. } => true,
+    }
+}
+
+/// Whether `error` says that the command or fact sent does not decode.
+fn is_message_unread(error: &CodedError) -> bool {
+    let sent = [PayloadKind::Command, PayloadKind::Fact].map(PayloadKind::as_str);
+    let kind = error.args.get(args::KIND);
+    error.key == AngzarrReason::PayloadUndecodable.as_str_name()
+        && kind.is_some_and(|kind| sent.contains(&&**kind))
 }
 
 /// `fact`, one that any aggregate may take, which `handler` sent for `event` to
@@ -859,6 +899,54 @@ impl Drop for Act {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+/// What an operator is alerted of a store, beside damage ([`store_damaged`]).
+#[derive(Clone, Copy)]
+pub(crate) enum InTrouble {
+    /// Its medium refuses writes.
+    Unwritable,
+    /// It is lost until a restart.
+    Lost,
+    /// Another process holds its write lock past the wedge bound.
+    Locked,
+    /// A write of this process holds its write lock past the wedge bound.
+    Wedged,
+}
+
+impl InTrouble {
+    fn text(self) -> &'static str {
+        match self {
+            InTrouble::Unwritable => "the store cannot be written",
+            InTrouble::Lost => "the store is lost: a restart is needed",
+            InTrouble::Locked => {
+                "a write to the store hangs, which another process holds: \
+                 no restart of this one helps"
+            }
+            InTrouble::Wedged => {
+                "a write to the store hangs, which another write of this application holds: \
+                 a restart is needed"
+            }
+        }
+    }
+}
+
+/// The alert for the store that the host names `store`, in `trouble`:
+/// `failure`, its last, of the code `reason`, at error under [`STORE`].
+pub(crate) fn store_in_trouble(
+    store: &str,
+    trouble: InTrouble,
+    reason: &str,
+    failure: &dyn std::fmt::Display,
+) {
+    tracing::error!(
+        target: STORE,
+        store = %store,
+        reason = %reason,
+        error = %failure,
+        "{}",
+        trouble.text(),
+    );
 }
 
 /// The alert for damage found in the store while running (decision

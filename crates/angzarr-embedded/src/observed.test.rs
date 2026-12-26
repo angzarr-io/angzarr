@@ -120,6 +120,55 @@ async fn a_probe_sets_and_clears_unwritable_as_a_write_does() {
     assert!(conditions.holds(RuntimeCondition::StoreLost));
 }
 
+/// Why (STORE-FAIL-001, STORE-FAIL-002): nobody watches a condition; an operator
+/// comes for an alert. Each write that the medium refuses, a test write too, and
+/// each call that finds the store lost, raises one, that names the store, its
+/// failure, and of a lost one that a restart is needed.
+#[tokio::test]
+async fn a_store_that_refuses_writes_or_is_lost_is_alerted_by_name_at_each_try() {
+    let logged = crate::testing::Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let (store, conditions) = observed();
+    let store = store.watched(crate::WriteWatch::new(conditions, "orders"));
+    store
+        .inner()
+        .refuse_writes(Some(StoreError::unwritable(cause())));
+    assert!(append(&store).await.is_err());
+    assert!(store.probe().await.is_err());
+    let lost = StoreError::Lost { cause: cause() };
+    store.inner().refuse_writes(Some(lost));
+    assert!(append(&store).await.is_err());
+
+    let told = logged.of(crate::log::STORE);
+    let alerts: Vec<_> = (told.iter())
+        .map(|line| {
+            let named = |name| line.field(name).unwrap_or_default();
+            (
+                line.level,
+                named(crate::log::STORE_NAME),
+                named(crate::log::REASON),
+                named("message"),
+            )
+        })
+        .collect();
+    let full = (
+        tracing::Level::ERROR,
+        "orders",
+        "angzarr-ports-store-unavailable",
+        "the store cannot be written",
+    );
+    let lost = (
+        tracing::Level::ERROR,
+        "orders",
+        "angzarr-ports-store-lost",
+        "the store is lost: a restart is needed",
+    );
+    assert_eq!(alerts, [full, full, lost]);
+    assert!(told[0]
+        .field(crate::log::ERROR)
+        .is_some_and(|error| error.contains("x-disk")));
+}
+
 /// Why (STORE-FORMAT-001, C-1810): a store that a newer release changed is
 /// written no more, whatever is sent, and only a restart mends that: liveness
 /// goes down, and the platform reads why by the specification's own key.

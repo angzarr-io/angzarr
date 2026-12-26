@@ -37,7 +37,7 @@ malformed-bad-cause = the produced input's cause cannot name an id: { $reason ->
        *[other] { $reason }
     }
 malformed-produced-without-id = the produced input has no id: its sender's coordinator derives it
-malformed-empty-external-id = the fact has no id: its external id is empty, and it holds none of the fields that its type marks as the parts of one
+malformed-empty-external-id = the fact has no id: its external id is empty, and of the fields that its type marks as the parts of one it holds none, or one more than once
 malformed-fact-id-not-derived = the fact's id is not the one derived from its external id or, without one, from the fields that its type marks as the parts of its id
 
 compensation-no-fact-of = a refusal is compensated with { $payload_type }, which is no fact of { $aggregate }, the aggregate whose event caused the refused command

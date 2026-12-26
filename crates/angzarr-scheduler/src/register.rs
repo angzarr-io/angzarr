@@ -1,13 +1,35 @@
 //! The scheduler's components put into an application's registry.
 
-use angzarr_embedded::{Aggregate as _, Misconfigured, Registry};
+use std::sync::Arc;
+
+use angzarr_embedded::{Aggregate as _, Misconfigured, Registry, Time};
 use angzarr_store_sqlite::sqlx::SqlitePool;
 
+use crate::clock::Clock;
+use crate::domain::SchedulerAggregateClient;
 use crate::list::AlarmList;
 use crate::scheduler::Scheduler;
 use crate::{SchedulerError, delivery, list, scheduler};
 
-/// Registers the scheduler, its list and Delivery with `registry`. The list's
+/// The alarms of an application that the scheduler was added to ([`register`]):
+/// what the clock that fires them is made from.
+#[derive(Clone, Debug)]
+pub struct Alarms {
+    list: AlarmList,
+}
+
+impl Alarms {
+    /// The clock of these alarms. It tells the scheduler that `client` calls, the
+    /// application itself or the coordinator of another program, what is due by
+    /// `time`, the one that the application runs on. It does nothing until the
+    /// host runs it ([`Clock::run`]).
+    pub fn clock(&self, client: SchedulerAggregateClient, time: impl Time + 'static) -> Clock {
+        Clock::of(self.list.clone(), client, Arc::new(time))
+    }
+}
+
+/// Registers the scheduler, its list and Delivery with `registry`. No alarm fires
+/// until the host runs the clock of what is returned ([`Alarms::clock`]). The list's
 /// table is on `pool`, the host's, and is made if there is none; it may be in the
 /// event store's file, and is backed up and moved together with it.
 ///
@@ -16,7 +38,7 @@ use crate::{SchedulerError, delivery, list, scheduler};
 /// The table cannot be made, or the registry holds a component of one of their
 /// names already. The registry is then as it was, so a host can try again, and
 /// for a name that is taken no table is made.
-pub async fn register(registry: &mut Registry, pool: SqlitePool) -> Result<(), SchedulerError> {
+pub async fn register(registry: &mut Registry, pool: SqlitePool) -> Result<Alarms, SchedulerError> {
     components(registry, pool, None).await
 }
 
@@ -32,7 +54,7 @@ pub async fn register_with_list(
     registry: &mut Registry,
     pool: SqlitePool,
     name: &str,
-) -> Result<(), SchedulerError> {
+) -> Result<Alarms, SchedulerError> {
     components(registry, pool, Some(name)).await
 }
 
@@ -40,14 +62,14 @@ async fn components(
     registry: &mut Registry,
     pool: SqlitePool,
     list: Option<&str>,
-) -> Result<(), SchedulerError> {
+) -> Result<Alarms, SchedulerError> {
     let descriptor = list::declared(list)?;
     all_free(registry, &descriptor.name)?;
     let list = AlarmList::on(pool, &descriptor.name).await?;
     scheduler::register(registry)?;
-    registry.projector(descriptor, list)?;
+    registry.projector(descriptor, list.clone())?;
     delivery::register(registry)?;
-    Ok(())
+    Ok(Alarms { list })
 }
 
 /// Refused as the registry refuses the first of the three that it cannot take,
