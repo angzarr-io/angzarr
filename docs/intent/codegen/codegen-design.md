@@ -119,7 +119,8 @@ shred reaches it.
 it: in Rust [jiff](../../prior-art.md#jiff)'s `Timestamp` and `SignedDuration`, which can be compared and calculated with. A
 message with an instant that does not exist, or that this type cannot hold, is refused as one that cannot be read. The cost: in
 Rust the last day or so of the year 9999, which Protobuf allows, cannot be used to say "never". Wherever the Rust library takes a
-duration, it takes either jiff's or Rust's own; a negative one counts as zero.
+duration, it takes either jiff's or Rust's own; a negative one counts as zero. In JSON, too, both are read and written by jiff: where it reads
+more or less than Protobuf's JSON allows, that is accepted, and what it writes, other languages can read.
 
 **The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
 stream is marked. A fact sent without an id is then known by those fields (Aggregates). A command's fields
