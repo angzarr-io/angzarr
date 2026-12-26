@@ -208,7 +208,7 @@ pub struct BackupTarget {
 ///
 /// Refused, and left as it was: a store a newer build migrated
 /// (`angzarr-ports-store-newer-than-build`), one a migration failed in
-/// (`-migration-failed`), changed in (`-migration-changed`) or that has
+/// (`-migration-failed`), changed in ([`StoreError::MigrationChanged`]) or that has
 /// a migration this build no longer has (`-migration-missing`); and a
 /// file too damaged to open, one SQLite finds malformed or no database
 /// at all (`angzarr-store-sqlite-damaged-file`), its one problem

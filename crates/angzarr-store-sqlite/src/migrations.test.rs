@@ -173,7 +173,7 @@ async fn a_run_below_the_stamps_migration_stamps_nothing() {
 /// and the ledger, `_sqlx_migrations`, records): `sha384sum <file>`. A
 /// shipped migration is never edited, even before a release: a store that
 /// applied it records this checksum and refuses a build whose file differs
-/// (`angzarr-ports-store-migration-changed`). A change to the schema is a
+/// ([`StoreError::MigrationChanged`]). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
 const PINNED: [(&str, &str); 24] = [
     (
@@ -301,7 +301,7 @@ fn unhex(text: &str) -> Vec<u8> {
 
 /// Why: a migration edited after it shipped breaks every database that
 /// applied it, which the ledger then refuses to open
-/// (`angzarr-ports-store-migration-changed`): a consumer's live stores
+/// ([`StoreError::MigrationChanged`]): a consumer's live stores
 /// stop opening. Each file the build embeds must be pinned at the bytes
 /// it shipped with, so an edit fails here, naming the file, before it
 /// reaches a store; a file added without a pin fails too, so a new
@@ -343,7 +343,7 @@ const BEFORE_NO_OUTBOX: u64 = 21;
 /// migrations' checksums, must open with this build and take the
 /// migrations that came after its own, keeping the events it holds. A
 /// shipped migration rewritten in place fails it: the open is refused
-/// (`angzarr-ports-store-migration-changed`). An outbox entry pending in it
+/// ([`StoreError::MigrationChanged`]). An outbox entry pending in it
 /// goes with the table, its index and its counter, and refuses no open.
 #[tokio::test]
 async fn a_database_the_shipped_migrations_made_opens_without_its_outbox() {

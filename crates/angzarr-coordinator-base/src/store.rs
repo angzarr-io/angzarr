@@ -49,6 +49,7 @@ fn status(error: &StoreError) -> Code {
         StoreError::NewerThanBuild { .. }
         | StoreError::BackupExists { .. }
         | StoreError::MigrationsPending { .. }
+        | StoreError::MigrationChanged { .. }
         | StoreError::BackupUncreatable { .. }
         | StoreError::ImportTargetNotEmpty
         | StoreError::WireNewerThanBuild { .. } => Code::FailedPrecondition,

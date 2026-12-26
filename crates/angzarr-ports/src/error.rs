@@ -131,12 +131,10 @@ pub enum StoreError {
     /// by a run, untouched: an operator repairs it (or restores a backup).
     MigrationFailed { version: u64 },
     /// An applied migration, `version` (the build's `name` for it), whose
-    /// checksum is not the build's: the store was migrated by a build whose
-    /// migration of that version differs, as one written before a migration
-    /// was rewritten in place is. Refused at open and by a run, untouched:
-    /// no build migrates it across, so it is exported with the build that
-    /// wrote it and imported into a fresh store
-    /// ([`Export`](crate::Export), [`Import`](crate::Import)).
+    /// checksum is not the build's: the store is from before the first release,
+    /// and before a breaking change, for no shipped migration is edited since.
+    /// Refused at open and by a run, untouched: no build reads it, nor an
+    /// export of it, so only a new store can be begun.
     MigrationChanged { version: u64, name: String },
     /// An applied migration, `version`, the build does not have, below the
     /// build's highest. Refused at open and by a run.
@@ -521,7 +519,9 @@ impl StoreError {
             StoreError::DeadLetterUnreadable { .. } => code!("store-dead-letter-unreadable"),
             StoreError::NewerThanBuild { .. } => code!("store-newer-than-build"),
             StoreError::MigrationFailed { .. } => code!("store-migration-failed"),
-            StoreError::MigrationChanged { .. } => code!("store-migration-changed"),
+            StoreError::MigrationChanged { .. } => {
+                AngzarrReason::StoreBeforeFirstRelease.as_str_name()
+            }
             StoreError::MigrationMissing { .. } => code!("store-migration-missing"),
             StoreError::MigrationUnknown { .. } => code!("store-migration-unknown"),
             StoreError::MigrationIrreversible { .. } => {
@@ -578,7 +578,6 @@ impl StoreError {
                 ("cause", Arg::Cause(reason.clone())),
             ],
             StoreError::NewerThanBuild { .. }
-            | StoreError::MigrationChanged { .. }
             | StoreError::MigrationFailed { .. }
             | StoreError::MigrationMissing { .. }
             | StoreError::MigrationUnknown { .. }
@@ -588,6 +587,7 @@ impl StoreError {
                 vec![("check", Arg::Str("store-not-empty".to_string()))]
             }
             StoreError::MigrationsPending { .. }
+            | StoreError::MigrationChanged { .. }
             | StoreError::PurgeNotEnabled
             | StoreError::WireUnrecognised
             | StoreError::FormatChanged => Vec::new(),
@@ -667,10 +667,6 @@ impl StoreError {
             StoreError::NewerThanBuild { applied, build } => vec![
                 ("applied", Arg::Uint(*applied)),
                 ("build", Arg::Uint(*build)),
-            ],
-            StoreError::MigrationChanged { version, name } => vec![
-                ("version", Arg::Uint(*version)),
-                ("name", Arg::Str(name.clone())),
             ],
             StoreError::MigrationFailed { version }
             | StoreError::MigrationMissing { version }
@@ -754,12 +750,13 @@ impl StoreError {
             | StoreError::ImportTargetNotEmpty
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. }
+            | StoreError::MigrationChanged { .. }
             | StoreError::WireNewerThanBuild { .. }
             | StoreError::PurgeNotEnabled => Recovery::Invalid,
             StoreError::WireUnrecognised | StoreError::WireUnknownVersion { .. } => Recovery::Bug,
-            StoreError::MigrationFailed { .. }
-            | StoreError::MigrationChanged { .. }
-            | StoreError::MigrationMissing { .. } => Recovery::Bug,
+            StoreError::MigrationFailed { .. } | StoreError::MigrationMissing { .. } => {
+                Recovery::Bug
+            }
             // Only an empty cascade, which `then` never builds.
             StoreError::Cascade { .. } => Recovery::Bug,
         }

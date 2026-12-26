@@ -364,7 +364,7 @@ const PENDING_OLDER_SNAPSHOT: Tag = Tag {
 /// An unfit store or export, told by the reasons that the spec gives it.
 const PENDING_STORE_REASONS: Tag = Tag {
     name: "pending_store_reasons",
-    why: "not built: no store answers the reasons the spec has for content that has no place or for a store from before the first release, nor judges every store before it updates one, and one that was away is not judged when it is back",
+    why: "not built: no store says what of an older one has no place in this release, not every store an App is given is judged before one is updated, and one that was away is not judged when it is back",
 };
 
 /// While no description of an upcaster sidecar is held, only an old payload is

@@ -25,7 +25,6 @@ store-unreadable = event { $sequence } of stream { $stream } cannot be read: { $
 store-dead-letter-unreadable = a dead letter about stream { $stream } cannot be read: { $cause }
 store-newer-than-build = the store was migrated by a newer build, to level { $applied }; this build knows up to { $build }, so it neither reads nor migrates it
 store-migration-failed = migration { $version } failed part way in this store, which is left as it is: repair it, or restore a backup
-store-migration-changed = migration { $version } ({ $name }) of this store is not this build's: the store was migrated by a build whose migration { $version } differs, so this build neither reads nor migrates it, and nothing brings it over: start with a fresh store
 store-migration-missing = migration { $version } was applied to this store, but this build no longer has it
 store-migration-unknown = { $version } is not a migration of this build
 store-migration-irreversible = migration { $version } has no down, so the store cannot be migrated back past it; nothing was changed
