@@ -667,6 +667,21 @@ const TIMES_ITSELF: &[&str] = &[
     "async fn f() { tokio::time::sleep(SPAN).await; }",
     "async fn f() { tokio::select! { _ = tokio::time::sleep(SPAN) => {} } }",
     "fn f() { uuid::Uuid::now_v7(); }",
+    "use uuid::Uuid as Id; fn f() { Id::now_v1(NODE); }",
+    "use uuid::Uuid; fn f() { <Uuid>::now_v6(NODE); }",
+    "fn f() { <uuid::Uuid>::now_v7(); }",
+    "type Id = uuid::Uuid; fn f() { Id::now_v7(); }",
+    "fn f() { type Id = uuid::Uuid; Id::now_v7(); }",
+    "use uuid as u; fn f() { u::Uuid::now_v7(); }",
+    "fn f() { use uuid as u; u::Uuid::now_v7(); }",
+    "extern crate uuid as u; fn f() { u::Uuid::now_v7(); }",
+    "fn f() { extern crate uuid as u; u::Uuid::now_v7(); }",
+    "use uuid::Timestamp; fn f() { Timestamp::now(CONTEXT); }",
+    "fn f() { uuid::timestamp::Timestamp::now(CONTEXT); }",
+    "use uuid::timestamp::*; fn f() { Timestamp::now(CONTEXT); }",
+    "use uuid::v1::Timestamp; fn f() { Timestamp::now(CONTEXT); }",
+    "extern crate std as s; fn f() { s::time::Instant::now(); }",
+    "fn f() { extern crate std as s; s::thread::sleep(SPAN); }",
 ];
 
 /// Library code that waits for nothing: spans, threads and channels.
@@ -675,6 +690,7 @@ const TIMES_NOTHING: &[&str] = &[
     "fn f() { std::thread::spawn(f); }",
     "use std::sync::{Arc, Mutex}; fn f(m: &Mutex<()>) { m.lock(); }",
     "use tokio::sync::mpsc; async fn f(r: &mut mpsc::Receiver<()>) { r.recv().await; }",
+    "use uuid::Uuid; fn f() { Uuid::new_v5(&SPACE, NAME); }",
 ];
 
 /// The rules of the workspace's own `archlint-time.toml`, without the modules
@@ -703,6 +719,18 @@ fn code_that_times_itself_is_refused_however_it_is_spelled() {
     for line in TIMES_NOTHING {
         assert_eq!(broken(line), 0, "{line}");
     }
+}
+
+/// Why: an alias made inside a function holds in that function alone. Taken for
+/// the module's, it would lay one item's path on another's, and refuse code for
+/// what stands elsewhere.
+#[test]
+fn an_alias_made_inside_an_item_is_that_items_own() {
+    let lib = "fn f() { use uuid as u; u::Uuid::nil(); } fn g() { u::elsewhere(); }";
+    let (model, _) = scan_lib(&[("src/lib.rs", lib)], &["uuid"]);
+    assert!(has(&model, "app", "uuid::Uuid::nil", Scope::Lib));
+    let laid = |edge: &crate::model::Edge| edge.to.contains("elsewhere");
+    assert!(!model.edges.iter().any(laid), "{:?}", model.edges);
 }
 
 /// Why: archlint knows no crate's contents, so a name misspelled in the rules
