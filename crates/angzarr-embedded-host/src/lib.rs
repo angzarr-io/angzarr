@@ -1,7 +1,7 @@
 //! angzarr-embedded's host for remote components: an application's aggregates,
 //! policies and projectors written in another language (or another
 //! process) run as child processes speaking gRPC on a Unix socket, in the
-//! HashiCorp go-plugin model, and reach the kernel beside its in-process
+//! [HashiCorp go-plugin] model, and reach the kernel beside its in-process
 //! ones, each as its service's generated trait, which an in-process one is
 //! too: an aggregate a [`CommandHandlerService`], a policy a
 //! [`PolicyService`], a projector a [`ProjectorService`].
@@ -76,6 +76,8 @@
 //! [`CommandHandlerService`]: angzarr_router::cpb::CommandHandlerService
 //! [`PolicyService`]: angzarr_router::cpb::PolicyService
 //! [`ProjectorService`]: angzarr_router::cpb::ProjectorService
+//!
+//! [HashiCorp go-plugin]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#go-plugin
 
 mod answer;
 pub mod app;

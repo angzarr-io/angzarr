@@ -1,5 +1,5 @@
 //! A runtime's own health, served (decision 14.164; angzarr-project's
-//! `health.md` and `readiness-admin.md` §4): the three `grpc.health.v1`
+//! `health.md` and `readiness-admin.md` §4): the three [`grpc.health.v1`]
 //! statuses that follow from its [`RuntimeConditions`], and
 //! `ReadinessAdminService`'s `GetRuntimeReadiness` over the
 //! same conditions ([`RuntimeReadiness`]).
@@ -12,6 +12,8 @@
 //! the server runs turns all three NOT_SERVING until it stops
 //! ([`Served`]): no client is routed to a port no one serves, and a
 //! restart mends it.
+//!
+//! [`grpc.health.v1`]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#grpc-health
 
 use std::future::{poll_fn, Future};
 use std::pin::pin;

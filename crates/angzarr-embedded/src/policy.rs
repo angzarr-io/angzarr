@@ -361,7 +361,7 @@ impl<D: Aggregate> CommandTarget for D {
     }
 }
 
-/// What a policy reads events of ([`Policy::Source`]): an aggregate known by
+/// What a policy reads events of ([`Policy::Sources`]): an aggregate known by
 /// its name and the events it records, wherever it is decided. Every
 /// [`Aggregate`] is one, so a policy is sourced from an aggregate registered here
 /// by its own type; an aggregate served by a child process (registered by
@@ -649,7 +649,7 @@ pub trait Policy: Send + Sync + 'static {
     /// The commands and facts this policy sends for `event` (an event of
     /// its source, packed, the one trigger it is called for: decision 46,
     /// Q3), each a Cover and a payload in the arm its type declares, to any
-    /// aggregate its `sends` lists ([`Commands::into_outputs`] and
+    /// aggregate its `sends` lists ([`Commands::into_outputs`](crate::markup::Commands::into_outputs) and
     /// [`Outputs::into_outputs`](super::outputs::Outputs::into_outputs)
     /// answer them); `None` for an event it does not handle, which for a
     /// stream's delete or its end fails unimplemented (ruling 421); or why it cannot answer the event, a bug (an event that

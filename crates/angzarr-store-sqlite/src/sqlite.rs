@@ -1469,7 +1469,7 @@ impl ReadStore for SqliteStore {
     /// on serving writes and reads while the unit is open, and the unit
     /// keeps the moment it began. A connection a unit read on serves the
     /// next: the unit's end rolls its transaction back before the
-    /// connection is taken again (see [`pool`]), so the next unit begins a
+    /// connection is taken again (see [`crate::connect`]), so the next unit begins a
     /// moment of its own. A store in memory has one connection, since a
     /// second would be another database, and no snapshot a writer could not
     /// disturb: its unit holds that connection, and the handle serves
@@ -1503,7 +1503,7 @@ pub struct SqliteRead<'s> {
 impl Drop for SqliteRead<'_> {
     /// The unit's transaction is rolled back on the connection's driver
     /// thread, queued ahead of the connection's return to its pool (see
-    /// [`pool`]): nothing here waits, and the next unit to take the
+    /// [`crate::connect`]): nothing here waits, and the next unit to take the
     /// connection finds it outside any transaction.
     fn drop(&mut self) {
         <Sqlite as Database>::TransactionManager::start_rollback(&mut self.ex.conn);

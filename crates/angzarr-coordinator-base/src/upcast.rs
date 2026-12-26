@@ -1,7 +1,7 @@
 //! Asking an upcaster and checking what it answers, the one place for every
 //! runtime.
 //!
-//! Every payload a coordinator hands on is upcast first, through its
+//! Every payload a coordinator hands on is [upcast] first, through its
 //! aggregate's one upcaster: an [`UpcasterService`], in process or over
 //! gRPC. [`upcast_pages`] asks it for a stream's pages and [`upcast_input`]
 //! for one command's or fact's payload. Both send only the payloads a rule
@@ -13,6 +13,8 @@
 //!
 //! [`UpcastPages`] is what a reader outside the coordinator (the read engine)
 //! holds: whoever holds the upcasters and their descriptions answers it.
+//!
+//! [upcast]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#upcasting
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};

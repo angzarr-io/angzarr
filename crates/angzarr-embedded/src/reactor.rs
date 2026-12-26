@@ -13,7 +13,7 @@
 //! trigger's. What differs is [`Reacting`], what the step calls in place of
 //! a policy's React and HandleRefusal:
 //!
-//! - **The verdict step.** Before every effect, the trigger's or the
+//! - **The verdict step** ([observe, then act]). Before every effect, the trigger's or the
 //!   refusal's, ONE step takes a verdict, handed the trigger or the
 //!   refusal and its key exactly as the effect would be. On DELIVER the
 //!   effect is run; on SKIP the outputs the verdict carries, on a refusal its
@@ -40,6 +40,8 @@
 //! What a generated reactor's author sees of this is [`ReactorContext`] and
 //! [`Verdict`]; its adapter reads them, the event and the refusal from the
 //! service's messages.
+//!
+//! [observe, then act]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#observe-then-act
 
 use std::sync::{Arc, LazyLock};
 

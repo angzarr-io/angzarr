@@ -1,4 +1,6 @@
-//! When what failed is tried again ([`RetryPolicy`]).
+//! When what failed is tried again ([`RetryPolicy`]): a [retry] with a growing wait.
+//!
+//! [retry]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#retry
 
 use std::time::Duration;
 

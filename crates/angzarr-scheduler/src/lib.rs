@@ -1,5 +1,5 @@
 //! Alarms for an angzarr application: a stream is told that an instant it waits
-//! for was reached. "If no payment arrives within 15 minutes, cancel the order."
+//! for was reached, a [durable timer]. "If no payment arrives within 15 minutes, cancel the order."
 //!
 //! A policy sets the alarm, by its target, its name and its instant, and cancels
 //! it ([`AlarmOutputs`]); the target takes the fact
@@ -77,6 +77,8 @@
 //! that a host has one; angzarr-proto, prost and prost-types, which the generated
 //! wire types name; and tokio's `select!` and its watch channel, for the clock's
 //! wait for whichever comes first, with none of its runtime.
+//!
+//! [durable timer]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#durable-timer
 
 /// The scheduler's wire types, generated from its proto.
 pub mod wire {

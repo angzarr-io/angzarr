@@ -1,5 +1,6 @@
 //! The hub: the one place that decides what an event handler gets, in what
-//! order, and what waits.
+//! order, and what waits. A failed event holds its own stream and no other, a
+//! [sequential convoy].
 //!
 //! [`start`] puts one handler on tasks of its own ([`component`]). What tells
 //! the hub of a stream is one of three things, all into the handler's one
@@ -108,6 +109,8 @@
 //! their feed brings them again.
 //!
 //! [`component`]: crate::component
+//!
+//! [sequential convoy]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#sequential-convoy
 
 mod events;
 mod feed;

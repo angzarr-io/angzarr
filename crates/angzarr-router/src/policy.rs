@@ -1,4 +1,4 @@
-//! PolicyDispatch — a stateless policy: React to one source stream's book
+//! PolicyDispatch — a stateless [policy]: React to one source stream's book
 //! of events, HandleRefusal one refusal of a command it sent (decision 14.118;
 //! docs/design/policies.md §6).
 //!
@@ -21,6 +21,8 @@
 //! bug for a refusal it does not handle. There is no
 //! pass-through and no policy that declines; a policy written by hand with
 //! no callback answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
+//!
+//! [policy]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#policy
 
 use std::collections::HashMap;
 

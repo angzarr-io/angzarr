@@ -5,7 +5,7 @@
 //! A child serves two named statuses (decision 14.164): its readiness,
 //! `angzarr-readiness`, which only withdraws it, and its liveness,
 //! `angzarr-liveness`, which restarts it. Every check interval the
-//! supervisor sends the child a grpc.health.v1 `Check` of its liveness,
+//! supervisor sends the child a [grpc.health.v1] `Check` of its liveness,
 //! within a deadline ([`asked`]), beside the health watches it holds from
 //! when it was first ready on: a child wedged with its watch still SERVING
 //! answers no check. Each time it sees the child's liveness, by a check or
@@ -19,6 +19,8 @@
 //! The checks run on a [`Clock`]: the host's time
 //! ([`Host::launcher`](crate::Host::launcher)), in a test one
 //! the test moves itself.
+//!
+//! [grpc.health.v1]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#grpc-health
 
 use std::sync::Arc;
 use std::time::Duration;

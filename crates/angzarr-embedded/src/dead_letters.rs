@@ -1,4 +1,4 @@
-//! What an operator asks of the dead letters (dead-letters.md, sections 6 and
+//! What an operator asks of the [dead letters] (dead-letters.md, sections 6 and
 //! 7), over the messages of `DeadLetterQueueService`.
 //!
 //! [`list_dead_letters`] answers them by pages, as the store has them.
@@ -22,6 +22,8 @@
 //! leaves, dropping the [`PutBack`], has no further dead letter put back; the event in
 //! hand is finished. It is an operator's act: one line of the log says what it came
 //! to ([`crate::log::ACTS`]).
+//!
+//! [dead letters]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#dead-letter-queue
 
 use std::collections::VecDeque;
 use std::ops::Deref;

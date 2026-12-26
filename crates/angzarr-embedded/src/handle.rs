@@ -30,10 +30,11 @@
 //!   whatever came of the others, under an id derived from the event, so that
 //!   one sent again is answered as it was;
 //! - **a command refused with a typed refusal** reaches the ONE HandleRefusal
-//!   callback (decision 14.89). It answers a compensation, one fact or none,
+//!   callback (decision 14.89). It answers a [compensation], one fact or none,
 //!   checked, addressed to the event's stream and stamped as React's outputs
 //!   but with an id derived from the refused command's (decision
-//!   14.145), and recorded there and then, a step of its own. A target's failure
+//!   14.145), and recorded there and then, a step of its own: the stream is the
+//!   [saga log]. A target's failure
 //!   is no answer, whatever its status, and is never translated;
 //! - **a call or a message that fails** is tried a few times
 //!   ([`super::attempts`]). What is still not done then is the event's failure,
@@ -45,6 +46,9 @@
 //! provenance carries its causation depth, one more than its trigger's, and
 //! cycles are the generator's static check (a cycle warning over `sends` and
 //! subscriptions).
+//!
+//! [compensation]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#compensating-transaction
+//! [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
 
 use std::convert::Infallible;
 use std::num::NonZeroU32;

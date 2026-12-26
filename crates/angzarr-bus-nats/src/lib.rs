@@ -1,10 +1,10 @@
-//! angzarr over NATS. An aggregate has two buses there:
+//! angzarr over [NATS]. An aggregate has two buses there:
 //! - its **command bus** in ([`CommandSender`], [`CommandReceiver`]): a command
 //!   or a fact is carried to the process that has the stream, and its answer
-//!   back. NATS keeps neither;
+//!   back ([request and reply]). NATS keeps neither;
 //! - its **event bus** out, over JetStream: the publish side ([`Publish`]) and
-//!   the feed that tells an event handler's hub of another process's events
-//!   ([`DurableFeed`], opened by [`NatsTransport::feed`]).
+//!   the feed that tells an event handler's hub of another process's events, a
+//!   [durable subscriber] ([`DurableFeed`], opened by [`NatsTransport::feed`]).
 //!
 //! Native only: an application wires it in; `angzarr-embedded`'s core does
 //! not depend on it, and stays wasm-clean. The host connects to the server, runs
@@ -142,6 +142,10 @@
 //!   cannot read is terminated with no caller to answer, so the
 //!   termination is a `tracing` event under [`TERMINATED`], for whatever
 //!   subscriber the application installs (none, no output).
+//!
+//! [NATS]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#nats
+//! [request and reply]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#request-reply
+//! [durable subscriber]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#durable-subscriber
 
 mod commands;
 mod durable;

@@ -50,7 +50,7 @@ use crate::returns::{Returns, Taken};
 ///
 /// A connection a call took goes back outside any transaction: the store
 /// rolls back whatever a connection still holds open before it uses it,
-/// and [`crate::open`]'s pools roll back as each connection comes back.
+/// and the pools of [`crate::connect`] roll back as each connection comes back.
 /// Its way back is driven by the store's callers, never by a task of the
 /// caller's runtime: a caller whose runtime ends with its call, or with
 /// the call still running, loses the store no connection. A call answers

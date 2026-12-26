@@ -1,6 +1,6 @@
 //! angzarr's shared storage contract: ONE set of store ports, ONE
 //! conformance suite every backend runs, and an in-memory backend that passes
-//! it.
+//! it. [Ports and adapters]: a store is an adapter that can be exchanged.
 //!
 //! The tests under `tests/` pin every trait and method, and record each
 //! design choice as RULED or OPEN (`tests/it/contract.rs`).
@@ -83,6 +83,8 @@
 //! (decision 14.164): the conditions that hold for it, and the
 //! three `grpc.health.v1` statuses that follow from them, shared by the
 //! runtime that sets them and the server that serves them.
+//!
+//! [Ports and adapters]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#ports-and-adapters
 
 pub mod admission;
 mod error;
