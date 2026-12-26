@@ -26,6 +26,9 @@ use crate::wire;
 const LIST: &str = "projector-scheduler-list";
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// How long the clock lets the scheduler take to answer.
+const LIMIT: Duration = Duration::from_secs(10);
+
 /// How long a test waits for the clock before it fails: never the way it passes.
 const SAFETY_NET: Duration = Duration::from_secs(20);
 
@@ -111,12 +114,15 @@ type Told = (ReferenceBook, Option<Duration>);
 /// The scheduler that the clock calls.
 #[derive(Clone, Default)]
 struct Scheduler {
+    /// Its deadlines pass on it.
+    time: Arc<HandTime>,
     told: Arc<Mutex<Vec<Told>>>,
     /// The alarms, by name, that it fails each time it is told of.
     fails: Arc<Mutex<BTreeSet<&'static str>>>,
-    /// Whether it answers nobody.
-    hangs: bool,
-    asked: Arc<watch::Sender<usize>>,
+    /// The alarms, by name, about which it does not answer in time.
+    hangs: Arc<Mutex<BTreeSet<String>>>,
+    /// Each alarm that it was told of, by name, and what had passed by then.
+    asked: Arc<watch::Sender<Vec<(String, Duration)>>>,
 }
 
 /// The fact in `book`.
@@ -143,6 +149,22 @@ impl Scheduler {
             false => Ok(distributed::Accepted::default()),
         }
     }
+
+    /// The answer of a client whose call hangs, once `deadline`, counted from
+    /// here, has passed.
+    fn given_up(
+        &self,
+        deadline: Deadline,
+    ) -> impl Future<Output = Result<distributed::Accepted, CodedError>> + use<> {
+        let mut passed = self.time.passed.subscribe();
+        let end = deadline.span().map(|span| *passed.borrow() + span);
+        let fell = self.time.now();
+        async move {
+            let over = |passed: &Duration| end.is_some_and(|end| *passed >= end);
+            drop(passed.wait_for(over).await.expect("the time is there"));
+            Err(CodedError::deadline_passed(fell))
+        }
+    }
 }
 
 impl distributed::CommandHandlerCoordinatorService for Scheduler {
@@ -152,11 +174,15 @@ impl distributed::CommandHandlerCoordinatorService for Scheduler {
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<distributed::Accepted, CodedError>> {
         locked(&self.told).push((book.clone(), deadline.span()));
-        self.asked.send_modify(|asked| *asked += 1);
+        let named = due_in(book).alarm_id;
+        let hangs = locked(&self.hangs).contains(&named);
+        let given_up = hangs.then(|| self.given_up(deadline));
+        let at = self.time.steady();
+        self.asked.send_modify(|asked| asked.push((named, at)));
         Box::pin(async move {
-            match self.hangs {
-                true => std::future::pending().await,
-                false => self.answered(book),
+            match given_up {
+                Some(given_up) => given_up.await,
+                None => self.answered(book),
             }
         })
     }
@@ -218,11 +244,15 @@ impl Fixture {
         let pool = pool.expect("the file opens");
         let list = AlarmList::on(pool.clone(), LIST).await.expect("made");
         let (stop, stopped) = stop();
+        let time = HandTime::at(now);
         Fixture {
             pool,
             list,
-            time: HandTime::at(now),
-            scheduler: Scheduler::default(),
+            scheduler: Scheduler {
+                time: time.clone(),
+                ..Scheduler::default()
+            },
+            time,
             reported: Arc::default(),
             pause: None,
             stop,
@@ -239,7 +269,7 @@ impl Fixture {
             edition: None,
         };
         let meta = EventMeta {
-            correlation_id: Some(root(0xc0 + stream)),
+            correlation_id: Some(root(stream.wrapping_add(0xc0))),
             ..EventMeta::default()
         };
         let ctx = ProjectionContext::of(scheduler, sequence, meta);
@@ -265,6 +295,31 @@ impl Fixture {
             },
         };
         self.handed(stream, sequence, pack_message(armed)).await;
+    }
+
+    /// The alarm `name`, set in the scheduler's stream `stream`, has fired there.
+    async fn fired(&self, stream: u8, name: &str) {
+        let fired = AlarmFired {
+            target: Cover::default(),
+            alarm_id: name.to_string(),
+            at: Timestamp::default(),
+        };
+        self.handed(stream, 1, pack_message(fired)).await;
+    }
+
+    /// The scheduler does not answer in time about the alarm `name`.
+    fn hangs(&self, name: &str) {
+        locked(&self.scheduler.hangs).insert(name.to_string());
+    }
+
+    /// What the scheduler is told `nth`, counted from 1, once it is: the alarm's
+    /// name, and how many seconds had passed.
+    async fn asked(&self, nth: usize) -> (String, u64) {
+        let mut asked = self.scheduler.asked.subscribe();
+        let what = format!("the scheduler is told of an alarm, time {nth}");
+        let told = soon(&what, asked.wait_for(|asked| asked.len() >= nth)).await;
+        let (name, at) = told.expect("the scheduler is there")[nth - 1].clone();
+        (name, at.as_secs())
     }
 
     /// The clock, running as the host's task.
@@ -328,7 +383,7 @@ async fn what_is_due_is_told_at_the_start_earliest_first() {
         panic!("an outside fact: {page:?}");
     };
     assert_eq!(origin.external_id, "4");
-    assert_eq!(limit, Some(MINUTE), "nobody waits for ever");
+    assert_eq!(limit, Some(LIMIT), "nobody waits for ever");
 }
 
 /// Why (C-1927): an alarm waits for its instant to the end, then fires at once
@@ -407,12 +462,7 @@ async fn one_that_fails_is_reported_and_tried_again_after_the_pause() {
     f.set((3, 0), "other", 2_000).await;
     f.look(2).await;
     assert_eq!(f.scheduler.names(), ["settle", "pay"], "not yet again");
-    let fired = AlarmFired {
-        target: Cover::default(),
-        alarm_id: "pay".to_string(),
-        at: Timestamp::default(),
-    };
-    f.handed(2, 1, pack_message(fired)).await;
+    f.fired(2, "pay").await;
 
     for nth in 2..4 {
         f.time.passes(MINUTE);
@@ -424,6 +474,119 @@ async fn one_that_fails_is_reported_and_tried_again_after_the_pause() {
     f.look(5).await;
     assert_eq!(f.scheduler.names().len(), 5, "and once it can be, it is");
     assert_eq!(f.reports().len(), 3);
+}
+
+/// Why (C-1930, SCHED-FIRE-004): an alarm about which the scheduler does not
+/// answer is given up, and then rests for a whole pause, as one that fails at once
+/// does. Counted from when it was sent, its rest would be over as it is given up,
+/// and it would take up all of the clock's time.
+#[tokio::test]
+async fn an_alarm_that_hangs_rests_for_a_pause_once_it_is_given_up() {
+    let f = Fixture::at(1_000).await;
+    f.hangs("stuck");
+    f.set((1, 0), "stuck", 900).await;
+    f.set((2, 0), "pay", 950).await;
+    f.runs();
+    assert_eq!(f.asked(1).await, ("stuck".to_string(), 0));
+    f.time.passes(LIMIT);
+    assert_eq!(f.asked(2).await, ("pay".to_string(), 10));
+    assert_eq!(f.look(1).await.waits, MINUTE);
+    assert_eq!(f.reports(), ["angzarr-scheduler-not-fired stuck"]);
+    f.fired(2, "pay").await;
+
+    f.time.passes(seconds(20));
+    f.set((3, 0), "other", 950).await;
+    assert_eq!(f.asked(3).await, ("other".to_string(), 30), "at once");
+    assert_eq!(f.look(2).await.waits, seconds(40), "the rest of the pause");
+    f.fired(3, "other").await;
+    f.time.passes(seconds(40));
+    assert_eq!(f.asked(4).await, ("stuck".to_string(), 70));
+}
+
+/// Why (C-1930, SCHED-FIRE-004): one that is tried again comes after those that
+/// the scheduler was never told of, though it is the oldest, and several of them
+/// do not come first either: an alarm that is set, or whose instant is reached,
+/// while one hangs waits for that one and not for the rest.
+#[tokio::test]
+async fn what_is_tried_again_gives_way_to_what_was_not_told_yet() {
+    for waits_already in [false, true] {
+        let f = Fixture::at(1_000).await;
+        for (stream, name) in [(1, "stuck"), (2, "stuck too")] {
+            f.hangs(name);
+            f.set((stream, 0), name, 900).await;
+        }
+        f.runs();
+        for nth in 1..=2 {
+            f.asked(nth).await;
+            f.time.passes(LIMIT);
+        }
+        f.look(1).await;
+        if waits_already {
+            f.set((3, 0), "pay", 1_085).await;
+            f.look(2).await;
+        }
+        f.time.passes(MINUTE);
+        assert_eq!(f.asked(3).await, ("stuck".to_string(), 80));
+        if !waits_already {
+            f.set((3, 0), "pay", 950).await;
+        }
+        f.time.passes(LIMIT);
+        assert_eq!(f.asked(4).await, ("pay".to_string(), 90));
+        assert_eq!(f.asked(5).await, ("stuck too".to_string(), 90));
+    }
+}
+
+/// Why: how late the hundredth of a hundred alarms that are due at once is, those
+/// before it hanging: the limit for each that hangs, once. The first of them have
+/// rested their pause by then, and still come after it.
+#[tokio::test]
+async fn the_hundredth_alarm_is_late_by_one_limit_for_each_that_hangs() {
+    for hanging in [1, 60] {
+        let f = Fixture::at(1_000).await;
+        for n in 1..=100 {
+            let name = format!("alarm {n}");
+            f.set((n, 0), &name, 900).await;
+            if n <= hanging {
+                f.hangs(&name);
+            }
+        }
+        f.runs();
+        for nth in 1..=hanging {
+            f.asked(nth.into()).await;
+            f.time.passes(LIMIT);
+        }
+        let late = u64::from(hanging) * LIMIT.as_secs();
+        assert_eq!(f.asked(100).await, ("alarm 100".to_string(), late));
+    }
+}
+
+/// Why: a host that names a pause shorter than the limit wants a clock that is not
+/// held up for longer than that.
+#[tokio::test]
+async fn the_scheduler_has_no_longer_to_answer_than_the_pause() {
+    let mut f = Fixture::at(1_000).await;
+    f.pause = Some(seconds(3));
+    f.set((1, 0), "pay", 900).await;
+    f.runs();
+    f.look(1).await;
+    assert_eq!(locked(&f.scheduler.told)[0].1, Some(seconds(3)));
+}
+
+/// Why (C-1930): an alarm that failed is tried again a pause later, not at the end
+/// of whichever pause the clock is in by then, which could be almost two.
+#[tokio::test]
+async fn the_clock_wakes_when_a_failed_alarm_has_rested() {
+    let f = Fixture::at(1_000).await;
+    locked(&f.scheduler.fails).insert("settle");
+    f.set((1, 0), "settle", 900).await;
+    f.runs();
+    f.look(1).await;
+    f.time.passes(seconds(59));
+    f.set((2, 0), "other", 2_000).await;
+    assert_eq!(f.look(2).await.waits, seconds(1));
+    f.time.passes(seconds(1));
+    assert_eq!(f.asked(2).await, ("settle".to_string(), 60));
+    assert_eq!(f.look(3).await.waits, MINUTE, "and rests again");
 }
 
 /// Why (C-1928, second row): while the list is behind, the row of an alarm that
@@ -490,13 +653,11 @@ async fn a_stop_ends_the_clock_at_once() {
     waiting.stop.fire();
     soon("the clock ends", clock).await.expect("it ends");
 
-    let mut calling = Fixture::at(1_000).await;
-    calling.scheduler.hangs = true;
+    let calling = Fixture::at(1_000).await;
+    calling.hangs("pay");
     calling.set((1, 0), "pay", 900).await;
     let clock = calling.runs();
-    let mut asked = calling.scheduler.asked.subscribe();
-    let called = soon("a call", asked.wait_for(|asked| *asked == 1)).await;
-    drop(called.expect("the scheduler is there"));
+    calling.asked(1).await;
     calling.stop.fire();
     soon("the clock ends", clock).await.expect("it ends");
     assert_eq!(calling.looks(), 0, "it was in its first look");
