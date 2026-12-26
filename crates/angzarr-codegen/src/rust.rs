@@ -14,6 +14,8 @@
 //! that package's domain type, at its layer's path. A type derives
 //! `Default` where every field has one.
 
+use std::collections::BTreeMap;
+
 use coded_diagnostic::code;
 use proc_macro2::{Span, TokenStream};
 use prost_reflect::{EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor};
@@ -22,7 +24,7 @@ use quote::{format_ident, quote};
 use crate::Paths;
 use crate::common::{
     choice_name, enum_name, message_name, refusal_choice_name, refusal_key, refusal_reason,
-    screaming, snake, upper_camel, wire_name,
+    screaming, wire_name,
 };
 use crate::error::ProtoError;
 use crate::model::{COVER, DURATION, Package, SEQUENCE, TIMESTAMP, UUID};
@@ -67,7 +69,7 @@ impl Layer<'_> {
         let mut modules: Vec<syn::Ident> = Vec::new();
         let mut parent = message.parent_message();
         while let Some(p) = parent {
-            modules.push(ident(&snake(p.name())));
+            modules.push(prost_field(p.name()));
             parent = p.parent_message();
         }
         modules.reverse();
@@ -77,7 +79,7 @@ impl Layer<'_> {
     /// `message`'s prost type.
     fn wire_type(&self, message: &MessageDescriptor) -> TokenStream {
         let module = self.wire_module(message);
-        let name = ident(message.name());
+        let name = prost_type(message.name());
         quote!(#module::#name)
     }
 
@@ -85,8 +87,8 @@ impl Layer<'_> {
     fn wire_choice(&self, oneof: &prost_reflect::OneofDescriptor) -> TokenStream {
         let message = oneof.parent_message();
         let module = self.wire_module(message);
-        let inner = ident(&snake(message.name()));
-        let name = ident(&upper_camel(oneof.name()));
+        let inner = prost_field(message.name());
+        let name = prost_type(oneof.name());
         quote!(#module::#inner::#name)
     }
 
@@ -197,6 +199,86 @@ fn payloads(component: &crate::model::Component) -> TokenStream {
 fn choices_of_refusals(component: &crate::model::Component) -> TokenStream {
     let several = component.inputs.iter().filter(|i| i.refuses.len() > 1);
     several.map(refusal_choice).collect()
+}
+
+/// The names that a layer calls the language's own types and traits by, and its one
+/// module: an item of such a name would take their place in it.
+const OF_RUST: &[&str] = &[
+    "FnOnce",
+    "From",
+    "Into",
+    "IntoIterator",
+    "Option",
+    "Result",
+    "Sized",
+    "String",
+    "ToString",
+    "TryFrom",
+    "Vec",
+    "bool",
+    "f32",
+    "f64",
+    "i32",
+    "i64",
+    "str",
+    "u32",
+    "u64",
+    "u8",
+    "wire_settings",
+];
+
+/// `package`'s layer with names that compile. Refused: a type, or a component's
+/// interface, with a name of [`OF_RUST`]; and what prost, casing names, gives no name
+/// of its own: two fields of a message, or two messages in one place, of one name
+/// ([`prost_field`], [`prost_type`]), or one of no letter.
+pub(crate) fn names_that_compile(package: &Package) -> Result<(), ProtoError> {
+    let components = package.components.iter().map(|c| &c.marker);
+    let components = components.map(|m| (m.full_name().to_string(), m.name().to_string()));
+    let mut named = package.names().into_iter().chain(components);
+    if let Some((message, name)) = named.find(|(_, name)| OF_RUST.contains(&name.as_str())) {
+        return Err(ProtoError::ReservedName { message, name });
+    }
+    for message in &package.messages {
+        let fields = message.fields().filter(|f| !in_a_choice(f));
+        let fields = fields.map(|f| (f.full_name().to_string(), f.name().to_string()));
+        let oneofs = message.oneofs().filter(|o| !o.is_synthetic());
+        let oneofs = oneofs.map(|o| (o.full_name().to_string(), o.name().to_string()));
+        cased_apart(fields.chain(oneofs), prost_field)?;
+        for oneof in message.oneofs() {
+            let arms = oneof.fields();
+            let arms = arms.map(|f| (f.full_name().to_string(), f.name().to_string()));
+            cased_apart(arms, prost_type)?;
+        }
+    }
+    let mut places: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for message in &package.messages {
+        let (full, name) = (message.full_name(), message.name());
+        let place = full.strip_suffix(name).unwrap_or_default().to_string();
+        let there = places.entry(place).or_default();
+        there.push((full.to_string(), name.to_string()));
+    }
+    let mut places = places.into_values();
+    places.try_for_each(|there| cased_apart(there, prost_type))
+}
+
+/// `named`, each a full name and its last part, with a name of its own each as
+/// `cased`.
+fn cased_apart(
+    named: impl IntoIterator<Item = (String, String)>,
+    cased: fn(&str) -> syn::Ident,
+) -> Result<(), ProtoError> {
+    let named = named
+        .into_iter()
+        .map(|(message, name)| match name.trim_matches('_').is_empty() {
+            true => Err(ProtoError::ReservedName { message, name }),
+            false => Ok((message, cased(&name).to_string())),
+        });
+    crate::model::refuse_taken(&named.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Whether `field` is an arm of a oneof, which prost has in the choice.
+fn in_a_choice(field: &FieldDescriptor) -> bool {
+    field.containing_oneof().is_some_and(|o| !o.is_synthetic())
 }
 
 /// `package`'s layer with each item of one name: a component of it, or a message,
@@ -384,7 +466,7 @@ fn its_root(package: &Package, message: &MessageDescriptor) -> Option<TokenStrea
 fn no_events_message(component: &crate::model::Component, wire: &syn::Path) -> TokenStream {
     let root = root();
     let events = format_ident!("{}Event", component.name);
-    let marker = ident(component.marker.name());
+    let marker = prost_type(component.marker.name());
     let full = component.marker.full_name();
     quote! {
         impl #root::markup::DomainMessage for #events {
@@ -419,7 +501,7 @@ fn wire_settings(messages: &[MessageDescriptor], at: &Layer) -> TokenStream {
             .fields()
             .filter(|f| f.containing_oneof().is_none_or(|o| o.is_synthetic()))
         {
-            let f = ident(field.name());
+            let f = prost_field(field.name());
             if field.is_map() {
                 maps = true;
                 fields.push(quote!(wire_settings::map(&wire.#f);));
@@ -918,7 +1000,7 @@ fn field_arg(field: &FieldDescriptor) -> Option<TokenStream> {
         Kind::Bool | Kind::Float | Kind::Double => quote!(#arg::from(value.to_string())),
         _ => quote!(#arg::from(*value)),
     };
-    let name = ident(field.name());
+    let name = prost_field(field.name());
     let proto = field.name();
     Some(
         if field.containing_oneof().is_some_and(|o| o.is_synthetic()) {
@@ -1518,7 +1600,7 @@ impl Field {
             Shape::Single(Elem::of(field, at))
         };
         Field {
-            name: ident(field.name()),
+            name: prost_field(field.name()),
             proto_name: field.name().to_string(),
             shape,
         }
@@ -1531,7 +1613,7 @@ impl Field {
         let arms: Vec<ChoiceArm> = oneof
             .fields()
             .map(|f| ChoiceArm {
-                variant: ident(&upper_camel(f.name())),
+                variant: prost_type(f.name()),
                 proto_name: f.name().to_string(),
                 elem: Elem::of(&f, at),
             })
@@ -1547,7 +1629,7 @@ impl Field {
             pub enum #name { #(#variants),* }
         };
         let field = Field {
-            name: ident(oneof.name()),
+            name: prost_field(oneof.name()),
             proto_name: oneof.name().to_string(),
             shape: Shape::Choice {
                 aggregate: name,
@@ -1797,13 +1879,29 @@ impl Shape {
 /// `name` as an identifier, escaped as prost escapes it (prost-build's
 /// `sanitize_identifier`), so the generated code names prost's items: `_`
 /// after a keyword no raw identifier may be (`self_`, `Self_`), raw where
-/// it is any other Rust keyword (`r#type`).
+/// it is any other Rust keyword (`r#type`), in any edition: `gen` is one in
+/// that of 2024, and syn takes it for none.
 pub(crate) fn ident(name: &str) -> syn::Ident {
     match name {
         "_" | "super" | "self" | "Self" | "extern" | "crate" => format_ident!("{name}_"),
+        "gen" => syn::Ident::new_raw(name, Span::call_site()),
+        digit if digit.starts_with(|c: char| c.is_ascii_digit()) => format_ident!("_{digit}"),
         _ => syn::parse_str::<syn::Ident>(name)
             .unwrap_or_else(|_| syn::Ident::new_raw(name, Span::call_site())),
     }
+}
+
+/// A field, a oneof, or a module of a message or a package, as prost names it
+/// (prost-build's `to_snake`): `fooBar` as `foo_bar`. A domain type's field has
+/// the same name.
+pub(crate) fn prost_field(name: &str) -> syn::Ident {
+    ident(&heck::ToSnakeCase::to_snake_case(name))
+}
+
+/// A message, a oneof's choice or an arm of it, as prost names it
+/// (prost-build's `to_upper_camel`): `HTTPGet` as `HttpGet`.
+pub(crate) fn prost_type(name: &str) -> syn::Ident {
+    ident(&heck::ToUpperCamelCase::to_upper_camel_case(name))
 }
 
 /// `SHIPPED_LATE` as `ShippedLate`.
@@ -1840,11 +1938,14 @@ pub(crate) fn wire_modules(packages: &[String]) -> String {
         package: Option<String>,
     }
     fn tokens(name: &str, node: &Node) -> TokenStream {
-        let module = ident(name);
+        let module = prost_field(name);
         let children = node.children.iter().map(|(n, child)| tokens(n, child));
         let (allow, include) = match &node.package {
             Some(package) => {
-                let parts: Vec<String> = package.split('.').map(|p| ident(p).to_string()).collect();
+                let parts: Vec<String> = package
+                    .split('.')
+                    .map(|p| prost_field(p).to_string())
+                    .collect();
                 let file = format!("/{}.rs", parts.join("."));
                 (
                     quote!(#[allow(clippy::excessive_nesting)]),

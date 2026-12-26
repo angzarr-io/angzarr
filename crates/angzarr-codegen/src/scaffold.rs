@@ -32,7 +32,7 @@ use quote::{format_ident, quote};
 use crate::common::{message_name, refusal_choice_name, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, Component, ComponentKind, Input, owner};
-use crate::rust::{ident, root};
+use crate::rust::{ident, prost_type, root};
 use crate::{Generated, generate};
 
 /// One file of a scaffold.
@@ -247,7 +247,7 @@ fn decided(component: &Component, input: &Input) -> String {
 pub(crate) fn refusal_type(input: &Input) -> Option<String> {
     match input.refuses.as_slice() {
         [] => None,
-        [one] => Some(message_name(one)),
+        [one] => Some(ident(&message_name(one)).to_string()),
         _ => Some(refusal_choice_name(&input.message)),
     }
 }
@@ -440,7 +440,7 @@ fn on_event(
 /// when its event was recorded without copying either into the payload.
 fn fold_params(event: &prost_reflect::MessageDescriptor) -> Vec<(String, String)> {
     vec![
-        param("event", format!("&{}", message_name(event))),
+        param("event", format!("&{}", ident(&message_name(event)))),
         param("page", "&PageContext<'_>"),
     ]
 }
@@ -503,7 +503,7 @@ fn aggregate_methods(
     paths: &crate::Paths,
 ) -> Result<Vec<Method>, CodegenError> {
     let decisions = component.inputs.iter().map(|input| {
-        let ty = input.message.name();
+        let ty = ident(input.message.name());
         let out = decided(component, input);
         let mut params = vec![param("ctx", "&Context")];
         let returns = if input.fact {
@@ -524,7 +524,7 @@ fn aggregate_methods(
             }
         };
         Method {
-            name: method(ty),
+            name: method(input.message.name()),
             receiver: "&self",
             params,
             returns: Some(returns),
@@ -752,8 +752,14 @@ fn impl_source(
         Some((state, true)) => {
             let package = state.package_name();
             let ty = match home.holds(package) {
-                true => state.name().to_string(),
-                false => format!("{}::{}", rust_path(domain, package, DOMAIN), state.name()),
+                true => ident(state.name()).to_string(),
+                false => {
+                    format!(
+                        "{}::{}",
+                        rust_path(domain, package, DOMAIN),
+                        ident(state.name())
+                    )
+                }
             };
             format!(
                 "/// The state the `apply_` methods fold: its domain type.\n\
@@ -767,7 +773,7 @@ fn impl_source(
              #[derive(Clone, Debug, Default)]\n\
              pub struct {name} {{\n    pub state: {}::{},\n}}\n\n",
             rust_path(wire, state.package_name(), WIRE),
-            state.name()
+            prost_type(state.name())
         ),
     });
     out.push_str(&format!("impl {interface} for {name} {{\n"));
@@ -2165,6 +2171,7 @@ pub fn markup_domain_with(
         layer.interfaces.push((marker, interface));
     }
     for package in packages.values() {
+        crate::rust::names_that_compile(package)?;
         crate::rust::one_item_of_each_name(package)?;
     }
     generate(packages, wire, domain, crate::rust::markup_package)
