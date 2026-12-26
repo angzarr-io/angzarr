@@ -318,9 +318,10 @@ async fn an_answer_to_an_event_deleted_meanwhile_is_sent_and_nothing_of_it_saved
     }
 }
 
-/// Why (C-2298, ruling 465): only the handler knows what a refusal means, a
-/// reactor's act outside among it. Its fact for the deleted stream records
-/// nothing and is no failure: a letter could never be handled.
+/// Why (C-2298, rulings 465 and 515): only the handler knows what a refusal
+/// means, a reactor's act outside among it. Its fact for the deleted stream
+/// records nothing and is no failure: a letter could never be handled. But what
+/// it was to undo stands, so an operator is alerted.
 #[tokio::test(start_paused = true)]
 async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
     for reactor in [false, true] {
@@ -339,7 +340,12 @@ async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
         assert_eq!(*told.lock().unwrap(), 1);
         assert_eq!(world.recorded("order", 1), [GONE]);
         assert_eq!(stood, [0, 0], "nothing saved, reactor: {reactor}");
-        assert_eq!(logged.of(crate::log::FACT).len(), 1);
+        let levels = logged
+            .of(crate::log::FACT)
+            .into_iter()
+            .map(|line| line.level);
+        let alerted = levels.filter(|level| *level == tracing::Level::ERROR);
+        assert_eq!(alerted.count(), 1, "alerted once, reactor: {reactor}");
     }
 }
 

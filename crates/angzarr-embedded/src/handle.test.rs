@@ -3003,12 +3003,10 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
     }
 }
 
-/// A refusal's compensation is held to the policy's sends as React's outputs
-/// are: one of a type the sends do not list is the policy's bug, INTERNAL
-/// ANGZARR_REASON_UNDECLARED_OUTPUT, nothing recorded, the trigger
-/// dead-lettered.
-#[test]
-fn an_undeclared_compensation_is_the_policys_bug() {
+/// The dead letter's reason, of an account's opening whose policy asked the
+/// ledger for more than it takes and, refused, compensated with `translated`:
+/// nothing but the opening is recorded.
+fn why_compensated(translated: Translated) -> crate::v1::Diagnostic {
     let mut registry = registry();
     registry
         .component_policy(Unchecked {
@@ -3021,14 +3019,7 @@ fn an_undeclared_compensation_is_the_policys_bug() {
                     }),
                 )]
             },
-            translated: |_| {
-                // A ledger event: no command or fact the policy sends.
-                let undeclared = crate::pack(&ledger::Recorded {
-                    source_sequence: 0,
-                    cents: 1,
-                });
-                Ok(Some(undeclared))
-            },
+            translated,
         })
         .unwrap();
     let registry = Arc::new(registry);
@@ -3049,19 +3040,62 @@ fn an_undeclared_compensation_is_the_policys_bug() {
         "the policy's bug: {failed:?}"
     );
     let letter = one_letter(&store);
-    let crate::Why::Reason(reason) = &letter.latest.why else {
-        panic!("a reason: {letter:?}");
-    };
-    assert_eq!(
-        reason.code,
-        crate::v1::AngzarrReason::UndeclaredOutput.as_str_name()
-    );
     assert_eq!(letter.event.plain_sequence(), 0, "its trigger's");
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),
         1,
         "the opening alone"
     );
+    match letter.latest.why {
+        crate::Why::Reason(reason) => reason,
+        other => panic!("a reason: {other:?}"),
+    }
+}
+
+/// A refusal's compensation is held to the policy's sends as React's outputs
+/// are: one of a type the sends do not list is the policy's bug, INTERNAL
+/// ANGZARR_REASON_UNDECLARED_OUTPUT, nothing recorded, the trigger
+/// dead-lettered.
+#[test]
+fn an_undeclared_compensation_is_the_policys_bug() {
+    let reason = why_compensated(|_| {
+        // A ledger event: no command or fact the policy sends.
+        Ok(Some(crate::pack(&ledger::Recorded {
+            source_sequence: 0,
+            cents: 1,
+        })))
+    });
+    assert_eq!(
+        reason.code,
+        crate::v1::AngzarrReason::UndeclaredOutput.as_str_name()
+    );
+}
+
+/// Why (ruling 509, C-1078): a compensation names no target, and goes to the
+/// stream whose event caused the command. A generated callback cannot answer
+/// anything but a fact of that aggregate; one written by hand can, and what
+/// its sends list for another aggregate would be put to this one, to fail there
+/// as if the account were at fault. It is the policy's own bug, and says so.
+#[test]
+fn a_compensation_that_the_events_aggregate_takes_as_no_fact_is_the_policys_bug() {
+    let reason = why_compensated(|_| {
+        Ok(Some(crate::pack(&ledger::Record {
+            source_sequence: 0,
+            cents: 1,
+        })))
+    });
+    assert_eq!(
+        reason.code,
+        crate::v1::AngzarrReason::UnhandledHandlerError.as_str_name()
+    );
+    let args = reason.flat_args();
+    for (name, value) in [
+        ("cause", "angzarr-embedded-compensation-no-fact-of"),
+        ("cause.aggregate", "account"),
+    ] {
+        let arg = (name.to_string(), value.to_string());
+        assert!(args.contains(&arg), "{arg:?}: {args:?}");
+    }
 }
 
 /// A refusal fact its source's business process answers with a business
