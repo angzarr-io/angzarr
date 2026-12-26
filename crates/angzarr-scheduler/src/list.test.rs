@@ -67,12 +67,12 @@ fn cancelled(name: &str) -> Any {
     pack_message(crate::domain::AlarmCancelled { alarm_id })
 }
 
-/// The alarms in the table `name`, earliest first: the scheduler's root by its
+/// The alarms in the table, earliest first: the scheduler's root by its
 /// first byte, the alarm's name, its second and the sequence that set it.
-async fn rows(pool: &SqlitePool, name: &str) -> Vec<(u8, String, i64, i64)> {
+async fn rows(pool: &SqlitePool) -> Vec<(u8, String, i64, i64)> {
     let sql = format!(
         "SELECT scheduler_root, alarm_id, at_seconds, armed_at_sequence \
-         FROM \"{name}\" ORDER BY at_seconds, at_nanos, scheduler_root"
+         FROM \"{LIST}\" ORDER BY at_seconds, at_nanos, scheduler_root"
     );
     let read = sqlx::query_as::<_, (Vec<u8>, String, i64, i64)>(sqlx::AssertSqlSafe(sql));
     let read = read.fetch_all(pool).await.expect("the table reads");
@@ -87,7 +87,7 @@ async fn rows(pool: &SqlitePool, name: &str) -> Vec<(u8, String, i64, i64)> {
 async fn an_alarm_that_is_set_has_its_row() {
     let dir = TestDir::new("angzarr-scheduler-list");
     let pool = pool(&dir).await;
-    let mut list = AlarmList::on(pool.clone(), LIST).await.expect("made");
+    let mut list = AlarmList::on(pool.clone()).await.expect("made");
     handed(&mut list, 1, 4, armed(PAYMENT, 900))
         .await
         .expect("kept");
@@ -116,7 +116,7 @@ async fn an_alarm_that_is_set_has_its_row() {
 async fn a_row_moves_and_goes_with_its_alarm() {
     let dir = TestDir::new("angzarr-scheduler-list");
     let pool = pool(&dir).await;
-    let mut list = AlarmList::on(pool.clone(), LIST).await.expect("made");
+    let mut list = AlarmList::on(pool.clone()).await.expect("made");
     for (sequence, event) in [
         armed(PAYMENT, 900),
         armed(REMINDER, 700),
@@ -131,13 +131,13 @@ async fn a_row_moves_and_goes_with_its_alarm() {
     }
     let payment = (1, PAYMENT.to_string(), 600, 2);
     let reminder = (1, REMINDER.to_string(), 700, 1);
-    assert_eq!(rows(&pool, LIST).await, [payment, reminder.clone()]);
+    assert_eq!(rows(&pool).await, [payment, reminder.clone()]);
     handed(&mut list, 1, 3, fired(PAYMENT)).await.expect("kept");
-    assert_eq!(rows(&pool, LIST).await, [reminder]);
+    assert_eq!(rows(&pool).await, [reminder]);
     handed(&mut list, 1, 4, cancelled(REMINDER))
         .await
         .expect("kept");
-    assert_eq!(rows(&pool, LIST).await, []);
+    assert_eq!(rows(&pool).await, []);
 }
 
 /// Why: the list's position is saved after the row, so after a crash in between
@@ -146,18 +146,18 @@ async fn a_row_moves_and_goes_with_its_alarm() {
 async fn an_event_that_comes_twice_counts_once() {
     let dir = TestDir::new("angzarr-scheduler-list");
     let pool = pool(&dir).await;
-    let mut list = AlarmList::on(pool.clone(), LIST).await.expect("made");
+    let mut list = AlarmList::on(pool.clone()).await.expect("made");
     for _ in 0..2 {
         handed(&mut list, 1, 0, armed(PAYMENT, 900))
             .await
             .expect("kept");
     }
-    assert_eq!(rows(&pool, LIST).await, [(1, PAYMENT.to_string(), 900, 0)]);
+    assert_eq!(rows(&pool).await, [(1, PAYMENT.to_string(), 900, 0)]);
     for event in [fired(PAYMENT), cancelled(PAYMENT)] {
         for _ in 0..2 {
             handed(&mut list, 1, 1, event.clone()).await.expect("kept");
         }
-        assert_eq!(rows(&pool, LIST).await, []);
+        assert_eq!(rows(&pool).await, []);
     }
 }
 
@@ -168,7 +168,7 @@ async fn an_event_that_comes_twice_counts_once() {
 async fn a_stream_that_is_over_takes_its_rows_with_it() {
     let dir = TestDir::new("angzarr-scheduler-list");
     let pool = pool(&dir).await;
-    let mut list = AlarmList::on(pool.clone(), LIST).await.expect("made");
+    let mut list = AlarmList::on(pool.clone()).await.expect("made");
     for over in [
         pack(&StreamDeleted::default()),
         pack(&StreamEnded::default()),
@@ -179,7 +179,7 @@ async fn a_stream_that_is_over_takes_its_rows_with_it() {
                 .expect("kept");
         }
         handed(&mut list, 1, 1, over).await.expect("kept");
-        assert_eq!(rows(&pool, LIST).await, [(2, PAYMENT.to_string(), 900, 0)]);
+        assert_eq!(rows(&pool).await, [(2, PAYMENT.to_string(), 900, 0)]);
     }
 }
 
@@ -189,7 +189,7 @@ async fn a_stream_that_is_over_takes_its_rows_with_it() {
 #[tokio::test]
 async fn what_is_due_and_what_is_next_go_by_the_nanosecond() {
     let dir = TestDir::new("angzarr-scheduler-list");
-    let mut list = AlarmList::on(pool(&dir).await, LIST).await.expect("made");
+    let mut list = AlarmList::on(pool(&dir).await).await.expect("made");
     handed(&mut list, 1, 0, armed(PAYMENT, 900))
         .await
         .expect("kept");
@@ -206,37 +206,21 @@ async fn what_is_due_and_what_is_next_go_by_the_nanosecond() {
     }
 }
 
-/// Why: a list that lost its rows, or whose columns change, is given a new name
-/// and filled again from the start (scheduler-design.md, "The list's storage"):
-/// it must not find the rows of the old one. A start under the old name finds
-/// them all, so none reads the history (C-1934). A name is the host's, so any
-/// character in it is part of the name.
+/// Why (C-1934): a start finds the rows that an earlier one left, so none reads the
+/// history.
 #[tokio::test]
-async fn a_new_name_is_a_new_list_and_the_old_name_finds_its_rows() {
+async fn a_start_finds_the_rows_of_the_one_before() {
     let dir = TestDir::new("angzarr-scheduler-list");
     let written = pool(&dir).await;
-    let mut list = AlarmList::on(written.clone(), LIST).await.expect("made");
+    let mut list = AlarmList::on(written.clone()).await.expect("made");
     handed(&mut list, 1, 0, armed(PAYMENT, 900))
         .await
         .expect("kept");
     written.close().await;
 
     let pool = pool(&dir).await;
-    let renamed = "list \"2\"; DROP TABLE x";
-    let mut second = AlarmList::on(pool.clone(), renamed).await.expect("made");
-    let quoted = renamed.replace('"', "\"\"");
-    assert_eq!(rows(&pool, &quoted).await, []);
-    handed(&mut second, 2, 0, armed(PAYMENT, 600))
-        .await
-        .expect("kept");
-    AlarmList::on(pool.clone(), LIST)
-        .await
-        .expect("found again");
-    assert_eq!(rows(&pool, LIST).await, [(1, PAYMENT.to_string(), 900, 0)]);
-    assert_eq!(
-        rows(&pool, &quoted).await,
-        [(2, PAYMENT.to_string(), 600, 0)]
-    );
+    AlarmList::on(pool.clone()).await.expect("found again");
+    assert_eq!(rows(&pool).await, [(1, PAYMENT.to_string(), 900, 0)]);
 }
 
 /// Why: a file that cannot be written now may be later: the event is tried again
@@ -246,7 +230,7 @@ async fn a_new_name_is_a_new_list_and_the_old_name_finds_its_rows() {
 async fn a_table_that_cannot_be_written_fails_under_its_code() {
     let dir = TestDir::new("angzarr-scheduler-list");
     let pool = pool(&dir).await;
-    let mut list = AlarmList::on(pool.clone(), LIST).await.expect("made");
+    let mut list = AlarmList::on(pool.clone()).await.expect("made");
     sqlx::query("DROP TABLE \"projector-scheduler-list\"")
         .execute(&pool)
         .await
@@ -262,7 +246,7 @@ async fn a_table_that_cannot_be_written_fails_under_its_code() {
         assert!(text.contains(part), "{part}: {text}");
     }
     pool.close().await;
-    let refused = AlarmList::on(pool, LIST).await.expect_err("a closed pool");
+    let refused = AlarmList::on(pool).await.expect_err("a closed pool");
     assert!(matches!(&refused, SchedulerError::List { list, .. } if list == LIST));
 }
 

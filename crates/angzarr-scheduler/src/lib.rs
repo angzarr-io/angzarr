@@ -108,7 +108,7 @@ mod scheduler;
 pub use clock::Clock;
 pub use error::SchedulerError;
 pub use outputs::AlarmOutputs;
-pub use register::{Alarms, register, register_with_list};
+pub use register::{Alarms, register};
 pub use scheduler::scheduler_of;
 
 /// This crate's en-US messages, its name first: the text of

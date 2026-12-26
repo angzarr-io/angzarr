@@ -37,19 +37,6 @@ async fn the_scheduler_its_list_and_delivery_are_registered() {
     assert_eq!(kinds, expected.map(Some));
 }
 
-/// Why: a list under a new name reads the history again only if its position is
-/// another's too, and that goes by the component's name: a new table under the old
-/// component would stay empty, and no alarm in it would ever fire.
-#[tokio::test]
-async fn a_list_of_another_name_is_another_component() {
-    let mut registry = Registry::new();
-    let added = register_with_list(&mut registry, pool().await, "scheduler-list-2").await;
-    added.expect("added");
-    assert_eq!(registry.kind_of(LIST), None);
-    let listed = registry.kind_of("scheduler-list-2");
-    assert_eq!(listed, Some(ComponentKind::Projector));
-}
-
 /// Why: a second scheduler in one application would fire each alarm twice over, so
 /// it is refused at the start, by the name that is taken.
 #[tokio::test]
@@ -91,22 +78,6 @@ async fn a_try_that_failed_in_the_database_is_made_again() {
     assert_eq!(kinds, [None; 3]);
     let again = register(&mut registry, pool().await).await;
     assert_eq!(again.err(), None);
-}
-
-/// Why: a list named as another of the scheduler's components is refused by the
-/// registry. Its table would stay in the host's database, nobody's, and the
-/// components registered before it would have the corrected try refused.
-#[tokio::test]
-async fn a_list_named_as_another_component_leaves_nothing() {
-    for taken in ["scheduler", DELIVERY] {
-        let pool = pool().await;
-        let mut registry = Registry::new();
-        let refused = register_with_list(&mut registry, pool.clone(), taken).await;
-        assert_taken(refused, taken);
-        assert_eq!(tables(&pool).await, 0, "{taken}");
-        let corrected = register(&mut registry, pool).await;
-        assert_eq!(corrected.err(), None, "{taken}");
-    }
 }
 
 /// Why: the application's own component can have a name that the scheduler needs.

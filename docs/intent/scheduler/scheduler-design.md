@@ -124,8 +124,9 @@ tries. So whoever uses alarms has the platform put them back by age, where the s
 **The list's storage.** The list has tables of its own, in the event store's file or database or in another (Store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved
 together: an empty table whose positions are at the end looks complete, and no alarm in it would ever fire. An export
-does not hold the table. After a move, a loss, or a release that changes its columns, the platform gives the list **a new
-name and backfills it**. Until that is done, alarms set earlier do not fire.
+does not hold the table. The list has **one name**, so two schedulers cannot share one database, and a platform cannot have
+the list filled again under another: a table that was lost comes back from the backup that holds its positions too. A release that changes
+its columns brings the list under a new name, which is backfilled; until that is done, alarms set earlier do not fire.
 
 ## Where it runs
 Everything above holds embedded, without a broker, as it does distributed, and the author's code is the same.

@@ -6,6 +6,8 @@ use angzarr_embedded::Misconfigured;
 use angzarr_embedded::coded_diagnostic::{self, Arg, Diagnostic, Report, code};
 use angzarr_store_sqlite::sqlx;
 
+use crate::list;
+
 /// Why the scheduler could not do what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -38,10 +40,10 @@ pub enum SchedulerError {
 }
 
 impl SchedulerError {
-    /// `error`, met in the table of the list named `list`.
-    pub(crate) fn in_list(list: &str, error: &sqlx::Error) -> SchedulerError {
+    /// `error`, met in the table of the list.
+    pub(crate) fn in_list(error: &sqlx::Error) -> SchedulerError {
         SchedulerError::List {
-            list: list.to_string(),
+            list: list::DECLARED.to_string(),
             ext_err_txt: error.to_string(),
         }
     }

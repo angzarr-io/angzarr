@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use angzarr_embedded::{Aggregate as _, Misconfigured, Registry, Time};
+use angzarr_embedded::{Aggregate as _, GeneratedDescriptors as _, Misconfigured, Registry, Time};
 use angzarr_store_sqlite::sqlx::SqlitePool;
 
 use crate::clock::Clock;
+use crate::descriptors::DESCRIPTORS;
 use crate::domain::SchedulerAggregateClient;
 use crate::list::AlarmList;
 use crate::scheduler::Scheduler;
@@ -39,54 +40,25 @@ impl Alarms {
 /// names already. The registry is then as it was, so a host can try again, and
 /// for a name that is taken no table is made.
 pub async fn register(registry: &mut Registry, pool: SqlitePool) -> Result<Alarms, SchedulerError> {
-    components(registry, pool, None).await
-}
-
-/// [`register`], the list under `name`, as a component and as a table. A list
-/// whose table is lost, or was moved without the store that holds its positions,
-/// is given a new name and caught up; until that is done, the alarms that were
-/// set before do not fire.
-///
-/// # Errors
-///
-/// As [`register`]'s.
-pub async fn register_with_list(
-    registry: &mut Registry,
-    pool: SqlitePool,
-    name: &str,
-) -> Result<Alarms, SchedulerError> {
-    components(registry, pool, Some(name)).await
-}
-
-async fn components(
-    registry: &mut Registry,
-    pool: SqlitePool,
-    list: Option<&str>,
-) -> Result<Alarms, SchedulerError> {
-    let descriptor = list::declared(list)?;
-    all_free(registry, &descriptor.name)?;
-    let list = AlarmList::on(pool, &descriptor.name).await?;
+    all_free(registry)?;
+    let list = AlarmList::on(pool).await?;
     scheduler::register(registry)?;
-    registry.projector(descriptor, list.clone())?;
+    registry.projector(DESCRIPTORS.descriptor(list::DECLARED)?, list.clone())?;
     delivery::register(registry)?;
     Ok(Alarms { list })
 }
 
-/// Refused as the registry refuses the first of the three that it cannot take,
-/// the list as `list`: it takes nothing back, and a table is made before it is
-/// asked.
-fn all_free(registry: &Registry, list: &str) -> Result<(), Misconfigured> {
-    let names = [Scheduler::NAME, list, delivery::DECLARED];
-    let taken = |at: &usize| {
-        let name = names[*at];
-        names[..*at].contains(&name) || registry.kind_of(name).is_some()
-    };
+/// Refused as the registry refuses the first of the three that it cannot take: it
+/// takes nothing back, and a table is made before it is asked.
+fn all_free(registry: &Registry) -> Result<(), Misconfigured> {
+    let mut names = [Scheduler::NAME, list::DECLARED, delivery::DECLARED].into_iter();
     let catalog = registry.catalog();
     let mut aggregates = catalog.aggregates().chain(catalog.remotes());
     let owned = aggregates.any(|aggregate| aggregate == Scheduler::NAME);
-    match (owned.then_some(0)).or_else(|| (0..names.len()).find(taken)) {
-        Some(at) => Err(Misconfigured::DuplicateComponent {
-            component: names[at].to_string(),
+    let taken = owned.then_some(Scheduler::NAME);
+    match taken.or_else(|| names.find(|name| registry.kind_of(name).is_some())) {
+        Some(name) => Err(Misconfigured::DuplicateComponent {
+            component: name.to_string(),
         }),
         None => Ok(()),
     }
