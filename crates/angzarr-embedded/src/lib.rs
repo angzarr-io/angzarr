@@ -107,6 +107,7 @@ mod attempts;
 mod book;
 mod catalog;
 mod check;
+mod client;
 mod coordinator;
 mod dead_letters;
 mod digest;
@@ -242,6 +243,7 @@ pub use catalog::{Catalog, Description};
 pub use check::{
     check, known_edition, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed,
 };
+pub use client::Done;
 /// coded-diagnostic, the crate every error here implements
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.

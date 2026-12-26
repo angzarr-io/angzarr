@@ -77,3 +77,8 @@ mod roots;
 #[cfg(test)]
 #[path = "ends.test.rs"]
 mod ends;
+
+// The generated clients, to an application of this program and of another.
+#[cfg(test)]
+#[path = "client.test.rs"]
+mod client;

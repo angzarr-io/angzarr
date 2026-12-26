@@ -6,8 +6,6 @@
 //! - `unsupported_*`: angzarr-cli has no surface of the kind.
 //! - `unbound*`: angzarr-cli may well satisfy it, but no step binding
 //!   drives it yet.
-//! - `pending_*`: a generated shape the embedded runtime or a client does
-//!   not take yet; the generator emits it with the runtime's rework.
 //!
 //! No kind promises a pass. The tagged scenarios run on their own after the
 //! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
@@ -37,18 +35,6 @@ const UNBOUND_HANDWRITTEN: Tag = Tag {
     why: "a hand-written attribute contradicting the option: no entry point reads a user's markup against the protos",
 };
 
-/// A client's answer, accepted or one of a per-command refusal union
-/// (decision 14.124). angzarr-codegen generates the component side only
-/// (wire types, domain layers, adapters, register(), the Python dispatch,
-/// JSON and descriptors): no generated code sends a command or reads its
-/// answer, so there is no client answer to shape. The scenario's handler
-/// half (a command's `<Command>Refuses` choice) is generated and held by
-/// tests/it/refusals.rs.
-const PENDING_CLIENT_ANSWER: Tag = Tag {
-    name: "pending_client_answer",
-    why: "the generator emits no client surface (no generated code sends a command or reads its answer); the handler's per-command refusal choice is generated",
-};
-
 /// What the spec marks `@parked`: wanted, and built by nobody now.
 const PARKED: Tag = Tag {
     name: "unsupported_parked",
@@ -67,7 +53,6 @@ const UNBOUND_FILES: Tag = Tag {
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
     ("C-2140", UNBOUND_FILES),
-    ("C-1047", PENDING_CLIENT_ANSWER),
     ("C-0877", UNBOUND_HANDWRITTEN),
     ("C-2143", UNBOUND_BUILT),
     ("C-2141#7", PARKED),
@@ -86,8 +71,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2144#4", UNBOUND_BUILT),
     ("C-2144#5", UNBOUND_BUILT),
     ("C-2144#6", UNBOUND_BUILT),
-    ("C-2145#1", PENDING_CLIENT_ANSWER),
-    ("C-2145#2", PENDING_CLIENT_ANSWER),
+    // The rows of the generated client in its client.test.rs
+    // (an_empty_field_that_names_the_stream_is_refused_before_anything_is_sent).
+    ("C-2145#1", UNBOUND_BUILT),
+    ("C-2145#2", UNBOUND_BUILT),
     ("C-2145#3", UNBOUND_BUILT),
     ("C-2145#4", UNBOUND_BUILT),
     // Built and run by angzarr-build-surface-app: its
@@ -100,9 +87,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0716#4", PARKED),
 ];
 
-/// The codegen tier's tags, of the four kinds.
+/// The codegen tier's tags, of the three kinds.
 pub const TIER: Tier = Tier {
     name: "codegen",
-    kinds: &["divergence_", "unsupported_", "unbound", "pending_"],
+    kinds: &["divergence_", "unsupported_", "unbound"],
     tagged: TAGGED,
 };

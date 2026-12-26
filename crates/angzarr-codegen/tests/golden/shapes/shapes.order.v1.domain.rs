@@ -726,6 +726,144 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for OrderRefused {
         args
     }
 }
+/// Calls to `orders`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct OrderClient(::angzarr_embedded::markup::Client);
+#[allow(clippy::wrong_self_convention)]
+impl OrderClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        OrderClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `PlaceOrder`.
+    pub fn place_order(&self, root: OrderRoot) -> PlaceOrderCall {
+        PlaceOrderCall {
+            call: self.0.call().to(root),
+            items: ::std::default::Default::default(),
+            order: ::std::default::Default::default(),
+            customer: ::std::default::Default::default(),
+            related: ::std::default::Default::default(),
+            wait: ::std::default::Default::default(),
+            grace: ::std::default::Default::default(),
+            payment: ::std::default::Default::default(),
+            pace: ::std::default::Default::default(),
+        }
+    }
+}
+/// What `PlaceOrder` answers: accepted, or one of its refusals.
+pub type PlaceOrderAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<OrderEvent>,
+    OrderRefused,
+>;
+/// A call of `PlaceOrder`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct PlaceOrderCall {
+    call: ::angzarr_embedded::markup::Call,
+    items: Vec<crate::domain::catalog::Item>,
+    order: Option<::angzarr_embedded::v1::Uuid>,
+    customer: Option<CustomerId>,
+    related: Vec<::angzarr_embedded::v1::Uuid>,
+    wait: Option<::prost_types::Duration>,
+    grace: Option<::prost_types::Duration>,
+    payment: Option<PlaceOrderPayment>,
+    pace: Option<PlaceOrderSpeed>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl PlaceOrderCall {
+    pub fn items(mut self, value: Vec<crate::domain::catalog::Item>) -> Self {
+        self.items = value;
+        self
+    }
+    pub fn order(mut self, value: ::angzarr_embedded::v1::Uuid) -> Self {
+        self.order = Some(value);
+        self
+    }
+    pub fn customer(mut self, value: impl Into<Option<CustomerId>>) -> Self {
+        self.customer = value.into();
+        self
+    }
+    pub fn related(mut self, value: Vec<::angzarr_embedded::v1::Uuid>) -> Self {
+        self.related = value;
+        self
+    }
+    pub fn wait(mut self, value: ::prost_types::Duration) -> Self {
+        self.wait = Some(value);
+        self
+    }
+    pub fn grace(mut self, value: impl Into<Option<::prost_types::Duration>>) -> Self {
+        self.grace = value.into();
+        self
+    }
+    pub fn payment(mut self, value: PlaceOrderPayment) -> Self {
+        self.payment = Some(value);
+        self
+    }
+    pub fn pace(mut self, value: PlaceOrderSpeed) -> Self {
+        self.pace = Some(value);
+        self
+    }
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
+        let message = PlaceOrder {
+            items: self.items,
+            order: ::angzarr_embedded::markup::required(
+                "shapes.order.v1.PlaceOrder",
+                "order",
+                self.order,
+            )?,
+            customer: self.customer,
+            related: self.related,
+            wait: ::angzarr_embedded::markup::required(
+                "shapes.order.v1.PlaceOrder",
+                "wait",
+                self.wait,
+            )?,
+            grace: self.grace,
+            payment: ::angzarr_embedded::markup::required(
+                "shapes.order.v1.PlaceOrder",
+                "payment",
+                self.payment,
+            )?,
+            pace: ::angzarr_embedded::markup::required(
+                "shapes.order.v1.PlaceOrder",
+                "pace",
+                self.pace,
+            )?,
+        };
+        self.call.command(message, id.into(), limit).await
+    }
+}
 /// The prost settings this layer is generated for, checked against
 /// the wire types: bytes as `Vec<u8>`, maps as `BTreeMap`.
 mod wire_settings {

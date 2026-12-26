@@ -1263,7 +1263,7 @@ impl<'k> Run<'k> {
             Failure::Rejected(rejected) if !fact => {
                 Ok(Sent::Refused(rejected.refusal_object().clone()))
             }
-            Failure::Rejected(rejected) => Err(undeclared(&rejected)),
+            Failure::Rejected(rejected) => Err(undeclared(rejected.refusal_object())),
             Failure::Kernel(error) => Err(error),
         }
     }

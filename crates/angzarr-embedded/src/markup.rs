@@ -60,6 +60,9 @@
 //!   a policy's answers ([`policy_answer`]); a projector's run ([`projecting`]); a state's descriptor
 //!   ([`state_descriptor`]); and its snapshot as its anchor's wire type
 //!   ([`snapshot_wire`], [`restore_wire`]).
+//! - [`Client`], [`Call`], [`required`] and [`Refusals`]: what a generated
+//!   client of an aggregate calls with, over the coordinator of another program
+//!   or of this one, and reads the answer by.
 //!
 //! Every component here assumes nothing about distribution: the same generated
 //! aggregate, policy or projector runs in angzarr-embedded's process or as its
@@ -637,6 +640,10 @@ pub use super::reactor::{ReactorContext, Verdict};
 /// One output of a policy's answer as the router carries it (decision
 /// 14.78): a root, and a payload in the arm its type declares.
 pub use angzarr_router::cpb::Output;
+
+/// What a generated client of an aggregate calls with: see
+/// [`client`](super::client).
+pub use super::client::{required, Call, Client, Refusals};
 
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).

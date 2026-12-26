@@ -552,6 +552,94 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for ItemRefused {
         args
     }
 }
+/// Calls to `catalog`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct CatalogClient(::angzarr_embedded::markup::Client);
+#[allow(clippy::wrong_self_convention)]
+impl CatalogClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        CatalogClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `ListItem`.
+    pub fn list_item(&self, root: CatalogRoot) -> ListItemCall {
+        ListItemCall {
+            call: self.0.call().to(root),
+            item: ::std::default::Default::default(),
+            listing: ::std::default::Default::default(),
+        }
+    }
+}
+/// What `ListItem` answers: accepted, or one of its refusals.
+pub type ListItemAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<CatalogEvent>,
+    ItemRefused,
+>;
+/// A call of `ListItem`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct ListItemCall {
+    call: ::angzarr_embedded::markup::Call,
+    item: Option<Item>,
+    listing: Option<ListingId>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl ListItemCall {
+    pub fn item(mut self, value: Item) -> Self {
+        self.item = Some(value);
+        self
+    }
+    pub fn listing(mut self, value: ListingId) -> Self {
+        self.listing = Some(value);
+        self
+    }
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<ListItemAnswer, ::angzarr_embedded::KernelError> {
+        let message = ListItem {
+            item: ::angzarr_embedded::markup::required(
+                "shapes.catalog.v1.ListItem",
+                "item",
+                self.item,
+            )?,
+            listing: ::angzarr_embedded::markup::required(
+                "shapes.catalog.v1.ListItem",
+                "listing",
+                self.listing,
+            )?,
+        };
+        self.call.command(message, id.into(), limit).await
+    }
+}
 /// The prost settings this layer is generated for, checked against
 /// the wire types: bytes as `Vec<u8>`, maps as `BTreeMap`.
 mod wire_settings {

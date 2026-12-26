@@ -191,7 +191,7 @@ impl Kernel {
         log::contention(&stream.aggregate, refused, lost);
         again.map_err(|given_up| match given_up {
             Failure::Kernel(error) => error,
-            Failure::Rejected(rejected) => undeclared(&rejected),
+            Failure::Rejected(rejected) => undeclared(rejected.refusal_object()),
         })
     }
 }
@@ -501,7 +501,7 @@ async fn deleted_elsewhere(
 fn unrouted(delete: &Identified, error: CodedError) -> KernelError {
     match router_failure(delete, error) {
         Failure::Kernel(error) => error,
-        Failure::Rejected(rejected) => undeclared(&rejected),
+        Failure::Rejected(rejected) => undeclared(rejected.refusal_object()),
     }
 }
 
