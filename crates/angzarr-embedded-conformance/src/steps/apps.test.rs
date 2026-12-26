@@ -57,6 +57,8 @@ pub(crate) struct Apps {
     pub(crate) kept: crate::tests::kept_store::Kept,
     /// A client's subscription at the App.
     pub(crate) subscription: Option<crate::tests::processes::Subscription>,
+    /// A store of an earlier release, or a new one.
+    pub(crate) earlier: crate::tests::earlier_release::Earlier,
     /// The store's trouble, and what became of it.
     pub(crate) trouble: crate::tests::health::Trouble,
     /// Handlers that go on running between the steps.

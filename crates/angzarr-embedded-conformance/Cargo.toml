@@ -52,8 +52,9 @@ prost-types.workspace = true
 angzarr-store-transfer = { path = "../angzarr-store-transfer" }
 # Another writer of that file, holding its write lock (C-1189): a connection
 # of its own, which angzarr-store-sqlite gives no way to leave mid-write. At
-# that store's version and features.
-sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio"] }
+# that store's version and features. `migrate`: the store of an earlier release
+# is made by the migrations that it had (src/steps/earlier_release.test.rs).
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
 # `macros`: the clock a test moves (angzarr-embedded-host's clock.test.rs)
 # selects between its own time and tokio's.
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

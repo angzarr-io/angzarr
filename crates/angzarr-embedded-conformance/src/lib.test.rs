@@ -74,6 +74,8 @@ pub(crate) mod deletes;
 mod deliveries;
 #[path = "steps/delivery_configurations.test.rs"]
 pub(crate) mod delivery_configurations;
+#[path = "steps/earlier_release.test.rs"]
+mod earlier_release;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/failed_messages.test.rs"]
@@ -244,6 +246,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         kept_store::STEPS,
         on_tasks::STEPS,
         health::STEPS,
+        earlier_release::STEPS,
         state_building::STEPS,
         versions::STEPS,
     ])

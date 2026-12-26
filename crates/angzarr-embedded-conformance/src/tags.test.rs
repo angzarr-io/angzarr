@@ -84,15 +84,6 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
     why: "the root is worked out from the field by the code generated for the message's type, and this runner's policies answer with messages that have none; held by angzarr-embedded's outputs.test.rs",
 };
 
-/// Wire versioning (decision 14.113) is a persistent store's and the spec's:
-/// angzarr-store-sqlite stamps a store with its package and refuses one it
-/// cannot read (under its own tests), and the frozen-package and breaking gates
-/// are angzarr-project's (`proto-frozen`, `proto-breaking`).
-const UNBOUND_WIRE_VERSIONING: Tag = Tag {
-    name: "unbound_wire_versioning",
-    why: "the stamp, the update at an open and its refusals are angzarr-store-sqlite's, under its own tests; no binding here makes the store of an earlier release",
-};
-
 /// What an operator is alerted of when the store itself is in trouble
 /// (STORE-FAIL-001, STORE-FAIL-002).
 const PENDING_STORE_ALERTS: Tag = Tag {
@@ -114,7 +105,7 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
 /// stands.
 const UNBOUND_READINESS_ADMIN: Tag = Tag {
     name: "unbound_readiness_admin_service",
-    why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; no call answers how a handler stands",
+    why: "ListComponentReadiness and GetComponentReadiness answer UNIMPLEMENTED (angzarr-coordinator-grpc), and no other call answers how a handler stands",
 };
 
 /// Decision 14.167's admin application: a component's registration with
@@ -675,11 +666,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0681", PARKED),
     ("C-1114", PENDING_CURRENT_TYPES_GO_ON),
     // wire_versioning.feature
-    ("C-0883", UNBOUND_WIRE_VERSIONING),
-    ("C-0884", UNBOUND_WIRE_VERSIONING),
-    ("C-0886", UNBOUND_WIRE_VERSIONING),
-    ("C-0887", UNBOUND_WIRE_VERSIONING),
-    ("C-1807", UNBOUND_WIRE_VERSIONING),
+    ("C-1807#3", PARKED),
     ("C-1194", PENDING_STORE_REASONS),
     ("C-1808", PENDING_STORE_REASONS),
     ("C-1809", PENDING_STORE_REASONS),
