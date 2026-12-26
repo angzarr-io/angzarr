@@ -11,7 +11,7 @@ use angzarr_embedded::v1::{
     event_page, fact_cause, CommandCause, ComponentKind, Diagnostic, EventMeta, EventPage,
     FactCause, FactOrigin, Sequence, Uuid,
 };
-use angzarr_embedded::{Any, Input, Timestamp};
+use angzarr_embedded::{Any, Input, Timestamp, WireTime};
 use angzarr_store_sqlite::{connect, SqliteStore};
 use file_system::Fs as _;
 use prost::Message as _;
@@ -264,10 +264,10 @@ async fn records_another(w: &mut Coordinator) {
 
 /// When the event at `at` was recorded.
 fn recorded_at(at: u64) -> Timestamp {
-    Timestamp {
-        seconds: 1_600_000_000 + i64::try_from(at).expect("a small number"),
-        nanos: 5,
-    }
+    Timestamp::constant(
+        1_600_000_000 + i64::try_from(at).expect("a small number"),
+        5,
+    )
 }
 
 /// The id of the message that recorded the event at `at`, of 16 bytes.
@@ -291,7 +291,7 @@ fn old(w: &mut Coordinator, at: u64) -> v0::EventPage {
                 description: "a webhook".to_string(),
             }),
             correlation_id: Some(v0::Uuid { value: correlation }),
-            recorded_at: Some(recorded_at(at)),
+            recorded_at: Some(WireTime::of(recorded_at(at))),
             rules_version: "0.9.0".to_string(),
         }),
         sequence: at,
@@ -321,7 +321,7 @@ fn present(w: &mut Coordinator, at: u64) -> EventPage {
         meta: Some(EventMeta {
             causation: Some(causation),
             correlation_id: w.order().root,
-            recorded_at: Some(recorded_at(at)),
+            recorded_at: Some(WireTime::of(recorded_at(at))),
             rules_version: "0.9.0".to_string(),
         }),
         sequence: Some(Sequence::at(at)),
@@ -430,13 +430,12 @@ async fn records(
     let insert = "INSERT INTO events (domain, edition, root, sequence, command_id, page, \
                   correlation_id, recorded_at, wire) \
                   VALUES ('order', '', ?1, ?2, ?3, ?4, ?1, ?5, ?6)";
-    let Timestamp { seconds, nanos } = recorded_at(at);
     let recorded = sqlx::query(insert)
         .bind(root)
         .bind(i64::try_from(at).expect("a small number"))
         .bind(message_id(at))
         .bind(page)
-        .bind(seconds * 1_000_000_000 + i64::from(nanos))
+        .bind(i64::try_from(recorded_at(at).as_nanosecond()).expect("before 2262"))
         .bind(wire.0)
         .execute(conn)
         .await;
@@ -459,9 +458,9 @@ async fn keeps_of_the_projector(conn: &mut SqliteConnection, root: &[u8], event:
         .bind(i32::from(ComponentKind::Projector))
         .bind(root)
         .bind(event)
-        .bind(recorded_at(10).encode_to_vec())
+        .bind(prost_types::Timestamp::of(recorded_at(10)).encode_to_vec())
         .bind(why().encode_to_vec())
-        .bind(recorded_at(11).encode_to_vec())
+        .bind(prost_types::Timestamp::of(recorded_at(11)).encode_to_vec())
         .bind(why().encode_to_vec());
     kept.execute(conn).await.expect("the dead letter");
 }

@@ -20,10 +20,9 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{self, Stop, StopHandle};
-use angzarr_embedded::{Backoff, EventStore, Observed, Spawn, Time, WriteWatch};
+use angzarr_embedded::{Backoff, EventStore, Observed, SignedDuration, Spawn, Time, WriteWatch};
 
 use crate::spawn::{spawned, Joined};
 
@@ -39,7 +38,7 @@ pub(crate) struct Watching {
 pub(crate) fn start(
     watch: Arc<WriteWatch>,
     time: Arc<dyn Time>,
-    bound: Duration,
+    bound: SignedDuration,
     spawn: &dyn Spawn,
 ) -> Watching {
     Watching::begun(spawn, |stopped| async move {

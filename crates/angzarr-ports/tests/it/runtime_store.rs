@@ -26,10 +26,9 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
     FailedEvent, Follower, Import, ImportRow, Imported, Letter, LetterId, Purge, RuntimeStore,
-    Slice, Store, StoreError, StreamRef, Suspended, Suspension, Touched, UnixTime, Uuid, Write,
+    Slice, Store, StoreError, StreamRef, Suspended, Suspension, Timestamp, Touched, Uuid, Write,
     Written,
 };
-use prost_types::Timestamp;
 
 /// What a [`Kept`] store gets wrong: one bug each.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -328,8 +327,8 @@ impl DeadLetterStore for Kept {
 
     async fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.events.next_passing(after).await
     }
 }

@@ -6,12 +6,11 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
     Catalog, KernelError, Misconfigured, OnRetryable, Registry, SnapshotPolicy, Spawn, StoreError,
-    Time,
+    Time, TimeLimit,
 };
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
@@ -171,7 +170,7 @@ impl RunApp {
     /// [`App::shutdown`], then the store `run` opened closed and awaited
     /// (`SqliteStore::close`): the shutdown's `stores` is that close's
     /// outcome.
-    pub async fn shutdown(&self, within: Duration) -> Shutdown {
+    pub async fn shutdown(&self, within: impl Into<TimeLimit>) -> Shutdown {
         let mut shutdown = self.app.shutdown(within).await;
         let closed = self.store.close().await;
         shutdown.stores = shutdown.stores.and(closed);

@@ -31,7 +31,7 @@ impl Lamp for DefaultLamp {
 
     fn apply_switched_on(state: &mut Self, _event: &SwitchedOn, page: &PageContext<'_>) {
         state.on = true;
-        let recorded_at = page.meta.and_then(|meta| meta.recorded_at);
+        let recorded_at = page.recorded_at();
         state.lit = recorded_at.map(|at| (page.sequence.sequence, at));
     }
 

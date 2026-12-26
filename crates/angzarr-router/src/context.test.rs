@@ -3,6 +3,7 @@
 //! Q1).
 
 use super::*;
+use angzarr_proto::time::WireTime;
 
 fn uuid(byte: u8) -> pb::Uuid {
     pb::Uuid {
@@ -80,12 +81,9 @@ fn record(provenance: Option<pb::fact_page::Provenance>) -> cpb::RecordRequest {
 // clock of its own.
 #[test]
 fn the_context_carries_when_the_input_was_accepted() {
-    let accepted = prost_types::Timestamp {
-        seconds: 1_793_188_800,
-        nanos: 5,
-    };
+    let accepted = Timestamp::constant(1_793_188_800, 5);
     let req = cpb::HandleRequest {
-        recorded_at: Some(accepted),
+        recorded_at: Some(WireTime::of(accepted)),
         ..Default::default()
     };
     assert_eq!(command_context(&req).recorded_at, Some(accepted));
@@ -94,7 +92,7 @@ fn the_context_carries_when_the_input_was_accepted() {
         None
     );
     let fact = cpb::RecordRequest {
-        recorded_at: Some(accepted),
+        recorded_at: Some(WireTime::of(accepted)),
         ..Default::default()
     };
     assert_eq!(fact_context(&fact).recorded_at, Some(accepted));
@@ -206,12 +204,9 @@ fn the_context_carries_the_head_and_history() {
 // cause is its id alone, its Handling never persisted.
 #[test]
 fn a_clients_command_is_recorded_as_a_client_cause_without_its_handling() {
-    let at = prost_types::Timestamp {
-        seconds: 3,
-        nanos: 4,
-    };
+    let at = Timestamp::constant(3, 4);
     let mut req = request(Some(client(Some(1))));
-    req.recorded_at = Some(at);
+    req.recorded_at = Some(WireTime::of(at));
     assert_eq!(
         command_context(&req).event_meta("1.4.2"),
         pb::EventMeta {
@@ -220,7 +215,7 @@ fn a_clients_command_is_recorded_as_a_client_cause_without_its_handling() {
                 provenance: Some(pb::command_cause::Provenance::Client(pb::ClientCause {})),
             })),
             correlation_id: Some(uuid(2)),
-            recorded_at: Some(at),
+            recorded_at: Some(WireTime::of(at)),
             rules_version: "1.4.2".to_string(),
         }
     );

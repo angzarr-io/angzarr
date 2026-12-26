@@ -4,6 +4,7 @@
 //! nothing but still finish (C-0032), unhandled event types are skipped
 //! (C-0031). The answer is the projection payload alone (decision 14.78).
 
+use angzarr_proto::time::{Timestamp, WireTime};
 use std::sync::{Arc, Mutex};
 
 use angzarr_proto::Any;
@@ -363,7 +364,7 @@ fn folds_observe_the_run_cover_and_page_sequence() {
                     .and_then(|c| c.root.clone())
                     .map(|r| r.value.to_vec()),
                 ctx.sequence.sequence,
-                ctx.meta.and_then(|m| m.recorded_at),
+                ctx.recorded_at(),
             ));
             Ok(())
         },
@@ -371,12 +372,9 @@ fn folds_observe_the_run_cover_and_page_sequence() {
     let mut events = run("order", cover_pages("order", 2));
     events.cover.as_mut().unwrap().root = Some(uuid_of(9));
     events.pages[0].sequence = Some(pb::Sequence::at(4));
-    let recorded_at = prost_types::Timestamp {
-        seconds: 1_700_000_000,
-        nanos: 0,
-    };
+    let recorded_at = Timestamp::constant(1_700_000_000, 0);
     events.pages[0].meta = Some(pb::EventMeta {
-        recorded_at: Some(recorded_at),
+        recorded_at: Some(WireTime::of(recorded_at)),
         ..Default::default()
     });
     d.dispatch(&project(events)).expect("dispatch");

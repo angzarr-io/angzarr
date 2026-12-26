@@ -12,7 +12,7 @@ use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
-use angzarr_ports::{Spawn, Time};
+use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit};
 
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
 use super::publish::Publishes;
@@ -41,7 +41,7 @@ pub struct Settings {
     timed: bool,
     /// A SIMPLE call's deadline as set ([`Settings::sync_within`]); unset,
     /// the default for its time ([`Settings::sync_deadline`]).
-    sync_deadline: Option<Option<Duration>>,
+    sync_deadline: Option<Option<SignedDuration>>,
     /// How long a call of business logic may take ([`Settings::logic_within`]).
     logic_within: Option<Duration>,
     /// The same, of the components that have a limit of their own, by name
@@ -170,8 +170,10 @@ impl Settings {
     /// host gives its time ([`Settings::time_with`]), and `None` without one,
     /// whose sleeps end at once and would time out every projector that
     /// does not answer at once.
-    pub fn sync_within(mut self, deadline: Option<Duration>) -> Settings {
-        self.sync_deadline = Some(deadline);
+    /// A deadline is jiff's duration or Rust's own; `None` is
+    /// `None::<TimeLimit>`, where neither says its type ([`TimeLimit`]).
+    pub fn sync_within(mut self, deadline: Option<impl Into<TimeLimit>>) -> Settings {
+        self.sync_deadline = Some(deadline.map(|deadline| deadline.into().into()));
         self
     }
 
@@ -192,8 +194,9 @@ impl Settings {
     ///
     /// An aggregate that another process has is waited for by a limit of its own
     /// ([`Remote::limit`](crate::Remote::limit)).
-    pub fn logic_within(mut self, limit: Option<Duration>) -> Settings {
-        self.logic_within = limit;
+    /// A limit is taken as [`Self::sync_within`]'s deadline is.
+    pub fn logic_within(mut self, limit: Option<impl Into<TimeLimit>>) -> Settings {
+        self.logic_within = limit.map(|limit| limit.into().into());
         self
     }
 
@@ -202,8 +205,9 @@ impl Settings {
     pub fn component_within(
         mut self,
         component: impl Into<String>,
-        limit: Option<Duration>,
+        limit: Option<impl Into<TimeLimit>>,
     ) -> Settings {
+        let limit = limit.map(|limit| limit.into().into());
         self.components_within.insert(component.into(), limit);
         self
     }
@@ -262,7 +266,7 @@ impl Settings {
 
     /// How long a SIMPLE call waits for the projectors it names
     /// ([`Settings::sync_within`]).
-    pub fn sync_deadline(&self) -> Option<Duration> {
+    pub fn sync_deadline(&self) -> Option<SignedDuration> {
         self.sync_deadline
             .unwrap_or_else(|| self.timed.then_some(super::sync::DEFAULT_SYNC_DEADLINE))
     }

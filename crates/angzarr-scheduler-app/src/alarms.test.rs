@@ -96,7 +96,7 @@ fn schedule(target: &Cover) -> Cover {
 }
 
 fn at(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 0 }
+    Timestamp::constant(seconds, 0)
 }
 
 /// The application's registry, the list in the file that `dir` holds.

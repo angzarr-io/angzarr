@@ -56,7 +56,7 @@ pub struct OrderState {
 impl From<OrderState> for crate::wire::shapes::order::v1::OrderState {
     fn from(value: OrderState) -> Self {
         crate::wire::shapes::order::v1::OrderState {
-            placed_at: value.placed_at,
+            placed_at: value.placed_at.map(::angzarr_embedded::WireTime::of),
             skus: value.skus,
             counts: value.counts,
             customer: value.customer.map(::angzarr_embedded::v1::Uuid::from),
@@ -69,7 +69,16 @@ impl TryFrom<crate::wire::shapes::order::v1::OrderState> for OrderState {
         value: crate::wire::shapes::order::v1::OrderState,
     ) -> Result<Self, Self::Error> {
         Ok(OrderState {
-            placed_at: value.placed_at,
+            placed_at: value
+                .placed_at
+                .map(|v| {
+                    ::angzarr_embedded::WireTime::time(&v)
+                        .ok_or(::angzarr_embedded::WireError::NotATime {
+                            message: "shapes.order.v1.OrderState",
+                            field: "placed_at",
+                        })
+                })
+                .transpose()?,
             skus: value.skus,
             counts: value.counts,
             customer: value.customer.map(CustomerId::from),
@@ -82,8 +91,8 @@ pub struct PlaceOrder {
     pub order: ::angzarr_embedded::v1::Uuid,
     pub customer: Option<CustomerId>,
     pub related: Vec<::angzarr_embedded::v1::Uuid>,
-    pub wait: ::prost_types::Duration,
-    pub grace: Option<::prost_types::Duration>,
+    pub wait: ::angzarr_embedded::SignedDuration,
+    pub grace: Option<::angzarr_embedded::SignedDuration>,
     pub payment: PlaceOrderPayment,
     pub pace: PlaceOrderSpeed,
 }
@@ -98,8 +107,8 @@ impl From<PlaceOrder> for crate::wire::shapes::order::v1::PlaceOrder {
             order: Some(value.order),
             customer: value.customer.map(::angzarr_embedded::v1::Uuid::from),
             related: value.related,
-            wait: Some(value.wait),
-            grace: value.grace,
+            wait: Some(::angzarr_embedded::WireTime::of(value.wait)),
+            grace: value.grace.map(::angzarr_embedded::WireTime::of),
             payment: Some(
                 match value.payment {
                     PlaceOrderPayment::Card(v) => {
@@ -122,7 +131,7 @@ impl From<PlaceOrder> for crate::wire::shapes::order::v1::PlaceOrder {
                     }
                     PlaceOrderPayment::DeferredUntil(v) => {
                         crate::wire::shapes::order::v1::place_order::Payment::DeferredUntil(
-                            v,
+                            ::angzarr_embedded::WireTime::of(v),
                         )
                     }
                 },
@@ -150,13 +159,28 @@ impl TryFrom<crate::wire::shapes::order::v1::PlaceOrder> for PlaceOrder {
                 })?,
             customer: value.customer.map(CustomerId::from),
             related: value.related,
-            wait: value
-                .wait
-                .ok_or(::angzarr_embedded::WireError::Missing {
+            wait: ::angzarr_embedded::WireTime::time(
+                    &value
+                        .wait
+                        .ok_or(::angzarr_embedded::WireError::Missing {
+                            message: "shapes.order.v1.PlaceOrder",
+                            field: "wait",
+                        })?,
+                )
+                .ok_or(::angzarr_embedded::WireError::NotATime {
                     message: "shapes.order.v1.PlaceOrder",
                     field: "wait",
                 })?,
-            grace: value.grace,
+            grace: value
+                .grace
+                .map(|v| {
+                    ::angzarr_embedded::WireTime::time(&v)
+                        .ok_or(::angzarr_embedded::WireError::NotATime {
+                            message: "shapes.order.v1.PlaceOrder",
+                            field: "grace",
+                        })
+                })
+                .transpose()?,
             payment: match value
                 .payment
                 .ok_or(::angzarr_embedded::WireError::Missing {
@@ -185,7 +209,15 @@ impl TryFrom<crate::wire::shapes::order::v1::PlaceOrder> for PlaceOrder {
                 }
                 crate::wire::shapes::order::v1::place_order::Payment::DeferredUntil(
                     v,
-                ) => PlaceOrderPayment::DeferredUntil(v),
+                ) => {
+                    PlaceOrderPayment::DeferredUntil(
+                        ::angzarr_embedded::WireTime::time(&v)
+                            .ok_or(::angzarr_embedded::WireError::NotATime {
+                                message: "shapes.order.v1.PlaceOrder",
+                                field: "deferred_until",
+                            })?,
+                    )
+                }
             },
             pace: PlaceOrderSpeed::try_from(value.pace)
                 .map_err(|value| ::angzarr_embedded::WireError::UnknownEnum {
@@ -364,7 +396,7 @@ impl TryFrom<crate::wire::shapes::order::v1::Label> for Label {
 pub struct OrderPlaced {
     pub items: Vec<crate::domain::catalog::Item>,
     pub customer: Option<CustomerId>,
-    pub wait: ::prost_types::Duration,
+    pub wait: ::angzarr_embedded::SignedDuration,
     pub at: Option<::angzarr_embedded::Timestamp>,
 }
 impl From<OrderPlaced> for crate::wire::shapes::order::v1::OrderPlaced {
@@ -376,8 +408,8 @@ impl From<OrderPlaced> for crate::wire::shapes::order::v1::OrderPlaced {
                 .map(crate::wire::shapes::catalog::v1::Item::from)
                 .collect(),
             customer: value.customer.map(::angzarr_embedded::v1::Uuid::from),
-            wait: Some(value.wait),
-            at: value.at,
+            wait: Some(::angzarr_embedded::WireTime::of(value.wait)),
+            at: value.at.map(::angzarr_embedded::WireTime::of),
         }
     }
 }
@@ -393,13 +425,28 @@ impl TryFrom<crate::wire::shapes::order::v1::OrderPlaced> for OrderPlaced {
                 .map(crate::domain::catalog::Item::try_from)
                 .collect::<Result<Vec<_>, _>>()?,
             customer: value.customer.map(CustomerId::from),
-            wait: value
-                .wait
-                .ok_or(::angzarr_embedded::WireError::Missing {
+            wait: ::angzarr_embedded::WireTime::time(
+                    &value
+                        .wait
+                        .ok_or(::angzarr_embedded::WireError::Missing {
+                            message: "shapes.order.v1.OrderPlaced",
+                            field: "wait",
+                        })?,
+                )
+                .ok_or(::angzarr_embedded::WireError::NotATime {
                     message: "shapes.order.v1.OrderPlaced",
                     field: "wait",
                 })?,
-            at: value.at,
+            at: value
+                .at
+                .map(|v| {
+                    ::angzarr_embedded::WireTime::time(&v)
+                        .ok_or(::angzarr_embedded::WireError::NotATime {
+                            message: "shapes.order.v1.OrderPlaced",
+                            field: "at",
+                        })
+                })
+                .transpose()?,
         })
     }
 }
@@ -769,8 +816,8 @@ pub struct PlaceOrderCall {
     order: Option<::angzarr_embedded::v1::Uuid>,
     customer: Option<CustomerId>,
     related: Vec<::angzarr_embedded::v1::Uuid>,
-    wait: Option<::prost_types::Duration>,
-    grace: Option<::prost_types::Duration>,
+    wait: Option<::angzarr_embedded::SignedDuration>,
+    grace: Option<::angzarr_embedded::SignedDuration>,
     payment: Option<PlaceOrderPayment>,
     pace: Option<PlaceOrderSpeed>,
 }
@@ -796,11 +843,14 @@ impl PlaceOrderCall {
         self.related = value;
         self
     }
-    pub fn wait(mut self, value: ::prost_types::Duration) -> Self {
+    pub fn wait(mut self, value: ::angzarr_embedded::SignedDuration) -> Self {
         self.wait = Some(value);
         self
     }
-    pub fn grace(mut self, value: impl Into<Option<::prost_types::Duration>>) -> Self {
+    pub fn grace(
+        mut self,
+        value: impl Into<Option<::angzarr_embedded::SignedDuration>>,
+    ) -> Self {
         self.grace = value.into();
         self
     }
@@ -814,12 +864,12 @@ impl PlaceOrderCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
         self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
     }

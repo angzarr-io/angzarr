@@ -26,7 +26,6 @@ use std::num::NonZeroU32;
 use std::ops::DerefMut;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
@@ -38,11 +37,11 @@ use angzarr_ports::{
     Append, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
     EventStore, Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported,
     Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState,
-    ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError,
-    StreamRef, Suspended, Suspension, Touched, UnixTime, Uuid, Watch, WireStamp, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration, Slice, SnapshotStore,
+    StateWrite, StoreError, StoredInstant, StreamRef, Suspended, Suspension, TimeLimit, Timestamp,
+    Touched, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
-use prost_types::Timestamp;
 use sea_query_sqlx::SqlxBinder;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
@@ -83,7 +82,7 @@ pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite");
 /// unit of work holds the lock for milliseconds; five seconds outlasts a
 /// queue of many processes' units, and is short enough that a lock held by
 /// something stuck surfaces as an error rather than a hang.
-pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub const BUSY_TIMEOUT: SignedDuration = SignedDuration::from_secs(5);
 
 /// A store in one SQLite database: a handle over the connections the host
 /// gave it ([`SqliteConnections`]), and the build's migrations.
@@ -1078,7 +1077,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             return Ok(false);
         }
         let whole = Suspension::of_handler(owner);
-        let put = statements::put_suspension(&whole, &failed.latest.at)?;
+        let put = statements::put_suspension(&whole, failed.latest.at)?;
         Ok(self.execute(put).await? == 1)
     }
 
@@ -1114,7 +1113,8 @@ fn head_after(last: Option<&EventPage>) -> Head {
         next_sequence: last.map_or(0, |page| page.plain_sequence() + 1),
         last_recorded_at: last
             .and_then(|page| page.meta.as_ref())
-            .and_then(|meta| meta.recorded_at),
+            .and_then(|meta| meta.recorded_at)
+            .map(|at| at.nearest()),
     }
 }
 
@@ -1196,8 +1196,9 @@ impl EventStore for SqliteStore {
 
     /// The calls' pool's wait for a connection, which [`crate::connect`]
     /// sets to the busy timeout, SQLite's wait for its write lock.
-    fn lock_wait(&self) -> Option<Duration> {
-        Some(self.conn.held.held().calls.options().get_acquire_timeout())
+    fn lock_wait(&self) -> Option<SignedDuration> {
+        let wait = self.conn.held.held().calls.options().get_acquire_timeout();
+        Some(TimeLimit::from(wait).into())
     }
 
     /// One statement when the read runs to the end ([`Exec::read_to_end`]),
@@ -1395,8 +1396,8 @@ impl DeadLetterStore for SqliteStore {
     /// One statement, by the index of migration 0025.
     async fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         let next = statements::next_passing(after);
         let rows = self.conn.exec().await?.rows(next).await?;
         let Some(row) = rows.first() else {
@@ -1431,7 +1432,7 @@ fn suspensions(rows: Vec<SqliteRow>) -> Result<Vec<Suspended>, StoreError> {
 /// neither is handed to the store's followers.
 impl RuntimeStore for SqliteStore {
     async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
-        let put = statements::put_suspension(&suspended.suspension, &suspended.since)?;
+        let put = statements::put_suspension(&suspended.suspension, suspended.since)?;
         self.conn
             .written(async |ex| ex.execute(put).await.map(drop))
             .await
@@ -1597,7 +1598,7 @@ impl ReadUntilTime for SqliteStore {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
         self.conn
             .moment(async |moment| {
@@ -1801,7 +1802,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.execute(put).await?;
         }
         for Suspended { suspension, since } in &plan.suspensions {
-            self.execute(statements::put_suspension(suspension, since)?)
+            self.execute(statements::put_suspension(suspension, *since)?)
                 .await?;
         }
         Ok(())

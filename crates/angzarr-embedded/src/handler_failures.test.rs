@@ -8,6 +8,7 @@
 
 use crate::toys::Declares as _;
 use crate::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -34,7 +35,7 @@ use crate::v1::event_meta::Causation;
 use crate::v1::{CommandBook, Cover};
 use crate::{
     Answer, Failure, Handled, Kernel, KernelError, OnRetryable, Payload, Recovery, Registry,
-    Upcaster,
+    Upcaster, WireTime,
 };
 
 /// A handler boxed as `dyn`, as a registry takes one it knows only by
@@ -215,7 +216,10 @@ impl CommandHandlerService for Clocked {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            self.0.lock().unwrap().push(req.recorded_at);
+            self.0
+                .lock()
+                .unwrap()
+                .push(req.recorded_at.and_then(|at| at.time()));
             Remote.handle(req, Deadline::NONE).await
         })
     }
@@ -255,7 +259,7 @@ fn the_kernel_stamps_the_inputs_acceptance_time_on_the_contextual_command() {
     );
     let stamped: Vec<_> = pages(&store, &ledger_cover())
         .iter()
-        .map(|page| page.meta.as_ref().and_then(|m| m.recorded_at))
+        .map(|page| page.meta.as_ref()?.recorded_at?.time())
         .collect();
     assert_eq!(stamped, [Some(nine), Some(nine)], "the events' instant");
 }
@@ -471,9 +475,9 @@ fn capped() -> OnRetryable {
         max_retries: 3,
         max_race_runs: crate::DEFAULT_RACE_RUNS,
         backoff: crate::Backoff {
-            initial: std::time::Duration::from_millis(10),
+            initial: SignedDuration::from_millis(10),
             multiplier: 3.0,
-            max: std::time::Duration::from_millis(50),
+            max: SignedDuration::from_millis(50),
             jitter: 0.5,
         },
     }
@@ -495,7 +499,6 @@ fn recovering(down_for: usize) -> (Arc<Registry>, Arc<AtomicUsize>) {
 /// at random.
 #[test]
 fn retrying_is_on_by_default() {
-    use std::time::Duration;
     let registry = Arc::new(crate::toys::registry());
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     assert_eq!(
@@ -504,9 +507,9 @@ fn retrying_is_on_by_default() {
             max_retries: 2,
             max_race_runs: crate::DEFAULT_RACE_RUNS,
             backoff: crate::Backoff {
-                initial: Duration::from_millis(100),
+                initial: SignedDuration::from_millis(100),
                 multiplier: 2.0,
-                max: Duration::from_secs(5),
+                max: SignedDuration::from_secs(5),
                 jitter: 0.2,
             },
         }

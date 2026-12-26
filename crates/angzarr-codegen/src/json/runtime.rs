@@ -494,67 +494,28 @@ pub fn read_timestamp(json: &Json, at: &str) -> Result<::prost_types::Timestamp,
     parse_timestamp(&text).ok_or_else(|| invalid(at, "RFC 3339 timestamp"))
 }
 
+/// prost-types' reading, held to RFC 3339's one form, which it takes more than:
+/// a day alone, a space for the `T`, no seconds, no offset, a leap second.
 fn parse_timestamp(text: &str) -> Option<::prost_types::Timestamp> {
-    let b = text.as_bytes();
-    let num = |from: usize, to: usize| -> Option<i64> {
-        let s = text.get(from..to)?;
-        s.bytes()
-            .all(|c| c.is_ascii_digit())
-            .then(|| s.parse().ok())?
-    };
-    if b.len() < 20
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || !matches!(b[10], b'T' | b't')
-        || b[13] != b':'
-        || b[16] != b':'
-    {
+    let (date_time, rest) = text.split_at_checked(19)?;
+    let zone = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let fraction = &rest[..rest.len() - zone.len()];
+    let whole = fraction.is_empty() || read_fraction(fraction.strip_prefix('.')?).is_some();
+    let zoned = matches!(zone, "Z" | "z") || is_like(&zone.replace('-', "+"), "+00:00");
+    let dated = is_like(&date_time.replace('t', "T"), "0000-00-00T00:00:00");
+    if !(dated && whole && zoned) || date_time.ends_with(":60") {
         return None;
     }
-    let (year, month, day) = (num(0, 4)?, num(5, 7)? as u32, num(8, 10)? as u32);
-    let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if !(1..=12).contains(&month) || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 59
-    {
-        return None;
-    }
-    let rest = &text[19..];
-    let (nanos, zone) = match rest.strip_prefix('.') {
-        Some(frac) => {
-            let end = frac
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(frac.len());
-            (read_fraction(&frac[..end])?, &frac[end..])
-        }
-        None => (0, rest),
-    };
-    let offset = match zone {
-        "Z" | "z" => 0,
-        z if z.len() == 6 && z.as_bytes()[3] == b':' => {
-            let sign = match z.as_bytes()[0] {
-                b'+' => 1,
-                b'-' => -1,
-                _ => return None,
-            };
-            let part = |r: ::std::ops::Range<usize>| -> Option<i64> {
-                let s = z.get(r)?;
-                s.bytes()
-                    .all(|c| c.is_ascii_digit())
-                    .then(|| s.parse().ok())?
-            };
-            let (h, m) = (part(1..3)?, part(4..6)?);
-            if h > 23 || m > 59 {
-                return None;
-            }
-            sign * (h * 3600 + m * 60)
-        }
-        _ => return None,
-    };
-    // A day the month has, by prost-types' calendar.
-    let date = ::prost_types::Timestamp::date(year, month as u8, day as u8).ok()?;
-    let seconds = date.seconds + hour * 3600 + minute * 60 + second - offset;
+    let read = text.parse::<::prost_types::Timestamp>().ok()?;
     (SECONDS_MIN..=SECONDS_MAX)
-        .contains(&seconds)
-        .then_some(::prost_types::Timestamp { seconds, nanos })
+        .contains(&read.seconds)
+        .then_some(read)
+}
+
+/// Whether `text` is of the `form`, a `0` of which stands for any digit.
+fn is_like(text: &str, form: &str) -> bool {
+    let like = |(c, f): (u8, u8)| c == f || (f == b'0' && c.is_ascii_digit());
+    text.len() == form.len() && text.bytes().zip(form.bytes()).all(like)
 }
 
 /// A duration's JSON: its seconds, a fraction of 0, 3, 6 or 9 digits,

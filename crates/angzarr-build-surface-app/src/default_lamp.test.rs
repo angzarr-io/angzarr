@@ -6,6 +6,7 @@ use angzarr_embedded::coded_diagnostic::{Diagnostic as _, Report};
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::{Sequence, Snapshot};
 use angzarr_embedded::{KernelError, NotSnapshotted, State, Stream, pack};
+use angzarr_proto::time::WireTime;
 use std::sync::Arc;
 
 use crate::adapters;
@@ -218,7 +219,7 @@ mod upcast {
                     provenance: Some(command_cause::Provenance::Client(ClientCause {})),
                 })),
                 correlation_id: Some(Uuid::from_bytes([0x05; 16])),
-                recorded_at: Some(at(5)),
+                recorded_at: Some(WireTime::of(at(5))),
                 rules_version: env!("CARGO_PKG_VERSION").to_string(),
             }),
             sequence: Some(Sequence::at(0)),

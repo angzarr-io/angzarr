@@ -1,5 +1,6 @@
 use angzarr_embedded::testing::to_end;
 use angzarr_embedded::Settings;
+use angzarr_proto::time::{SignedDuration, TimeLimit, WireTime};
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
@@ -915,10 +916,8 @@ mod parts {
             Box::pin(std::future::pending())
         }
 
-        fn now(&self) -> angzarr_embedded::UnixTime {
-            angzarr_embedded::UnixTime::from_since_epoch(std::time::Duration::from_millis(
-                1_700_000_000_123,
-            ))
+        fn now(&self) -> angzarr_embedded::Timestamp {
+            angzarr_embedded::Timestamp::constant(1_700_000_000, 123_000_000)
         }
 
         fn steady(&self) -> Duration {
@@ -945,11 +944,8 @@ mod parts {
         app.handle(meet("left", 1)).await.expect("handled");
         let events = app.events(&cover("left", 1)).await.expect("read");
         let meta = events[0].meta.as_ref().expect("meta");
-        let now = Timestamp {
-            seconds: 1_700_000_000,
-            nanos: 123_000_000,
-        };
-        assert_eq!(meta.recorded_at, Some(now));
+        let now = Timestamp::constant(1_700_000_000, 123_000_000);
+        assert_eq!(meta.recorded_at, Some(WireTime::of(now)));
     }
 
     /// An app from its parts runs on the store it is given, a MemoryStore
@@ -1166,7 +1162,7 @@ mod parts {
         let spawner = crate::counted::Counting::on(tokio::runtime::Handle::current());
         let app = App::builder(RefusedOnce::default(), registry, crate::TokioTime::new())
             // A call with a limit is a task of its own.
-            .logic_within(None)
+            .logic_within(None::<TimeLimit>)
             .spawn_on(spawner.clone())
             .start()
             .await
@@ -1537,7 +1533,10 @@ mod hosted {
         ));
         assert_eq!(*published.0.lock().unwrap(), [player()]);
         assert_eq!(metrics.depths("player"), [0]);
-        assert_eq!(kernel(&app).sync_deadline(), Some(Duration::from_secs(7)));
+        assert_eq!(
+            kernel(&app).sync_deadline(),
+            Some(SignedDuration::from_secs(7))
+        );
         assert_eq!(kernel(&app).window_capped_at(), 3, "the window cap");
         app.shutdown(std::time::Duration::ZERO).await;
     }
@@ -1711,8 +1710,8 @@ mod wedge {
             self.store.write(write).await
         }
 
-        fn lock_wait(&self) -> Option<Duration> {
-            Some(Duration::from_secs(1))
+        fn lock_wait(&self) -> Option<SignedDuration> {
+            Some(SignedDuration::from_secs(1))
         }
 
         fn name(&self) -> &str {
@@ -1816,8 +1815,8 @@ mod wedge {
             Box::pin(self.go.notified())
         }
 
-        fn now(&self) -> angzarr_embedded::UnixTime {
-            angzarr_embedded::UnixTime::EPOCH
+        fn now(&self) -> angzarr_embedded::Timestamp {
+            angzarr_embedded::Timestamp::UNIX_EPOCH
         }
 
         fn steady(&self) -> Duration {
@@ -1854,7 +1853,7 @@ mod wedge {
         let app = Arc::new(
             App::builder(Arc::new(store.clone()), registry, held.clone())
                 // The waits counted are the store's alone.
-                .logic_within(None)
+                .logic_within(None::<TimeLimit>)
                 .spawn_on(crate::counted::current())
                 .wedged_write_factor(4)
                 .start()
@@ -1949,7 +1948,7 @@ mod wedge {
         let app = Arc::new(
             App::builder(LockedTenants::default(), registry, held.clone())
                 // The waits counted are the store's alone.
-                .logic_within(None)
+                .logic_within(None::<TimeLimit>)
                 .spawn_on(crate::counted::current())
                 .wedged_write_factor(4)
                 .start()
@@ -2000,7 +1999,7 @@ mod wedge {
         parts_meeting(&mut registry);
         let app = App::builder(Arc::clone(&store), registry, held.clone())
             // The waits counted are the store's alone.
-            .logic_within(None)
+            .logic_within(None::<TimeLimit>)
             .spawn_on(crate::counted::current())
             .on_retryable(angzarr_embedded::OnRetryable {
                 max_retries: 0,

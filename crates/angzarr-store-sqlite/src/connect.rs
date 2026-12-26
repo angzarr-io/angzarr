@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{AppliedMigration, StoreError, Time, WireStamp};
+use angzarr_ports::{AppliedMigration, SignedDuration, StoreError, Time, TimeLimit, WireStamp};
 use file_system::Fs;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection, Database, Sqlite};
@@ -60,8 +60,9 @@ pub struct Settings {
     /// Read-only connections for its read units ([`READERS`]).
     pub readers: u32,
     /// SQLite's busy timeout on every connection, and how long a call
-    /// waits for one of a pool's connections ([`BUSY_TIMEOUT`]).
-    pub busy_timeout: Duration,
+    /// waits for one of a pool's connections ([`BUSY_TIMEOUT`]); a negative
+    /// one is none.
+    pub busy_timeout: SignedDuration,
     /// Tries at moving a file into WAL ([`WAL_ATTEMPTS`]).
     pub wal_attempts: usize,
     /// The journal mode a file is kept in ([`Journal::Wal`]).
@@ -81,6 +82,13 @@ pub struct Settings {
     /// busy timeout, read-only, creating the file and, on a connection that
     /// writes, `secure_delete` (always on) are set over it.
     pub options: SqliteConnectOptions,
+}
+
+impl Settings {
+    /// The busy timeout, as sqlx takes it.
+    pub(crate) fn waits(&self) -> Duration {
+        TimeLimit::from(self.busy_timeout).into()
+    }
 }
 
 impl Default for Settings {
@@ -379,7 +387,7 @@ pub(crate) async fn file(
     backups: Backups,
     settings: &Settings,
 ) -> Result<SqliteConnections, StoreError> {
-    let wait = settings.busy_timeout;
+    let wait = settings.waits();
     #[cfg(test)]
     let opened = Arc::new(AtomicU64::new(0));
     let make = |max, options| {
@@ -410,7 +418,7 @@ pub(crate) async fn memory(
     let opened = Arc::new(AtomicU64::new(0));
     let only = held(
         1,
-        settings.busy_timeout,
+        settings.waits(),
         options,
         #[cfg(test)]
         Arc::clone(&opened),

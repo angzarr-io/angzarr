@@ -22,7 +22,7 @@ use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
     EventDescriptor, EventMeta, EventPage, EventRef, FactDescriptor, Produced, RootField, Sequence,
 };
-use angzarr_embedded::{Any, EventStore, Input, Purge as _, StreamRef, Timestamp, Write};
+use angzarr_embedded::{Any, EventStore, Input, Purge as _, StreamRef, Timestamp, WireTime, Write};
 
 use angzarr_embedded::v1::RootKind;
 
@@ -116,10 +116,10 @@ impl Delivered {
     }
 
     /// When the coordinator accepted it.
-    pub(crate) fn recorded_at(&self) -> Option<&Timestamp> {
+    pub(crate) fn recorded_at(&self) -> Option<Timestamp> {
         match self {
-            Delivered::Handle(request) => request.recorded_at.as_ref(),
-            Delivered::Record(request) => request.recorded_at.as_ref(),
+            Delivered::Handle(request) => request.recorded_at.and_then(|at| at.time()),
+            Delivered::Record(request) => request.recorded_at.and_then(|at| at.time()),
         }
     }
 

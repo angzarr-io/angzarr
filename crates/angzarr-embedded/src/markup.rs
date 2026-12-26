@@ -72,6 +72,8 @@
 //! components written by hand (`hand_written.test.rs`); generated
 //! components on them, in angzarr-build's local test apps.
 
+use crate::{Timestamp, WireTime};
+use angzarr_ports::StoredInstant;
 use std::fmt;
 use std::sync::Arc;
 
@@ -80,7 +82,6 @@ use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid}
 use angzarr_proto::{payload, Any};
 use angzarr_router::cpb;
 use angzarr_router::error::{HandlerError, PayloadKind};
-use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
 use super::error::PayloadError;
@@ -760,7 +761,7 @@ impl PolicyContext {
     pub fn new(trigger: EventRef, correlation_id: Uuid, recorded_at: Timestamp) -> Self {
         let meta = EventMeta {
             correlation_id: Some(correlation_id),
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..EventMeta::default()
         };
         PolicyContext::of(trigger, meta)
@@ -803,7 +804,7 @@ impl PolicyContext {
 
     /// When the event was recorded.
     pub fn recorded_at(&self) -> Timestamp {
-        self.meta.recorded_at.unwrap_or_default()
+        recorded_at(&self.meta)
     }
 
     /// The event's whole metadata, as delivered.
@@ -1019,6 +1020,13 @@ async fn project_book<P: AsyncProjector>(projector: &mut P, book: &EventBook) ->
 pub type Projecting<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Bug>> + Send + 'a>>;
 
+/// When the event that `meta` is of was recorded; a context built by hand may
+/// say nothing of it, which is the epoch.
+fn recorded_at(meta: &EventMeta) -> Timestamp {
+    let recorded = meta.recorded_at.as_ref();
+    recorded.map(StoredInstant::nearest).unwrap_or_default()
+}
+
 /// What a projector's handler reads besides the event: everything the
 /// router delivers with it, none withheld (decision 14.61): the stream it
 /// is from, its sequence there, and its whole `EventMeta` (its cause,
@@ -1035,7 +1043,7 @@ impl ProjectionContext {
     /// instant ([`ProjectionContext::of`] takes the whole of it).
     pub fn new(stream: Cover, sequence: u64, recorded_at: Timestamp) -> Self {
         let meta = EventMeta {
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..EventMeta::default()
         };
         ProjectionContext::of(stream, sequence, meta)
@@ -1063,7 +1071,7 @@ impl ProjectionContext {
 
     /// When the event was recorded.
     pub fn recorded_at(&self) -> Timestamp {
-        self.meta.recorded_at.unwrap_or_default()
+        recorded_at(&self.meta)
     }
 
     /// The event's whole metadata, as delivered.

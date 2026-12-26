@@ -22,6 +22,7 @@
 //! - **[`Kernel::component_readiness`]** answers whether it is suspended, and since
 //!   when.
 
+use crate::WireTime;
 use angzarr_ports::{RuntimeStore as _, Store, StoreError, StreamRef, Suspended, Suspension};
 
 use angzarr_coordinator_base::{DiagnosticToWire as _, Refusal as _};
@@ -164,7 +165,7 @@ fn reported(held: Suspended) -> v1::Suspension {
         stream: suspension.stream().map(|stream| stream.to_cover()),
         component: suspension.component,
         aggregate: suspension.aggregate,
-        since: Some(since),
+        since: Some(WireTime::of(since)),
     }
 }
 

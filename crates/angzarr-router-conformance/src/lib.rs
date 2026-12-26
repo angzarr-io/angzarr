@@ -463,7 +463,7 @@ pub struct OrderObserved {
     pub items: Vec<String>,
     /// When its input was accepted, as its context said
     /// (CommandContext.recorded_at; decision 14.37).
-    pub recorded_at: Option<prost_types::Timestamp>,
+    pub recorded_at: Option<angzarr_router::angzarr_proto::time::Timestamp>,
 }
 
 /// How the order aggregate's AddItem handler (or a fact handler) fails,

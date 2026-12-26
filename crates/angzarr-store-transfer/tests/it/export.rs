@@ -1,6 +1,7 @@
 //! The export half's red tests (the store export/import plan, section 7,
 //! E1 to E7), on angzarr-ports' MemoryStore and wrappers around it.
 
+use angzarr_ports::SignedDuration;
 use std::io::Write as _;
 
 use angzarr_ports::angzarr_proto::v1::command_cause::Provenance;
@@ -13,12 +14,11 @@ use angzarr_ports::contract::{fails, put_failure, put_snapshot};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, EventStore, Export, ExportRow, Mark, Migration, Migrations, StoreError,
-    StreamRef, Uuid, Watch, Why, Write,
+    StreamRef, Timestamp, Uuid, Watch, Why, WireTime, Write,
 };
 use angzarr_store_transfer::{descriptor_pool, export, ExportError, SCHEMA_VERSION};
 use coded_diagnostic::{Arg, Diagnostic as _};
 use prost::Message;
-use prost_types::Timestamp;
 use serde_json::Value;
 
 fn uuid(n: u8) -> Uuid {
@@ -52,10 +52,10 @@ fn page_of(sequence: u64, payload: Any) -> EventPage {
                 provenance: Some(Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(uuid(0xCC).into()),
-            recorded_at: Some(Timestamp {
-                seconds: 1_761_930_950 + sequence as i64,
-                nanos: 139_429_316,
-            }),
+            recorded_at: Some(WireTime::of(Timestamp::constant(
+                1_761_930_950 + sequence as i64,
+                139_429_316,
+            ))),
             rules_version: "markup-1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
@@ -459,7 +459,7 @@ impl Migrations for Ledgered {
                 checksum: vec![version as u8],
                 success: true,
                 installed_on: Timestamp::default(),
-                execution_time: std::time::Duration::ZERO,
+                execution_time: SignedDuration::ZERO,
             })
             .collect())
     }
@@ -515,7 +515,7 @@ fn check_ledger_refuses_a_changed_or_failed_migration() {
         checksum: vec![version as u8],
         success: true,
         installed_on: Timestamp::default(),
-        execution_time: std::time::Duration::ZERO,
+        execution_time: SignedDuration::ZERO,
     };
     assert_eq!(check_ledger(&build, &[row(1), row(2)]), Ok(vec![1, 2]));
     let changed = AppliedMigration {

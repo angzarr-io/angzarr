@@ -10,7 +10,7 @@ use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
     Backoff, DeadLetterStore, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings,
-    SnapshotPolicy, Spawn, StateCache, WriteWatches,
+    SnapshotPolicy, Spawn, StateCache, TimeLimit, WriteWatches,
 };
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition};
 use coded_diagnostic::Report;
@@ -137,7 +137,9 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`Settings::sync_within`]; `None`, as long as they take): the
     /// kernel's default until given. Zero is refused at start
     /// ([`Misconfigured::ZeroLimit`]).
-    pub fn sync_within(mut self, deadline: Option<Duration>) -> AppBuilder<R> {
+    /// A deadline is jiff's duration or Rust's own; `None` is
+    /// `None::<TimeLimit>`, where neither says its type ([`TimeLimit`]).
+    pub fn sync_within(mut self, deadline: Option<impl Into<TimeLimit>>) -> AppBuilder<R> {
         self.settings = self.settings.sync_within(deadline);
         self
     }
@@ -151,8 +153,9 @@ impl<R: Stores> AppBuilder<R> {
     /// after its `call_timeout_ms`
     /// ([`Supervision`](crate::config::Supervision)). Zero is refused at start
     /// ([`Misconfigured::ZeroLimit`]).
-    pub fn logic_within(mut self, limit: Option<Duration>) -> AppBuilder<R> {
-        self.logic_within = limit;
+    /// A limit is taken as [`Self::sync_within`]'s deadline is.
+    pub fn logic_within(mut self, limit: Option<impl Into<TimeLimit>>) -> AppBuilder<R> {
+        self.logic_within = limit.map(|limit| limit.into().into());
         self
     }
 
@@ -163,8 +166,9 @@ impl<R: Stores> AppBuilder<R> {
     pub fn component_within(
         mut self,
         component: impl Into<String>,
-        limit: Option<Duration>,
+        limit: Option<impl Into<TimeLimit>>,
     ) -> AppBuilder<R> {
+        let limit = limit.map(|limit| limit.into().into());
         self.components_within.insert(component.into(), limit);
         self
     }
@@ -213,11 +217,11 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`AppBuilder::logic_within`], [`AppBuilder::component_within`]), again at each
     /// age, and as many times over as there are such dead letters. Without a limit
     /// it holds them up for good.
-    pub fn put_back_after(mut self, age: Duration) -> AppBuilder<R>
+    pub fn put_back_after(mut self, age: impl Into<TimeLimit>) -> AppBuilder<R>
     where
         R::Store: DeadLetterStore,
     {
-        self.put_back_after = Some(PutBackAfter::new(age));
+        self.put_back_after = Some(PutBackAfter::new(age.into().into()));
         self
     }
 
@@ -314,7 +318,7 @@ impl<R: Stores> AppBuilder<R> {
             settings = settings.publish_to(door.hurried(publisher));
         }
         for launched in self.host.names() {
-            settings = settings.component_within(launched, None);
+            settings = settings.component_within(launched, None::<TimeLimit>);
         }
         for (component, limit) in self.components_within {
             settings = settings.component_within(component, limit);
@@ -366,7 +370,10 @@ impl<R: Stores> AppBuilder<R> {
     fn zero_limit(&self) -> Option<Misconfigured> {
         let whole = [
             ("logic_within", self.logic_within),
-            ("sync_within", self.settings.sync_deadline()),
+            (
+                "sync_within",
+                (self.settings.sync_deadline()).map(|limit| TimeLimit::from(limit).into()),
+            ),
         ];
         let whole = whole.map(|(limit, set)| (limit.to_string(), set));
         let each = self.components_within.iter();

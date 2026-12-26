@@ -7,6 +7,7 @@
 //! learns nothing from the answer; and a caller outside its scope is
 //! refused, naming the operation alone.
 
+use angzarr_proto::time::TimeLimit;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +17,7 @@ use angzarr_coordinator::{
     Unauthenticated,
 };
 use angzarr_coordinator_grpc::{Edge, Follow, ServedReads};
-use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore, StreamRef, Time, UnixTime, Write};
+use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore, StreamRef, Time, Timestamp, Write};
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_embedded::Any;
@@ -138,7 +139,7 @@ impl Time for Rounds {
         self.1.sleep(after)
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         self.1.now()
     }
 
@@ -245,7 +246,7 @@ async fn subject_of(
         Arc::new(Rounds(begun, TokioTime::new())),
     )
     .with_follow(Follow {
-        revalidate: ASKED,
+        revalidate: TimeLimit::from(ASKED).into(),
         ..Follow::DEFAULT
     });
     Subject {

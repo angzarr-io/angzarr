@@ -2,9 +2,7 @@
 //!
 //! [retry]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#retry
 
-use std::time::Duration;
-
-use angzarr_ports::Backoff;
+use angzarr_ports::{Backoff, SignedDuration};
 
 /// How what failed is tried again: for as long as it takes, each delay on its
 /// `backoff` curve ([`Backoff::delay`]), at least [`RetryPolicy::MIN_DELAY`].
@@ -22,9 +20,9 @@ impl Default for RetryPolicy {
     fn default() -> Self {
         RetryPolicy {
             backoff: Backoff {
-                initial: Duration::from_secs(1),
+                initial: SignedDuration::from_secs(1),
                 multiplier: 2.0,
-                max: Duration::from_secs(60),
+                max: SignedDuration::from_secs(60),
                 jitter: 0.2,
             },
         }
@@ -34,12 +32,12 @@ impl Default for RetryPolicy {
 impl RetryPolicy {
     /// The shortest delay there ever is, whatever the policy says: a retry at
     /// once is a busy loop.
-    pub(crate) const MIN_DELAY: Duration = Duration::from_millis(1);
+    pub(crate) const MIN_DELAY: SignedDuration = SignedDuration::from_millis(1);
 
     /// The delay after attempt `attempt` (0 the first), `draw` uniform
     /// in `[0, 1)`: its backoff's ([`Backoff::delay`]: a draw of 0 the
     /// least, 0.5 none), at least [`RetryPolicy::MIN_DELAY`].
-    pub(crate) fn after(&self, attempt: u32, draw: f64) -> Duration {
+    pub(crate) fn after(&self, attempt: u32, draw: f64) -> SignedDuration {
         self.backoff.delay(attempt, draw).max(Self::MIN_DELAY)
     }
 }

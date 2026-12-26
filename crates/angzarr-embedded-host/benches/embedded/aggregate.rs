@@ -337,7 +337,4 @@ pub fn add(root: u128, id: u128, times: u32) -> CommandBook {
 }
 
 /// When every command is handled.
-pub const NOW: Timestamp = Timestamp {
-    seconds: 10,
-    nanos: 0,
-};
+pub const NOW: Timestamp = Timestamp::constant(10, 0);

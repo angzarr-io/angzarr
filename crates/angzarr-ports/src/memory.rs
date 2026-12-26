@@ -30,7 +30,6 @@ use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{event_page, Cover, EventMeta, EventPage, Snapshot};
 use prost::bytes::Bytes;
 use prost::Message;
-use prost_types::Timestamp;
 
 use crate::admission::{self, Facts, Halt, Landing, Need};
 use crate::error::StoreError;
@@ -43,7 +42,7 @@ use crate::store::{
     ReadUntilTime, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
-use crate::time::UnixTime;
+use crate::time::{StoredInstant as _, Timestamp};
 use crate::tombstone;
 
 /// A position's place: the stream, then the handler.
@@ -478,6 +477,7 @@ fn last_recorded_at(log: &Log) -> Option<Timestamp> {
     log.last()
         .and_then(|p| p.meta.as_ref())
         .and_then(|m| m.recorded_at)
+        .map(|at| at.nearest())
 }
 
 /// The input that caused `page` (decision 14.102), when it names a well-formed
@@ -974,7 +974,7 @@ impl ReadUntilTime for MemoryStore {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
         let state = self.lock();
         let log = state.data.log(&key(stream));
@@ -982,7 +982,7 @@ impl ReadUntilTime for MemoryStore {
             p.meta
                 .as_ref()
                 .and_then(|m| m.recorded_at)
-                .is_some_and(|at| (at.seconds, at.nanos) <= (until.seconds, until.nanos))
+                .is_some_and(|at| at.nearest() <= until)
         };
         Ok(Slice {
             next_sequence: log.len() as u64,
@@ -1041,12 +1041,13 @@ impl DeadLetterStore for MemoryStore {
 
     async fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         let state = self.lock();
         let letters = state.data.dead_letters.values();
         let passing = letters.filter(|letter| letter.passes);
-        let passing = passing.map(|letter| (UnixTime::from(letter.latest.at), letter.id));
+        let passing =
+            passing.map(|letter| (letter.latest.at.max(Timestamp::UNIX_EPOCH), letter.id));
         Ok(passing
             .filter(|next| after.is_none_or(|after| *next > after))
             .min())

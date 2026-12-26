@@ -1,6 +1,7 @@
 //! Test support: a minimal executor, so no test needs a runtime (every
 //! future here completes without waiting on anything outside it).
 
+use angzarr_proto::time::Timestamp;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -29,7 +30,6 @@ use angzarr_ports::{
 };
 use angzarr_proto::v1::{event_page::Body, AngzarrReason, Cover, EventBook, EventPage, Uuid};
 use angzarr_proto::Any;
-use prost_types::Timestamp;
 
 use crate::Reads;
 
@@ -173,7 +173,7 @@ impl ReadUntilTime for Clock {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         ReadUntilTime::read_until_time(&self.store, stream, until).await

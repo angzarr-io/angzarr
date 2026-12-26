@@ -20,7 +20,7 @@ use angzarr_coordinator_grpc::ServedReads;
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Sequence};
-use angzarr_embedded::{Registry, Timestamp};
+use angzarr_embedded::{Registry, Timestamp, WireTime};
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{edge, reads};
 use angzarr_proto_status::from_status;
@@ -332,13 +332,11 @@ fn recorded_minutes_apart(w: &mut World, start: String) {
     let (cover, last) = w.queried.untimed.take().expect("the events");
     let start: Timestamp = start.parse().expect("an RFC 3339 instant");
     for n in 0..=last {
-        let recorded_at = Timestamp {
-            seconds: start.seconds + 60 * i64::try_from(n).expect("small"),
-            nanos: 0,
-        };
+        let recorded_at =
+            Timestamp::constant(start.as_second() + 60 * i64::try_from(n).expect("small"), 0);
         let meta = EventMeta {
             correlation_id: cover.root.clone(),
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..EventMeta::default()
         };
         w.write_recorded(&cover, "ItemAdded", meta);

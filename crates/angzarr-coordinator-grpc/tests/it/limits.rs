@@ -10,6 +10,7 @@
 //! defaults, so a limit left at its default fails the test).
 
 use crate::support;
+use angzarr_proto::time::TimeLimit;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -319,5 +320,5 @@ async fn a_limit_of_zero_is_refused_at_bind() {
         let expected = format!("angzarr-coordinator-grpc-listen-zero-limit limit={limit}");
         assert_eq!(refused, expected);
     }
-    let _running = serve(loopback().keepalive(None, zero)).await;
+    let _running = serve(loopback().keepalive(None::<TimeLimit>, zero)).await;
 }

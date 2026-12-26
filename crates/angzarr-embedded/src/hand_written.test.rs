@@ -693,10 +693,7 @@ fn counter(root: Uuid) -> Cover {
 /// (the command's, then the notes') holding events.
 fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
     let store = Mem::default();
-    let sampled = Timestamp {
-        seconds: 1,
-        nanos: 0,
-    };
+    let sampled = Timestamp::constant(1, 0);
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone()).on_retryable(
         OnRetryable {
             max_retries: 0,
@@ -762,10 +759,7 @@ fn a_hand_written_aggregates_refusal_is_the_callers() {
 fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
     let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Timestamp {
-        seconds: 1,
-        nanos: 0,
-    };
+    let sampled = Timestamp::constant(1, 0);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -1016,10 +1010,7 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
         .unwrap();
     let registry = Arc::new(registry);
     let store = Mem::default();
-    let sampled = Timestamp {
-        seconds: 1,
-        nanos: 0,
-    };
+    let sampled = Timestamp::constant(1, 0);
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -1067,10 +1058,7 @@ fn an_aggregate_is_its_own_event_source() {
 fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
     let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Timestamp {
-        seconds: 1,
-        nanos: 0,
-    };
+    let sampled = Timestamp::constant(1, 0);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -1103,10 +1091,7 @@ fn a_state_keeping_the_defaults_writes_no_snapshot_and_restores_none() {
 
     let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Timestamp {
-        seconds: 1,
-        nanos: 0,
-    };
+    let sampled = Timestamp::constant(1, 0);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");

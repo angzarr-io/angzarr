@@ -1,4 +1,4 @@
-use std::time::Duration;
+use angzarr_proto::time::SignedDuration;
 
 use crate::error::CallError;
 
@@ -11,7 +11,7 @@ use super::{NatsError, Settings, EN_US};
 #[test]
 fn the_stream_is_bounded_by_default_to_an_hour_and_256_mib() {
     let settings = Settings::default();
-    assert_eq!(settings.max_age, Duration::from_secs(60 * 60));
+    assert_eq!(settings.max_age, SignedDuration::from_secs(60 * 60));
     assert_eq!(settings.max_bytes, 256 * 1024 * 1024);
 }
 
@@ -24,7 +24,7 @@ fn the_stream_is_bounded_by_default_to_an_hour_and_256_mib() {
 fn a_consumer_has_a_window_of_a_thousand_and_lives_as_long_as_a_message() {
     let settings = Settings::default();
     assert_eq!(settings.window, 1000);
-    assert_eq!(settings.ack_wait, Duration::from_secs(30));
+    assert_eq!(settings.ack_wait, SignedDuration::from_secs(30));
     assert_eq!(settings.idle, settings.max_age);
 }
 

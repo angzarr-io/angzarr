@@ -3,6 +3,7 @@
 //! list has no projector here, so a row stays until the test takes it away: a list
 //! that is behind, for as long as a test wants it.
 
+use angzarr_proto::time::TimeLimit;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard};
@@ -93,10 +94,10 @@ impl Time for HandTime {
         })
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         let reads = *locked(&self.reads);
         locked(&self.began).get_or_insert(reads);
-        UnixTime::from_since_epoch(reads)
+        Timestamp::UNIX_EPOCH + reads
     }
 
     fn steady(&self) -> Duration {
@@ -157,7 +158,9 @@ impl Scheduler {
         deadline: Deadline,
     ) -> impl Future<Output = Result<distributed::Accepted, CodedError>> + use<> {
         let mut passed = self.time.passed.subscribe();
-        let end = deadline.span().map(|span| *passed.borrow() + span);
+        let end = deadline
+            .span()
+            .map(|span| *passed.borrow() + TimeLimit::from(span).into());
         let fell = self.time.now();
         async move {
             let over = |passed: &Duration| end.is_some_and(|end| *passed >= end);
@@ -173,7 +176,10 @@ impl distributed::CommandHandlerCoordinatorService for Scheduler {
         book: &'a ReferenceBook,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<distributed::Accepted, CodedError>> {
-        locked(&self.told).push((book.clone(), deadline.span()));
+        locked(&self.told).push((
+            book.clone(),
+            deadline.span().map(|span| TimeLimit::from(span).into()),
+        ));
         let named = due_in(book).alarm_id;
         let hangs = locked(&self.hangs).contains(&named);
         let given_up = hangs.then(|| self.given_up(deadline));
@@ -289,10 +295,7 @@ impl Fixture {
                 edition: None,
             },
             alarm_id: name.to_string(),
-            at: Timestamp {
-                seconds: at,
-                nanos: 0,
-            },
+            at: Timestamp::constant(at, 0),
         };
         self.handed(stream, sequence, pack_message(armed)).await;
     }

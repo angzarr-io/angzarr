@@ -39,7 +39,7 @@ use angzarr_embedded::angzarr_bus::{self, Report, Stop};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{
     Backoff, DeadLetterStore, Kernel, LetterId, Observed, Purge, Store, StoreError, Telling, Time,
-    UnixTime,
+    TimeLimit, Timestamp,
 };
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
@@ -146,7 +146,7 @@ impl News {
 
 /// When a dead letter failed the latest, and its id: its place in the order that
 /// they are put back in.
-type Place = (UnixTime, LetterId);
+type Place = (Timestamp, LetterId);
 
 /// The dead letters of one open store.
 pub(crate) struct ByAge<S> {
@@ -232,7 +232,8 @@ where
 
     /// The time until the dead letter at `place` is as old as the host said.
     fn left(&self, (failed, _): Place) -> Duration {
-        (self.age).saturating_sub(self.time.now().duration_since(failed))
+        let since = self.time.now().duration_since(failed);
+        (self.age).saturating_sub(TimeLimit::from(since).into())
     }
 
     /// The dead letter at `place` put back, and passed.
@@ -245,7 +246,10 @@ where
                 self.again(round, self.age);
             }
             Turn::Away => {
-                self.again(round, self.age.min(self.backoff.max));
+                self.again(
+                    round,
+                    self.age.min(TimeLimit::from(self.backoff.max).into()),
+                );
                 self.pauses(round).await;
             }
         }

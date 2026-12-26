@@ -2,6 +2,7 @@
 //! brings, when a message is answered, and what a process, a server or a
 //! consumer that goes away loses, which is nothing.
 
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::time::{Duration, Instant};
 
 use angzarr_bus::event_hub::{Answer, Feed as _};
@@ -19,7 +20,7 @@ const SECOND: Duration = Duration::from_secs(1);
 /// The default settings, but a message left unanswered comes again soon.
 fn impatient() -> Settings {
     Settings {
-        ack_wait: SECOND,
+        ack_wait: TimeLimit::from(SECOND).into(),
         ..Settings::default()
     }
 }
@@ -153,7 +154,7 @@ async fn a_root_with_an_event_given_up_does_not_fill_the_window() {
 #[tokio::test]
 async fn a_slow_handlers_messages_are_redelivered_without_growing_the_hub() {
     let settings = Settings {
-        ack_wait: Duration::from_millis(200),
+        ack_wait: SignedDuration::from_millis(200),
         ..Settings::default()
     };
     let world = World::new(settings).await;
@@ -200,8 +201,8 @@ async fn a_server_that_goes_away_and_comes_back_is_gone_on_with() {
 async fn a_consumer_that_is_there_is_brought_to_the_settings() {
     let settings = Settings {
         window: 7,
-        ack_wait: Duration::from_secs(61),
-        idle: Duration::from_secs(900),
+        ack_wait: SignedDuration::from_secs(61),
+        idle: SignedDuration::from_secs(900),
         ..Settings::default()
     };
     let world = World::new(settings.clone()).await;
@@ -230,8 +231,8 @@ async fn a_consumer_that_is_there_is_brought_to_the_settings() {
     let config = world.consumer().await.config;
     assert_eq!(config.max_deliver, -1, "never dropped");
     assert_eq!(config.max_ack_pending, 7);
-    assert_eq!(config.ack_wait, settings.ack_wait);
-    assert_eq!(config.inactive_threshold, settings.idle);
+    assert_eq!(config.ack_wait, Duration::from_secs(61));
+    assert_eq!(config.inactive_threshold, Duration::from_secs(900));
     world.write(1, 1).await;
     let seen = world.until(|seen| seen.done(1) == [2, 3]).await;
     assert_eq!(seen.came_of(1), 2, "and the first, answered before, never");
@@ -439,7 +440,7 @@ async fn a_durable_consumer_is_removed_with_its_session() {
 #[tokio::test]
 async fn an_idle_consumer_goes_and_an_attached_one_stays() {
     let settings = Settings {
-        idle: Duration::from_millis(300),
+        idle: SignedDuration::from_millis(300),
         ..Settings::default()
     };
     let world = World::new(settings.clone()).await;
@@ -476,7 +477,10 @@ async fn a_message_nothing_could_be_saved_for_comes_again_after_its_delay() {
     world.store.refuse_writes(None);
     let seen = world.until(|seen| seen.done(1) == [1]).await;
     assert!(began.elapsed() >= SECOND);
-    assert_eq!(seen.answers[0], (1, 1, Answer::Again(SECOND)));
+    assert_eq!(
+        seen.answers[0],
+        (1, 1, Answer::Again(TimeLimit::from(SECOND).into()))
+    );
     assert_eq!(world.position(1).await, 1);
 }
 

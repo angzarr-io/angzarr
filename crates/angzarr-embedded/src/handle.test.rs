@@ -2014,8 +2014,8 @@ impl crate::Time for Waits {
         0.5
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> std::time::Duration {
@@ -2092,13 +2092,18 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     let mut hour = kernel.time().sleep(std::time::Duration::from_secs(3600));
     assert_eq!(hour.as_mut().poll(&mut cx), Poll::Ready(()));
     assert_eq!(kernel.time().draw(), 0.5, "no jitter");
-    assert_eq!(kernel.time().now(), crate::UnixTime::EPOCH);
+    assert_eq!(kernel.time().now(), crate::Timestamp::UNIX_EPOCH);
     assert_eq!(kernel.sync_deadline(), None);
     let waits = Arc::new(Waits::default());
     let timed = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).time_with(waits.clone()),
     ));
     assert_eq!(timed.sync_deadline(), Some(crate::DEFAULT_SYNC_DEADLINE));
+}
+
+/// The wait before the first run again.
+fn first_backoff() -> std::time::Duration {
+    crate::TimeLimit::from(crate::OnRetryable::default().backoff.initial).into()
 }
 
 /// A command with no expected sequence whose write lost a race (the
@@ -2136,7 +2141,7 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     );
     assert_eq!(
         *waits.0.lock().unwrap(),
-        [crate::OnRetryable::default().backoff.initial],
+        [first_backoff()],
         "run again once, after the first backoff"
     );
     assert_eq!(pages(&store, &cover("account", 1)).len(), 3);
@@ -2177,7 +2182,7 @@ fn a_lost_race_whose_rollback_failed_is_still_run_again() {
     );
     assert_eq!(
         *waits.0.lock().unwrap(),
-        [crate::OnRetryable::default().backoff.initial],
+        [first_backoff()],
         "run again once, after the first backoff"
     );
     assert_eq!(pages(&store, &cover("account", 1)).len(), 3);
@@ -2219,7 +2224,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     );
     assert_eq!(
         *waits.0.lock().unwrap(),
-        [crate::OnRetryable::default().backoff.initial],
+        [first_backoff()],
         "run again once, after the first backoff"
     );
     assert_eq!(crate::toys::letters(&store), []);

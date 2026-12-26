@@ -278,6 +278,7 @@ impl Wallet for DefaultWallet {
             balance: Balance {
                 cents: self.ledger.cents,
                 last_moved_at: self.ledger.last_moved_at,
+                ..Balance::default()
             },
         })
     }

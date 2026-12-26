@@ -1,6 +1,7 @@
 //! When a message is answered, as sequences of what the hub tells the roots,
 //! with no store and no executor.
 
+use angzarr_proto::time::TimeLimit;
 use std::time::Duration;
 
 use angzarr_ports::Touched;
@@ -27,7 +28,7 @@ fn away(after: Duration) -> Ended {
     let error = CodedError::panicked();
     Ended::Away {
         at: Some(0),
-        after,
+        after: TimeLimit::from(after).into(),
         error,
     }
 }
@@ -113,7 +114,10 @@ fn a_turn_that_saved_nothing_sends_its_messages_back() {
     came(&mut roots, 1, 'a');
     roots.begin(&key(1));
     assert_eq!(roots.end(&key(1), &away(after)), ['a']);
-    assert_eq!(away(after).answer(), Answer::Again(after));
+    assert_eq!(
+        away(after).answer(),
+        Answer::Again(TimeLimit::from(after).into())
+    );
 }
 
 /// Why: a turn that did not end, its caller gone or its task dropped, says

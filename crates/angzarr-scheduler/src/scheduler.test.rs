@@ -3,7 +3,7 @@
 
 use angzarr_embedded::testing::{Attended, Harness, Ready as _};
 use angzarr_embedded::v1::{FactOrigin, ReferenceBook, Uuid};
-use angzarr_embedded::{Failure, Kernel, Recovery, ReferenceBookExt as _, Settings};
+use angzarr_embedded::{Failure, Kernel, Recovery, ReferenceBookExt as _, Settings, WireError};
 
 use super::*;
 
@@ -20,7 +20,7 @@ fn order() -> Cover {
 }
 
 fn at(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 0 }
+    Timestamp::constant(seconds, 0)
 }
 
 /// The scheduler's stream for [`order`], empty.
@@ -232,30 +232,32 @@ fn an_alarm_without_its_name_or_target_is_its_senders_failure() {
     assert_eq!(on.pages(), []);
 }
 
-/// Why (SCHED-FIRE-001): the list sorts an instant by its seconds, then its
-/// nanos, so one whose nanos make up a second or more comes before instants that
-/// it is after, and its alarm would fire early. It is no instant (Timestamp's own
-/// definition): its sender's failure (ruling 538), and the refusal says so, since
-/// "it is absent" sends its reader looking for an `at` that is there.
+/// Why (SCHED-FIRE-001, C-1069): the list sorts an instant by its seconds, then its
+/// nanos, so one whose nanos make up a second or more would come before instants
+/// that it is after, and its alarm would fire early. It is no instant (Timestamp's
+/// own definition): its sender's failure (ruling 543), and the refusal names the
+/// field, since "it is absent" sends its reader looking for an `at` that is there.
 #[test]
-fn an_alarm_whose_nanos_are_out_of_range_is_at_an_impossible_instant() {
-    let of = |nanos| ArmAlarm {
-        at: Timestamp {
+fn an_alarm_whose_nanos_are_out_of_range_is_refused_naming_its_instant() {
+    let of = |nanos| crate::wire::ArmAlarm {
+        target: Some(order()),
+        alarm_id: PAYMENT.to_string(),
+        at: Some(prost_types::Timestamp {
             seconds: 900,
             nanos,
-        },
-        ..arm(PAYMENT, 900)
+        }),
     };
-    let mut on = scheduler();
     for nanos in [-1, 1_000_000_000, i32::MIN, i32::MAX] {
-        let refused = failed(&mut on, of(nanos));
-        let impossible = "angzarr-scheduler-alarm-at-impossible-instant";
-        assert!(refused.contains(impossible), "{nanos}: {refused}");
-        let given = format!("nanos={nanos}");
-        assert!(refused.contains(&given), "{nanos}: {refused}");
+        let refused = ArmAlarm::try_from(of(nanos));
+        let impossible = WireError::NotATime {
+            message: "io.angzarr.scheduler.v1.ArmAlarm",
+            field: "at",
+        };
+        assert_eq!(refused.unwrap_err(), impossible, "{nanos}");
     }
-    assert_eq!(on.pages(), []);
+    let mut on = scheduler();
     for nanos in [0, 999_999_999] {
-        assert_eq!(on.when(of(nanos)).events().len(), 1, "{nanos}");
+        let armed = ArmAlarm::try_from(of(nanos)).expect("an instant");
+        assert_eq!(on.when(armed).events().len(), 1, "{nanos}");
     }
 }

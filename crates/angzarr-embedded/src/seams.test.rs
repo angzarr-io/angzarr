@@ -9,6 +9,7 @@ use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use crate::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -67,8 +68,8 @@ impl crate::Time for Waits {
         0.0
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> std::time::Duration {
@@ -88,9 +89,9 @@ fn three_runs() -> OnRetryable {
         max_retries: 2,
         max_race_runs: std::num::NonZeroU32::new(3).unwrap(),
         backoff: crate::Backoff {
-            initial: std::time::Duration::from_millis(10),
+            initial: SignedDuration::from_millis(10),
             multiplier: 2.0,
-            max: std::time::Duration::from_secs(1),
+            max: SignedDuration::from_secs(1),
             jitter: 0.0,
         },
     }

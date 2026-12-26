@@ -15,7 +15,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{CommandBook, ReferenceBook};
-use angzarr_embedded::{Input, Time, UnixTime};
+use angzarr_embedded::{Input, Time, Timestamp};
 use angzarr_embedded_host::App;
 use angzarr_scheduler::domain::SchedulerAggregateClient;
 use angzarr_scheduler::wire::RecordAlarmDue;
@@ -101,7 +101,7 @@ impl Time for Looks {
         self.clock.sleep(after)
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         Time::now(&*self.clock)
     }
 

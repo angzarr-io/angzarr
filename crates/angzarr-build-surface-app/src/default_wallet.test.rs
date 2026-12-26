@@ -6,12 +6,14 @@
 //! declares its anchor its state and snapshots as its wire type; and a COMMUTATIVE command is
 //! accepted stale.
 
+use angzarr_embedded::WireError;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::{
     Aggregate, Answer, CommandBookExt as _, Envelope, Payload, State, Stream, type_name,
 };
+use angzarr_proto::time::{SignedDuration, Timestamp, WireTime};
 
 use super::*;
 use crate::adapters;
@@ -359,7 +361,8 @@ mod snapshot {
                 rewarded: false,
                 balance: Some(wire::Balance {
                     cents: 4,
-                    last_moved_at: Some(at(1)),
+                    last_moved_at: Some(WireTime::of(at(1))),
+                    ..wire::Balance::default()
                 }),
             }
         );
@@ -377,6 +380,61 @@ mod snapshot {
         seven.balance.as_mut().unwrap().cents = 7;
         State::restore(&mut wallet, seven).unwrap();
         assert_eq!(wallet.0, holding(7, 1));
+    }
+
+    /// Why (ruling 543): a field that holds an instant or a duration is jiff's,
+    /// however it holds it: `optional`, a list or a map. One that does not exist is
+    /// refused naming its field in each, never skipped or moved to another; one
+    /// before 1970 is the same instant on the way back, though the two types write
+    /// its fraction differently.
+    #[test]
+    fn a_time_is_jiffs_in_every_shape_of_a_field() {
+        let before = Timestamp::new(-1, -500_000_000).expect("an instant");
+        let half = SignedDuration::from_millis(-500);
+        let balance = Balance {
+            cents: 4,
+            last_moved_at: Some(before),
+            statements: vec![at(1), before],
+            cooling_off: [("card".to_string(), half)].into(),
+        };
+        let sent = wire::Balance::from(balance.clone());
+        let written = prost_types::Timestamp {
+            seconds: -2,
+            nanos: 500_000_000,
+        };
+        assert_eq!(sent.last_moved_at, Some(written));
+        assert_eq!(Balance::try_from(sent.clone()), Ok(balance));
+
+        let none = prost_types::Timestamp {
+            seconds: 1,
+            nanos: 2_000_000_000,
+        };
+        let mixed = prost_types::Duration {
+            seconds: 1,
+            nanos: -1,
+        };
+        let faults = [
+            wire::Balance {
+                last_moved_at: Some(none),
+                ..sent.clone()
+            },
+            wire::Balance {
+                statements: vec![written, none],
+                ..sent.clone()
+            },
+            wire::Balance {
+                cooling_off: [("card".to_string(), mixed)].into(),
+                ..sent
+            },
+        ];
+        let fields = ["last_moved_at", "statements", "cooling_off"];
+        for (fault, field) in faults.into_iter().zip(fields) {
+            let refused = WireError::NotATime {
+                message: "surface.v1.Balance",
+                field,
+            };
+            assert_eq!(Balance::try_from(fault), Err(refused));
+        }
     }
 }
 

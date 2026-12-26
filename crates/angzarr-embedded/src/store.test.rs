@@ -1,5 +1,6 @@
 //! What a commit does after it lands: its publish, its retries and their report.
 
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -113,8 +114,8 @@ impl crate::Time for Released {
         self.draw
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {
@@ -128,9 +129,9 @@ fn two_retries() -> crate::OnRetryable {
     crate::OnRetryable {
         max_retries: 2,
         backoff: crate::Backoff {
-            initial: Duration::from_millis(10),
+            initial: SignedDuration::from_millis(10),
             multiplier: 2.0,
-            max: Duration::from_secs(1),
+            max: SignedDuration::from_secs(1),
             jitter: 0.5,
         },
         ..crate::OnRetryable::default()
@@ -284,7 +285,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
     let retry = crate::OnRetryable {
         max_retries: 3,
         backoff: crate::Backoff {
-            max: Duration::from_millis(30),
+            max: SignedDuration::from_millis(30),
             ..two_retries().backoff
         },
         ..two_retries()
@@ -302,7 +303,8 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
         [7_500, 15_000, 22_500],
         "10, 20, then 30 (the max) ms, each less a quarter"
     );
-    let backoffs: Vec<Duration> = (0..3).map(|n| retry.backoff.delay(n, 0.25)).collect();
+    let delay = |n| TimeLimit::from(retry.backoff.delay(n, 0.25)).into();
+    let backoffs: Vec<Duration> = (0..3).map(delay).collect();
     assert_eq!(wait.asked(), backoffs, "the kernel's own backoff");
 }
 

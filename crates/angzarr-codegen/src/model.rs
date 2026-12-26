@@ -27,8 +27,8 @@ pub(crate) const ENDS: [(&str, &str); 2] = [
     ("io.angzarr.v1.StreamDeleted", "stream_deleted"),
     ("io.angzarr.v1.StreamEnded", "stream_ended"),
 ];
-/// The well-known types the domain layer maps, each as its own type on
-/// both sides: angzarr-embedded's `Timestamp`, and prost's `Duration`.
+/// The well-known types the domain layer maps: held as jiff's `Timestamp` and
+/// `SignedDuration`, and prost's own on the wire.
 pub(crate) const TIMESTAMP: &str = "google.protobuf.Timestamp";
 pub(crate) const DURATION: &str = "google.protobuf.Duration";
 /// angzarr's `UUID`, angzarr-proto's own type on both sides.
@@ -369,9 +369,9 @@ impl Package {
     }
 }
 
-/// A message the domain layer holds as its own type on both sides
-/// (`Timestamp`, `Duration`, angzarr's `UUID`, `Cover` and `Sequence`): no
-/// domain type of its own.
+/// A message that angzarr or jiff has the domain layer's type of (`Timestamp`,
+/// `Duration`, angzarr's `UUID`, `Cover` and `Sequence`): no domain type of its
+/// own.
 pub(crate) fn mapped_as_is(m: &MessageDescriptor) -> bool {
     [TIMESTAMP, DURATION, UUID, COVER, SEQUENCE].contains(&m.full_name())
 }

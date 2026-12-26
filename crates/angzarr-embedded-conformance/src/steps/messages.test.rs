@@ -1577,8 +1577,10 @@ pub(crate) fn since_sent(w: &Coordinator) -> Vec<(String, u64)> {
 /// nor anything else.
 pub(crate) fn nothing_recorded(w: &mut Coordinator) {
     let message = w.said.message.as_ref().expect("a message");
-    if w.aggregates.contains_key(&aggregate(message)) {
-        assert_eq!(since_sent(w), []);
+    let aggregate = aggregate(message);
+    match w.aggregates.contains_key(&aggregate) {
+        true => assert_eq!(since_sent(w), []),
+        false => assert_eq!(w.store_covers(&aggregate), []),
     }
 }
 
@@ -1678,7 +1680,13 @@ fn names_args(w: &Coordinator, answer: &Answered, naming: &str) {
     if naming == "with no cause" {
         assert_eq!(answer.arg("cause"), None, "{answer:?}");
     }
-    if naming.ends_with(" and its type") {
+    if let Some((_, field)) = naming.split_once("the field ") {
+        // The answer has no arg of its own for it: the reader's text says it.
+        let text = answer.arg("ext_err_txt").expect("why it does not decode");
+        let field = format!("field={}", field.trim_matches('"'));
+        assert!(text.contains(&field), "{field} in {answer:?}");
+    }
+    if naming.contains(" its type") {
         let message = w.said.message.as_ref().and_then(Input::payload);
         let sent = &message.expect("a payload").type_url;
         assert_eq!(answer.arg("type_url"), Some(sent.as_str()), "{answer:?}");
@@ -1689,6 +1697,7 @@ fn names_args(w: &Coordinator, answer: &Answered, naming: &str) {
             "type" => "input_type",
             "naming" if answer.arg("aggregate").is_none() => "component",
             "naming" => "aggregate",
+            "field" => continue,
             other => other,
         };
         let value = arg.get(2).or(arg.get(3)).map_or("", |value| value.as_str());

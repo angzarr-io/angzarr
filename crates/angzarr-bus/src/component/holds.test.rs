@@ -1,8 +1,9 @@
+use angzarr_proto::time::TimeLimit;
 use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Time, UnixTime};
+use angzarr_ports::{BoxFuture, Time, Timestamp};
 
 use super::super::fixture::ledger;
 use super::Holds;
@@ -20,8 +21,8 @@ impl Time for Kept {
         })
     }
 
-    fn now(&self) -> UnixTime {
-        UnixTime::EPOCH
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {
@@ -48,10 +49,10 @@ fn a_hold_that_is_ended_or_replaced_gives_its_sleep_back() {
     };
     let minute = Duration::from_secs(60);
 
-    holds.hold(ledger(1), minute);
-    holds.hold(ledger(2), minute);
+    holds.hold(ledger(1), TimeLimit::from(minute).into());
+    holds.hold(ledger(2), TimeLimit::from(minute).into());
     assert_eq!(sleeping(&mut holds), 2);
-    holds.hold(ledger(1), minute);
+    holds.hold(ledger(1), TimeLimit::from(minute).into());
     assert_eq!(sleeping(&mut holds), 2);
     holds.end(&ledger(1));
     assert_eq!(sleeping(&mut holds), 1);

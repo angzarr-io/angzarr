@@ -9,6 +9,7 @@ use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use crate::Settings;
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::future::Future;
 use std::pin::{pin, Pin};
 use std::sync::{Arc, Mutex};
@@ -245,8 +246,8 @@ impl crate::Time for Timer {
         0.0
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {
@@ -296,7 +297,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     assert_eq!(synced.results, [deposit_projection("balances")]);
     assert_eq!(
         timer.asked(),
-        [DEFAULT_SYNC_DEADLINE],
+        [Duration::from(TimeLimit::from(DEFAULT_SYNC_DEADLINE))],
         "the deadline is timed once the projector did not answer at once"
     );
 }
@@ -619,7 +620,7 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .time_with(timer.clone())
-            .sync_within(None),
+            .sync_within(None::<TimeLimit>),
     ));
     let store = store();
 
@@ -645,7 +646,7 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
 fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
     let registry = Arc::new(registry());
     let timer = Arc::new(Timer::never());
-    assert_eq!(DEFAULT_SYNC_DEADLINE, Duration::from_secs(30));
+    assert_eq!(DEFAULT_SYNC_DEADLINE, SignedDuration::from_secs(30));
     assert_eq!(
         Kernel::new(Settings::new(registry.clone()).time_with(timer.clone())).sync_deadline(),
         Some(DEFAULT_SYNC_DEADLINE)
@@ -658,9 +659,11 @@ fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
     let set = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).sync_within(Some(Duration::from_secs(2))),
     ));
-    assert_eq!(set.sync_deadline(), Some(Duration::from_secs(2)));
+    assert_eq!(set.sync_deadline(), Some(SignedDuration::from_secs(2)));
     let set_first = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry).sync_within(None).time_with(timer),
+        Settings::new(registry)
+            .sync_within(None::<TimeLimit>)
+            .time_with(timer),
     ));
     assert_eq!(set_first.sync_deadline(), None);
 }
@@ -933,9 +936,9 @@ impl crate::Time for SetForward {
         0.0
     }
 
-    fn now(&self) -> crate::UnixTime {
+    fn now(&self) -> crate::Timestamp {
         let hours = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        crate::UnixTime::from_since_epoch(Duration::from_secs(3_600 * hours))
+        crate::Timestamp::UNIX_EPOCH + Duration::from_secs(3_600 * hours)
     }
 
     fn steady(&self) -> Duration {

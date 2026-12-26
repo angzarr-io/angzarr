@@ -143,8 +143,8 @@ impl angzarr_embedded::Time for ManualClock {
         })
     }
 
-    fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::from_since_epoch(self.elapsed() + *self.ahead.lock().unwrap())
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH + self.elapsed() + *self.ahead.lock().unwrap()
     }
 
     fn steady(&self) -> Duration {

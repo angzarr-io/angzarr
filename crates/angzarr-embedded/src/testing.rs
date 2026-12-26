@@ -42,7 +42,7 @@ use crate::v1::{
 };
 use crate::{
     Aggregate, Answer, CommandBookExt, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
-    Registry, Rejected, Settings, Stream, StreamRef, Timestamp, Write,
+    Registry, Rejected, Settings, Stream, StreamRef, Timestamp, WireTime, Write,
 };
 
 /// An AGGREGATE_HANDLES handler's window of `events`, oldest first, as the
@@ -133,7 +133,7 @@ impl Samples {
     pub fn next_sample(&mut self) -> (Timestamp, Uuid) {
         self.taken += 1;
         let seconds = self.start + i64::from(self.taken);
-        let now = Timestamp { seconds, nanos: 0 };
+        let now = Timestamp::constant(seconds, 0);
         (now, Samples::command_id(self.taken))
     }
 
@@ -191,7 +191,7 @@ impl<D: Aggregate> Harness<D> {
                 provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(id),
-            recorded_at: Some(now),
+            recorded_at: Some(WireTime::of(now)),
             rules_version: self
                 .registry
                 .catalog()

@@ -6,6 +6,7 @@
 
 mod common;
 
+use angzarr_router::angzarr_proto::time::WireTime;
 use angzarr_router::cpb;
 use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::error::{Code, CodedError, RetryableStatus};
@@ -652,7 +653,7 @@ async fn read_accepted_at(w: &mut HandlingWorld, at: String) {
     let expected: prost_types::Timestamp = at.parse().expect("an RFC 3339 timestamp");
     assert_eq!(
         w.observed().recorded_at,
-        Some(expected),
+        Some(expected).and_then(|at| at.time()),
         "CommandContext.recorded_at is the delivery's HandleRequest.recorded_at"
     );
 }
@@ -678,7 +679,7 @@ async fn read_no_clock(w: &mut HandlingWorld) {
         let _ = answer_of(&w.order(), &again).await;
         assert_eq!(
             w.observed().recorded_at,
-            said,
+            said.and_then(|at| at.time()),
             "business code read what the delivery said, not a clock"
         );
     }

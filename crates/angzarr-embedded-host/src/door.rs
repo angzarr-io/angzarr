@@ -28,7 +28,6 @@ use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
 use angzarr_embedded::angzarr_ports::Uuid;
@@ -38,7 +37,7 @@ use angzarr_embedded::angzarr_ports::{
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
-use angzarr_embedded::{Observed, PublishFailure, Publishes, Spawn, StoreError};
+use angzarr_embedded::{Observed, PublishFailure, Publishes, SignedDuration, Spawn, StoreError};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use coded_diagnostic::{Arg, Diagnostic};
 use tokio::sync::Notify;
@@ -558,7 +557,7 @@ impl<S: EventStore + Send + Sync> EventStore for AtDoor<S> {
         self.store.probe().await
     }
 
-    fn lock_wait(&self) -> Option<Duration> {
+    fn lock_wait(&self) -> Option<SignedDuration> {
         self.store.lock_wait()
     }
 

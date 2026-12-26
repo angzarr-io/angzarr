@@ -4,12 +4,13 @@
 //! every retry just under it; a draw read the wrong way round would make
 //! a host's fixed draw give other delays than the ones it asserts.
 
+use angzarr_proto::time::SignedDuration;
 use std::time::Duration;
 
 use super::*;
 
-fn ms(millis: u64) -> Duration {
-    Duration::from_millis(millis)
+fn ms(millis: i64) -> SignedDuration {
+    SignedDuration::from_millis(millis)
 }
 
 #[test]
@@ -32,7 +33,7 @@ fn a_jitter_or_draw_out_of_range_or_nan_is_held_to_its_range() {
     let base = ms(1_000);
     assert_eq!(
         jittered(base, 7.0, 0.0),
-        Duration::ZERO,
+        SignedDuration::ZERO,
         "a jitter past 1 is 1"
     );
     assert_eq!(jittered(base, 7.0, 1.0), ms(2_000));
@@ -47,7 +48,7 @@ fn a_jitter_or_draw_out_of_range_or_nan_is_held_to_its_range() {
     );
     assert_eq!(
         jittered(Duration::MAX, 0.2, 1.0),
-        Duration::MAX,
+        SignedDuration::MAX,
         "past a Duration is the longest"
     );
 }

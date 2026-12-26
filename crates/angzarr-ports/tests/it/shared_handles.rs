@@ -89,7 +89,7 @@ async fn arc_forwards_read_store() {
 
 /// A generic reader, which is all `dyn` must satisfy.
 async fn until<R: ReadUntilTime + ?Sized>(r: &R, s: StreamRef<'_>) -> Slice {
-    r.read_until_time(s, &at(0)).await.unwrap()
+    r.read_until_time(s, at(0)).await.unwrap()
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+use angzarr_proto::time::{Timestamp, WireTime};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -29,7 +30,6 @@ use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::{query, Query, SequenceRange};
 use angzarr_reads::Reads;
-use prost_types::Timestamp;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Request, Status};
@@ -104,10 +104,7 @@ impl Counter {
             meta: Some(EventMeta {
                 causation: Some(causation),
                 correlation_id: None,
-                recorded_at: Some(Timestamp {
-                    seconds: head as i64 + 1,
-                    nanos: 0,
-                }),
+                recorded_at: Some(WireTime::of(Timestamp::constant(head as i64 + 1, 0))),
                 rules_version: String::new(),
             }),
             sequence: Some(Sequence::at(head)),

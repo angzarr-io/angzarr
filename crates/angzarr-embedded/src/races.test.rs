@@ -285,8 +285,8 @@ impl Time for Waits {
         0.5
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {
@@ -297,7 +297,9 @@ impl Time for Waits {
 /// The kernel's backoffs before its first `n` re-runs, jitter drawn 0.5.
 fn backoffs(n: u32) -> Vec<Duration> {
     let retry = OnRetryable::default();
-    (0..n).map(|k| retry.backoff.delay(k, 0.5)).collect()
+    (0..n)
+        .map(|k| crate::TimeLimit::from(retry.backoff.delay(k, 0.5)).into())
+        .collect()
 }
 
 /// A kernel retrying as `retry` says, waiting on `waits`.

@@ -1,8 +1,8 @@
 //! The stream key, what a read answers, and a position's key.
 
+use crate::time::Timestamp;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventPage};
-use prost_types::Timestamp;
 
 use crate::error::StoreError;
 

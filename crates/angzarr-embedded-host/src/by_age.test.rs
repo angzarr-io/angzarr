@@ -1,6 +1,7 @@
 //! Dead letters put back by their age, over an App whose clock the test moves and
 //! whose store the test counts the reads of.
 
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -110,7 +111,7 @@ fn built(store: &Stored, view: &View, clock: &Arc<ManualClock>) -> AppBuilder<St
     (registry.handler_projector(&["table"], view.clone())).unwrap();
     App::builder(Arc::clone(store), registry, Arc::clone(clock))
         .spawn_on(current())
-        .logic_within(None)
+        .logic_within(None::<TimeLimit>)
         .on_retryable(OnRetryable {
             max_retries: 0,
             ..OnRetryable::default()
@@ -380,7 +381,7 @@ async fn a_dead_letter_that_met_a_store_away_has_another_turn_and_holds_up_no_ot
     passes(&clock, Duration::from_secs(1)).await;
     assert_eq!(view.handed(), [2], "the other, after one pause");
     view.copes();
-    passes(&clock, crate::report::RETRY.max).await;
+    passes(&clock, TimeLimit::from(crate::report::RETRY.max).into()).await;
     assert_eq!(
         letters(&store).await,
         [2],
@@ -664,13 +665,15 @@ async fn one_that_is_passed_over_writes_no_line_at_any_age() {
 
 /// Why: an age of zero would hand a failing event out again without a pause, for as
 /// long as it fails. It is refused as the application starts, as any wrong setting
-/// is, never read as "off".
+/// is, never read as "off". A negative one counts as zero (ruling 544).
 #[tokio::test]
 async fn an_age_of_zero_is_refused_at_the_start() {
-    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
-    let built = built(&store, &view, &clock).put_back_after(Duration::ZERO);
-    let refused = built.start().await.err();
-    let cause = coded_diagnostic::Report::of(&PutBackAfterZero);
-    assert_eq!(refused, Some(HostError::Register { cause }));
-    assert_eq!(store.passing_reads(), 0, "before anything runs");
+    for age in [SignedDuration::ZERO, SignedDuration::from_secs(-1)] {
+        let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+        let built = built(&store, &view, &clock).put_back_after(age);
+        let refused = built.start().await.err();
+        let cause = coded_diagnostic::Report::of(&PutBackAfterZero);
+        assert_eq!(refused, Some(HostError::Register { cause }));
+        assert_eq!(store.passing_reads(), 0, "before anything runs");
+    }
 }

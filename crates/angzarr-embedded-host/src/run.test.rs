@@ -1,6 +1,7 @@
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::{Answer, Registry};
+use angzarr_proto::time::SignedDuration;
 use test_dir::TestDir;
 
 use super::*;
@@ -136,7 +137,6 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_kernel_follows_the_configs_retry_setting() {
     use angzarr_embedded::OnRetryable;
-    use std::time::Duration;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
     let app = run(
@@ -174,9 +174,9 @@ async fn the_kernel_follows_the_configs_retry_setting() {
             max_retries: 5,
             max_race_runs: std::num::NonZeroU32::new(4).unwrap(),
             backoff: angzarr_embedded::Backoff {
-                initial: Duration::from_millis(50),
+                initial: SignedDuration::from_millis(50),
                 multiplier: 3.0,
-                max: Duration::from_millis(1_000),
+                max: SignedDuration::from_millis(1_000),
                 jitter: 0.5,
             },
         }

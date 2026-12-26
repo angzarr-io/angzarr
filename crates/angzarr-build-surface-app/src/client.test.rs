@@ -26,7 +26,7 @@ use angzarr_embedded::v1::handler_result::Outcome;
 use angzarr_embedded::v1::{EventBook, command_page, Sequence, CommandBook, Cover, DeliveryOutcome, HandlerResult, ReferenceBook, Uuid};
 use angzarr_embedded::{
     CodedError, CommandHandlerCoordinatorService, Deadline,
-    KernelError, Recovery, Registry, Remote, SendOptions, Time, UnixTime,
+    KernelError, Recovery, Registry, Remote, SendOptions, Time, Timestamp,
 };
 use angzarr_embedded_host::{App, Exposure, Reach, RemoteCoordinator, TokioSpawn, TokioTime};
 use angzarr_proto::v1::AngzarrReason::HandlerUnavailable;
@@ -75,8 +75,8 @@ impl Time for Hurried {
         0.0
     }
 
-    fn now(&self) -> UnixTime {
-        UnixTime::EPOCH
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {

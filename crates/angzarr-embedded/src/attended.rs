@@ -12,8 +12,8 @@ use angzarr_bus::event_hub::StreamKey;
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, CommitSignal, Follower, ListStreams, Processed, Purge, Spawn,
-    Time, Touched, UnixTime,
+    Backoff, BoxFuture, CommitNotify, CommitSignal, Follower, ListStreams, Processed, Purge,
+    SignedDuration, Spawn, Time, Touched,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
@@ -43,9 +43,9 @@ pub struct Attended {
 /// The delay before the next attempt on a held stream, which never passes
 /// ([`Held`]).
 const RETRY: Backoff = Backoff {
-    initial: Duration::from_secs(60),
+    initial: SignedDuration::from_secs(60),
     multiplier: 1.0,
-    max: Duration::from_secs(60),
+    max: SignedDuration::from_secs(60),
     jitter: 0.0,
 };
 
@@ -59,7 +59,7 @@ impl Time for Held {
         Box::pin(std::future::pending())
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         self.0.now()
     }
 

@@ -7,6 +7,7 @@
 //! - [`ManualTime`]: the host's [`Time`], moved only by the test.
 //! - [`Rig`]: the three together, with the signal that tells of streams.
 
+use angzarr_proto::time::TimeLimit;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -16,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, CommitSignal, Time, Touched, UnixTime};
+use angzarr_ports::{BoxFuture, CommitSignal, Time, Timestamp, Touched};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{Cover, Uuid};
 use angzarr_proto::CodedError;
@@ -46,7 +47,7 @@ pub(crate) fn unreachable_target() -> CodedError {
 /// Held with [`unreachable_target`] for `after`.
 pub(crate) fn held(after: Duration) -> Outcome {
     Outcome::Held {
-        after,
+        after: TimeLimit::from(after).into(),
         error: unreachable_target(),
     }
 }
@@ -349,9 +350,9 @@ impl Time for ManualTime {
         }))
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         let state = locked(&self.state);
-        UnixTime::from_since_epoch(START + state.passed - state.set_back)
+        Timestamp::UNIX_EPOCH + START + state.passed - state.set_back
     }
 
     fn steady(&self) -> Duration {

@@ -137,7 +137,7 @@ impl<S: ReadPorts> Reads<S> {
         let select = &query.select;
         let cover = stream.to_cover();
         let slice = match (select, &self.time) {
-            (Select::AsOfTime(time), Some(port)) => port.read_until_time(stream, time).await?,
+            (Select::AsOfTime(time), Some(port)) => port.read_until_time(stream, *time).await?,
             _ => {
                 let (from, to) = select.bounds();
                 EventRead::read(&self.store, stream, from, to).await?

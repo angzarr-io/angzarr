@@ -257,7 +257,7 @@ fn add(stream: Cover, id: u8, n: i64) -> CommandBook {
 }
 
 fn sampled(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 0 }
+    Timestamp::constant(seconds, 0)
 }
 
 /// `book` through the kernel for a `D` stream, over `store`, with the

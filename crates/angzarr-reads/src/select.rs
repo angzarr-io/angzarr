@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use angzarr_ports::{StoredInstant as _, Timestamp};
 use angzarr_proto::v1::EventPage;
-use prost_types::Timestamp;
 
 /// Which pages of each selected stream a read answers (the query's
 /// `range`, `sequences` or `temporal`, without its transport).
@@ -54,7 +54,7 @@ impl Select {
                 .meta
                 .as_ref()
                 .and_then(|meta| meta.recorded_at)
-                .is_some_and(|at| (at.seconds, at.nanos) <= (time.seconds, time.nanos)),
+                .is_some_and(|at| at.nearest() <= *time),
         }
     }
 }

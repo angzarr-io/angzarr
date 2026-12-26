@@ -69,7 +69,7 @@ angzarr-embedded-host-config = { path = "crates/angzarr-embedded-host-config" }
 # The spec (proto/ and features/) as a cargo package, by git revision: Cargo.lock
 # is its one pin, and a local checkout overrides it through `[patch]`
 # (`cargo local-pins`), as for any other dependency.
-angzarr-project = { git = "https://github.com/angzarr-io/angzarr-project", rev = "af83174720608b1879a85d18537e20b0aa05fbb7" }
+angzarr-project = { git = "https://github.com/angzarr-io/angzarr-project", rev = "82deb19da883789a8a17050614ffd3b530e24ca8" }
 # rust-support (github.com/benjaminabbitt/rust-support), the generic substrate: localizable
 # errors, their rendering at the driving edge, a test's scratch directory, and the
 # platform seams (os, file-system) the SQLite store's opener opens files through. One
@@ -93,6 +93,10 @@ prost = "0.14"
 prost-types = "0.14"
 prost-reflect = "0.16.5"
 prost-build = "0.14"
+# Instants and durations: `Timestamp` and `SignedDuration`, angzarr's public
+# time types (rulings 542 to 544). No time zones and no clock of its own: the
+# host's `Time` is the only one.
+jiff = { version = "1", default-features = false }
 tracing = "0.1"
 # The metrics API only (no SDK, no exporter): the default implementation of
 # angzarr-ports' metrics port. Applications install their own provider.

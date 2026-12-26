@@ -6,7 +6,6 @@
 
 alarm-without-name = the message does not say which alarm it is for: its alarm_id is empty
 alarm-without-target = the alarm's target names no stream: it needs an aggregate and a root of 16 bytes
-alarm-at-impossible-instant = the alarm's instant does not exist: its nanos are { $nanos }, and must be 0 to 999999999
 
 ## The clock's report. The alarm stays in the list, and is tried again.
 

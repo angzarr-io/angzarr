@@ -27,7 +27,7 @@ async fn reads_until_a_time_are_served_through_dyn() {
         .unwrap();
     let until: Arc<dyn DynReadUntilTime> = Arc::new(store);
     assert_eq!(
-        until.read_until_time(s, &at(0)).await.unwrap().pages,
+        until.read_until_time(s, at(0)).await.unwrap().pages,
         [correlated(0, 1, 7)]
     );
 }

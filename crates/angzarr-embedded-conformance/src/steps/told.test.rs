@@ -8,7 +8,7 @@ use angzarr_embedded::v1::{
     command_cause, command_page, event_meta, fact_page, Cover, EventBook, EventMeta, EventRef,
     Sequence, Uuid,
 };
-use angzarr_embedded::{Input, Timestamp};
+use angzarr_embedded::{Input, Timestamp, WireTime};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Delivered;
@@ -110,7 +110,7 @@ fn worded(w: &Coordinator, cause: &str) -> Cause {
 /// The order aggregate is sent the message that `words` say, accepted at `now`.
 async fn gives_a_message(w: &mut Coordinator, words: &str, now: Timestamp) {
     w.clock = Some(now);
-    w.waits = Arc::new(Waits::at(now.into()));
+    w.waits = Arc::new(Waits::at(now));
     let order = w.cover("order", &quoted(words)[0]);
     if words.starts_with("a client's") {
         let mut book = w.command(&order, "AddItem");
@@ -210,7 +210,7 @@ fn of_an_event(book: &EventBook) -> Told {
         correlation: meta.correlation_id,
         cause: Cause::Command(cause.command_id),
         sequence: Some(page.plain_sequence()),
-        when: meta.recorded_at,
+        when: meta.recorded_at.and_then(|at| at.time()),
     }
 }
 
@@ -244,6 +244,6 @@ fn of_a_message(delivered: &Delivered) -> Told {
         correlation,
         cause,
         sequence: None,
-        when: delivered.recorded_at().cloned(),
+        when: delivered.recorded_at(),
     }
 }

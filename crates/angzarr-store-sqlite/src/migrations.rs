@@ -21,13 +21,14 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use angzarr_ports::migrate::{latest, plan_run, plan_undo};
-use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError, UnixTime};
+use angzarr_ports::{
+    AppliedMigration, Backup, Migration, Migrations, SignedDuration, StoreError,
+    StoredInstant as _, Timestamp, WireTime as _,
+};
 use file_system::{Fs, Open};
 use os::Mode;
-use prost_types::Timestamp;
 use sea_query::Iden;
 use sqlx::migrate::{Migrate, MigrateError, Migrator};
 use sqlx::sqlite::{Sqlite, SqliteConnectOptions, SqliteConnection, SqlitePool};
@@ -111,7 +112,7 @@ pub(crate) async fn ledger(
                     checksum,
                     success,
                     installed_on: installed_on(version, &installed)?,
-                    execution_time: Duration::from_nanos(nanos.max(0) as u64),
+                    execution_time: SignedDuration::from_nanos(nanos.max(0)),
                 })
             },
         )
@@ -124,36 +125,39 @@ pub(crate) async fn ledger(
 /// no offset as UTC); anything else is a ledger the store cannot read,
 /// refused as damage naming it.
 fn installed_on(version: i64, text: &str) -> Result<Timestamp, StoreError> {
-    text.parse::<Timestamp>().map_err(|_| StoreError::Damaged {
-        cause: SqlError::BadInstalledOn {
-            version: version as u64,
-            installed_on: text.to_string(),
-        }
-        .cause(),
-    })
+    let installed = text.parse::<prost_types::Timestamp>();
+    installed
+        .map(|at| at.nearest())
+        .map_err(|_| StoreError::Damaged {
+            cause: SqlError::BadInstalledOn {
+                version: version as u64,
+                installed_on: text.to_string(),
+            }
+            .cause(),
+        })
 }
 
 /// `at` as a backup's name gives it: `YYYYMMDDTHHMMSS.mmmZ`, UTC, which
 /// sorts as it happened: prost-types' RFC 3339 text of its second, its
 /// separators dropped, then its milliseconds. Before the epoch is the
 /// epoch.
-pub(crate) fn utc_stamp(at: UnixTime) -> String {
-    let since = at.since_epoch();
-    let second = Timestamp {
-        seconds: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+pub(crate) fn utc_stamp(at: Timestamp) -> String {
+    let at = at.max(Timestamp::UNIX_EPOCH);
+    let second = prost_types::Timestamp {
         nanos: 0,
+        ..prost_types::Timestamp::of(at)
     };
     let text = second.to_string();
     let compact: String = (text.trim_end_matches('Z').chars())
         .filter(|c| !matches!(c, '-' | ':'))
         .collect();
-    format!("{compact}.{:03}Z", since.subsec_millis())
+    format!("{compact}.{:03}Z", at.subsec_millisecond())
 }
 
 /// Where a backup named for `path`, at level `applied`, taken at `at`, is
 /// written: `<path>.pre-<applied>-<UTC time>`, beside the store when
 /// `path` is the store's own file.
-pub(crate) fn backup_path(path: &Path, applied: u64, at: UnixTime) -> PathBuf {
+pub(crate) fn backup_path(path: &Path, applied: u64, at: Timestamp) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".pre-{applied}-{}", utc_stamp(at)));
     path.with_file_name(name)
@@ -249,7 +253,7 @@ pub(crate) fn reading_options(path: &Path, settings: &Settings) -> SqliteConnect
         .options
         .clone()
         .filename(path)
-        .busy_timeout(settings.busy_timeout)
+        .busy_timeout(settings.waits())
         .read_only(true)
 }
 
@@ -263,7 +267,7 @@ fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConn
         .options
         .clone()
         .filename(path)
-        .busy_timeout(settings.busy_timeout)
+        .busy_timeout(settings.waits())
         .pragma("secure_delete", "ON")
         .create_if_missing(create)
 }
@@ -751,7 +755,7 @@ pub(crate) async fn open_in_memory(
 ) -> Result<SqliteConnections, StoreError> {
     let options = SqliteConnectOptions::from_str("sqlite::memory:")
         .map_err(unavailable)?
-        .busy_timeout(settings.busy_timeout);
+        .busy_timeout(settings.waits());
     let connections = crate::connect::memory(options, settings).await?;
     let mut conn = connections.taken().await.map_err(opening)?;
     run_to(&mut conn, None, migrator, latest(&build(migrator))).await?;

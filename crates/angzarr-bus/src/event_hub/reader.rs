@@ -9,9 +9,8 @@
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, EventRead, MaybeSend, StoreError, Time, Touched};
+use angzarr_ports::{BoxFuture, EventRead, MaybeSend, SignedDuration, StoreError, Time, Touched};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{reason_args, Cover, EventPage};
 use angzarr_proto::CodedError;
@@ -133,7 +132,7 @@ pub(super) enum Ended {
     /// position is `at`, where it could be read.
     Away {
         at: Option<u64>,
-        after: Duration,
+        after: SignedDuration,
         error: CodedError,
     },
 }

@@ -59,6 +59,7 @@ pub use angzarr_proto_component;
 /// takes beside its message.
 pub use angzarr_proto::Deadline;
 
+use angzarr_proto::time::{StoredInstant, Timestamp};
 use std::sync::LazyLock;
 
 use angzarr_proto::Any;
@@ -214,6 +215,13 @@ impl<'a> PageContext<'a> {
             sequence: page.sequence.unwrap_or_default(),
             meta: page.meta.as_ref(),
         }
+    }
+
+    /// When the event was recorded, as its meta says; none where that says
+    /// nothing of it.
+    pub fn recorded_at(&self) -> Option<Timestamp> {
+        let recorded = self.meta?.recorded_at.as_ref()?;
+        Some(recorded.nearest())
     }
 }
 

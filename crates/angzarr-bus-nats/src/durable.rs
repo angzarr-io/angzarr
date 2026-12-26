@@ -6,6 +6,7 @@
 //! of its event, which the store has.
 
 use angzarr_bus::event_hub::{Answer, Feed, Notice, StreamKey};
+use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 use async_nats::jetstream::consumer::pull;
 use async_nats::jetstream::{self, message::Acker, AckKind};
@@ -103,7 +104,7 @@ impl Feed for DurableFeed {
     async fn answer(&self, ticket: Ticket, answer: Answer) -> Result<(), NatsError> {
         let kind = match answer {
             Answer::Done => AckKind::Ack,
-            Answer::Again(after) => AckKind::Nak(Some(after)),
+            Answer::Again(after) => AckKind::Nak(Some(TimeLimit::from(after).into())),
         };
         self.answered(&ticket, kind).await
     }

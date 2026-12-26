@@ -9,7 +9,7 @@ use std::task::{Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Spawn, Time, UnixTime};
+use angzarr_ports::{BoxFuture, Spawn, Time, Timestamp};
 use tokio::sync::watch;
 
 use crate::v1::Cover;
@@ -49,8 +49,8 @@ impl Time for ByHand {
         }))
     }
 
-    fn now(&self) -> UnixTime {
-        UnixTime::from_since_epoch(self.steady())
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH + self.steady()
     }
 
     fn steady(&self) -> Duration {

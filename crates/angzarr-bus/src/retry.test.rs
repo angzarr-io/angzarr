@@ -1,15 +1,15 @@
 //! The retry policy's delays.
 
-use std::time::Duration;
+use angzarr_proto::time::SignedDuration;
 
 use super::*;
 
 fn policy() -> RetryPolicy {
     RetryPolicy {
         backoff: Backoff {
-            initial: Duration::from_millis(100),
+            initial: SignedDuration::from_millis(100),
             multiplier: 2.0,
-            max: Duration::from_millis(300),
+            max: SignedDuration::from_millis(300),
             jitter: 0.5,
         },
     }
@@ -18,10 +18,10 @@ fn policy() -> RetryPolicy {
 #[test]
 fn a_delay_grows_by_the_multiplier_up_to_the_max() {
     let policy = policy();
-    assert_eq!(policy.after(0, 0.5), Duration::from_millis(100));
-    assert_eq!(policy.after(1, 0.5), Duration::from_millis(200));
-    assert_eq!(policy.after(2, 0.5), Duration::from_millis(300));
-    assert_eq!(policy.after(9, 0.5), Duration::from_millis(300));
+    assert_eq!(policy.after(0, 0.5), SignedDuration::from_millis(100));
+    assert_eq!(policy.after(1, 0.5), SignedDuration::from_millis(200));
+    assert_eq!(policy.after(2, 0.5), SignedDuration::from_millis(300));
+    assert_eq!(policy.after(9, 0.5), SignedDuration::from_millis(300));
 }
 
 /// C-1205: the hub's jitter is the one every backoff takes, either side
@@ -31,17 +31,17 @@ fn a_delay_grows_by_the_multiplier_up_to_the_max() {
 #[test]
 fn jitter_moves_a_delay_either_side_by_up_to_its_part() {
     let policy = policy();
-    assert_eq!(policy.after(0, 0.0), Duration::from_millis(50));
-    assert_eq!(policy.after(0, 0.25), Duration::from_millis(75));
-    assert_eq!(policy.after(0, 1.0), Duration::from_millis(150));
+    assert_eq!(policy.after(0, 0.0), SignedDuration::from_millis(50));
+    assert_eq!(policy.after(0, 0.25), SignedDuration::from_millis(75));
+    assert_eq!(policy.after(0, 1.0), SignedDuration::from_millis(150));
     assert_eq!(
         policy.after(0, 7.0),
-        Duration::from_millis(150),
+        SignedDuration::from_millis(150),
         "a draw past 1 is 1"
     );
     assert_eq!(
         policy.after(9, 1.0),
-        Duration::from_millis(450),
+        SignedDuration::from_millis(450),
         "past the cap"
     );
 }
@@ -50,8 +50,8 @@ fn jitter_moves_a_delay_either_side_by_up_to_its_part() {
 fn a_hold_is_never_immediate_whatever_the_policy_says() {
     let zero = RetryPolicy {
         backoff: Backoff {
-            initial: Duration::ZERO,
-            max: Duration::ZERO,
+            initial: SignedDuration::ZERO,
+            max: SignedDuration::ZERO,
             ..policy().backoff
         },
     };
@@ -73,17 +73,17 @@ fn a_hold_is_never_immediate_whatever_the_policy_says() {
 #[test]
 fn the_default_policy_backs_off_from_a_second_to_a_minute() {
     let policy = RetryPolicy::default();
-    assert_eq!(policy.after(0, 0.5), Duration::from_secs(1));
-    assert_eq!(policy.after(1, 0.5), Duration::from_secs(2));
-    assert_eq!(policy.after(30, 0.5), Duration::from_secs(60));
+    assert_eq!(policy.after(0, 0.5), SignedDuration::from_secs(1));
+    assert_eq!(policy.after(1, 0.5), SignedDuration::from_secs(2));
+    assert_eq!(policy.after(30, 0.5), SignedDuration::from_secs(60));
     assert_eq!(
         policy.after(0, 0.0),
-        Duration::from_millis(800),
+        SignedDuration::from_millis(800),
         "a fifth less"
     );
     assert_eq!(
         policy.after(0, 1.0),
-        Duration::from_millis(1_200),
+        SignedDuration::from_millis(1_200),
         "a fifth more"
     );
 }
@@ -102,10 +102,10 @@ fn a_nan_or_an_endless_delay_in_the_policy_never_panics() {
             ..policy().backoff
         },
     };
-    assert_eq!(nan_jitter.after(0, 0.0), Duration::from_millis(100));
+    assert_eq!(nan_jitter.after(0, 0.0), SignedDuration::from_millis(100));
     assert_eq!(
         policy().after(0, f64::NAN),
-        Duration::from_millis(100),
+        SignedDuration::from_millis(100),
         "a NaN draw moves nothing"
     );
     let nan_multiplier = RetryPolicy {
@@ -116,16 +116,16 @@ fn a_nan_or_an_endless_delay_in_the_policy_never_panics() {
     };
     assert_eq!(
         nan_multiplier.after(1, 0.5),
-        Duration::from_millis(100),
+        SignedDuration::from_millis(100),
         "a NaN multiplier is one"
     );
     let endless = RetryPolicy {
         backoff: Backoff {
-            initial: Duration::from_secs(1),
-            max: Duration::MAX,
+            initial: SignedDuration::from_secs(1),
+            max: SignedDuration::MAX,
             jitter: 0.0,
             ..policy().backoff
         },
     };
-    assert_eq!(endless.after(200, 0.0), Duration::MAX, "the longest");
+    assert_eq!(endless.after(200, 0.0), SignedDuration::MAX, "the longest");
 }

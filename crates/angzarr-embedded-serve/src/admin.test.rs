@@ -1,6 +1,7 @@
 //! An operator's calls over a real connection: what the wire has them say of
 //! what the application did, and that a caller who leaves ends what he asked.
 
+use angzarr_proto::time::WireTime;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 
@@ -241,10 +242,7 @@ async fn a_suspended_handler_is_resumed_by_a_call() {
 async fn how_a_component_stands_is_answered_over_the_wire() {
     let store = MemoryStore::new();
     let app = table_app(store.clone()).await;
-    let since = Timestamp {
-        seconds: 36_000,
-        nanos: 0,
-    };
+    let since = Timestamp::constant(36_000, 0);
     let suspended = Suspended {
         suspension: Suspension::of_handler(SUMMARY),
         since,
@@ -261,7 +259,7 @@ async fn how_a_component_stands_is_answered_over_the_wire() {
     let [suspension] = &stands.suspensions[..] else {
         panic!("one: {stands:?}");
     };
-    assert_eq!(suspension.since, Some(since));
+    assert_eq!(suspension.since, Some(WireTime::of(since)));
     let refused = admin.get_component_readiness(of("nobody")).await;
     let refused = from_status(&refused.expect_err("nobody"));
     let not_found = "ANGZARR_REASON_COMPONENT_NOT_FOUND";

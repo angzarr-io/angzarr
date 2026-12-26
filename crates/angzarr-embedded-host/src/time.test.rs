@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use angzarr_embedded::angzarr_ports::memory::MemoryStore;
 use angzarr_embedded::angzarr_router::cpb;
@@ -18,9 +18,9 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, handler_result, AggregateDescriptor, ClientProvenance,
     CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Registry, Time, UnixTime};
+use angzarr_embedded::{Any, Registry, Time, Timestamp};
 
-use super::TokioTime;
+use super::{instant_of, TokioTime};
 use crate::described::Described as _;
 use crate::App;
 
@@ -132,9 +132,9 @@ fn the_instant_read_is_the_computers_whatever_the_runtime_has_counted() {
     runtime.block_on(async {
         let time = TokioTime::new();
         tokio::time::advance(Duration::from_secs(3_600)).await;
-        let before = UnixTime::from(std::time::SystemTime::now());
+        let before = instant_of(SystemTime::now());
         let read = time.now();
-        let after = UnixTime::from(std::time::SystemTime::now());
+        let after = instant_of(SystemTime::now());
         assert!(
             before <= read && read <= after,
             "{before:?} {read:?} {after:?}"
@@ -323,4 +323,16 @@ fn an_apps_simple_call_timed() {
             "the deadline passed: {result:?}"
         );
     });
+}
+
+/// Why: the one clock that reads std's wall clock makes the same instant of it,
+/// and one before the epoch is the epoch.
+#[test]
+fn a_system_time_is_the_same_instant() {
+    let system = SystemTime::UNIX_EPOCH + Duration::new(1_793_000_000, 7);
+    assert_eq!(instant_of(system), Timestamp::constant(1_793_000_000, 7));
+    let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+    assert_eq!(instant_of(before), Timestamp::UNIX_EPOCH);
+    let far = SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 40);
+    assert_eq!(instant_of(far), Timestamp::MAX);
 }

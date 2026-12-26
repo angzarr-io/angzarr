@@ -2,6 +2,7 @@
 //! ([`Registry::remote`](crate::Registry::remote)): what its process is called
 //! through, and for how long an answer is waited for.
 
+use angzarr_ports::TimeLimit;
 use std::time::Duration;
 
 use angzarr_proto_transport_distributed::v1::{
@@ -46,8 +47,8 @@ impl Remote {
     /// same id, as after any failure that may pass. A limit of zero is refused as
     /// the aggregate is registered
     /// ([`Misconfigured::ZeroLimit`](crate::Misconfigured::ZeroLimit)).
-    pub fn limit(mut self, limit: Duration) -> Remote {
-        self.limit = limit;
+    pub fn limit(mut self, limit: impl Into<TimeLimit>) -> Remote {
+        self.limit = limit.into().into();
         self
     }
 }

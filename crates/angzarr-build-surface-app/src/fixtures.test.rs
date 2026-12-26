@@ -5,6 +5,7 @@
 //! and the timer and runner a retry test drives the kernel with.
 
 use angzarr_embedded::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
@@ -34,7 +35,7 @@ pub fn root() -> Uuid {
 }
 
 pub fn at(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 0 }
+    Timestamp::constant(seconds, 0)
 }
 
 /// A domain value as the `Any` it travels as.
@@ -277,8 +278,8 @@ impl Time for Waits {
         0.0
     }
 
-    fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::EPOCH
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {
@@ -291,9 +292,9 @@ pub fn two_retries() -> OnRetryable {
     OnRetryable {
         max_retries: 2,
         backoff: angzarr_embedded::Backoff {
-            initial: Duration::from_millis(10),
+            initial: SignedDuration::from_millis(10),
             multiplier: 2.0,
-            max: Duration::from_secs(1),
+            max: SignedDuration::from_secs(1),
             jitter: 0.0,
         },
         ..OnRetryable::default()

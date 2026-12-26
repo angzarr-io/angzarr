@@ -4,9 +4,8 @@ use std::future::{poll_fn, Future};
 use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
-use angzarr_ports::{MaybeSend, MaybeSync, Touched};
+use angzarr_ports::{MaybeSend, MaybeSync, SignedDuration, Touched};
 use angzarr_proto::v1::EventPage;
 use coded_diagnostic::Diagnostic;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -51,7 +50,7 @@ pub enum Answer {
     Done,
     /// Nothing in the store says that it is owed: bring it again after this
     /// long. The hub goes on trying meanwhile.
-    Again(Duration),
+    Again(SignedDuration),
 }
 
 /// A connection that brings events: the driver of a broker, or of another

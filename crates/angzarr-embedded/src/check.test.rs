@@ -5,7 +5,6 @@
 use angzarr_proto::v1::event_meta::Causation;
 
 use super::*;
-use crate::pack;
 use crate::toys::{
     account, command, command_id, correlation, cover, cover_in, fact, instant, origin, registry,
     Edit, EditFact,
@@ -14,6 +13,7 @@ use crate::v1::{
     command_cause, fact_cause, ClientCause, CommandCause, EventMeta, FactCause, Sequence,
 };
 use crate::Timestamp;
+use crate::{pack, WireTime};
 
 /// What the kernel stamps `id`'s events with when its handler is handed it
 /// at `recorded_at`, under `rules_version`: the router's context of the
@@ -25,12 +25,12 @@ fn stamped(id: &Identified, recorded_at: Timestamp, rules_version: &str) -> Even
     let context = match id.to_input() {
         Input::Command(book) => command_context(&cpb::HandleRequest {
             command: Some(book),
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..Default::default()
         }),
         Input::Fact(book) => fact_context(&cpb::RecordRequest {
             fact: Some(book),
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..Default::default()
         }),
     };
@@ -330,7 +330,7 @@ fn every_event_of_an_input_carries_it_as_causation_by_its_arm() {
                 provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(command_id(7)),
-            recorded_at: Some(instant(31)),
+            recorded_at: Some(WireTime::of(instant(31))),
             rules_version: "v2".to_string(),
         }
     );
@@ -415,22 +415,6 @@ fn with_payload_keeps_the_arm_identity_and_handling() {
     let upcast = fact.with_payload(payment(2));
     assert_eq!(upcast.arm(), Arm::Fact);
     assert_eq!(upcast.body().source(), fact.body().source());
-}
-
-#[test]
-fn recorded_at_is_raised_to_the_streams_last_never_lowered() {
-    use crate::{not_before, Timestamp};
-    let later = Timestamp {
-        seconds: 40,
-        nanos: 5,
-    };
-    assert_eq!(not_before(None, instant(30)), instant(30));
-    assert_eq!(
-        not_before(Some(&later), instant(40)),
-        later,
-        "a clock step backwards never makes a later event look older"
-    );
-    assert_eq!(not_before(Some(&instant(20)), instant(30)), instant(30));
 }
 
 // ---------------------------------------------------------------- produced

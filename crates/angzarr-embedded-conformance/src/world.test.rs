@@ -6,6 +6,7 @@
 //! thens read the answers, the deliveries and the store.
 
 use angzarr_embedded::Settings;
+use angzarr_embedded::TimeLimit;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
@@ -70,12 +71,12 @@ pub(crate) struct Aggregate {
 
 /// The waits the kernel backs off with, kept, each over at once; every
 /// jitter draw 0.5, so each wait is its backoff, moved neither way.
-pub(crate) struct Waits(Mutex<Vec<Duration>>, angzarr_embedded::UnixTime);
+pub(crate) struct Waits(Mutex<Vec<Duration>>, angzarr_embedded::Timestamp);
 
 impl Waits {
     /// Waits whose clock stands at `now`; at the epoch, where a scenario says
     /// nothing of the time.
-    pub(crate) fn at(now: angzarr_embedded::UnixTime) -> Waits {
+    pub(crate) fn at(now: angzarr_embedded::Timestamp) -> Waits {
         Waits(Mutex::default(), now)
     }
 
@@ -103,7 +104,7 @@ impl Time for Waits {
         0.5
     }
 
-    fn now(&self) -> angzarr_embedded::UnixTime {
+    fn now(&self) -> angzarr_embedded::Timestamp {
         self.1
     }
 
@@ -563,7 +564,7 @@ impl Coordinator {
             built_here: None,
             retry: OnRetryable::default(),
             suspend_after: None,
-            waits: Arc::new(Waits::at(angzarr_embedded::UnixTime::EPOCH)),
+            waits: Arc::new(Waits::at(angzarr_embedded::Timestamp::UNIX_EPOCH)),
             pending: Vec::new(),
             handled: Vec::new(),
             baseline: None,
@@ -1228,7 +1229,7 @@ impl Coordinator {
             .time_with(self.waits.clone())
             // Every wait is over at once here, and no scenario's call
             // outlasts its deadline.
-            .sync_within(None);
+            .sync_within(None::<TimeLimit>);
         let settings = match self.window_cap {
             Some(cap) => settings.window_cap(cap),
             None => settings,

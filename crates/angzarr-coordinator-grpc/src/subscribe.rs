@@ -18,7 +18,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
-use angzarr_ports::{BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Time, Touched};
+use angzarr_ports::{
+    BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, SignedDuration, Time, TimeLimit,
+    Touched,
+};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
@@ -78,35 +81,38 @@ pub struct Follow {
     /// How long a subscription goes at most without asking the gate whether
     /// its caller is still good (`Gate::still_valid`), though nothing is
     /// committed and though its subscriber takes nothing. It is asked besides
-    /// before each book is sent. Zero is refused at bind
+    /// before each book is sent. Zero or less is refused at bind
     /// ([`ListenError::ZeroLimit`](crate::ListenError::ZeroLimit)).
-    pub revalidate: Duration,
+    pub revalidate: SignedDuration,
     /// How many books the server holds for one subscriber; when they are
     /// all unsent, the subscription reads no further until one is taken.
     pub buffer: NonZeroUsize,
     /// How long a full buffer may stay full: a subscriber that takes no
     /// book for this long is dropped RESOURCE_EXHAUSTED
-    /// `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`. Zero is refused at bind
+    /// `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`. Zero or less is refused at bind
     /// ([`ListenError::ZeroLimit`](crate::ListenError::ZeroLimit)).
-    pub patience: Duration,
+    pub patience: SignedDuration,
 }
 
 impl Follow {
     /// The gate asked every two seconds, sixteen books held, half a minute's
     /// patience.
     pub const DEFAULT: Follow = Follow {
-        revalidate: Duration::from_secs(2),
+        revalidate: SignedDuration::from_secs(2),
         buffer: NonZeroUsize::new(16).expect("non-zero"),
-        patience: Duration::from_secs(30),
+        patience: SignedDuration::from_secs(30),
     };
 
-    /// The first of its times that is zero, by its name.
+    /// The first of its times that is zero, or negative, which counts as zero, by
+    /// its name.
     pub(crate) fn zero(&self) -> Option<&'static str> {
         let times = [
             ("Follow::revalidate", self.revalidate),
             ("Follow::patience", self.patience),
         ];
-        let zero = times.into_iter().find(|(_, time)| time.is_zero());
+        let zero = times
+            .into_iter()
+            .find(|(_, time)| *time <= SignedDuration::ZERO);
         zero.map(|(name, _)| name)
     }
 }
@@ -288,7 +294,7 @@ impl Subscriber {
         let subscriber = Subscriber {
             tx,
             last,
-            patience: follow.patience,
+            patience: TimeLimit::from(follow.patience).into(),
             time,
         };
         (subscriber, rx)
@@ -479,7 +485,7 @@ fn spawn_serve<C, R, G>(
     G::Identity: 'static,
 {
     let coordinator = Arc::clone(&edge.coordinator);
-    let revalidate = edge.follow.revalidate;
+    let revalidate = Duration::from(TimeLimit::from(edge.follow.revalidate));
     let stop = edge.stop.clone();
     edge.spawn.spawn(Box::pin(async move {
         let session = coordinator.open_as(arrival, principal);

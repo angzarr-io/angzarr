@@ -4,6 +4,7 @@
 //! end holds in any order they fall in, so the verdict does not depend on the
 //! run.
 
+use angzarr_proto::time::SignedDuration;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -62,9 +63,9 @@ impl Run {
             commits,
             instances: some(4),
             retry: Backoff {
-                initial: Duration::from_micros(300),
+                initial: SignedDuration::from_micros(300),
                 multiplier: 2.0,
-                max: Duration::from_millis(3),
+                max: SignedDuration::from_millis(3),
                 jitter: 0.0,
             },
         };

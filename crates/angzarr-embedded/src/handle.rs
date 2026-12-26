@@ -51,6 +51,7 @@
 //! [compensation]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#compensating-transaction
 //! [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
 
+use crate::Timestamp;
 use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -89,8 +90,7 @@ use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
-use angzarr_ports::{Backoff, Purge, Time};
-use prost_types::Timestamp;
+use angzarr_ports::{Backoff, Purge, SignedDuration, Time};
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
@@ -149,9 +149,9 @@ impl Default for OnRetryable {
             max_retries: 2,
             max_race_runs: DEFAULT_RACE_RUNS,
             backoff: Backoff {
-                initial: std::time::Duration::from_millis(100),
+                initial: SignedDuration::from_millis(100),
                 multiplier: 2.0,
-                max: std::time::Duration::from_secs(5),
+                max: SignedDuration::from_secs(5),
                 jitter: 0.2,
             },
         }
@@ -262,7 +262,7 @@ impl Kernel {
 
     /// How long a SIMPLE call waits for the projectors it names
     /// ([`Settings::sync_within`]).
-    pub fn sync_deadline(&self) -> Option<std::time::Duration> {
+    pub fn sync_deadline(&self) -> Option<SignedDuration> {
         self.settings.sync_deadline()
     }
 

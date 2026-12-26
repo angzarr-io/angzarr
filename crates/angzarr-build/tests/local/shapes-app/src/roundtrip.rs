@@ -4,7 +4,7 @@
 
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::Uuid;
-use angzarr_embedded::{Timestamp, WireError};
+use angzarr_embedded::{SignedDuration, Timestamp, WireError};
 use proptest::prelude::*;
 use prost::Message;
 
@@ -21,12 +21,16 @@ fn uuid() -> impl Strategy<Value = Uuid> {
 }
 
 fn timestamp() -> impl Strategy<Value = Timestamp> {
-    (any::<i64>(), any::<i32>()).prop_map(|(seconds, nanos)| Timestamp { seconds, nanos })
+    let held = Timestamp::MIN.as_nanosecond()..=Timestamp::MAX.as_nanosecond();
+    held.prop_map(|nanos| Timestamp::from_nanosecond(nanos).expect("in range"))
 }
 
-fn duration() -> impl Strategy<Value = prost_types::Duration> {
-    (any::<i64>(), any::<i32>())
-        .prop_map(|(seconds, nanos)| prost_types::Duration { seconds, nanos })
+fn duration() -> impl Strategy<Value = SignedDuration> {
+    let held = (any::<i64>(), 0..1_000_000_000_i32);
+    held.prop_map(|(seconds, nanos)| match seconds < 0 {
+        true => SignedDuration::new(seconds, -nanos),
+        false => SignedDuration::new(seconds, nanos),
+    })
 }
 
 fn money() -> impl Strategy<Value = Money> {
@@ -155,7 +159,7 @@ fn what_the_aggregate_cannot_hold_is_refused() {
             order: Uuid::from_bytes([1; 16]),
             customer: None,
             related: Vec::new(),
-            wait: prost_types::Duration::default(),
+            wait: SignedDuration::ZERO,
             grace: None,
             payment: PlaceOrderPayment::Card("c".to_string()),
             pace: PlaceOrderSpeed::Fast,

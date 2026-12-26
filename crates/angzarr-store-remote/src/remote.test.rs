@@ -2,6 +2,7 @@
 
 use angzarr_ports::contract::{main_stream, page};
 use angzarr_ports::{EventRead, ListStreams};
+use angzarr_proto::time::WireTime;
 use angzarr_proto::v1::{Cover, Sequence};
 use angzarr_proto_transport_distributed::v1::SequenceRange;
 
@@ -101,7 +102,7 @@ async fn a_read_knows_the_last_recording_time_only_when_it_reached_the_end() {
     let whole = store.read(s, 0, None).await.unwrap();
     let last = pages[1].meta.as_ref().and_then(|meta| meta.recorded_at);
     assert!(last.is_some());
-    assert_eq!(whole.last_recorded_at, last);
+    assert_eq!(whole.last_recorded_at, last.and_then(|at| at.time()));
     let short = store.read(s, 0, Some(1)).await.unwrap();
     assert_eq!(short.last_recorded_at, None);
 }

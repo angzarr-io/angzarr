@@ -4,7 +4,7 @@
 //! coordinator that owns the aggregate ([`crate::served`]) and keeps nothing
 //! of its own.
 
-use std::time::Duration;
+use angzarr_proto::time::SignedDuration;
 
 use angzarr_embedded::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, DeliveryOutcome,
@@ -54,8 +54,8 @@ async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     .on_retryable(OnRetryable {
         max_retries: 1,
         backoff: angzarr_embedded::Backoff {
-            initial: Duration::ZERO,
-            max: Duration::ZERO,
+            initial: SignedDuration::ZERO,
+            max: SignedDuration::ZERO,
             ..OnRetryable::default().backoff
         },
         ..OnRetryable::default()

@@ -9,6 +9,7 @@
 //! the positions. What the handler is given is told to the test as its step
 //! ends, so no test waits for a time.
 
+use angzarr_proto::time::TimeLimit;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -208,9 +209,9 @@ impl Process {
             commits: CommitSignal::new().follow(),
             instances: NonZeroUsize::new(2).expect("two"),
             retry: Backoff {
-                initial: quick,
+                initial: TimeLimit::from(quick).into(),
                 multiplier: 1.0,
-                max: quick,
+                max: TimeLimit::from(quick).into(),
                 jitter: 0.0,
             },
         };

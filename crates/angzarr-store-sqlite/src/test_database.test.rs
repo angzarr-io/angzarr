@@ -247,8 +247,8 @@ impl angzarr_ports::Time for Standing {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> angzarr_ports::time::UnixTime {
-        angzarr_ports::time::UnixTime::from_since_epoch(BACKED_UP_AT)
+    fn now(&self) -> angzarr_ports::time::Timestamp {
+        angzarr_ports::time::Timestamp::UNIX_EPOCH + BACKED_UP_AT
     }
 
     fn steady(&self) -> Duration {
@@ -275,8 +275,8 @@ impl angzarr_ports::Time for OnTokio {
         })
     }
 
-    fn now(&self) -> angzarr_ports::UnixTime {
-        angzarr_ports::UnixTime::from_since_epoch(BACKED_UP_AT)
+    fn now(&self) -> angzarr_ports::Timestamp {
+        angzarr_ports::Timestamp::UNIX_EPOCH + BACKED_UP_AT
     }
 
     fn steady(&self) -> Duration {

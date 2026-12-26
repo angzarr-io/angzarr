@@ -13,10 +13,7 @@ impl Sends<ArmAlarm> for Both {}
 impl Sends<CancelAlarm> for Both {}
 
 const PAYMENT: &str = "payment";
-const PAY_BY: Timestamp = Timestamp {
-    seconds: 900,
-    nanos: 7,
-};
+const PAY_BY: Timestamp = Timestamp::constant(900, 7);
 
 /// Why (ruling 500): the author names the target once. The message says whom to
 /// tell and the stream is computed from the same: were one to be given apart, an

@@ -2039,12 +2039,12 @@ pub struct PostCall {
 impl PostCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<PostAnswer, ::angzarr_embedded::KernelError> {
         self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
     }
@@ -2070,12 +2070,12 @@ pub struct OpenCall {
 impl OpenCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
@@ -2107,12 +2107,12 @@ pub struct FourCall {
 impl FourCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
@@ -2144,12 +2144,12 @@ pub struct MaybeCall {
 impl MaybeCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
@@ -2181,12 +2181,12 @@ pub struct MaybeBothCall {
 impl MaybeBothCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
@@ -2223,12 +2223,12 @@ pub struct BatchCall {
 impl BatchCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<BatchAnswer, ::angzarr_embedded::KernelError> {
         self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
     }
@@ -2254,12 +2254,12 @@ pub struct RawCall {
 impl RawCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
@@ -2291,12 +2291,12 @@ pub struct ArrivedCall {
 impl ArrivedCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
@@ -2328,12 +2328,12 @@ pub struct SweptCall {
 impl SweptCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
@@ -2392,12 +2392,12 @@ pub struct RunAuditCall {
 impl RunAuditCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit` is a failure
-    /// that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: ::std::time::Duration,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<RunAuditAnswer, ::angzarr_embedded::KernelError> {
         self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
     }

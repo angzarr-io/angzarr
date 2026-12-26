@@ -46,7 +46,7 @@ use crate::store::{
     Processed, ReadStore, ReadUnit, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
-use crate::{Cause, StoreError, UnixTime, Uuid};
+use crate::{Cause, StoreError, Timestamp, Uuid};
 
 /// How one write (or purge) goes wrong.
 #[derive(Clone, PartialEq, Debug)]
@@ -521,7 +521,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
     }
 
     /// The store underneath's lock wait.
-    fn lock_wait(&self) -> Option<std::time::Duration> {
+    fn lock_wait(&self) -> Option<crate::SignedDuration> {
         self.inner.lock_wait()
     }
 
@@ -673,8 +673,8 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
 
     async fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         if self.passing_read_fails() {
             return Err(unavailable());
         }

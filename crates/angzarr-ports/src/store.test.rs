@@ -1,4 +1,5 @@
 use super::*;
+use crate::time::WireTime;
 
 /// WHY: an operator reads a dead letter over the wire: what a handler failed
 /// on, where, how often, and why first and last. A field left behind here is
@@ -6,7 +7,7 @@ use super::*;
 #[test]
 fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
     let failed = |seconds, why| LetterFailure {
-        at: Timestamp { seconds, nanos: 0 },
+        at: Timestamp::constant(seconds, 0),
         why,
     };
     let reason = Diagnostic {
@@ -40,7 +41,7 @@ fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
     };
     let told = |seconds, why| {
         Some(DeadLetterFailure {
-            at: Some(Timestamp { seconds, nanos: 0 }),
+            at: Some(WireTime::of(Timestamp::constant(seconds, 0))),
             why: Some(why),
         })
     };

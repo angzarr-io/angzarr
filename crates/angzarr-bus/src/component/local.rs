@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, MaybeSend, Time, Touched, UnixTime};
+use angzarr_ports::{BoxFuture, MaybeSend, Time, TimeLimit, Timestamp, Touched};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 use angzarr_proto::{CodedError, Deadline};
 use futures_channel::mpsc::UnboundedSender;
@@ -191,7 +191,8 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> LocalClient<Req, Resp>
         let reach = Arc::clone(&self.reach);
         // Past the last instant a clock can name: no deadline at all.
         let timed = deadline.span().and_then(|span| {
-            let fell = reach.time.now().checked_add(span)?;
+            let span = Duration::from(TimeLimit::from(span));
+            let fell = reach.time.now().checked_add(span).ok()?;
             let ends = reach.time.steady().saturating_add(span);
             Some((fell, ends, Timer::start(Arc::clone(&reach.time), span)))
         });
@@ -239,7 +240,7 @@ impl Timer {
 async fn cut_at<Req, Resp>(
     mut answer: Pending<Req, Resp>,
     mut timer: Timer,
-    fell: UnixTime,
+    fell: Timestamp,
 ) -> Result<Resp, CodedError> {
     std::future::poll_fn(|cx| {
         if let Poll::Ready(answer) = Pin::new(&mut answer).poll(cx) {

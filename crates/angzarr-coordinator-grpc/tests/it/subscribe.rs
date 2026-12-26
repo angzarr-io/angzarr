@@ -7,6 +7,7 @@
 
 use crate::counter;
 use crate::support;
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -49,8 +50,8 @@ const QUIET: Duration = Duration::from_millis(1500);
 /// commit: neither span ends in one.
 fn pushed() -> Follow {
     Follow {
-        revalidate: NEVER,
-        patience: NEVER,
+        revalidate: TimeLimit::from(NEVER).into(),
+        patience: TimeLimit::from(NEVER).into(),
         ..Follow::DEFAULT
     }
 }
@@ -277,14 +278,13 @@ where
 /// Why (ruling 538, point 26): a patience of zero drops a subscriber the first time
 /// that its buffer is full, and the gate asked again after no time at all is asked
 /// without a pause, for each subscription. Neither is meant, and either would show
-/// only under load: the server does not start.
+/// only under load: the server does not start. A negative time counts as zero (544).
 #[tokio::test]
 async fn a_follow_with_a_time_of_zero_is_refused_at_bind() {
-    let zero = Duration::ZERO;
     let mut impatient = Follow::DEFAULT;
-    impatient.patience = zero;
+    impatient.patience = SignedDuration::ZERO;
     let mut restless = Follow::DEFAULT;
-    restless.revalidate = zero;
+    restless.revalidate = SignedDuration::from_secs(-1);
     let cases = [
         ("Follow::patience", impatient),
         ("Follow::revalidate", restless),
@@ -643,7 +643,7 @@ async fn what_a_commit_recorded_is_sent_with_no_read_of_the_store() {
 #[tokio::test]
 async fn a_revoked_subscriber_is_cut_unauthenticated() {
     let follow = Follow {
-        revalidate: Duration::from_millis(20),
+        revalidate: SignedDuration::from_millis(20),
         ..pushed()
     };
     let served = serve("sub-revoked", follow).await;
@@ -679,7 +679,7 @@ async fn nothing_committed_after_a_revocation_is_sent() {
 #[tokio::test]
 async fn a_revoked_subscriber_is_cut_though_nothing_is_committed() {
     let follow = Follow {
-        revalidate: Duration::from_millis(20),
+        revalidate: SignedDuration::from_millis(20),
         ..pushed()
     };
     let served = serve("sub-revoked-quiet", follow).await;
@@ -1108,7 +1108,7 @@ async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_nobody_waits_fo
     let signal = CommitSignal::new();
     let weak = signal.downgrade();
     let follow = Follow {
-        patience: Duration::from_millis(50),
+        patience: SignedDuration::from_millis(50),
         ..one_held()
     };
     let served = serve_wrapped("sub-too-slow", follow, |reads| Signalled {
@@ -1173,7 +1173,7 @@ async fn stalled(name: &str) -> (Following, Books) {
     let signal = CommitSignal::new();
     let weak = signal.downgrade();
     let follow = Follow {
-        patience: Duration::from_millis(50),
+        patience: SignedDuration::from_millis(50),
         ..one_held()
     };
     let served = serve_wrapped(name, follow, |reads| Signalled {

@@ -8,6 +8,7 @@
 //! scenario's handlers running: each reads the stream from its position on.
 //! The operator's catch-up is the kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
+use angzarr_embedded::SignedDuration;
 use std::future::Future as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,8 +17,8 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey,
-    PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore, UnixTime, Uuid,
-    Write, WriteLockHook, Written,
+    PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore, Timestamp,
+    Uuid, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -393,8 +394,8 @@ impl DeadLetterStore for Yielding {
 
     async fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.store.next_passing(after).await
     }
 }
@@ -619,9 +620,9 @@ where
     let on = OnTasks {
         spawn: &angzarr_embedded_host::TokioSpawn::current(),
         retry: Backoff {
-            initial: std::time::Duration::ZERO,
+            initial: SignedDuration::ZERO,
             multiplier: 1.0,
-            max: std::time::Duration::ZERO,
+            max: SignedDuration::ZERO,
             jitter: 0.0,
         },
         conditions: &RuntimeConditions::starting(),
