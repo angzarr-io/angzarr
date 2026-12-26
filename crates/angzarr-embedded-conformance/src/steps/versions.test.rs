@@ -90,13 +90,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    when(
-        r#"^a client sends an AddItem command to order "([\w-]+)"$"#,
-        |w, c| {
-            let order = c.arg(0);
-            Box::pin(async move { delivers_add_item(w, order).await })
-        },
-    ),
     then(
         r#"^the call fails (\w+) with reason (\w+), kind "(\w+)" and its type, an alert is raised, and nothing is recorded$"#,
         |w, c| {
