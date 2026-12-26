@@ -187,7 +187,7 @@ pub struct OnTasks<'a> {
     pub spawn: &'a dyn Spawn,
     /// The delays between the attempts on a stream that is held.
     pub retry: Backoff,
-    /// While these hold UNWRITABLE, no step begins; the host sets STOPPING
+    /// While these hold UNWRITABLE for the store, no step begins; the host sets STOPPING
     /// before it stops them ([`EventHandler::paused_by`]).
     pub conditions: &'a RuntimeConditions,
     /// Told of each attempt that failed, and what became of it ([`Telling`]).

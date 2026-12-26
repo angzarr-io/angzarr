@@ -10,12 +10,12 @@
 //! | a read fails in the unwritable class | STORE_UNREADABLE set |
 //! | a read is answered | STORE_UNREADABLE cleared |
 //! | any call meets the store lost ([`StoreError::Lost`]), or changed by a newer release ([`StoreError::FormatChanged`]) | STORE_LOST set (liveness), and alerted |
-//! | any call meets damage ([`StoreError::Damaged`]) | STORE_DAMAGED set, and alerted ([`crate::log::store_damaged`]) |
+//! | any call meets damage ([`StoreError::Damaged`]) | STORE_DAMAGED set, and alerted |
 //! | watched writes answer contention past the wedge bound, none of this process's holding the lock | STORE_LOCKED set ([`WriteWatch`]) |
 //! | a watched write commits | STORE_LOCKED cleared |
 //!
 //! Every error a failure holds is judged (a cascade's each, in its order),
-//! and each condition set carries the failure that set or last kept it,
+//! and each condition is set for its store by name, and carries the failure that set or last kept it,
 //! whole, as a wire `Diagnostic`. Contention (the transient class) sets nothing by
 //! itself: it passes, and counting each one would raise an alert at every busy
 //! moment; only a run of it lasting past the wedge bound does. STORE_LOST and
@@ -71,20 +71,23 @@ pub struct Observed<S> {
     watch: Arc<WriteWatch>,
 }
 
-impl<S> Observed<S> {
+impl<S: EventStore> Observed<S> {
     /// `store`, observed for `conditions`: the one store of its runtime,
-    /// this its one handle, until it is given the store's watch
-    /// ([`Observed::watched`]).
+    /// this its one handle, named by its own name, until it is given the store's
+    /// watch ([`Observed::watched`]).
     pub fn new(store: S, conditions: RuntimeConditions) -> Observed<S> {
-        let watch = WriteWatch::new(conditions.clone(), "store");
+        let watch = WriteWatch::new(conditions.clone(), store.name());
         Observed {
             store,
             conditions,
             watch,
         }
     }
+}
 
-    /// `watch` the store's, shared by every handle on it: each write made
+impl<S> Observed<S> {
+    /// `watch` the store's, whose conditions are set under the watch's name for it
+    /// ([`EventStore::name`]), shared by every handle on it: each write made
     /// with it as its write lock hook, and told it.
     pub fn watched(mut self, watch: Arc<WriteWatch>) -> Observed<S> {
         self.watch = watch;
@@ -125,7 +128,10 @@ impl<S> Observed<S> {
     /// medium refusing sets it.
     fn answered<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
         match &outcome {
-            Ok(_) => self.conditions.clear(RuntimeCondition::StoreUnreadable),
+            Ok(_) => {
+                let unreadable = RuntimeCondition::StoreUnreadable;
+                self.conditions.clear(unreadable, self.watch.store());
+            }
             Err(error) => {
                 self.failed(error, RuntimeCondition::StoreUnreadable);
             }
@@ -154,15 +160,16 @@ impl<S> Observed<S> {
         }
     }
 
-    /// `condition` set with `error`: UNWRITABLE through the watch, which
-    /// holds it for this store alone; a store lost or damaged tested no
-    /// more.
+    /// `condition` set for this store with `error`: UNWRITABLE through the watch;
+    /// a store lost or damaged tested no more.
     fn set(&self, condition: RuntimeCondition, error: &StoreError) {
+        let store = self.watch.store();
         match condition {
             RuntimeCondition::Unwritable => return self.watch.refused(error),
-            RuntimeCondition::StoreDamaged => crate::log::store_damaged(error),
+            RuntimeCondition::StoreDamaged => {
+                store_in_trouble(store, InTrouble::Damaged, error.code(), error);
+            }
             RuntimeCondition::StoreLost => {
-                let store = self.watch.store();
                 store_in_trouble(store, InTrouble::Lost, error.code(), error);
             }
             _ => {}
@@ -170,7 +177,7 @@ impl<S> Observed<S> {
         if condition != RuntimeCondition::StoreUnreadable {
             self.watch.medium().gone();
         }
-        self.conditions.set(condition, Some(error.to_wire()));
+        (self.conditions).set(condition, store, Some(error.to_wire()));
     }
 }
 
@@ -278,7 +285,7 @@ impl<S: EventStore> EventStore for Observed<S> {
     }
 
     fn name(&self) -> &str {
-        self.store.name()
+        self.watch.store()
     }
 
     fn identity(

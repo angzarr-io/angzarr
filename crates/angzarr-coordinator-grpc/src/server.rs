@@ -758,7 +758,7 @@ impl Running {
     /// liveness stays SERVING through the drain, and is NOT_SERVING once
     /// the server has stopped (decision 14.164, `health.md` §2).
     async fn stop_within(mut self, grace: Option<Duration>) -> Result<(), ListenError> {
-        self.conditions.set(RuntimeCondition::Stopping, None);
+        self.conditions.set(RuntimeCondition::Stopping, "", None);
         self.served.set().await;
         let _ = self.stop.send(true);
         let mut outcome = Ok(());

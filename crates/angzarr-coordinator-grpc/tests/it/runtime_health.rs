@@ -91,7 +91,7 @@ async fn a_starting_runtime_is_alive_not_ready_and_serves_all_three_once_started
     let (mut watch, first) = watched(&channel, "").await;
     assert_eq!(first, NOT_SERVING);
 
-    conditions.clear(RuntimeCondition::Starting);
+    conditions.clear(RuntimeCondition::Starting, "");
     assert_eq!(watch.message().await.unwrap().unwrap().status, SERVING);
     assert_eq!(statuses(&channel).await, [SERVING, SERVING, SERVING]);
     drop(watch);
@@ -106,13 +106,13 @@ async fn a_full_store_takes_nothing_down_and_a_lost_one_only_liveness() {
     let conditions = RuntimeConditions::new();
     let (running, channel) = served(&conditions).await;
 
-    conditions.set(RuntimeCondition::Unwritable, Some(full()));
+    conditions.set(RuntimeCondition::Unwritable, "orders", Some(full()));
     assert_eq!(statuses(&channel).await, [SERVING, SERVING, SERVING]);
 
     let (mut liveness, first) = watched(&channel, LIVENESS_SERVICE).await;
     assert_eq!(first, SERVING);
-    conditions.clear(RuntimeCondition::Unwritable);
-    conditions.set(RuntimeCondition::StoreLost, Some(full()));
+    conditions.clear(RuntimeCondition::Unwritable, "orders");
+    conditions.set(RuntimeCondition::StoreLost, "orders", Some(full()));
     assert_eq!(
         liveness.message().await.unwrap().unwrap().status,
         NOT_SERVING
@@ -173,7 +173,7 @@ async fn the_runtime_readiness_is_got_through_the_readiness_admin() {
     let first = admin.get_runtime_readiness(get).await.unwrap().into_inner();
     assert!(first.conditions.is_empty(), "{first:?}");
 
-    conditions.set(RuntimeCondition::Unwritable, Some(full()));
+    conditions.set(RuntimeCondition::Unwritable, "orders", Some(full()));
     let next = admin.get_runtime_readiness(get).await.unwrap().into_inner();
     assert_eq!(next.conditions, vec![RuntimeCondition::Unwritable as i32]);
     assert_eq!(next.failures[0].cause, Some(full()));

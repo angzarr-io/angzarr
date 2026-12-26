@@ -157,6 +157,8 @@ mod state_building;
 pub(crate) mod stops;
 #[path = "steps/store_alerts.test.rs"]
 mod store_alerts;
+#[path = "steps/store_each.test.rs"]
+pub(crate) mod store_each;
 #[path = "steps/store_transfer.test.rs"]
 mod store_transfer;
 #[path = "steps/streams.test.rs"]
@@ -270,6 +272,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         on_tasks::STEPS,
         health::STEPS,
         store_alerts::STEPS,
+        store_each::STEPS,
         earlier_release::STEPS,
         state_building::STEPS,
         versions::STEPS,

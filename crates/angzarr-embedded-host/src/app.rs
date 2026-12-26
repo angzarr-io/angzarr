@@ -321,7 +321,8 @@ impl<R: Stores> App<R> {
     /// shared, as [`AppBuilder::runtime_conditions`] handed them: STOPPING
     /// from [`App::shutdown`]; UNWRITABLE, STORE_UNREADABLE, STORE_LOST,
     /// STORE_DAMAGED and STORE_LOCKED as its calls' store outcomes say
-    /// ([`Observed`](angzarr_embedded::Observed)); WRITER_WEDGED by each store's wedge watch, naming the store.
+    /// ([`Observed`](angzarr_embedded::Observed)); WRITER_WEDGED by each store's wedge watch.
+    /// A condition of a store holds for that store, by its name ([`Stores::named`]).
     /// No event handler's failure is a condition.
     pub fn runtime_conditions(&self) -> RuntimeConditions {
         self.opening.conditions.clone()
@@ -750,7 +751,7 @@ impl<R: Stores> App<R> {
         let _first = self.stopping.lock().await;
         self.opening
             .conditions
-            .set(RuntimeCondition::Stopping, None);
+            .set(RuntimeCondition::Stopping, "", None);
         let time = self.opening.settings.time();
         let began = time.steady();
         let wait = (!within.is_zero()).then(|| time.sleep(within));

@@ -84,11 +84,16 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
     why: "the root is worked out from the field by the code generated for the message's type, and this runner's policies answer with messages that have none; held by angzarr-embedded's outputs.test.rs",
 };
 
-/// What an operator is alerted of when the store itself is in trouble
-/// (STORE-FAIL-001, STORE-FAIL-002).
-const PENDING_STORE_ALERTS: Tag = Tag {
-    name: "pending_store_alerts",
-    why: "not as worded: the alert of a damaged store names its failure, not which store it is nor that a repair is needed (angzarr_embedded::log::store_damaged is told neither); a condition is not told which store it is of (RuntimeConditions::set in angzarr-ports takes no store, so RuntimeFailure.store is empty); C-2107: a full disk is met by the first write to it, and a start writes nothing, so nobody is alerted until something is sent",
+/// An operator told, from the start, that a store cannot be written.
+const PENDING_FULL_AT_START: Tag = Tag {
+    name: "pending_full_at_start",
+    why: "a full disk is met by the first write to it, and a start writes nothing, so nobody is alerted until something is sent",
+};
+
+/// An event lost from the store, which a handler has yet to handle.
+const PENDING_LOST_EVENT_ALERT: Tag = Tag {
+    name: "pending_lost_event_alert",
+    why: "the event hub finds it, not the store: the stream is held and the host is told that a predecessor is missing, but the store is not reported as damaged, and no alert says that a repair is needed",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -324,7 +329,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2306#4", PARKED),
     ("C-2306#5", PARKED),
     ("C-2106#4", UNBOUND_STORE_GIVEN),
-    ("C-2107#1", PENDING_STORE_ALERTS),
+    ("C-2107#1", PENDING_FULL_AT_START),
     ("C-2107#2", PARKED),
     ("C-2107#3", PARKED),
     ("C-2107#4", PARKED),
@@ -512,10 +517,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1541#3", PARKED),
     ("C-1548#2", PENDING_END),
     // store_failure.feature
-    ("C-1187#1", PENDING_STORE_ALERTS),
     ("C-1187#2", PARKED),
-    ("C-1191#1", PENDING_STORE_ALERTS),
-    ("C-1192", PENDING_STORE_ALERTS),
+    ("C-1192#2", PENDING_LOST_EVENT_ALERT),
     // store_keeping.feature
     ("C-1800#2", UNBOUND_POWER_LOSS),
     ("C-1800#3", UNBOUND_POWER_LOSS),

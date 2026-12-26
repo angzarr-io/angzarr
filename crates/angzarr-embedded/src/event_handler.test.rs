@@ -365,7 +365,8 @@ async fn a_blip_shorter_than_the_quick_tries_leaves_nothing() {
 async fn no_step_begins_while_the_store_takes_no_writes() {
     let view = Scripted::default();
     let world = World::projecting(&view);
-    world.unwritable.set(RuntimeCondition::Unwritable, None);
+    let full = RuntimeCondition::Unwritable;
+    world.unwritable.set(full, world.store.name(), None);
     let hub = world.hub(PROJECTOR);
     world.commit(1).await;
     let mut told = std::pin::pin!(called(&hub, 1));
@@ -373,7 +374,7 @@ async fn no_step_begins_while_the_store_takes_no_writes() {
     assert!(early.await.is_err(), "it waits");
     assert!(view.handed().is_empty());
 
-    world.unwritable.clear(RuntimeCondition::Unwritable);
+    world.unwritable.clear(full, world.store.name());
     assert_eq!(told.await, Turned::To { next: 1 });
 }
 
@@ -454,7 +455,8 @@ async fn a_caller_is_given_the_projectors_answer() {
     hub.quiet().await;
     assert_eq!(view.handed(), [0], "once, by the call or by the commit");
 
-    world.unwritable.set(RuntimeCondition::Unwritable, None);
+    let full = RuntimeCondition::Unwritable;
+    world.unwritable.set(full, world.store.name(), None);
     world.commit(2).await;
     let within = Deadline::within(Duration::from_secs(1));
     let late = hub.call(&key(), 2, within).await.expect_err("too late");

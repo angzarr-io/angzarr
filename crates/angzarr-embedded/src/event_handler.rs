@@ -123,8 +123,8 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         .collect()
     }
 
-    /// It, beginning no step while `conditions` hold UNWRITABLE (`health.md`
-    /// §4). Once they hold STOPPING too, a step that waits for them has
+    /// It, beginning no step while `conditions` hold UNWRITABLE for its store, by
+    /// the store's name (`health.md` §4). Once they hold STOPPING too, a step that waits for them has
     /// failed: a stop waits for no disk.
     #[must_use]
     pub fn paused_by(self, conditions: RuntimeConditions) -> EventHandler<S> {
@@ -174,7 +174,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         let mut wait = None;
         loop {
             let seen = conditions.version();
-            if !conditions.holds(Unwritable) {
+            if !conditions.holds_for(Unwritable, self.store.name()) {
                 return Ok(());
             }
             if conditions.holds(Stopping) {
@@ -228,7 +228,8 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
     /// does ([`Self::paused_by`]).
     fn refused(&self, error: &CodedError) -> bool {
         let unwritable = crate::v1::RuntimeCondition::Unwritable;
-        let refuses = |conditions: &RuntimeConditions| conditions.holds(unwritable);
+        let refuses =
+            |conditions: &RuntimeConditions| conditions.holds_for(unwritable, self.store.name());
         error.key == AngzarrReason::StoreUnavailable.as_str_name()
             && self.unwritable.as_ref().is_some_and(refuses)
     }

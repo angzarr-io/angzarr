@@ -1,8 +1,8 @@
 //! The runtime's own readiness (decision 14.164; angzarr-project's
 //! `health.md` §1 to §3): [`RuntimeConditions`], the set of
 //! `RuntimeCondition`s that hold for a runtime (an angzarr-embedded
-//! application, a distributed coordinator), each with the last failure
-//! seen that set or kept it, and the three `grpc.health.v1` statuses that
+//! application, a distributed coordinator), a store's for each store that it
+//! holds for, with the last failure seen that set or kept it, and the three `grpc.health.v1` statuses that
 //! follow from it ([`Statuses`]).
 //!
 //! - `angzarr-liveness` ([`LIVENESS_SERVICE`]) is NOT_SERVING only while a
@@ -72,9 +72,11 @@ pub struct Statuses {
 /// What [`RuntimeConditions`] holds.
 #[derive(Default)]
 struct State {
-    /// Each condition that holds, by its number, with the failure that set
-    /// or last kept it (none for STARTING and STOPPING).
-    held: BTreeMap<i32, Option<Diagnostic>>,
+    /// Each condition that holds, by its number, for each store that it holds for,
+    /// by its name (empty for the runtime as a whole), with the failure that set or
+    /// last kept it (none for STARTING and STOPPING). A condition held for none is
+    /// not in it.
+    held: BTreeMap<i32, BTreeMap<String, Option<Diagnostic>>>,
     /// Bumped at each change.
     version: u64,
     /// The watchers waiting for a change.
@@ -107,7 +109,7 @@ impl RuntimeConditions {
     /// STARTING held: bound, not yet started and resumed.
     pub fn starting() -> RuntimeConditions {
         let conditions = RuntimeConditions::new();
-        conditions.set(RuntimeCondition::Starting, None);
+        conditions.set(RuntimeCondition::Starting, "", None);
         conditions
     }
 
@@ -115,46 +117,63 @@ impl RuntimeConditions {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `condition` holds, `failure` the last failure seen that set or kept
-    /// it. A change (the condition new, or its failure another) wakes every
-    /// watcher; setting what already holds as it is changes nothing.
-    pub fn set(&self, condition: RuntimeCondition, failure: Option<Diagnostic>) {
+    /// `condition` holds for the store named `store` (empty: for the runtime as a
+    /// whole), `failure` the last failure seen that set or kept it there. A change
+    /// (the condition new there, or its failure another) wakes every watcher;
+    /// setting what already holds as it is changes nothing.
+    pub fn set(&self, condition: RuntimeCondition, store: &str, failure: Option<Diagnostic>) {
         let mut state = self.state();
-        let key = condition as i32;
-        if state.held.get(&key) == Some(&failure) {
+        let stores = state.held.entry(condition as i32).or_default();
+        if stores.get(store) == Some(&failure) {
             return;
         }
-        state.held.insert(key, failure);
+        stores.insert(store.to_string(), failure);
         changed(&mut state);
     }
 
-    /// `condition` no longer holds. Clearing one that does not hold
-    /// changes nothing.
-    pub fn clear(&self, condition: RuntimeCondition) {
+    /// `condition` no longer holds for the store named `store` (empty: for the
+    /// runtime as a whole). Clearing one that does not hold there changes nothing.
+    pub fn clear(&self, condition: RuntimeCondition, store: &str) {
         let mut state = self.state();
-        if state.held.remove(&(condition as i32)).is_some() {
+        let key = condition as i32;
+        let Some(stores) = state.held.get_mut(&key) else {
+            return;
+        };
+        let cleared = stores.remove(store).is_some();
+        if stores.is_empty() {
+            state.held.remove(&key);
+        }
+        if cleared {
             changed(&mut state);
         }
     }
 
-    /// Whether `condition` holds.
+    /// Whether `condition` holds, for whichever store.
     pub fn holds(&self, condition: RuntimeCondition) -> bool {
         self.state().held.contains_key(&(condition as i32))
     }
 
+    /// Whether `condition` holds for the store named `store`.
+    pub fn holds_for(&self, condition: RuntimeCondition, store: &str) -> bool {
+        let state = self.state();
+        let stores = state.held.get(&(condition as i32));
+        stores.is_some_and(|stores| stores.contains_key(store))
+    }
+
     /// The runtime's readiness now: the conditions that hold, in
-    /// `RuntimeCondition`'s order, and each one's failure where it has one.
+    /// `RuntimeCondition`'s order, and each one's failure where it has one: one for
+    /// each store that it holds for, in the order of their names.
     pub fn readiness(&self) -> RuntimeReadiness {
         let state = self.state();
         RuntimeReadiness {
             conditions: state.held.keys().copied().collect(),
             failures: (state.held.iter())
-                .filter_map(|(condition, failure)| {
-                    failure.clone().map(|cause| RuntimeFailure {
-                        condition: *condition,
-                        cause: Some(cause),
-                        store: String::new(),
-                    })
+                .flat_map(|(condition, stores)| stores.iter().map(move |held| (condition, held)))
+                .filter(|(_, (_, failure))| failure.is_some())
+                .map(|(condition, (store, failure))| RuntimeFailure {
+                    condition: *condition,
+                    cause: failure.clone(),
+                    store: store.clone(),
                 })
                 .collect(),
         }
