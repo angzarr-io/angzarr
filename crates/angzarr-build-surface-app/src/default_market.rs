@@ -27,6 +27,16 @@ impl Market for DefaultMarket {
         Ok(restocked.into())
     }
 
+    fn cmp(&self, cmd: &Cmp, _ctx: &Context) -> Result<CmpEmits<Self>, Failed<Unrefusable>> {
+        let restocked = Restocked {
+            call: cmd.from_str.clone(),
+            note: None,
+            shelves: Vec::new(),
+            counts: Default::default(),
+        };
+        Ok(restocked.into())
+    }
+
     fn record_sale(&self, fact: &RecordSale, _ctx: &Context) -> Result<RecordSaleEmits, Bug> {
         Ok(SaleRecorded { cents: fact.cents }.into())
     }
