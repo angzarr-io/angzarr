@@ -2,8 +2,8 @@
 //! ([`AppBuilder::put_back_after`](crate::AppBuilder::put_back_after);
 //! BUS-STUCK-005): beside each open store, one task on the host's spawner that
 //! sleeps on the host's time until the oldest failure that can pass is as old as
-//! the host said, and puts that dead letter back as an operator does
-//! ([`Kernel::put_back`]). One after the other: what came due together after a long
+//! the host said, and puts that dead letter back as an operator does, but for
+//! what the log says of it ([`Kernel::put_back_by_age`]). One after the other: what came due together after a long
 //! outage is not handed out at once.
 //!
 //! - **It looks only when there is something to find.** As the store opens it reads
@@ -20,7 +20,14 @@
 //!   is not tried without end: its handler is suspended, or something is away. The
 //!   task begins with it again once it has nothing else to do, at the earliest after
 //!   the age, or the longest pause of the backoff where something was away; and when a
-//!   handler is resumed.
+//!   handler is resumed. It begins sooner where it finds one stamped ahead of the
+//!   clock (below) while another waits for its age: then as soon as that other is due.
+//! - **The clock may be set**, back or forward, and a dead letter is stamped with what
+//!   it read. One stamped later than it reads now failed before it was set back, and
+//!   has its turn at the next look, before any that waits for its age: else it would
+//!   wait until the clock is there again. So a clock set back delays none by more
+//!   than one age, and may have one put back early, as one set forward may. What the
+//!   task counts itself, it counts on [`Time::steady`].
 //! - **While the store cannot be read** it asks again after each pause of the
 //!   backoff.
 
@@ -31,10 +38,10 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_bus::{self, Report, Stop};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{
-    Backoff, DeadLetterStore, Kernel, LetterId, Observed, Purge, Store, Telling, Time, UnixTime,
+    Backoff, DeadLetterStore, Kernel, LetterId, Observed, Purge, Store, StoreError, Telling, Time,
+    UnixTime,
 };
 use angzarr_proto::v1::AngzarrReason;
-use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use tokio::sync::Notify;
 
@@ -156,8 +163,9 @@ pub(crate) struct ByAge<S> {
 struct Round {
     /// Every dead letter to here had its turn.
     past: Option<Place>,
-    /// When those of them that are there still have another.
-    again: Option<UnixTime>,
+    /// When all begins anew, on [`Time::steady`]: those of them that are there still
+    /// have another.
+    again: Option<Duration>,
     /// How often in a row something was away.
     away: u32,
 }
@@ -190,9 +198,9 @@ where
     async fn puts_back(&self) {
         let mut round = Round::default();
         loop {
-            match self.store.next_passing(round.past).await {
+            match self.next(&mut round).await {
                 Err(_) => self.pauses(&mut round).await,
-                Ok(Some(next)) if self.left(self.due(next)).is_zero() => {
+                Ok(Some(next)) if self.is_due(next) => {
                     self.has_its_turn(next, &mut round).await;
                 }
                 Ok(next) => self.waits(next, &mut round).await,
@@ -200,21 +208,31 @@ where
         }
     }
 
-    /// When the dead letter at `place` is as old as the host said.
-    fn due(&self, (failed, _): Place) -> UnixTime {
-        self.after(failed, self.age)
+    /// The next dead letter that is due, or else the one to wait for.
+    async fn next(&self, round: &mut Round) -> Result<Option<Place>, StoreError> {
+        let first = self.store.next_passing(round.past).await?;
+        let Some(waiting) = first.filter(|first| !self.is_due(*first)) else {
+            return Ok(first);
+        };
+        // One stamped later than the clock reads is due, and comes after it.
+        let now = (self.time.now(), LetterId(u64::MAX));
+        let ahead = self.store.next_passing(Some(now)).await?;
+        if ahead.is_some() {
+            // Its turn passes `waiting` too.
+            self.again(round, self.left(waiting));
+        }
+        Ok(ahead.or(first))
     }
 
-    /// The instant `span` after `at`; one that the clock cannot count, the last
-    /// that it can.
-    fn after(&self, at: UnixTime, span: Duration) -> UnixTime {
-        at.checked_add(span)
-            .unwrap_or(UnixTime::from_since_epoch(Duration::MAX))
+    /// Whether the dead letter at `place` is as old as the host said, or stamped
+    /// later than the clock reads.
+    fn is_due(&self, place: Place) -> bool {
+        place.0 > self.time.now() || self.left(place).is_zero()
     }
 
-    /// The time from now to `then`.
-    fn left(&self, then: UnixTime) -> Duration {
-        then.duration_since(self.time.now())
+    /// The time until the dead letter at `place` is as old as the host said.
+    fn left(&self, (failed, _): Place) -> Duration {
+        (self.age).saturating_sub(self.time.now().duration_since(failed))
     }
 
     /// The dead letter at `place` put back, and passed.
@@ -235,26 +253,17 @@ where
 
     /// What was passed has another turn after `span`, if not sooner.
     fn again(&self, round: &mut Round, span: Duration) {
-        let then = self.after(self.time.now(), span);
+        let then = self.time.steady().saturating_add(span);
         round.again = Some(round.again.map_or(then, |sooner| sooner.min(then)));
     }
 
-    /// The dead letter `id`, put back as an operator puts one back.
+    /// The dead letter `id`, put back.
     async fn put_back(&self, id: LetterId) -> Turn {
-        let id = Which::Id(i64::try_from(id.0).unwrap_or(i64::MAX));
-        let store = Arc::clone(&self.store);
-        let ended = match self.kernel.put_back(store, Some(id)).await {
-            Ok(mut putting) => putting.next().await,
-            Err(refused) => Some(Err(refused)),
-        };
-        match ended {
-            None => Turn::Over,
-            Some(Ok(ended)) => match ended.outcome {
-                Some(Outcome::Handled(_)) => Turn::Over,
-                _ => Turn::Left,
-            },
-            Some(Err(refused)) if refused.key == GONE.as_str_name() => Turn::Over,
-            Some(Err(_)) => Turn::Away,
+        match self.kernel.put_back_by_age(&*self.store, id).await {
+            Ok(Outcome::Handled(_)) => Turn::Over,
+            Ok(_) => Turn::Left,
+            Err(refused) if refused.key == GONE.as_str_name() => Turn::Over,
+            Err(_) => Turn::Away,
         }
     }
 
@@ -268,11 +277,12 @@ where
     /// news.
     async fn waits(&self, next: Option<Place>, round: &mut Round) {
         round.away = 0;
-        let due = next.map(|next| self.due(next));
-        let until = due.into_iter().chain(round.again).min();
+        let until_again = |again: Duration| again.saturating_sub(self.time.steady());
+        let due = next.map(|next| self.left(next));
+        let left = due.into_iter().chain(round.again.map(until_again)).min();
         let elapsed = async {
-            match until {
-                Some(until) => self.time.sleep(self.left(until)).await,
+            match left {
+                Some(left) => self.time.sleep(left).await,
                 None => std::future::pending().await,
             }
         };
@@ -280,7 +290,7 @@ where
             biased;
             () = self.news.resumed.notified() => true,
             () = self.news.kept.notified() => false,
-            () = elapsed => round.again.is_some_and(|again| self.left(again).is_zero()),
+            () = elapsed => round.again.is_some_and(|again| until_again(again).is_zero()),
         };
         if from_the_start || round.again.is_none() {
             *round = Round::default();

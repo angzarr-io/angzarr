@@ -578,10 +578,10 @@ impl CatalogClient {
 }
 /// What `ListItem` answers: accepted, or one of its refusals.
 pub type ListItemAnswer = ::angzarr_embedded::Answer<
-    ::angzarr_embedded::Done<CatalogEvent>,
+    ::angzarr_embedded::Accepted<CatalogEvent>,
     ItemRefused,
 >;
-/// A call of `ListItem`: a step for each field, then `send`.
+/// A call of `ListItem`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct ListItemCall {
     call: ::angzarr_embedded::markup::Call,
@@ -602,28 +602,6 @@ impl ListItemCall {
         self.listing = Some(value);
         self
     }
-    /// The command is decided on the stream at `head`: on one that has
-    /// moved past it, as the command declares.
-    pub fn expected_sequence(mut self, head: u64) -> Self {
-        self.call = self.call.expected_sequence(head);
-        self
-    }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -632,6 +610,13 @@ impl ListItemCall {
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
+    ) -> Result<ListItemAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
     ) -> Result<ListItemAnswer, ::angzarr_embedded::KernelError> {
         let message = ListItem {
             item: ::angzarr_embedded::markup::required(
@@ -645,7 +630,7 @@ impl ListItemCall {
                 self.listing,
             )?,
         };
-        self.call.command(message, id.into(), limit).await
+        self.call.command(message, options).await
     }
 }
 /// The prost settings this layer is generated for, checked against

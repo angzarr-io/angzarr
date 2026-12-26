@@ -61,6 +61,16 @@ pub enum ProtoError {
         name: String,
         component: String,
     },
+    /// `declared`, a field, a message, an event or a refusal of the author's, takes `name`
+    /// in the generated `item`, which has that name itself: a client's call
+    /// for its sending, a client for its making, what an input records for several
+    /// events, a step more, its state or what its function is over, an aggregate for
+    /// its snapshots.
+    MemberTaken {
+        declared: String,
+        name: String,
+        item: String,
+    },
 }
 
 impl fmt::Display for ProtoError {
@@ -78,6 +88,7 @@ impl Diagnostic for ProtoError {
             ProtoError::NameTaken { .. }
             | ProtoError::RefusalChoiceName { .. }
             | ProtoError::InterfaceName { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
+            ProtoError::MemberTaken { .. } => code!("member-taken"),
             ProtoError::JsonFlatten { .. } => AngzarrReason::FlattenFieldUnusable.as_str_name(),
             ProtoError::WellKnownType { .. } => AngzarrReason::WellKnownTypeUnmapped.as_str_name(),
             ProtoError::EnumZero { .. } => AngzarrReason::EnumZeroNotUnspecified.as_str_name(),
@@ -116,6 +127,11 @@ impl Diagnostic for ProtoError {
             } => texts![message, field, type_name],
             E::EnumZero { enum_name, value } => texts![enum_name, value],
             E::ReservedName { message, name } => texts![message, name],
+            E::MemberTaken {
+                declared,
+                name,
+                item,
+            } => texts![declared, name, item],
         }
     }
 }
@@ -158,6 +174,11 @@ pub(super) fn samples() -> Vec<ProtoError> {
             message: text("first"),
             name: text("name"),
             component: text("second"),
+        },
+        E::MemberTaken {
+            declared: text("declared"),
+            name: text("name"),
+            item: text("item"),
         },
     ]
 }

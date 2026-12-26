@@ -272,6 +272,17 @@ impl Book {
     /// It is what the hub remembers, and nothing is written for it. So an event
     /// that nobody has seen may say yes, a stream's old one that is new to its
     /// handler among them.
+    ///
+    /// And it may wrongly say no, where the hub that handed the event is another
+    /// than the one that is asked, and the event comes to this one with its message:
+    /// - **behind a broker** ([`Feed`]): a hub reads from the store an event whose
+    ///   message is still on its way, hands it out, and its process dies there. The
+    ///   next one's hub is given that message first;
+    /// - **with two hubs of one handler on one store**: one was cut off in the event,
+    ///   and the other had it from memory.
+    ///
+    /// Who relies on it to send nothing twice then sends twice. A hub alone on its
+    /// store, told by that store's own commits, says no such no.
     pub fn may_be_again(&self) -> bool {
         self.again
     }

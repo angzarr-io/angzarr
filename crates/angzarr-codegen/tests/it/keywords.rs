@@ -156,3 +156,116 @@ fn fields_and_messages_that_prost_gives_one_name_are_refused() {
         );
     }
 }
+
+/// The domain layer of an aggregate that takes `input`, a command or a fact by
+/// `kind`, recording `event` or refused with one of `refusals`, and that keeps a
+/// state if `keeps`.
+fn beside(
+    kind: &str,
+    input: &str,
+    event: &str,
+    refusals: &[&str],
+    keeps: bool,
+) -> Result<Vec<Generated>, CodegenError> {
+    const FILE: &str = "beside/v1/beside.proto";
+    let state = match keeps {
+        true => "message Keeps { Kept kept = 1; }",
+        false => "",
+    };
+    let numbered = refusals.iter().zip(1..);
+    let refuses: String = (numbered.map(|(name, n)| format!("{name} why{n} = {n};"))).collect();
+    let refuses = match refusals {
+        [] => String::new(),
+        _ => format!("message Refuses {{ {refuses} }}"),
+    };
+    let declared: String = refusals
+        .iter()
+        .map(|name| format!("message {name} {{}} "))
+        .collect();
+    let source = format!(
+        r#"syntax = "proto3";
+        package beside.v1;
+        import "io/angzarr/v1/options.proto";
+        message Thing {{
+          option (io.angzarr.v1.component) = {{
+            component_name: "thing"
+            aggregate: {{aggregate: "thing"}}
+          }};
+          message Takes {{ {input} taken = 1; }}
+          {state}
+        }}
+        message Kept {{}}
+        message {input} {{
+          option (io.angzarr.v1.{kind}) = {{}};
+          message Emits {{ {event} recorded = 1; }}
+          {refuses}
+        }}
+        {declared}
+        message {event} {{}}"#
+    );
+    let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+    markup_domain(&set, &[FILE], &[("beside.v1", "crate::wire")])
+}
+
+/// Why: what an input may record is a choice of its events, and of several of them
+/// or, for a command, a step more on its state `S`. An event named as one of those
+/// takes its name there, which does not compile. The author is told which event to
+/// rename, and only where there is such a name.
+#[test]
+fn an_event_named_as_a_part_of_what_is_recorded_is_refused() {
+    for (kind, event) in [
+        ("command", "Each"),
+        ("command", "Then"),
+        ("command", "S"),
+        ("fact", "Each"),
+    ] {
+        let refused = ProtoError::MemberTaken {
+            declared: format!("beside.v1.{event}"),
+            name: event.to_string(),
+            item: "MakeEmits".to_string(),
+        };
+        let layer = beside(kind, "Make", event, &[], false);
+        assert_eq!(layer, Err(CodegenError::Proto(refused)), "{kind}");
+    }
+    for event in ["Then", "S"] {
+        beside("fact", "Make", event, &[], false).expect("a fact has no step more");
+    }
+}
+
+/// Why: an aggregate that keeps a state has a function that gives its snapshot and
+/// one that takes it back. A message whose function is of that name would be a
+/// second one, which does not compile. One that keeps none has neither.
+#[test]
+fn a_message_named_as_a_function_of_the_snapshots_is_refused() {
+    for (kind, input, name) in [
+        ("command", "Snapshot", "snapshot"),
+        ("fact", "Restore", "restore"),
+    ] {
+        let refused = ProtoError::MemberTaken {
+            declared: format!("beside.v1.{input}"),
+            name: name.to_string(),
+            item: "Thing".to_string(),
+        };
+        let layer = beside(kind, input, "Made", &[], true);
+        assert_eq!(layer, Err(CodegenError::Proto(refused)), "{input}");
+        beside(kind, input, "Made", &[], false).expect("it keeps no state");
+    }
+}
+
+/// Why: what a command may record is over its state `S`, and a step more is given
+/// by a function over `O` and `F`; each also names the command's only refusal. A
+/// refusal of one of those names is taken for that, which does not compile. One of
+/// several is named by the choice of them alone.
+#[test]
+fn an_only_refusal_named_as_a_type_that_the_step_more_is_over_is_refused() {
+    for name in ["S", "O", "F"] {
+        let refused = ProtoError::MemberTaken {
+            declared: format!("beside.v1.{name}"),
+            name: name.to_string(),
+            item: "MakeEmits".to_string(),
+        };
+        let layer = beside("command", "Make", "Made", &[name], false);
+        assert_eq!(layer, Err(CodegenError::Proto(refused)));
+    }
+    beside("command", "Make", "Made", &["S", "O", "F"], false).expect("one of several");
+}

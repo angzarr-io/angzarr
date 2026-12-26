@@ -2,7 +2,7 @@ syntax = "proto3";
 
 // A market's shelves and takings, reached from outside by its generated
 // client: a command that cannot be refused, whose fields may be left out or
-// have the names of the client's own functions, and a fact that is known by
+// have the names of what is said about a sending, and a fact that is known by
 // the fields that its author marked.
 package surface.v1;
 
@@ -31,10 +31,9 @@ message Restock {
   optional string note = 2;
   repeated string shelves = 3;
   map<string, int64> counts = 4;
-  bool send = 5;
-  int64 expected_sequence = 6;
-  string correlation_id = 7;
-  int64 wait_for = 8;
+  int64 expected_sequence = 5;
+  string correlation_id = 6;
+  int64 wait_for = 7;
 }
 
 // Its name, and those of its fields, are functions of Rust's own traits, which

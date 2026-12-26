@@ -122,6 +122,13 @@
 //!   ([`SUBSCRIPTION`]) and the store, by the host's name for it
 //!   ([`STORE_NAME`]). It is handed nothing there until an operator resumes it.
 //!
+//! - a dead letter that the host's timer put back by its age
+//!   ([`Kernel::put_back_by_age`](crate::Kernel::put_back_by_age)), once its event
+//!   was handed out: at info under [`BUS`], naming the handler ([`SUBSCRIPTION`]),
+//!   the stream ([`STREAM`]), the sequence ([`SEQUENCE`]) and what became of it
+//!   ([`OUTCOME`]: `handled` or `failed_again`). One passed over, its handler
+//!   suspended or not running, is not told: it comes due again and again.
+//!
 //! - an operator's act, a catch-up, dead letters put back or a
 //!   stream's delete, once it has ended
 //!   (MANAGE-ANSWER-001),
@@ -187,8 +194,8 @@ pub const PUBLISH: &str = "angzarr_embedded::publish";
 /// The target of damage found in the store while running, and of a snapshot
 /// that it does not take.
 pub const STORE: &str = "angzarr_embedded::store";
-/// The target of what an event handler tells: of an event that failed, and that
-/// it is suspended.
+/// The target of what an event handler tells: of an event that failed, that it is
+/// suspended, and of a dead letter put back by its age.
 pub const BUS: &str = "angzarr_embedded::bus";
 /// The target of an operator's act.
 pub const ACTS: &str = "angzarr_embedded::acts";
@@ -1017,6 +1024,19 @@ pub fn item_failed(failed: &Failed) {
         reason = %failed.cause.code(),
         error = %without_payload(&failed.cause),
         "an event failed at its handler",
+    );
+}
+
+/// The dead letter that `handler` had for the event `sequence` of `stream`, put back
+/// by its age and come to `outcome`, at info under [`BUS`].
+pub(crate) fn put_back_by_age(handler: &str, stream: &Cover, sequence: u64, outcome: &str) {
+    tracing::info!(
+        target: BUS,
+        subscription = %handler,
+        stream = %cover_text(stream),
+        sequence,
+        outcome,
+        "a dead letter was put back by its age",
     );
 }
 

@@ -13,7 +13,7 @@ use angzarr_embedded::angzarr_bus::Stop;
 use angzarr_embedded::coded_diagnostic::Report;
 use angzarr_embedded::markup::AggregateRoot as _;
 use angzarr_embedded::v1::{Sequence, Uuid};
-use angzarr_embedded::{Time, Timestamp, UnixTime};
+use angzarr_embedded::{SendOptions, Time, Timestamp, UnixTime};
 use tokio::sync::watch;
 
 use crate::SchedulerError;
@@ -202,11 +202,13 @@ impl Clock {
         let due = (self.scheduler.record_alarm_due(alarm.scheduler))
             .alarm_id(alarm.alarm_id.clone())
             .armed_at_sequence(Sequence::at(alarm.armed_at));
-        let due = match alarm.correlation {
-            Some(correlation) => due.correlation_id(correlation),
-            None => due,
+        let id = alarm.armed_at.to_string();
+        let options = SendOptions::new(id.as_str(), self.limit());
+        let options = match alarm.correlation {
+            Some(correlation) => options.correlation_id(correlation),
+            None => options,
         };
-        let told = due.send(&alarm.armed_at.to_string(), self.limit()).await;
+        let told = due.send_with(options).await;
         told.map(drop).map_err(|cause| SchedulerError::NotFired {
             aggregate: alarm.target.aggregate,
             root: (alarm.target.root.as_ref()).map_or_else(String::new, Uuid::to_string),

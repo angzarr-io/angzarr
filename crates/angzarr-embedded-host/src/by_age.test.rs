@@ -13,15 +13,16 @@ use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::testing::Logged;
 use angzarr_embedded::v1::{CommandBook, Uuid};
-use angzarr_embedded::{DeadLetterStore, OnRetryable, Suspension};
+use angzarr_embedded::{log, DeadLetterStore, OnRetryable, Suspension};
 use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use tokio::sync::Notify;
 
 use super::PutBackAfterZero;
 use crate::clock::ManualClock;
-use crate::counted::{current, Living};
+use crate::counted::{current, Living, Logging};
 use crate::described::{Described as _, Named};
 use crate::seating::{registry, send};
 use crate::{App, AppBuilder, HostError};
@@ -30,6 +31,9 @@ const VIEW: &str = "projector-seating-view";
 
 /// An hour: the age that these tests' dead letters are put back at.
 const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// Ten days: how far these tests set the clock.
+const DAYS: Duration = Duration::from_secs(10 * 24 * 60 * 60);
 
 type Stored = Arc<FaultyStore<MemoryStore>>;
 
@@ -216,7 +220,7 @@ async fn it_is_one_task_for_a_store_and_off_neither_a_task_nor_a_read() {
     let (on, reads) = tasks(true).await;
     assert_eq!(none, 0);
     assert_eq!(on, off + 1);
-    assert_eq!(reads, 2, "as the store opened, and of the failure");
+    assert_eq!(reads, 3, "as the store opened, and two of the failure");
 }
 
 /// Why (ruling 530): an application that was down for longer than the age finds what
@@ -238,7 +242,8 @@ async fn what_came_due_while_the_application_was_down_is_put_back_as_its_store_o
     let app = running(&store, &view, &clock).await;
     settled().await;
     assert_eq!((view.handed(), letters(&store).await), (vec![1], vec![2]));
-    assert_eq!(store.passing_reads(), 2, "one for each found");
+    let reads = "one for each found, and one for what is stamped later than now";
+    assert_eq!(store.passing_reads(), 3, "{reads}");
     assert_eq!(next_wake(&clock), Some(HOUR / 2), "what is left of its age");
     passes(&clock, HOUR / 2).await;
     assert_eq!((view.handed(), letters(&store).await), (vec![2], vec![]));
@@ -469,6 +474,192 @@ async fn many_due_together_come_one_after_the_other_and_none_after_a_stop() {
     assert_eq!(view.handed(), [], "the fifth is not begun");
     assert_eq!(letters(&store).await, [4, 5]);
     assert_eq!(living.0.load(Ordering::SeqCst), 0, "no task is left");
+}
+
+/// Why: a clock is set back, by NTP a little or by a person a lot, and what failed
+/// before then is stamped later than the clock reads. The task that sleeps for such
+/// a dead letter finds it due when it wakes, not when the clock is there again.
+#[tokio::test]
+async fn a_clock_set_back_does_not_hold_up_the_dead_letter_that_is_waited_for() {
+    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+    clock.set_ahead(DAYS);
+    let app = running(&store, &view, &clock).await;
+    view.fails([1], Failing::Passing);
+    seated(&app, [1]).await;
+    view.copes();
+    clock.set_ahead(Duration::ZERO);
+    passes(&clock, HOUR).await;
+    assert_eq!((view.handed(), letters(&store).await), (vec![1, 1], vec![]));
+    assert_eq!(next_wake(&clock), None);
+    app.shutdown(Duration::ZERO).await;
+}
+
+/// Why: a round that has passed a dead letter stamped before the clock was set back
+/// must not pass over what fails after, whose stamps are all earlier: each is put
+/// back at its age, whether or not a round is under way.
+#[tokio::test]
+async fn a_clock_set_back_holds_up_no_dead_letter_that_fails_after() {
+    for under_way in [false, true] {
+        let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+        clock.set_ahead(DAYS);
+        let app = running(&store, &view, &clock).await;
+        view.fails([1, 2], Failing::Passing);
+        seated(&app, [1]).await;
+        if under_way {
+            passes(&clock, HOUR).await;
+            assert_eq!(view.handed(), [1, 1], "it had its turn and failed again");
+        }
+        clock.set_ahead(Duration::ZERO);
+        seated(&app, [2]).await;
+        view.copes();
+        view.handed();
+        passes(&clock, HOUR).await;
+        assert_eq!(view.handed(), [1, 2], "{under_way}");
+        assert_eq!(letters(&store).await, [0; 0], "{under_way}");
+        assert_eq!(next_wake(&clock), None);
+        app.shutdown(Duration::ZERO).await;
+    }
+}
+
+/// Why: one dead letter that fails again at every age is always the first by the
+/// clock, once that was set back: the one from before then must not wait behind it
+/// until the clock is there again.
+#[tokio::test]
+async fn one_that_fails_again_and_again_does_not_hold_up_one_from_before_the_clock_was_set_back() {
+    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+    clock.set_ahead(DAYS);
+    let app = built(&store, &view, &clock).start().await.expect("starts");
+    view.fails([1, 2], Failing::Passing);
+    seated(&app, [1]).await;
+    clock.set_ahead(Duration::ZERO);
+    seated(&app, [2]).await;
+    app.shutdown(Duration::ZERO).await;
+    view.copes();
+    view.fails([2], Failing::Passing);
+    let app = running(&store, &view, &clock).await;
+    for _ in 0..3 {
+        passes(&clock, HOUR).await;
+    }
+    assert_eq!(letters(&store).await, [2]);
+    let tried = view.handed().into_iter().filter(|n| *n == 2).count();
+    assert_eq!(tried, 4, "as it was recorded, and once at each age");
+    app.shutdown(Duration::ZERO).await;
+}
+
+/// Why: a suspended handler's dead letter keeps its stamp, however far that is ahead
+/// of a clock set back. It is due at every look until the clock is there, and is all
+/// the same looked at no more often than once in an age.
+#[tokio::test]
+async fn one_that_cannot_be_put_back_is_passed_over_also_while_its_stamp_is_ahead() {
+    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+    clock.set_ahead(DAYS);
+    let built = built(&store, &view, &clock).put_back_after(HOUR);
+    let app = (built.suspend_after(NonZeroU32::MIN).start().await).expect("starts");
+    view.fails([1, 2], Failing::Passing);
+    view.fails([3], Failing::Permanent);
+    seated(&app, [1, 3]).await;
+    assert_eq!(view.handed(), [1, 3], "suspended from here on");
+    clock.set_ahead(Duration::ZERO);
+    let before = store.passing_reads();
+    for age in 1..=3 {
+        passes(&clock, HOUR).await;
+        assert_eq!(next_wake(&clock), Some((age + 1) * HOUR));
+        assert_eq!(store.passing_reads(), before + 2 * age);
+    }
+    assert_eq!((view.handed(), letters(&store).await), (vec![], vec![1, 2]));
+    app.shutdown(Duration::ZERO).await;
+}
+
+/// Why: a clock set forward makes a dead letter look older than it is. That may
+/// have it put back early, once; but none may be lost by it, neither the one that
+/// the task sleeps for nor one that fails behind a round that has begun.
+#[tokio::test]
+async fn a_clock_set_forward_loses_no_dead_letter() {
+    for under_way in [false, true] {
+        let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+        let app = running(&store, &view, &clock).await;
+        view.fails([1, 2], Failing::Passing);
+        seated(&app, [1]).await;
+        if under_way {
+            passes(&clock, HOUR).await;
+        }
+        clock.set_ahead(DAYS);
+        seated(&app, [2]).await;
+        view.copes();
+        passes(&clock, HOUR).await;
+        assert_eq!(letters(&store).await, [0; 0], "{under_way}");
+        assert_eq!(next_wake(&clock), None);
+        app.shutdown(Duration::ZERO).await;
+    }
+}
+
+/// What `logged` says of dead letters put back by their age: the stream and what
+/// became of each. Nothing is said to be an operator's act.
+fn put_back_by_age(logged: &Logged) -> Vec<(String, String)> {
+    assert!(logged.of(log::ACTS).is_empty(), "nobody asked");
+    let lines = logged.of(log::BUS).into_iter().filter_map(|line| {
+        let field = |name| line.field(name).unwrap_or_default().to_string();
+        let told = field("message") == "a dead letter was put back by its age";
+        told.then(|| {
+            assert_eq!(field(log::SUBSCRIPTION), VIEW);
+            assert_eq!(field(log::SEQUENCE), "0");
+            (field(log::STREAM), field(log::OUTCOME))
+        })
+    });
+    lines.collect()
+}
+
+/// `n`'s table and what became of its dead letter, as the log has it.
+fn said(n: u8, outcome: &str) -> (String, String) {
+    let root = angzarr_ports::Uuid::from_bytes([n; 16]);
+    (format!("table/{root}"), outcome.to_string())
+}
+
+/// Why: the log of what operators did is read to know what people did. What the
+/// age did is no person's act, and says so, once for each dead letter whose event
+/// was handed out.
+#[tokio::test]
+async fn the_log_says_that_the_age_put_a_dead_letter_back_and_no_operator() {
+    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+    let logged = Logged::new();
+    let built = built(&store, &view, &clock).put_back_after(HOUR);
+    let built = built.spawn_on(Arc::new(Logging(logged.clone())));
+    let app = built.start().await.expect("it starts");
+    view.fails([1, 2], Failing::Passing);
+    seated(&app, [1, 2]).await;
+    view.copes();
+    view.fails([2], Failing::Passing);
+    passes(&clock, HOUR).await;
+    let lines = [said(1, "handled"), said(2, "failed_again")];
+    assert_eq!(put_back_by_age(&logged), lines);
+    app.shutdown(Duration::ZERO).await;
+}
+
+/// Why: the dead letters of a handler that is suspended for a week, or that the
+/// application no longer has, come due at every age. Nothing is done with them, and
+/// a line for each at each age, without end, would bury the log.
+#[tokio::test]
+async fn one_that_is_passed_over_writes_no_line_at_any_age() {
+    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+    let suspends = built(&store, &view, &clock).suspend_after(NonZeroU32::MIN);
+    let app = suspends.start().await.expect("starts");
+    view.fails([1, 2], Failing::Passing);
+    view.fails([3], Failing::Permanent);
+    seated(&app, [1, 2, 3]).await;
+    app.shutdown(Duration::ZERO).await;
+    let there = built(&store, &view, &clock);
+    let gone = App::builder(Arc::clone(&store), registry(), Arc::clone(&clock));
+    for (handler, built) in [("suspended", there), ("gone", gone)] {
+        let logged = Logged::new();
+        let built = built.spawn_on(Arc::new(Logging(logged.clone())));
+        let app = built.put_back_after(HOUR).start().await.expect("starts");
+        for _ in 0..3 {
+            passes(&clock, HOUR).await;
+        }
+        assert!(put_back_by_age(&logged).is_empty(), "{handler}");
+        assert_eq!(letters(&store).await, [1, 2, 3], "{handler}");
+        app.shutdown(Duration::ZERO).await;
+    }
 }
 
 /// Why: an age of zero would hand a failing event out again without a pause, for as

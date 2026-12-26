@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_bus_nats::{CommandReceiver, CommandSender, NatsError, NatsTransport, Settings};
+use angzarr_bus_nats::{
+    command_subject, CommandReceiver, CommandSender, NatsError, NatsTransport, Settings,
+};
 use angzarr_ports::time::Inert;
 use angzarr_ports::BoxFuture;
 use angzarr_proto::google::rpc::Code;
@@ -32,7 +34,7 @@ use async_nats::{Client, ConnectOptions};
 use futures_util::{FutureExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, watch, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::server::NatsServer;
@@ -1303,6 +1305,91 @@ async fn the_permissions_that_the_crate_names_are_enough() {
         serving.stop.send(()).expect("it serves");
         soon(serving.ended).await.expect("it ends");
     }
+}
+
+/// Why (ruling 532): a host writes `command_subject`'s answer into its server's
+/// permissions as that function's docs show. With just those a receiver of one
+/// stream and its sender must get every call through, answered, and a stop to its
+/// end; and neither may reach another stream, or the subject says too much.
+#[tokio::test]
+async fn the_subject_of_a_stream_is_all_that_its_receiver_and_its_sender_need() {
+    let subject = command_subject("angzarr-commands", &desk(7));
+    let server = NatsServer::set_to(&format!(
+        r#"authorization {{ users: [
+          {{ user: runner, password: runner, permissions: {{
+            subscribe: ["{subject} angzarr", "_INBOX_runner.>"]
+            publish: ["_INBOX_daemon.>", "_INBOX_runner.>"] }} }}
+          {{ user: daemon, password: daemon, permissions: {{
+            publish: ["{subject}"]
+            subscribe: ["_INBOX_daemon.>"] }} }}
+          {{ user: anyone, password: anyone }}
+        ] }}"#
+    ));
+    let connect = async |user: &'static str| {
+        let (refused, refusals) = mpsc::unbounded_channel();
+        let options = ConnectOptions::with_user_and_password(user.into(), user.into())
+            .custom_inbox_prefix(format!("_INBOX_{user}"))
+            .event_callback(move |event| {
+                if let async_nats::Event::ServerError(error) = event {
+                    let _heard = refused.send(error.to_string());
+                }
+                std::future::ready(())
+            });
+        let client = options.connect(server.url()).await.expect("connected");
+        (client, refusals)
+    };
+    let (runner, mut runner_refused) = connect("runner").await;
+    let (daemon, mut daemon_refused) = connect("daemon").await;
+    let (anyone, _) = connect("anyone").await;
+    let (own, others) = (Desk::new(), Desk::new());
+
+    let receiver = CommandReceiver::new(runner.clone(), Arc::clone(&own));
+    let _refused = receiver.stream(&desk(8)).await.expect("it asks");
+    let why = soon(runner_refused.recv()).await.expect("connected");
+    assert!(why.contains("Subscription to"), "{why}");
+    let serving = Serving::of(receiver.stream(&desk(7)).await.expect("it listens"));
+    round_trip(&runner).await;
+    let anyones = sender(&anyone);
+    let error = handled(&anyones, &command(8)).await.unwrap_err();
+    assert_eq!(error.key, UNAVAILABLE, "the runner does not hear of it");
+
+    let there = CommandReceiver::new(anyone.clone(), Arc::clone(&others));
+    let _others = Serving::of(there.stream(&desk(8)).await.expect("it listens"));
+    round_trip(&anyone).await;
+    let sender = sender(&daemon);
+    let refused = begun(async { sender.handle(&command(8), Deadline::NONE).await }).await;
+    let why = soon(daemon_refused.recv()).await.expect("connected");
+    assert!(why.contains("Publish to"), "{why}");
+    drop(refused);
+    accepted(&anyones, 8).await;
+    assert_eq!(others.given(), [8], "anyone's, and not the daemon's");
+
+    accepted(&sender, 7).await;
+    let recorded = soon(sender.record(&fact(7), Deadline::NONE)).await;
+    recorded.expect("recorded");
+    let request = HandleSyncRequest {
+        command: Some(command(7)),
+        handlers: Vec::new(),
+    };
+    let answered = soon(sender.handle_sync(&request, Deadline::NONE)).await;
+    answered.expect("answered");
+    let request = RecordSyncRequest {
+        fact: Some(fact(7)),
+        handlers: Vec::new(),
+    };
+    let answered = soon(sender.record_sync(&request, Deadline::NONE)).await;
+    answered.expect("recorded");
+    assert_eq!(own.given(), [7; 4]);
+    serving.stop.send(()).expect("it serves");
+    soon(serving.ended).await.expect("it ends");
+    assert!(
+        daemon_refused.try_recv().is_err(),
+        "nothing else was forbidden"
+    );
+    assert!(
+        runner_refused.try_recv().is_err(),
+        "nothing else was forbidden"
+    );
 }
 
 /// Why: a sender names where its answer goes, and `allow_responses` lets
