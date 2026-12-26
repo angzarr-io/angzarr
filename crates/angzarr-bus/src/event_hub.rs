@@ -30,9 +30,7 @@
 //! room, told of to nobody because the hub was not there, or let go. Asked for
 //! every event by every handler it would be swamped as either grows. So the
 //! hub holds the events that wait for a handler, up to a limit of bytes for all
-//! its streams (an event made in this process, or decoded by one of its
-//! handlers, has its object in memory beside the bytes that are counted), and
-//! any of them may be dropped with nothing lost:
+//! its streams, and any of them may be dropped with nothing lost:
 //!
 //! - **order, and each once**: what is given begins at the position, and each
 //!   event follows the one before it; what is behind the position is dropped;
@@ -44,11 +42,11 @@
 //!
 //! The limit, 1 MiB for each handler, counts bytes as they are written. An event
 //! made in this process, or decoded by one of its handlers, has its object in
-//! memory besides, one for all the handlers, and it is not counted. Mostly the
-//! object is a few times its bytes. It has no such bound: a nested message with
-//! nothing set is written as two bytes and is a whole struct in memory, 24 bytes
-//! for each string or list in it. Events that are lists of empty messages with
-//! ten strings each fill the limit with about 120 MiB of objects.
+//! memory besides, one for all the handlers, and it is not counted. It can be
+//! many times its bytes: a nested message with nothing set is written as two
+//! bytes, and is its whole struct in memory, 24 bytes for each string or list in
+//! it. Events that are lists of empty messages with ten strings each reach the
+//! limit with about 120 MiB of objects.
 //!
 //! A tombstone takes the events that wait before it. A stream deleted while a
 //! turn of it begins, before the hub was told, may have such an event given once
