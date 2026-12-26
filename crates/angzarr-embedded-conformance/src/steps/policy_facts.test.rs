@@ -272,7 +272,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 /// refused, which the kernel's log seam records at error level
 /// (`log::UPCASTER`, decision 14.155) for the host's subscriber to alert
 /// on.
-fn alerted(w: &mut Coordinator) {
+pub(crate) fn alerted(w: &mut Coordinator) {
     let refused = w.logged.of(angzarr_embedded::log::UPCASTER);
     assert!(!w.alerts().is_empty() || !refused.is_empty(), "an alert");
 }

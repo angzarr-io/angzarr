@@ -1,0 +1,19 @@
+# The scheduler can be taken out (ruling 493), checked by `just archlint` over
+# every crate and tool of the workspace: angzarr-scheduler is an application's
+# choice, so nothing else of angzarr's depends on it, in code or in a manifest:
+# not the core, and neither angzarr-build nor angzarr-proto, which hand its
+# protos to nobody (an application's build gets them from the crate itself).
+# Excepted are the test-only crates that run it. A file of its own, as
+# archlint.toml's rules hold for the router's crates alone.
+
+[[rule]]
+name = "the-scheduler-can-be-taken-out"
+why = "alarms are an application's choice: nothing else of angzarr's depends on angzarr-scheduler"
+from = ["**"]
+except = [
+    "angzarr_scheduler::**",
+    "angzarr_scheduler_app::**",
+    "angzarr_scheduler_shop_app::**",
+    "angzarr_embedded_conformance::**",
+]
+deny = ["angzarr_scheduler::**"]

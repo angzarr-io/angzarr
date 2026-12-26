@@ -307,6 +307,7 @@ dependencies = [
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
  "angzarr-scenario-tags",
+ "angzarr-scheduler",
  "angzarr-store-sqlite",
  "angzarr-store-transfer",
  "cucumber",
@@ -533,6 +534,47 @@ dependencies = [
  "cucumber",
  "file-system",
  "os",
+]
+
+[[package]]
+name = "angzarr-scheduler"
+version = "0.1.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-project",
+ "angzarr-proto",
+ "angzarr-store-sqlite",
+ "coded-diagnostic",
+ "prost",
+ "prost-types",
+ "test-dir",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-scheduler-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-scheduler",
+ "angzarr-scheduler-shop-app",
+ "angzarr-store-sqlite",
+ "test-dir",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-scheduler-shop-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-scheduler",
+ "prost",
+ "prost-types",
 ]
 
 [[package]]

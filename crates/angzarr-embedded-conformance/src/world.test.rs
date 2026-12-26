@@ -480,6 +480,7 @@ impl fmt::Debug for Coordinator {
 pub(crate) fn package(aggregate: &str) -> String {
     let plural = match aggregate {
         "order" => "orders",
+        "scheduler" => "io.angzarr.scheduler",
         other => other,
     };
     format!("{}.v1.", plural.replace('-', ""))

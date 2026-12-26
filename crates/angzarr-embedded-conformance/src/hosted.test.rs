@@ -29,7 +29,7 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::Backoff;
-use angzarr_embedded::{Answer, Input, OnRetryable, Sampled, Spawn, Time, Timestamp};
+use angzarr_embedded::{Answer, Input, OnRetryable, Registry, Sampled, Spawn, Time, Timestamp};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -48,7 +48,7 @@ use crate::tests::world::Coordinator;
 const HOSTED: &[&str] = &[
     "C-0569", "C-0880", "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1",
     "C-1504", "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2106",
-    "C-2109", "C-2110", "C-2111", "C-2251",
+    "C-2109", "C-2110", "C-2111", "C-2251", "C-2264",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -76,6 +76,9 @@ pub(crate) struct Hosted {
     /// Whether the App's store refuses a write at once while another writer
     /// has the file, in place of waiting for its turn.
     pub(crate) refuses_busy: bool,
+    /// Whether the App contains the scheduler (angzarr-scheduler), its list in
+    /// the file.
+    pub(crate) scheduled: bool,
     file: PathBuf,
     _dir: TestDir,
 }
@@ -119,6 +122,15 @@ fn runtime(workers: usize) -> Runtime {
         .enable_all()
         .build()
         .expect("a runtime")
+}
+
+/// The scheduler added to `registry`, its list in `file`, over connections of its
+/// own.
+async fn schedule(registry: &mut Registry, file: &std::path::Path) {
+    let options = SqliteConnectOptions::new().filename(file);
+    let pool = sqlx::SqlitePool::connect_with(options).await;
+    let added = angzarr_scheduler::register(registry, pool.expect("the file opens")).await;
+    added.expect("the scheduler is added");
 }
 
 /// The store on `file`, over connections of its own. If it `refuses_busy`, its
@@ -177,6 +189,7 @@ impl Hosted {
             clock,
             settles: true,
             refuses_busy: false,
+            scheduled: false,
             file,
             _dir: dir,
         }
@@ -385,7 +398,7 @@ impl Coordinator {
         runtime: &Runtime,
         halted: &Arc<AtomicBool>,
     ) -> (AppBuilder<Arc<Store>>, Arc<Store>) {
-        let registry = self.registry();
+        let mut registry = self.registry();
         let served = (self.aggregates.keys()).map(|name| (name.clone(), Reach::Loopback));
         let exposure = Exposure::new(served);
         let told = Arc::clone(&self.told);
@@ -402,6 +415,9 @@ impl Coordinator {
         let hosted = self.hosted();
         let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy));
         let store = Arc::new(FaultyStore::new(opened));
+        if hosted.scheduled {
+            runtime.block_on(schedule(&mut registry, &hosted.file));
+        }
         let builder = App::builder(Arc::clone(&store), registry, Arc::clone(&hosted.clock))
             .on_retryable(retry)
             .exposed(exposure)

@@ -732,6 +732,22 @@ fn code_that_times_itself_is_refused_however_it_is_spelled() {
     }
 }
 
+/// Why (ruling 493): an application adds the scheduler, or leaves it out. A crate
+/// of angzarr's that named it, by a path or in its manifest alone, would bring it
+/// to every application.
+#[test]
+fn a_crate_that_names_the_scheduler_is_refused() {
+    let rules = include_str!("../../../archlint-scheduler.toml");
+    let rules = crate::rules::parse(rules).unwrap();
+    let broken = |line: &str| {
+        let (model, _) = scan_lib(&[("src/lib.rs", line)], &["std", "angzarr_scheduler"]);
+        crate::rules::check(&rules, &model).len()
+    };
+    assert_eq!(broken("use angzarr_scheduler::register;"), 1);
+    assert_eq!(broken("fn f() { angzarr_scheduler::scheduler_of(&t); }"), 1);
+    assert_eq!(broken("mod angzarr_scheduler {} use std::fmt;"), 0);
+}
+
 /// Why: an alias made inside a function holds in that function alone. Taken for
 /// the module's, it would lay one item's path on another's, and refuse code for
 /// what stands elsewhere.

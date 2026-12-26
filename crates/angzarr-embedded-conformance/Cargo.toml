@@ -36,6 +36,8 @@ angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-featu
 angzarr-proto-status = { path = "../angzarr-proto-status" }
 angzarr-reads = { path = "../angzarr-reads" }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
+# The scheduler that an application adds (C-2264).
+angzarr-scheduler = { path = "../angzarr-scheduler" }
 # The store of a scenario that runs on an App (src/hosted.test.rs), its file
 # under a TestDir, deleting as this runner's kernel does (`purge`).
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }

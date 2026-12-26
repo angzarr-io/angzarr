@@ -311,7 +311,7 @@ const UNBOUND_SUBSCRIPTION: Tag = Tag {
 /// The scheduler, its alarms and its clock.
 const PENDING_SCHEDULER: Tag = Tag {
     name: "pending_scheduler",
-    why: "not built: there is no scheduler, so no alarm is set, moved, cancelled or fired",
+    why: "not built: the scheduler has no clock yet, so nothing finds an alarm due and none fires",
 };
 
 /// A store that takes no write, met by a client's message.
@@ -603,7 +603,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0656#7", UNBOUND),
     ("C-0656#8", UNBOUND),
     ("C-0656#9", UNBOUND),
-    ("C-2264", PENDING_SCHEDULER),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
     ("C-1494#2", UNBOUND),
