@@ -30,9 +30,14 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | Connections: to a broker, to business processes, and to the coordinators elsewhere of targets, of the aggregates followed here, of senders of sensitive values, and of handlers that callers wait for | Connects again when one drops. Without one to its sender, a message with sensitive values cannot be recorded, and the event that led to it goes on the DLQ |
 | A publisher, for a projector that publishes | Hands it what is to be published |
 | The address of the admin application, if there is one *(planned)* | Makes each component known to it |
-| Tasks to run on, a clock with its timer, random numbers, files | Never makes its own. |
+| Tasks to run on, random numbers, files | Never makes its own. |
+| The time: what time it is, how long something took, and a wait | Reads no other clock and starts no other timer. Without it an App does not start |
+| How long business logic may take: 30 seconds unless the platform says otherwise, for everything or for one component; it can be switched off | Gives up a call that takes longer |
+| How many calls from outside an aggregate has under way at once: 256 unless the platform says otherwise `[proposed]` | Answers a further one "busy", at once |
 | A server to answer on, or two, so that management is apart; and a check of who may see which stream *(planned)* | Adds its services, and asks the check about each stream that a client is about to be shown |
 | Where alerts and logs go, and an OpenTelemetry meter for the measures (Management) | Sends them there |
+
+**One time for everything.** What is recorded, every pause, every limit and the scheduler's clock read the one time that the platform gives, so a test moves all of them by hand. What time it is follows the computer's clock, also when somebody sets it or the computer has slept. How long something took comes from a second reading, which never jumps; else a component in good health could be taken for dead after a sleep. The system's clock is ready made, and takes one short expression to hand in.
 
 Whatever is needed and missing stops the start, but for a key store; what is optional is off until given. Each part names further settings of its own, such as how often something is tried (Bus) or a snapshot taken (Aggregates).
 
@@ -51,7 +56,7 @@ Whatever is needed and missing stops the start, but for a key store; what is opt
 One host can give all three. A Kubernetes cluster can, if a component runs as a StatefulSet with one replica. A Deployment cannot promise one copy: a pod that is deleted by hand is replaced at once, while the old one may still be stopping. The cost of the StatefulSet: if a node cannot be reached, its component stays down until the node is back or a person acts. A service that freezes a process between calls, as Lambda does unless its instances are managed, gives none of them, so a coordinator cannot run there as designed. A Cloud Run service can be kept running, and is told ten seconds before a stop, but may for a short time run more copies than its set maximum, so it does not promise one copy either. **Business logic** needs less: it only answers gRPC calls, so it can run wherever those reach it. Running coordinators on a platform that stops them between calls is `[open]`, and nothing is designed for it.
 
 ## One process, or many
-**Each component has a coordinator of its own, always.** In one program the coordinators share a process and nothing else: each has its own tasks, and calls another only by its gRPC service, without the network. So a component that hangs or is away holds up only the streams it was working on, and whoever waits for its answer. A crash of the program stops them all. Logic that hangs inside the program can be given up on, but not ended: each such call keeps a thread, and many can take them all. What may hang belongs in a child.
+**Each component has a coordinator of its own, always.** In one program the coordinators share a process and nothing else: each has its own tasks, and calls another only by its gRPC service, without the network. So a component that hangs or is away holds up only the streams it was working on, and whoever waits for its answer. A crash of the program stops them all. Logic that hangs inside the program is given up on at its limit. If it only waits, it is ended there. If it blocks its thread, it cannot be ended: it keeps the thread, and its stream is given nothing until it ends. Two commands of one stream that began together can each keep one, and many such streams can take them all. What may hang belongs in a child.
 
 **Any language** *(planned)*. One application may mix Rust components inside the program with children in any language, which are sent bytes. The logic cannot tell the difference.
 

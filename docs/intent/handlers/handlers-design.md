@@ -46,6 +46,9 @@ sees to that.
 **A fact that any aggregate may take**, such as the scheduler's alarm, is different: if its target does not take it, there
 is an alert, no dead letter, and the event counts as handled. One such target must not stop a handler that serves all.
 
+The description of a handler names those facts among the messages that it sends, so its coordinator can tell such a fact from a message
+with a wrong target. The generator sees which they are; the author states nothing.
+
 **A refusal comes back.** The handler that sent the command is called once, with the event, the command and the refusal,
 and its answer is sent like any other. A policy translates here too: it reports the refusal, usually as a fact for the
 aggregate whose event led to the command, and that aggregate decides what follows. The same call is made for a command that its target cannot record because the subject of a
@@ -145,6 +148,10 @@ sequence with its rows, and so an event given twice changes nothing.
 **Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
 publisher that the platform supplies. A projector keeps a model or publishes, not both, so that loading a model never sends out
 old news. A crash can publish an event twice, under the same id. Whether sensitive values leave in the clear is `[open]`.
+
+**One event at a time, or several.** A projector whose code changes its model in memory without a lock of its own works on one event at a time.
+If one hangs and blocks, all its streams wait until it ends, and each gets a dead letter. A projector whose own store or
+lock allows it works on several streams at once, and there only the one stream waits.
 
 **A caller may wait** for handlers of any kind (Bus).
 

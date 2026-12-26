@@ -67,8 +67,8 @@ always of one type.
 
 ## What is made from it
 **The description** holds the declaration, the marks on fields included, and the version of the build. Of the events that a
-handler follows it names only the aggregates. The
-component answers with it unchanged, and its business logic is not involved.
+handler follows it names only the aggregates. Of the messages that a policy or a reactor sends it says which are facts that
+any aggregate may take. The component answers with it unchanged, and its business logic is not involved.
 
 **The version** must differ whenever the logic does. A snapshot of any other version is dropped, so an unchanged number
 would keep a state that a mended release works out differently. So the application's build injects its version, and

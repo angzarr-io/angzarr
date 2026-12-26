@@ -6,8 +6,9 @@ prefix: SCHED
 
 ## Purpose
 The scheduler lets an application wait for a time: "if no payment arrives within 15 minutes, cancel the order". It is
-a **package of ordinary components** that angzarr brings, for whoever wants alarms. angzarr's core and bus know
-nothing of it. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell
+a **package of ordinary components** that angzarr brings, for whoever wants alarms. **It can be taken out**: angzarr's core and
+bus know nothing of it, nothing else of angzarr's depends on it, and a check of the build holds that. It uses only what any
+application can use. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell
 the time (the platform). The words stand in the [high-level design](../../high-level-design.md); the rules are in the
 feature files, as `@SCHED-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
@@ -31,6 +32,8 @@ def record_alarm(self, fact: RecordAlarm, state: OrderState):
     return []                                       # an old alarm: nothing is recorded
 ```
 
+`OrderCancelled` is also emitted by a command or a fact of the order's own, since `RecordAlarm` names no events (Code generation).
+
 **The comparison is always needed**, since a cancel or a move can cross a firing. Without it, an order that was given
 more time would be cancelled by the alarm for the old deadline.
 
@@ -50,7 +53,7 @@ flowchart LR
 |---|---|---|
 | **Scheduler** | aggregate | Keeps one stream for each target, its root computed from the target's cover. Its state: the alarms that are set |
 | **The list** | projector with its own storage | Holds all alarms that are set, sorted by instant: target, name, instant, correlation, and the sequence of the event that set it |
-| **The clock** | ingester: it turns time, an outside feed, into facts | Tells the scheduler what is due |
+| **The clock** | none: an ordinary client of the scheduler, run on a task that the platform gives | Tells the scheduler what is due |
 | **Delivery** | policy, one for all targets | Turns `AlarmFired` into the fact `RecordAlarm {alarm_id, at}` for the target |
 
 | The scheduler is given | It records |
@@ -92,7 +95,7 @@ as it does any handler, and no alarm reaches anybody until an operator resumes i
 
 **Sensitive data.** An alarm carries none, since a shred does not reach it. An alarm's name is not a person's name.
 
-**Lyrics.** The clock may log a cheerful line at each firing, from a collection of lyrics that angzarr has permission to
+**Lyrics** *(planned)*. The clock may log a cheerful line at each firing, from a collection of lyrics that angzarr has permission to
 use.
 
 ## What the platform does for alarms
@@ -100,9 +103,9 @@ use.
 deadline fires at once, often before the cancel that follows it. The comparison makes that harmless. A platform that does not want it
 can set a start time (Bus), before the day the policy is added by more than the longest deadline.
 
-**After a crash.** An order that nobody pays has no next event: the alarm was to cause it. So where a stop or a crash cut
-off an alarm on its way, from the policy that sets it to Delivery, nothing brings it but an operator, who has these handlers and the
-list brought up to date (Bus, *Stops and crashes*).
+**After a crash.** An order that nobody pays has no next event of its own: the alarm was to cause it. So where a stop or a crash cut
+off an alarm on its way, from the policy that sets it to Delivery, only two things bring it: the next alarm for the same target, or an operator, who has
+these handlers and the list brought up to date (Bus, *Stops and crashes*).
 
 **Dead letters of transients** wait for an operator in the same way, if the scheduler or a target is away for longer than a few
 tries. So whoever uses alarms has the platform put them back by age, where the setting policies run and where Delivery runs.
@@ -118,8 +121,8 @@ Everything above holds embedded, without a broker, as it does distributed, and t
 
 - **From a file** *(planned)*: the supplied program contains the package, switched off. The file switches it on, and names the
   list's storage and the pause. So an application in Python alone has alarms.
-- **By a Rust application:** it adds the package in code, and hands in the list's connection, the time with its timer,
-  and a task for the clock.
+- **By a Rust application:** it adds the package in code, and hands in the list's connection, the one time that it gives the
+  App, and a task for the clock. The package opens, starts and reads nothing by itself.
 - **Distributed** *(planned)*, the supplied program runs the scheduler's four components together `[proposed]`, and nothing else.
 
 An alarm does not start a program that is closed.
