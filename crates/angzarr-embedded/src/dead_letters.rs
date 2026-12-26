@@ -23,6 +23,9 @@
 //! hand is finished. It is an operator's act: one line of the log says what it came
 //! to ([`crate::log::ACTS`]).
 //!
+//! [`Kernel::put_back_by_age`] is a host's timer doing the same with one dead letter,
+//! and no operator's act.
+//!
 //! [dead letters]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#dead-letter-queue
 
 use std::collections::VecDeque;
@@ -205,8 +208,10 @@ impl Kernel {
             Ok(letters) => {
                 act.of(letters.len());
                 Ok(PutBack {
-                    kernel: self.clone(),
-                    store,
+                    trying: Trying {
+                        kernel: self.clone(),
+                        store,
+                    },
                     letters,
                     act,
                 })
@@ -215,6 +220,53 @@ impl Kernel {
                 act.failed(&refused.key);
                 Err(refused)
             }
+        }
+    }
+
+    /// The dead letter `id` of `store` put back because it is old enough, and what
+    /// became of it: for a host's timer, where [`Kernel::put_back`] is an operator's
+    /// act. The log says so in one line ([`crate::log::BUS`]), and nothing of one
+    /// that was not handed out: its handler is suspended or runs no more, or what it
+    /// needs is away.
+    ///
+    /// # Errors
+    ///
+    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` where it is there no more, else as of
+    /// [`PutBack::next`].
+    pub async fn put_back_by_age<S>(&self, store: &S, id: LetterId) -> Result<Outcome, CodedError>
+    where
+        S: Store + DeadLetterStore,
+    {
+        let id = i64::try_from(id.0).unwrap_or(i64::MAX);
+        let letter = one_named(store, id).await?;
+        let trying = Trying {
+            kernel: self.clone(),
+            store,
+        };
+        let outcome = trying.tried(&letter).await?;
+        if let Some(outcome) = handed_out(&outcome) {
+            log::put_back_by_age(&letter.handler, &letter.stream, letter.sequence, outcome);
+        }
+        Ok(outcome)
+    }
+}
+
+/// How the log names what became of an event that was handed out; none, it was not.
+fn handed_out(outcome: &Outcome) -> Option<&'static str> {
+    match outcome {
+        Outcome::Handled(_) => Some("handled"),
+        Outcome::Suspended(_) => None,
+        Outcome::FailedAgain(failure) => {
+            let nobody = [
+                AngzarrReason::DeadLetterReceiverUnknown,
+                AngzarrReason::DeadLetterNotFound,
+            ];
+            let is_nobodys = |why: &Why| match why {
+                Why::Reason(why) => nobody.iter().any(|none| none.as_str_name() == why.code),
+                _ => false,
+            };
+            let handed = !failure.why.as_ref().is_some_and(is_nobodys);
+            handed.then_some("failed_again")
         }
     }
 }
@@ -232,8 +284,7 @@ pub fn put_back_unopened(which: Option<&Which>, cause: StoreError) -> CodedError
 /// further dead letter is; the event in hand is finished.
 #[must_use = "a dead letter is put back only while `next` is polled"]
 pub struct PutBack<P> {
-    kernel: Kernel,
-    store: P,
+    trying: Trying<P>,
     /// What is left, the first the one in hand.
     letters: VecDeque<Named>,
     act: log::Act,
@@ -253,7 +304,7 @@ where
             return None;
         };
         let id = letter.id.0;
-        let outcome = match self.tried(letter).await {
+        let outcome = match self.trying.tried(letter).await {
             Ok(outcome) => outcome,
             Err(error) => return Some(Err(self.ends(error))),
         };
@@ -275,7 +326,19 @@ where
         self.letters.clear();
         error
     }
+}
 
+/// A handler given a dead letter's event, and what became of it.
+struct Trying<P> {
+    kernel: Kernel,
+    store: P,
+}
+
+impl<P> Trying<P>
+where
+    P: Deref,
+    P::Target: Store + DeadLetterStore + Sized,
+{
     /// `letter`'s handler given the event: what became of it.
     async fn tried(&self, letter: &Named) -> Result<Outcome, CodedError> {
         let name = &letter.handler;

@@ -2,8 +2,8 @@
 //! ([`AppBuilder::put_back_after`](crate::AppBuilder::put_back_after);
 //! BUS-STUCK-005): beside each open store, one task on the host's spawner that
 //! sleeps on the host's time until the oldest failure that can pass is as old as
-//! the host said, and puts that dead letter back as an operator does
-//! ([`Kernel::put_back`]). One after the other: what came due together after a long
+//! the host said, and puts that dead letter back as an operator does, but for
+//! what the log says of it ([`Kernel::put_back_by_age`]). One after the other: what came due together after a long
 //! outage is not handed out at once.
 //!
 //! - **It looks only when there is something to find.** As the store opens it reads
@@ -41,7 +41,6 @@ use angzarr_embedded::{
     UnixTime,
 };
 use angzarr_proto::v1::AngzarrReason;
-use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use tokio::sync::Notify;
 
@@ -257,22 +256,13 @@ where
         round.again = Some(round.again.map_or(then, |sooner| sooner.min(then)));
     }
 
-    /// The dead letter `id`, put back as an operator puts one back.
+    /// The dead letter `id`, put back.
     async fn put_back(&self, id: LetterId) -> Turn {
-        let id = Which::Id(i64::try_from(id.0).unwrap_or(i64::MAX));
-        let store = Arc::clone(&self.store);
-        let ended = match self.kernel.put_back(store, Some(id)).await {
-            Ok(mut putting) => putting.next().await,
-            Err(refused) => Some(Err(refused)),
-        };
-        match ended {
-            None => Turn::Over,
-            Some(Ok(ended)) => match ended.outcome {
-                Some(Outcome::Handled(_)) => Turn::Over,
-                _ => Turn::Left,
-            },
-            Some(Err(refused)) if refused.key == GONE.as_str_name() => Turn::Over,
-            Some(Err(_)) => Turn::Away,
+        match self.kernel.put_back_by_age(&*self.store, id).await {
+            Ok(Outcome::Handled(_)) => Turn::Over,
+            Ok(_) => Turn::Left,
+            Err(refused) if refused.key == GONE.as_str_name() => Turn::Over,
+            Err(_) => Turn::Away,
         }
     }
 

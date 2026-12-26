@@ -13,15 +13,16 @@ use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::testing::Logged;
 use angzarr_embedded::v1::{CommandBook, Uuid};
-use angzarr_embedded::{DeadLetterStore, OnRetryable, Suspension};
+use angzarr_embedded::{log, DeadLetterStore, OnRetryable, Suspension};
 use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use tokio::sync::Notify;
 
 use super::PutBackAfterZero;
 use crate::clock::ManualClock;
-use crate::counted::{current, Living};
+use crate::counted::{current, Living, Logging};
 use crate::described::{Described as _, Named};
 use crate::seating::{registry, send};
 use crate::{App, AppBuilder, HostError};
@@ -588,6 +589,75 @@ async fn a_clock_set_forward_loses_no_dead_letter() {
         passes(&clock, HOUR).await;
         assert_eq!(letters(&store).await, [0; 0], "{under_way}");
         assert_eq!(next_wake(&clock), None);
+        app.shutdown(Duration::ZERO).await;
+    }
+}
+
+/// What `logged` says of dead letters put back by their age: the stream and what
+/// became of each. Nothing is said to be an operator's act.
+fn put_back_by_age(logged: &Logged) -> Vec<(String, String)> {
+    assert!(logged.of(log::ACTS).is_empty(), "nobody asked");
+    let lines = logged.of(log::BUS).into_iter().filter_map(|line| {
+        let field = |name| line.field(name).unwrap_or_default().to_string();
+        let told = field("message") == "a dead letter was put back by its age";
+        told.then(|| {
+            assert_eq!(field(log::SUBSCRIPTION), VIEW);
+            assert_eq!(field(log::SEQUENCE), "0");
+            (field(log::STREAM), field(log::OUTCOME))
+        })
+    });
+    lines.collect()
+}
+
+/// `n`'s table and what became of its dead letter, as the log has it.
+fn said(n: u8, outcome: &str) -> (String, String) {
+    let root = angzarr_ports::Uuid::from_bytes([n; 16]);
+    (format!("table/{root}"), outcome.to_string())
+}
+
+/// Why: the log of what operators did is read to know what people did. What the
+/// age did is no person's act, and says so, once for each dead letter whose event
+/// was handed out.
+#[tokio::test]
+async fn the_log_says_that_the_age_put_a_dead_letter_back_and_no_operator() {
+    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+    let logged = Logged::new();
+    let built = built(&store, &view, &clock).put_back_after(HOUR);
+    let built = built.spawn_on(Arc::new(Logging(logged.clone())));
+    let app = built.start().await.expect("it starts");
+    view.fails([1, 2], Failing::Passing);
+    seated(&app, [1, 2]).await;
+    view.copes();
+    view.fails([2], Failing::Passing);
+    passes(&clock, HOUR).await;
+    let lines = [said(1, "handled"), said(2, "failed_again")];
+    assert_eq!(put_back_by_age(&logged), lines);
+    app.shutdown(Duration::ZERO).await;
+}
+
+/// Why: the dead letters of a handler that is suspended for a week, or that the
+/// application no longer has, come due at every age. Nothing is done with them, and
+/// a line for each at each age, without end, would bury the log.
+#[tokio::test]
+async fn one_that_is_passed_over_writes_no_line_at_any_age() {
+    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+    let suspends = built(&store, &view, &clock).suspend_after(NonZeroU32::MIN);
+    let app = suspends.start().await.expect("starts");
+    view.fails([1, 2], Failing::Passing);
+    view.fails([3], Failing::Permanent);
+    seated(&app, [1, 2, 3]).await;
+    app.shutdown(Duration::ZERO).await;
+    let there = built(&store, &view, &clock);
+    let gone = App::builder(Arc::clone(&store), registry(), Arc::clone(&clock));
+    for (handler, built) in [("suspended", there), ("gone", gone)] {
+        let logged = Logged::new();
+        let built = built.spawn_on(Arc::new(Logging(logged.clone())));
+        let app = built.put_back_after(HOUR).start().await.expect("starts");
+        for _ in 0..3 {
+            passes(&clock, HOUR).await;
+        }
+        assert!(put_back_by_age(&logged).is_empty(), "{handler}");
+        assert_eq!(letters(&store).await, [1, 2, 3], "{handler}");
         app.shutdown(Duration::ZERO).await;
     }
 }
