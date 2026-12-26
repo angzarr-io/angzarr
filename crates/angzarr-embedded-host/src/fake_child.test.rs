@@ -18,6 +18,9 @@
 //!   code the router does not know, metadata `seat = 3`): a bug;
 //! - `...Die`: the process exits with code 7, mid-call;
 //! - `...Hang`: never answers;
+//! - `...Count`: decodes the snapshot it is handed, as an aggregate that
+//!   keeps its own state does, and answers one that it cannot decode as the
+//!   router does; else one event, [`counted`], of what it was handed;
 //! - anything else: one event, [`noted`], on the command's cover, rules
 //!   version `pid-<its pid>`.
 //!
@@ -930,9 +933,13 @@ impl CommandHandlerService for Fake {
         if type_url.ends_with("Die") {
             std::process::exit(7);
         }
+        let event = match type_url.ends_with("Count") {
+            true => count(&request.history.unwrap_or_default())?,
+            false => noted(next),
+        };
         Ok(Response::new(cpb::HandleResponse {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![noted(next)],
+                events: vec![event],
                 state: None,
             })),
             rules_version: rules_version(),
@@ -959,6 +966,18 @@ impl CommandHandlerService for Fake {
             rules_version: rules_version(),
         }))
     }
+}
+
+/// [`counted`] of the events of `history`, its snapshot decoded, if it has
+/// one, as the state this aggregate declares, a message.
+fn count(history: &pb::EventBook) -> Result<Any, Status> {
+    let snapshot = history.snapshot.as_ref();
+    if let Some(state) = snapshot.and_then(|snapshot| snapshot.state.as_ref()) {
+        let kind = angzarr_router::error::PayloadKind::Snapshot;
+        angzarr_router::decode_message::<pb::Sequence>(kind, state)
+            .map_err(|error| angzarr_proto_status::to_status(&error))?;
+    }
+    Ok(counted(history.pages.len(), snapshot.is_some()))
 }
 
 /// Appends `line` to the fake's call log, if it has one.
@@ -1067,6 +1086,12 @@ impl ProjectorService for Fake {
         }
         Ok(Response::new(cpb::ProjectResponse::default()))
     }
+}
+
+/// What a `...Count` answers, handed `events` events, and a snapshot or none.
+pub(crate) fn counted(events: usize, snapshot: bool) -> Any {
+    let told = format!("{events} events, a snapshot: {snapshot}");
+    packed(&noted(0).type_url, told.into_bytes())
 }
 
 /// The one event a command is answered with: `Noted`, its value the

@@ -14,7 +14,7 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandPage, ComponentDescriptor, Cover, EventPage, StateDescriptor, Uuid,
 };
-use angzarr_embedded::Settings;
+use angzarr_embedded::{log, Settings};
 use angzarr_embedded::{
     Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, Misconfigured, Recovery,
     Registry, Sampled, StreamRef, Timestamp,
@@ -197,6 +197,53 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
         written[0].meta.as_ref().map(|m| m.rules_version.as_str()),
         Some(rules_version.as_str())
     );
+    host.shutdown_blocking();
+}
+
+/// Why (C-1603; aggregates-design.md, "A snapshot"): a child decodes its state
+/// itself, so only it finds that a snapshot is damaged, and it answers so over
+/// the wire. Taken as its failure, that would refuse every command to the
+/// stream for ever.
+#[test]
+fn a_snapshot_the_child_cannot_decode_is_logged_and_the_events_decide() {
+    let host = host();
+    let mut registry = Registry::new();
+    host.register(&mut registry).unwrap();
+    let store = MemoryStore::new();
+    let kernel = Kernel::new(Settings::new(Arc::new(registry)));
+    let sent = async |n, command: &str| {
+        let book = send("player", n, any(&format!("/test.player.v1.{command}")));
+        let handled = kernel.handle_any(&store, book, &sampled(n)).await;
+        let handled = handled.expect("handled");
+        assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
+    };
+    block_on(sent(1, "SitDown"));
+    block_on(sent(2, "Bet"));
+    let descriptor = host.handler("player").unwrap().descriptor();
+    let snapshot = angzarr_embedded::v1::Snapshot {
+        sequence: Some(angzarr_embedded::v1::Sequence::at(0)),
+        state: Some(Any {
+            type_url: "/test.player.v1.State".to_string(),
+            value: b"\xff".to_vec().into(),
+        }),
+        rules_version: descriptor.rules_version.clone(),
+    };
+    let player = cover("player");
+    let stream = StreamRef::try_from(&player).unwrap();
+    block_on(angzarr_ports::contract::put_snapshot(
+        &store, stream, &snapshot,
+    ))
+    .unwrap();
+
+    let logged = angzarr_embedded::testing::Logged::new();
+    block_on(logged.during(sent(3, "Count")));
+    let written = pages(&store, &player);
+    let decided = crate::fake_child::counted(2, false);
+    assert_eq!(events(&written)[2], Some(decided), "every event, alone");
+    let lines = logged.of(log::STORE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let reason = Some("ANGZARR_REASON_PAYLOAD_UNDECODABLE");
+    assert_eq!(lines[0].field(log::REASON), reason);
     host.shutdown_blocking();
 }
 

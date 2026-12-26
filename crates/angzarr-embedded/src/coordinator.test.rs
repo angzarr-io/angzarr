@@ -1250,6 +1250,34 @@ mod snapshot {
         }
     }
 
+    /// Why (C-2258): a refused command loads the stream, and fills the state
+    /// cache, but writes nothing. What it keeps must say where the stored
+    /// snapshot is, or the next write counts from the stream's start, and each
+    /// refusal after a start brings a snapshot that is not due.
+    #[test]
+    fn a_refused_command_brings_the_next_snapshot_no_sooner() {
+        let store = MemoryStore::new();
+        let policy = crate::SnapshotPolicy::every(every(3));
+        let kept = written_under(&policy, &store, six_writes().into_iter().take(4));
+        assert_eq!(kept, [None, None, Some(2), Some(2)]);
+        // Started again: nothing of the stream is in its cache.
+        let settings = Settings::new(Arc::new(registry())).snapshot_policy(policy);
+        let kernel = crate::Kernel::new(settings.state_cache(crate::StateCache::new(64 * 1024)));
+        let stream = cover("account", 1);
+        let handled = |id: u128, cmd: AccountCmd| {
+            let book = command(stream.clone(), cmd.to_any()).id(id);
+            let sampled = at(20 + id as i64);
+            let answered = kernel.handle::<Account, _>(&store, book, &sampled);
+            answered.ready().expect("answered")
+        };
+        crate::toys::refused(handled(7, AccountCmd::Withdraw(1_000_000)));
+        for (id, snapshot) in [(8, 2), (9, 5)] {
+            crate::toys::accepted(handled(id, AccountCmd::Deposit(1)));
+            let kept = store.read_snapshot(sref(&stream)).ready().unwrap();
+            assert_eq!(kept.map(|s| s.plain_sequence()), Some(snapshot));
+        }
+    }
+
     /// An aggregate the policy names has its own frequency; the rest keep the
     /// policy's.
     #[test]
@@ -2183,7 +2211,39 @@ mod rules_version {
         assert_eq!((cents, logged.len()), (125, 0), "{logged:?}");
     }
 
-    /// A store that counts the snapshot reads made of it, and answers each
+    /// Why: only a snapshot that cannot be read is passed over. A store that is
+    /// away, or damaged beyond the snapshot, fails the command: its events are
+    /// no surer than its snapshot, and nobody would hear of the damage.
+    #[test]
+    fn a_store_that_fails_the_snapshots_read_fails_the_command() {
+        let cause = || angzarr_ports::Cause::new("test-failed", []);
+        let unwritable = crate::StoreError::unwritable(cause());
+        let away = crate::StoreError::transient(cause());
+        let damaged = crate::StoreError::Damaged { cause: cause() };
+        for fails in [away, unwritable, damaged] {
+            let mut store = CountsSnapshotReads::default();
+            let registry = Arc::new(crate::toys::registry());
+            crate::toys::opened(&store.store, &registry, 1, 100);
+            store.unreadable = Some(fails.clone());
+            let settings = Settings::new(registry).on_retryable(crate::toys::no_retries());
+            let kernel = crate::Kernel::new(settings);
+            let deposit = crate::Payload::to_any(&crate::toys::AccountCmd::Deposit(25));
+            let deposit = command(cover("account", 1), deposit).id(9);
+            let sampled = at(20);
+            let logged = crate::testing::Logged::new();
+            let answered = kernel.handle::<crate::toys::Account, _>(&store, deposit, &sampled);
+            let failed = logged.during(answered).ready().expect_err("fails");
+            let Failure::Kernel(crate::KernelError::Store(failed)) = failed else {
+                panic!("the store's: {failed:?}");
+            };
+            assert_eq!(failed, fails);
+            let held = pages(&store.store, &cover("account", 1)).len();
+            assert_eq!(held, 2, "nothing recorded: {fails:?}");
+            assert_eq!(logged.of(crate::log::STORE), [], "{fails:?}");
+        }
+    }
+
+    /// A store that counts the snapshot reads made of it, and fails each with
     /// `unreadable`, if it says so.
     #[derive(Default)]
     struct CountsSnapshotReads {
@@ -2317,5 +2377,276 @@ mod rules_version {
             .ready()
             .expect("its own state type");
         assert_eq!(pages(&store, &cover("order", 1)).len(), 1);
+    }
+}
+
+mod undecoded_by_the_logic {
+    //! A snapshot that the business logic decodes itself, and cannot: a
+    //! hand-written aggregate's here, as one of another process or another
+    //! language is (C-1603; aggregates-design.md, "A snapshot").
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::angzarr_router::cpb;
+    use crate::angzarr_router::error::{CodedError, PayloadKind};
+    use crate::angzarr_router::send::BoxFuture;
+    use crate::angzarr_router::Deadline;
+    use crate::toys::prelude::*;
+    use crate::toys::{at, command, cover, fact, Edit};
+    use crate::{Failure, Kernel, KernelError, Registry, Settings};
+    use angzarr_ports::faulty::{At, FaultyStore};
+    use angzarr_proto::v1 as pb;
+
+    const VERSION: &str = "1.4.2";
+    const STATE: &str = "io.angzarr.v1.Sequence";
+
+    /// What a delivery was made of: the snapshot's sequence, and the events'.
+    type Handed = (Option<u64>, Vec<u64>);
+
+    /// A hand-written aggregate, whose state is how many events it was built
+    /// from: it decodes a snapshot itself, and answers one that it cannot as
+    /// the router does. Bent, it answers so whatever it is handed.
+    #[derive(Clone, Default)]
+    struct Counts {
+        handed: Arc<Mutex<Vec<Handed>>>,
+        bent: bool,
+    }
+
+    impl Counts {
+        fn handed(&self) -> Vec<Handed> {
+            let handed = self.handed.lock();
+            handed.unwrap_or_else(PoisonError::into_inner).clone()
+        }
+
+        fn decide(&self, history: Option<&pb::EventBook>) -> Result<cpb::Accepted, CodedError> {
+            let history = history.cloned().unwrap_or_default();
+            let snapshot = history.snapshot.as_ref();
+            let events = history.pages.iter().map(|p| p.plain_sequence()).collect();
+            let handed = (snapshot.map(|s| s.plain_sequence()), events);
+            let mut all = self.handed.lock().unwrap_or_else(PoisonError::into_inner);
+            all.push(handed);
+            let undecodable = crate::Any {
+                type_url: format!("/{STATE}"),
+                value: b"\xff".to_vec().into(),
+            };
+            let state = snapshot.and_then(|s| s.state.as_ref());
+            let decoded = state.or(self.bent.then_some(&undecodable));
+            let decoded = decoded.map(|any| {
+                crate::angzarr_router::decode_message::<pb::Sequence>(PayloadKind::Snapshot, any)
+            });
+            let from = decoded.transpose()?.unwrap_or_default().sequence;
+            let counted = pb::Sequence::at(from + history.pages.len() as u64 + 1);
+            Ok(cpb::Accepted {
+                events: vec![crate::Any {
+                    type_url: "/orders.v1.ItemAdded".to_string(),
+                    value: Default::default(),
+                }],
+                state: Some(crate::Any {
+                    type_url: format!("/{STATE}"),
+                    value: prost::Message::encode_to_vec(&counted).into(),
+                }),
+            })
+        }
+    }
+
+    impl cpb::CommandHandlerService for Counts {
+        fn handle<'a>(
+            &'a self,
+            request: &'a cpb::HandleRequest,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+            let accepted = self.decide(request.history.as_ref());
+            Box::pin(std::future::ready(accepted.map(|accepted| {
+                cpb::HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
+                    rules_version: VERSION.to_string(),
+                }
+            })))
+        }
+
+        fn record<'a>(
+            &'a self,
+            request: &'a cpb::RecordRequest,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+            let accepted = self.decide(request.history.as_ref());
+            Box::pin(std::future::ready(accepted.map(|accepted| {
+                cpb::RecordResponse {
+                    accepted: Some(accepted),
+                    rules_version: VERSION.to_string(),
+                }
+            })))
+        }
+    }
+
+    fn registry(counts: &Counts) -> Arc<Registry> {
+        let added = &["orders.v1.ItemAdded"];
+        let kind = pb::component_descriptor::Kind::Aggregate(pb::AggregateDescriptor {
+            aggregate: "order".to_string(),
+            state: Some(pb::StateDescriptor {
+                type_name: STATE.to_string(),
+            }),
+            commands: vec![crate::toys::emitting("orders.v1.AddItem", added)],
+            facts: vec![crate::toys::recording("orders.v1.ItemReturned", added)],
+            ..Default::default()
+        });
+        let descriptor = pb::ComponentDescriptor {
+            name: "order".to_string(),
+            rules_version: VERSION.to_string(),
+            kind: Some(kind),
+        };
+        let mut registry = Registry::new();
+        let registered = registry.command_handler("order", counts.clone(), descriptor);
+        registered.expect("registers");
+        Arc::new(registry)
+    }
+
+    /// A kernel of `counts` alone, with a snapshot due after three events and
+    /// a state cache.
+    fn kernel(counts: &Counts) -> Kernel {
+        let three = std::num::NonZeroU64::new(3).unwrap();
+        let settings = Settings::new(registry(counts))
+            .on_retryable(crate::toys::no_retries())
+            .snapshot_policy(crate::SnapshotPolicy::every(three))
+            .state_cache(crate::StateCache::new(64 * 1024));
+        Kernel::new(settings)
+    }
+
+    fn sends(
+        kernel: &Kernel,
+        store: &FaultyStore<MemoryStore>,
+        id: u128,
+    ) -> Result<(), Failure<std::convert::Infallible>> {
+        let payload = crate::Any {
+            type_url: "/orders.v1.AddItem".to_string(),
+            value: Default::default(),
+        };
+        let book = command(cover("order", 1), payload).id(id);
+        let sampled = at(10 + id as i64);
+        let answered = kernel.handle_any(store, book, &sampled).ready();
+        answered.map(|answer| drop(crate::toys::accepted(answer)))
+    }
+
+    /// Order 1 of three events, and a snapshot of it at 1 that is no message.
+    fn undecodable() -> FaultyStore<MemoryStore> {
+        let store = FaultyStore::new(MemoryStore::new());
+        let before = Kernel::new(Settings::new(registry(&Counts::default())));
+        for id in 1..=3 {
+            sends(&before, &store, id).expect("accepted");
+        }
+        let snapshot = pb::Snapshot {
+            sequence: Some(pb::Sequence::at(1)),
+            state: Some(crate::Any {
+                type_url: format!("/{STATE}"),
+                value: b"\xff".to_vec().into(),
+            }),
+            rules_version: VERSION.to_string(),
+        };
+        let order = cover("order", 1);
+        let put = angzarr_ports::contract::put_snapshot(store.inner(), sref(&order), &snapshot);
+        put.ready().unwrap();
+        store
+    }
+
+    /// One line, naming order 1 and why its snapshot could not be read.
+    #[track_caller]
+    fn tells_unread(logged: &crate::testing::Logged) {
+        let lines = logged.of(crate::log::STORE);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let field = |name| lines[0].field(name).unwrap_or_default();
+        let named = crate::error::cover_text(&cover("order", 1));
+        assert_eq!(field(crate::log::STREAM), named);
+        let undecodable = "ANGZARR_REASON_PAYLOAD_UNDECODABLE";
+        assert_eq!(field(crate::log::REASON), undecodable);
+    }
+
+    /// The sequence of order 1's stored snapshot.
+    fn snapshot(store: &FaultyStore<MemoryStore>) -> Option<u64> {
+        let order = cover("order", 1);
+        let kept = store.inner().read_snapshot(sref(&order)).ready();
+        kept.unwrap().map(|s| s.plain_sequence())
+    }
+
+    /// Why (C-1603): answered as the logic's failure, a snapshot that it cannot
+    /// decode would refuse every message to its stream for ever, though the
+    /// events that made it are all there. The new snapshot that comes due ends
+    /// it: the next command is handed that one, and nothing is logged.
+    #[test]
+    fn it_is_logged_and_the_events_decide_a_command_and_a_fact() {
+        for recorded in [false, true] {
+            let store = undecodable();
+            let counts = Counts::default();
+            let kernel = kernel(&counts);
+            let logged = crate::testing::Logged::new();
+            let answered = async {
+                if !recorded {
+                    return sends(&kernel, &store, 4).expect("accepted");
+                }
+                let returned = crate::Any {
+                    type_url: "/orders.v1.ItemReturned".to_string(),
+                    value: Default::default(),
+                };
+                let book = fact(cover("order", 1), returned, "return-1");
+                let answered = kernel.record_any(&store, book, &at(20)).await;
+                drop(answered.expect("recorded"));
+            };
+            logged.during(answered).ready();
+            let first = [(Some(1), vec![2]), (None, vec![0, 1, 2])];
+            assert_eq!(counts.handed(), first, "a fact: {recorded}");
+            tells_unread(&logged);
+            assert_eq!(pages(&store, &cover("order", 1)).len(), 4);
+            assert_eq!(snapshot(&store), Some(3), "a new one was due");
+
+            let after = async { sends(&kernel, &store, 5).expect("accepted") };
+            logged.during(after).ready();
+            assert_eq!(counts.handed()[2..], [(Some(3), vec![])]);
+            assert_eq!(logged.of(crate::log::STORE).len(), 1, "no more is said");
+        }
+    }
+
+    /// Why: without a snapshot the answer has another cause, the logic's own,
+    /// and nothing is left to read in its place: asked again it would go on for
+    /// ever.
+    #[test]
+    fn the_same_answer_without_a_snapshot_fails_the_command() {
+        let bent = Counts {
+            bent: true,
+            ..Counts::default()
+        };
+        for (store, asked) in [
+            (
+                undecodable(),
+                vec![(Some(1), vec![2]), (None, vec![0, 1, 2])],
+            ),
+            (FaultyStore::new(MemoryStore::new()), vec![(None, vec![])]),
+        ] {
+            let before = pages(&store, &cover("order", 1)).len();
+            bent.handed.lock().unwrap().clear();
+            let failed = sends(&kernel(&bent), &store, 4).expect_err("fails");
+            let Failure::Kernel(KernelError::Router(coded)) = failed else {
+                panic!("the logic's: {failed:?}");
+            };
+            assert_eq!(coded.key, "ANGZARR_REASON_PAYLOAD_UNDECODABLE");
+            assert_eq!(bent.handed(), asked);
+            assert_eq!(pages(&store, &cover("order", 1)).len(), before);
+        }
+    }
+
+    /// Why: the same command may land from another process between the two
+    /// readings. Decided on what the second one finds, it would be recorded
+    /// twice; held to the head that it was looked up at, its write loses the
+    /// race, and the run after it finds the command.
+    #[test]
+    fn a_command_that_lands_elsewhere_meanwhile_is_recorded_once() {
+        let store = undecodable();
+        let counts = Counts::default();
+        let elsewhere = kernel(&Counts::default());
+        store.before_nth(At::Read, 2, move |store| {
+            let store = FaultyStore::new(store.clone());
+            sends(&elsewhere, &store, 4).expect("another process's");
+        });
+        sends(&kernel(&counts), &store, 4).expect("accepted");
+        let handed = counts.handed();
+        assert_eq!(handed[1], (None, vec![0, 1, 2]), "{handed:?}");
+        assert_eq!(pages(&store, &cover("order", 1)).len(), 4);
     }
 }
