@@ -2861,6 +2861,48 @@ fn every_change_token_is_a_send_future() {
 
 // ------------------------------------------------- round trips
 
+/// Why (STORE-FORMAT-001, C-1810): a newer release may bring a file to its
+/// own form while this one has it open, by a migration or by a first write in
+/// a newer wire package. A write in the old form after that would be misread,
+/// so nothing is written, whatever the write.
+#[tokio::test]
+async fn a_store_that_a_newer_release_updated_is_not_written() {
+    let places = Places::default();
+    for updated in [
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9999, 'from a newer build', TRUE, x'00', 0)",
+        "UPDATE wire_stamp SET newest = newest + 1",
+    ] {
+        let path = places.next();
+        let store = open(&path).await.unwrap();
+        append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+        tamper(&path, updated).await;
+        let mark = Mark {
+            stream: stream(1),
+            expected: 0,
+            next: 1,
+        };
+        let refused = [
+            append(&store, stream(1), 1, &[page(1, 2)]).await.err(),
+            store.write(Write::marks("view", &[mark])).await.err(),
+            store.probe().await.err(),
+        ];
+        let codes = refused.each_ref().map(|e| e.as_ref().map(StoreError::code));
+        assert_eq!(
+            codes,
+            [Some("ANGZARR_REASON_STORE_FORMAT_CHANGED"); 3],
+            "{updated}"
+        );
+        assert_eq!(store.head(stream(1)).await.unwrap().next_sequence, 1);
+        let view = PositionKey {
+            handler: "view",
+            stream: stream(1),
+        };
+        assert_eq!(store.position(view).await, Ok(0));
+        store.close().await.unwrap();
+    }
+}
+
 /// Every statement a handle sends is counted, `BEGIN` and `COMMIT`
 /// included: a write of one event to a stream is four (`BEGIN`, its head,
 /// the insert, `COMMIT`); a read of it from 0 is one. There is no

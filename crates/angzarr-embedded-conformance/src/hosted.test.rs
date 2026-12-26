@@ -47,8 +47,8 @@ use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
-    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1475#1", "C-1504", "C-1541#1", "C-2101",
-    "C-2102", "C-2103#1", "C-2104", "C-2106", "C-2251", "C-2252",
+    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1475#1", "C-1504", "C-1541#1", "C-1810",
+    "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2106", "C-2251", "C-2252",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -205,6 +205,20 @@ impl Hosted {
             begun.expect("no other write runs");
             writer
         }));
+    }
+
+    /// A newer release opens the file, which brings it up to date, and closes
+    /// it again.
+    pub(crate) fn updated_by_a_newer_release(&self) {
+        let options = SqliteConnectOptions::new().filename(&self.file);
+        self.outside.block_on(async {
+            let mut newer = options.connect().await.expect("the file opens");
+            let update = "INSERT INTO _sqlx_migrations \
+                 (version, description, success, checksum, execution_time) \
+                 VALUES (9999, 'of a newer release', TRUE, x'00', 0)";
+            let updated = sqlx::query(update).execute(&mut newer).await;
+            updated.expect("the update is recorded");
+        });
     }
 
     /// From here on nothing of the App goes on by itself, as at a crash: a

@@ -742,7 +742,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1194", PENDING_STORE_REASONS),
     ("C-1808", PENDING_STORE_REASONS),
     ("C-1809", PENDING_STORE_REASONS),
-    ("C-1810", PENDING_STORE_REASONS),
 ];
 
 /// The coordinator-contract tier's tags, of the four kinds.

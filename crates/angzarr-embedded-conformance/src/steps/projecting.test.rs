@@ -157,7 +157,7 @@ impl Projecting {
     }
 
     /// Its pace on `stream`, if it takes any time over it.
-    fn pace(&self, stream: &Cover) -> Option<Pace> {
+    pub(crate) fn pace(&self, stream: &Cover) -> Option<Pace> {
         (self.paces.lock().unwrap().iter())
             .find(|(of, _)| of.as_ref().is_none_or(|of| of == stream))
             .map(|(_, pace)| pace.clone())

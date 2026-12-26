@@ -231,6 +231,56 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
+        r"^an application running on a store, and a newer release that has since brought that store up to date$",
+        |w, _| Box::pin(async move { updated_while_a_projector_works(w).await }),
+    ),
+    when(
+        r"^a client sends the application a command that records an event$",
+        |w, _| {
+            Box::pin(async move {
+                let cover = w.cover("order", "order-2");
+                let book = w.command(&cover, "RecordOrderPlaced");
+                w.handle(book).await;
+            })
+        },
+    ),
+    when(
+        r"^a projector of the application has handled an event$",
+        |w, _| {
+            let projector = inline_named(w, VIEW).expect("a projector");
+            projector
+                .pace(&w.cover("order", "order-1"))
+                .expect("it hangs")
+                .open();
+            done()
+        },
+    ),
+    then(r"^nothing of it is saved$", |w, _| {
+        let conditions = w.started().conditions();
+        until("the platform is told", || {
+            !conditions.readiness().conditions.is_empty()
+        });
+        assert_eq!(w.pages(&w.cover("order", "order-2")), []);
+        assert_eq!(w.position(VIEW, &w.cover("order", "order-1")), 0);
+        assert_eq!(w.letters(), []);
+        done()
+    }),
+    then(
+        r"^the application stops, and its platform is told (\w+), and that it must be restarted, with a release that knows the new format$",
+        |w, c| {
+            let conditions = w.started().conditions();
+            assert!(!conditions.statuses().liveness, "it asks for a restart");
+            let told = conditions.readiness().failures;
+            let why = told.iter().filter_map(|failure| failure.cause.as_ref());
+            assert_eq!(why.map(|why| &*why.code).collect::<Vec<_>>(), [c.text(0)]);
+            if let Some((_, answer)) = w.handled.get(1) {
+                assert!(answer.is_err(), "{answer:?}");
+                assert_eq!(w.answer().reason(), Some(c.text(0)));
+            }
+            done()
+        },
+    ),
+    given(
         r#"^a projector "(\w+)" of aggregate "([\w-]+)", which handled an event of order "order-1" that could not be saved as handled, the store's disk being full$"#,
         |w, c| Box::pin(async move { handled_not_saved(w, c.text(0), c.text(1)).await }),
     ),
@@ -371,6 +421,24 @@ async fn handled_not_saved(w: &mut Coordinator, name: &str, source: &str) {
     });
     assert_eq!(of_order(w, "order-1", &projector.projected).len(), 1);
     assert_eq!(w.position(name, &w.cover("order", "order-1")), 0);
+}
+
+/// The projector of an application whose store a newer release updates.
+const VIEW: &str = "OrderSummary";
+
+/// Order "order-1" records an event, which a projector is at when a newer
+/// release updates the store.
+async fn updated_while_a_projector_works(w: &mut Coordinator) {
+    w.business("order").sent("RecordOrderPlaced");
+    let projector = run_inline(w, VIEW, "order");
+    projector.paced(None, Pace::hangs());
+    let projector = projector.clone();
+    w.hosted().settles = false;
+    records_each(w, &[("order-1", "RecordOrderPlaced")]).await;
+    until("the projector is at the event", || {
+        locked(&projector.handed).len() == 1
+    });
+    w.hosted().updated_by_a_newer_release();
 }
 
 /// The buy-in records `event`, its hold is refused and the callback's fact
