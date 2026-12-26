@@ -1,7 +1,7 @@
 //! The adapter's own parts of migrating: sqlx's ledger's time read back,
 //! a backup's name, and a backup that fails leaving nothing.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::{backup_path, installed_on, utc_stamp, vacuum_into, Made};
@@ -1006,11 +1006,10 @@ async fn left_by_an_open_dropped_after(
     path: &std::path::Path,
     polls: usize,
 ) -> Option<(u64, usize)> {
-    use sqlx::Connection;
     use std::future::Future as _;
     use std::task::Poll;
     let settings = crate::test_database::settings();
-    let fs = Arc::downgrade(&settings.backer.as_ref().unwrap().fs);
+    let fs = backs_up_on(&settings);
     let mut open = Box::pin(crate::connect::to_write(path, &settings));
     let mut polled = 0;
     let opened = std::future::poll_fn(|cx| {
@@ -1027,6 +1026,18 @@ async fn left_by_an_open_dropped_after(
     }
     drop(open);
     drop(settings);
+    Some(left_beside(path, fs).await)
+}
+
+/// The filesystem that `settings` back a store up on, not held.
+fn backs_up_on(settings: &crate::connect::Settings) -> Weak<dyn Fs> {
+    Arc::downgrade(&settings.backer.as_ref().unwrap().fs)
+}
+
+/// The level that the store at `path` is at, and how many backups are beside it,
+/// once the open that was dropped, which backs up on `fs`, is done with both.
+async fn left_beside(path: &std::path::Path, fs: Weak<dyn Fs>) -> (u64, usize) {
+    use sqlx::Connection;
     // SQLite's threads end what they were sent, and hold the filesystem while
     // a backup is theirs to remove.
     let ended = async {
@@ -1044,7 +1055,7 @@ async fn left_by_an_open_dropped_after(
     conn.close().await.unwrap();
     let left = directory_of(path);
     let backups = left.keys().filter(|name| name.contains(".pre-12-"));
-    Some((ledger.last().unwrap().version, backups.count()))
+    (ledger.last().unwrap().version, backups.count())
 }
 
 /// A connection to the database at `path`.
@@ -1058,13 +1069,13 @@ async fn connected(path: &std::path::Path) -> sqlx::SqliteConnection {
 /// a platform that starts it again and again would fill the disk with a whole
 /// copy at each start. Dropped at each of its waits in turn, SQLite's thread in
 /// the middle of what it was sent: a store that is as it was has no copy beside
-/// it, and one whose migrations were committed has its one.
+/// it.
 #[tokio::test]
 async fn an_open_that_is_dropped_leaves_no_backup_that_nothing_needs() {
     use sqlx::Connection;
     let mut path = database();
     shipped_to(&path, 12).await.close().await.unwrap();
-    let (mut as_it_was, mut migrated) = (0, 0);
+    let mut as_it_was = 0;
     for polls in 1.. {
         match left_by_an_open_dropped_after(&path, polls).await {
             None => break,
@@ -1072,13 +1083,50 @@ async fn an_open_that_is_dropped_leaves_no_backup_that_nothing_needs() {
                 assert_eq!(backups, 0, "dropped after {polls} polls");
                 as_it_was += 1;
             }
+            // As the next test has it.
             Some((level, backups)) => {
                 assert_eq!(backups, 1, "at {level}, dropped after {polls} polls");
-                migrated += 1;
                 path = database();
                 shipped_to(&path, 12).await.close().await.unwrap();
             }
         }
     }
-    assert!(as_it_was > 0 && migrated > 0, "{as_it_was}, {migrated}");
+    assert!(as_it_was > 0, "dropped before its commit");
+}
+
+/// Why (STORE-OPEN-002): SQLite ends a commit that it was sent, though the open
+/// that sent it is dropped. The copy is then the only one of the store as it was.
+/// The commit is held by a reader of a store in no WAL, and is known to have
+/// begun by nobody else being let in.
+#[tokio::test]
+async fn an_open_that_is_dropped_in_its_commit_leaves_the_backup() {
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 12).await;
+    let journal = "PRAGMA journal_mode = DELETE";
+    sqlx::query(journal).execute(&mut conn).await.unwrap();
+    let mut reader = conn.begin().await.unwrap();
+    super::ledger(&mut reader).await.unwrap();
+    let settings = crate::connect::Settings {
+        busy_timeout: Duration::from_secs(10),
+        ..crate::test_database::settings()
+    };
+    let fs = backs_up_on(&settings);
+    let opened = path.to_path_buf();
+    let open =
+        tokio::spawn(async move { crate::connect::to_write(&opened, &settings).await.map(drop) });
+    let mut other = connected(&path).await;
+    let at_once = "PRAGMA busy_timeout = 0";
+    sqlx::query(at_once).execute(&mut other).await.unwrap();
+    while super::ledger(&mut other).await.is_ok() {
+        assert!(!open.is_finished(), "the reader holds its commit up");
+        tokio::task::yield_now().await;
+    }
+    open.abort();
+    assert!(open.await.unwrap_err().is_cancelled());
+    other.close().await.unwrap();
+    reader.rollback().await.unwrap();
+    conn.close().await.unwrap();
+    let latest = PINNED.len() as u64;
+    assert_eq!(left_beside(&path, fs).await, (latest, 1));
 }
