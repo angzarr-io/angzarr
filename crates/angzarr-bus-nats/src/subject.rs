@@ -16,6 +16,8 @@
 
 use angzarr_proto::v1::{Cover, Uuid};
 
+use crate::error::CallError;
+
 /// `stream`'s subject under `prefix`.
 pub(crate) fn of(prefix: &str, stream: &Cover) -> String {
     let edition = stream.edition.as_deref().map_or(ABSENT.to_string(), text);
@@ -46,9 +48,35 @@ pub(crate) fn of_calls(prefix: &str, stream: &Cover) -> String {
     format!("{}.*", of(prefix, stream))
 }
 
+/// Whether `subject` is one of those under `prefix`.
+pub(crate) fn is_under(prefix: &str, subject: &str) -> bool {
+    let rest = subject.strip_prefix(prefix);
+    rest.is_some_and(|rest| rest.starts_with('.'))
+}
+
 /// The name in its service of the call whose gRPC path is `path`.
 pub(crate) fn call(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The longest subject of the command bus, in bytes. A nats-server closes the
+/// connection of a client whose protocol line is longer than its
+/// `max_control_line`, 4096 unless its host sets it (NATS's documentation of the
+/// server's configuration, "Limits"), and does not tell its clients how long
+/// that is. 256 of them are kept for what is on a question's line beside its
+/// subject: the reply subject, which is the connection's inbox prefix and two
+/// ids of the client's, and the two sizes.
+pub(crate) const LONGEST: usize = 4096 - 256;
+
+/// `subject`, unless the server would not take it.
+pub(crate) fn taken(subject: String) -> Result<String, CallError> {
+    match subject.len() <= LONGEST {
+        true => Ok(subject),
+        false => Err(CallError::SubjectTooLong {
+            size: subject.len(),
+            limit: LONGEST,
+        }),
+    }
 }
 
 /// The stream `subject` names under `prefix`; `None` for a subject this

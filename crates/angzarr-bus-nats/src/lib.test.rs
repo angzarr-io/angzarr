@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use crate::error::CallError;
+
 use super::{NatsError, Settings, EN_US};
 
 /// Why: the stream is a live feed, not the log (a handler reads what
@@ -70,8 +72,21 @@ fn every_error_has_its_message() {
         NatsError::Misaddressed { subject: text() },
         NatsError::Stranger { subject: text() },
     ];
+    let told = [
+        CallError::AnswerTooLarge {
+            subject: text(),
+            size: 2,
+            limit: 1,
+        },
+        CallError::SubjectTooLong { size: 2, limit: 1 },
+        CallError::BadSubject {
+            subject: text(),
+            ext_err_txt: text(),
+        },
+    ];
     let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> = (errors.into_iter())
         .map(|error| Box::new(error) as Box<dyn coded_diagnostic::Diagnostic>)
+        .chain((told.into_iter()).map(|error| Box::new(error) as Box<_>))
         .collect();
     let (name, catalog) = EN_US;
     assert_eq!(

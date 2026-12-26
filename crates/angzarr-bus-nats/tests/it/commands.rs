@@ -8,17 +8,19 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_bus_nats::{CommandReceiver, CommandSender, NatsTransport, Settings};
+use angzarr_bus_nats::{CommandReceiver, CommandSender, NatsError, NatsTransport, Settings};
 use angzarr_ports::time::Inert;
 use angzarr_ports::BoxFuture;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{
-    command_page, event_page, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
-    EventPage, FactPage, ReferenceBook, Sequence,
+    command_page, event_page, handler_result, AlreadyHandled, CommandBook, CommandPage, Cover,
+    DeliveryOutcome, Diagnostic, EventBook, EventPage, FactPage, HandlerAnswer, HandlerResult,
+    ReferenceBook, Sequence,
 };
 use angzarr_proto::{payload, Any, CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
@@ -26,7 +28,9 @@ use angzarr_proto_transport_distributed::v1::{
     CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
 use async_nats::{Client, ConnectOptions};
-use futures_util::StreamExt as _;
+use futures_util::{FutureExt as _, StreamExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::JoinHandle;
 
@@ -46,11 +50,15 @@ enum Does {
     /// Accepts, once a permit is there.
     Waits(Arc<Semaphore>),
     Panics,
+    /// Accepts, and its handlers made this of it.
+    Results(Vec<HandlerResult>),
 }
 
 /// A coordinator: it keeps the root of every message it was given.
 struct Desk {
     given: watch::Sender<Vec<u8>>,
+    /// The time that each command came with.
+    left: Mutex<Vec<Option<Duration>>>,
     does: Mutex<HashMap<u8, Does>>,
 }
 
@@ -89,6 +97,7 @@ impl Desk {
     fn new() -> Arc<Desk> {
         Arc::new(Desk {
             given: watch::channel(Vec::new()).0,
+            left: Mutex::default(),
             does: Mutex::default(),
         })
     }
@@ -115,7 +124,7 @@ impl Desk {
         let waits = {
             let does = self.does.lock().unwrap_or_else(PoisonError::into_inner);
             match does.get(&root) {
-                None => None,
+                None | Some(Does::Results(_)) => None,
                 Some(Does::Answers(answer)) => return Ok(answer.clone()),
                 Some(Does::Fails(error)) => return Err(error.clone()),
                 Some(Does::Panics) => panic!("the desk's fault"),
@@ -129,6 +138,17 @@ impl Desk {
         Ok(command_result::Answer::Accepted(accepted))
     }
 
+    /// What the handlers named made of what was recorded for `cover`.
+    fn results(&self, cover: Option<&Cover>, handlers: &[String]) -> Vec<HandlerResult> {
+        let root = cover.and_then(|cover| cover.root.as_ref());
+        let root = root.expect("a root").value[0];
+        let does = self.does.lock().unwrap_or_else(PoisonError::into_inner);
+        match does.get(&root) {
+            Some(Does::Results(results)) => results.clone(),
+            _ => handlers.iter().map(|handler| result(handler)).collect(),
+        }
+    }
+
     async fn records(&self, cover: Option<&Cover>) -> Result<Accepted, CodedError> {
         match self.decides(cover).await? {
             command_result::Answer::Accepted(accepted) => Ok(accepted),
@@ -139,7 +159,13 @@ impl Desk {
 
 /// `accepted`, as one that was waited for: its handlers' names in the results.
 fn synced(accepted: Accepted, handlers: &[String]) -> AcceptedSync {
-    let results = handlers.iter().map(|handler| result(handler)).collect();
+    waited_for(
+        accepted,
+        handlers.iter().map(|handler| result(handler)).collect(),
+    )
+}
+
+fn waited_for(accepted: Accepted, results: Vec<HandlerResult>) -> AcceptedSync {
     AcceptedSync {
         events: accepted.events,
         delivery: accepted.delivery,
@@ -147,8 +173,8 @@ fn synced(accepted: Accepted, handlers: &[String]) -> AcceptedSync {
     }
 }
 
-fn result(handler: &str) -> angzarr_proto::v1::HandlerResult {
-    angzarr_proto::v1::HandlerResult {
+fn result(handler: &str) -> HandlerResult {
+    HandlerResult {
         handler: handler.to_string(),
         ..Default::default()
     }
@@ -158,8 +184,10 @@ impl CommandHandlerCoordinatorService for Desk {
     fn handle<'a>(
         &'a self,
         book: &'a CommandBook,
-        _: Deadline,
+        deadline: Deadline,
     ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        left.push(deadline.span());
         Box::pin(async move {
             let answer = Some(self.decides(book.cover.as_ref()).await?);
             Ok(CommandResult { answer })
@@ -175,7 +203,8 @@ impl CommandHandlerCoordinatorService for Desk {
             let book = request.command.as_ref().expect("a command");
             let answer = match self.decides(book.cover.as_ref()).await? {
                 command_result::Answer::Accepted(accepted) => {
-                    command_sync_result::Answer::Accepted(synced(accepted, &request.handlers))
+                    let results = self.results(book.cover.as_ref(), &request.handlers);
+                    command_sync_result::Answer::Accepted(waited_for(accepted, results))
                 }
                 command_result::Answer::Refused(why) => command_sync_result::Answer::Refused(why),
             };
@@ -201,7 +230,8 @@ impl CommandHandlerCoordinatorService for Desk {
         Box::pin(async move {
             let book = request.fact.as_ref().expect("a fact");
             let accepted = self.records(book.cover.as_ref()).await?;
-            Ok(synced(accepted, &request.handlers))
+            let results = self.results(book.cover.as_ref(), &request.handlers);
+            Ok(waited_for(accepted, results))
         })
     }
 }
@@ -473,21 +503,231 @@ async fn an_answer_larger_than_the_server_takes_comes_without_its_events() {
     assert_eq!(answered, Ok(synced(short, &named)));
 }
 
+/// What is told of a command of `root` whose handlers were waited for, and of a
+/// fact.
+async fn told_of(sender: &CommandSender, root: u8) -> AcceptedSync {
+    let request = HandleSyncRequest {
+        command: Some(command(root)),
+        handlers: Vec::new(),
+    };
+    let answered = soon(sender.handle_sync(&request, Deadline::NONE)).await;
+    let accepted = match answered.expect("it is recorded").answer {
+        Some(command_sync_result::Answer::Accepted(accepted)) => accepted,
+        other => panic!("accepted: {other:?}"),
+    };
+    let request = RecordSyncRequest {
+        fact: Some(fact(root)),
+        handlers: Vec::new(),
+    };
+    let recorded = soon(sender.record_sync(&request, Deadline::NONE)).await;
+    assert_eq!(recorded, Ok(accepted.clone()), "a fact as a command");
+    accepted
+}
+
+/// Why (C-2300): what handlers made of a command can be larger than all that was
+/// recorded. An error in its place would say that a recorded command failed for
+/// good. Who handled it and how that went is what its sender waited for, so that
+/// stays while it fits.
+#[tokio::test]
+async fn a_recorded_call_is_answered_as_accepted_however_large_its_handlers_results() {
+    let server = NatsServer::set_to(&format!("max_payload: {LIMIT}\n"));
+    let client = client(&server).await;
+    let service = Desk::new();
+    let made = |handler: &str, outcome| HandlerResult {
+        outcome: Some(outcome),
+        ..result(handler)
+    };
+    let answered = |state, already_done| {
+        handler_result::Outcome::Answered(HandlerAnswer {
+            state,
+            already_done,
+            ..HandlerAnswer::default()
+        })
+    };
+    let handled_before = handler_result::Outcome::AlreadyHandled(AlreadyHandled::default());
+    let failed = |args: &[(&str, String)]| {
+        let args = args
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()));
+        handler_result::Outcome::Failed(Diagnostic::with_text_args("desk-lamp", args))
+    };
+    let entry = any("/desk.Entry", vec![1; LIMIT]);
+    let results = |state, args: &[(&str, String)]| {
+        vec![
+            made("projector-desk", answered(state, true)),
+            made("projector-lamp", handled_before.clone()),
+            made("projector-door", failed(args)),
+        ]
+    };
+    let whole = results(Some(entry), &[("why", "it is dark".to_string())]);
+    service.on(1, Does::Results(whole));
+    let many = (0..LIMIT).map(|n| result(&format!("projector-{n}")));
+    service.on(2, Does::Results(many.collect()));
+    let _serving = served(&client, &service).await;
+    let sender = sender(&client);
+
+    let short = Accepted {
+        events: None,
+        ..recorded(&desk(1), Any::default())
+    };
+    let told = told_of(&sender, 1).await;
+    assert_eq!(told, waited_for(short.clone(), results(None, &[])));
+    let told = told_of(&sender, 2).await;
+    assert_eq!(told, waited_for(short, Vec::new()));
+    assert_eq!(service.given(), [1, 1, 2, 2]);
+}
+
 /// Why: a refusal recorded nothing, so there is nothing to say in its place. Its
-/// sender is told why it is not told, not left to wait.
+/// sender is told why it is not told, not left to wait, and not that its command
+/// was never sent. This one is too large by its headers alone: the size named is
+/// the one that the server would have counted.
 #[tokio::test]
 async fn a_refusal_larger_than_the_server_takes_is_an_error_that_says_so() {
     let server = NatsServer::set_to(&format!("max_payload: {LIMIT}\n"));
     let client = client(&server).await;
     let service = Desk::new();
-    let refusal = any("/desk.Closed", vec![1; LIMIT]);
-    service.on(1, Does::Answers(command_result::Answer::Refused(refusal)));
+    let refused = |bytes| command_result::Answer::Refused(any("/desk.Closed", vec![1; bytes]));
+    let size = |answer| {
+        let answer = Some(answer);
+        prost::Message::encoded_len(&CommandResult { answer })
+    };
+    let bytes = (0..LIMIT).find(|bytes| size(refused(*bytes)) == LIMIT);
+    service.on(
+        1,
+        Does::Answers(refused(bytes.expect("as large as the limit"))),
+    );
     let _serving = served(&client, &service).await;
 
     let error = handled(&sender(&client), &command(1)).await.unwrap_err();
     assert_eq!(error.code, Code::OutOfRange);
-    assert_eq!(error.key, "angzarr-bus-nats-too-large");
-    assert_eq!(arg(&error, "limit"), LIMIT.to_string());
+    assert_eq!(error.key, "angzarr-bus-nats-answer-too-large");
+    assert_eq!(arg(&error, "answer_limit"), LIMIT.to_string());
+    let size: usize = arg(&error, "answer_size").parse().expect("a number");
+    assert!(size > LIMIT, "{size}");
+}
+
+/// Why: an error says whether its caller may try again. One that is itself too
+/// large must still say that, and must never be silence, which its caller would
+/// wait out.
+#[tokio::test]
+async fn an_error_larger_than_the_server_takes_keeps_its_status() {
+    for limit in [LIMIT, 256] {
+        let server = NatsServer::set_to(&format!("max_payload: {limit}\n"));
+        let client = client(&server).await;
+        let service = Desk::new();
+        let args = [("why".to_string(), "x".repeat(50_000))];
+        let error = CodedError::new(Code::Aborted, "desk-moved", args);
+        service.on(1, Does::Fails(error));
+        let _serving = served(&client, &service).await;
+        let small = CommandBook {
+            page: None,
+            ..command(1)
+        };
+        let error = handled(&sender(&client), &small).await.unwrap_err();
+        assert_eq!(error.code, Code::Aborted, "{error:?}");
+        if limit == LIMIT {
+            assert_eq!(error.key, "angzarr-bus-nats-answer-too-large");
+        }
+    }
+}
+
+/// Why: the server closes the connection of a client whose line is too long for
+/// it, and every call on that connection with it, again at each try. A name that
+/// makes one is its sender's mistake, told to it alone. The longest name that is
+/// sent must be taken by the server.
+#[tokio::test]
+async fn a_name_too_long_for_the_server_is_refused_and_not_sent() {
+    let server = NatsServer::start();
+    let client = client(&server).await;
+    let service = Desk::new();
+    let _serving = served(&client, &service).await;
+    let sender = sender(&client);
+    let named = |length| {
+        let mut book = command(1);
+        let cover = book.cover.as_mut().expect("a stream");
+        cover.edition = Some("e".repeat(length));
+        book
+    };
+    let mut sent = 0;
+    let error = loop {
+        // The first is short, and each is longer by one until one is refused.
+        match handled(&sender, &named(3600 + sent)).await {
+            Ok(_) => sent += 1,
+            Err(error) => break error,
+        }
+        assert!(sent < 1000, "one is refused");
+    };
+    assert!(sent > 0);
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert_eq!(error.key, "angzarr-bus-nats-subject-too-long");
+    assert_eq!(service.given().len(), sent);
+    let connects = client.statistics().connects.load(Ordering::SeqCst);
+    assert_eq!(connects, 1, "the connection was never cut");
+
+    let receiver = CommandReceiver::new(client.clone(), Arc::clone(&service));
+    let long = named(5000).cover.expect("a stream");
+    let refused = receiver.stream(&long).await.err();
+    assert!(
+        matches!(refused, Some(NatsError::Listen { .. })),
+        "{refused:?}"
+    );
+    let refused = receiver.aggregate(&"a".repeat(5000)).await.err();
+    assert!(
+        matches!(refused, Some(NatsError::Listen { .. })),
+        "{refused:?}"
+    );
+}
+
+/// Why: a prefix that is no subject's never works. Its sender told that the
+/// coordinator is away would try for ever.
+#[tokio::test]
+async fn a_prefix_that_no_subject_has_is_an_error_that_is_not_tried_again() {
+    let server = NatsServer::start();
+    let sender = sender(&client(&server).await).prefix("a b");
+    let error = handled(&sender, &command(1)).await.unwrap_err();
+    assert_eq!(error.code, Code::Internal);
+    assert_eq!(error.key, "angzarr-bus-nats-bad-subject");
+}
+
+/// Why: a coordinator that does not know when its caller gives up goes on for
+/// nobody, and keeps its place among those under way. It is told what a gRPC
+/// call tells it, and nothing where there is no deadline.
+#[tokio::test]
+async fn the_time_that_a_caller_has_left_comes_with_its_question() {
+    let server = NatsServer::start();
+    let client = client(&server).await;
+    let service = Desk::new();
+    let _serving = served(&client, &service).await;
+    let sender = sender(&client);
+    accepted(&sender, 1).await;
+    let left = Duration::from_secs(90);
+    // The sender's time passes at once: only the question is of interest.
+    let _given_up = soon(sender.handle(&command(2), Deadline::within(left))).await;
+    service.is_given(2).await;
+    assert_eq!(*service.left.lock().expect("the desk"), [None, Some(left)]);
+}
+
+/// Why: a receiver may publish where its senders may not. A message whose reply
+/// subject is on the command bus would have it put its answer to another stream
+/// as a question.
+#[tokio::test]
+async fn an_answer_is_never_published_on_the_command_bus() {
+    let server = NatsServer::start();
+    let (one, there) = (client(&server).await, client(&server).await);
+    let service = Desk::new();
+    let _serving = served(&there, &service).await;
+    let elsewhere = "angzarr-commands.~run._.~08.Handle";
+    let mut run = one.subscribe(elsewhere).await.expect("subscribed");
+    let subject = format!("angzarr-commands.~desk._.~{}.Handle", "01".repeat(16));
+    let body = prost::Message::encode_to_vec(&command(1));
+    let sent = one
+        .publish_with_reply(subject, elsewhere, body.into())
+        .await;
+    sent.expect("published");
+    // Answered after it, by the same receiver.
+    accepted(&sender(&one), 2).await;
+    round_trip(&one).await;
+    assert!(run.next().now_or_never().is_none());
 }
 
 /// Why (C-2303): the streams of a program share one receiver, and one slow
@@ -560,6 +800,117 @@ async fn a_stop_answers_what_is_under_way_and_takes_no_more() {
     gate.add_permits(1);
     let answer = soon(under_way).await.expect("answered");
     assert!(matches!(answer, command_result::Answer::Accepted(_)));
+    soon(serving.ended).await.expect("it ends");
+    assert_eq!(service.given(), [1]);
+}
+
+/// The server reached over a line on which what the server sends can be held back.
+struct Line {
+    url: String,
+    flows: watch::Sender<bool>,
+}
+
+impl Line {
+    async fn to(server: &NatsServer) -> Line {
+        let door = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let url = format!("nats://{}", door.local_addr().expect("bound"));
+        let to = server.url().trim_start_matches("nats://").to_string();
+        let (flows, mut flowing) = watch::channel(true);
+        tokio::spawn(async move {
+            let (client, _) = door.accept().await.expect("accepted");
+            let server = TcpStream::connect(to).await.expect("connected");
+            let (mut from_client, mut to_client) = client.into_split();
+            let (mut from_server, mut to_server) = server.into_split();
+            tokio::spawn(async move {
+                let _ended = tokio::io::copy(&mut from_client, &mut to_server).await;
+            });
+            let mut bytes = [0; 4096];
+            while let Ok(read @ 1..) = from_server.read(&mut bytes).await {
+                let _open = flowing.wait_for(|flows| *flows).await.map(drop);
+                if to_client.write_all(&bytes[..read]).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Line { url, flows }
+    }
+}
+
+/// Why (C-2304): what the server had given this program when it heard that it
+/// listens no more is on its way still, and is given to nobody else. Were it
+/// dropped, its sender would wait out its limit at every release.
+#[tokio::test]
+async fn a_stop_loses_no_message_that_is_on_its_way() {
+    let server = NatsServer::start();
+    let line = Line::to(&server).await;
+    let here = client(&server).await;
+    let there = async_nats::connect(&line.url).await.expect("connected");
+    let service = Desk::new();
+    let serving = served(&there, &service).await;
+    let sender = sender(&here);
+    let books = [command(1), command(2)];
+
+    line.flows.send_replace(false);
+    let mut late = Vec::new();
+    for book in &books {
+        late.push(begun(handled(&sender, book)).await);
+    }
+    // The server has routed them, and then hears of the stop.
+    round_trip(&here).await;
+    serving.stop.send(()).expect("it serves");
+    let nobody = async {
+        let subject = "angzarr-commands.~desk._.~03.Handle";
+        loop {
+            let asked = async_nats::Request::new().timeout(None);
+            let mut asked = Box::pin(here.send_request(subject, asked));
+            tokio::select! {
+                answer = &mut asked => match answer {
+                    Err(_) => return,
+                    Ok(_) => continue,
+                },
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+    };
+    soon(nobody).await;
+    // The client of the program that stops goes on with other work.
+    for _ in 0..3 {
+        there.flush().await.expect("its server is there");
+    }
+    line.flows.send_replace(true);
+    for call in late {
+        let error = soon(call).await.unwrap_err();
+        assert_eq!(error.key, "ANGZARR_REASON_COMPONENT_STOPPED");
+    }
+    soon(serving.ended).await.expect("it ends");
+    assert_eq!(service.given(), [0; 0]);
+}
+
+/// Why (C-2301): a program is stopped while the server is away, with a call under
+/// way that keeps it. When the server is back, the client would listen again for
+/// a program that takes nothing: a command would vanish that another could take,
+/// or whose sender could be told.
+#[tokio::test]
+async fn a_program_stopped_while_the_server_is_away_does_not_listen_when_it_is_back() {
+    let mut world = World::new(Settings::default()).await;
+    let service = Desk::new();
+    let gate = Arc::new(Semaphore::new(0));
+    service.on(1, Does::Waits(Arc::clone(&gate)));
+    let serving = served(&world.client, &service).await;
+    let sender = sender(&world.client);
+    let book = command(1);
+    let under_way = begun(handled(&sender, &book)).await;
+    service.is_given(1).await;
+    world.server_dies().await;
+    serving.stop.send(()).expect("it serves");
+    world.server_returns().await;
+    round_trip(&world.client).await;
+
+    let error = handled(&sender, &command(2)).await.unwrap_err();
+    assert_eq!(error.key, UNAVAILABLE);
+    assert!(!serving.ended.is_finished(), "it has a call under way");
+    gate.add_permits(1);
+    soon(under_way).await.expect("answered");
     soon(serving.ended).await.expect("it ends");
     assert_eq!(service.given(), [1]);
 }
@@ -752,7 +1103,7 @@ async fn an_answer_that_never_comes_ends_with_its_callers_deadline() {
 /// Why: whoever may publish on a subject commands its stream, and angzarr has
 /// no gate there: the server's permissions are the only one. These are the ones
 /// that the crate names, and no wider: with them the runner of one stream asks
-/// the desk and is asked, and cannot listen for another runner's stream.
+/// the desk and is asked, cannot listen for another runner's stream, and stops.
 #[tokio::test]
 async fn the_permissions_that_the_crate_names_are_enough() {
     let run = |root: u8| {
@@ -764,11 +1115,11 @@ async fn the_permissions_that_the_crate_names_are_enough() {
     let settings = format!(
         r#"authorization {{ users: [
           {{ user: daemon, password: d, permissions: {{
-            publish: ["angzarr-commands.~run.>"]
+            publish: ["angzarr-commands.~run.>", "_INBOX_daemon.>"]
             subscribe: ["angzarr-commands.~desk.> angzarr", "_INBOX_daemon.>"]
             allow_responses: true }} }}
           {{ user: runner, password: r, permissions: {{
-            publish: ["angzarr-commands.~desk._.~{seat}.*"]
+            publish: ["angzarr-commands.~desk._.~{seat}.*", "_INBOX_runner.>"]
             subscribe: ["{own} angzarr", "_INBOX_runner.>"]
             allow_responses: true }} }}
         ] }}"#,
@@ -786,9 +1137,9 @@ async fn the_permissions_that_the_crate_names_are_enough() {
     let (seats, runs) = (Desk::new(), Desk::new());
     let of_runs = |root| stream_of("run", root);
     let receiver = CommandReceiver::new(daemon.clone(), Arc::clone(&seats));
-    let _seats = Serving::of(receiver.aggregate(DESK).await.expect("it listens"));
+    let of_seats = Serving::of(receiver.aggregate(DESK).await.expect("it listens"));
     let receiver = CommandReceiver::new(runner.clone(), Arc::clone(&runs));
-    let _own = Serving::of(receiver.stream(&of_runs(7)).await.expect("it listens"));
+    let own = Serving::of(receiver.stream(&of_runs(7)).await.expect("it listens"));
     // Its server refuses it, which the client is not told here.
     let _others = Serving::of(receiver.stream(&of_runs(8)).await.expect("it asks"));
 
@@ -808,4 +1159,40 @@ async fn the_permissions_that_the_crate_names_are_enough() {
     let error = handled(&daemon, &wish(8)).await.unwrap_err();
     assert_eq!(error.key, UNAVAILABLE, "nobody listens");
     assert_eq!((seats.given(), runs.given()), (vec![1], vec![7]));
+    // A stop hears from its server that nothing more can come.
+    for serving in [of_seats, own] {
+        serving.stop.send(()).expect("it serves");
+        soon(serving.ended).await.expect("it ends");
+    }
+}
+
+/// Why: a sender names where its answer goes, and `allow_responses` lets
+/// the receiver publish there even where it is denied to. A receiver that may
+/// publish on its senders' inboxes in place of that answers them, and nobody who
+/// may only command a stream writes on the event bus through it.
+#[tokio::test]
+async fn a_receiver_that_may_publish_on_inboxes_alone_answers_nowhere_else() {
+    let settings = r#"authorization { users: [
+      { user: desk, password: d, permissions: {
+        publish: ["_INBOX.>"] } }
+      { user: one, password: o } ] }"#;
+    let server = NatsServer::set_to(settings);
+    let connect = |user: &'static str, password: &str| {
+        let options = ConnectOptions::with_user_and_password(user.into(), password.into());
+        let url = server.url().to_string();
+        async move { options.connect(url).await.expect("connected") }
+    };
+    let (there, one) = (connect("desk", "d").await, connect("one", "o").await);
+    let service = Desk::new();
+    let _serving = served(&there, &service).await;
+    let mut events = one.subscribe("angzarr.>").await.expect("subscribed");
+    let subject = format!("angzarr-commands.~desk._.~{}.Handle", "01".repeat(16));
+    let body = prost::Message::encode_to_vec(&command(1));
+    let sent = one.publish_with_reply(subject, "angzarr.~run._.~08", body.into());
+    sent.await.expect("published");
+    // Answered after it, by the same receiver.
+    accepted(&sender(&one), 2).await;
+    round_trip(&one).await;
+    assert_eq!(service.given(), [1, 2]);
+    assert!(events.next().now_or_never().is_none());
 }
