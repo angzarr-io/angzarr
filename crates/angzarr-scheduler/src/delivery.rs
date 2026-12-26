@@ -15,7 +15,7 @@ use crate::domain::{AlarmFired, RecordAlarm, SchedulerAggregateEvent};
 use crate::list::is_over;
 
 /// The name that Delivery is declared by. It is in the id of every `RecordAlarm`.
-const DECLARED: &str = "policy-scheduler-delivery";
+pub(crate) const DECLARED: &str = "policy-scheduler-delivery";
 
 /// Registers Delivery.
 pub(crate) fn register(registry: &mut Registry) -> Result<(), Misconfigured> {
@@ -25,7 +25,7 @@ pub(crate) fn register(registry: &mut Registry) -> Result<(), Misconfigured> {
 }
 
 /// Tells an alarm's target that its instant was reached.
-struct Delivery;
+pub(crate) struct Delivery;
 
 impl Policy for Delivery {
     type Sources = SchedulerAggregateEvent;

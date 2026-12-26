@@ -8,9 +8,9 @@ use angzarr_embedded::markup::{
     AsyncProjector, Bug, Projecting, ProjectionContext, Received, Report, RetryableStatus,
     projecting,
 };
-use angzarr_embedded::v1::{Cover, StreamDeleted, StreamEnded, Uuid};
+use angzarr_embedded::v1::{ComponentDescriptor, Cover, StreamDeleted, StreamEnded, Uuid};
 use angzarr_embedded::{
-    DiagnosticToWire as _, GeneratedDescriptors as _, Payload as _, PayloadError, Registry,
+    DiagnosticToWire as _, GeneratedDescriptors as _, Misconfigured, Payload as _, PayloadError,
     type_name,
 };
 use angzarr_store_sqlite::sqlx::{self, AssertSqlSafe, SqlitePool};
@@ -23,24 +23,17 @@ use crate::domain::{AlarmArmed, SchedulerAggregateEvent};
 /// The name that the list is declared by.
 const DECLARED: &str = "projector-scheduler-list";
 
-/// Registers the list on `pool`, its table made if there is none; `named`, or as
-/// it is declared.
-pub(crate) async fn register(
-    registry: &mut Registry,
-    pool: SqlitePool,
-    named: Option<&str>,
-) -> Result<(), SchedulerError> {
+/// The list's descriptor: `named`, or as it is declared.
+pub(crate) fn declared(named: Option<&str>) -> Result<ComponentDescriptor, Misconfigured> {
     let mut descriptor = DESCRIPTORS.descriptor(DECLARED)?;
     if let Some(name) = named {
         descriptor.name = name.to_string();
     }
-    let list = AlarmList::on(pool, &descriptor.name).await?;
-    registry.projector(descriptor, list)?;
-    Ok(())
+    Ok(descriptor)
 }
 
 /// The list named `name`, in the table of that name.
-struct AlarmList {
+pub(crate) struct AlarmList {
     pool: SqlitePool,
     name: String,
     /// `name`, quoted as SQLite's identifier.
@@ -59,7 +52,7 @@ enum Change {
 
 impl AlarmList {
     /// The list `name` on `pool`, its table made if there is none.
-    async fn on(pool: SqlitePool, name: &str) -> Result<AlarmList, SchedulerError> {
+    pub(crate) async fn on(pool: SqlitePool, name: &str) -> Result<AlarmList, SchedulerError> {
         let list = AlarmList {
             table: quoted(name),
             name: name.to_string(),
