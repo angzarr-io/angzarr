@@ -336,9 +336,18 @@ impl<'p> Decoder<'p> {
         }))
     }
 
+    /// The letter of `d`, refused if its `handlerKind` names no kind of
+    /// component, the unspecified one among them: no store reads that back.
     fn letter(&self, d: &DeadLetterRecord, line: u64) -> Result<Letter, ImportError> {
         let kind = ComponentKind::from_str_name(&d.handler_kind)
-            .ok_or_else(|| unparsable(line, format!("no ComponentKind {}", d.handler_kind)))?;
+            .filter(|kind| *kind != ComponentKind::Unspecified)
+            .ok_or_else(|| {
+                let named = &d.handler_kind;
+                unparsable(
+                    line,
+                    format!("handlerKind names no component's kind: {named}"),
+                )
+            })?;
         Ok(Letter {
             id: LetterId(d.id.0),
             handler: d.handler.clone(),
