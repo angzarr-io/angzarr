@@ -90,7 +90,7 @@ fn misconfiguration_is_refused_at_registration() {
 }
 
 #[test]
-fn a_snapshot_is_usable_only_under_a_compatible_version_and_the_state_type() {
+fn a_snapshot_is_usable_only_under_the_same_version_and_the_state_type() {
     let registry = registry();
     let state = pack(&account::AccountState::default());
     let snapshot = |rules: &str, state: &crate::Any| Snapshot {
@@ -105,7 +105,7 @@ fn a_snapshot_is_usable_only_under_a_compatible_version_and_the_state_type() {
         !registry
             .catalog()
             .snapshot_usable("account", &snapshot("v1", &state)),
-        "another build's, not SemVer: not offered"
+        "another build's: not offered"
     );
     assert!(
         !registry.catalog().snapshot_usable(
@@ -461,12 +461,12 @@ fn the_registry_names_its_policies_and_projectors_in_order() {
     );
 }
 
-/// types.proto's Snapshot region, the default rule: a snapshot is offered
-/// when its version, one leading "v" or "V" stripped, has the registered
-/// version's SemVer major and minor (C-0522, C-0523); a version that is
-/// not SemVer, so stripped, only under exact equality (C-0524).
+/// Why (ruling 249, C-0524): any release, a patch or a rebuild included, may
+/// work out the same kind of state differently, so a snapshot made under any
+/// other version of the rules is not used. Versions are told apart as they are
+/// written, never compared.
 #[test]
-fn a_snapshot_is_usable_under_the_registered_major_and_minor() {
+fn a_snapshot_is_usable_under_the_very_same_version_alone() {
     let mut registry = crate::Registry::new();
     for (aggregate, version) in [("hello", "1.4.2+build.7"), ("label", "release-7")] {
         registry
@@ -488,48 +488,17 @@ fn a_snapshot_is_usable_under_the_registered_major_and_minor() {
         }),
         rules_version: rules.to_string(),
     };
-    for usable in [
-        "1.4.2+build.7",
-        "1.4.0",
-        "v1.4.9",
-        "V1.4.2",
-        "1.4.3-rc.1",
-        "1.4.3-rc-1.x-y",
-        "1.4.3+build-7.a-b",
-        "1.4.3-0",
-    ] {
-        assert!(
-            registry
-                .catalog()
-                .snapshot_usable("hello", &snapshot(usable)),
-            "{usable}"
-        );
-    }
-    for unusable in [
+    assert!((registry.catalog()).snapshot_usable("hello", &snapshot("1.4.2+build.7")));
+    for other in [
+        "1.4.2+build.8",
+        "1.4.2",
+        "v1.4.2+build.7",
+        "1.4.1+build.7",
         "1.5.0",
-        "2.4.2",
-        "0.4.2",
-        "vv1.4.2",
-        "1.4",
         "",
-        "1.04.2",
-        "x1.4.2",
-        "1.4.2.0",
-        // Not SemVer, so equal only to themselves: an empty or invalid
-        // build or pre-release identifier, a numeric one with a leading 0.
-        "1.4.2+",
-        "1.4.2+build..7",
-        "1.4.2+bu_ild",
-        "1.4.2-",
-        "1.4.2-rc_1",
-        "1.4.2-01",
     ] {
-        assert!(
-            !registry
-                .catalog()
-                .snapshot_usable("hello", &snapshot(unusable)),
-            "{unusable}"
-        );
+        let used = (registry.catalog()).snapshot_usable("hello", &snapshot(other));
+        assert!(!used, "{other}");
     }
     assert!(registry
         .catalog()

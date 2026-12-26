@@ -38,6 +38,7 @@ use angzarr_embedded::{
 };
 
 use crate::tests::answer::Answered;
+use crate::tests::built_here::BuiltHere;
 use crate::tests::business::{Business, Process};
 use crate::tests::policy::{Policy, Script, DELETE};
 use crate::tests::upcasting::Sidecar;
@@ -103,6 +104,9 @@ pub(crate) struct Coordinator {
     /// made would show, unless the scenario's platform says otherwise.
     pub(crate) snapshots: Option<SnapshotPolicy>,
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
+    /// The order aggregate as one whose state the coordinator itself builds,
+    /// where a scenario speaks of what its snapshot holds.
+    pub(crate) built_here: Option<BuiltHere>,
     pub(crate) retry: OnRetryable,
     /// How many streams may stop a handler before it is suspended, where the
     /// scenario's platform says.
@@ -521,6 +525,7 @@ impl Coordinator {
             snapshot_refused: None,
             snapshots: Some(SnapshotPolicy::every(NonZeroU64::MIN)),
             aggregates: BTreeMap::new(),
+            built_here: None,
             retry: OnRetryable::default(),
             suspend_after: None,
             waits: Arc::new(Waits::default()),
@@ -973,11 +978,16 @@ impl Coordinator {
         let mut registered = BTreeMap::new();
         for name in present {
             let aggregate = &self.aggregates[name];
+            let descriptor = self.aggregate_descriptor(name);
+            if let Some(order) = self.built_here.as_ref().filter(|_| name == "order") {
+                order.register(registry, descriptor);
+                continue;
+            }
             let process = Process {
                 business: Arc::clone(&aggregate.business),
             };
             let description = registry
-                .described_handler(name, process, self.aggregate_descriptor(name))
+                .described_handler(name, process, descriptor)
                 .unwrap_or_else(|e| panic!("{name} registers: {e}"));
             registered.insert(name.clone(), description);
         }

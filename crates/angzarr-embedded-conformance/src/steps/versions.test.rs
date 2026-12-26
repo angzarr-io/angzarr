@@ -6,6 +6,7 @@ use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::{log, SnapshotPolicy, StoreError};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::built_here::BuiltHere;
 use crate::tests::world::{root, Coordinator};
 
 /// The order stream `name`, from here on the one the scenario speaks of.
@@ -57,6 +58,33 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             events_at(w, c.arg(0), 0, c.arg(1));
             saves_snapshot(w, c.text(0), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" holds events at sequences 0 to (\d+), and a snapshot at sequence (\d+) whose content does not decode$"#,
+        |w, c| {
+            w.built_here = Some(BuiltHere::default());
+            w.aggregate("order").state_type = BuiltHere::state_type();
+            events_at(w, c.arg(0), 0, c.arg(1));
+            // What `Coordinator::snapshot` writes is no message.
+            saves_snapshot(w, c.text(0), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the command is accepted, decided on the state that all (\d+) events give$",
+        |w, c| {
+            assert!(w.handled[0].1.is_ok(), "{:?}", w.handled[0].1);
+            let order = w.built_here.as_ref().expect("the order aggregate");
+            assert_eq!(order.decided_on(), [c.arg::<u64>(0)]);
+            done()
+        },
+    ),
+    then(
+        r#"^the log names order "([\w-]+)" and why its snapshot could not be read$"#,
+        |w, c| {
+            told_of(w, c.text(0), "angzarr-embedded-payload-decode");
             done()
         },
     ),
@@ -218,11 +246,16 @@ fn left_out(w: &mut Coordinator, order: &str) {
     let stored = w.stored_snapshot(&cover).expect("the one before");
     assert_eq!(stored.plain_sequence(), 0);
     assert_eq!(stored.state.expect("a state").value.as_ref(), b"given");
+    told_of(w, order, "angzarr-ports-store-too-large");
+}
+
+/// One line of the log is about a store: it names `order`, and `reason`.
+fn told_of(w: &Coordinator, order: &str, reason: &str) {
     let logged = w.logged.of(log::STORE);
     assert_eq!(logged.len(), 1, "{logged:?}");
     let field = |name| logged[0].field(name).unwrap_or_default();
     assert!(field(log::STREAM).contains(&root(order).to_string()));
-    assert_eq!(field(log::REASON), "angzarr-ports-store-too-large");
+    assert_eq!(field(log::REASON), reason);
 }
 
 fn events_at(w: &mut Coordinator, order: String, first: u64, last: u64) {

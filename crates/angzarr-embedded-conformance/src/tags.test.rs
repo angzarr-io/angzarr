@@ -65,14 +65,6 @@ const UNBOUND_ROUTER: Tag = Tag {
           this runner stands in for the router and the business logic at once",
 };
 
-/// The kernel uses a snapshot made under an earlier version of the same major
-/// one, build metadata aside, as queries do.
-const PENDING_SAME_VERSION: Tag = Tag {
-    name: "pending_same_version",
-    why: "a snapshot made under a compatible earlier rules version is used; only one made under \
-          the very same version is to be",
-};
-
 /// The host's component discovery (a child described once serving, its
 /// descriptor validated) and a component's serving status drive a child
 /// process: no binding runs one here yet. The host's own tests pin them.
@@ -626,11 +618,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1152", UNBOUND_READINESS_ADMIN),
     // rules_version.feature
     ("C-0519", UNBOUND),
-    ("C-0524#2", PENDING_SAME_VERSION),
-    ("C-0524#3", PENDING_SAME_VERSION),
-    ("C-0524#4", PENDING_SAME_VERSION),
     ("C-1435#1", STATE_ALWAYS_BYTES),
-    ("C-1603", UNBOUND),
     // runtime_health.feature
     ("C-1185", UNBOUND_RUNTIME_HEALTH),
     ("C-1186", UNBOUND_RUNTIME_HEALTH),

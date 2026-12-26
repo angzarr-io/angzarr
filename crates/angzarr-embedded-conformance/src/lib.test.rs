@@ -21,6 +21,8 @@ use cucumber::writer::{self, Stats as _};
 mod answer;
 #[path = "bind.test.rs"]
 mod bind;
+#[path = "built_here.test.rs"]
+mod built_here;
 #[path = "business.test.rs"]
 mod business;
 #[path = "policy.test.rs"]

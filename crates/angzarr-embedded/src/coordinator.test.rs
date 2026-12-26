@@ -2112,9 +2112,82 @@ mod rules_version {
         );
     }
 
-    /// A store that counts the snapshot reads made of it.
+    /// Account 1, opened with 100 cents, handles a deposit of 25 over
+    /// `store`; answers its balance, and what the log says of a store.
+    fn deposited(store: &CountsSnapshotReads) -> (i64, Vec<crate::testing::LoggedEvent>) {
+        let registry = Arc::new(crate::toys::registry());
+        let kernel = crate::Kernel::new(Settings::new(registry.clone()));
+        let logged = crate::testing::Logged::new();
+        let deposit = command(
+            cover("account", 1),
+            crate::Payload::to_any(&crate::toys::AccountCmd::Deposit(25)),
+        )
+        .id(9);
+        let sampled = at(20);
+        let handled = kernel.handle::<crate::toys::Account, _>(store, deposit, &sampled);
+        let handled = logged.during(handled).ready().expect("accepted");
+        let crate::Answer::Accepted(handled) = handled else {
+            panic!("accepted: {handled:?}");
+        };
+        let state = handled.state::<crate::toys::Account>(&cover("account", 1), &registry);
+        let state = state.unwrap().expect("a state");
+        (state.cents, logged.of(crate::log::STORE))
+    }
+
+    /// One line, naming account 1's stream and `reason`.
+    #[track_caller]
+    fn tells_unread(logged: &[crate::testing::LoggedEvent], reason: &str) {
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        let field = |name| logged[0].field(name).unwrap_or_default();
+        assert!(field(crate::log::STREAM).starts_with("account"));
+        assert_eq!(field(crate::log::REASON), reason);
+    }
+
+    /// Why (C-1603): a snapshot can always be made again from the events, so
+    /// one that cannot be read costs only the reading, whichever finds it
+    /// damaged, the state it would restore or the store that holds it. Nobody
+    /// is answered for it, so the log is where it is told. One made under
+    /// another version of the rules is no damage: each release leaves them,
+    /// and nothing is said.
+    #[test]
+    fn a_snapshot_that_cannot_be_read_is_logged_and_its_events_decide() {
+        let stored = |rules: &str, value: &'static [u8]| {
+            let store = CountsSnapshotReads::default();
+            crate::toys::opened(&store.store, &Arc::new(crate::toys::registry()), 1, 100);
+            let snapshot = crate::v1::Snapshot {
+                sequence: Some(crate::v1::Sequence::at(1)),
+                state: Some(crate::Any {
+                    type_url: "/toy.account.v1.AccountState".to_string(),
+                    value: value.into(),
+                }),
+                rules_version: rules.to_string(),
+            };
+            let at = crate::toys::sref(&cover("account", 1)).to_cover();
+            angzarr_ports::contract::put_snapshot(&store.store, crate::toys::sref(&at), &snapshot)
+                .ready()
+                .unwrap();
+            store
+        };
+        let (cents, logged) = deposited(&stored("v2", b"\xff"));
+        assert_eq!(cents, 125, "the events alone");
+        tells_unread(&logged, "angzarr-embedded-payload-decode");
+
+        let mut store = stored("v2", b"");
+        let cause = angzarr_ports::Cause::new("test-damaged", []);
+        store.unreadable = Some(crate::StoreError::unreadable(cover("account", 1), 0, cause));
+        let (cents, logged) = deposited(&store);
+        assert_eq!(cents, 125, "the events alone");
+        tells_unread(&logged, "angzarr-ports-store-unreadable");
+
+        let (cents, logged) = deposited(&stored("v1", b"\xff"));
+        assert_eq!((cents, logged.len()), (125, 0), "{logged:?}");
+    }
+
+    /// A store that counts the snapshot reads made of it, and answers each
+    /// `unreadable`, if it says so.
     #[derive(Default)]
     struct CountsSnapshotReads {
+        unreadable: Option<crate::StoreError>,
         store: MemoryStore,
         reads: std::sync::atomic::AtomicU64,
     }
@@ -2174,6 +2247,9 @@ mod rules_version {
             stream: crate::StreamRef<'_>,
         ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(unreadable) = self.unreadable.clone() {
+                return Err(unreadable);
+            }
             self.store.read_snapshot(stream).await
         }
 
