@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+// A fact in a package of its own, which has no aggregate: any aggregate may
+// take it. The stock and the buy-in do; the pot does not.
+package surface.alarms.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message RecordAlarm {
+  option (io.angzarr.v1.fact) = {};
+
+  string note = 1;
+}

@@ -22,6 +22,11 @@
 //!   logged, under [`FACT`], but for a refusal's compensation, told at error
 //!   there too: what it was to undo stands (policies.md §4).
 //!
+//! - an event handler's fact that any aggregate may take, and that the one it
+//!   was sent to does not, or that is sent to one that runs nowhere (C-2146):
+//!   nobody records it, and its event is handled all the same, so it is told at
+//!   error under [`FACT`], naming the stream, the fact's type and the reason.
+//!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
 //!   sidecar, its aggregate and the reason; the sidecar counts as
@@ -114,7 +119,8 @@
 
 use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::StoreError;
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{AngzarrReason, Cover};
+use angzarr_proto::Any;
 use coded_diagnostic::Diagnostic;
 
 use super::check::{Arm, Identified};
@@ -323,6 +329,18 @@ pub(crate) fn compensation_not_recorded(fact: &Identified, failure: &dyn Diagnos
         fact_id = %fact.command_id(),
         reason = %failure.code(),
         "a compensation to a stream that is over",
+    );
+}
+
+/// `fact`, one that any aggregate may take, to `stream`, whose aggregate does
+/// not, for `reason`: nobody records it, and its event counts as handled.
+pub(crate) fn fact_not_taken(stream: &Cover, fact: Option<&Any>, reason: AngzarrReason) {
+    tracing::error!(
+        target: FACT,
+        stream = %cover_text(stream),
+        fact_type = %type_name(fact.map_or("", |fact| &fact.type_url)),
+        reason = reason.as_str_name(),
+        "a fact to an aggregate that does not take it",
     );
 }
 

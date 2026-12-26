@@ -1326,7 +1326,7 @@ fn input_coded<T: DomainMessage>(
 /// ANGZARR_REASON_PAYLOAD_UNDECODABLE: bytes that do not decode carry
 /// prost's text as `ext_err_txt`, a payload not valid as its type the
 /// reason, and one of another type nothing.
-fn unreadable(
+pub(crate) fn unreadable(
     kind: PayloadKind,
     any: &Any,
     error: Option<PayloadError>,

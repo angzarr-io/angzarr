@@ -9,7 +9,7 @@
 //! | a write of work lands, or a test write does ([`EventStore::probe`]) | UNWRITABLE cleared, for its store |
 //! | a read fails in the unwritable class | STORE_UNREADABLE set |
 //! | a read is answered | STORE_UNREADABLE cleared |
-//! | any call meets the store lost ([`StoreError::Lost`]) | STORE_LOST set (liveness) |
+//! | any call meets the store lost ([`StoreError::Lost`]), or changed by a newer release ([`StoreError::FormatChanged`]) | STORE_LOST set (liveness) |
 //! | any call meets damage ([`StoreError::Damaged`]) | STORE_DAMAGED set, and alerted ([`crate::log::store_damaged`]) |
 //! | watched writes answer contention past the wedge bound, none of this process's holding the lock | STORE_LOCKED set ([`WriteWatch`]) |
 //! | a watched write commits | STORE_LOCKED cleared |
@@ -176,7 +176,7 @@ fn condition_of(error: &StoreError, unwritable: RuntimeCondition) -> Option<Runt
             class: Unavailability::Unwritable,
             ..
         } => Some(unwritable),
-        StoreError::Lost { .. } => Some(RuntimeCondition::StoreLost),
+        StoreError::Lost { .. } | StoreError::FormatChanged => Some(RuntimeCondition::StoreLost),
         StoreError::Damaged { .. } => Some(RuntimeCondition::StoreDamaged),
         _ => None,
     }

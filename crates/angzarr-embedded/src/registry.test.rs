@@ -538,12 +538,19 @@ fn policy_named(name: &str) -> angzarr_router::policy::PolicyDispatch {
     )
 }
 
-/// The kinds of reader, each keeping positions under its name.
-const READERS: [&str; 2] = ["policy", "projector"];
+/// The kinds of component, each known by its name.
+const KINDS: [&str; 3] = ["aggregate", "policy", "projector"];
 
-/// A reader of `kind` named `reader` registered on `registry`.
-fn register_reader(registry: &mut Registry, kind: &str) -> Result<(), Misconfigured> {
+/// A component of `kind` named `reader` registered on `registry`.
+fn register_named(registry: &mut Registry, kind: &str) -> Result<(), Misconfigured> {
     match kind {
+        "aggregate" => registry
+            .command_handler(
+                "reader",
+                Hello,
+                named("reader", aggregate_of("reader", None)),
+            )
+            .map(drop),
         "policy" => registry.dispatch_policy(policy_named("reader")).map(drop),
         _ => registry
             .handler_projector(&["account"], Named("reader"))
@@ -551,30 +558,32 @@ fn register_reader(registry: &mut Registry, kind: &str) -> Result<(), Misconfigu
     }
 }
 
-/// Registered as `first`, then the other kind under the same name: what that
-/// registration answered.
+/// Registered as `first`, then each other kind under the same name: what
+/// those registrations answered.
 fn others_after(first: &str) -> Vec<Result<(), Misconfigured>> {
     let mut registry = Registry::new();
-    register_reader(&mut registry, first).unwrap();
-    (READERS.iter())
+    register_named(&mut registry, first).unwrap();
+    (KINDS.iter())
         .filter(|kind| **kind != first)
-        .map(|kind| register_reader(&mut registry, kind))
+        .map(|kind| register_named(&mut registry, kind))
         .collect()
 }
 
 /// The owner's ruling (detect at build): a reader's position is keyed by its
 /// name, so a policy and a projector registered under one name would share one
-/// position, each skipping the events the other handled. A reader of a name
-/// another reader holds, of whatever kind, is refused, naming it.
+/// position, each skipping the events the other handled. An aggregate is known
+/// by its name to its platform beside them (C-2106). A component of a name
+/// another holds, of whatever kind, is refused, naming it.
 #[test]
-fn a_reader_of_a_name_another_kind_of_reader_holds_is_refused() {
+fn a_component_of_a_name_another_kind_of_component_holds_is_refused() {
     let refused = || {
         Err(Misconfigured::DuplicateComponent {
             component: "reader".to_string(),
         })
     };
-    for first in READERS {
-        assert_eq!(others_after(first), [refused()], "after a {first}");
+    for first in KINDS {
+        let others = others_after(first);
+        assert_eq!(others, [refused(), refused()], "after {first}");
     }
 }
 

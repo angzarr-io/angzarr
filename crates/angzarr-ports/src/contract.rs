@@ -36,8 +36,9 @@
 //! | `follow_import` | [`CommitNotify`], [`Import`] | a store |
 //! | `until_time` | [`ReadUntilTime`] | a store |
 //! | `list_streams` | [`ListStreams`] | a store |
+//! | `list_streams_purge` | [`ListStreams`], [`Purge`] | a store |
 //! | `processed` | [`Processed`] | a store |
-//! | `processed_purge` | [`Processed`], [`Purge`], [`ListStreams`] | a store |
+//! | `processed_purge` | [`Processed`], [`Purge`] | a store |
 //! | `dead_letters` | [`DeadLetterStore`] | a store |
 //! | `dead_letters_watch` | [`DeadLetterStore`], [`Watch`] | a store |
 //! | `dead_letters_purge` | [`DeadLetterStore`], [`Purge`] | a store |
@@ -3047,6 +3048,36 @@ where
     assert_eq!(store.list_streams(Some("order")).await, Ok(vec![]));
 }
 
+/// C-1220: a deleted stream is not listed, whether every aggregate's streams
+/// are asked for or its own, and the streams around it are. The store holds it
+/// still (`covers`), with the mark that the delete left. A stream written after
+/// its tombstone is no deleted one, and one with two events is told from it.
+#[cfg(feature = "purge")]
+pub async fn list_streams_leaves_out_a_deleted_stream<S>(store: S)
+where
+    S: Store + ListStreams + Purge,
+{
+    let streams = [1, 2, 3, 4].map(|root| main_stream("account", root));
+    let [before, deleted, after, written] = streams;
+    for s in streams {
+        append(&store, s, 0, &[page(0, 1), page(1, 1)])
+            .await
+            .unwrap();
+    }
+    for s in [deleted, written] {
+        store.purge(s, 2, &deleting()).await.unwrap();
+    }
+    append(&store, written, 3, &[page(3, 1)]).await.unwrap();
+    let listed = vec![
+        (before.to_cover(), 2),
+        (after.to_cover(), 2),
+        (written.to_cover(), 4),
+    ];
+    assert_eq!(store.list_streams(None).await, Ok(listed.clone()));
+    assert_eq!(store.list_streams(Some("account")).await, Ok(listed));
+    assert_eq!(store.covers("account").await, Ok(covers(&streams)));
+}
+
 /// A handler's record, every stream it holds a position on above 0, in
 /// `list_streams`' order, one of an edition the store holds nothing of
 /// included; another handler's, and one put back to 0 (a stream forgotten),
@@ -3087,11 +3118,11 @@ where
 
 #[cfg(feature = "purge")]
 /// A handler's record of a stream outlives the stream's purge (the stream
-/// is kept, with its tombstone, and stays listed); forgotten (its position
+/// is kept, with its tombstone); forgotten (its position
 /// put back to 0), it is out of the record.
 pub async fn a_handlers_record_outlives_a_purge_until_forgotten<S>(store: S)
 where
-    S: Store + Purge + Processed + ListStreams,
+    S: Store + Purge + Processed,
 {
     let s = main_stream("account", 1);
     append(&store, s, 0, &[page(0, 1), page(1, 1)])
@@ -3100,10 +3131,11 @@ where
     put(&store, key("h", s), 2).await.unwrap();
     store.purge(s, 2, &deleting()).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![(s.to_cover(), 2)]));
+    let kept = store.covers("account").await.unwrap();
     assert_eq!(
-        store.list_streams(None).await,
-        Ok(vec![(s.to_cover(), 3)]),
-        "the store lists it still, its head past the tombstone: a purged \
+        heads_of(&store, &kept).await,
+        [(s.to_cover(), 3)],
+        "the store holds it still, its head past the tombstone: a purged \
          stream is destroyed, not gone"
     );
     put(&store, key("h", s), 0).await.unwrap();
@@ -5052,6 +5084,11 @@ macro_rules! store_contract {
             list_streams_is_every_aggregates_covers_in_order,
             list_streams_for_an_aggregate_is_that_aggregates_covers,
             list_streams_answers_each_streams_head,
+        );
+    };
+    (list_streams_purge, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            list_streams_leaves_out_a_deleted_stream,
         );
     };
     (processed, $(#[$t:meta])+, $f:expr) => {

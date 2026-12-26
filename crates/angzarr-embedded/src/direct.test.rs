@@ -26,7 +26,7 @@ use crate::angzarr_router::policy::{caused_by, command, fact};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{Clock, Scripted, View, PROJECTOR, RETRY};
 use crate::toys::prelude::*;
-use crate::toys::{at, cover, emitting, policy_descriptor, recording, root, Named};
+use crate::toys::{at, cover, emitting, recording, root, sharing_descriptor, Named};
 use crate::v1::{
     component_descriptor, handler_result, AggregateDescriptor, CommandBook, ComponentDescriptor,
     Cover, DeleteStreamRequest, EventDescriptor, EventPage, RefusedCommand, StateDescriptor, Uuid,
@@ -161,7 +161,7 @@ impl Desk {
     }
 }
 
-struct OfDesk(Arc<Desk>);
+pub(super) struct OfDesk(pub(super) Arc<Desk>);
 
 impl CommandHandlerService for OfDesk {
     fn handle<'a>(
@@ -202,9 +202,15 @@ impl CommandHandlerService for OfDesk {
     }
 }
 
-/// `aggregate`, taking the commands `Do` and `Close` and the fact `Note`.
-fn aggregate(aggregate: &str) -> ComponentDescriptor {
+/// The fact that any aggregate may take: `Ring` of a package that has none.
+pub(super) const SHARED: &str = "test.any.v1.Ring";
+
+/// `aggregate`, taking the commands `Do` and `Close`, the fact `Note`, and
+/// `shared`, a fact that any aggregate may take.
+pub(super) fn aggregate(aggregate: &str, shared: Option<&str>) -> ComponentDescriptor {
     let done = name_of(aggregate, "Done");
+    let note = name_of(aggregate, "Note");
+    let facts = std::iter::once(&*note).chain(shared);
     let mut takes = emitting(&name_of(aggregate, "Do"), &[&done]);
     takes.refuses = vec![name_of(aggregate, "No")];
     ComponentDescriptor {
@@ -221,7 +227,7 @@ fn aggregate(aggregate: &str) -> ComponentDescriptor {
                 type_name: done.clone(),
                 commutes_with: Vec::new(),
             }],
-            facts: vec![recording(&name_of(aggregate, "Note"), &[&done])],
+            facts: facts.map(|fact| recording(fact, &[&done])).collect(),
         })),
     }
 }
@@ -283,11 +289,12 @@ impl Rule {
         reacts: impl Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync + 'static,
     ) -> Rule {
         let kinds = |to| ["Do", "Close", "Note"].map(|kind| name_of(to, kind));
-        let types = ["order", "stock"].map(kinds);
+        let types = ["order", "stock"].map(kinds).concat();
+        let types = types.into_iter().chain([SHARED.to_string()]);
         Rule {
             name,
             of: vec![of.to_string()],
-            sends: types.concat(),
+            sends: types.collect(),
             reacts: Box::new(reacts),
             refused: Box::new(|_| None),
             asked: Shared::default(),
@@ -330,6 +337,12 @@ impl Rule {
             reactor: true,
             ..self
         }
+    }
+
+    /// It, declaring that it sends `sent` too.
+    pub(super) fn sending(mut self, sent: &str) -> Rule {
+        self.sends.push(sent.to_string());
+        self
     }
 
     /// It, declaring that it sends deletes.
@@ -459,6 +472,7 @@ fn reactor_descriptor(rule: &Rule) -> ComponentDescriptor {
     let kind = component_descriptor::Kind::Reactor(crate::v1::ReactorDescriptor {
         input_aggregates: rule.of.clone(),
         sends: rule.sends.clone(),
+        shared_facts: vec![SHARED.to_string()],
         ..Default::default()
     });
     ComponentDescriptor {
@@ -481,6 +495,12 @@ pub(super) fn closes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
 /// The fact `Note` of `value` to `aggregate`'s stream `n`.
 pub(super) fn notes(aggregate: &str, n: u128, value: u64) -> cpb::Output {
     fact(Some(root(n)), message(aggregate, "Note", value))
+}
+
+/// The fact `Ring` of `value`, which any aggregate may take, to `aggregate`'s
+/// stream `n`.
+pub(super) fn rings(aggregate: &str, n: u128, value: u64) -> cpb::Output {
+    crate::outputs::output(aggregate, root(n), message("any", "Ring", value), true)
 }
 
 /// A compensation with the order's fact `Note` of `value`.
@@ -579,7 +599,7 @@ impl World {
         let desk = Arc::new(Desk::default());
         for name in ["order", "stock"] {
             let handler = OfDesk(Arc::clone(&desk));
-            let added = registry.command_handler(name, handler, aggregate(name));
+            let added = registry.command_handler(name, handler, aggregate(name, Some(SHARED)));
             added.expect("registered");
         }
         let mut asked = HashMap::new();
@@ -588,7 +608,9 @@ impl World {
             let added = match rule.reactor {
                 true => registry.reactor(reactor_descriptor(&rule), rule),
                 false => {
-                    let described = policy_descriptor(rule.name, &rule.of, &rule.sends);
+                    let shared = [SHARED.to_string()];
+                    let sends = (&rule.sends[..], &shared[..]);
+                    let described = sharing_descriptor(rule.name, &rule.of, sends);
                     registry.described_policy(described, rule)
                 }
             };

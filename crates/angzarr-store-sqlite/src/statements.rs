@@ -21,9 +21,9 @@ use angzarr_ports::{
 use prost::{Message, Name};
 use prost_types::Timestamp;
 use sea_query::{
-    Alias, Asterisk, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, Iden,
-    InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder,
-    UnionType, UpdateStatement, Value,
+    Alias, Asterisk, CaseStatement, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, Iden,
+    InsertStatement, IntoTableRef, OnConflict, Order, Query, SelectStatement, SimpleExpr,
+    SqliteQueryBuilder, TableRef, UnionType, UpdateStatement, Value,
 };
 use sea_query_sqlx::{SqlxBinder, SqlxValues};
 use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
@@ -221,52 +221,37 @@ pub(crate) fn until(stream: StreamRef<'_>, until: &Timestamp) -> SelectStatement
         .to_owned()
 }
 
-/// Rows `(edition, root)` of `aggregate`'s streams holding a row,
-/// main first (`''` sorts first), then by edition, each by root.
-pub(crate) fn covers(aggregate: &str) -> SelectStatement {
-    Query::select()
-        .distinct()
-        .columns([Events::Edition, Events::Root])
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::Domain).eq(aggregate))
-        .order_by_columns(ascending([Events::Edition, Events::Root]))
-        .to_owned()
-}
-
-/// Row `(domain, edition, root, next_sequence)` of the first stream after
-/// `after` (from the first when `None`), of `aggregate` when there is one,
-/// in the key's order: by aggregate, then main first, then edition and
-/// root. One seek of the key for the stream and one for its last sequence
-/// (SQLite's min/max optimization over the key's prefix), so listing every
+/// Row `(domain, edition, root, next_sequence, before_last)` of the first
+/// stream after `after` (from the first when `None`), of `aggregate` when there
+/// is one, in the key's order: by aggregate, then main first (`''` sorts
+/// first), then edition and root. `before_last` counts the row just before its
+/// last: none where the last is its first, or a tombstone, whose events went.
+/// One seek of the key for the stream and one for each of the two (SQLite's
+/// min/max optimization over the key's prefix), so listing every
 /// stream with its head, one such row at a time, costs per stream and never
 /// per event (decision 14.166).
 pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -> SelectStatement {
     let listed = Alias::new("s");
     let at = |column: Events| Expr::col((listed.clone(), column));
-    let last = Query::select()
-        .expr(Func::max(Expr::col((Events::Table, Events::Sequence))))
-        .from(Events::Table)
-        .cond_where(
-            Cond::all()
-                .add(
-                    Expr::col((Events::Table, Events::Domain))
-                        .equals((listed.clone(), Events::Domain)),
-                )
-                .add(
-                    Expr::col((Events::Table, Events::Edition))
-                        .equals((listed.clone(), Events::Edition)),
-                )
-                .add(
-                    Expr::col((Events::Table, Events::Root)).equals((listed.clone(), Events::Root)),
-                ),
-        )
-        .to_owned();
+    let sequence = || Expr::col((Events::Table, Events::Sequence));
+    let of_stream = |answered: SimpleExpr| {
+        let mut select = Query::select();
+        select.expr(answered).from(Events::Table);
+        for column in Events::KEY {
+            select.and_where(Expr::col((Events::Table, column)).equals((listed.clone(), column)));
+        }
+        select
+    };
+    let last = of_stream(Func::max(sequence()).into());
+    let mut before_last = of_stream(Func::count(sequence()).into());
+    before_last.and_where(sequence().eq(scalar(last.clone()).sub(1)));
     let mut select = Query::select();
     select
         .expr(at(Events::Domain))
         .expr(at(Events::Edition))
         .expr(at(Events::Root))
         .expr(scalar(last).add(1))
+        .expr(scalar(before_last))
         .from_as(Events::Table, listed.clone());
     if let Some(aggregate) = aggregate {
         select.and_where(at(Events::Domain).eq(aggregate));
@@ -822,35 +807,34 @@ pub(crate) fn schema_entries() -> SelectStatement {
         .to_owned()
 }
 
+/// Rows `(name, column)`: each table of the database's by each of its columns,
+/// and each index and trigger, its column `''`.
+pub(crate) fn schema_names() -> SelectStatement {
+    let columns = Alias::new("columns");
+    let of_table = Func::cust(Alias::new("pragma_table_info"))
+        .arg(Expr::col((SqliteMaster::Table, SqliteMaster::Name)));
+    let rules = Query::select()
+        .column(SqliteMaster::Name)
+        .expr(literal(""))
+        .from(SqliteMaster::Table)
+        .cond_where(Expr::col(SqliteMaster::Type).is_in(["index", "trigger"]))
+        .to_owned();
+    Query::select()
+        .column((SqliteMaster::Table, SqliteMaster::Name))
+        .column((columns.clone(), Alias::new("name")))
+        .from(SqliteMaster::Table)
+        .from_function(of_table, columns)
+        .cond_where(Expr::col((SqliteMaster::Table, SqliteMaster::Type)).eq(literal("table")))
+        .union(UnionType::All, rules)
+        .to_owned()
+}
+
 /// Row `(done)`: whether the backfill `name` has run.
 pub(crate) fn backfill_done(name: &str) -> SelectStatement {
     Query::select()
         .column(Backfills::Done)
         .from(Backfills::Table)
         .cond_where(Expr::col(Backfills::Name).eq(name))
-        .to_owned()
-}
-
-/// Rows `(domain, edition, root, sequence, page)` with no meta columns.
-pub(crate) fn unfilled() -> SelectStatement {
-    Query::select()
-        .columns(Events::KEY)
-        .columns([Events::Sequence, Events::Page])
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::RecordedAt).is_null())
-        .to_owned()
-}
-
-/// Fill the meta columns of the event at `sequence` of stream `key` from
-/// its `page`.
-pub(crate) fn fill(key: StoredKey, sequence: i64, page: &EventPage) -> UpdateStatement {
-    let (correlation_id, recorded_at) = meta_columns(page);
-    Query::update()
-        .table(Events::Table)
-        .value(Events::CorrelationId, correlation_id)
-        .value(Events::RecordedAt, recorded_at)
-        .cond_where(keyed::<Events>(key))
-        .cond_where(Expr::col(Events::Sequence).eq(sequence))
         .to_owned()
 }
 
@@ -863,75 +847,63 @@ pub(crate) fn backfill_ran(name: &str) -> UpdateStatement {
         .to_owned()
 }
 
-/// The backfill of the events' correlation and time columns.
-pub(crate) const EVENTS_META_BACKFILL: &str = "events-meta-columns";
-
-/// Rows `(domain, edition, root, sequence, page)`: every page, by stream
-/// and sequence.
-pub(crate) fn stored_pages() -> SelectStatement {
-    Query::select()
-        .columns(Events::KEY)
-        .columns([Events::Sequence, Events::Page])
-        .from(Events::Table)
-        .order_by_columns(ascending(Events::KEY))
-        .order_by(Events::Sequence, Order::Asc)
-        .to_owned()
-}
-
-/// Rows `(domain, edition, root, reactor, snapshot)`: every snapshot of
-/// `T`, by stream; no wire version, which a store being surveyed may have
-/// no column for.
-pub(crate) fn stored_snapshots<T: KeepsSnapshots>() -> SelectStatement {
-    snapshot_columns::<T>()
-}
-
-/// Mark every page as written by the wire package `wire`.
-pub(crate) fn stamp_pages(wire: i64) -> UpdateStatement {
-    Query::update()
-        .table(Events::Table)
-        .value(Events::Wire, wire)
-        .to_owned()
-}
-
-/// Mark every snapshot as written by the wire package `wire`.
-pub(crate) fn stamp_snapshots(wire: i64) -> UpdateStatement {
-    Query::update()
-        .table(Snapshots::Table)
-        .value(Snapshots::Wire, wire)
-        .to_owned()
-}
-
-/// Mark the page at `sequence` of the stream `key` as `wire`'s.
-pub(crate) fn stamp_page(wire: i64, key: StoredKey, sequence: i64) -> UpdateStatement {
-    stamp_pages(wire)
-        .cond_where(keyed::<Events>(key))
-        .cond_where(Expr::col(Events::Sequence).eq(sequence))
-        .to_owned()
-}
-
-/// Mark the snapshot of the stream `key` as `wire`'s.
-pub(crate) fn stamp_snapshot(wire: i64, key: StoredKey) -> UpdateStatement {
-    stamp_snapshots(wire)
-        .cond_where(keyed::<Snapshots>(key))
-        .to_owned()
-}
-
-/// The store's stamp: the oldest and newest wire packages its rows were
-/// written by.
-pub(crate) fn insert_stamp(oldest: i64, newest: i64) -> Result<InsertStatement, StoreError> {
+/// The stamp of a store that holds nothing: the wire package `current`.
+pub(crate) fn insert_stamp(current: i64) -> Result<InsertStatement, StoreError> {
     Ok(Query::insert()
         .into_table(WireStamp::Table)
         .columns([WireStamp::Id, WireStamp::Oldest, WireStamp::Newest])
-        .values([literal(1), oldest.into(), newest.into()])
+        .values([literal(1), current.into(), current.into()])
         .map_err(unavailable)?
         .to_owned())
 }
 
-/// Row `(oldest, newest)`: the store's stamp.
+/// Row `(oldest, newest)`: the store's stamp; its newest NULL where the stamp
+/// took it from a damaged row.
 pub(crate) fn wire_stamp() -> SelectStatement {
     Query::select()
-        .columns([WireStamp::Oldest, WireStamp::Newest])
+        .column(WireStamp::Oldest)
+        .expr(numbered(Expr::col(WireStamp::Newest)))
         .from(WireStamp::Table)
+        .to_owned()
+}
+
+/// Row `(newest)`: the newest wire package that a row of `table` was written by,
+/// NULL where none says so.
+pub(crate) fn newest_wire(table: impl Iden + 'static, wire: impl Iden) -> SelectStatement {
+    Query::select()
+        .expr(Func::max(numbered(Expr::col(wire))))
+        .from(table)
+        .to_owned()
+}
+
+/// `column` where it is an integer, else NULL.
+fn numbered(column: SimpleExpr) -> SimpleExpr {
+    let kind = Func::cust(Alias::new("typeof")).arg(column.clone());
+    CaseStatement::new()
+        .case(Expr::expr(kind).eq(literal("integer")), column)
+        .into()
+}
+
+/// Row `(version, newest)`: the store's highest migration, and the newest wire
+/// package its rows were written by; each NULL where there is none, or where
+/// the stamp took it from a damaged row.
+pub(crate) fn format() -> SelectStatement {
+    let highest = |column: SimpleExpr, table: TableRef| {
+        let select = Query::select()
+            .expr(Func::max(column))
+            .from(table)
+            .to_owned();
+        SimpleExpr::SubQuery(None, Box::new(select.into()))
+    };
+    Query::select()
+        .expr(highest(
+            Expr::col(SqlxMigrations::Version),
+            SqlxMigrations::Table.into_table_ref(),
+        ))
+        .expr(highest(
+            numbered(Expr::col(WireStamp::Newest)),
+            WireStamp::Table.into_table_ref(),
+        ))
         .to_owned()
 }
 
@@ -1026,7 +998,7 @@ pub(crate) fn ledger() -> SelectStatement {
 }
 
 /// The columns a page's metadata fills: its correlation id and instant.
-fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
+pub(crate) fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
     let meta = page.meta.as_ref();
     (
         meta.and_then(|m| m.correlation_id.as_ref())

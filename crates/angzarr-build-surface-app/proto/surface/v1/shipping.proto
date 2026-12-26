@@ -6,6 +6,7 @@ syntax = "proto3";
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
+import "surface/alarms/v1/alarms.proto";
 
 message Order {
   option (io.angzarr.v1.component) = {
@@ -78,6 +79,7 @@ message Stock {
   };
   message Takes {
     ReserveStock reserve_stock = 1;
+    surface.alarms.v1.RecordAlarm record_alarm = 2;
   }
 }
 

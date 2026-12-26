@@ -354,6 +354,16 @@ pub fn policy_descriptor<S: AsRef<str>>(
     inputs: &[S],
     sends: &[S],
 ) -> crate::v1::ComponentDescriptor {
+    sharing_descriptor(name, inputs, (sends, &[]))
+}
+
+/// [`policy_descriptor`], `shared` those of its `sends` that any aggregate may
+/// take.
+pub fn sharing_descriptor<S: AsRef<str>>(
+    name: &str,
+    inputs: &[S],
+    (sends, shared): (&[S], &[S]),
+) -> crate::v1::ComponentDescriptor {
     let strings = |all: &[S]| all.iter().map(|s| s.as_ref().to_string()).collect();
     crate::v1::ComponentDescriptor {
         name: name.to_string(),
@@ -362,7 +372,7 @@ pub fn policy_descriptor<S: AsRef<str>>(
             crate::v1::PolicyDescriptor {
                 input_aggregates: strings(inputs),
                 sends: strings(sends),
-                shared_facts: Vec::new(),
+                shared_facts: strings(shared),
             },
         )),
     }

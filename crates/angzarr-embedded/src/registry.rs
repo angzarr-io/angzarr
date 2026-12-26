@@ -106,6 +106,8 @@ pub(crate) struct PolicyEntry {
     sources: Vec<String>,
     /// The full names of the commands and facts it may send.
     sends: Vec<String>,
+    /// Those of them that any aggregate may take.
+    shared_facts: Vec<String>,
     service: Arc<dyn PolicyService>,
     /// `COMPONENT_KIND_POLICY` or `COMPONENT_KIND_REACTOR`: what its dead
     /// letters name it.
@@ -146,11 +148,13 @@ impl PolicyEntry {
         })
     }
 
-    /// What its outputs are held to: its name, its `sends`.
+    /// What its outputs are held to: its name, its `sends`, and which of them
+    /// any aggregate may take.
     pub(crate) fn declared(&self) -> super::policy::Declared<'_> {
         super::policy::Declared {
             name: &self.name,
             sends: &self.sends,
+            shared_facts: &self.shared_facts,
         }
     }
 }
@@ -464,6 +468,7 @@ impl Registry {
             name: descriptor.name,
             sources: declared.input_aggregates,
             sends: declared.sends,
+            shared_facts: declared.shared_facts,
             service: Arc::new(policy),
             kind: ComponentKind::Policy,
         })
@@ -471,7 +476,7 @@ impl Registry {
 
     /// `entry`, a policy or a reactor, in the ONE list.
     fn push_reader(&mut self, entry: PolicyEntry) -> Result<&mut Self, Misconfigured> {
-        self.reader_free(&entry.name)?;
+        self.catalog.unnamed(&entry.name)?;
         (self.catalog).list_reader(&entry.name, entry.kind, &entry.sources)?;
         self.policies.push(entry);
         Ok(self)
@@ -533,16 +538,10 @@ impl Registry {
             name,
             sources: declared.input_aggregates,
             sends: declared.sends,
+            shared_facts: declared.shared_facts,
             service: Arc::new(reacting),
             kind: ComponentKind::Reactor,
         })
-    }
-
-    /// Whether a reader is registered as `name`: a policy, a reactor or a
-    /// projector, whose positions are keyed by its name, or an ingester.
-    pub(crate) fn reads_as(&self, name: &str) -> bool {
-        self.catalog.reader_kind(name).is_some()
-            || self.ingesters.iter().any(|entry| entry.name == name)
     }
 
     /// Register `ingester` (decision 14.173), an outside feed's reader
@@ -566,7 +565,7 @@ impl Registry {
         ingester: impl IngesterService + 'static,
     ) -> Result<&mut Self, Misconfigured> {
         let declared = super::hatch::ingester_of(&descriptor)?;
-        self.reader_free(&descriptor.name)?;
+        self.catalog.unnamed(&descriptor.name)?;
         (self.catalog).list_ingester(&descriptor.name, &declared.sends)?;
         self.ingesters.push(IngesterEntry {
             name: descriptor.name,
@@ -579,19 +578,6 @@ impl Registry {
     /// The ingester registered as `name`.
     pub(crate) fn ingester(&self, name: &str) -> Option<&IngesterEntry> {
         self.ingesters.iter().find(|entry| entry.name == name)
-    }
-
-    /// Refused when a reader of any kind is registered as `name` already
-    /// ([`Misconfigured::DuplicateComponent`]): a reader's position is
-    /// keyed by its name, so two readers of one name would share one
-    /// position, each skipping the events the other handled.
-    fn reader_free(&self, name: &str) -> Result<(), Misconfigured> {
-        match self.reads_as(name) {
-            true => Err(Misconfigured::DuplicateComponent {
-                component: name.to_string(),
-            }),
-            false => Ok(()),
-        }
     }
 
     /// The policy (or reactor) registered as `name`.
@@ -646,7 +632,7 @@ impl Registry {
     ) -> Result<&mut Self, Misconfigured> {
         let declared = super::hatch::projector_of(&descriptor)?;
         let name = descriptor.name;
-        self.reader_free(&name)?;
+        self.catalog.unnamed(&name)?;
         let sources = &declared.input_aggregates;
         (self.catalog).list_reader(&name, ComponentKind::Projector, sources)?;
         self.projectors.push(ProjectorEntry {

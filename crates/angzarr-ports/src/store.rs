@@ -310,7 +310,8 @@ pub trait EventStore: MaybeSend + MaybeSync {
         command_id: Uuid,
     ) -> impl Future<Output = Result<Vec<EventPage>, StoreError>> + MaybeSend;
 
-    /// Every stream of `aggregate` holding at least one page, in [`StreamRef`]'s order.
+    /// Every stream of `aggregate` holding at least one page, in [`StreamRef`]'s
+    /// order: a deleted one too, which holds its tombstone.
     fn covers(
         &self,
         aggregate: &str,
@@ -633,19 +634,20 @@ pub trait ReadUntilTime: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend;
 }
 
-/// Opt-in: every stream, or one aggregate's, each with its head. REQUIRED
+/// Opt-in: every stream, or one aggregate's, each with its head, but the
+/// deleted ones (C-1220), whose last event is a
+/// [`tombstone`](crate::tombstone). REQUIRED
 /// of any backend serving `EventQueryService.ListStreams`, which lists every
 /// stream across all aggregates, or with its aggregate filter one
 /// aggregate's (decision 14.128), each with its head, `StreamHead` (decision
-/// 14.166): what a coordinator compares with its receiver's positions to
-/// answer which streams are behind. Not folded into [`EventStore::covers`]:
-/// that needs an aggregate, and the base contract has no list of
-/// aggregates. With no `aggregate` it answers exactly `covers(d)` over
+/// 14.166). Not folded into [`EventStore::covers`], which needs an aggregate
+/// and answers a deleted stream too: the base contract has no list of
+/// aggregates. With no `aggregate` it answers `covers(d)` over
 /// every aggregate `d` holding a stream, in aggregate order; with one,
-/// exactly `covers(aggregate)`; each cover paired with its stream's head as
+/// `covers(aggregate)`; each cover paired with its stream's head as
 /// [`EventStore::head`] answers it (the sequence its next event takes).
-/// Answered without reading events: its cost is per stream, never per
-/// event; how is the backend's.
+/// Answered without reading events, a delete's mark apart: its cost is per
+/// stream, never per event; how is the backend's.
 pub trait ListStreams: MaybeSend + MaybeSync {
     fn list_streams(
         &self,

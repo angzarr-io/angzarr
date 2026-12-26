@@ -92,21 +92,27 @@ pub(crate) type Lines = Vec<(u64, Value)>;
 
 /// `input`'s header, one of `format` at this build's version, and its other
 /// lines, each with its line number (the header is line 1). Refused: an
-/// unreadable input, a line that is no JSON, a first line that is no header
-/// of `format`, another version ([`ImportError::OtherVersion`]).
+/// unreadable input, a line that is no JSON, a last line that breaks off
+/// ([`ImportError::Truncated`]), a first line that is no header of `format`,
+/// another version ([`ImportError::OtherVersion`]).
 pub(crate) fn read<R: BufRead>(
     input: R,
     format: &str,
 ) -> Result<(Map<String, Value>, Lines), ImportError> {
     let mut lines = Vec::new();
-    for (number, line) in (1u64..).zip(input.lines()) {
+    let mut input = (1u64..).zip(input.lines()).peekable();
+    while let Some((number, line)) = input.next() {
         let line = line.map_err(|e| ImportError::Read {
             kind: format!("{:?}", e.kind()),
             ext_err_txt: e.to_string(),
         })?;
-        let value = serde_json::from_str(&line).map_err(|e| ImportError::Unparsable {
-            line: number,
-            ext_err_txt: e.to_string(),
+        let last = input.peek().is_none();
+        let value = serde_json::from_str(&line).map_err(|e| match e.is_eof() && last {
+            true => ImportError::Truncated {
+                expected: 0,
+                found: number - 1,
+            },
+            false => unparsable(number, e.to_string()),
         })?;
         lines.push((number, value));
     }

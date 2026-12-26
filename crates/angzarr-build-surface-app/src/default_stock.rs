@@ -1,5 +1,6 @@
 //! DefaultStock: the stock of one thing, which [`IN_STOCK`] reservations empty.
 
+use crate::alarms::RecordAlarm;
 use crate::domain::*;
 
 /// How many reservations a stock takes.
@@ -20,6 +21,15 @@ impl Stock for DefaultStock {
             return Err(OutOfStock {}.into());
         }
         let booking = cmd.booking.clone();
+        Ok(StockReserved { booking }.into())
+    }
+
+    fn record_alarm(
+        &self,
+        fact: &RecordAlarm,
+        _ctx: &Context,
+    ) -> Result<StockRecordAlarmEmits, Bug> {
+        let booking = fact.note.clone();
         Ok(StockReserved { booking }.into())
     }
 

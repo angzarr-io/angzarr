@@ -4,11 +4,17 @@ syntax = "proto3";
 // comes back to its refusal callback, which may answer the buy-in's
 // HoldLost, as its sends lists (decision 14.140). A lamp aimed is switched on,
 // by a command that declares no refusal: its policy has no callback (C-0861).
+// An order placed raises an alarm on several aggregates (C-2146). A stake on
+// the pot is withdrawn from a wallet, by a policy and by a reactor: the pot
+// takes no fact, so neither has anything to compensate a refusal with.
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
+import "surface/alarms/v1/alarms.proto";
 import "surface/v1/buy_in.proto";
 import "surface/v1/lamp.proto";
+import "surface/v1/pot.proto";
+import "surface/v1/shipping.proto";
 import "surface/v1/wallet.proto";
 
 message BuyInWalletPolicy {
@@ -35,5 +41,44 @@ message LampPolicy {
   }
   message Sends {
     SwitchOn switch_on = 1;
+  }
+}
+
+message AlarmPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-order-alarm"
+    policy: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+  message Sends {
+    surface.alarms.v1.RecordAlarm record_alarm = 1;
+  }
+}
+
+message PotWalletPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-pot-wallet"
+    policy: {}
+  };
+  message Follows {
+    Staked staked = 1;
+  }
+  message Sends {
+    Withdraw withdraw = 1;
+  }
+}
+
+message PotCollector {
+  option (io.angzarr.v1.component) = {
+    component_name: "pot-collector"
+    reactor: {}
+  };
+  message Follows {
+    Staked staked = 1;
+  }
+  message Sends {
+    Withdraw withdraw = 1;
   }
 }

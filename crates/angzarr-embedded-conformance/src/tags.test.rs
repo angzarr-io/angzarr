@@ -87,21 +87,12 @@ const SHAPE_AT_START: Tag = Tag {
 };
 
 /// The fold is business code's: angzarr-router's `Rebuilder` folds the
-/// book the kernel assembles. The kernel's part, the book (its usable
-/// snapshot, only the pages after it, its next_sequence), is bound:
-/// C-0287 and C-0295 to C-0298 (`steps/state_building.test.rs`). No runner
-/// runs these: angzarr-router-conformance runs the handler-contract tier
-/// only, whose fold scenarios are its own (handling.feature's C-0688 and
-/// C-0670's fold rows, counter_dispatch.feature's C-0698), and this tier's
-/// business code is scripted, with no typed state to fold. Two would not
-/// pass against the router as written: C-0293 asks
-/// ANGZARR_REASON_PAYLOAD_UNDECODABLE, kind `event`, for an event whose
-/// bytes do not decode, where the handler-contract tier (C-0698) and the
-/// router answer ANGZARR_REASON_FOLD_FAILED; and C-0294's missing required field has no
-/// proto3 meaning.
+/// book the kernel assembles, and this tier's business code is scripted, with
+/// no typed state to fold but the count of its events
+/// (`built_here.test.rs`).
 const UNBOUND_FOLD: Tag = Tag {
     name: "unbound_router_fold",
-    why: "the fold is business code's (angzarr-router's Rebuilder), and no runner runs these: the router's runs the handler-contract tier only, and this tier's scripted business code folds no typed state",
+    why: "the fold is business code's (angzarr-router's Rebuilder), and this tier's scripted business code folds no state but the count of its events",
 };
 
 const UNBOUND: Tag = Tag {
@@ -109,17 +100,13 @@ const UNBOUND: Tag = Tag {
     why: "no step binding drives it yet",
 };
 
-/// Wire versioning (decision 14.113) is a persistent store's and the
-/// spec's: angzarr-store-sqlite stamps a store with its package, tells a
-/// legacy one by the shape of its rows and refuses one it cannot read
-/// (`stamp`, `probe::detect_wire`, under its own tests), and the
-/// frozen-package and breaking gates are angzarr-project's (`proto-frozen`,
-/// `proto-breaking`). This runner runs the kernel over angzarr-ports'
-/// MemoryStore, which keeps no rows to stamp or open, and no binding drives
-/// a SQLite store or a proto gate.
+/// Wire versioning (decision 14.113) is a persistent store's and the spec's:
+/// angzarr-store-sqlite stamps a store with its package and refuses one it
+/// cannot read (under its own tests), and the frozen-package and breaking gates
+/// are angzarr-project's (`proto-frozen`, `proto-breaking`).
 const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     name: "unbound_wire_versioning",
-    why: "the stamp, legacy detection and refusals are angzarr-store-sqlite's and the frozen and breaking gates angzarr-project's; this runner's in-memory store keeps no rows to stamp, and no binding drives a SQLite store or a proto gate",
+    why: "the stamp, the update at an open and its refusals are angzarr-store-sqlite's, under its own tests; no binding here makes the store of an earlier release",
 };
 
 /// A component's admission (decision 14.156): its bounded inbox, shedding
@@ -267,12 +254,6 @@ const PENDING_DELETE_PREVIEW: Tag = Tag {
     why: "not built: no call answers what a delete of a stream would take",
 };
 
-/// The listing of an aggregate's streams without its deleted ones.
-const PENDING_DELETED_UNLISTED: Tag = Tag {
-    name: "pending_deleted_unlisted",
-    why: "piece H4: a deleted stream is listed, for it holds the mark that it was deleted",
-};
-
 /// One log line for each arrival of a client's message.
 const PENDING_ARRIVAL_LOG: Tag = Tag {
     name: "pending_arrival_log",
@@ -374,7 +355,7 @@ const PENDING_OLDER_SNAPSHOT: Tag = Tag {
 /// An unfit store or export, told by the reasons that the spec gives it.
 const PENDING_STORE_REASONS: Tag = Tag {
     name: "pending_store_reasons",
-    why: "not built: no store or import answers the reasons the spec has for an update that is needed or was done by another release, for content that has no place or for an import refused, and a store that was away is not judged when it is back",
+    why: "not built: no store says what of an older one has no place in this release, not every store an App is given is judged before one is updated, and one that was away is not judged when it is back",
 };
 
 /// While no description of an upcaster sidecar is held, only an old payload is
@@ -430,7 +411,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1228", UNBUILT_ADMIN_APPLICATION),
     ("C-1229", UNBUILT_ADMIN_APPLICATION),
     // answer_declarations.feature
-    ("C-1089#2", PENDING_SCHEDULER),
     ("C-1089#8", UNBOUND),
     // application.feature
     ("C-2100", UNBOUND_APPLICATION),
@@ -450,7 +430,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2104#4", PARKED),
     ("C-2104#5", PARKED),
     ("C-2105", UNBOUND_APPLICATION),
-    ("C-2106", UNBOUND_APPLICATION),
+    ("C-2106#3", UNBOUND_APPLICATION),
+    ("C-2106#4", UNBOUND_APPLICATION),
     ("C-2107", UNBOUND_APPLICATION),
     ("C-2108", PENDING_STORE_REASONS),
     ("C-2109", PENDING_OBJECTS_IN_PROCESS),
@@ -692,8 +673,10 @@ const TAGGED: &[(&str, Tag)] = &[
     // state_building.feature
     ("C-0283", UNBOUND_FOLD),
     ("C-1003", UNBOUND),
-    ("C-0293", UNBOUND_FOLD),
-    ("C-0288", UNBOUND_FOLD),
+    ("C-0293#2", UNBOUND_FOLD),
+    ("C-0293#3", UNBOUND_FOLD),
+    ("C-0288#1", UNBOUND_FOLD),
+    ("C-0288#2", PENDING_ARRIVAL_LOG),
     ("C-2122", UNBOUND),
     // store_failure.feature
     ("C-1187", UNBOUND_RUNTIME_HEALTH),
@@ -724,7 +707,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1210", UNBOUND),
     ("C-1814", UNBOUND_STORE_KEEPING),
     ("C-2267", UNBOUND_STORE_KEEPING),
-    ("C-1816", PENDING_STORE_REASONS),
     // subscriptions.feature
     ("C-1516", UNBOUND_SUBSCRIPTION),
     ("C-0956", UNBOUND_SUBSCRIPTION),
@@ -734,7 +716,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0824", UNBOUND_SUBSCRIPTION),
     ("C-0825", UNBOUND_SUBSCRIPTION),
     ("C-2120", UNBOUND),
-    ("C-1220", PENDING_DELETED_UNLISTED),
+    ("C-1220", PENDING_END),
     // sync_modes.feature
     ("C-0985#2", UNBOUND),
     ("C-0985#5", UNBOUND),
@@ -777,11 +759,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0884", UNBOUND_WIRE_VERSIONING),
     ("C-0886", UNBOUND_WIRE_VERSIONING),
     ("C-0887", UNBOUND_WIRE_VERSIONING),
-    ("C-1807", PENDING_STORE_REASONS),
+    ("C-1807", UNBOUND_WIRE_VERSIONING),
     ("C-1194", PENDING_STORE_REASONS),
     ("C-1808", PENDING_STORE_REASONS),
     ("C-1809", PENDING_STORE_REASONS),
-    ("C-1810", PENDING_STORE_REASONS),
 ];
 
 /// The coordinator-contract tier's tags, of the four kinds.

@@ -22,8 +22,7 @@ None of these has a down, so no undo past any of them goes through
 A migration that has shipped is never edited, even before a release: a
 change to the schema is a new migration after the last one. sqlx records
 each applied migration's checksum, and a store refuses a database whose
-applied migrations differ from its own (`angzarr-ports-store-migration-changed`,
-naming the lowest such version and its name), one a migration failed in
+applied migrations differ from its own (`ANGZARR_REASON_STORE_BEFORE_FIRST_RELEASE`), one a migration failed in
 (`-migration-failed`), and one a newer build migrated (`-newer-than-build`).
 `every_shipped_migration_is_pinned_at_its_bytes` in `src/migrations.test.rs`
 pins every file at the checksum it shipped with (`PINNED`): an edit fails
@@ -80,12 +79,14 @@ is `x''`. The resume that deletes that row sets the handler's counts to 0.
 Migration 0009 stamps the wire package that wrote each page and snapshot
 (decision 14.113): a `wire` column on `events` and `snapshots`, a one-row
 `wire_stamp` (oldest, newest) and triggers that raise `newest` in a write's
-own transaction. SQL cannot tell a row's version, so the migration marks the
-rows it finds 255 and the one-time `wire-stamp` backfill (`src/stamp.rs`, run
-under the same lock, recorded in `backfills`) classifies each by the shape of
-its bytes, marks it, and inserts the stamp; a row of no known shape refuses the open and
-the transaction leaves the store as it was. An open also refuses a stamp
-whose `newest` is beyond the build's wire version.
+own transaction. A store that holds nothing is stamped under the same lock,
+once (`src/stamp.rs`, recorded in `backfills`); one that holds anything notes
+no format, so the open is refused and the transaction leaves the store as it
+was. An open also refuses a stamp whose `newest` is beyond the build's wire
+version, and a store whose tables are not those that the migrations make
+(`TABLES` and `RULES` in `src/schema.rs`, which a migration that changes them
+changes too); a write into a file refuses, by the ledger and the stamp, a store
+that a newer build updated since it was opened.
 
 Migration 0010 makes write ordering the database's own guarantee: a
 `BEFORE INSERT` trigger on `events` refuses (`RAISE(ABORT)`,

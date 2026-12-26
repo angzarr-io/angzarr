@@ -19,7 +19,7 @@
 use std::future::Future;
 use std::num::NonZeroU32;
 
-use angzarr_bus::{Failed, Outcome, Report};
+use angzarr_bus::{Failed, Lost as _, Outcome, Report};
 use angzarr_ports::{LetterFailure, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic};
 
@@ -194,9 +194,7 @@ impl Tries<'_> {
 /// that says so, and what could not be reached or lost its race; never a store
 /// lost for good (decision 14.164).
 pub(crate) fn may_pass(error: &KernelError) -> bool {
-    let lost = |error: &StoreError| matches!(error.first(), StoreError::Lost { .. });
-    error.recovery() == Recovery::Retry
-        && !matches!(error, KernelError::Store(error) if lost(error))
+    error.recovery() == Recovery::Retry && !error.is_lost()
 }
 
 /// Whether `error` says that what a handler needs is away, which is no failure
@@ -214,9 +212,10 @@ fn away(error: &KernelError) -> bool {
 /// met in a stream of its own, and no wait mends it (BUS-AWAY-001: the target of
 /// a message is not something that every event needs).
 fn away_at_target(error: &KernelError) -> bool {
-    use StoreError::{Lost, Unavailable};
     match error {
-        KernelError::Store(error) => matches!(error.first(), Unavailable { .. } | Lost { .. }),
+        KernelError::Store(error) => {
+            error.is_lost() || matches!(error.first(), StoreError::Unavailable { .. })
+        }
         error => away(error),
     }
 }

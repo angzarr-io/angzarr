@@ -659,7 +659,7 @@ fn handed_nothing_at_all(w: &mut Coordinator, name: String) {
 fn handed_nothing_of(w: &mut Coordinator, name: String, order: String) {
     assert_eq!(
         sequences(w, &name, &stream(w, "order", &order)),
-        [],
+        [0_u64; 0],
         "{name}"
     );
 }

@@ -1,6 +1,6 @@
-//! The one hand reader of the protobuf wire. Why: the stored-row detector
-//! and the build scripts' descriptor reader both split bytes with it, so a
-//! field misread here is misread by both.
+//! The one hand reader of the protobuf wire. Why: the build scripts'
+//! descriptor reader splits bytes with it, so a field misread here is a
+//! message misread there.
 
 use super::*;
 

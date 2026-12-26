@@ -39,11 +39,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^business logic answers an? (\w+) (command|fact) for order "([\w-]+)" with an? (.+)$"#,
+        r#"^business logic answers an? (\w+) (command|fact)(, which any aggregate may take)? for order "([\w-]+)" with an? (.+)$"#,
         |w, c| {
             Box::pin(async move {
-                let (input, order): (String, String) = (c.arg(0), c.arg(2));
-                answers(w, &c.arg::<String>(3));
+                let (input, order): (String, String) = (c.arg(0), c.arg(3));
+                if !c.text(2).is_empty() {
+                    // The aggregate answers it with any event of its own.
+                    lists_in_its_emits(w, "fact".to_string(), input.clone(), "ItemAdded".into());
+                }
+                answers(w, &c.arg::<String>(4));
                 w.begin();
                 let cover = w.cover("order", &order);
                 if c.arg::<String>(1) == "fact" {
@@ -78,11 +82,13 @@ fn lists_in_its_emits(w: &mut Coordinator, kind: String, input: String, event: S
     business.declare_emits(&input, &[&event]);
 }
 
-/// The events `answered` names: "no events", or "an ItemAdded event and
-/// an OrderClosed event".
+/// The events `answered` names: "no events", "an event of "payment"", or "an
+/// ItemAdded event and an OrderClosed event".
 fn events_named(answered: &str) -> Vec<String> {
-    if answered == "no events" {
-        return Vec::new();
+    match answered {
+        "no events" => return Vec::new(),
+        "event of \"payment\"" => return vec![format!("{}PaymentTaken", package("payment"))],
+        _ => {}
     }
     answered
         .split(" and ")

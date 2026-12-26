@@ -605,3 +605,28 @@ async fn a_stop_waits_for_no_disk() {
     stopped.expect("it ends");
     assert!(view.handed().is_empty());
 }
+
+/// A policy of an aggregate that is registered nowhere would never run, and
+/// nothing would say so: it keeps the application from starting, named with
+/// that aggregate (C-2106).
+#[test]
+fn a_policy_of_an_aggregate_registered_nowhere_is_not_admitted() {
+    use angzarr_router::policy::PolicyDispatch;
+    use coded_diagnostic::{Arg, Diagnostic};
+
+    let policy = PolicyDispatch::new("ShippingToOrder")
+        .on_event("account", "toy.account.v1.Opened", |_, _| Ok(vec![]))
+        .on_event("shipping", "shipping.v1.Sent", |_, _| Ok(vec![]));
+    let mut registry = crate::toys::registry();
+    registry.dispatch_policy(policy).unwrap();
+    let refused = EventHandlers::admitted(&registry).expect_err("it would never run");
+    assert_eq!(refused.code(), "ANGZARR_REASON_INPUT_AGGREGATE_ABSENT");
+    let args: Vec<_> = (refused.args().into_iter())
+        .map(|(name, value)| match value {
+            Arg::Str(value) => (name, value),
+            other => panic!("{name}: {other:?}"),
+        })
+        .collect();
+    let named = [("component", "ShippingToOrder"), ("aggregate", "shipping")];
+    assert_eq!(args, named.map(|(name, value)| (name, value.to_string())));
+}

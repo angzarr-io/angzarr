@@ -69,10 +69,16 @@ fn failure_rows() -> Vec<Row> {
             [("cause", "angzarr-store-sqlite-io"), ("cause.errno", "5")],
         ),
         row(
+            StoreError::FormatChanged,
+            "ANGZARR_REASON_STORE_FORMAT_CHANGED",
+            Code::Unavailable,
+            [],
+        ),
+        row(
             StoreError::MigrationsPending { pending: 2 },
-            "angzarr-ports-store-migrations-pending",
+            "ANGZARR_REASON_STORE_UPDATE_NEEDED",
             Code::FailedPrecondition,
-            [("pending", "2")],
+            [],
         ),
         row(
             StoreError::BackupUncreatable {
@@ -212,9 +218,9 @@ fn import_rows() -> Vec<Row> {
     vec![
         row(
             StoreError::ImportTargetNotEmpty,
-            "angzarr-ports-store-import-target-not-empty",
+            "ANGZARR_REASON_IMPORT_REFUSED",
             Code::FailedPrecondition,
-            [],
+            [("check", "store-not-empty")],
         ),
         row(
             StoreError::import_duplicate_row(cover(), "position", "h"),
@@ -237,7 +243,6 @@ fn import_rows() -> Vec<Row> {
 
 /// The migrations' and the wire's rows.
 fn migration_rows() -> Vec<Row> {
-    let stream = format!("account/{ROOT}");
     vec![
         row(
             StoreError::NewerThanBuild {
@@ -259,9 +264,9 @@ fn migration_rows() -> Vec<Row> {
                 version: 2,
                 name: "commit position".to_string(),
             },
-            "angzarr-ports-store-migration-changed",
-            Code::Internal,
-            [("version", "2"), ("name", "commit position")],
+            "ANGZARR_REASON_STORE_BEFORE_FIRST_RELEASE",
+            Code::FailedPrecondition,
+            [],
         ),
         row(
             StoreError::MigrationMissing { version: 2 },
@@ -299,14 +304,10 @@ fn migration_rows() -> Vec<Row> {
             [("stamped", "2"), ("build", "1")],
         ),
         row(
-            StoreError::WireUnrecognised {
-                table: "events".to_string(),
-                stream: Box::new(cover()),
-                sequence: 4,
-            },
+            StoreError::WireUnrecognised,
             "angzarr-ports-store-wire-unrecognised",
             Code::DataLoss,
-            [("table", "events"), ("stream", &stream), ("sequence", "4")],
+            [],
         ),
         row(
             StoreError::WireUnknownVersion { wire: 9 },

@@ -16,6 +16,7 @@ fn cause() -> Cause {
 fn only_a_store_lost_for_good_is_lost() {
     let lost = StoreError::Lost { cause: cause() };
     assert!(lost.is_lost());
+    assert!(StoreError::FormatChanged.is_lost());
     let others = [
         StoreError::transient(cause()),
         StoreError::unwritable(cause()),

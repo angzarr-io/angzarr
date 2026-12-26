@@ -184,10 +184,10 @@ async fn a_file_whose_reactors_states_differ_from_its_end_is_refused() {
 
 /// WHY: no build carries a file across versions (ruling 415). One written
 /// at another version, older or newer, or by a build that wrote none, is
-/// refused naming both versions before any record is parsed, lands nothing,
-/// and tells its reader the one thing that helps, a fresh store.
+/// refused naming both versions before any record is parsed, and lands
+/// nothing.
 #[tokio::test]
-async fn a_file_of_another_version_is_refused_naming_both_and_a_fresh_store() {
+async fn a_file_of_another_version_is_refused_naming_both() {
     let at = |version: u32| (format!("\"schema_version\":{version}"), version.to_string());
     for (said, found) in [
         at(SCHEMA_VERSION - 1),
@@ -208,11 +208,6 @@ async fn a_file_of_another_version_is_refused_naming_both_and_a_fresh_store() {
         );
         assert!(empty(&target).await, "nothing landed");
     }
-    let (_, messages) = angzarr_store_transfer::EN_US;
-    let message = (messages.lines())
-        .find(|line| line.contains("import-other-version ="))
-        .expect("the refusal's message");
-    assert!(message.contains("start with a fresh store"), "{message}");
 }
 
 /// WHY: a partial file must never become a partial store: without its

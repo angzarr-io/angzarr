@@ -101,7 +101,7 @@ pub(crate) enum Broken {
 }
 
 impl Projecting {
-    fn new(name: &str, sources: &[&str]) -> Projecting {
+    pub(crate) fn new(name: &str, sources: &[&str]) -> Projecting {
         Projecting {
             name: name.to_string(),
             sources: sources.iter().map(|source| source.to_string()).collect(),
@@ -153,7 +153,10 @@ impl Projecting {
     }
 
     /// Itself registered in `registry`.
-    pub(crate) fn register(&self, registry: &mut angzarr_embedded::Registry) {
+    pub(crate) fn register(
+        &self,
+        registry: &mut angzarr_embedded::Registry,
+    ) -> Result<(), angzarr_embedded::Misconfigured> {
         let descriptor = ComponentDescriptor {
             name: self.name.clone(),
             rules_version: "conformance".to_string(),
@@ -164,7 +167,7 @@ impl Projecting {
         };
         registry
             .described_projector(descriptor, self.clone())
-            .unwrap_or_else(|e| panic!("{} registers: {e}", self.name));
+            .map(drop)
     }
 }
 
@@ -175,7 +178,7 @@ impl Projecting {
     }
 
     /// Its pace on `stream`, if it takes any time over it.
-    fn pace(&self, stream: &Cover) -> Option<Pace> {
+    pub(crate) fn pace(&self, stream: &Cover) -> Option<Pace> {
         (self.paces.lock().unwrap().iter())
             .find(|(of, _)| of.as_ref().is_none_or(|of| of == stream))
             .map(|(_, pace)| pace.clone())

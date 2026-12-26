@@ -142,11 +142,41 @@ impl coded_diagnostic::Diagnostic for CompensationNoFactOf {
 
 /// What an event handler's outputs are held to: its name, its `sends`
 /// (decision 14.126), the full names of the commands and facts it may
-/// send.
+/// send, and those of them that any aggregate may take.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Declared<'a> {
     pub(crate) name: &'a str,
     pub(crate) sends: &'a [String],
+    pub(crate) shared_facts: &'a [String],
+}
+
+impl Declared<'_> {
+    /// Whether `output_type`, a full name, is a fact that any aggregate may
+    /// take.
+    pub(crate) fn shares(&self, output_type: &str) -> bool {
+        self.shared_facts.iter().any(|fact| fact == output_type)
+    }
+
+    /// Why nobody will take `order`, a fact that any aggregate may take: its
+    /// aggregate runs neither here nor elsewhere, or is here and does not list
+    /// it. None for any other order, and where only its coordinator elsewhere
+    /// can tell.
+    pub(crate) fn untaken(&self, catalog: &Catalog, order: &Order) -> Option<AngzarrReason> {
+        let payload = order.input.payload()?;
+        let fact = type_name(&payload.type_url);
+        let aggregate = &order.cover().aggregate;
+        if order.arm() != Arm::Fact || !self.shares(fact) || catalog.is_remote(aggregate) {
+            return None;
+        }
+        match (
+            catalog.is_here(aggregate),
+            catalog.takes_fact(aggregate, fact),
+        ) {
+            (_, true) => None,
+            (true, false) => Some(AngzarrReason::NoFactHandler),
+            (false, false) => Some(AngzarrReason::PolicyCommandUnknownAggregate),
+        }
+    }
 }
 
 /// An event handler's `outputs`, a policy's or a reactor's, for one trigger,
@@ -171,7 +201,8 @@ pub(crate) struct Declared<'a> {
 /// stream it is for, with its body. Of its Cover only the root is the
 /// handler's: the aggregate is the one here whose declaration takes its type
 /// ([`Catalog::taker`]), and the Cover's own only for a type nothing here
-/// declares (decision 14.187); the edition is the `trigger` stream's.
+/// declares (decision 14.187) and for a fact that any aggregate may take, whose
+/// sender alone knows which it is for; the edition is the `trigger` stream's.
 pub(crate) fn addressed(
     declared: Declared<'_>,
     catalog: &Catalog,
@@ -213,7 +244,10 @@ fn address(
         return delete_address(declared, trigger, (output.cover, body));
     }
     let named = output.cover.unwrap_or_default();
-    let aggregate = catalog.taker(&output_type).unwrap_or(named.aggregate);
+    let aggregate = match declared.shares(&output_type) {
+        true => named.aggregate,
+        false => catalog.taker(&output_type).unwrap_or(named.aggregate),
+    };
     let refused = |reason, first: (&str, String)| {
         let first = (first.0.to_string(), first.1);
         let command_type = (args::COMMAND_TYPE.to_string(), output_type.clone());

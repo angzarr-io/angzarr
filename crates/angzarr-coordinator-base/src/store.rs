@@ -7,7 +7,7 @@
 //! `ANGZARR_REASON_STORE_LOST`, and its content damaged
 //! `ANGZARR_REASON_STORE_DAMAGED` (each with its `cause`, the adapter's own
 //! code and args; decision 14.164). Every other
-//! stays under its own `angzarr-ports-*` code, the args the error gives,
+//! stays under its own code ([`StoreError::code`]), the args the error gives,
 //! under the status the ports' docs give it: a conflict ABORTED (re-read
 //! and run again), a malformed stream INVALID_ARGUMENT, a stored event or dead letter that cannot be
 //! read DATA_LOSS, a discontinuous append and a store a migration left dirty
@@ -44,15 +44,17 @@ fn status(error: &StoreError) -> Code {
         | StoreError::ImportSnapshotPastHead { .. } => Code::InvalidArgument,
         StoreError::Unreadable { .. }
         | StoreError::DeadLetterUnreadable { .. }
-        | StoreError::WireUnrecognised { .. }
+        | StoreError::WireUnrecognised
         | StoreError::WireUnknownVersion { .. } => Code::DataLoss,
         StoreError::NewerThanBuild { .. }
         | StoreError::BackupExists { .. }
         | StoreError::MigrationsPending { .. }
+        | StoreError::MigrationChanged { .. }
         | StoreError::BackupUncreatable { .. }
         | StoreError::ImportTargetNotEmpty
         | StoreError::WireNewerThanBuild { .. } => Code::FailedPrecondition,
         StoreError::PurgeNotEnabled => Code::Unimplemented,
+        StoreError::FormatChanged => Code::Unavailable,
         _ => Code::Internal,
     }
 }

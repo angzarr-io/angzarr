@@ -260,6 +260,12 @@ mod list_streams {
     angzarr_ports::store_contract!(list_streams, #[tokio::test], MemoryStore::new());
 }
 
+#[cfg(feature = "purge")]
+mod list_streams_purge {
+    use super::*;
+    angzarr_ports::store_contract!(list_streams_purge, #[tokio::test], MemoryStore::new());
+}
+
 mod processed {
     use super::*;
     angzarr_ports::store_contract!(processed, #[tokio::test], MemoryStore::new());

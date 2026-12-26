@@ -216,3 +216,82 @@ impl Keyed for Positions {
 impl Keyed for DeadLetters {
     const KEY: [Self; 3] = [DeadLetters::Domain, DeadLetters::Edition, DeadLetters::Root];
 }
+
+/// Each table of the store's, at the build's last migration, with its columns.
+pub(crate) const TABLES: [(&str, &[&str]); 10] = [
+    ("backfills", &["name", "done"]),
+    ("bulk_load", &["id"]),
+    (
+        "dead_letters",
+        &[
+            "id",
+            "handler",
+            "handler_kind",
+            "domain",
+            "edition",
+            "root",
+            "event",
+            "failures",
+            "first_at",
+            "first_why_kind",
+            "first_why",
+            "latest_at",
+            "latest_why_kind",
+            "latest_why",
+            "counts",
+        ],
+    ),
+    (
+        "events",
+        &[
+            "domain",
+            "edition",
+            "root",
+            "sequence",
+            "command_id",
+            "page",
+            "correlation_id",
+            "recorded_at",
+            "parent",
+            "wire",
+        ],
+    ),
+    (
+        "positions",
+        &["domain", "edition", "root", "handler", "next"],
+    ),
+    (
+        "reactor_states",
+        &[
+            "domain", "edition", "root", "reactor", "state", "version", "wire",
+        ],
+    ),
+    (
+        "runtime_state",
+        &["kind", "domain", "edition", "root", "component", "since"],
+    ),
+    (
+        "snapshots",
+        &["domain", "edition", "root", "snapshot", "wire"],
+    ),
+    ("store_identity", &["id", "identity"]),
+    ("wire_stamp", &["id", "oldest", "newest"]),
+];
+
+/// The indexes and triggers of those tables.
+pub(crate) const RULES: [&str; 14] = [
+    "a_first_event_handled_takes_its_letter",
+    "a_moved_position_takes_its_letter",
+    "dead_letters_by_handler",
+    "dead_letters_that_count",
+    "events_by_command",
+    "events_by_correlation",
+    "events_by_time",
+    "events_of_editions",
+    "events_run_on",
+    "events_wire_newest",
+    "reactor_states_wire_newest_insert",
+    "reactor_states_wire_newest_update",
+    "snapshots_wire_newest_insert",
+    "snapshots_wire_newest_update",
+];

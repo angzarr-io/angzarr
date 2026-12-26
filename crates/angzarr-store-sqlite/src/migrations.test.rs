@@ -148,10 +148,10 @@ async fn a_backup_is_its_owners_alone() {
     assert_eq!(mode & 0o077, 0, "its owner's alone: {mode:o}");
 }
 
-/// A run to a version below the backfill's migration runs no backfill,
-/// whose table is not there yet.
+/// A run to a version below the stamp's migration stamps nothing: its table is
+/// not there yet.
 #[tokio::test]
-async fn a_run_below_the_backfills_migration_runs_no_backfill() {
+async fn a_run_below_the_stamps_migration_stamps_nothing() {
     use sqlx::ConnectOptions;
     use std::str::FromStr;
     let mut conn = sqlx::sqlite::SqliteConnectOptions::from_str("sqlite::memory:")
@@ -173,7 +173,7 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
 /// and the ledger, `_sqlx_migrations`, records): `sha384sum <file>`. A
 /// shipped migration is never edited, even before a release: a store that
 /// applied it records this checksum and refuses a build whose file differs
-/// (`angzarr-ports-store-migration-changed`). A change to the schema is a
+/// ([`StoreError::MigrationChanged`]). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
 const PINNED: [(&str, &str); 24] = [
     (
@@ -301,7 +301,7 @@ fn unhex(text: &str) -> Vec<u8> {
 
 /// Why: a migration edited after it shipped breaks every database that
 /// applied it, which the ledger then refuses to open
-/// (`angzarr-ports-store-migration-changed`): a consumer's live stores
+/// ([`StoreError::MigrationChanged`]): a consumer's live stores
 /// stop opening. Each file the build embeds must be pinned at the bytes
 /// it shipped with, so an edit fails here, naming the file, before it
 /// reaches a store; a file added without a pin fails too, so a new
@@ -343,7 +343,7 @@ const BEFORE_NO_OUTBOX: u64 = 21;
 /// migrations' checksums, must open with this build and take the
 /// migrations that came after its own, keeping the events it holds. A
 /// shipped migration rewritten in place fails it: the open is refused
-/// (`angzarr-ports-store-migration-changed`). An outbox entry pending in it
+/// ([`StoreError::MigrationChanged`]). An outbox entry pending in it
 /// goes with the table, its index and its counter, and refuses no open.
 #[tokio::test]
 async fn a_database_the_shipped_migrations_made_opens_without_its_outbox() {
@@ -774,28 +774,23 @@ fn pinned(name: &str) -> &'static str {
     found.map(|(_, checksum)| *checksum).unwrap()
 }
 
-/// Why: a database from before the edition tables (at 0007), holding an
-/// edition's stream, opens migrated: the stream is listed.
+/// Why: an open compares a store's tables with [`crate::schema`]'s, so a
+/// migration that adds one and leaves it out there would leave a change to it
+/// unseen, and one that drops one would refuse every store.
 #[tokio::test]
-async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_streams() {
-    use angzarr_ports::contract::{edition_stream, page};
-    use angzarr_ports::EventStore;
-    use prost::Message;
-    use sqlx::Connection;
+async fn the_schemas_names_are_what_the_migrations_make() {
+    use crate::schema::{RULES, TABLES};
     let path = database();
-    let mut conn = shipped_to(&path, 7).await;
-    let root = vec![1u8; 16];
-    sqlx::query(
-        "INSERT INTO events (domain, edition, root, sequence, command_id, page) \
-         VALUES ('tasks', 'x', ?, 0, NULL, ?)",
-    )
-    .bind(&root)
-    .bind(page(0, 1).encode_to_vec())
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
-    let store = crate::test_database::open(&path).await.unwrap();
-    let listed = [edition_stream("tasks", 1, "x").to_cover()];
-    assert_eq!(store.covers("tasks").await.unwrap(), listed);
+    let mut conn = shipped_to(&path, PINNED.len() as u64).await;
+    let names = "SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite%' \
+                 AND name <> '_sqlx_migrations' ORDER BY name";
+    let mut made = Vec::new();
+    for kind in ["table", "index", "trigger"] {
+        let named = sqlx::query_scalar::<_, String>(names).bind(kind);
+        made.push(named.fetch_all(&mut conn).await.unwrap());
+    }
+    let mut rules = made.split_off(1).concat();
+    rules.sort();
+    assert_eq!(made[0], TABLES.map(|(table, _)| table));
+    assert_eq!(rules, RULES);
 }

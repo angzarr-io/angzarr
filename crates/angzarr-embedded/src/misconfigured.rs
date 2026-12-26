@@ -50,6 +50,13 @@ pub enum Misconfigured {
     /// A policy or a projector that names no aggregate it reads: there is no
     /// wildcard aggregate (decision 14.53). `ANGZARR_REASON_NO_INPUT_AGGREGATE`.
     NoInputAggregate { component: String, kind: String },
+    /// A policy or a reactor, `component`, handles the events of `aggregate`,
+    /// which is neither here nor reached over a connection handed in: it would
+    /// never run. `ANGZARR_REASON_INPUT_AGGREGATE_ABSENT`.
+    InputAggregateAbsent {
+        component: String,
+        aggregate: String,
+    },
     /// A policy or projector here, `component`, handles the events of
     /// `aggregate`, a remote aggregate ([`Registry::remote`](super::Registry::remote)):
     /// a remote aggregate's events are its coordinator's, never written or
@@ -141,6 +148,7 @@ impl Diagnostic for Misconfigured {
             M::DescriptorNoAggregate { .. } => AngzarrReason::DescriptorNoAggregate,
             M::DescriptorNotItsComponent { .. } => AngzarrReason::DescriptorNotItsComponent,
             M::NoInputAggregate { .. } => AngzarrReason::NoInputAggregate,
+            M::InputAggregateAbsent { .. } => AngzarrReason::InputAggregateAbsent,
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
             M::UnknownComponent { .. } => AngzarrReason::ComponentNotDeclared,
             M::DescriptorUndecodable { .. } => AngzarrReason::DescriptorUndecodable,
@@ -185,7 +193,11 @@ impl Diagnostic for Misconfigured {
                 text(args::COMPONENT, component),
                 text(args::COMPONENT_KIND, kind),
             ],
-            M::RemoteSource {
+            M::InputAggregateAbsent {
+                component,
+                aggregate,
+            }
+            | M::RemoteSource {
                 aggregate,
                 component,
             } => {
