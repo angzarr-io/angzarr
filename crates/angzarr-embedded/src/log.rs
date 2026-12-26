@@ -671,7 +671,10 @@ fn is_upcasters_fault(error: &UpcastError, sent: &str) -> bool {
         UpcastError::Rule { source, error } => {
             error.code() != code!("payload-decode") || type_name(source) != type_name(sent)
         }
-        UpcastError::Payload(_) | UpcastError::AnswerKeys | UpcastError::AnswerType { .. } => true,
+        UpcastError::Payload(_)
+        | UpcastError::AnswerKeys
+        | UpcastError::AnswerType { .. }
+        | UpcastError::OfEvent { .. } => true,
     }
 }
 
@@ -908,13 +911,15 @@ impl Drop for Act {
     }
 }
 
-/// What an operator is alerted of a store, beside damage ([`store_damaged`]).
+/// What an operator is alerted of a store.
 #[derive(Clone, Copy)]
 pub(crate) enum InTrouble {
     /// Its medium refuses writes.
     Unwritable,
     /// It is lost until a restart.
     Lost,
+    /// Damage was found in it (decision 14.164).
+    Damaged,
     /// Another process holds its write lock past the wedge bound.
     Locked,
     /// A write of this process holds its write lock past the wedge bound.
@@ -926,6 +931,7 @@ impl InTrouble {
         match self {
             InTrouble::Unwritable => "the store cannot be written",
             InTrouble::Lost => "the store is lost: a restart is needed",
+            InTrouble::Damaged => "the store is damaged: a repair is needed",
             InTrouble::Locked => {
                 "a write to the store hangs, which another process holds: \
                  no restart of this one helps"
@@ -953,17 +959,6 @@ pub(crate) fn store_in_trouble(
         error = %failure,
         "{}",
         trouble.text(),
-    );
-}
-
-/// The alert for damage found in the store while running (decision
-/// 14.164): `failure`, the store's, at error under [`STORE`].
-pub fn store_damaged(failure: &StoreError) {
-    tracing::error!(
-        target: STORE,
-        reason = %failure.code(),
-        error = %failure,
-        "the store is damaged",
     );
 }
 

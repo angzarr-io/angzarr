@@ -363,9 +363,8 @@ pub trait EventStore: MaybeSend + MaybeSync {
         None
     }
 
-    /// What the runtime's readiness names this store by: the store a
-    /// `WRITER_WEDGED` or `STORE_LOCKED` failure is about
-    /// (`RuntimeFailure.store`, decision 14.164), so an operator can find
+    /// What the runtime's readiness names this store by: the store that a
+    /// condition of a store holds for (`RuntimeFailure.store`, decision 14.164), so an operator can find
     /// it. An adapter over a file answers its path, an in-memory one a
     /// fixed name; by default [`UNNAMED_STORE`].
     fn name(&self) -> &str {

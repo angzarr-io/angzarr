@@ -204,6 +204,7 @@ fn an_answer_of_a_type_the_rules_do_not_produce_is_a_rule_bug() {
     for answered in ["A1", "Z9"] {
         let port = Scripted::answering(Ok(vec![upcasted(5, answered)]));
         let refused = Err(UpcastError::Type {
+            at: Some(5),
             from_type: "test.A1".to_string(),
             answered: format!("test.{answered}"),
         });
@@ -211,6 +212,7 @@ fn an_answer_of_a_type_the_rules_do_not_produce_is_a_rule_bug() {
     }
     let port = Scripted::answering(Ok(vec![unsequenced("Cmd1")]));
     let refused = Err(UpcastError::Type {
+        at: None,
         from_type: "test.Cmd1".to_string(),
         answered: "test.Cmd1".to_string(),
     });
@@ -343,8 +345,65 @@ fn an_upcasters_failure_is_unavailable_or_its_rules_by_its_status() {
         let source = "test.A1".to_string();
         assert_eq!(
             through(&port, &[page(0, "A1")]),
-            Err(UpcastError::Failed { source, error })
+            Err(UpcastError::Failed {
+                at: Some(0),
+                source,
+                error
+            })
         );
+    }
+}
+
+/// An upcaster whose rule fails on the event at `fails`, as angzarr's own does: the
+/// whole request is refused, and nothing in the refusal says for which event.
+struct FailsOn {
+    fails: u64,
+    asked: Mutex<usize>,
+}
+
+impl UpcasterService for FailsOn {
+    fn upcast<'a>(
+        &'a self,
+        request: &'a UpcastRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<UpcastResponse, CodedError>> {
+        *self.asked.lock().unwrap() += 1;
+        let Some(upcast_request::Input::Pages(sent)) = &request.input else {
+            panic!("a stream's pages: {request:?}");
+        };
+        let sent = sent.events.iter().map(EventPage::plain_sequence);
+        let answer = match sent.clone().any(|sequence| sequence == self.fails) {
+            true => Err(CodedError::new(Code::Internal, "player-bad-version", [])),
+            false => Ok(UpcastResponse {
+                pages: sent.map(|sequence| upcasted(sequence, "A2")).collect(),
+            }),
+        };
+        Box::pin(std::future::ready(answer))
+    }
+}
+
+/// Why (C-2254): a person has to find the one event of a long stream that its rule
+/// fails on, and an upcaster of any language refuses a request as a whole. The event
+/// is named, whichever it is, for a few more requests than one.
+#[test]
+fn a_rule_that_fails_is_named_with_its_event() {
+    let mut pages: Vec<EventPage> = (3..103).map(|sequence| page(sequence, "A1")).collect();
+    pages[96] = page(99, "B1");
+    for (fails, source) in [(3, "test.A1"), (50, "test.A1"), (99, "test.B1")] {
+        let port = FailsOn {
+            fails,
+            asked: Mutex::new(0),
+        };
+        let routes = routes();
+        let upcast = upcast_pages(&port, &routes, "player", Cow::Borrowed(&pages));
+        let error = CodedError::new(Code::Internal, "player-bad-version", []);
+        let refused = Err(UpcastError::Failed {
+            at: Some(fails),
+            source: source.to_string(),
+            error,
+        });
+        assert_eq!(block_on(upcast), refused);
+        assert!(*port.asked.lock().unwrap() <= 9, "a hundred pages");
     }
 }
 
@@ -357,9 +416,9 @@ fn an_upcast_error_has_its_code_and_args() {
         shown,
         [
             "angzarr-coordinator-base-upcast-unavailable cause=annals-upcaster-io cause.errno=111",
-            "angzarr-coordinator-base-upcast-failed source=player.v0.Seated reason=player-upcast-bad-version",
+            "angzarr-coordinator-base-upcast-failed at=6 source=player.v0.Seated reason=player-upcast-bad-version",
             "angzarr-coordinator-base-upcast-keys at=no_sequence problem=unanswered",
-            "angzarr-coordinator-base-upcast-type from_type=player.v0.Seated answered=player.v0.Seated",
+            "angzarr-coordinator-base-upcast-type at=no_sequence from_type=player.v0.Seated answered=player.v0.Seated",
         ]
     );
     let at = UpcastError::Keys {

@@ -101,7 +101,8 @@ pub enum KernelError {
         type_url: String,
         reason: Report,
     },
-    /// A command's or fact's upcast rule failed.
+    /// A command, a fact or a stored event ([`UpcastError::OfEvent`]) could not be
+    /// upcast.
     Upcast {
         stream: Box<Cover>,
         error: UpcastError,
@@ -251,6 +252,14 @@ pub enum UpcastError {
     /// answer is (decision 14.155; upcasting.md §5 and §8), with no spec
     /// key of its own.
     AnswerType { from_type: String, answered: String },
+    /// The stored event at `sequence` could not be upcast, for `error` (C-2254):
+    /// `error`'s own code, and its args beside `sequence`. A command's or a fact's
+    /// failure is `error` alone, as is that of an upcaster that is away or answered
+    /// for an event that it was not asked about.
+    OfEvent {
+        sequence: u64,
+        error: Box<UpcastError>,
+    },
 }
 
 /// An upcaster sidecar that holds no checked description yet, or no
@@ -580,7 +589,13 @@ impl KernelError {
                 ("type_url", type_url.as_str().into()),
                 ("reason", Arg::nested(reason)),
             ],
-            KernelError::Upcast { error, .. } => vec![("error", Arg::nested(error))],
+            KernelError::Upcast { error, .. } => {
+                let (sequence, error) = match error {
+                    UpcastError::OfEvent { sequence, error } => ((*sequence).into(), &**error),
+                    error => ("none".into(), error),
+                };
+                vec![("sequence", sequence), ("error", Arg::nested(error))]
+            }
             KernelError::WrongAggregate { expected, .. } => vec![("expected", (*expected).into())],
             KernelError::BeforeSnapshot { first, .. } => vec![("first", (*first).into())],
             KernelError::UnregisteredAggregate { aggregate } => {
@@ -767,6 +782,7 @@ impl Diagnostic for UpcastError {
             UpcastError::Unavailable { .. } => code!("upcast-unavailable"),
             UpcastError::AnswerKeys => code!("upcast-answer-keys"),
             UpcastError::AnswerType { .. } => code!("upcast-answer-type"),
+            UpcastError::OfEvent { error, .. } => error.code(),
         }
     }
 
@@ -779,6 +795,10 @@ impl Diagnostic for UpcastError {
             ],
             UpcastError::Unavailable { cause } => vec![("cause", Arg::nested(cause))],
             UpcastError::AnswerKeys => Vec::new(),
+            UpcastError::OfEvent { sequence, error } => {
+                let sequence = ("sequence", (*sequence).into());
+                std::iter::once(sequence).chain(error.args()).collect()
+            }
             UpcastError::AnswerType {
                 from_type,
                 answered,

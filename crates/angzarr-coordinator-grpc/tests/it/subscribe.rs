@@ -18,7 +18,7 @@ use std::time::Duration;
 use angzarr_coordinator::{Coordinator, Exposure, Reach, Served};
 use angzarr_coordinator_base::{Code as WireCode, CodedError};
 use angzarr_coordinator_grpc::{
-    Edge, Follow, Follows, Listener, Queries, Running, ServedReads, Server,
+    Edge, Follow, Follows, ListenError, Listener, Queries, Running, ServedReads, Server,
 };
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, CommitSignal, Follower, StoreError, Touched, WeakCommitSignal};
@@ -271,6 +271,40 @@ where
         server_spawner,
         running,
         _dir: dir,
+    }
+}
+
+/// Why (ruling 538, point 26): a patience of zero drops a subscriber the first time
+/// that its buffer is full, and the gate asked again after no time at all is asked
+/// without a pause, for each subscription. Neither is meant, and either would show
+/// only under load: the server does not start.
+#[tokio::test]
+async fn a_follow_with_a_time_of_zero_is_refused_at_bind() {
+    let zero = Duration::ZERO;
+    let mut impatient = Follow::DEFAULT;
+    impatient.patience = zero;
+    let mut restless = Follow::DEFAULT;
+    restless.revalidate = zero;
+    let cases = [
+        ("Follow::patience", impatient),
+        ("Follow::revalidate", restless),
+    ];
+    for (limit, follow) in cases {
+        let dir = TestDir::new("grpc-follow-zero");
+        let path = support::socket_in(&dir, "s.sock");
+        let reads = Reads::new(Arc::new(MemoryStore::new()));
+        let reads = ServedReads::new(reads, Exposure::default());
+        let coordinator = Arc::new(Coordinator::new((), reads, Tokens::default()));
+        let spawner = Arc::new(support::Counting::default());
+        let edge = Edge::new(coordinator, spawner.clone(), support::time()).with_follow(follow);
+        let bound = Server::builder(spawner, support::time())
+            .add_event_stream(edge)
+            .listen(Listener::uds(&path))
+            .bind()
+            .await;
+        let refused = bound.err().expect(limit);
+        assert_eq!(refused, ListenError::ZeroLimit { limit });
+        assert!(!path.exists(), "nothing is bound");
     }
 }
 

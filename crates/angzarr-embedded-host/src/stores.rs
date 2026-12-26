@@ -51,8 +51,9 @@ pub trait Stores: Send + Sync {
     ) -> impl Future<Output = Result<Self::Store, StoreError>> + Send;
 
     /// The name of the store of `key`, as the runtime's readiness names
-    /// it: the store whose write is wedged (`WRITER_WEDGED`'s failure,
-    /// decision 14.164); and as what its event handlers report does, a
+    /// it: the store that is full, damaged, lost, locked or wedged
+    /// (`RuntimeFailure.store`, decision 14.164), its own and no other's, so that
+    /// one store's trouble stops nothing of another; and as what its event handlers report does, a
     /// handler suspended in it above all ([`crate::report::Report`]). A tenant's or a project's name, a file's path;
     /// one store's own name ([`EventStore::name`]).
     fn named(&self, key: &Self::Key) -> String;

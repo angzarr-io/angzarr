@@ -814,16 +814,19 @@ async fn a_call_on_a_full_disk_is_answered_with_what_its_own_write_met() {
     assert_eq!(turned, Turned::To { next: 2 }, "his own attempt lands");
 }
 
-/// Why: the condition is of all the application's stores. A caller waited for the
-/// disk of another store than the handler's own.
+/// Why (C-1187): the conditions are of all the application's stores, and a full disk
+/// stops only what must write to it. A handler of another store goes on, and nobody
+/// has to call it for that.
 #[tokio::test(start_paused = true)]
-async fn a_call_waits_for_no_other_stores_disk() {
+async fn a_handler_waits_for_no_other_stores_disk() {
     let world = World::projecting(&Scripted::default());
-    let _handlers = world.running().await;
-    world
-        .unwritable
-        .set(crate::v1::RuntimeCondition::Unwritable, None);
+    let handlers = world.running().await;
+    let full = crate::v1::RuntimeCondition::Unwritable;
+    world.unwritable.set(full, "another", None);
     world.commit(1).await;
+    let quiet = tokio::time::timeout(HOUR, handlers.quiet()).await;
+    quiet.expect("it waits for nothing");
+    assert_eq!(world.position(PROJECTOR), 1);
     let turned = called(&world, &account(), 1).await;
     assert_eq!(turned, Turned::To { next: 1 });
 }
@@ -836,13 +839,13 @@ async fn a_stop_waits_for_no_disk() {
     let view = Scripted::default();
     let world = World::projecting(&view);
     let handlers = world.running().await;
-    world.unwritable.set(Unwritable, None);
+    world.unwritable.set(Unwritable, world.store.name(), None);
     world.commit(1).await;
     // The clock moves once every task waits: the step waits for the disk.
     tokio::time::sleep(HOUR).await;
     assert!(view.handed().is_empty());
 
-    world.unwritable.set(Stopping, None);
+    world.unwritable.set(Stopping, "", None);
     let stopped = tokio::time::timeout(HOUR, handlers.shutdown(Duration::ZERO)).await;
     stopped.expect("it ends");
     assert!(view.handed().is_empty());

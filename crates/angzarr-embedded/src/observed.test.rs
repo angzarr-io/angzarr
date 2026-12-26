@@ -122,14 +122,14 @@ async fn a_probe_sets_and_clears_unwritable_as_a_write_does() {
 
 /// Why (STORE-FAIL-001, STORE-FAIL-002): nobody watches a condition; an operator
 /// comes for an alert. Each write that the medium refuses, a test write too, and
-/// each call that finds the store lost, raises one, that names the store, its
-/// failure, and of a lost one that a restart is needed.
+/// each call that finds the store lost or damaged, raises one, that names the store,
+/// its failure, and what a lost or a damaged one needs.
 #[tokio::test]
-async fn a_store_that_refuses_writes_or_is_lost_is_alerted_by_name_at_each_try() {
+async fn a_store_in_trouble_is_alerted_by_name_at_each_try() {
     let logged = crate::testing::Logged::new();
     let _here = tracing::dispatcher::set_default(&logged.dispatch());
     let (store, conditions) = observed();
-    let store = store.watched(crate::WriteWatch::new(conditions, "orders"));
+    let store = store.watched(crate::WriteWatch::new(conditions.clone(), "orders"));
     store
         .inner()
         .refuse_writes(Some(StoreError::unwritable(cause())));
@@ -137,6 +137,9 @@ async fn a_store_that_refuses_writes_or_is_lost_is_alerted_by_name_at_each_try()
     assert!(store.probe().await.is_err());
     let lost = StoreError::Lost { cause: cause() };
     store.inner().refuse_writes(Some(lost));
+    assert!(append(&store).await.is_err());
+    let damaged = StoreError::Damaged { cause: cause() };
+    store.inner().refuse_writes(Some(damaged));
     assert!(append(&store).await.is_err());
 
     let told = logged.of(crate::log::STORE);
@@ -163,7 +166,16 @@ async fn a_store_that_refuses_writes_or_is_lost_is_alerted_by_name_at_each_try()
         "angzarr-ports-store-lost",
         "the store is lost: a restart is needed",
     );
-    assert_eq!(alerts, [full, full, lost]);
+    let damaged = (
+        tracing::Level::ERROR,
+        "orders",
+        "angzarr-ports-store-damaged",
+        "the store is damaged: a repair is needed",
+    );
+    assert_eq!(alerts, [full, full, lost, damaged]);
+    let failures = conditions.readiness().failures;
+    assert_eq!(failures.len(), 3, "unwritable, lost and damaged");
+    assert!(failures.iter().all(|failure| failure.store == "orders"));
     assert!(told[0]
         .field(crate::log::ERROR)
         .is_some_and(|error| error.contains("x-disk")));
@@ -436,7 +448,11 @@ impl angzarr_ports::CommitNotify for Refusing {
 /// `Refusing`, shared as handlers hold their store, observed.
 fn observed_shared() -> (Observed<std::sync::Arc<Refusing>>, RuntimeConditions) {
     let conditions = RuntimeConditions::new();
-    let store = Observed::new(std::sync::Arc::new(Refusing::default()), conditions.clone());
+    let store = Observed {
+        store: std::sync::Arc::new(Refusing::default()),
+        conditions: conditions.clone(),
+        watch: crate::WriteWatch::new(conditions.clone(), "store"),
+    };
     (store, conditions)
 }
 

@@ -250,7 +250,7 @@ async fn the_watch_ticks_while_contention_lasts() {
 }
 
 /// The failure WRITER_WEDGED holds in `conditions`: its code and the
-/// store it names.
+/// store it names, which is the store it holds for.
 fn wedged_failure(conditions: &RuntimeConditions) -> Option<(String, Vec<String>)> {
     let readiness = conditions.readiness();
     let failure = (readiness.failures.iter())
@@ -263,6 +263,7 @@ fn wedged_failure(conditions: &RuntimeConditions) -> Option<(String, Vec<String>
             _ => None,
         })
         .collect();
+    assert_eq!(named, [&*failure.store]);
     Some((cause.code.clone(), named))
 }
 
@@ -300,7 +301,7 @@ fn each_stores_watch_wedges_the_runtime_naming_its_store() {
 }
 
 /// Why: with two stores wedged, the condition holds until both writes
-/// end, and names a store still wedged once the other's ends.
+/// end, and names each store that is wedged.
 #[test]
 fn the_runtime_stays_wedged_while_any_store_is() {
     let conditions = RuntimeConditions::new();
@@ -311,6 +312,11 @@ fn the_runtime_stays_wedged_while_any_store_is() {
         a.tick();
         b.tick();
     }
+    let failures = conditions.readiness().failures;
+    assert!(failures
+        .iter()
+        .map(|failure| &*failure.store)
+        .eq(["a", "b"]));
     a.released(held_a);
     assert_eq!(
         wedged_failure(&conditions).map(|(_, named)| named),
@@ -368,7 +374,7 @@ fn a_store_found_wedged_or_locked_is_alerted_once_until_it_is_so_again() {
 fn ticked_while(watch: &std::sync::Arc<WriteWatch>, ends: fn(&WriteWatch)) -> usize {
     let logged = crate::testing::Logged::new();
     std::thread::scope(|scope| {
-        let judged = watch.watches.judged();
+        let judged = watch.watches.judging();
         let before = watch.held().ticks;
         scope.spawn(|| tracing::dispatcher::with_default(&logged.dispatch(), || watch.tick()));
         while watch.held().ticks == before {

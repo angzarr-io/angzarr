@@ -50,7 +50,10 @@ deletes-elsewhere-not-given = another process has the aggregate { $aggregate }, 
 delete-waits-unwritten = a delete that names handlers to wait for is not built: name none
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
-upcast = upcasting a payload for stream { $stream } failed: { $error }
+upcast = upcasting { $sequence ->
+        [none] a payload for
+       *[other] event { $sequence } of
+    } stream { $stream } failed: { $error }
 wrong-aggregate = stream { $stream } was given to the { $expected } aggregate's code
 before-snapshot = stream { $stream } holds its events from { $first } on only, after its snapshot
 replay-out-of-sequence = page { $index } of the log claims sequence { $found }, not the one due

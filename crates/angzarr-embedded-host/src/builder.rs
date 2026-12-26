@@ -297,7 +297,7 @@ impl<R: Stores> AppBuilder<R> {
     pub async fn start(self) -> Result<App<R>, HostError> {
         let wrong = self.wrong_limit();
         let Some(spawn) = self.spawn else {
-            self.conditions.set(RuntimeCondition::Stopping, None);
+            self.conditions.set(RuntimeCondition::Stopping, "", None);
             self.host.shutdown().await;
             let _closed = self.stores.close_opened().await;
             return Err(HostError::Register {
@@ -350,7 +350,7 @@ impl<R: Stores> AppBuilder<R> {
                 cause: Report::of(&cause),
             });
         }
-        app.opening.conditions.clear(RuntimeCondition::Starting);
+        app.opening.conditions.clear(RuntimeCondition::Starting, "");
         Ok(app)
     }
 

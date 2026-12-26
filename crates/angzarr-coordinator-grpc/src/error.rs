@@ -44,8 +44,9 @@ pub enum ListenError {
     /// a grace, so a grace is mandatory and never zero.
     /// `ANGZARR_REASON_LISTENER_AGE_GRACE_ZERO`.
     ZeroConnectionAgeGrace,
-    /// The listener's `limit`, by the method that sets it, is zero, which would
-    /// cut every request or connection as it begins.
+    /// The `limit` of a listener or of a subscription, by the method or the field
+    /// that sets it, is zero: it would cut every request, connection or subscriber as
+    /// soon as it waits, or ask the gate without a pause.
     ZeroLimit { limit: &'static str },
     /// A system call failed: `op` on `target`, with the system's `error`.
     Io {

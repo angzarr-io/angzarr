@@ -413,6 +413,9 @@ pub struct Server {
     /// The server's stop ([`Running::stop`]): what serves for as long as the
     /// server does ends by it.
     pub(crate) stop: watch::Sender<bool>,
+    /// The first time of a service added that is zero, by its name: refused at
+    /// bind.
+    pub(crate) zero_time: Option<&'static str>,
 }
 
 impl Server {
@@ -433,6 +436,7 @@ impl Server {
             time,
             runtime: None,
             stop: watch::Sender::new(false),
+            zero_time: None,
         }
     }
 
@@ -482,6 +486,9 @@ impl Server {
     pub async fn bind(self) -> Result<Running, ListenError> {
         for listener in &self.listeners {
             listener.check()?;
+        }
+        if let Some(limit) = self.zero_time {
+            return Err(ListenError::ZeroLimit { limit });
         }
         let conditions = self.runtime.clone().unwrap_or_default();
         let seen = conditions.version();
@@ -758,7 +765,7 @@ impl Running {
     /// liveness stays SERVING through the drain, and is NOT_SERVING once
     /// the server has stopped (decision 14.164, `health.md` §2).
     async fn stop_within(mut self, grace: Option<Duration>) -> Result<(), ListenError> {
-        self.conditions.set(RuntimeCondition::Stopping, None);
+        self.conditions.set(RuntimeCondition::Stopping, "", None);
         self.served.set().await;
         let _ = self.stop.send(true);
         let mut outcome = Ok(());

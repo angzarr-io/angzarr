@@ -700,7 +700,8 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
     ]
 }
 
-/// Each [`UpcastError`] variant.
+/// Each [`UpcastError`] variant but `OfEvent`, whose code and message are those of
+/// the failure that it holds.
 fn upcast_samples() -> Vec<UpcastError> {
     vec![
         UpcastError::Unavailable {

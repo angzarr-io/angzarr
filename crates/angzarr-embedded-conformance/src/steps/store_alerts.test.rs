@@ -6,15 +6,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::faulty::WriteRecord;
+use angzarr_embedded::angzarr_ports::RuntimeStore as _;
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::log;
 use angzarr_embedded::EventStore as _;
+use angzarr_embedded_host::App;
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::CatchUpBehind;
 
 use crate::tests::apps::{handed, records_each};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::health::{trouble, waits_for_the_disk, NAME};
 use crate::tests::hold::Hold;
-use crate::tests::hosted::{until, until_passing, UnderWay};
+use crate::tests::hosted::{until, until_passing, Store, UnderWay};
 use crate::tests::policy::locked;
 use crate::tests::projecting::{inline_named, run_inline, Pace};
 use crate::tests::world::Coordinator;
@@ -93,6 +97,41 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 _ => "angzarr-ports-store-damaged",
             };
             alerted(w, Some(failure), &format!("{needed} is needed"));
+            done()
+        },
+    ),
+    // C-1192
+    given(
+        r#"^a projector "OrderSummary" of aggregate "order", and a store, SQLite, in which the events of order "([\w-]+)" are damaged$"#,
+        |w, c| {
+            w.business("order").sent("RecordOrderPlaced");
+            run_inline(w, NAME, "order");
+            w.started();
+            let order = w.cover("order", c.text(0));
+            w.write(&order, &["OrderPlaced"]);
+            let store = &w.hosted().running().store;
+            (1..=READS).for_each(|nth| store.fail_read_with(nth, trouble("is damaged")));
+            done()
+        },
+    ),
+    when(
+        r#"^"OrderSummary" is to be handed the next event of order "[\w-]+"$"#,
+        |w, _| {
+            let logged = w.logged.clone();
+            let running = w.hosted().running();
+            let asked = looked_for(Arc::clone(&running.app));
+            running.block_on("the catch-up", logged.during(asked));
+            done()
+        },
+    ),
+    then(
+        r#"^no dead letter is written, "OrderSummary" is not suspended, and its position on order "([\w-]+)" is as it was$"#,
+        |w, c| {
+            assert_eq!(w.letters(), []);
+            let suspended = w.hosted().outside(|store| store.suspensions(NAME));
+            assert_eq!(suspended.expect("read"), []);
+            assert_eq!(handed(w, NAME, c.text(0)), Vec::<String>::new());
+            assert_eq!(w.position(NAME, &w.cover("order", c.text(0))), 0);
             done()
         },
     ),
@@ -186,15 +225,27 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
 ];
 
+/// More reads of streams than one look for a stream's events takes.
+const READS: u32 = 20;
+
+/// The projector handed what it has yet to handle, as an operator asks, whatever
+/// comes of it.
+async fn looked_for(app: Arc<App<Arc<Store>>>) {
+    let behind = Scope::Behind(CatchUpBehind { aggregate: None });
+    if let Ok(mut streams) = app.catch_up(&(), NAME, behind).await {
+        while streams.next().await.is_some() {}
+    }
+}
+
 /// An alert of a store: its name, its failure's code, and what it says.
-struct Alert {
-    store: String,
+pub(crate) struct Alert {
+    pub(crate) store: String,
     failure: String,
     says: String,
 }
 
 /// Every alert raised of a store.
-fn alerts(w: &Coordinator) -> Vec<Alert> {
+pub(crate) fn alerts(w: &Coordinator) -> Vec<Alert> {
     let lines = w.logged.of(log::STORE).into_iter();
     lines
         .filter(|line| line.level.to_string() == "ERROR")
