@@ -608,6 +608,26 @@ async fn a_letter_of_an_unnamed_kind_is_refused_and_lands_nothing() {
     assert!(empty(&target).await);
 }
 
+/// WHY: `COMPONENT_KIND_UNSPECIFIED` is a name of the enum and no kind of a
+/// handler. The store writes it and cannot read it back: every list of the
+/// target's dead letters would fail on it.
+#[tokio::test]
+async fn a_letter_of_the_unspecified_kind_is_refused_naming_the_field() {
+    let mut whole = lines(&exported(&two_letters().await).await);
+    whole[1]["deadLetter"]["handlerKind"] = json!("COMPONENT_KIND_UNSPECIFIED");
+    let target = MemoryStore::new();
+    let refused = import(&target, &pool(), file(&whole).as_slice()).await;
+    let Err(ImportError::Unparsable {
+        line: 2,
+        ext_err_txt,
+    }) = &refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert!(ext_err_txt.contains("handlerKind"), "{ext_err_txt}");
+    assert!(empty(&target).await);
+}
+
 /// WHY: a letter's id names one letter: a file whose letters repeat an id
 /// is a bad file, refused by the store's judgement before anything lands,
 /// never two letters under one id.
