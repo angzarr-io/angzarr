@@ -119,8 +119,11 @@ pub enum UpcastError {
     /// ([`class`]): its failure as a report (code and args). Retry.
     Unavailable { cause: Report },
     /// The upcaster refused under any other status: the failure of the rule
-    /// it ran, a bug. `at` is the sequence of the event that it fails on, `None`
-    /// for a lone payload; `source` is the type it was sent.
+    /// it ran, a bug. `at` is the sequence of the event that it fails on, and
+    /// `source` the type it was sent. `at` is `None` for a lone payload, and where it
+    /// failed on several events and on none of them alone (a request over the size
+    /// that the transport takes, a rule that failed once): `source` is then only the
+    /// type that the request began with.
     Failed {
         at: Option<u64>,
         source: String,
@@ -289,13 +292,14 @@ async fn ask_pages(
 
 /// `failed`, a rule's failure on one of `events`, as it is on that event alone: an
 /// upcaster refuses a request as a whole and does not say for which event, so it is
-/// asked again for half of them, and half of those, a dozen times for thousands.
-/// Only a failure that does not come again keeps the first of them all.
+/// asked again for half of them, and half of those, a dozen times for thousands. The
+/// search is made at each load of such a stream: nothing remembers what it found.
+/// A failure that comes with no event alone names none.
 async fn failed_on(
     upcaster: &dyn UpcasterService,
     routes: &Routes,
     aggregate: &str,
-    (mut events, failed): (&[EventPage], UpcastError),
+    (mut events, mut failed): (&[EventPage], UpcastError),
 ) -> UpcastError {
     while events.len() > 1 {
         let (first, rest) = events.split_at(events.len() / 2);
@@ -305,8 +309,13 @@ async fn failed_on(
             Err(away) => return away,
         };
     }
-    let alone = ask_pages(upcaster, routes, aggregate, events).await;
-    alone.err().unwrap_or(failed)
+    if let Err(alone) = ask_pages(upcaster, routes, aggregate, events).await {
+        return alone;
+    }
+    if let UpcastError::Failed { at, .. } = &mut failed {
+        *at = None;
+    }
+    failed
 }
 
 /// `upcaster`'s answer to `input`, whose first payload is of type `from`, at the

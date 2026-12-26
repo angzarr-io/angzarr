@@ -56,6 +56,12 @@ pub trait Stores: Send + Sync {
     /// one store's trouble stops nothing of another; and as what its event handlers report does, a
     /// handler suspended in it above all ([`crate::report::Report`]). A tenant's or a project's name, a file's path;
     /// one store's own name ([`EventStore::name`]).
+    ///
+    /// One name for each key, and none empty. Two keys of one name share their
+    /// conditions: a full disk of either pauses the handlers of both, and a write
+    /// that lands in the one says that the other takes writes too. An empty name is
+    /// the runtime's own: a report of its store reads as one of the application as a
+    /// whole.
     fn named(&self, key: &Self::Key) -> String;
 
     /// The keys whose stores the start opens

@@ -209,39 +209,61 @@ async fn work_that_lands_ends_the_wait_and_no_probe_is_made() {
     assert_eq!(store.inner().probes(), 0);
 }
 
-/// Why: only a restart mends a store that is lost, or damaged (`health.md`
-/// section 5). Its test writes would go on for ever, and one landing in
-/// a file that is not the store's any more would report it writable.
+/// Why: only a restart mends a store that is lost (`health.md` section 5). Its test
+/// writes would go on for ever, and one landing in a file that is not the store's any
+/// more would report it writable.
 #[tokio::test]
-async fn a_store_found_lost_or_damaged_is_tested_no_more() {
-    let cause = || Cause::new("x-moved", []);
-    for (error, condition) in [
-        (
-            StoreError::Lost { cause: cause() },
-            RuntimeCondition::StoreLost,
-        ),
-        (
-            StoreError::Damaged { cause: cause() },
-            RuntimeCondition::StoreDamaged,
-        ),
-    ] {
+async fn a_store_found_lost_is_tested_no_more() {
+    let lost = StoreError::Lost {
+        cause: Cause::new("x-moved", []),
+    };
+    let (store, conditions) = runtime();
+    let time = Stepped::default();
+    let mut recovering = pin!(store.recover(&time, BACKOFF, std::future::pending()));
+    store.inner().refuse_writes(Some(full()));
+    assert_eq!(append(&store, 0).await, Err(full()));
+    run(&mut recovering);
+    store.inner().refuse_writes(Some(lost));
+    time.go();
+    assert!(run(&mut recovering), "it ends");
+    assert!(conditions.holds(RuntimeCondition::StoreLost), "it found so");
+    assert!(conditions.holds(RuntimeCondition::Unwritable));
+    assert_eq!(store.inner().probes(), 1);
+}
+
+/// Why (`health.md` sections 3 and 5): damage asks for no restart, and UNWRITABLE
+/// clears by itself with the next write that lands. A damaged store whose disk was
+/// full, whichever was found first, would otherwise keep its handlers waiting for
+/// ever for a disk that has room. The damage is reported all the same.
+#[tokio::test]
+async fn a_damaged_store_whose_disk_was_full_finds_that_it_has_room() {
+    let damaged = || StoreError::Damaged {
+        cause: Cause::new("x-corrupt", []),
+    };
+    for first in [damaged(), full()] {
         let (store, conditions) = runtime();
         let time = Stepped::default();
         let mut recovering = pin!(store.recover(&time, BACKOFF, std::future::pending()));
-        store.inner().refuse_writes(Some(full()));
-        assert_eq!(append(&store, 0).await, Err(full()));
+        store.inner().fail([Fault::Error(first.clone())]);
+        assert_eq!(append(&store, 0).await, Err(first.clone()));
+        assert!(!run(&mut recovering), "{first:?}: it goes on");
+        for met in [damaged(), full()] {
+            store.inner().refuse_writes(Some(met.clone()));
+            assert_eq!(append(&store, 0).await, Err(met));
+        }
         run(&mut recovering);
-        store.inner().refuse_writes(Some(error));
-        time.go();
-        assert!(run(&mut recovering), "{condition:?}: it ends");
-        assert!(conditions.holds(condition), "the test write's own finding");
         assert!(conditions.holds(RuntimeCondition::Unwritable));
+
+        store.inner().refuse_writes(None);
+        time.go();
+        assert!(!run(&mut recovering), "{first:?}: it goes on");
         assert_eq!(store.inner().probes(), 1);
+        let held = conditions.readiness().conditions;
+        assert_eq!(held, [RuntimeCondition::StoreDamaged as i32], "{first:?}");
     }
 }
 
-/// Why: UNWRITABLE is one condition over all of a runtime's stores. One
-/// store's test write landing says nothing of another's disk: were it to
+/// Why: UNWRITABLE is held for each of a runtime's stores. One store's test write landing says nothing of another's disk: were it to
 /// clear the condition, the runtime would send work to a disk still full.
 #[tokio::test]
 async fn one_stores_probe_never_clears_anothers_full_disk() {

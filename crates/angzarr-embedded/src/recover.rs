@@ -27,8 +27,9 @@ impl<S: EventStore> Observed<S> {
     /// refusals too, and start again only once work lands: a disk with room
     /// for a test and none for the work is not tried every second.
     ///
-    /// Runs until `stop` resolves, or the store is found lost or damaged,
-    /// which only a restart mends. A test write begun is awaited to its
+    /// Runs until `stop` resolves, or the store is found lost, which only a
+    /// restart mends; damage ends nothing, for the disk may fill and empty all the
+    /// same. A test write begun is awaited to its
     /// end, a stop meanwhile or not, so none runs on in a store its host
     /// then closes. One at a time for a store: its host runs it on a task
     /// of its own, beside every handle on the store of the same
