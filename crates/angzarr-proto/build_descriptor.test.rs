@@ -56,8 +56,8 @@ fn the_helpers_pick_fields_by_number() {
     assert_eq!(varints(&bytes, 1).count(), 0);
 }
 
-/// A fixed-width field, which no compiled descriptor holds, is refused by
-/// its wire type, not skipped unread.
+/// A fixed-width field and a group, which no compiled descriptor holds, are refused by
+/// their wire type, not skipped unread.
 #[test]
 fn a_fixed_width_field_is_refused_by_its_wire_type() {
     let message = |bytes: &[u8]| {
@@ -76,10 +76,15 @@ fn a_fixed_width_field_is_refused_by_its_wire_type() {
         message(&fixed32),
         "descriptor wire type 5: not a varint or length-delimited field"
     );
+    assert_eq!(
+        message(&[0x0b, 0x0c]),
+        "descriptor wire type 3: not a varint or length-delimited field",
+        "a group"
+    );
 }
 
 /// Bytes that are no message fail the build: a field cut short, a varint
-/// past ten bytes, a group.
+/// past ten bytes, a group without an end.
 #[test]
 fn bytes_that_are_no_message_are_refused() {
     // a length-delimited body one byte short.
