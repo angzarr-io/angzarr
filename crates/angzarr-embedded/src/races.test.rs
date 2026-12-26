@@ -619,13 +619,13 @@ fn a_policy_step_losing_every_race_stops_at_the_cap_and_fails_its_event() {
     );
 }
 
-/// The owner's ruling: a write refused for contention is logged at warn or
-/// above. A command that loses the race at its write and runs again is
-/// logged at warn as a re-run, naming the aggregate that lost, the stream,
-/// the length it expected and the one the store held; a race lost in
-/// silence hides two writers on one stream.
+/// A command that loses the race at its write and runs again is ordinary where
+/// callers share a stream: at warn, a healthy run would bury what an operator
+/// must see. It is logged at debug as a re-run, naming the aggregate that lost,
+/// the stream, the length it expected and the one the store held, for whoever
+/// looks for two writers on one stream.
 #[test]
-fn a_race_lost_and_run_again_is_logged_at_warn() {
+fn a_race_lost_and_run_again_is_logged_at_debug() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), 1);
     let registry = Arc::new(registry_of(orders));
@@ -637,7 +637,8 @@ fn a_race_lost_and_run_again_is_logged_at_warn() {
             .ready()
     });
     assert!(handled.is_ok(), "{:?}", handled.err());
-    let rerun = crate::toys::Contended::warned(
+    let rerun = crate::toys::Contended::at(
+        tracing::Level::DEBUG,
         "order",
         &order(),
         (3, 4),
@@ -647,7 +648,7 @@ fn a_race_lost_and_run_again_is_logged_at_warn() {
     assert_eq!(crate::toys::contended(&logged), [rerun]);
 }
 
-/// A command losing every race is logged at warn at each re-run and at
+/// A command losing every race is logged at debug at each re-run and at
 /// error when given up at the cap: the give-up is a failure, and an
 /// operator alerting on errors must see it.
 #[test]
@@ -668,7 +669,8 @@ fn a_race_given_up_at_the_cap_is_logged_at_error() {
     });
     assert!(failed.is_err(), "given up at the cap");
     let lost = |(expected, actual), outcome| {
-        crate::toys::Contended::warned(
+        crate::toys::Contended::at(
+            tracing::Level::DEBUG,
             "order",
             &order(),
             (expected, actual),

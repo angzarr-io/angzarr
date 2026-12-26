@@ -69,7 +69,8 @@
 //!   the one the store holds, the refusal's code and what became of the
 //!   step (`covered`: another
 //!   instance did it and this one's result is discarded; `rerun`: run again
-//!   on what the store holds now; `given_up`: at the race re-run cap): at
+//!   on what the store holds now; `given_up`: at the race re-run cap): a
+//!   `rerun` at debug, ordinary where callers share a stream, `covered` at
 //!   warn, `given_up` at error.
 //!
 //! - a publish of a step's committed events given up (the owner's
@@ -776,7 +777,8 @@ pub(crate) fn snapshot_unread(stream: &Cover, why: &dyn Diagnostic) {
 /// `component`'s write `refused` for contention (a [`StoreError::Conflict`],
 /// a [`StoreError::PositionMoved`] or a [`StoreError::ReactorStateMoved`],
 /// or a cascade that is one first; any other refusal logs nothing), its step
-/// come to `lost`: at error when given up, at warn otherwise.
+/// come to `lost`: at error when given up, at warn when another instance did it,
+/// at debug when it runs again, as writers of one stream do in a healthy run.
 pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
     let (stream, expected, actual) = match refused.first() {
         StoreError::Conflict {
@@ -798,29 +800,26 @@ pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
         } => (cover_text(stream), *expected, *actual),
         _ => return,
     };
-    if lost == Lost::GivenUp {
-        tracing::error!(
-            target: CONTENTION,
-            component = %component,
-            stream = %stream,
-            expected,
-            actual,
-            reason = %refused.code(),
-            outcome = lost.as_str(),
-            "a store write refused for contention",
-        );
-        return;
+    macro_rules! refused_at {
+        ($level:ident) => {
+            tracing::event!(
+                target: CONTENTION,
+                tracing::Level::$level,
+                component = %component,
+                stream = %stream,
+                expected,
+                actual,
+                reason = %refused.code(),
+                outcome = lost.as_str(),
+                "a store write refused for contention",
+            )
+        };
     }
-    tracing::warn!(
-        target: CONTENTION,
-        component = %component,
-        stream = %stream,
-        expected,
-        actual,
-        reason = %refused.code(),
-        outcome = lost.as_str(),
-        "a store write refused for contention",
-    );
+    match lost {
+        Lost::GivenUp => refused_at!(ERROR),
+        Lost::Covered => refused_at!(WARN),
+        Lost::Rerun => refused_at!(DEBUG),
+    }
 }
 
 /// An operator's act, told under [`ACTS`] once it has ended, however it does:
