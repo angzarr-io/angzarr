@@ -22,10 +22,10 @@ fn angzarr_ports_and_angzarr_diagnostic_are_the_kernels_own() {
 }
 
 #[test]
-fn the_well_known_types_are_prost_types_own() {
+fn the_types_of_payloads_and_of_time_are_the_kernels_own() {
     let _: Option<::angzarr_embedded::Any> = None::<angzarr_proto::Any>;
-    let _: Option<::angzarr_embedded::Timestamp> = None::<prost_types::Timestamp>;
-    let _: Option<::angzarr_embedded::Duration> = None::<prost_types::Duration>;
+    let _: Option<::angzarr_embedded::Timestamp> = None::<angzarr_proto::time::Timestamp>;
+    let _: Option<::angzarr_embedded::SignedDuration> = None::<angzarr_proto::time::SignedDuration>;
 }
 
 /// With the `sqlite` feature (on in this crate's tests).

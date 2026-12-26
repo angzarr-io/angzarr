@@ -49,7 +49,7 @@ use crate::log;
 use crate::route::spec_coded;
 use crate::{
     CodedError, DeadLetterStore, EventStore, Kernel, Letter, LetterId, Store, StoreError,
-    StreamRef, Timestamp,
+    StreamRef, WireTime,
 };
 
 /// How many dead letters a page holds unless fewer are asked for, and at most: each
@@ -437,7 +437,7 @@ where
     /// It failed again, now, for `error`.
     fn failed(&self, error: &CodedError) -> Outcome {
         Outcome::FailedAgain(DeadLetterFailure {
-            at: Some(Timestamp::from(self.kernel.time().now())),
+            at: Some(WireTime::of(self.kernel.time().now())),
             why: Some(Why::Reason(error.diagnostic())),
         })
     }

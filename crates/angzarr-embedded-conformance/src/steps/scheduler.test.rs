@@ -13,8 +13,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use angzarr_embedded::angzarr_ports::faulty::{At, Fault};
 use angzarr_embedded::log;
 use angzarr_embedded::markup::AggregateRoot as _;
-use angzarr_embedded::v1::{fact_page, Cover, Uuid};
-use angzarr_embedded::{Accepted, Input, KernelError, Time as _, Timestamp};
+use angzarr_embedded::v1::{fact_page, CommandBook, Cover, Uuid};
+use angzarr_embedded::{
+    pack, Accepted, CommandBookExt as _, Input, KernelError, Time as _, TimeLimit, Timestamp,
+    WireTime,
+};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::subscribe_request::Target;
 use angzarr_proto_transport_distributed::v1::AggregateFrom;
@@ -28,6 +31,7 @@ use tonic::Status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::failed_messages::away;
 use crate::tests::hosted::{until, Running, SAFETY_NET};
+use crate::tests::messages::sends;
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, locked, Reaction, Root};
 use crate::tests::policy_facts::{alerted, the_events_letter};
@@ -103,6 +107,28 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(w.letters()[0].handler, c.text(0));
             alerted(w);
             done()
+        },
+    ),
+    // C-1069
+    when(
+        r"^a client sends an ArmAlarm command for an instant that does not exist, of two billion nanoseconds$",
+        |w, _| {
+            Box::pin(async move {
+                w.absent.insert(SCHEDULER.to_string());
+                w.hosted().scheduled = true;
+                let target = w.cover("order", "order-1");
+                let arm = ArmAlarm {
+                    target: Some(target.clone()),
+                    alarm_id: "payment".to_string(),
+                    at: Some(prost_types::Timestamp {
+                        seconds: 0,
+                        nanos: 2_000_000_000,
+                    }),
+                };
+                let (_, id) = w.next_sample();
+                let arm = CommandBook::command(schedule(&target), pack(&arm)).with_id(id);
+                sends(w, arm.into()).await;
+            })
         },
     ),
     then(r"^no alarm is set$", |w, _| {
@@ -694,10 +720,7 @@ pub(crate) fn hour(text: &str) -> Duration {
 }
 
 pub(crate) fn since_epoch(at: Duration) -> Timestamp {
-    Timestamp {
-        seconds: i64::try_from(at.as_secs()).expect("an instant"),
-        nanos: 0,
-    }
+    Timestamp::constant(i64::try_from(at.as_secs()).expect("an instant"), 0)
 }
 
 fn instant(text: &str) -> Timestamp {
@@ -706,7 +729,8 @@ fn instant(text: &str) -> Timestamp {
 
 /// What the platform says that it is.
 fn reading(w: &mut Coordinator) -> Duration {
-    w.hosted().clock.now().since_epoch()
+    let now = w.hosted().clock.now();
+    TimeLimit::from(now.duration_since(Timestamp::UNIX_EPOCH)).into()
 }
 
 /// The scheduler's stream for `target`.
@@ -842,10 +866,7 @@ fn faulty(target: &Cover, words: &str) -> ArmAlarm {
     let sound = ArmAlarm {
         target: Some(target.clone()),
         alarm_id: "payment".to_string(),
-        at: Some(Timestamp {
-            seconds: 1_700_000_900,
-            nanos: 0,
-        }),
+        at: Some(WireTime::of(Timestamp::constant(1_700_000_900, 0))),
     };
     match words {
         "that has no instant" => ArmAlarm { at: None, ..sound },
@@ -902,7 +923,7 @@ async fn placed_under(w: &mut Coordinator, order: &str, correlation: &str) {
     let alarm = ArmAlarm {
         target: Some(target.clone()),
         alarm_id: "pay".to_string(),
-        at: Some(instant("10:15")),
+        at: Some(WireTime::of(instant("10:15"))),
     };
     let arm = answered("OrderPlaced", "ArmAlarm", &alarm.target, &alarm);
     let script = &w.policies.last().expect("the policy").script;
@@ -934,7 +955,7 @@ fn told(w: &Coordinator) -> Vec<Told> {
         Some(Told {
             target: book.cover?,
             alarm: alarm.alarm_id,
-            at: alarm.at,
+            at: alarm.at.and_then(|at| at.time()),
             id: page.fact_id,
             correlation: page.correlation_id,
         })

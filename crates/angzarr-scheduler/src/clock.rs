@@ -13,7 +13,7 @@ use angzarr_embedded::angzarr_bus::Stop;
 use angzarr_embedded::coded_diagnostic::Report;
 use angzarr_embedded::markup::AggregateRoot as _;
 use angzarr_embedded::v1::{Sequence, Uuid};
-use angzarr_embedded::{SendOptions, Time, TimeLimit, Timestamp, UnixTime};
+use angzarr_embedded::{SendOptions, Time, TimeLimit, Timestamp};
 use tokio::sync::watch;
 
 use crate::SchedulerError;
@@ -135,7 +135,7 @@ impl Clock {
         &mut self,
         report: &mut (impl FnMut(&SchedulerError) + Send),
     ) -> Result<Duration, SchedulerError> {
-        let now = Timestamp::from(self.time.now());
+        let now = self.time.now();
         let due = self.list.due(now).await?;
         let there: BTreeSet<Setting> = due.iter().map(setting).collect();
         self.told.retain(|setting, _| there.contains(setting));
@@ -145,7 +145,7 @@ impl Clock {
             self.tell(alarm, report).await;
         }
         self.tell_again(again, report).await;
-        let next = self.list.next(now).await?.map(UnixTime::from);
+        let next = self.list.next(now).await?;
         Ok(self.rest(next))
     }
 
@@ -178,8 +178,8 @@ impl Clock {
     /// How long until the next look: until `next`, the first instant after this one
     /// that an alarm is set for, or until an alarm that was told has rested, the pause
     /// at most.
-    fn rest(&self, next: Option<UnixTime>) -> Duration {
-        let next = next.map(|next| next.duration_since(self.time.now()));
+    fn rest(&self, next: Option<Timestamp>) -> Duration {
+        let next = next.map(|next| TimeLimit::from(next.duration_since(self.time.now())).into());
         let steady = self.time.steady();
         let rested = (self.told.values().min()).map(|until| until.saturating_sub(steady));
         let first = next.into_iter().chain(rested).min();

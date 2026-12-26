@@ -114,8 +114,8 @@ impl crate::Time for Released {
         self.draw
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {

@@ -2,6 +2,7 @@
 //! subscriptions.
 
 use angzarr_ports::{Arg, Cause, EventRead, ListStreams, Slice, StoreError, StreamRef};
+use angzarr_proto::time::StoredInstant;
 use angzarr_proto::v1::{Cover, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
@@ -182,7 +183,8 @@ impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
             .pages
             .last()
             .filter(|page| page.plain_sequence() + 1 == slice.next_sequence)
-            .and_then(|page| page.meta.as_ref()?.recorded_at);
+            .and_then(|page| page.meta.as_ref()?.recorded_at)
+            .map(|at| at.nearest());
         Ok(slice)
     }
 

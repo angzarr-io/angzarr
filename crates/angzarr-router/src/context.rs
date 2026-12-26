@@ -12,6 +12,7 @@
 use crate::cpb;
 use crate::pb;
 use crate::PageContext;
+use angzarr_proto::time::{StoredInstant, Timestamp, WireTime};
 
 /// The input's kind, by the verb that delivered it (decision 14.121), with
 /// its provenance as delivered (decision 14.119): exactly one arm, unset
@@ -66,7 +67,7 @@ pub struct CommandContext {
     /// When the input was accepted (`recorded_at`; decision 14.37): stamped
     /// by the coordinator, or the angzarr-embedded kernel, as delivered.
     /// Business code reads it rather than a clock of its own.
-    pub recorded_at: Option<prost_types::Timestamp>,
+    pub recorded_at: Option<Timestamp>,
     /// An AGGREGATE_HANDLES command's window (`HandleRequest.window`;
     /// decision 14.122): the stream's events after the expected sequence
     /// its client decided against, which the handler resolves. Empty at
@@ -104,7 +105,7 @@ impl CommandContext {
         pb::EventMeta {
             causation: Some(causation),
             correlation_id: self.correlation_id.clone(),
-            recorded_at: self.recorded_at,
+            recorded_at: self.recorded_at.map(WireTime::of),
             rules_version: rules_version.to_string(),
         }
     }
@@ -159,7 +160,7 @@ pub fn command_context(req: &cpb::HandleRequest) -> CommandContext {
         },
         input_id: page.and_then(|p| p.command_id.clone()),
         correlation_id: page.and_then(|p| p.correlation_id.clone()),
-        recorded_at: req.recorded_at,
+        recorded_at: req.recorded_at.map(|at| at.nearest()),
         window: req.window.clone(),
         ..over(req.history.as_ref())
     }
@@ -178,7 +179,7 @@ pub fn fact_context(req: &cpb::RecordRequest) -> CommandContext {
         },
         input_id: page.and_then(|p| p.fact_id.clone()),
         correlation_id: page.and_then(|p| p.correlation_id.clone()),
-        recorded_at: req.recorded_at,
+        recorded_at: req.recorded_at.map(|at| at.nearest()),
         ..over(req.history.as_ref())
     }
 }

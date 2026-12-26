@@ -99,8 +99,8 @@ impl Time for Soon {
         0.0
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::from(clock())
+    fn now(&self) -> crate::Timestamp {
+        clock()
     }
 
     fn steady(&self) -> Duration {

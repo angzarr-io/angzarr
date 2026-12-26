@@ -49,7 +49,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let at: Timestamp = c.text(0).parse().expect("an RFC 3339 instant");
             let delivered = w.business("order").delivered();
             let stamped: Vec<_> = delivered.iter().map(Delivered::recorded_at).collect();
-            assert_eq!(stamped, [Some(&at), Some(&at)]);
+            assert_eq!(stamped, [Some(at), Some(at)]);
             done()
         },
     ),

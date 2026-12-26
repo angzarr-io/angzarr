@@ -10,6 +10,7 @@ use angzarr_embedded::markup::{
 };
 use angzarr_embedded::v1::{Cover, StreamDeleted, StreamEnded, Uuid};
 use angzarr_embedded::{DiagnosticToWire as _, Payload as _, PayloadError, Timestamp, type_name};
+use angzarr_proto::time::{StoredInstant, WireTime};
 use angzarr_store_sqlite::sqlx::{self, AssertSqlSafe, SqlitePool};
 use prost::Name as _;
 use tokio::sync::watch;
@@ -133,13 +134,14 @@ impl AlarmList {
         ctx: &ProjectionContext,
     ) -> Result<(), sqlx::Error> {
         let put = format!("INSERT OR REPLACE INTO \"{DECLARED}\" VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        let at = prost_types::Timestamp::of(armed.at);
         sqlx::query(AssertSqlSafe(put))
             .bind(scheduler)
             .bind(armed.alarm_id)
             .bind(&armed.target.aggregate)
             .bind(root_of(&armed.target))
-            .bind(armed.at.seconds)
-            .bind(armed.at.nanos)
+            .bind(at.seconds)
+            .bind(at.nanos)
             .bind(ctx.correlation_id().map(bytes).unwrap_or_default())
             .bind(ctx.sequence().cast_signed())
             .execute(&self.pool)
@@ -160,6 +162,7 @@ impl AlarmList {
              FROM \"{DECLARED}\" WHERE (at_seconds, at_nanos) <= (?, ?) ORDER BY at_seconds, at_nanos"
         );
         let due = sqlx::query_as::<_, DueRow>(AssertSqlSafe(due));
+        let now = prost_types::Timestamp::of(now);
         let due = due.bind(now.seconds).bind(now.nanos);
         let rows = due.fetch_all(&self.pool).await;
         let rows = rows.map_err(|error| SchedulerError::in_list(&error))?;
@@ -173,10 +176,11 @@ impl AlarmList {
              WHERE (at_seconds, at_nanos) > (?, ?) ORDER BY at_seconds, at_nanos LIMIT 1"
         );
         let next = sqlx::query_as::<_, (i64, i32)>(AssertSqlSafe(next));
+        let now = prost_types::Timestamp::of(now);
         let next = next.bind(now.seconds).bind(now.nanos);
         let row = next.fetch_optional(&self.pool).await;
         let row = row.map_err(|error| SchedulerError::in_list(&error))?;
-        Ok(row.map(|(seconds, nanos)| Timestamp { seconds, nanos }))
+        Ok(row.map(|(seconds, nanos)| prost_types::Timestamp { seconds, nanos }.nearest()))
     }
 }
 

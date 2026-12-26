@@ -7,7 +7,7 @@ use angzarr_embedded::v1::{
     command_cause, event_meta, event_page, ClientCause, CommandBook, CommandCause, EventMeta,
     EventPage, Sequence, Snapshot,
 };
-use angzarr_embedded::{Any, Letter, SnapshotPolicy};
+use angzarr_embedded::{Any, Letter, SnapshotPolicy, Timestamp, WireTime};
 use angzarr_store_transfer::{descriptor_pool, export, import};
 use prost::Message as _;
 use prost_types::field_descriptor_proto::{Label, Type};
@@ -91,10 +91,10 @@ fn told(sequence: u64, name: &str) -> EventPage {
         meta: Some(EventMeta {
             correlation_id: Some(root("order-1")),
             causation: Some(event_meta::Causation::Command(cause)),
-            recorded_at: Some(prost_types::Timestamp {
-                seconds: 1_600_000_000 + i64::try_from(sequence).expect("small"),
-                nanos: 7,
-            }),
+            recorded_at: Some(WireTime::of(Timestamp::constant(
+                1_600_000_000 + i64::try_from(sequence).expect("small"),
+                7,
+            ))),
             rules_version: "1.0.0".to_string(),
         }),
     }

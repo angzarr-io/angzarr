@@ -153,14 +153,14 @@ fn tokio_time() -> std::sync::Arc<dyn angzarr_ports::Time> {
 }
 
 /// The host's time standing at an instant, every wait on it already over.
-struct Passed(angzarr_ports::UnixTime);
+struct Passed(angzarr_ports::Timestamp);
 
 impl angzarr_ports::Time for Passed {
     fn sleep(&self, _after: Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> angzarr_ports::UnixTime {
+    fn now(&self) -> angzarr_ports::Timestamp {
         self.0
     }
 
@@ -179,8 +179,12 @@ impl angzarr_ports::Time for Passed {
 /// call at once, however long the deadline (never on tokio's own timer).
 #[tokio::test]
 async fn a_calls_deadline_is_kept_on_the_hosts_time() {
+    let instant = |at: SystemTime| {
+        let since = at.duration_since(SystemTime::UNIX_EPOCH);
+        angzarr_ports::Timestamp::UNIX_EPOCH + since.expect("past 1970")
+    };
     let arrived = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-    let time = std::sync::Arc::new(Passed(angzarr_ports::UnixTime::from(arrived)));
+    let time = std::sync::Arc::new(Passed(instant(arrived)));
     let response = answer(Deadline::new(Hung, Some(LONG), time), call(None)).await;
     assert_eq!(passed_at(&response), arrived + LONG);
 }
@@ -199,9 +203,9 @@ impl angzarr_ports::Time for Leaps {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> angzarr_ports::UnixTime {
+    fn now(&self) -> angzarr_ports::Timestamp {
         let read = self.read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        angzarr_ports::UnixTime::from_since_epoch(LONG * read)
+        angzarr_ports::Timestamp::UNIX_EPOCH + LONG * read
     }
 
     fn steady(&self) -> Duration {

@@ -10,7 +10,7 @@ use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::{
     ComponentKind, ComponentReadiness, Cover, EventBook, EventPage, ReadinessCondition, Suspension,
 };
-use angzarr_embedded::{Timestamp, UnixTime};
+use angzarr_embedded::{Timestamp, WireTime};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::rejection;
@@ -222,7 +222,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 /// The clock of the application reads `at` from here on.
 fn reads(w: &mut Coordinator, at: &str) {
-    w.waits = Arc::new(Waits::at(UnixTime::from_since_epoch(hour(at))));
+    w.waits = Arc::new(Waits::at(Timestamp::UNIX_EPOCH + hour(at)));
 }
 
 /// The one handler of the scenario.
@@ -322,7 +322,7 @@ fn stands(w: &Coordinator, name: &str, since: &[Timestamp]) {
         component: name.to_string(),
         aggregate: String::new(),
         stream: None,
-        since: Some(*since),
+        since: Some(WireTime::of(*since)),
     };
     let suspensions: Vec<_> = since.iter().map(whole).collect();
     assert_eq!(answered.suspensions, suspensions);

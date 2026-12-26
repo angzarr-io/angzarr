@@ -18,10 +18,7 @@ mod tests {
     fn placed() -> adapters::Order {
         adapters::Order(DefaultOrder {
             state: OrderState {
-                placed_at: Some(angzarr_embedded::Timestamp {
-                    seconds: 3,
-                    nanos: 0,
-                }),
+                placed_at: Some(angzarr_embedded::Timestamp::constant(3, 0)),
                 skus: ["a", "b", "a"].map(String::from).to_vec(),
                 counts: [("a".to_string(), 2), ("b".to_string(), 1)].into(),
                 customer: Some(CustomerId(Uuid::from_bytes([7; 16]))),

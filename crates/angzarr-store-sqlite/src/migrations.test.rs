@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{backup_path, installed_on, utc_stamp, vacuum_into, Made};
 use crate::test_database::{database, exists, write};
-use angzarr_ports::{StoreError, UnixTime};
+use angzarr_ports::{StoreError, Timestamp};
 use file_system::Fs;
 
 /// A backup that was made, kept.
@@ -20,7 +20,7 @@ fn kept(made: Arc<Made>) {
 /// included.
 #[test]
 fn sqlites_timestamp_reads_as_utc_seconds() {
-    let seconds = |text| installed_on(1, text).unwrap().seconds;
+    let seconds = |text| installed_on(1, text).unwrap().as_second();
     assert_eq!(seconds("1970-01-01 00:00:00"), 0);
     assert_eq!(seconds("2026-10-31 21:45:07"), 1_793_483_107);
     assert_eq!(seconds("2000-02-29 12:00:00"), 951_825_600);
@@ -57,13 +57,13 @@ fn an_unreadable_installed_on_is_damage_naming_it() {
 
 #[test]
 fn a_backups_name_is_its_level_and_its_utc_time() {
-    let at = UnixTime::from_since_epoch(Duration::from_millis(1_793_483_107_042));
+    let at = Timestamp::UNIX_EPOCH + Duration::from_millis(1_793_483_107_042);
     assert_eq!(utc_stamp(at), "20261031T214507.042Z");
     assert_eq!(
-        utc_stamp(UnixTime::from_since_epoch(Duration::from_secs(951_825_600))),
+        utc_stamp(Timestamp::UNIX_EPOCH + Duration::from_secs(951_825_600)),
         "20000229T120000.000Z"
     );
-    assert_eq!(utc_stamp(UnixTime::EPOCH), "19700101T000000.000Z");
+    assert_eq!(utc_stamp(Timestamp::UNIX_EPOCH), "19700101T000000.000Z");
     assert_eq!(
         backup_path(std::path::Path::new("/p/state.db"), 4, at),
         std::path::Path::new("/p/state.db.pre-4-20261031T214507.042Z")
@@ -752,7 +752,7 @@ async fn an_upgraded_stores_letters_count_only_once_they_fail_again() {
 #[tokio::test]
 async fn an_upgraded_stores_letters_can_pass_only_once_they_fail_again() {
     use angzarr_ports::contract::{every_letter, fails, put_failure};
-    use angzarr_ports::{DeadLetterStore, LetterId, UnixTime};
+    use angzarr_ports::{DeadLetterStore, LetterId};
     use sqlx::Connection;
     let path = database();
     let mut conn = shipped_to(&path, 24).await;
@@ -773,7 +773,7 @@ async fn an_upgraded_stores_letters_can_pass_only_once_they_fail_again() {
     assert_eq!(store.next_passing(None).await, Ok(None));
     put_failure(&store, LEDGER, &failure).await.unwrap();
     assert!(every_letter(&store).await[0].passes);
-    let failed = UnixTime::from(failure.latest.at);
+    let failed = failure.latest.at;
     let found = store.next_passing(None).await;
     assert_eq!(found, Ok(Some((failed, LetterId(1)))));
 }

@@ -161,7 +161,7 @@ pub fn correlation(n: u128) -> Uuid {
 
 /// The instant `seconds` after the epoch.
 pub fn instant(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 0 }
+    Timestamp::constant(seconds, 0)
 }
 
 /// When a call at `seconds` is handled.
@@ -1240,7 +1240,7 @@ impl Toy for Account {
         vec![AccountEvent::Received(account::Received {
             cents,
             external_id,
-            recorded_seconds: ctx.recorded_at.seconds,
+            recorded_seconds: ctx.recorded_at.as_second(),
             rules_version: ctx.rules_version.to_string(),
             matched: s.open,
         })]
@@ -2340,10 +2340,10 @@ impl crate::Time for Clock {
         0.5
     }
 
-    fn now(&self) -> crate::UnixTime {
+    fn now(&self) -> crate::Timestamp {
         let seconds = self.0.load(std::sync::atomic::Ordering::SeqCst);
         let seconds = u64::try_from(seconds).unwrap_or_default();
-        crate::UnixTime::from_since_epoch(std::time::Duration::from_secs(seconds))
+        crate::Timestamp::UNIX_EPOCH + std::time::Duration::from_secs(seconds)
     }
 
     fn steady(&self) -> std::time::Duration {

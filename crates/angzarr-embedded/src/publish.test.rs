@@ -121,8 +121,8 @@ impl crate::Time for Waits {
         0.0
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {

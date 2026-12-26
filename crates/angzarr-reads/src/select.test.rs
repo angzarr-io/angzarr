@@ -1,3 +1,4 @@
+use angzarr_proto::time::WireTime;
 use std::collections::BTreeSet;
 
 use angzarr_ports::contract;
@@ -83,11 +84,8 @@ fn a_page_with_no_recorded_time_is_not_as_of_any_time() {
 #[test]
 fn a_time_is_compared_to_the_nanosecond() {
     let mut page = contract::page(0, 1);
-    page.meta.as_mut().unwrap().recorded_at = Some(Timestamp {
-        seconds: 5,
-        nanos: 2,
-    });
-    let at = |nanos| Select::AsOfTime(Timestamp { seconds: 5, nanos });
+    page.meta.as_mut().unwrap().recorded_at = Some(WireTime::of(Timestamp::constant(5, 2)));
+    let at = |nanos| Select::AsOfTime(Timestamp::constant(5, nanos));
     assert!(at(2).keeps(&page));
     assert!(!at(1).keeps(&page));
 }

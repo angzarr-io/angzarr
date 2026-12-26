@@ -27,13 +27,12 @@ use angzarr_proto::v1::{
     EventBook, EventMeta, EventPage, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
-use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::runtime_store::Suspended;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
-use crate::time::UnixTime;
+use crate::time::{Timestamp, WireTime};
 
 // =================================================================== write
 
@@ -634,7 +633,7 @@ pub trait ReadUntilTime: MaybeSend + MaybeSync {
     fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend;
 }
 
@@ -746,7 +745,7 @@ impl From<LetterFailure> for DeadLetterFailure {
             Why::Transport(transport) => dead_letter_failure::Why::Transport(transport),
         };
         DeadLetterFailure {
-            at: Some(at),
+            at: Some(WireTime::of(at)),
             why: Some(why),
         }
     }
@@ -794,8 +793,8 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
     /// `after`, the next one, by when and then by id. None where there is none.
     fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> impl Future<Output = Result<Option<(UnixTime, LetterId)>, StoreError>> + MaybeSend;
+        after: Option<(Timestamp, LetterId)>,
+    ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1046,7 +1045,7 @@ impl<T: ReadUntilTime + ?Sized> ReadUntilTime for Arc<T> {
     fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend {
         (**self).read_until_time(stream, until)
     }
@@ -1082,8 +1081,8 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
 
     fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> impl Future<Output = Result<Option<(UnixTime, LetterId)>, StoreError>> + MaybeSend {
+        after: Option<(Timestamp, LetterId)>,
+    ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend {
         (**self).next_passing(after)
     }
 }

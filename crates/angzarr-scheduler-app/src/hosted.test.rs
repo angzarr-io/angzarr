@@ -88,10 +88,7 @@ impl Started {
 
     /// The order placed, to be paid by an instant long past.
     async fn places(&self, order: &Cover) {
-        let pay_by = Timestamp {
-            seconds: 900,
-            nanos: 0,
-        };
+        let pay_by = Timestamp::constant(900, 0);
         let place = CommandBook::command(order.clone(), pack_message(PlaceOrder { pay_by }))
             .with_id(Uuid::from_bytes([1; 16]));
         self.app.handle(place).await.expect("placed");

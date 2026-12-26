@@ -4,6 +4,7 @@
 use angzarr_embedded::markup::pack_message;
 use angzarr_embedded::v1::{EventMeta, StreamDeleted, StreamEnded, Uuid};
 use angzarr_embedded::{Any, KernelError, Recovery, Timestamp, pack};
+use angzarr_proto::time::WireTime;
 use angzarr_store_sqlite::sqlx::sqlite::SqliteConnectOptions;
 use test_dir::TestDir;
 
@@ -30,7 +31,7 @@ fn cover(aggregate: &str, root: u8) -> Cover {
 }
 
 fn at(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 7 }
+    Timestamp::constant(seconds, 7)
 }
 
 /// `list` handed `event`, at `sequence` of the scheduler's stream `root`, its
@@ -193,7 +194,7 @@ async fn what_is_due_and_what_is_next_go_by_the_nanosecond() {
     handed(&mut list, 1, 0, armed(PAYMENT, 900))
         .await
         .expect("kept");
-    let at = |seconds, nanos| Timestamp { seconds, nanos };
+    let at = |seconds, nanos| Timestamp::constant(seconds, nanos);
     let set_for = at(900, 7);
     for (now, due, next) in [
         (at(899, 999_999_999), 0, Some(set_for)),
@@ -258,7 +259,7 @@ fn every_event_that_its_declaration_follows_changes_the_list() {
     let armed = wire::AlarmArmed {
         target: Some(cover("order", 0x11)),
         alarm_id: PAYMENT.to_string(),
-        at: Some(at(900)),
+        at: Some(WireTime::of(at(900))),
     };
     let declared = wire::alarm_list_projector::Follows {
         alarm_fired: Some(wire::AlarmFired {

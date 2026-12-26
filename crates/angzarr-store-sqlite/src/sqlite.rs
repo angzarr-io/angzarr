@@ -38,11 +38,10 @@ use angzarr_ports::{
     EventStore, Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported,
     Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState,
     ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration, Slice, SnapshotStore,
-    StateWrite, StoreError, StreamRef, Suspended, Suspension, TimeLimit, Touched, UnixTime, Uuid,
-    Watch, WireStamp, Write, Written,
+    StateWrite, StoreError, StoredInstant, StreamRef, Suspended, Suspension, TimeLimit, Timestamp,
+    Touched, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
-use prost_types::Timestamp;
 use sea_query_sqlx::SqlxBinder;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
@@ -1078,7 +1077,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             return Ok(false);
         }
         let whole = Suspension::of_handler(owner);
-        let put = statements::put_suspension(&whole, &failed.latest.at)?;
+        let put = statements::put_suspension(&whole, failed.latest.at)?;
         Ok(self.execute(put).await? == 1)
     }
 
@@ -1114,7 +1113,8 @@ fn head_after(last: Option<&EventPage>) -> Head {
         next_sequence: last.map_or(0, |page| page.plain_sequence() + 1),
         last_recorded_at: last
             .and_then(|page| page.meta.as_ref())
-            .and_then(|meta| meta.recorded_at),
+            .and_then(|meta| meta.recorded_at)
+            .map(|at| at.nearest()),
     }
 }
 
@@ -1396,8 +1396,8 @@ impl DeadLetterStore for SqliteStore {
     /// One statement, by the index of migration 0025.
     async fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         let next = statements::next_passing(after);
         let rows = self.conn.exec().await?.rows(next).await?;
         let Some(row) = rows.first() else {
@@ -1432,7 +1432,7 @@ fn suspensions(rows: Vec<SqliteRow>) -> Result<Vec<Suspended>, StoreError> {
 /// neither is handed to the store's followers.
 impl RuntimeStore for SqliteStore {
     async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
-        let put = statements::put_suspension(&suspended.suspension, &suspended.since)?;
+        let put = statements::put_suspension(&suspended.suspension, suspended.since)?;
         self.conn
             .written(async |ex| ex.execute(put).await.map(drop))
             .await
@@ -1598,7 +1598,7 @@ impl ReadUntilTime for SqliteStore {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
         self.conn
             .moment(async |moment| {
@@ -1802,7 +1802,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.execute(put).await?;
         }
         for Suspended { suspension, since } in &plan.suspensions {
-            self.execute(statements::put_suspension(suspension, since)?)
+            self.execute(statements::put_suspension(suspension, *since)?)
                 .await?;
         }
         Ok(())

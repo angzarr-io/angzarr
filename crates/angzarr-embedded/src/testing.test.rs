@@ -6,7 +6,7 @@ use crate::testing::{block_on_ready, Harness, Ready, Samples};
 use crate::toys::{cover, registry, Account, AccountCmd, AccountEvent};
 use crate::v1::event_meta::Causation;
 use crate::v1::CommandBook;
-use crate::{Answer, CommandBookExt, Failure, Handled, KernelError, Payload, Timestamp};
+use crate::{Answer, CommandBookExt, Failure, Handled, KernelError, Payload, Timestamp, WireTime};
 
 fn account() -> Harness<Account> {
     Harness::new(registry(), cover("account", 1))
@@ -27,7 +27,7 @@ fn block_on_ready_refuses_a_future_that_waits() {
 #[test]
 fn samples_are_a_second_apart_each_under_its_own_command_id() {
     let mut samples = Samples::starting_at(100);
-    let at = |seconds| Timestamp { seconds, nanos: 0 };
+    let at = |seconds| Timestamp::constant(seconds, 0);
     assert_eq!(samples.next_sample(), (at(101), Samples::command_id(1)));
     assert_eq!(samples.next_sample(), (at(102), Samples::command_id(2)));
     assert_ne!(Samples::command_id(1), Samples::command_id(2));
@@ -48,17 +48,11 @@ fn given_events_are_stored_as_recorded_pages() {
     assert_eq!(meta(0).rules_version, "v2");
     assert_eq!(
         meta(0).recorded_at,
-        Some(Timestamp {
-            seconds: 1,
-            nanos: 0
-        })
+        Some(WireTime::of(Timestamp::constant(1, 0)))
     );
     assert_eq!(
         meta(2).recorded_at,
-        Some(Timestamp {
-            seconds: 2,
-            nanos: 0
-        })
+        Some(WireTime::of(Timestamp::constant(2, 0)))
     );
     assert_eq!(
         meta(1).causation,
@@ -88,13 +82,7 @@ fn when_answers_the_events_of_the_decision_and_commits_them() {
     assert_eq!(harness.pages().len(), 2);
     assert_eq!(harness.state().cents, 25);
     let recorded_at = harness.pages()[1].meta.clone().unwrap().recorded_at;
-    assert_eq!(
-        recorded_at,
-        Some(Timestamp {
-            seconds: 2,
-            nanos: 0
-        })
-    );
+    assert_eq!(recorded_at, Some(WireTime::of(Timestamp::constant(2, 0))));
 }
 
 #[test]
@@ -161,10 +149,7 @@ fn the_harness_starts_its_clock_where_it_is_told() {
     let meta = harness.pages()[0].meta.clone().unwrap();
     assert_eq!(
         meta.recorded_at,
-        Some(Timestamp {
-            seconds: 501,
-            nanos: 0
-        })
+        Some(WireTime::of(Timestamp::constant(501, 0)))
     );
     assert!(harness
         .registry()

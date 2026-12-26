@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use angzarr_embedded::angzarr_ports::BoxFuture;
-use angzarr_embedded::{hasher_draw, Time, UnixTime};
+use angzarr_embedded::{hasher_draw, Time, Timestamp};
 
 /// The jitter's randomness: a draw uniform in `[0, 1)`.
 type Draw = dyn Fn() -> f64 + Send + Sync;
@@ -89,8 +89,8 @@ impl Time for TokioTime {
         }
     }
 
-    fn now(&self) -> UnixTime {
-        UnixTime::from(SystemTime::now())
+    fn now(&self) -> Timestamp {
+        instant_of(SystemTime::now())
     }
 
     fn steady(&self) -> Duration {
@@ -103,6 +103,14 @@ impl Time for TokioTime {
             None => hasher_draw(),
         }
     }
+}
+
+/// `at` as jiff's instant: one before the epoch is the epoch, and one past the last
+/// that jiff holds, that one.
+fn instant_of(at: SystemTime) -> Timestamp {
+    let since = at.duration_since(SystemTime::UNIX_EPOCH);
+    let at = Timestamp::UNIX_EPOCH.checked_add(since.unwrap_or_default());
+    at.unwrap_or(Timestamp::MAX)
 }
 
 #[cfg(test)]

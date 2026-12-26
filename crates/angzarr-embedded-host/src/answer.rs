@@ -80,7 +80,7 @@ async fn within<T>(
     let timed = deadline
         .span()
         .map(|span| Duration::from(TimeLimit::from(span)))
-        .and_then(|span| Some((time.sleep(span), time.now().checked_add(span)?)));
+        .and_then(|span| Some((time.sleep(span), time.now().checked_add(span).ok()?)));
     let mut call = std::pin::pin!(call);
     let Some((mut timer, fell)) = timed else {
         return call.await.map_err(|failure| failed(&failure));

@@ -8,9 +8,10 @@
 //! zero value (`*_UNSPECIFIED`) and any number without a variant are refused.
 //! Enums convert by number, so nothing here depends on how prost names
 //! variants. A oneof is a required choice of its arms (`<Message><Oneof>`),
-//! a nested type is named after its enclosing messages, `Timestamp`,
-//! `Duration` and angzarr's `UUID` and `Cover` are their own types on both
-//! sides (a UUID declaring `id_type` its newtype), and another package's type is
+//! a nested type is named after its enclosing messages, `Timestamp` and
+//! `Duration` are jiff's `Timestamp` and `SignedDuration`, angzarr's `UUID` and
+//! `Cover` are their own types on both sides (a UUID declaring `id_type` its
+//! newtype), and another package's type is
 //! that package's domain type, at its layer's path. A type derives
 //! `Default` where every field has one.
 
@@ -1692,10 +1693,11 @@ struct ChoiceArm {
 enum Elem {
     /// A scalar: the same Rust type on both sides.
     Scalar(TokenStream),
-    /// A message held as its own type on both sides: angzarr-embedded's
-    /// `Timestamp`, prost's `Duration`, or angzarr-proto's `Uuid`, `Cover` or
-    /// `Sequence`.
+    /// A message held as its own type on both sides: angzarr-proto's `Uuid`,
+    /// `Cover` or `Sequence`.
     AsIs(TokenStream),
+    /// An instant or a duration, jiff's; prost-types' on the wire.
+    Time(TokenStream),
     /// An id newtype of angzarr-proto's `Uuid` (`id_type`).
     Id(TokenStream),
     /// An aggregate enum; `i32` on the wire.
@@ -1708,9 +1710,9 @@ impl Elem {
     fn of(field: &FieldDescriptor, at: &Layer) -> Elem {
         let root = root();
         match field.kind() {
-            Kind::Message(m) if m.full_name() == TIMESTAMP => Elem::AsIs(quote!(#root::Timestamp)),
+            Kind::Message(m) if m.full_name() == TIMESTAMP => Elem::Time(quote!(#root::Timestamp)),
             Kind::Message(m) if m.full_name() == DURATION => {
-                Elem::AsIs(quote!(::prost_types::Duration))
+                Elem::Time(quote!(#root::SignedDuration))
             }
             Kind::Message(m) if m.full_name() == UUID => match crate::options::id_type(field) {
                 Some(id) => Elem::Id(at.domain(field.parent_message().package_name(), &id)),
@@ -1739,7 +1741,9 @@ impl Elem {
 
     fn domain_type(&self) -> TokenStream {
         match self {
-            Elem::Scalar(ty) | Elem::AsIs(ty) | Elem::Id(ty) | Elem::Enum(ty) => ty.clone(),
+            Elem::Scalar(ty) | Elem::AsIs(ty) | Elem::Time(ty) | Elem::Id(ty) | Elem::Enum(ty) => {
+                ty.clone()
+            }
             Elem::Message(ty, _) => ty.clone(),
         }
     }
@@ -1750,6 +1754,7 @@ impl Elem {
         let root = root();
         match self {
             Elem::Scalar(_) | Elem::AsIs(_) => None,
+            Elem::Time(_) => Some(quote!(#root::WireTime::of)),
             Elem::Id(_) => Some(quote!(#root::v1::Uuid::from)),
             Elem::Enum(_) => Some(quote!(i32::from)),
             Elem::Message(_, w) => Some(quote!(#w::from)),
@@ -1762,6 +1767,10 @@ impl Elem {
         let root = root();
         match self {
             Elem::Scalar(_) | Elem::AsIs(_) => value,
+            Elem::Time(_) => {
+                let not_a_time = not_a_time(message, field);
+                quote!(#root::WireTime::time(&#value).ok_or(#not_a_time)?)
+            }
             Elem::Id(id) => quote!(#id::from(#value)),
             Elem::Enum(e) => quote! {
                 #e::try_from(#value).map_err(|value| #root::WireError::UnknownEnum {
@@ -1771,6 +1780,12 @@ impl Elem {
             Elem::Message(d, _) => quote!(#d::try_from(#value)?),
         }
     }
+}
+
+/// The refusal of a value of `field` that is no time.
+fn not_a_time(message: &str, field: &str) -> TokenStream {
+    let root = root();
+    quote!(#root::WireError::NotATime { message: #message, field: #field })
 }
 
 /// How a field holds its values.
@@ -1862,6 +1877,7 @@ impl Shape {
         let unknown = quote! {
             |value| #root::WireError::UnknownEnum { message: #message, field: #field, value }
         };
+        let not_a_time = not_a_time(message, field);
         let one = |e: &Elem, v: TokenStream| e.decoded_one(v, message, field);
         match self {
             Shape::Single(e @ (Elem::Scalar(_) | Elem::Enum(_))) => one(e, value),
@@ -1869,6 +1885,21 @@ impl Shape {
             Shape::Optional(Elem::Scalar(_) | Elem::AsIs(_))
             | Shape::Repeated(Elem::Scalar(_) | Elem::AsIs(_))
             | Shape::Map(_, Elem::Scalar(_) | Elem::AsIs(_)) => value,
+            Shape::Optional(Elem::Time(_)) => quote! {
+                #value.map(|v| #root::WireTime::time(&v).ok_or(#not_a_time)).transpose()?
+            },
+            Shape::Repeated(Elem::Time(_)) => quote! {
+                #value
+                    .into_iter()
+                    .map(|v| #root::WireTime::time(&v).ok_or(#not_a_time))
+                    .collect::<Result<Vec<_>, _>>()?
+            },
+            Shape::Map(_, Elem::Time(_)) => quote! {
+                #value
+                    .into_iter()
+                    .map(|(k, v)| #root::WireTime::time(&v).map(|v| (k, v)).ok_or(#not_a_time))
+                    .collect::<Result<::std::collections::BTreeMap<_, _>, _>>()?
+            },
             Shape::Optional(Elem::Id(id)) => quote!(#value.map(#id::from)),
             Shape::Optional(Elem::Enum(e)) => {
                 quote!(#value.map(|v| #e::try_from(v).map_err(#unknown)).transpose()?)

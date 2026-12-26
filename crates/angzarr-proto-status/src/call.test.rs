@@ -6,7 +6,7 @@ use angzarr_proto::time::TimeLimit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Waker};
 
-use angzarr_ports::UnixTime;
+use angzarr_ports::Timestamp;
 
 use super::*;
 
@@ -17,7 +17,7 @@ struct Told {
     ended: AtomicBool,
 }
 
-const NOW: UnixTime = UnixTime::from_since_epoch(Duration::from_secs(60));
+const NOW: Timestamp = Timestamp::constant(60, 0);
 
 impl Time for Told {
     fn sleep(&self, _after: Duration) -> BoxFuture<'_, ()> {
@@ -29,7 +29,7 @@ impl Time for Told {
         }))
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         NOW
     }
 

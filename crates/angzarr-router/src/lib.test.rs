@@ -2,6 +2,7 @@
 //! (transliterated from engine_boundaries_test.go).
 
 use super::*;
+use angzarr_proto::time::WireTime;
 
 #[test]
 fn type_name_from_url_strips_prefix() {
@@ -39,10 +40,7 @@ fn next_sequence_absent_book_is_zero() {
 fn decode_message_decodes_or_names_the_message_type() {
     use prost::Message;
     let sent = cpb::HandleRequest {
-        recorded_at: Some(prost_types::Timestamp {
-            seconds: 7,
-            nanos: 7,
-        }),
+        recorded_at: Some(WireTime::of(Timestamp::constant(7, 7))),
         ..Default::default()
     };
     let packed = |value: Vec<u8>| Any {

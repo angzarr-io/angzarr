@@ -51,6 +51,7 @@
 //! [compensation]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#compensating-transaction
 //! [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
 
+use crate::Timestamp;
 use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -90,7 +91,6 @@ use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::{Backoff, Purge, SignedDuration, Time};
-use prost_types::Timestamp;
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).

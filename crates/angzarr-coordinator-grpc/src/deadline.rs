@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Time, TimeLimit, UnixTime};
+use angzarr_ports::{BoxFuture, Time, TimeLimit, Timestamp};
 use angzarr_proto::CodedError;
 use angzarr_proto_status::{call, to_status};
 use tonic::body::Body;
@@ -72,7 +72,7 @@ where
         let Some(within) = within else {
             return Box::pin(answer);
         };
-        match self.time.now().checked_add(within) {
+        match self.time.now().checked_add(within).ok() {
             Some(fell) => cut_at(answer, Arc::clone(&self.time), (within, fell)),
             // Past the last instant a clock can name: no deadline at all.
             None => Box::pin(answer),
@@ -86,7 +86,7 @@ where
 fn cut_at<F>(
     answer: F,
     time: Arc<dyn Time>,
-    (within, fell): (Duration, UnixTime),
+    (within, fell): (Duration, Timestamp),
 ) -> BoxFuture<'static, Result<http::Response<Body>, Infallible>>
 where
     F: Future<Output = Result<http::Response<Body>, Infallible>> + Send + 'static,
@@ -107,7 +107,7 @@ where
 
 /// The answer to a call whose deadline, `fell`, passed:
 /// `ANGZARR_REASON_DEADLINE_PASSED` with the instant.
-fn deadline_passed(fell: UnixTime) -> http::Response<Body> {
+fn deadline_passed(fell: Timestamp) -> http::Response<Body> {
     to_status(&CodedError::deadline_passed(fell)).into_http()
 }
 

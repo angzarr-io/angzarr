@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Time, UnixTime};
+use angzarr_ports::{BoxFuture, Time, Timestamp};
 
 use super::super::fixture::ledger;
 use super::Holds;
@@ -21,8 +21,8 @@ impl Time for Kept {
         })
     }
 
-    fn now(&self) -> UnixTime {
-        UnixTime::EPOCH
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {

@@ -701,8 +701,8 @@ impl DeadLetterStore for Unread {
 
     async fn next_passing(
         &self,
-        _: Option<(angzarr_ports::UnixTime, crate::LetterId)>,
-    ) -> Result<Option<(angzarr_ports::UnixTime, crate::LetterId)>, crate::StoreError> {
+        _: Option<(angzarr_ports::Timestamp, crate::LetterId)>,
+    ) -> Result<Option<(angzarr_ports::Timestamp, crate::LetterId)>, crate::StoreError> {
         let cause = angzarr_ports::Cause::new("toy-away", []);
         Err(crate::StoreError::transient(cause))
     }

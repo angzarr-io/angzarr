@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_ports::{Cause, UnixTime};
+use angzarr_embedded::angzarr_ports::{Cause, Timestamp};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{event_meta, Uuid};
 use angzarr_embedded::{Input, StoreError, Time as _};
@@ -44,7 +44,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let told = w.said.told.as_ref().expect("the call fails");
             assert_eq!(told.status(), Some(status("DEADLINE_EXCEEDED")));
             assert_eq!(told.reason(), Some("ANGZARR_REASON_DEADLINE_PASSED"));
-            let passed: UnixTime = w.hosted.as_ref().expect("an App").clock.now();
+            let passed: Timestamp = w.hosted.as_ref().expect("an App").clock.now();
             let named = CodedError::deadline_passed(passed);
             assert_eq!(told.arg("deadline"), Some(&*named.args["deadline"]));
             done()

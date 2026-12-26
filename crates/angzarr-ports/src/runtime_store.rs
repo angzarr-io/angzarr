@@ -22,9 +22,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::time::Timestamp;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::Cover;
-use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::send::{MaybeSend, MaybeSync};

@@ -16,7 +16,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Any, CodedError, CommandBookExt as _, CommandHandlerCoordinatorService, Deadline, KernelError,
-    Recovery, ReferenceBookExt as _, Registry, Time, UnixTime,
+    Recovery, ReferenceBookExt as _, Registry, Time, Timestamp,
 };
 use angzarr_proto_transport_distributed::v1::{
     command_result, HandleSyncRequest, RecordSyncRequest,
@@ -210,8 +210,8 @@ impl Time for Hurried {
         }
     }
 
-    fn now(&self) -> UnixTime {
-        UnixTime::from_since_epoch(Duration::from_secs(1_000))
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH + Duration::from_secs(1_000)
     }
 
     fn steady(&self) -> Duration {
@@ -305,7 +305,7 @@ async fn a_call_is_answered_by_its_deadline() {
         app.handle(&command("Wait", 1), limit).await.map(drop),
         app.record(&fact("Waited"), limit).await.map(drop),
     ];
-    let over = CodedError::deadline_passed(UnixTime::from_since_epoch(Duration::from_secs(1_007)));
+    let over = CodedError::deadline_passed(Timestamp::constant(1_007, 0));
     for answer in silent {
         assert_eq!(answer.unwrap_err(), over);
     }

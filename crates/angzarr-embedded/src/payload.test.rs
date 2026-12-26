@@ -1,7 +1,7 @@
 //! Payloads are `Any`, packed from prost messages by their `prost::Name`.
 //! This runs: packing and decoding are implemented.
 
-use crate::{pack, type_name, Any, Payload, PayloadError};
+use crate::{pack, type_name, Any, Payload, PayloadError, WireTime};
 use prost::Message;
 
 use crate::toys::{account, AccountEvent};
@@ -80,12 +80,12 @@ fn an_aggregate_that_takes_no_facts_decodes_none() {
 /// A wire message and the domain type it converts to, as angzarr's generator
 /// emits them: the domain type requires `at`, which the wire leaves optional.
 mod wire_and_domain {
-    use crate::{Timestamp, WireError};
+    use crate::{Timestamp, WireError, WireTime as _};
 
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct Stamped {
         #[prost(message, optional, tag = "1")]
-        pub at: Option<Timestamp>,
+        pub at: Option<prost_types::Timestamp>,
     }
 
     impl prost::Name for Stamped {
@@ -103,7 +103,7 @@ mod wire_and_domain {
 
         fn try_from(wire: Stamped) -> Result<Self, WireError> {
             Ok(StampedAggregate {
-                at: wire.at.ok_or(WireError::Missing {
+                at: wire.at.and_then(|at| at.time()).ok_or(WireError::Missing {
                     message: "toy.wire.v1.Stamped",
                     field: "at",
                 })?,
@@ -117,11 +117,10 @@ fn decode_as_converts_a_valid_wire_message_to_its_domain_type() {
     use crate::{decode_as, Timestamp};
     use wire_and_domain::{Stamped, StampedAggregate};
 
-    let at = Timestamp {
-        seconds: 7,
-        nanos: 0,
-    };
-    let decoded = decode_as::<Stamped, StampedAggregate>(&pack(&Stamped { at: Some(at) }));
+    let at = Timestamp::constant(7, 0);
+    let decoded = decode_as::<Stamped, StampedAggregate>(&pack(&Stamped {
+        at: Some(WireTime::of(at)),
+    }));
     assert_eq!(decoded, Ok(StampedAggregate { at }));
 }
 

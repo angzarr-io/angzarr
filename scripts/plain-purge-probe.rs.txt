@@ -35,7 +35,7 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{
     log, Any, CommandBookExt as _, DeadLetterStore as _, EventStore, Failure, Kernel, KernelError,
     PositionKey, PositionStore as _, Purge, Registry, Settings, SnapshotStore, StoreError,
-    StreamRef, Timestamp, Write,
+    StreamRef, Timestamp, WireTime, Write,
 };
 use angzarr_embedded_host::{App, TokioSpawn};
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -64,7 +64,7 @@ fn page(sequence: u64) -> EventPage {
                 provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(angzarr_embedded::v1::Uuid::from_bytes([0x0d; 16])),
-            recorded_at: Some(at(sequence)),
+            recorded_at: Some(WireTime::of(at(sequence))),
             rules_version: "v1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
@@ -72,10 +72,7 @@ fn page(sequence: u64) -> EventPage {
 }
 
 fn at(seconds: u64) -> Timestamp {
-    Timestamp {
-        seconds: seconds as i64,
-        nanos: 0,
-    }
+    Timestamp::constant(seconds as i64, 0)
 }
 
 /// The snapshot each probed stream holds.

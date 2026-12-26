@@ -11,7 +11,9 @@
 //!   answered, for a delete of the stream that the handler is on takes the
 //!   event with it (HANDLER-DELETE-002).
 
+use crate::{Timestamp, WireTime};
 use angzarr_coordinator_base::Refusal as _;
+use angzarr_ports::StoredInstant;
 use angzarr_ports::{tombstone, BoxFuture, Purge};
 use angzarr_proto::v1::{
     command_cause, event_meta::Causation, AngzarrReason, CommandCause, DeleteStreamRequest,
@@ -115,7 +117,7 @@ impl Kernel {
         }
         let expected = request.expected_sequence.map(|expected| expected.sequence);
         let cause = asked_by(id, request.correlation_id.as_ref());
-        let now = Timestamp::from(self.time().now());
+        let now = self.time().now();
         let mut port = self.port(store);
         let deleted = self.deleted(&mut port, (stream, expected), (cause, now));
         deleted.await.map_err(|error| coded(&error))
@@ -151,7 +153,7 @@ impl Kernel {
                 return Ok(Outcome::MovedOn(MovedOn { next_sequence }));
             }
             let meta = EventMeta {
-                recorded_at: Some(recorded_after(Some(&last), now)),
+                recorded_at: Some(WireTime::of(recorded_after(Some(&last), now))),
                 ..cause.clone()
             };
             let refused = match port.purge(stream, head, &meta).await {
@@ -212,7 +214,7 @@ async fn purged<S: Store + Purge>(
         return Err(StoreError::conflict(stream, expected, head));
     }
     let meta = EventMeta {
-        recorded_at: Some(recorded_after(last.as_ref(), now)),
+        recorded_at: Some(WireTime::of(recorded_after(last.as_ref(), now))),
         ..asked_by(request, None)
     };
     port.purge(stream, expected, &meta).await
@@ -346,8 +348,8 @@ pub(super) async fn is_gone<S: Store>(
 /// When what follows `last` is recorded: now, and never before it.
 fn recorded_after(last: Option<&EventPage>, now: Timestamp) -> Timestamp {
     let meta = last.and_then(|last| last.meta.as_ref());
-    let floor = meta.and_then(|meta| meta.recorded_at.as_ref());
-    crate::not_before(floor, now)
+    let floor = meta.and_then(|meta| Some(meta.recorded_at.as_ref()?.nearest()));
+    floor.map_or(now, |floor| floor.max(now))
 }
 
 /// Whether `message`, a handler's, is a delete.

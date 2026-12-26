@@ -18,7 +18,7 @@ use crate::toys::Edit as _;
 use crate::toys::RECORD;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
 use crate::v1::{ComponentKind, Cover, EventBook, EventRef, Sequence};
-use crate::{Kernel, Misconfigured, Payload as _, Registry};
+use crate::{Kernel, Misconfigured, Payload as _, Registry, WireTime};
 
 /// The reactor every test registers.
 const BOOKER: &str = "booker";
@@ -1036,7 +1036,7 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
         cover: of.stream.clone(),
         pages: vec![crate::v1::EventPage {
             meta: Some(crate::v1::EventMeta {
-                recorded_at: Some(at(7)),
+                recorded_at: Some(WireTime::of(at(7))),
                 ..Default::default()
             }),
             sequence: of.sequence,
@@ -1073,7 +1073,7 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
     assert_eq!(*refused.command_book(), command);
     assert_eq!(*refused.refusal_object(), event);
     assert_eq!(*refused.trigger(), of);
-    assert_eq!(refused.meta().recorded_at, Some(at(7)));
+    assert_eq!(refused.meta().recorded_at, Some(WireTime::of(at(7))));
     // An answer to a trigger that names nothing is nobody's panic.
     let empty = cpb::ReactorTrigger::default();
     assert_eq!(Received::from(&empty).type_url(), "");

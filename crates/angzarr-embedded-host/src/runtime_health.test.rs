@@ -121,8 +121,8 @@ impl Time for Instant {
         0.5
     }
 
-    fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::EPOCH
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> std::time::Duration {
@@ -168,8 +168,8 @@ impl Time for Gated {
         0.5
     }
 
-    fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::EPOCH
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> std::time::Duration {

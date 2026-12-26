@@ -260,7 +260,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let mut reference = Coordinator::new();
                 let now = w.now();
                 reference.clock = Some(now);
-                reference.waits = std::sync::Arc::new(Waits::at(now.into()));
+                reference.waits = std::sync::Arc::new(Waits::at(now));
                 the_same_logic(&mut reference);
                 the_same_messages(&mut reference).await;
                 assert_eq!(given_to_each(w), given_to_each(&mut reference));

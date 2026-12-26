@@ -45,6 +45,7 @@
 //!    events must be declared commuting with every event of the window, or
 //!    it is ABORTED as the mismatch.
 
+use crate::{Timestamp, WireTime};
 use std::sync::Arc;
 
 use angzarr_proto::v1::{
@@ -61,7 +62,6 @@ use angzarr_proto::{payload, Any};
 use angzarr_proto_transport_distributed::v1::{
     command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
 };
-use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
 use super::catalog::Declares;
@@ -903,7 +903,8 @@ pub(crate) fn handle_request(
         pages,
         next_sequence: Some(Sequence::at(command.head)),
     });
-    let recorded_at = Some(crate::not_before(command.last_recorded_at.as_ref(), now));
+    let floor = command.last_recorded_at;
+    let recorded_at = Some(WireTime::of(floor.map_or(now, |floor| floor.max(now))));
     match identified.with_payload(command.current.clone()).to_input() {
         Input::Command(book) => Request::Handle(cpb::HandleRequest {
             command: Some(book),

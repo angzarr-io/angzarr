@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::Cover;
-use angzarr_embedded::{Letter, UnixTime};
+use angzarr_embedded::{Letter, TimeLimit, Timestamp};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::handler_failure::handed_to;
@@ -213,7 +213,7 @@ fn handed_on(w: &Coordinator, name: &str, order: &Cover) -> Vec<String> {
 /// When each of `letters` failed the latest, as the clock read.
 fn failed_at(letters: &[Letter]) -> Vec<Duration> {
     let latest = letters.iter().map(|letter| letter.latest.at);
-    latest.map(|at| UnixTime::from(at).since_epoch()).collect()
+    latest.map(since_epoch).collect()
 }
 
 /// Once the App waits for the time that the clock reads `at`.
@@ -233,7 +233,12 @@ fn passes(w: &mut Coordinator, by: Duration) {
     w.hosted().clock.advance(by);
 }
 
+/// How long after 1970 `at` is.
+fn since_epoch(at: Timestamp) -> Duration {
+    TimeLimit::from(at.duration_since(Timestamp::UNIX_EPOCH)).into()
+}
+
 /// What the clock reads.
 fn reads(w: &mut Coordinator) -> Duration {
-    UnixTime::from(w.now()).since_epoch()
+    since_epoch(w.now())
 }

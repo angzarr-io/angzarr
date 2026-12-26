@@ -55,8 +55,6 @@ use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 use coded_diagnostic::Report;
 
-use prost_types::Timestamp;
-
 use super::answer::Handled;
 use super::book::ReferenceBookExt;
 use super::error::{Failure, KernelError};
@@ -354,7 +352,7 @@ impl<'h, S: Store> Ingest<'h, S> {
         if let Err(verdict) = rules::output(&on.entry.name, &on.entry.sends, fact_type) {
             return Recorded::Failed(KernelError::Router(super::route::verdict(verdict)));
         }
-        let now = Timestamp::from(self.kernel.time().now());
+        let now = self.kernel.time().now();
         let recorded = self.kernel.record_any(self.store, book, now);
         match until(on.stop, recorded).await {
             None => Recorded::Stopped,

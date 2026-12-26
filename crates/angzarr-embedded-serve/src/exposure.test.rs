@@ -17,7 +17,7 @@ use angzarr_coordinator::{
     Unauthenticated,
 };
 use angzarr_coordinator_grpc::{Edge, Follow, ServedReads};
-use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore, StreamRef, Time, UnixTime, Write};
+use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore, StreamRef, Time, Timestamp, Write};
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_embedded::Any;
@@ -139,7 +139,7 @@ impl Time for Rounds {
         self.1.sleep(after)
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         self.1.now()
     }
 

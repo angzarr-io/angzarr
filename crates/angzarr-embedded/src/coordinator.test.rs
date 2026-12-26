@@ -1766,7 +1766,7 @@ mod upcasting {
                     )),
                 })),
                 correlation_id: Some(crate::toys::command_id(u128::from(sequence) + 1)),
-                recorded_at: Some(crate::toys::instant(sequence as i64)),
+                recorded_at: Some(crate::WireTime::of(crate::toys::instant(sequence as i64))),
                 rules_version: "v2".to_string(),
             }),
             sequence: Some(crate::v1::Sequence::at(sequence)),

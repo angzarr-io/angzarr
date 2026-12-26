@@ -44,7 +44,6 @@ use angzarr_router::Deadline;
 use coded_diagnostic::{code, Diagnostic};
 
 use futures_util::future::{select, Either};
-use prost_types::Timestamp;
 
 use super::attempts::{Attempts, Ended, Tried};
 use super::disk_waits::{DiskWaits, Found};
@@ -414,7 +413,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         stored: &EventPage,
         attempts: &Attempts<'_>,
     ) -> Result<Reacted, Ended> {
-        let now = Timestamp::from(self.kernel.time().now());
+        let now = self.kernel.time().now();
         let at = (attempts.stream, stored);
         let step = (now, attempts, book.may_be_again());
         let step = (self.kernel).react_served(&*self.store, policy, at, step);

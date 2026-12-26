@@ -76,7 +76,7 @@
 //! [`Time`] is the host's clock, timer and randomness: every part of
 //! angzarr that waits, stamps or jitters takes it from its host, here
 //! beside the ports for the same reason as the metrics. Its clock reads a
-//! [`UnixTime`], angzarr's own instant. [`time::Inert`] is what a part
+//! [`Timestamp`], jiff's instant. [`time::Inert`] is what a part
 //! given none runs on.
 //!
 //! [`runtime_readiness::RuntimeConditions`] is a runtime's readiness
@@ -128,7 +128,7 @@ pub use store::{
     Watch, Why, Write, Written, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
-pub use time::{Backoff, SignedDuration, Time, TimeLimit, UnixTime};
+pub use time::{Backoff, SignedDuration, StoredInstant, Time, TimeLimit, Timestamp, WireTime};
 pub use wire::{WireStamp, WireVersion};
 pub use write_lock::{LockHeld, WriteLockHook};
 

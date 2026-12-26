@@ -100,6 +100,7 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::time::{Timestamp, WireTime};
 use angzarr_proto::ids::external_fact_id;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
@@ -110,7 +111,6 @@ use angzarr_proto::v1::{
 };
 use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
@@ -134,10 +134,7 @@ pub mod runtime_store;
 
 /// The instant `page(sequence, _)` records.
 pub fn at(sequence: u64) -> Timestamp {
-    Timestamp {
-        seconds: sequence as i64,
-        nanos: 0,
-    }
+    Timestamp::constant(sequence as i64, 0)
 }
 
 /// Command `n`'s id (and correlation `n`'s).
@@ -191,7 +188,7 @@ pub fn deleting() -> EventMeta {
             request_id: Some(command(0xDE).into()),
         })),
         correlation_id: Some(command(0xC0).into()),
-        recorded_at: Some(at(0xDE)),
+        recorded_at: Some(WireTime::of(at(0xDE))),
         rules_version: String::new(),
     }
 }
@@ -250,7 +247,7 @@ fn stamped(sequence: u64, causation: Causation, correlation: u8) -> EventPage {
         meta: Some(EventMeta {
             causation: Some(causation),
             correlation_id: Some(command(correlation).into()),
-            recorded_at: Some(at(sequence)),
+            recorded_at: Some(WireTime::of(at(sequence))),
             rules_version: "v1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
@@ -2918,18 +2915,15 @@ where
     let s = main_stream("account", 1);
     let pages: Vec<_> = (0..5).map(|n| page(n, 1)).collect();
     append(&store, s, 0, &pages).await.unwrap();
-    let then = store.read_until_time(s, &at(2)).await.unwrap();
+    let then = store.read_until_time(s, at(2)).await.unwrap();
     assert_eq!(then.pages, pages[..3], "recorded at or before: inclusive");
     assert_eq!(then.next_sequence, 5, "the stream's end, as read");
-    assert_eq!(store.read_until_time(s, &at(9)).await.unwrap().pages, pages);
-    let before = Timestamp {
-        seconds: -1,
-        nanos: 0,
-    };
-    assert_eq!(store.read_until_time(s, &before).await.unwrap().pages, []);
+    assert_eq!(store.read_until_time(s, at(9)).await.unwrap().pages, pages);
+    let before = Timestamp::constant(-1, 0);
+    assert_eq!(store.read_until_time(s, before).await.unwrap().pages, []);
     assert_eq!(
         store
-            .read_until_time(main_stream("account", 2), &at(9))
+            .read_until_time(main_stream("account", 2), at(9))
             .await
             .unwrap()
             .next_sequence,
@@ -3214,7 +3208,7 @@ async fn each_passing<S: DeadLetterStore>(store: &S) -> Vec<(u64, u64)> {
     let mut after = None;
     while let Some(next) = store.next_passing(after).await.expect("the store answers") {
         let (when, id) = next;
-        each.push((when.since_epoch().as_secs(), id.0));
+        each.push((when.as_second().cast_unsigned(), id.0));
         assert!(each.len() < 10, "it goes on: {each:?}");
         after = Some(next);
     }

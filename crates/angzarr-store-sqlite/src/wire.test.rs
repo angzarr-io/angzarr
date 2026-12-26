@@ -16,7 +16,7 @@
 
 use angzarr_ports::angzarr_proto::v1::{EventPage, Sequence, Snapshot};
 use angzarr_ports::contract::{append, main_stream, page};
-use angzarr_ports::{EventStore, SnapshotStore, StoreError};
+use angzarr_ports::{EventStore, SnapshotStore, StoreError, Timestamp, WireTime};
 use prost::Message;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -85,10 +85,7 @@ fn legacy_page(sequence: u64) -> v0::EventPage {
             correlation_id: Some(v0::Uuid {
                 value: COMMAND.to_vec(),
             }),
-            recorded_at: Some(prost_types::Timestamp {
-                seconds: 1_700_000_000,
-                nanos: 0,
-            }),
+            recorded_at: Some(WireTime::of(Timestamp::constant(1_700_000_000, 0))),
             rules_version: "1.0.0".into(),
         }),
         sequence,

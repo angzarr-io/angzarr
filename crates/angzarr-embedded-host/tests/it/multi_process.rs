@@ -370,8 +370,8 @@ impl Time for AtOnce {
         0.0
     }
 
-    fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::EPOCH
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {

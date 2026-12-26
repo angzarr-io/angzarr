@@ -37,7 +37,7 @@
 
 use std::future::Future;
 
-use prost_types::Timestamp;
+use crate::time::Timestamp;
 
 use crate::time::SignedDuration;
 

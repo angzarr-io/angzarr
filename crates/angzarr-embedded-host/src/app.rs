@@ -220,7 +220,7 @@ impl<R: Stores> App<R> {
     /// The host's time ([`App::builder`]) at a call: what its events are
     /// recorded at.
     pub(crate) fn now(&self) -> Timestamp {
-        Timestamp::from(self.time().now())
+        self.time().now()
     }
 
     /// The host's time.

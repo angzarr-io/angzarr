@@ -7,6 +7,7 @@
 //! idempotence test helpers, on the hand-written counter
 //! (`hand_written.test.rs`).
 
+use crate::WireTime;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -157,7 +158,7 @@ fn full_meta() -> crate::v1::EventMeta {
             },
         )),
         correlation_id: Some(correlation(8)),
-        recorded_at: Some(instant(1_700_000_000)),
+        recorded_at: Some(WireTime::of(instant(1_700_000_000))),
         rules_version: "1.4.2+build.7".to_string(),
     }
 }

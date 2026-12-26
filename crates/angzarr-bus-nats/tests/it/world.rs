@@ -32,7 +32,7 @@ use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     BoxFuture, CommitSignal, DeadLetterStore as _, EventStore, FailedEvent, Follower, Letter,
-    LetterFailure, PositionKey, PositionStore, Spawn, StoreError, UnixTime, Why, Write,
+    LetterFailure, PositionKey, PositionStore, Spawn, StoreError, Timestamp, Why, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence, Uuid};
@@ -474,8 +474,9 @@ impl Time for Clock {
         Box::pin(tokio::time::sleep(after))
     }
 
-    fn now(&self) -> UnixTime {
-        std::time::SystemTime::now().into()
+    fn now(&self) -> Timestamp {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Timestamp::UNIX_EPOCH + since.expect("a clock past 1970")
     }
 
     fn steady(&self) -> Duration {

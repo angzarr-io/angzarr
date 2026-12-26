@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, CommitSignal, Spawn, Time, Touched, UnixTime};
+use angzarr_ports::{BoxFuture, CommitSignal, Spawn, Time, Timestamp, Touched};
 use angzarr_proto::v1::{AngzarrReason, Cover};
 use angzarr_proto::CodedError;
 
@@ -37,8 +37,9 @@ impl Time for Tokio {
         Box::pin(tokio::time::sleep(after))
     }
 
-    fn now(&self) -> UnixTime {
-        std::time::SystemTime::now().into()
+    fn now(&self) -> Timestamp {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Timestamp::UNIX_EPOCH + since.expect("a clock past 1970")
     }
 
     fn steady(&self) -> Duration {

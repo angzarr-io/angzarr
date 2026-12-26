@@ -13,7 +13,7 @@ use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, CommitSignal, Follower, ListStreams, Processed, Purge,
-    SignedDuration, Spawn, Time, Touched, UnixTime,
+    SignedDuration, Spawn, Time, Touched,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
@@ -59,7 +59,7 @@ impl Time for Held {
         Box::pin(std::future::pending())
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         self.0.now()
     }
 

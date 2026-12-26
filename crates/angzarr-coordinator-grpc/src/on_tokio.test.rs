@@ -36,8 +36,10 @@ impl Time for OnTokio {
         })
     }
 
-    fn now(&self) -> angzarr_ports::UnixTime {
-        angzarr_ports::UnixTime::from(self.wall + self.origin.elapsed())
+    fn now(&self) -> angzarr_ports::Timestamp {
+        let read = self.wall + self.origin.elapsed();
+        let since = read.duration_since(std::time::UNIX_EPOCH);
+        angzarr_ports::Timestamp::UNIX_EPOCH + since.expect("a clock past 1970")
     }
 
     fn steady(&self) -> Duration {

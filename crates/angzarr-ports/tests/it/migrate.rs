@@ -2,11 +2,10 @@
 //! over a store's ledger, as `flyway info` and sqlx's migrator judge it
 //! (`src/migrate.rs`), and the plans of a run and an undo to a target.
 
-use angzarr_proto::time::SignedDuration;
+use angzarr_proto::time::{SignedDuration, Timestamp};
 
 use angzarr_ports::migrate::{info, latest, plan_run, plan_undo, validate};
 use angzarr_ports::{AppliedMigration, Migration, MigrationStatus, StoreError};
-use prost_types::Timestamp;
 
 /// Migration `version` of the build: checksum `[version]`, reversible
 /// when its version is even.
@@ -31,10 +30,7 @@ fn applied(version: u64) -> AppliedMigration {
         description: format!("step {version}"),
         checksum: vec![version as u8],
         success: true,
-        installed_on: Timestamp {
-            seconds: version as i64,
-            nanos: 0,
-        },
+        installed_on: Timestamp::constant(version as i64, 0),
         execution_time: SignedDuration::from_millis(version as i64),
     }
 }

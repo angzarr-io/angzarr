@@ -565,8 +565,8 @@ fn a_fact_its_destination_cannot_record_is_retried_then_stops_its_feed() {
 struct StoppedWhileWaiting(Arc<Mutex<Db>>);
 
 impl crate::Time for StoppedWhileWaiting {
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> std::time::Duration {

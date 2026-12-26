@@ -1,11 +1,12 @@
 //! A stream: an append-only log of stamped events and the state folded from
 //! it.
 
+use crate::{Timestamp, WireTime};
 use angzarr_ports::tombstone;
+use angzarr_ports::StoredInstant;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventPage, FactOrigin, Snapshot, Uuid};
 use coded_diagnostic::Report;
-use prost_types::Timestamp;
 
 use super::aggregate::{restored, Aggregate, State};
 use super::check::{known_edition, Malformed};
@@ -93,7 +94,7 @@ impl<E> Envelope<E> {
         EventMeta {
             causation: Some(self.causation.clone()),
             correlation_id: Some(self.correlation_id.clone()),
-            recorded_at: Some(self.recorded_at),
+            recorded_at: Some(WireTime::of(self.recorded_at)),
             rules_version: self.rules_version.clone(),
         }
     }
@@ -155,6 +156,7 @@ impl<E> Envelope<E> {
             .filter(Uuid::is_well_formed)
             .ok_or_else(|| incomplete("correlation_id"))?;
         let recorded_at = meta.recorded_at.ok_or_else(|| incomplete("recorded_at"))?;
+        let recorded_at = recorded_at.nearest();
         Ok(Envelope {
             at: angzarr_proto::v1::Sequence::at(sequence),
             causation,
@@ -318,8 +320,7 @@ impl<D: Aggregate> Stream<D> {
     /// earlier than the event's before it.
     fn fold_one(&mut self, envelope: Envelope<D::Event>) -> Result<(), KernelError> {
         if let Some(last) = self.last_recorded_at {
-            let at = envelope.recorded_at;
-            if (at.seconds, at.nanos) < (last.seconds, last.nanos) {
+            if envelope.recorded_at < last {
                 return Err(KernelError::Replay(ReplayError::RecordedBackwards {
                     sequence: envelope.sequence(),
                 }));

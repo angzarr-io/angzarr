@@ -10,8 +10,8 @@ use angzarr_ports::angzarr_proto::v1::{
     ComponentKind, Cover, Diagnostic, EventPage, Snapshot, Uuid,
 };
 use angzarr_ports::{
-    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, StreamRef, Suspended,
-    Suspension, Why,
+    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, Migrations, StoredInstant,
+    StreamRef, Suspended, Suspension, Timestamp, Why,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -336,7 +336,7 @@ impl<'p> Decoder<'p> {
             Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(self.letter(d, line)?)),
             Record::Suspension(s) => ImportRow::Suspension(Suspended {
                 suspension: self.suspension(s, line)?,
-                since: self.message(&self.timestamp, &s.since, line)?,
+                since: self.instant(&s.since, line)?,
             }),
             Record::Header(_) | Record::End(_) => return Ok(None),
         }))
@@ -368,9 +368,15 @@ impl<'p> Decoder<'p> {
         })
     }
 
+    /// The instant that `text`, a `Timestamp`'s JSON, says.
+    fn instant(&self, text: &serde_json::Value, line: u64) -> Result<Timestamp, ImportError> {
+        let at: prost_types::Timestamp = self.message(&self.timestamp, text, line)?;
+        Ok(at.nearest())
+    }
+
     fn failure(&self, f: &FailureRecord, line: u64) -> Result<LetterFailure, ImportError> {
         Ok(LetterFailure {
-            at: self.message(&self.timestamp, &f.at, line)?,
+            at: self.instant(&f.at, line)?,
             why: match &f.why {
                 WhyRecord::Reason(why) => Why::Reason(self.message(&self.reason, why, line)?),
                 WhyRecord::Transport(why) => Why::Transport(self.any(why, line)?),

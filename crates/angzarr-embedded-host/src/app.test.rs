@@ -1,6 +1,6 @@
 use angzarr_embedded::testing::to_end;
 use angzarr_embedded::Settings;
-use angzarr_proto::time::{SignedDuration, TimeLimit};
+use angzarr_proto::time::{SignedDuration, TimeLimit, WireTime};
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
@@ -909,10 +909,8 @@ mod parts {
             Box::pin(std::future::pending())
         }
 
-        fn now(&self) -> angzarr_embedded::UnixTime {
-            angzarr_embedded::UnixTime::from_since_epoch(std::time::Duration::from_millis(
-                1_700_000_000_123,
-            ))
+        fn now(&self) -> angzarr_embedded::Timestamp {
+            angzarr_embedded::Timestamp::constant(1_700_000_000, 123_000_000)
         }
 
         fn steady(&self) -> Duration {
@@ -939,11 +937,8 @@ mod parts {
         app.handle(meet("left", 1)).await.expect("handled");
         let events = app.events(&cover("left", 1)).await.expect("read");
         let meta = events[0].meta.as_ref().expect("meta");
-        let now = Timestamp {
-            seconds: 1_700_000_000,
-            nanos: 123_000_000,
-        };
-        assert_eq!(meta.recorded_at, Some(now));
+        let now = Timestamp::constant(1_700_000_000, 123_000_000);
+        assert_eq!(meta.recorded_at, Some(WireTime::of(now)));
     }
 
     /// An app from its parts runs on the store it is given, a MemoryStore
@@ -1813,8 +1808,8 @@ mod wedge {
             Box::pin(self.go.notified())
         }
 
-        fn now(&self) -> angzarr_embedded::UnixTime {
-            angzarr_embedded::UnixTime::EPOCH
+        fn now(&self) -> angzarr_embedded::Timestamp {
+            angzarr_embedded::Timestamp::UNIX_EPOCH
         }
 
         fn steady(&self) -> Duration {

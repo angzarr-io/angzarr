@@ -35,7 +35,7 @@ use crate::v1::event_meta::Causation;
 use crate::v1::{CommandBook, Cover};
 use crate::{
     Answer, Failure, Handled, Kernel, KernelError, OnRetryable, Payload, Recovery, Registry,
-    Upcaster,
+    Upcaster, WireTime,
 };
 
 /// A handler boxed as `dyn`, as a registry takes one it knows only by
@@ -216,7 +216,10 @@ impl CommandHandlerService for Clocked {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            self.0.lock().unwrap().push(req.recorded_at);
+            self.0
+                .lock()
+                .unwrap()
+                .push(req.recorded_at.and_then(|at| at.time()));
             Remote.handle(req, Deadline::NONE).await
         })
     }
@@ -256,7 +259,7 @@ fn the_kernel_stamps_the_inputs_acceptance_time_on_the_contextual_command() {
     );
     let stamped: Vec<_> = pages(&store, &ledger_cover())
         .iter()
-        .map(|page| page.meta.as_ref().and_then(|m| m.recorded_at))
+        .map(|page| page.meta.as_ref()?.recorded_at?.time())
         .collect();
     assert_eq!(stamped, [Some(nine), Some(nine)], "the events' instant");
 }

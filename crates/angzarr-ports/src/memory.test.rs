@@ -10,6 +10,7 @@
 //! allocations, and a read or write that copies a stream's history
 //! allocates for every page it copies.
 
+use crate::time::WireTime;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::future::Future;
@@ -262,7 +263,10 @@ fn a_read_is_exactly_the_slice_asked_for() {
             assert_eq!(slice.next_sequence, len, "{s:?}: the end as read");
             assert_eq!(
                 slice.last_recorded_at,
-                whole.last().and_then(|p| p.meta.as_ref()?.recorded_at),
+                whole
+                    .last()
+                    .and_then(|p| p.meta.as_ref()?.recorded_at)
+                    .and_then(|at| at.time()),
                 "{s:?}: the last event's time, whatever the range"
             );
         }

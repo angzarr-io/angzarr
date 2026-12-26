@@ -1,15 +1,13 @@
 //! Stored values read back: what a backend's rows decode to.
 
-use std::time::Duration;
-
 use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{
-    Letter, LetterFailure, LetterId, StoreError, SuspendedStream, Suspension, UnixTime, Why,
+    Letter, LetterFailure, LetterId, StoreError, StoredInstant as _, SuspendedStream, Suspension,
+    Timestamp, Why,
 };
 use prost::Message;
-use prost_types::Timestamp;
 
 use crate::error::{bad_column, bad_root, undecodable, undecodable_text};
 use crate::Dialect;
@@ -141,15 +139,21 @@ impl LetterRow {
     }
 }
 
-/// `at` as `dead_letters.passing_at` holds it: nanoseconds since the epoch, and
-/// one past the last that it counts, that one.
-pub(crate) fn nanos(at: UnixTime) -> i64 {
-    i64::try_from(at.since_epoch().as_nanos()).unwrap_or(i64::MAX)
+/// `at` as `dead_letters.passing_at` holds it: nanoseconds since the epoch,
+/// none for one before it, and for one past the last that it counts, that one.
+pub(crate) fn nanos(at: Timestamp) -> i64 {
+    i64::try_from(at.as_nanosecond().max(0)).unwrap_or(i64::MAX)
 }
 
 /// The instant that [`nanos`] stored.
-pub(crate) fn instant(nanos: i64) -> UnixTime {
-    UnixTime::from_since_epoch(Duration::from_nanos(u64::try_from(nanos).unwrap_or(0)))
+pub(crate) fn instant(nanos: i64) -> Timestamp {
+    Timestamp::from_nanosecond(nanos.max(0).into()).unwrap_or(Timestamp::MAX)
+}
+
+/// The instant that `at`, Protobuf's bytes, holds: one that does not exist is
+/// the nearest, so that what stands beside it is read.
+fn instant_of(at: &[u8]) -> Result<Timestamp, prost::DecodeError> {
+    Ok(prost_types::Timestamp::decode(at)?.nearest())
 }
 
 /// A stored failure, decoded, or the one of its columns that is damaged.
@@ -163,7 +167,7 @@ fn failure(
         _ => return Err(kind_column),
     };
     Ok(LetterFailure {
-        at: Timestamp::decode(at.as_slice()).map_err(|_| at_column)?,
+        at: instant_of(at).map_err(|_| at_column)?,
         why: why.map_err(|_| why_column)?,
     })
 }
@@ -194,8 +198,7 @@ pub(crate) fn suspension(
 
 /// Since when a suspension is in place, as its column holds it.
 pub(crate) fn since(at: &[u8]) -> Result<Timestamp, StoreError> {
-    let at = Timestamp::decode(at);
-    at.map_err(|error| StoreError::Damaged {
+    instant_of(at).map_err(|error| StoreError::Damaged {
         cause: undecodable(error),
     })
 }

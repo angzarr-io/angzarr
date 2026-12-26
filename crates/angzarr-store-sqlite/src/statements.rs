@@ -15,11 +15,10 @@ use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    FailedEvent, LetterFailure, LetterId, Mark, PositionKey, StoreError, StreamRef, Suspension,
-    UnixTime, Uuid, Why, WireVersion,
+    FailedEvent, LetterFailure, LetterId, Mark, PositionKey, StoreError, StoredInstant as _,
+    StreamRef, Suspension, Timestamp, Uuid, Why, WireTime as _, WireVersion,
 };
 use prost::{Message, Name};
-use prost_types::Timestamp;
 use sea_query::{
     Alias, Asterisk, CaseStatement, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, Iden,
     InsertStatement, IntoTableRef, OnConflict, Order, Query, SelectStatement, SimpleExpr,
@@ -151,8 +150,8 @@ pub(crate) fn sequence_column(sequence: u64) -> i64 {
 
 /// An instant as the `recorded_at` column keeps it: nanoseconds since the
 /// epoch, saturating at the column's range.
-pub(crate) fn instant_column(at: &Timestamp) -> i64 {
-    let nanos = i128::from(at.seconds) * 1_000_000_000 + i128::from(at.nanos);
+pub(crate) fn instant_column(at: Timestamp) -> i64 {
+    let nanos = at.as_nanosecond();
     i64::try_from(nanos).unwrap_or(if nanos < 0 { i64::MIN } else { i64::MAX })
 }
 
@@ -215,7 +214,7 @@ pub(crate) fn of_command(stream: StreamRef<'_>, command_id: Uuid) -> SelectState
 }
 
 /// Rows `(sequence, page, wire)` recorded at or before `until`.
-pub(crate) fn until(stream: StreamRef<'_>, until: &Timestamp) -> SelectStatement {
+pub(crate) fn until(stream: StreamRef<'_>, until: Timestamp) -> SelectStatement {
     let before = Cond::all().add(Expr::col(Events::RecordedAt).lte(instant_column(until)));
     timeline(stream, before)
         .order_by(Events::Sequence, Order::Asc)
@@ -450,7 +449,7 @@ pub(crate) fn letters(
 
 /// One `(passing_at, id)` row at most: the first of the dead letters whose latest
 /// failure can pass, in that order, after `after`.
-pub(crate) fn next_passing(after: Option<(UnixTime, LetterId)>) -> SelectStatement {
+pub(crate) fn next_passing(after: Option<(Timestamp, LetterId)>) -> SelectStatement {
     let place = || {
         let columns = [DeadLetters::PassingAt, DeadLetters::Id];
         Expr::tuple(columns.map(Expr::col))
@@ -546,7 +545,11 @@ fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3]
         Why::Reason(reason) => reason.encode_to_vec(),
         Why::Transport(why) => why.encode_to_vec(),
     };
-    [at.encode_to_vec().into(), why.kind().into(), packed.into()]
+    [
+        prost_types::Timestamp::of(*at).encode_to_vec().into(),
+        why.kind().into(),
+        packed.into(),
+    ]
 }
 
 /// Keep `owner`'s dead letter of `failed`, under `id` when given, else the
@@ -572,7 +575,7 @@ pub(crate) fn put_letter(
     values.extend(failure_columns(failed.first));
     values.extend(failure_columns(failed.latest));
     values.push(i32::from(failed.counts.is_some()).into());
-    let passing = (failed.passes).then(|| rows::nanos(failed.latest.at.into()));
+    let passing = (failed.passes).then(|| rows::nanos(failed.latest.at));
     values.push(passing.into());
     let [domain, edition, root] = DeadLetters::KEY;
     let mut again = OnConflict::columns([domain, edition, root, DeadLetters::Handler]);
@@ -686,7 +689,7 @@ fn suspension_of(suspension: &Suspension) -> Condition {
 /// kept unchanged.
 pub(crate) fn put_suspension(
     suspension: &Suspension,
-    since: &Timestamp,
+    since: Timestamp,
 ) -> Result<InsertStatement, StoreError> {
     let (aggregate, edition, root, component) = suspension_row(suspension);
     Ok(Query::insert()
@@ -698,7 +701,7 @@ pub(crate) fn put_suspension(
             edition.into(),
             root.into(),
             component.into(),
-            since.encode_to_vec().into(),
+            prost_types::Timestamp::of(since).encode_to_vec().into(),
         ])
         .map_err(unavailable)?
         .on_conflict(OnConflict::columns(RUNTIME_STATE).do_nothing().to_owned())
@@ -1042,7 +1045,7 @@ pub(crate) fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
         meta.and_then(|m| m.correlation_id.as_ref())
             .map(|id| id.value.to_vec()),
         meta.and_then(|m| m.recorded_at.as_ref())
-            .map(instant_column),
+            .map(|at| instant_column(at.nearest())),
     )
 }
 

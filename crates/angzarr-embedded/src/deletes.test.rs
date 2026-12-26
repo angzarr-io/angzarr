@@ -6,7 +6,7 @@ use crate::angzarr_router::error::Code;
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, opened, registry, sref};
 use crate::v1::DeleteStreamRequest;
-use crate::{log, Failure, Kernel, KernelError, Malformed, Settings};
+use crate::{log, Failure, Kernel, KernelError, Malformed, Settings, WireTime};
 
 /// The account 1 with its two events, and a kernel over `settings`' of them.
 fn kept(settings: impl FnOnce(Settings) -> Settings) -> (MemoryStore, Kernel) {
@@ -273,7 +273,7 @@ mod deleted {
                 request_id: request(),
             })),
             correlation_id: request(),
-            recorded_at: Some(now),
+            recorded_at: Some(WireTime::of(now)),
             rules_version: String::new(),
         };
         let mark = angzarr_ports::tombstone::page(2, meta);

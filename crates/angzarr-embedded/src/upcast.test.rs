@@ -7,7 +7,9 @@ use crate::angzarr_router::cpb::{
 use crate::toys::prelude::*;
 use crate::v1::{event_page, EventMeta, EventPage};
 use crate::Settings;
-use crate::{pack, EventStore, Failure, KernelError, Misconfigured, Registry, Stream, Upcaster};
+use crate::{
+    pack, EventStore, Failure, KernelError, Misconfigured, Registry, Stream, Upcaster, WireTime,
+};
 use std::sync::Arc;
 
 use angzarr_ports::Write;
@@ -30,7 +32,7 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
                 },
             )),
             correlation_id: Some(command_id(sequence as u128)),
-            recorded_at: Some(instant(sequence as i64)),
+            recorded_at: Some(WireTime::of(instant(sequence as i64))),
             rules_version: "v2".to_string(),
         }),
         sequence: Some(crate::v1::Sequence::at(sequence)),
@@ -655,7 +657,7 @@ fn an_upcaster_whose_chains_end_in_current_types_is_registered_and_upcasts() {
 fn stored_at(sequence: u64, seconds: i64, payload: crate::Any) -> EventPage {
     let mut page = page(sequence, payload);
     if let Some(meta) = page.meta.as_mut() {
-        meta.recorded_at = Some(instant(seconds));
+        meta.recorded_at = Some(WireTime::of(instant(seconds)));
     }
     page
 }

@@ -121,8 +121,8 @@ impl Time for Elapsed {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> angzarr_ports::UnixTime {
-        angzarr_ports::UnixTime::EPOCH
+    fn now(&self) -> angzarr_ports::Timestamp {
+        angzarr_ports::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {
@@ -444,8 +444,8 @@ impl Time for ByHand {
         })
     }
 
-    fn now(&self) -> angzarr_ports::UnixTime {
-        angzarr_ports::UnixTime::EPOCH
+    fn now(&self) -> angzarr_ports::Timestamp {
+        angzarr_ports::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {

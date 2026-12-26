@@ -81,10 +81,7 @@ fn send(aggregate: &str, n: u8, payload: Any) -> CommandBook {
 }
 
 fn sampled(n: u8) -> Timestamp {
-    Timestamp {
-        seconds: i64::from(n),
-        nanos: 0,
-    }
+    Timestamp::constant(i64::from(n), 0)
 }
 
 fn payloads(store: &MemoryStore, stream: &Cover) -> Vec<Option<Any>> {

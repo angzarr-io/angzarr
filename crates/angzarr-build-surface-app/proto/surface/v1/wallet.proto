@@ -7,6 +7,7 @@ syntax = "proto3";
 // its state, so it takes snapshots of it (decision 14.170).
 package surface.v1;
 
+import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "io/angzarr/v1/options.proto";
 import "io/angzarr/v1/types.proto";
@@ -43,6 +44,8 @@ message WalletState {
 message Balance {
   int64 cents = 1;
   optional google.protobuf.Timestamp last_moved_at = 2;
+  repeated google.protobuf.Timestamp statements = 3;
+  map<string, google.protobuf.Duration> cooling_off = 4;
 }
 
 // Opening records two events, in order.

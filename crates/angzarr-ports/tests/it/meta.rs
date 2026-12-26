@@ -14,6 +14,7 @@
 #[cfg(not(all(feature = "contract", feature = "memory")))]
 compile_error!("the meta-tests need the `contract` and `memory` features: run `just test`");
 
+use angzarr_proto::time::{SignedDuration, Timestamp, WireTime};
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
@@ -31,10 +32,9 @@ use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
     Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
     ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit,
-    ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Touched, UnixTime,
-    Uuid, Watch, Write, Written,
+    ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Touched, Uuid, Watch,
+    Write, Written,
 };
-use prost_types::Timestamp;
 
 /// What a [`Broken`] store gets wrong: one bug each.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1128,7 +1128,8 @@ impl EventStore for Broken {
                 .pages
                 .first()
                 .and_then(|p| p.meta.as_ref())
-                .and_then(|m| m.recorded_at);
+                .and_then(|m| m.recorded_at)
+                .and_then(|at| at.time());
         }
         Ok(head)
     }
@@ -1513,13 +1514,13 @@ impl ReadUntilTime for Broken {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
-        let mut until = *until;
+        let mut until = until;
         if self.is(Bug::UntilTimeExclusive) {
-            until.nanos -= 1;
+            until -= SignedDuration::from_nanos(1);
         }
-        self.inner.read_until_time(stream, &until).await
+        self.inner.read_until_time(stream, until).await
     }
 }
 
@@ -1603,15 +1604,13 @@ impl DeadLetterStore for Broken {
 
     async fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
-        let failed = |letter: &Letter| {
-            UnixTime::from(match self.bug {
-                Bug::PassingByFirst => letter.first.at,
-                _ => letter.latest.at,
-            })
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
+        let failed = |letter: &Letter| match self.bug {
+            Bug::PassingByFirst => letter.first.at,
+            _ => letter.latest.at,
         };
-        let past = |next: &(UnixTime, LetterId)| match (self.bug, after) {
+        let past = |next: &(Timestamp, LetterId)| match (self.bug, after) {
             (_, None) => true,
             (Bug::PassingById, Some(after)) => next.1 > after.1,
             (Bug::PassingOncePerInstant, Some(after)) => next.0 > after.0,
@@ -2969,9 +2968,9 @@ mod migrations {
     use angzarr_ports::migrate::{latest, plan_run, plan_undo, validate};
     use angzarr_ports::{
         AppliedMigration, Backup, EventStore, Migration, Migrations, PositionKey, PositionStore,
-        Slice, SnapshotStore, StoreError, StreamRef, Uuid, Write, Written,
+        SignedDuration, Slice, SnapshotStore, StoreError, StreamRef, Timestamp, Uuid, Write,
+        Written,
     };
-    use prost_types::Timestamp;
 
     /// What a [`Sim`] gets wrong: one bug each.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -3101,11 +3100,8 @@ mod migrations {
                 description,
                 checksum,
                 success: true,
-                installed_on: Timestamp {
-                    seconds: self.clock.fetch_add(1, Ordering::Relaxed),
-                    nanos: 0,
-                },
-                execution_time: angzarr_ports::SignedDuration::from_millis(1),
+                installed_on: Timestamp::constant(self.clock.fetch_add(1, Ordering::Relaxed), 0),
+                execution_time: SignedDuration::from_millis(1),
             }
         }
 
@@ -3194,7 +3190,9 @@ mod migrations {
             };
             if let Some(e) = refusal {
                 if self.is(MBug::OpenTouchesNewer) {
-                    self.with(|dbs| dbs[at].ledger[0].installed_on.nanos += 1);
+                    self.with(|dbs| {
+                        dbs[at].ledger[0].installed_on += SignedDuration::from_nanos(1)
+                    });
                 }
                 if self.is(MBug::RefusedOpenBacksUp) {
                     self.back_up(at).await;
@@ -3234,7 +3232,7 @@ mod migrations {
                 let db = &mut dbs[at];
                 if rewrite {
                     for row in &mut db.ledger {
-                        row.installed_on.nanos += 1;
+                        row.installed_on += SignedDuration::from_nanos(1);
                     }
                 }
                 for row in rows {

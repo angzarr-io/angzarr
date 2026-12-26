@@ -2014,8 +2014,8 @@ impl crate::Time for Waits {
         0.5
     }
 
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::EPOCH
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> std::time::Duration {
@@ -2092,7 +2092,7 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     let mut hour = kernel.time().sleep(std::time::Duration::from_secs(3600));
     assert_eq!(hour.as_mut().poll(&mut cx), Poll::Ready(()));
     assert_eq!(kernel.time().draw(), 0.5, "no jitter");
-    assert_eq!(kernel.time().now(), crate::UnixTime::EPOCH);
+    assert_eq!(kernel.time().now(), crate::Timestamp::UNIX_EPOCH);
     assert_eq!(kernel.sync_deadline(), None);
     let waits = Arc::new(Waits::default());
     let timed = crate::testing::Attended::new(Kernel::new(

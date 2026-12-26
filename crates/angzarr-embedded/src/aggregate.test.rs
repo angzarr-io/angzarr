@@ -266,7 +266,7 @@ mod tx {
                 rules_version: ctx.rules_version.to_string(),
                 aggregate: ctx.stream.aggregate.clone(),
                 root: (ctx.stream.root.as_ref()).map_or_else(Vec::new, |root| root.value.to_vec()),
-                recorded_seconds: ctx.recorded_at.seconds,
+                recorded_seconds: ctx.recorded_at.as_second(),
                 command_id: ctx.command_id.value.to_vec(),
                 correlation_id: ctx.correlation_id.value.to_vec(),
                 causation: None,

@@ -8,10 +8,7 @@ use super::*;
 use crate::domain::AlarmCancelled;
 use crate::wire::alarm_delivery_policy::Follows;
 
-const AT: Timestamp = Timestamp {
-    seconds: 900,
-    nanos: 7,
-};
+const AT: Timestamp = Timestamp::constant(900, 7);
 
 fn cover(aggregate: &str, root: u8) -> Cover {
     Cover {

@@ -1169,12 +1169,14 @@ impl angzarr_embedded::Time for Virtual {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::from(*self.now.lock().unwrap())
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH + self.steady()
     }
 
     fn steady(&self) -> std::time::Duration {
-        self.now().since_epoch()
+        let now = *self.now.lock().unwrap();
+        now.duration_since(std::time::UNIX_EPOCH)
+            .expect("past 1970")
     }
 
     fn draw(&self) -> f64 {

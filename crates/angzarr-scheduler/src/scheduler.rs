@@ -60,12 +60,6 @@ impl Scheduler {
         if !names_a_stream(&command.target) {
             return Err(Failed::bug(&SchedulerError::AlarmWithoutTarget));
         }
-        if !is_an_instant(&command.at) {
-            let nanos = command.at.nanos;
-            return Err(Failed::bug(&SchedulerError::AlarmAtImpossibleInstant {
-                nanos,
-            }));
-        }
         let set = self.set.get(&command.alarm_id);
         if set.is_some_and(|alarm| alarm.at == command.at) {
             return Ok(Emit::none());
@@ -110,12 +104,6 @@ fn named(alarm_id: &str) -> Result<(), Failed<Unrefusable>> {
         "" => Err(Failed::bug(&SchedulerError::AlarmWithoutName)),
         _ => Ok(()),
     }
-}
-
-/// Whether `at` is an instant, as Timestamp defines one: its nanos are less than
-/// a second. The list sorts by the seconds, then by the nanos.
-fn is_an_instant(at: &Timestamp) -> bool {
-    (0..1_000_000_000).contains(&at.nanos)
 }
 
 /// Whether `target` is the address of a stream.

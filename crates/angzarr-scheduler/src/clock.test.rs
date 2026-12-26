@@ -94,10 +94,10 @@ impl Time for HandTime {
         })
     }
 
-    fn now(&self) -> UnixTime {
+    fn now(&self) -> Timestamp {
         let reads = *locked(&self.reads);
         locked(&self.began).get_or_insert(reads);
-        UnixTime::from_since_epoch(reads)
+        Timestamp::UNIX_EPOCH + reads
     }
 
     fn steady(&self) -> Duration {
@@ -295,10 +295,7 @@ impl Fixture {
                 edition: None,
             },
             alarm_id: name.to_string(),
-            at: Timestamp {
-                seconds: at,
-                nanos: 0,
-            },
+            at: Timestamp::constant(at, 0),
         };
         self.handed(stream, sequence, pack_message(armed)).await;
     }

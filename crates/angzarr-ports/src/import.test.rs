@@ -288,7 +288,7 @@ fn a_snapshot_at_or_past_its_streams_head_is_refused() {
 fn since(suspension: &Suspension, seconds: i64) -> Suspended {
     Suspended {
         suspension: suspension.clone(),
-        since: Timestamp { seconds, nanos: 0 },
+        since: Timestamp::constant(seconds, 0),
     }
 }
 

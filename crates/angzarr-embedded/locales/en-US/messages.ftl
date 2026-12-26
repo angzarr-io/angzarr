@@ -68,6 +68,7 @@ not-snapshotted = a snapshot of { $anchor } was handed to a state that takes non
 payload-invalid = a payload of type { $type_url } is not a valid value: { $reason }
 wire-missing = { $message }.{ $field } is required and absent
 wire-unknown-enum = { $message }.{ $field } holds { $value }, which no variant defines
+wire-not-a-time = { $message }.{ $field } holds no instant and no duration that exists
 upcast-unavailable = the upcaster sidecar is not serving ({ $cause }): retry
 upcast-rule = the upcast rule from { $source } failed: { $error }
 upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, or one unsequenced payload for a lone one

@@ -5,6 +5,7 @@
 //! event once every message is answered.
 
 use super::*;
+use crate::Timestamp;
 
 impl Kernel {
     /// `policy` on one event of `source` (`page`, as stored): upcast, reacted

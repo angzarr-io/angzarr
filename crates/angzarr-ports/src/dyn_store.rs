@@ -7,7 +7,7 @@
 //! [`ReadUntilTime`]. The cost is one allocation and one indirect call per
 //! operation; a caller generic over the ports pays nothing.
 
-use prost_types::Timestamp;
+use crate::time::Timestamp;
 
 use crate::error::StoreError;
 use crate::send::{MaybeSend, MaybeSync};
@@ -22,7 +22,7 @@ pub trait DynReadUntilTime: MaybeSend + MaybeSync {
     fn read_until_time<'a>(
         &'a self,
         stream: StreamRef<'a>,
-        until: &'a Timestamp,
+        until: Timestamp,
     ) -> BoxFuture<'a, Result<Slice, StoreError>>;
 }
 
@@ -32,7 +32,7 @@ impl<T: ReadUntilTime> DynReadUntilTime for T {
     fn read_until_time<'a>(
         &'a self,
         stream: StreamRef<'a>,
-        until: &'a Timestamp,
+        until: Timestamp,
     ) -> BoxFuture<'a, Result<Slice, StoreError>> {
         Box::pin(ReadUntilTime::read_until_time(self, stream, until))
     }
@@ -44,7 +44,7 @@ impl ReadUntilTime for dyn DynReadUntilTime + '_ {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
         DynReadUntilTime::read_until_time(self, stream, until).await
     }

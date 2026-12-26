@@ -11,14 +11,13 @@ use angzarr_ports::contract::{every_letter, fails, put_failure, put_snapshot, Fa
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, EventStore, Export, Import, ImportRow, Imported, Mark, Migration, Migrations,
-    PositionKey, RuntimeStore, SnapshotStore, StoreError, StreamRef, Suspended, Suspension, Uuid,
-    Why, Write,
+    PositionKey, RuntimeStore, SnapshotStore, StoreError, StreamRef, Suspended, Suspension,
+    Timestamp, Uuid, Why, WireTime, Write,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
 };
 use prost::Message;
-use prost_types::Timestamp;
 use serde_json::{json, Value};
 
 fn uuid(n: u8) -> Uuid {
@@ -53,10 +52,10 @@ fn page(sequence: u64) -> EventPage {
         meta: Some(EventMeta {
             causation: None,
             correlation_id: Some(uuid(0xCC).into()),
-            recorded_at: Some(Timestamp {
-                seconds: 1_761_930_950 + sequence as i64,
-                nanos: 139_429_316,
-            }),
+            recorded_at: Some(WireTime::of(Timestamp::constant(
+                1_761_930_950 + sequence as i64,
+                139_429_316,
+            ))),
             rules_version: "markup-1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
@@ -398,7 +397,7 @@ fn suspensions() -> [Suspended; 3] {
     ]
     .map(|suspension| {
         seconds += 1;
-        let since = Timestamp { seconds, nanos: 0 };
+        let since = Timestamp::constant(seconds, 0);
         Suspended { suspension, since }
     })
 }

@@ -1,6 +1,7 @@
 //! [`CodedError`]: the one coded form of an error, and core's own keys in
 //! that form ([`CodedError::bug`], [`CodedError::undecodable`], ...).
 
+use crate::time::{Timestamp, WireTime};
 use std::collections::BTreeMap;
 
 use crate::google::rpc::Code;
@@ -262,8 +263,11 @@ impl CodedError {
 
     /// A call not answered by its deadline, the instant `fell`:
     /// `ANGZARR_REASON_DEADLINE_PASSED`, naming it (RFC 3339, in UTC).
-    pub fn deadline_passed(fell: impl Into<prost_types::Timestamp>) -> Self {
-        let deadline = (reason_args::DEADLINE.to_string(), fell.into().to_string());
+    pub fn deadline_passed(fell: Timestamp) -> Self {
+        let deadline = (
+            reason_args::DEADLINE.to_string(),
+            prost_types::Timestamp::of(fell).to_string(),
+        );
         Self::spec(AngzarrReason::DeadlinePassed, [deadline])
     }
 

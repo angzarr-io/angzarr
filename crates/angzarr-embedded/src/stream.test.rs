@@ -6,7 +6,7 @@ use crate::v1::event_meta::Causation;
 use crate::v1::{EventMeta, EventPage, Snapshot};
 use crate::{
     assert_replay_fixtures, check_replay_fixtures, pack, Failure, KernelError, Malformed, Recovery,
-    ReplayError, ReplayFixture, StoreError, Stream,
+    ReplayError, ReplayFixture, StoreError, Stream, WireTime,
 };
 use angzarr_ports::Cause;
 use angzarr_proto::v1::AngzarrReason;
@@ -29,7 +29,7 @@ fn meta(sequence: u64, rules: &str) -> EventMeta {
             )),
         })),
         correlation_id: Some(command_id(sequence as u128)),
-        recorded_at: Some(instant(sequence as i64)),
+        recorded_at: Some(WireTime::of(instant(sequence as i64))),
         rules_version: rules.to_string(),
     }
 }
@@ -133,14 +133,14 @@ fn replay_refuses_a_log_that_does_not_hold_together() {
     );
 
     let mut pages = log();
-    pages[2].meta.as_mut().unwrap().recorded_at = Some(instant(0));
+    pages[2].meta.as_mut().unwrap().recorded_at = Some(WireTime::of(instant(0)));
     assert_eq!(
         replay(&pages).err(),
         Some(KernelError::Replay(ReplayError::RecordedBackwards {
             sequence: 2
         }))
     );
-    pages[2].meta.as_mut().unwrap().recorded_at = Some(instant(1));
+    pages[2].meta.as_mut().unwrap().recorded_at = Some(WireTime::of(instant(1)));
     assert!(replay(&pages).is_ok(), "the same instant is not backwards");
 
     let mut pages = log();

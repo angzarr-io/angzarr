@@ -55,7 +55,7 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head, Letter,
     LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
-    SignedDuration, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, UnixTime, Uuid,
+    SignedDuration, Slice, SnapshotStore, StoreError, StreamRef, Timestamp, Unavailability, Uuid,
     Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
@@ -334,8 +334,8 @@ impl<S: DeadLetterStore> DeadLetterStore for Observed<S> {
 
     async fn next_passing(
         &self,
-        after: Option<(UnixTime, LetterId)>,
-    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.answered(self.store.next_passing(after).await)
     }
 }

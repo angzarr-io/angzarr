@@ -41,6 +41,7 @@ use crate::v1::{
 use crate::Timestamp;
 use crate::{
     Aggregate, EventHandlers, Letter, OnTasks, Payload as _, Registry, StoreError, Upcaster,
+    WireTime,
 };
 
 /// How the projector takes an event of a stream: an error, or a panic.
@@ -776,10 +777,7 @@ async fn how_a_component_stands_is_answered_and_changes_nothing() {
         Suspension::of_aggregate("account", PROJECTOR),
         Suspension::of_aggregate("account", POLICY),
     ] {
-        let since = Timestamp {
-            seconds: 9,
-            nanos: 0,
-        };
+        let since = Timestamp::constant(9, 0);
         let held = Suspended { suspension, since };
         store.suspend(&held).await.unwrap();
     }
@@ -787,12 +785,9 @@ async fn how_a_component_stands_is_answered_and_changes_nothing() {
         component: PROJECTOR.to_string(),
         aggregate: aggregate.to_string(),
         stream: stream.cloned(),
-        since: Some(since),
+        since: Some(WireTime::of(since)),
     };
-    let nine = Timestamp {
-        seconds: 9,
-        nanos: 0,
-    };
+    let nine = Timestamp::constant(9, 0);
     let logged = Logged::new();
     let handed = shop.alerts.letters();
     for _ in 0..3 {

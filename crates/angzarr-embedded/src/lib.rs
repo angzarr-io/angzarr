@@ -204,7 +204,9 @@ pub use angzarr_ports;
 /// ([`Settings::time_with`]); the curve every backoff waits on; and `jiff`'s
 /// duration, with what every method that takes a duration takes: that one or
 /// Rust's own.
-pub use angzarr_ports::time::{Backoff, Inert, SignedDuration, Time, TimeLimit, UnixTime};
+pub use angzarr_ports::time::{
+    Backoff, Inert, SignedDuration, Time, TimeLimit, Timestamp, WireTime,
+};
 /// What a component's service answers with: a call boxed, so a service is
 /// held as `dyn`.
 pub use angzarr_ports::BoxFuture;
@@ -307,13 +309,9 @@ pub use angzarr_proto::ids;
 /// angzarr's wire contract, as the kernel uses it: the `io.angzarr.v1`
 /// messages.
 pub use angzarr_proto::v1;
-/// The well-known types the kernel's pages carry: payloads are
-/// [`Any`] (angzarr-proto's, shared by every consumer of a page: the object it
-/// was made from, or its bytes), instants [`Timestamp`]; and
-/// [`Duration`], for an application's own messages that carry a span of
-/// time.
+/// What the kernel's pages carry as payloads: angzarr-proto's, shared by every
+/// consumer of a page, the object it was made from, or its bytes.
 pub use angzarr_proto::Any;
-pub use prost_types::{Duration, Timestamp};
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's diagnostics. The text of
@@ -323,15 +321,6 @@ pub const EN_US: (&str, &str) = (
     env!("CARGO_PKG_NAME"),
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
-
-/// The later of two instants: what `recorded_at` is raised to, so it never
-/// goes backwards within a stream. prost's `Timestamp` has no ordering of
-/// its own; this compares `(seconds, nanos)`.
-pub fn not_before(floor: Option<&Timestamp>, now: Timestamp) -> Timestamp {
-    let instant = |t: &Timestamp| (t.seconds, t.nanos);
-    let (seconds, nanos) = floor.map_or(instant(&now), |f| instant(f).max(instant(&now)));
-    Timestamp { seconds, nanos }
-}
 
 /// One value of every error this crate defines, each variant once, for the
 /// catalog parity test: each one's code must have a message in every locale,
@@ -635,7 +624,7 @@ fn payload_samples() -> Vec<PayloadError> {
         },
         PayloadError::Decode {
             type_url: "/toy.v1.Deposited".to_string(),
-            error: <Timestamp as prost::Message>::decode(&[0x08][..])
+            error: <prost_types::Timestamp as prost::Message>::decode(&[0x08][..])
                 .expect_err("a tag without its value is not a message"),
         },
     ]
@@ -732,6 +721,10 @@ fn wire_samples() -> Vec<WireError> {
             message: "toy.v1.Closed",
             field: "reason",
             value: 0,
+        },
+        WireError::NotATime {
+            message: "toy.v1.Closed",
+            field: "at",
         },
     ]
 }

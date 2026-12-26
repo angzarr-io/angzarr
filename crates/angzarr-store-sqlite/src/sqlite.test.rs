@@ -8,7 +8,7 @@
 //! stream, and a migrated database keeps no trace of the released
 //! adapter's commit position.
 
-use angzarr_ports::{SignedDuration, TimeLimit};
+use angzarr_ports::{SignedDuration, TimeLimit, WireTime};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1086,7 +1086,7 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
         ("of_command", crate::statements::of_command(what_if, id)),
         (
             "until",
-            crate::statements::until(what_if, &Default::default()),
+            crate::statements::until(what_if, Default::default()),
         ),
     ];
     for (name, read) in reads {
@@ -1155,7 +1155,10 @@ async fn a_handlers_letters_are_found_by_an_index_and_not_by_reading_them_all() 
 async fn the_next_letter_that_can_pass_is_found_by_its_index_alone() {
     let database = database();
     drop(open(&database).await.unwrap());
-    let after = (angzarr_ports::UnixTime::EPOCH, angzarr_ports::LetterId(3));
+    let after = (
+        angzarr_ports::Timestamp::UNIX_EPOCH,
+        angzarr_ports::LetterId(3),
+    );
     for after in [None, Some(after)] {
         let next = crate::statements::next_passing(after);
         let plan = plan_of(&database, &next).await;
@@ -1829,7 +1832,7 @@ async fn a_database_of_an_earlier_release_opens_migrated_and_reads_its_events_by
     let s = stream(1);
     let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, s).await, written, "the pages as written");
-    let until = store.read_until_time(s, &at(0)).await.unwrap();
+    let until = store.read_until_time(s, at(0)).await.unwrap();
     assert_eq!(until.pages, written[..1], "by time: the prefix");
     assert_eq!(until.next_sequence, 2);
     let key = PositionKey {
@@ -2497,7 +2500,8 @@ fn holds_together(slice: &Slice) {
             .pages
             .last()
             .and_then(|p| p.meta.as_ref())
-            .and_then(|m| m.recorded_at),
+            .and_then(|m| m.recorded_at)
+            .and_then(|at| at.time()),
         "{slice:?}"
     );
 }
@@ -3791,7 +3795,7 @@ async fn the_ledger_is_sqlxs_record_read_whole() {
         .as_secs() as i64;
     for row in &ledger {
         assert!(row.success, "{row:?}");
-        assert!((row.installed_on.seconds - now).abs() < 120, "{row:?}");
+        assert!((row.installed_on.as_second() - now).abs() < 120, "{row:?}");
     }
     assert!(
         ledger

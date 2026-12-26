@@ -15,7 +15,7 @@ use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::time::Backoff;
-use angzarr_ports::{BoxFuture, Cause, EventStore, StoreError, Time, UnixTime, Write};
+use angzarr_ports::{BoxFuture, Cause, EventStore, StoreError, Time, Timestamp, Write};
 use angzarr_proto::v1::RuntimeCondition;
 
 use crate::{DiagnosticToWire, Observed, WriteWatches};
@@ -66,8 +66,8 @@ impl Time for Stepped {
         }))
     }
 
-    fn now(&self) -> UnixTime {
-        UnixTime::EPOCH
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 
     fn steady(&self) -> Duration {

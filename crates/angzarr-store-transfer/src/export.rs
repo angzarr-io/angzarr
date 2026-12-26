@@ -5,7 +5,7 @@ use std::io::Write;
 use angzarr_ports::angzarr_proto::v1::{Cover, Diagnostic, EventPage, Snapshot, Uuid};
 use angzarr_ports::{
     AppliedMigration, Export, ExportRow, LetterFailure, Migration, Migrations, StreamRef,
-    Suspended, Why,
+    Suspended, Why, WireTime,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
@@ -267,7 +267,11 @@ impl<'p> Writer<'p> {
                     },
                     edition: suspension.scope().edition,
                     component: suspension.component.clone(),
-                    since: self.json(&self.timestamp, &since.encode_to_vec(), &at)?,
+                    since: self.json(
+                        &self.timestamp,
+                        &prost_types::Timestamp::of(*since).encode_to_vec(),
+                        &at,
+                    )?,
                 })
             }
         })
@@ -280,7 +284,11 @@ impl<'p> Writer<'p> {
         at: &dyn Fn() -> RowAt,
     ) -> Result<FailureRecord, ExportError> {
         Ok(FailureRecord {
-            at: self.json(&self.timestamp, &failure.at.encode_to_vec(), at)?,
+            at: self.json(
+                &self.timestamp,
+                &prost_types::Timestamp::of(failure.at).encode_to_vec(),
+                at,
+            )?,
             why: match &failure.why {
                 Why::Reason(why) => {
                     WhyRecord::Reason(self.json(&self.reason, &why.encode_to_vec(), at)?)

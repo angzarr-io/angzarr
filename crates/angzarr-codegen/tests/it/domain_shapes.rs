@@ -335,14 +335,14 @@ fn test_a_uuid_with_an_id_type_is_its_newtype() {
 
 // endregion UUID
 
-/// `google.protobuf.Duration` is prost's type on both sides, required when
-/// singular, as `Timestamp` is angzarr-embedded's.
+/// `google.protobuf.Duration` is jiff's `SignedDuration`, required when singular,
+/// as `Timestamp` is jiff's (ruling 543).
 #[test]
-fn test_a_duration_is_prosts_type() {
+fn test_a_duration_is_jiffs_type() {
     let place = fields(&layer("shapes.order.v1"), "PlaceOrder");
     for (field, ty) in [
-        ("wait", "::prost_types::Duration"),
-        ("grace", "Option<::prost_types::Duration>"),
+        ("wait", "::angzarr_embedded::SignedDuration"),
+        ("grace", "Option<::angzarr_embedded::SignedDuration>"),
     ] {
         assert!(
             place.contains(&(field.to_string(), ty.to_string())),

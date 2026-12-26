@@ -32,7 +32,6 @@ use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb::{self, CommandHandlerService};
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
-use prost_types::Timestamp;
 
 use crate::markup::{
     self, AsyncProjector, Bug, Commands, Context, Decides, DomainMessage, Failed, Policy,
@@ -41,7 +40,7 @@ use crate::markup::{
 };
 use crate::{
     Aggregate, Answer, Failure, Handled, Kernel, KernelError, Payload, PayloadError, Registry,
-    State, Upcaster, WireError,
+    State, Timestamp, Upcaster, WireError,
 };
 
 mod wire {
@@ -469,10 +468,7 @@ fn sent(aggregate: &str, payload: Any, n: u8) -> (CommandBook, Timestamp) {
             ..CommandPage::default()
         }),
     };
-    let sampled = Timestamp {
-        seconds: i64::from(n),
-        nanos: 0,
-    };
+    let sampled = Timestamp::constant(i64::from(n), 0);
     (book, sampled)
 }
 
@@ -582,10 +578,7 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_from_the_store() {
         .expect("a runtime");
     let sampled_at = |n: i64| {
         let (book, _) = tally(3, 1);
-        let now = Timestamp {
-            seconds: n,
-            nanos: 0,
-        };
+        let now = Timestamp::constant(n, 0);
         (book, now)
     };
     let (book, sampled) = sampled_at(1);

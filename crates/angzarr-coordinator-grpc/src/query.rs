@@ -2,6 +2,7 @@
 //! filter) through the gate onto the reads engine; `GetEventBook` is
 //! UNIMPLEMENTED with a typed status.
 
+use angzarr_proto::time::StoredInstant;
 use std::fmt;
 use std::pin::Pin;
 
@@ -73,7 +74,7 @@ fn read_query(query: Query) -> Result<ReadQuery, Status> {
             Some(PointInTime::AsOfSequence(sequence)) => {
                 Select::AsOfSequence(plain(Some(sequence)))
             }
-            Some(PointInTime::AsOfTime(time)) => Select::AsOfTime(time),
+            Some(PointInTime::AsOfTime(time)) => Select::AsOfTime(time.nearest()),
             None => return Err(TemporalNoPoint.into()),
         },
         Some(query::Selection::FromTime(_)) => return Err(unimplemented("get_events_from_time")),
