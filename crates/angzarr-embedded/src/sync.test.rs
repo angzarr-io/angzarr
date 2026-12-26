@@ -19,8 +19,7 @@ use angzarr_bus::event_hub::{Called, StreamKey, Turned};
 use angzarr_ports::memory::MemoryStore;
 
 use super::{reason, Waited};
-use crate::event_handler::Answered;
-use crate::event_handlers::Runs;
+use crate::event_handlers::{Asked, Runs};
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{Code, CodedError};
@@ -864,24 +863,15 @@ struct Past {
 }
 
 impl Runs for Past {
-    fn call(
-        &self,
-        _: &StreamKey,
-        _: u64,
-        _: Deadline,
-    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
+    fn call(&self, _: &StreamKey, _: u64, _: Deadline) -> Asked {
         let turned = Turned::To { next: self.next };
-        Box::pin(std::future::ready(Ok(Called {
+        Some(Box::pin(std::future::ready(Ok(Called {
             turned,
             answer: None,
-        })))
+        }))))
     }
 
-    fn backfill(
-        &self,
-        _: &StreamKey,
-        _: u64,
-    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
+    fn backfill(&self, _: &StreamKey, _: u64) -> Asked {
         unreachable!("it is asked alone")
     }
 

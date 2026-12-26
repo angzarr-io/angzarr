@@ -326,15 +326,14 @@ impl Kernel {
     }
 }
 
-/// How a turn of the handler `name` ended, for an operator's call.
+/// How a turn of a handler ended, for an operator's call.
 ///
 /// # Errors
 ///
-/// What the handler needs is away, or its process stops: no event's failure.
-pub(crate) fn ended(name: &str, turned: Turned) -> Result<Turned, CodedError> {
+/// What the handler needs is away: no event's failure.
+pub(crate) fn ended(turned: Turned) -> Result<Turned, CodedError> {
     match turned {
         Turned::Away(error) => Err(error),
-        Turned::HubStopped => Err(stopped(name)),
         turned => Ok(turned),
     }
 }
@@ -420,8 +419,10 @@ where
     ) -> Result<Option<Turned>, CatchUpError> {
         let (mut at, mut last) = (from, None);
         while at < head {
-            let called = runs.backfill(stream, at).await;
-            let turned = called.and_then(|called| ended(&self.component, called.turned));
+            let Some(asked) = runs.backfill(stream, at) else {
+                return Err(CatchUpError::Away(stopped(&self.component)));
+            };
+            let turned = asked.await.and_then(|called| ended(called.turned));
             let turned = turned.map_err(CatchUpError::Away)?;
             let Turned::To { next } = turned else {
                 return Ok(Some(turned));
