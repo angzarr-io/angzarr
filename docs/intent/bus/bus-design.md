@@ -231,7 +231,7 @@ has no next event, so there only a backfill tells the handler. Until then a proj
 
 ## Transports
 
-A transport carries events, turns them to and from bytes, keeps no positions and decides nothing. If its connection
+This is about the event bus; the command bus is on the [Platform](../platform/platform-design.md) page, *Transports*. A transport carries events, turns them to and from bytes, keeps no positions and decides nothing. If its connection
 breaks, it connects again until it succeeds, whatever the cause, a refused credential included. After a few quick tries
 every failed one raises an alert.
 
