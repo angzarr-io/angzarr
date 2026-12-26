@@ -1,7 +1,5 @@
 //! Stored values read back: what a backend's rows decode to.
 
-use std::error::Error;
-
 use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
@@ -11,7 +9,7 @@ use angzarr_ports::{
 use prost::Message;
 use prost_types::Timestamp;
 
-use crate::error::{bad_root, undecodable, undecodable_text};
+use crate::error::{bad_column, bad_root, undecodable, undecodable_text};
 use crate::Dialect;
 
 /// A page's stored bytes, decoded as the wire version that wrote them and
@@ -112,38 +110,46 @@ impl LetterRow {
     pub(crate) fn letter(self, cover: Cover) -> Result<(Letter, Vec<u8>), StoreError> {
         match self.decoded(&cover) {
             Ok(letter) => Ok((letter, self.event)),
-            Err(undecoded) => Err(StoreError::dead_letter_unreadable(
+            Err(column) => Err(StoreError::dead_letter_unreadable(
                 cover,
-                undecodable_text(undecoded.to_string()),
+                bad_column(column),
             )),
         }
     }
 
-    fn decoded(&self, cover: &Cover) -> Result<Letter, Box<dyn Error>> {
+    /// The letter, or the column whose value is none that a store writes.
+    fn decoded(&self, cover: &Cover) -> Result<Letter, &'static str> {
+        let kind = i32::try_from(self.handler_kind).ok();
+        let kind = kind.and_then(|kind| ComponentKind::try_from(kind).ok());
+        let event = EventPage::decode(self.event.as_slice()).ok();
         Ok(Letter {
-            id: LetterId(self.id.try_into()?),
+            id: LetterId(self.id.try_into().map_err(|_| "id")?),
             handler: self.handler.clone(),
-            handler_kind: ComponentKind::try_from(i32::try_from(self.handler_kind)?)?,
+            handler_kind: (kind.filter(|kind| *kind != ComponentKind::Unspecified))
+                .ok_or("handler_kind")?,
             stream: cover.clone(),
-            event: EventPage::decode(self.event.as_slice())?,
-            failures: self.failures.try_into()?,
-            first: failure(&self.first)?,
-            latest: failure(&self.latest)?,
+            event: (event.filter(|event| event.sequence.is_some())).ok_or("event")?,
+            failures: self.failures.try_into().map_err(|_| "failures")?,
+            first: failure(&self.first, ["first_at", "first_why_kind", "first_why"])?,
+            latest: failure(&self.latest, ["latest_at", "latest_why_kind", "latest_why"])?,
             counts: self.counts,
         })
     }
 }
 
-/// A stored failure, decoded.
-fn failure((at, kind, why): &(Vec<u8>, String, Vec<u8>)) -> Result<LetterFailure, Box<dyn Error>> {
+/// A stored failure, decoded, or the one of its columns that is damaged.
+fn failure(
+    (at, kind, why): &(Vec<u8>, String, Vec<u8>),
+    [at_column, kind_column, why_column]: [&'static str; 3],
+) -> Result<LetterFailure, &'static str> {
     let why = match kind.as_str() {
-        "transport" => Why::Transport(Any::decode(why.as_slice())?),
-        "reason" => Why::Reason(Diagnostic::decode(why.as_slice())?),
-        unknown => return Err(unknown.into()),
+        "transport" => Any::decode(why.as_slice()).map(Why::Transport),
+        "reason" => Diagnostic::decode(why.as_slice()).map(Why::Reason),
+        _ => return Err(kind_column),
     };
     Ok(LetterFailure {
-        at: Timestamp::decode(at.as_slice())?,
-        why,
+        at: Timestamp::decode(at.as_slice()).map_err(|_| at_column)?,
+        why: why.map_err(|_| why_column)?,
     })
 }
 

@@ -112,7 +112,7 @@ pub enum StoreError {
         reason: Cause,
     },
     /// The store holds a dead letter about `stream` but cannot give it
-    /// back: its event or its causes do not decode.
+    /// back: a value of it is none that a store writes.
     DeadLetterUnreadable { stream: Box<Cover>, reason: Cause },
     /// A store a newer build migrated: its ledger's highest version,
     /// `applied`, is beyond the build's highest, `build` (a

@@ -34,23 +34,24 @@ use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
 use angzarr_ports::import::ImportPlan;
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
-    Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
-    ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit,
-    ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError, StreamRef,
-    Suspended, Suspension, Touched, Uuid, Watch, WireStamp, Write, Written,
+    Append, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
+    EventStore, Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported,
+    Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState,
+    ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError,
+    StreamRef, Suspended, Suspension, Touched, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost_types::Timestamp;
 use sea_query_sqlx::SqlxBinder;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
-use sqlx::{Connection, Database, Row, Sqlite, Transaction};
+use sqlx::{Column as _, Connection, Database, Row, Sqlite, Transaction};
 use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{
-    another_store, bad_identity, damaged, no_data_version, unavailable, Damage, SqlError,
+    another_store, bad_column, bad_identity, damaged, no_data_version, unavailable, Damage,
+    SqlError,
 };
 use crate::returns::{HandOver, Taken};
 use crate::schema::{ReactorStates, Snapshots};
@@ -1635,13 +1636,22 @@ impl Processed for SqliteStore {
     }
 }
 
+/// The value in `row`'s column `at`; one of a type that the store does not write
+/// there is damage, naming the column.
+fn column<'r, T>(row: &'r SqliteRow, at: usize) -> Result<T, Cause>
+where
+    T: sqlx::Decode<'r, Sqlite> + sqlx::Type<Sqlite>,
+{
+    (row.try_get(at)).map_err(|_| bad_column(row.column(at).name()))
+}
+
 /// A row's stream: its key, from its first three columns, and its cover.
 fn stored_stream(row: &SqliteRow) -> Result<(StoredKey, Cover), StoreError> {
-    let aggregate: String = row.try_get(0).map_err(unavailable)?;
-    let edition: String = row.try_get(1).map_err(unavailable)?;
-    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-    let cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-    Ok(((aggregate, edition, root), cover))
+    let key =
+        || -> Result<StoredKey, Cause> { Ok((column(row, 0)?, column(row, 1)?, column(row, 2)?)) };
+    let key = key().map_err(|cause| StoreError::Damaged { cause })?;
+    let cover = rows::cover::<SqliteDialect>(&key.0, key.1.clone(), &key.2)?;
+    Ok((key, cover))
 }
 
 /// The position in `row`'s column `at`.
@@ -1653,23 +1663,23 @@ fn stored_position(row: &SqliteRow, at: usize) -> Result<u64, StoreError> {
 /// The dead letter on `stream` in a row of its columns
 /// (`statements::letters`), and its event's own bytes.
 fn stored_letter(stream: Cover, row: &SqliteRow) -> Result<(Letter, Vec<u8>), StoreError> {
-    let failure = |from: usize| {
-        let at = row.try_get(from).map_err(unavailable)?;
-        let kind = row.try_get(from + 1).map_err(unavailable)?;
-        let why = row.try_get(from + 2).map_err(unavailable)?;
-        Ok((at, kind, why))
-    };
-    let letter = rows::LetterRow {
-        id: row.try_get(3).map_err(unavailable)?,
-        handler: row.try_get(4).map_err(unavailable)?,
-        handler_kind: row.try_get(5).map_err(unavailable)?,
-        event: row.try_get(6).map_err(unavailable)?,
-        failures: row.try_get(7).map_err(unavailable)?,
-        first: failure(8)?,
-        latest: failure(11)?,
-        counts: row.try_get(14).map_err(unavailable)?,
-    };
-    letter.letter(stream)
+    match letter_row(row) {
+        Ok(letter) => letter.letter(stream),
+        Err(cause) => Err(StoreError::dead_letter_unreadable(stream, cause)),
+    }
+}
+
+fn letter_row(row: &SqliteRow) -> Result<rows::LetterRow, Cause> {
+    Ok(rows::LetterRow {
+        id: column(row, 3)?,
+        handler: column(row, 4)?,
+        handler_kind: column(row, 5)?,
+        event: column(row, 6)?,
+        failures: column(row, 7)?,
+        first: (column(row, 8)?, column(row, 9)?, column(row, 10)?),
+        latest: (column(row, 11)?, column(row, 12)?, column(row, 13)?),
+        counts: column(row, 14)?,
+    })
 }
 
 /// The snapshot in a `(snapshot, wire, ..)` row on `stream`, decoded as the

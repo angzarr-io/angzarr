@@ -59,6 +59,8 @@ pub enum SqlError {
     /// The migration ledger's `installed_on` of migration `version`, not
     /// SQLite's `YYYY-MM-DD HH:MM:SS`.
     BadInstalledOn { version: u64, installed_on: String },
+    /// A stored value in `column` that is none that the store writes there.
+    BadColumn { column: String },
 }
 
 impl SqlError {
@@ -75,6 +77,7 @@ impl SqlError {
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadIdentity { .. } => code!("bad-identity"),
             SqlError::BadInstalledOn { .. } => code!("bad-installed-on"),
+            SqlError::BadColumn { .. } => code!("bad-column"),
         }
     }
 
@@ -107,6 +110,7 @@ impl SqlError {
                 ("version", Arg::Uint(*version)),
                 ("installed_on", Arg::Str(installed_on.clone())),
             ],
+            SqlError::BadColumn { column } => vec![("column", Arg::Str(column.clone()))],
         }
     }
 
@@ -238,6 +242,9 @@ pub fn errors() -> Vec<SqlError> {
         SqlError::BadInstalledOn {
             version: 4,
             installed_on: "yesterday".to_string(),
+        },
+        SqlError::BadColumn {
+            column: "event".to_string(),
         },
     ])
 }
@@ -382,6 +389,12 @@ pub(crate) fn bad_root(length: usize) -> StoreError {
     }
 }
 
+/// A stored value in `column` that is none that the store writes there.
+pub(crate) fn bad_column(column: &str) -> Cause {
+    let column = column.to_string();
+    SqlError::BadColumn { column }.cause()
+}
+
 /// The store's stored identity of `length` bytes, not 16: the content is
 /// not what was written, damage.
 pub(crate) fn bad_identity(length: usize) -> StoreError {
@@ -442,8 +455,7 @@ pub(crate) fn undecodable(error: prost::DecodeError) -> Cause {
 }
 
 /// [`undecodable`] with the decoder's words already text (a wire version's
-/// load, which carries prost's text as a string), or with the stored text that
-/// names nothing.
+/// load, which carries prost's text as a string).
 pub(crate) fn undecodable_text(detail: String) -> Cause {
     SqlError::Undecodable { detail }.cause()
 }

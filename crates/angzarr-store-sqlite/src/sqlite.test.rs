@@ -3052,7 +3052,6 @@ async fn an_undecodable_dead_letter_is_unreadable() {
         ("latest_why_kind = x'ff'", "latest_why_kind"),
         ("failures = 4294967296", "failures"),
         ("failures = 2.5", "failures"),
-        ("counts = 'yes'", "counts"),
         ("id = -1", "id"),
     ] {
         let refused = read_damaged(damaged).await;

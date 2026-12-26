@@ -715,8 +715,9 @@ async fn an_upgraded_stores_letters_count_only_once_they_fail_again() {
         let sql = "INSERT INTO dead_letters (handler, handler_kind, domain, edition, root, event, \
                    failures, first_at, first_why_kind, first_why, latest_at, latest_why_kind, \
                    latest_why) \
-                   VALUES (?, 0, 'order', '', ?, x'', 1, x'', 'reason', x'', x'', 'reason', x'')";
-        let row = sqlx::query(sql).bind(LEDGER).bind(vec![n; 16]);
+                   VALUES (?, 3, 'order', '', ?, ?, 1, x'', 'reason', x'', x'', 'reason', x'')";
+        let event = prost::Message::encode_to_vec(&failure.event);
+        let row = sqlx::query(sql).bind(LEDGER).bind(vec![n; 16]).bind(event);
         row.execute(&mut conn).await.unwrap();
     }
     conn.close().await.unwrap();

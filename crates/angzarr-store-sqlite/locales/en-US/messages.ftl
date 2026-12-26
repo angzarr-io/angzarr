@@ -17,6 +17,7 @@ another-store = the file at the store's path is another store's: its own was mov
 bad-root = a stored root of { $length } bytes, not a UUID's 16
 bad-identity = the store's stored identity of { $length } bytes, not a UUID's 16
 bad-installed-on = the migration ledger's installed_on of migration { $version } is not a time: { $installed_on }
+bad-column = the stored value in the column { $column } is damaged
 damaged =
     the database file is damaged: { $first }{ $more ->
         [0] {""}
