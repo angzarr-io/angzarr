@@ -422,7 +422,7 @@ pub(crate) async fn run_to(
 /// `planned` migrations applied by sqlx's `Migrate::apply`, a new store stamped
 /// ([`crate::stamp::backfill`]), and what came of it judged ([`known`]).
 /// Answers its ledger.
-async fn brought_up(
+pub(crate) async fn brought_up(
     conn: &mut SqliteConnection,
     migrator: &Migrator,
     planned: &[u64],
@@ -578,16 +578,22 @@ async fn journaled(conn: &mut SqliteConnection, settings: &Settings) -> Result<(
 /// as it is, `false` with migrations to run first. Refused if the port's
 /// `validate` refuses its ledger, or, with nothing to run, its form is not
 /// [`known`].
+///
+/// All of it is read in one transaction, as of one moment: another process may
+/// migrate the file meanwhile, and its new tables beside the ledger from before
+/// would be nobody's form.
 async fn fit(
     conn: &mut SqliteConnection,
     migrator: &Migrator,
     settings: &Settings,
 ) -> Result<bool, StoreError> {
-    let found = ledger(conn).await?;
+    let mut tx = conn.begin().await.map_err(opening)?;
+    let found = ledger(&mut tx).await?;
     let pending = pending(migrator, &found, settings)?;
     if !pending {
-        known(conn).await?;
+        known(&mut tx).await?;
     }
+    tx.rollback().await.map_err(opening)?;
     Ok(!pending)
 }
 

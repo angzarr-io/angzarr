@@ -1168,3 +1168,105 @@ async fn an_open_that_is_dropped_in_its_commit_leaves_the_backup() {
     let latest = PINNED.len() as u64;
     assert_eq!(left_beside(&path, fs).await, (latest, 1));
 }
+
+/// Whether the file at `path` is judged [`fit`](super::fit), another process's
+/// `writer` committing just as SQLite is at the `at`th moment of it, on its own
+/// thread, `steps` of its instructions after the one before; none, the judging ended before.
+async fn judged_as_it_commits(
+    path: &std::path::Path,
+    writer: sqlx::Transaction<'_, sqlx::Sqlite>,
+    (at, steps): (usize, i32),
+) -> Option<Result<bool, StoreError>> {
+    use sqlx::Connection;
+    let mut conn = connected(path).await;
+    let (there, reached) = tokio::sync::oneshot::channel();
+    let (go_on, committed) = std::sync::mpsc::channel::<()>();
+    let (mut there, mut left) = (Some(there), at);
+    let mut handle = conn.lock_handle().await.unwrap();
+    handle.set_progress_handler(steps, move || {
+        if left > 0 {
+            left -= 1;
+        } else if let Some(there) = there.take() {
+            there.send(()).unwrap();
+            committed.recv().unwrap();
+        }
+        true
+    });
+    drop(handle);
+    let judged = async {
+        let settings = crate::test_database::settings();
+        let judged = super::fit(&mut conn, &crate::sqlite::MIGRATOR, &settings).await;
+        conn.lock_handle().await.unwrap().remove_progress_handler();
+        judged
+    };
+    let commits = async {
+        reached.await.ok()?;
+        writer.commit().await.unwrap();
+        go_on.send(()).unwrap();
+        Some(())
+    };
+    let (judged, met) = tokio::join!(judged, commits);
+    conn.close().await.unwrap();
+    met.map(|()| judged)
+}
+
+/// Why (STORE-OPEN-002): two processes open one file, and one migrates it while the
+/// other judges it. The one that judges sees the file as it was or as it is after,
+/// whichever moment the commit falls on: a ledger from before beside tables from
+/// after would have it say that the file is not angzarr's, and its host would take
+/// a sound store for a lost one.
+#[tokio::test]
+async fn a_store_migrated_while_it_is_judged_is_never_taken_for_anothers() {
+    use sqlx::Connection;
+    let latest = PINNED.len() as u64;
+    let newer = StoreError::NewerThanBuild {
+        applied: 9999,
+        build: latest,
+    };
+    // From nothing by another process of this build, and by one of a newer.
+    let cases = [
+        (0, 1, Ok(false), Ok(true)),
+        (latest, 40, Ok(true), Err(newer)),
+    ];
+    for (level, steps, before, after) in cases {
+        let mut found = Vec::new();
+        for at in 0.. {
+            let path = database();
+            let mut writer = shipped_to(&path, level).await;
+            let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            match level {
+                0 => migrated_here(&mut tx).await,
+                _ => migrated_by_a_newer_build(&mut tx).await,
+            }
+            let Some(judged) = judged_as_it_commits(&path, tx, (at, steps)).await else {
+                break;
+            };
+            found.push(judged);
+        }
+        let neither = (found.iter().enumerate())
+            .filter(|(_, judged)| **judged != before && **judged != after)
+            .collect::<Vec<_>>();
+        assert_eq!(neither, [], "from {level}, by the moment of the commit");
+        // Else no moment was one of the judging's.
+        assert!(found.contains(&before) && found.contains(&after));
+    }
+}
+
+/// The new store that `conn` writes brought up to date, as an open does.
+async fn migrated_here(conn: &mut sqlx::SqliteConnection) {
+    let latest = PINNED.len() as u64;
+    let all: Vec<u64> = (1..=latest).collect();
+    let migrated = super::brought_up(conn, &crate::sqlite::MIGRATOR, &all, latest);
+    migrated.await.unwrap();
+}
+
+/// The store that `conn` writes brought to a form of a later release.
+async fn migrated_by_a_newer_build(conn: &mut sqlx::SqliteConnection) {
+    for statement in [
+        "ALTER TABLE events ADD COLUMN newer",
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9999, 'from a newer build', TRUE, x'00', 0)",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await.unwrap();
+    }
+}
