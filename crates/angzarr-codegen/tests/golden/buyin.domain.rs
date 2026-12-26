@@ -1586,7 +1586,11 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for TableFull {
 /// Calls to `wallet`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
 #[derive(Clone)]
 pub struct WalletClient(::angzarr_embedded::markup::Client);
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl WalletClient {
     /// The client over `calls`: tonic's client, or the application itself.
     pub fn new(
@@ -1636,7 +1640,11 @@ pub struct DepositCall {
     call: ::angzarr_embedded::markup::Call,
     cents: Option<i64>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl DepositCall {
     pub fn cents(mut self, value: i64) -> Self {
         self.cents = Some(value);
@@ -1695,7 +1703,11 @@ pub struct HoldCall {
     cents: Option<i64>,
     buy_in: Option<Vec<u8>>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl HoldCall {
     pub fn cents(mut self, value: i64) -> Self {
         self.cents = Some(value);
@@ -1758,7 +1770,11 @@ pub struct CaptureHeldCall {
     cents: Option<i64>,
     table: Option<Vec<u8>>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl CaptureHeldCall {
     pub fn cents(mut self, value: i64) -> Self {
         self.cents = Some(value);
@@ -1814,7 +1830,11 @@ pub struct RefundCapturedCall {
     call: ::angzarr_embedded::markup::Call,
     cents: Option<i64>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl RefundCapturedCall {
     pub fn cents(mut self, value: i64) -> Self {
         self.cents = Some(value);
@@ -1858,7 +1878,11 @@ impl RefundCapturedCall {
 /// Calls to `buyin`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
 #[derive(Clone)]
 pub struct BuyInClient(::angzarr_embedded::markup::Client);
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl BuyInClient {
     /// The client over `calls`: tonic's client, or the application itself.
     pub fn new(
@@ -1898,7 +1922,11 @@ pub struct RecordSeatRequestedCall {
     cents: Option<i64>,
     table: Option<Vec<u8>>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl RecordSeatRequestedCall {
     pub fn wallet(mut self, value: Vec<u8>) -> Self {
         self.wallet = Some(value);
@@ -1963,7 +1991,11 @@ pub struct RecordHeldCall {
     call: ::angzarr_embedded::markup::Call,
     cents: Option<i64>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl RecordHeldCall {
     pub fn cents(mut self, value: i64) -> Self {
         self.cents = Some(value);
@@ -2010,7 +2042,11 @@ pub struct RecordHoldRefusedCall {
     call: ::angzarr_embedded::markup::Call,
     short: Option<i64>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl RecordHoldRefusedCall {
     pub fn short(mut self, value: i64) -> Self {
         self.short = Some(value);
@@ -2054,7 +2090,11 @@ impl RecordHoldRefusedCall {
 /// Calls to `table`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
 #[derive(Clone)]
 pub struct TableClient(::angzarr_embedded::markup::Client);
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl TableClient {
     /// The client over `calls`: tonic's client, or the application itself.
     pub fn new(
@@ -2092,7 +2132,11 @@ pub struct JoinTableCall {
     cents: Option<i64>,
     buy_in: Option<Vec<u8>>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl JoinTableCall {
     pub fn wallet(mut self, value: Vec<u8>) -> Self {
         self.wallet = Some(value);
@@ -2168,7 +2212,11 @@ pub struct SeatPlayerCall {
     call: ::angzarr_embedded::markup::Call,
     cents: Option<i64>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl SeatPlayerCall {
     pub fn cents(mut self, value: i64) -> Self {
         self.cents = Some(value);

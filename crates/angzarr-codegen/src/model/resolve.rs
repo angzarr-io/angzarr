@@ -138,9 +138,10 @@ fn input(
         fact,
         conflict: markup.conflict(message),
         root: markup.root(message)?,
-        id_parts: (markup.id_parts(message).iter())
-            .map(prost_reflect::FieldDescriptor::number)
-            .collect(),
+        id_parts: match fact {
+            true => markup.id_parts(message)?,
+            false => Vec::new(),
+        },
     })
 }
 
@@ -384,13 +385,18 @@ fn events(inputs: &[Input]) -> Vec<MessageDescriptor> {
 
 /// The marks on the fields of `messages`, the generated files', that mean
 /// nothing where they stand: a (root) on a message that is neither a command
-/// nor a fact, an (id_part) on one that is no fact (section 15).
+/// nor a fact, an (id_part) on one that is no fact (section 15), or on a field of
+/// a fact that no id can be made from ([`Markup::id_parts`]).
 pub(super) fn field_marks(
     markup: &Markup,
     messages: &[MessageDescriptor],
 ) -> Result<(), MarkupError> {
-    for message in messages.iter().filter(|m| !markup.is_fact(m)) {
-        if let Some(field) = markup.id_parts(message).first() {
+    for message in messages {
+        if markup.is_fact(message) {
+            markup.id_parts(message)?;
+            continue;
+        }
+        if let Some(field) = markup.marked_id_parts(message).first() {
             return Err(MarkupError::IdPartOnNonFact {
                 message: message.full_name().to_string(),
                 field: field.name().to_string(),

@@ -555,7 +555,11 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for ItemRefused {
 /// Calls to `catalog`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
 #[derive(Clone)]
 pub struct CatalogClient(::angzarr_embedded::markup::Client);
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl CatalogClient {
     /// The client over `calls`: tonic's client, or the application itself.
     pub fn new(
@@ -584,7 +588,11 @@ pub struct ListItemCall {
     item: Option<Item>,
     listing: Option<ListingId>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl ListItemCall {
     pub fn item(mut self, value: Item) -> Self {
         self.item = Some(value);

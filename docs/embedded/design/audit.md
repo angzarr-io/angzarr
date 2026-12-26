@@ -211,7 +211,8 @@ bytes; a produced input whose cause cannot derive an id (`BadCause`: no
 cause, no stream or sequence, an empty edition or component); a client's
 command without an id (`NoCommandId`); a produced input without its id
 (`ProducedWithoutId`); a fact with an empty `external_id` and none of the parts of an id that its
-type marks (`EmptyExternalId`); an
+type marks, or one of them more than once (`EmptyExternalId`), unless its aggregate is elsewhere,
+which judges it there; an
 external fact whose `fact_id` is set to anything but its derivation
 (`FactIdNotDerived`). **An empty `Handling` is unset**: the same as none.
 
@@ -242,7 +243,7 @@ impl Identified {
 | Kind | id | `correlation_id` | provenance |
 |---|---|---|---|
 | a client's command | as sent; one without is refused | as sent, else the command id | client, its `Handling` |
-| an outside system's fact | `ids::external_fact_id(external_id)`, or without one `ids::marked_fact_id` of the fields that its type marks as the parts of its id (UUIDv5; a sent one must equal it) | as sent, else the fact's id | external, its `FactOrigin` |
+| an outside system's fact | `ids::external_fact_id(external_id)`, or without one `ids::marked_fact_id` of the fields that its type marks as the parts of its id, one that is there more than once making none (UUIDv5; a sent one must equal it). To an aggregate elsewhere, the latter is made there: this kernel hands the fact on as sent | as sent, else the fact's id | external, its `FactOrigin` |
 | a reaction (command or fact) | `ids::reaction_id(trigger, component, index)` (UUIDv5), stamped by the chain | the trigger's | produced: the trigger's `EventRef`, the component, the trigger's depth + 1 |
 
 `component` is the policy's component name, its descriptor's; `index` is the output's place among those

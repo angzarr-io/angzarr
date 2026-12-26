@@ -156,6 +156,27 @@ fn a_service_is_given_its_callers_deadline() {
     }
 }
 
+/// Why: a caller that means "for ever" may write a very long limit, and
+/// `grpc-timeout` has eight digits: tonic panics on what does not fit, in the
+/// caller's own task. The longest that it says is long enough; the caller's own
+/// limit is timed as given.
+#[test]
+fn a_limit_too_long_for_the_header_is_the_longest_that_fits() {
+    let time = Told::default();
+    let longest = Duration::from_secs(99_999_999 * 3600);
+    for (span, sent) in [
+        (longest, longest),
+        (longest + Duration::from_nanos(1), longest),
+        (Duration::from_secs(1_000_000_000_000), longest),
+    ] {
+        let deadline = Deadline::within(span);
+        let mut asked = ask(&time, REACT, deadline, &(), |request: Request<()>| {
+            std::future::ready(Ok(Response::new(deadline_of(&request))))
+        });
+        assert_eq!(poll(&mut asked), Poll::Ready(Ok(Deadline::within(sent))));
+    }
+}
+
 /// Why: `grpc-timeout` is written by every language's client in its own
 /// unit; one misread is a deadline off by orders of magnitude, and one that
 /// cannot be read is none.

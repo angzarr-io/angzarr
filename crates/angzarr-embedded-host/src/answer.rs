@@ -89,7 +89,8 @@ async fn within<T>(
 
 /// The application as the coordinator of its aggregates, for a client in this
 /// program: each call is one from outside, answered as the coordinator of
-/// another program answers it, and nothing of it is encoded.
+/// another program answers it, and nothing of it is encoded. It stands behind no
+/// exposure and no gate: those are the edge's (angzarr-embedded-serve).
 impl<R: Stores<Key = ()>> CommandHandlerCoordinatorService for App<R> {
     fn handle<'a>(
         &'a self,

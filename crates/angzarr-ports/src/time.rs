@@ -75,10 +75,9 @@ pub trait Time: MaybeSend + MaybeSync {
     fn sleep(&self, after: Duration) -> BoxFuture<'_, ()>;
 
     /// The instant now, as the computer's clock reads it at this reading: what
-    /// a step is recorded at, a UUIDv7 is minted from, and a backup is named
-    /// for. That clock is set, by an operator, NTP or a sleep of the computer,
-    /// so the difference of two readings is not the time between them:
-    /// [`Time::steady`] is for that.
+    /// a step is recorded at, and a backup is named for. That clock is set, by
+    /// an operator, NTP or a sleep of the computer, so the difference of two
+    /// readings is not the time between them: [`Time::steady`] is for that.
     fn now(&self) -> UnixTime;
 
     /// The time passed since a moment of the host's choosing, the same one at
@@ -89,8 +88,7 @@ pub trait Time: MaybeSend + MaybeSync {
     /// `Time`, and is never recorded.
     fn steady(&self) -> Duration;
 
-    /// A draw uniform in `[0, 1)`: the jitter's randomness, and a minted
-    /// id's.
+    /// A draw uniform in `[0, 1)`: the jitter's randomness.
     fn draw(&self) -> f64;
 
     /// Waits out `curve`'s delay before retry `attempt` (from 0), its
