@@ -365,3 +365,50 @@ async fn stamped(db: &std::path::Path) -> (WireVersion, WireVersion) {
             .unwrap();
     (stamp.oldest, stamp.newest)
 }
+
+/// Why (STORE-OPEN-002, C-1194): a store whose tables something other than
+/// angzarr has changed is not in a form this build knows: a write that relies
+/// on what is gone would damage it, and one refused for it would be taken for a
+/// store that is away and tried for ever. It is refused as it is opened, to
+/// write or to read, whether the open brings it up to date or not. What a host
+/// adds beside angzarr's tables is the host's.
+#[tokio::test]
+async fn a_store_whose_tables_were_changed_is_refused_and_left_as_it_was() {
+    use crate::connect::to_read;
+    use crate::test_database::{real, settings};
+    let changes = [
+        "ALTER TABLE positions RENAME COLUMN handler TO reader",
+        "ALTER TABLE events ADD COLUMN note TEXT",
+        "DROP TABLE positions",
+        "DROP INDEX events_by_time",
+        "DROP TRIGGER events_wire_newest",
+    ];
+    for change in changes {
+        for current in [true, false] {
+            let db = database();
+            of_an_earlier_release(&db, &[old_page(0).encode_to_vec()], true).await;
+            if current {
+                open(&db).await.unwrap().close().await.unwrap();
+            }
+            let mut conn = raw(&db).await;
+            sqlx::query(change).execute(&mut conn).await.unwrap();
+            let before = crate::probe::ledger(&mut conn).await.unwrap();
+            let read = to_read(&real(), &db, &settings()).await;
+            for refused in [open(&db).await.map(drop), read.map(drop)] {
+                let refused = refused.expect_err(change);
+                assert_eq!(
+                    refused,
+                    StoreError::WireUnrecognised,
+                    "{change}, current: {current}"
+                );
+            }
+            assert_eq!(crate::probe::ledger(&mut conn).await.unwrap(), before);
+        }
+    }
+    let db = database();
+    open(&db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&db).await;
+    let own = "CREATE TABLE summaries (id INTEGER); CREATE INDEX of_mine ON summaries (id)";
+    sqlx::raw_sql(own).execute(&mut conn).await.unwrap();
+    open(&db).await.unwrap().close().await.unwrap();
+}
