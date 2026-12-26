@@ -39,9 +39,10 @@
 //!   the reactor keeps on a stream it reacts to, which no other row gives
 //!   again. It is no snapshot of the stream, and its record says whose it
 //!   is.
-//! - **A payload that does not decode is written raw** (the owner's
+//! - **A payload that has no JSON is written raw** (the owner's
 //!   ruling): an `Any` of a type the pool names whose bytes do not decode
-//!   as it, wherever it sits, is `{"@type": type_url, "@undecodable":
+//!   as it, or that holds a value proto3's JSON has no form for (an instant
+//!   before the year 0001, a duration past 10,000 years), wherever it sits, is `{"@type": type_url, "@undecodable":
 //!   base64}`, its type URL and its stored bytes in base64 (as proto3
 //!   JSON writes `bytes`), never refusing the export nor dropping the
 //!   row; an import lands it byte for byte. Raw bytes that are not base64

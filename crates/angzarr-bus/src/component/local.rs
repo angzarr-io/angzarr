@@ -189,12 +189,11 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> LocalClient<Req, Resp>
         deadline: Deadline,
     ) -> BoxFuture<'static, Result<Resp, CodedError>> {
         let reach = Arc::clone(&self.reach);
-        // Past the last instant a clock can name: no deadline at all.
-        let timed = deadline.span().and_then(|span| {
+        let timed = deadline.span().map(|span| {
             let span = Duration::from(TimeLimit::from(span));
-            let fell = reach.time.now().checked_add(span).ok()?;
+            let fell = reach.time.falls(span);
             let ends = reach.time.steady().saturating_add(span);
-            Some((fell, ends, Timer::start(Arc::clone(&reach.time), span)))
+            (fell, ends, Timer::start(Arc::clone(&reach.time), span))
         });
         Box::pin(async move {
             let Some((fell, ends, timer)) = timed else {

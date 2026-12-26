@@ -72,11 +72,8 @@ where
         let Some(within) = within else {
             return Box::pin(answer);
         };
-        match self.time.now().checked_add(within).ok() {
-            Some(fell) => cut_at(answer, Arc::clone(&self.time), (within, fell)),
-            // Past the last instant a clock can name: no deadline at all.
-            None => Box::pin(answer),
-        }
+        let fell = self.time.falls(within);
+        cut_at(answer, Arc::clone(&self.time), (within, fell))
     }
 }
 

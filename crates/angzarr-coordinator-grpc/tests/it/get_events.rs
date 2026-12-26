@@ -126,6 +126,35 @@ async fn a_temporal_query_with_no_point_is_refused() {
     );
 }
 
+/// Why (ruling 543): an instant that does not exist, or that is past the last that
+/// can be held, is its sender's mistake. Answered as of the nearest one, it would
+/// pass for what was asked. One before 1970 is an instant.
+#[tokio::test]
+async fn a_query_as_of_an_instant_that_is_none_is_refused_naming_its_field() {
+    let (_dir, _harness, channel) = seeded("events-no-instant", 2).await;
+    let as_of = |seconds, nanos| Query {
+        cover: Some(cover(1)),
+        selection: Some(query::Selection::Temporal(TemporalQuery {
+            point_in_time: Some(temporal_query::PointInTime::AsOfTime(
+                prost_types::Timestamp { seconds, nanos },
+            )),
+        })),
+    };
+    for (seconds, nanos) in [(1, 2_000_000_000), (1, -1), (253_402_300_799, 0)] {
+        let asked = events(&channel, WRITER, as_of(seconds, nanos)).await;
+        let status = asked.unwrap_err();
+        assert_eq!(status.code(), Code::InvalidArgument);
+        let refused = from_status(&status);
+        assert_eq!(
+            refused.key,
+            "angzarr-coordinator-grpc-temporal-query-not-a-time"
+        );
+        assert_eq!(refused.args["field"], "as_of_time");
+    }
+    let before = events(&channel, WRITER, as_of(-2, 500_000_000)).await;
+    assert_eq!(sequences(&before.unwrap()), [] as [u64; 0]);
+}
+
 /// Why: an aggregate the caller may not reach is indistinguishable from a
 /// stream that has no events: the same empty book at 0, not an error to
 /// probe; and Handle answers it exactly as it answers an aggregate not served.

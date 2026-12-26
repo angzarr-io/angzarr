@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
-use angzarr_ports::Time;
+use angzarr_ports::{SignedDuration, Time, TimeLimit};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
@@ -370,9 +370,9 @@ fn an_answer_ready_as_the_deadline_passes_is_given() {
 }
 
 /// Why: a deadline so long that no clock can name it (a caller's "never")
-/// must not overflow into one already passed.
+/// must not overflow into one already passed. It is timed as any other is.
 #[test]
-fn a_deadline_past_what_the_clock_counts_is_none() {
+fn a_deadline_past_what_the_clock_counts_does_not_pass() {
     let (_running, mut rig) = Rig::new(1, 1);
     let never = Deadline::within(Duration::MAX);
     let call = rig.client.call(ledger(1), 1, never);
@@ -381,7 +381,8 @@ fn a_deadline_past_what_the_clock_counts_is_none() {
     rig.run();
 
     assert_eq!(call.take(), Some(Ok(1)));
-    assert!(rig.time.asked().is_empty(), "and none is timed");
+    let longest = Duration::from(TimeLimit::from(SignedDuration::MAX));
+    assert_eq!(rig.time.asked(), [longest], "as given");
 }
 
 /// Why: every client is the host's to hand out; one more must not mean one
