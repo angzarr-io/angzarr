@@ -23,13 +23,17 @@
 //!   deadline ends his wait alone.
 //! - **While the store takes no writes** (`UNWRITABLE`) no step begins
 //!   ([`EventHandler::paused_by`]), and one that it kept from being saved is
-//!   made again as soon as it takes them.
+//!   made again as soon as it takes them. Who waits for the handler's answer is
+//!   told of the failure meanwhile ([`EventHandler::unsaved`]).
 //!
 //! One event a call, whatever the handler declares.
 
+use std::pin::pin;
 use std::sync::Arc;
 
-use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
+use angzarr_bus::event_hub::{
+    positions_of, Book, Called, Handled, Handler, Positions, StreamKey, Turned,
+};
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{tombstone, BoxFuture, FailedEvent, Purge, Write};
@@ -39,9 +43,11 @@ use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Diagnostic};
 
+use futures_util::future::{select, Either};
 use prost_types::Timestamp;
 
 use super::attempts::{Attempts, Ended, Tried};
+use super::disk_waits::{DiskWaits, Found};
 use super::error::{fault_of_kernel, on_write, KernelError};
 use super::handle::{Kernel, Reacted};
 use super::hatch::Projector;
@@ -78,6 +84,8 @@ pub struct EventHandler<S> {
     sources: Vec<String>,
     positions: Arc<dyn Positions>,
     unwritable: Option<RuntimeConditions>,
+    /// Its steps that wait for the store to take writes.
+    waits: DiskWaits,
     told: Option<Telling>,
 }
 
@@ -109,6 +117,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             receives,
             sources,
             unwritable: None,
+            waits: DiskWaits::default(),
             told: None,
         })
         .collect()
@@ -149,13 +158,20 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         Arc::clone(&self.positions)
     }
 
-    /// Resolves once nothing pauses a step ([`Self::paused_by`]): an error
-    /// where the runtime stops first.
-    async fn writable(&self) -> Result<(), StoreError> {
+    /// Resolves once nothing pauses the step on `stream`
+    /// ([`Self::paused_by`]), or a caller's write has landed
+    /// ([`Self::unsaved`]): an error where the runtime stops first. `met` is what
+    /// the step failed on, if it was tried.
+    async fn writable(
+        &self,
+        stream: &StreamKey,
+        met: Option<&CodedError>,
+    ) -> Result<(), StoreError> {
         use crate::v1::RuntimeCondition::{Stopping, Unwritable};
         let Some(conditions) = &self.unwritable else {
             return Ok(());
         };
+        let mut wait = None;
         loop {
             let seen = conditions.version();
             if !conditions.holds(Unwritable) {
@@ -165,8 +181,47 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                 let cause = angzarr_ports::Cause::new(StoppedUnwritable.code(), []);
                 return Err(StoreError::unwritable(cause));
             }
-            conditions.changed(seen).await;
+            let wait = wait.get_or_insert_with(|| self.waits.begin(stream, met));
+            let changed = pin!(conditions.changed(seen));
+            if let Either::Left(_) = select(pin!(wait.let_go()), changed).await {
+                return Ok(());
+            }
         }
+    }
+
+    /// What a call for `stream`'s events below `head` came to, that would wait for
+    /// the store to take writes: one of `places` steps at once, or none, begins
+    /// for it. Pending while nothing of it waits for that.
+    ///
+    /// The step's own failure answers it. One that waits untried is attempted
+    /// first, by a test write ([`angzarr_ports::EventStore::probe`]): the handler
+    /// is handed nothing while the disk is full. If it lands, the steps go on.
+    pub(crate) async fn unsaved(
+        &self,
+        stream: &StreamKey,
+        head: u64,
+        places: usize,
+    ) -> Called<Answered> {
+        let since = self.waits.begun();
+        let error = loop {
+            let error = match self.waits.found(stream, places, since).await {
+                Found::Failed(error) => error,
+                Found::Untried => match self.store.probe().await {
+                    Ok(()) => {
+                        self.waits.let_go();
+                        continue;
+                    }
+                    Err(error) => self.coded(&error),
+                },
+            };
+            break error;
+        };
+        let turned = match self.positions.position(stream).await {
+            Ok(next) if head <= next => Turned::To { next },
+            _ => Turned::Away(error),
+        };
+        let answer = None;
+        Called { turned, answer }
     }
 
     /// Whether the store's medium refused what a step met `error` at, and still
@@ -188,7 +243,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         (error, tries): (CodedError, u32),
     ) -> Handled<Answered> {
         self.held(&book.stream, Some(page.plain_sequence()), &error, tries);
-        match self.writable().await {
+        match self.writable(&book.stream, Some(&error)).await {
             Ok(()) => Handled::Moved,
             Err(stopped) => Handled::Away(self.coded(&stopped), 1),
         }
@@ -397,7 +452,7 @@ impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {
         Box::pin(async move {
-            if let Err(full) = self.writable().await {
+            if let Err(full) = self.writable(&book.stream, None).await {
                 return Handled::Away(self.coded(&full), 1);
             }
             // One event a call.

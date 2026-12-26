@@ -112,6 +112,7 @@ mod client;
 mod coordinator;
 mod dead_letters;
 mod digest;
+mod disk_waits;
 mod error;
 mod event_handler;
 mod event_handlers;

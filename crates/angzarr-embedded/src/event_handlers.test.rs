@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::faulty::{At, FaultyStore};
-use angzarr_ports::BoxFuture;
+use angzarr_ports::{BoxFuture, Cause, EventStore as _, StoreError};
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
-use super::{EventHandlers, OnTasks, Telling};
+use super::{EventHandlers, OnTasks, Telling, INSTANCES};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
@@ -20,10 +21,10 @@ use crate::event_handler::tests::{
 };
 use crate::toys::prelude::*;
 use crate::toys::Named;
-use crate::toys::{at, ledger_root, nth, registry};
+use crate::toys::{at, cover, ledger_root, nth, registry, Account};
 use crate::v1::handler_result;
 use crate::v1::Cover;
-use crate::{KernelError, OnRetryable};
+use crate::{KernelError, Observed, OnRetryable};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -537,11 +538,16 @@ async fn a_catch_up_answers_each_stream_before_the_next_is_begun() {
 
 /// Account 2, opened.
 pub(crate) async fn open_second(world: &World) {
+    opened(world, 2).await;
+}
+
+/// Account `root`, opened.
+async fn opened(world: &World, root: u128) {
     use crate::toys::Edit as _;
     use crate::Payload as _;
     let opened = crate::toys::AccountCmd::Open.into_any();
     let when = at(9);
-    let opened = crate::toys::command(crate::toys::cover("account", 2), opened).id(1);
+    let opened = crate::toys::command(cover("account", root), opened).id(1);
     let handled = (world.kernel).handle::<crate::toys::Account, _>(&*world.store, opened, when);
     crate::toys::accepted(handled.await.expect("handled"));
 }
@@ -708,6 +714,118 @@ async fn nothing_holds_the_store_after_a_shutdown() {
     assert_eq!(Arc::strong_count(&world.store), 1, "nor is it held again");
     assert_eq!(world.position(PROJECTOR), 0);
     assert_eq!(key().cover(), &account());
+}
+
+// ----------------------------------------------------------- a full disk
+
+/// A store whose disk is `faulty`'s to fill, its conditions `world`'s.
+type OnDisk = Observed<Arc<FaultyStore<Arc<MemoryStore>>>>;
+
+fn on_disk(world: &World) -> (Arc<FaultyStore<Arc<MemoryStore>>>, Arc<OnDisk>) {
+    let faulty = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let store = Observed::new(Arc::clone(&faulty), world.unwritable.clone());
+    (faulty, Arc::new(store))
+}
+
+fn full() -> Option<StoreError> {
+    Some(StoreError::unwritable(Cause::new("x-disk-full", [])))
+}
+
+/// `PROJECTOR` called for `stream`'s events below `head` by one who sets no
+/// deadline: a day is for ever.
+async fn called(world: &World, stream: &Cover, head: u64) -> Turned {
+    let runs = world.kernel.memory().on_tasks(PROJECTOR).expect("runs");
+    let stream = StreamKey::try_from(stream).expect("a stream");
+    let call = runs.call(&stream, head, Deadline::NONE).expect("asked");
+    let called = tokio::time::timeout(24 * HOUR, call).await;
+    called.expect("answered").expect("by the handler").turned
+}
+
+fn is_away(turned: &Turned) -> bool {
+    matches!(turned, Turned::Away(why) if why.key == "ANGZARR_REASON_STORE_UNAVAILABLE")
+}
+
+/// Why (`health.md` section 3): a disk that fills while a projector works would keep
+/// whoever waits for the projector, with no deadline, for ever. He is told of
+/// the failure and asks again; the event waits all the same, and goes on with
+/// the first write that lands, whoever makes it (C-2269).
+#[tokio::test(start_paused = true)]
+async fn a_caller_is_told_that_the_disk_filled_and_the_event_goes_on_without_him() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let (disk, store) = on_disk(&world);
+    let handlers = world.running_over(&store).await;
+    let gate = busy(&view);
+    world.commit(1).await;
+    let account = account();
+    let fills = async {
+        while view.handed().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        disk.refuse_writes(full());
+        view.0.lock().unwrap().busy = None;
+        gate.notify_one();
+    };
+    let (turned, ()) = tokio::join!(called(&world, &account, 1), fills);
+    assert!(is_away(&turned), "{turned:?}");
+    assert_eq!(world.position(PROJECTOR), 0);
+
+    disk.refuse_writes(None);
+    let began = tokio::time::Instant::now();
+    let another = (world.kernel).handle::<Account, _>(&*store, nth(2), at(2));
+    crate::toys::accepted(another.await.expect("handled"));
+    handlers.quiet().await;
+    assert_eq!(world.position(PROJECTOR), 2);
+    assert_eq!(began.elapsed(), Duration::ZERO, "at once");
+}
+
+/// Why (`health.md` section 3): "a call that comes while one holds is attempted, and its own
+/// failure is its answer". While the disk is full nobody waits for it, though every
+/// place where the handler works is taken by an event that does; the handler is
+/// handed nothing (C-1190); and who asks for what is handled is told that it is.
+#[tokio::test(start_paused = true)]
+async fn a_call_on_a_full_disk_is_answered_with_what_its_own_write_met() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let (disk, store) = on_disk(&world);
+    let handlers = world.running_over(&store).await;
+    world.commit(1).await;
+    handlers.quiet().await;
+
+    disk.refuse_writes(full());
+    store.probe().await.expect_err("it is found out");
+    world.commit(2).await;
+    let tried = disk.probes();
+    let turned = called(&world, &account(), 2).await;
+    assert!(is_away(&turned), "waits itself: {turned:?}");
+    assert_eq!(disk.probes(), tried + 1, "attempted");
+    // The last finds every place taken.
+    for root in 2..=INSTANCES.get() as u128 + 1 {
+        opened(&world, root).await;
+        let turned = called(&world, &cover("account", root), 1).await;
+        assert!(is_away(&turned), "account {root}: {turned:?}");
+    }
+    let turned = called(&world, &account(), 1).await;
+    assert_eq!(turned, Turned::To { next: 1 }, "handled before");
+    assert_eq!(view.handed(), [0]);
+
+    disk.refuse_writes(None);
+    let turned = called(&world, &account(), 2).await;
+    assert_eq!(turned, Turned::To { next: 2 }, "his own attempt lands");
+}
+
+/// Why: the condition is of all the application's stores. A caller waited for the
+/// disk of another store than the handler's own.
+#[tokio::test(start_paused = true)]
+async fn a_call_waits_for_no_other_stores_disk() {
+    let world = World::projecting(&Scripted::default());
+    let _handlers = world.running().await;
+    world
+        .unwritable
+        .set(crate::v1::RuntimeCondition::Unwritable, None);
+    world.commit(1).await;
+    let turned = called(&world, &account(), 1).await;
+    assert_eq!(turned, Turned::To { next: 1 });
 }
 
 /// Why: a step waits for the store to take writes, and a stop waits for the
