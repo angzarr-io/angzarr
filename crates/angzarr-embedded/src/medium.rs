@@ -32,8 +32,8 @@ pub(crate) struct Medium {
 #[derive(Default)]
 struct State {
     refuses: bool,
-    /// Whether the store was found lost or damaged: only a restart mends
-    /// it, so it is tested no more.
+    /// Whether the store was found lost: only a restart mends it, so it is
+    /// tested no more.
     gone: bool,
     /// The test writes made since work last landed.
     tests: u32,
@@ -66,7 +66,7 @@ impl Medium {
         state.woken();
     }
 
-    /// Its store was found lost or damaged.
+    /// Its store was found lost.
     pub(crate) fn gone(&self) {
         let mut state = self.state();
         state.gone = true;

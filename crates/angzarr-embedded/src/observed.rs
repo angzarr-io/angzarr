@@ -161,7 +161,7 @@ impl<S> Observed<S> {
     }
 
     /// `condition` set for this store with `error`: UNWRITABLE through the watch;
-    /// a store lost or damaged tested no more.
+    /// a store lost is tested no more, since only a restart mends it.
     fn set(&self, condition: RuntimeCondition, error: &StoreError) {
         let store = self.watch.store();
         match condition {
@@ -171,11 +171,9 @@ impl<S> Observed<S> {
             }
             RuntimeCondition::StoreLost => {
                 store_in_trouble(store, InTrouble::Lost, error.code(), error);
+                self.watch.medium().gone();
             }
             _ => {}
-        }
-        if condition != RuntimeCondition::StoreUnreadable {
-            self.watch.medium().gone();
         }
         (self.conditions).set(condition, store, Some(error.to_wire()));
     }
