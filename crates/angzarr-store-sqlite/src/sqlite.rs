@@ -905,7 +905,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             return Ok(ReactorState::default());
         };
         Ok(ReactorState {
-            version: state_version(row)?,
+            version: state_version(key.stream, row)?,
             state: Some(stored_snapshot(key.stream, row)?),
         })
     }
@@ -914,7 +914,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn reactor_state_version(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         let of = statements::reactor_key(key);
         let rows = self.rows(statements::reactor_state(of)).await?;
-        rows.first().map_or(Ok(0), state_version)
+        (rows.first()).map_or(Ok(0), |row| state_version(key.stream, row))
     }
 
     /// The fact of `owner`'s write the admission rule needs next, added to
@@ -1683,16 +1683,19 @@ fn letter_row(row: &SqliteRow) -> Result<rows::LetterRow, Cause> {
 }
 
 /// The snapshot in a `(snapshot, wire, ..)` row on `stream`, decoded as the
-/// wire version that wrote it.
+/// wire version that wrote it; unreadable, naming the column, where one holds
+/// no value that the store writes.
 fn stored_snapshot(stream: StreamRef<'_>, row: &SqliteRow) -> Result<Snapshot, StoreError> {
-    let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-    let wire: i64 = row.try_get(1).map_err(unavailable)?;
+    let read = || -> Result<(Vec<u8>, i64), Cause> { Ok((column(row, 0)?, column(row, 1)?)) };
+    let (bytes, wire) = read().map_err(|cause| StoreError::unreadable(stream, 0, cause))?;
     rows::snapshot(&stream.to_cover(), wire, &bytes)
 }
 
-/// The version in a `(state, wire, version)` row.
-fn state_version(row: &SqliteRow) -> Result<u64, StoreError> {
-    let version: i64 = row.try_get(2).map_err(unavailable)?;
+/// The version in a `(state, wire, version)` row on `stream`; unreadable as
+/// [`stored_snapshot`] is.
+fn state_version(stream: StreamRef<'_>, row: &SqliteRow) -> Result<u64, StoreError> {
+    let version: Result<i64, Cause> = column(row, 2);
+    let version = version.map_err(|cause| StoreError::unreadable(stream, 0, cause))?;
     Ok(version.unsigned_abs())
 }
 
