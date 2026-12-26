@@ -3080,6 +3080,74 @@ async fn a_dead_letter_whose_streams_name_is_damaged_is_damage() {
     }
 }
 
+/// A store whose stream 1 has a snapshot, and the state of its reactor
+/// "mailer", once their rows are `damaged` ("<table> SET <column> = ..").
+async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
+    let path = database();
+    {
+        let store = open(&path).await.unwrap();
+        let state = snapshot(0, "v1");
+        put_snapshot(&store, stream(1), &state).await.unwrap();
+        let write = angzarr_ports::Write {
+            reactor_state: Some(angzarr_ports::StateWrite {
+                stream: stream(1),
+                expected: 0,
+                state: &state,
+            }),
+            ..angzarr_ports::Write::by("mailer")
+        };
+        store.write(write).await.unwrap();
+    }
+    let mut conn = raw(&path).await;
+    let damage = format!("UPDATE {damaged}");
+    let damage = sqlx::query(sqlx::AssertSqlSafe(damage));
+    let done = damage.execute(&mut conn).await.unwrap();
+    assert_eq!(done.rows_affected(), 1, "{damaged}");
+    conn.close().await.unwrap();
+    let store = open(&path).await.unwrap();
+    (path, store)
+}
+
+/// Why: a value of a type that the store does not write there will be no other
+/// on the next try. Answered as a store that is away, it would hold up every
+/// command to its stream, and never be logged and passed over as a snapshot
+/// that cannot be read is (C-1603). A reactor's state is a record nothing makes
+/// again, so there it is the error, naming the column.
+#[tokio::test]
+async fn a_snapshot_or_a_reactors_state_of_another_type_is_unreadable() {
+    let key = PositionKey {
+        handler: "mailer",
+        stream: stream(1),
+    };
+    for (table, column) in [
+        ("snapshots", "snapshot"),
+        ("snapshots", "wire"),
+        ("reactor_states", "state"),
+        ("reactor_states", "wire"),
+        ("reactor_states", "version"),
+    ] {
+        let value = match column {
+            "snapshot" | "state" => "7",
+            _ => "x'ff'",
+        };
+        let damaged = format!("{table} SET {column} = {value}");
+        let (_path, store) = holding_damaged(&damaged).await;
+        let read = store.read_snapshot(stream(1)).await.map(drop);
+        let state = store.read_reactor_state(key).await.map(drop);
+        let (hurt, whole) = match table {
+            "snapshots" => (read, state),
+            _ => (state, read),
+        };
+        assert_eq!(whole, Ok(()), "{damaged}");
+        let refused = hurt.expect_err(&damaged);
+        assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
+        let StoreError::Unreadable { reason, .. } = &refused else {
+            panic!("{damaged}: {refused:?}");
+        };
+        assert_eq!(damaged_column(reason), column, "{damaged}");
+    }
+}
+
 // --------------------------------- migrations and backups, through the ports
 //
 // angzarr-ports' `migrations`, `backup`, `migrate_on_open`, `migrate_to`
