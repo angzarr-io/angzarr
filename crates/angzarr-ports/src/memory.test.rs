@@ -427,6 +427,7 @@ fn what_is_read_back_is_bytes_alone_and_a_follower_is_told_of_the_object() {
             first: &why,
             latest: &why,
             counts: None,
+            passes: false,
         }),
         ..Write::by("view")
     };

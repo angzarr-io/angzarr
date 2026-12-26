@@ -184,7 +184,7 @@ async fn a_run_below_the_stamps_migration_stamps_nothing() {
 /// applied it records this checksum and refuses a build whose file differs
 /// ([`StoreError::MigrationChanged`]). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 24] = [
+const PINNED: [(&str, &str); 25] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -279,6 +279,10 @@ const PINNED: [(&str, &str); 24] = [
     (
         "0024_suspended_handlers.sql",
         "4b74859c39da7c17b8af16243242ff7a40b312d11919dae4587f23fb800f14b75b9912f6c3d678b45762b3c044fbb8a6",
+    ),
+    (
+        "0025_failures_that_can_pass.sql",
+        "cce36615b6d8618745340c9bbc559300d8c464b5612b332b2017e989fbe1a6cf1b32f4fbc0e063a62355e815796d6e82",
     ),
 ];
 
@@ -548,7 +552,7 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history_and_no_let
         let store = crate::test_database::open(&path).await.unwrap();
         let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
         let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
-        assert_eq!(levels, (1..=24).collect::<Vec<_>>(), "from {level}");
+        assert_eq!(levels, (1..=25).collect::<Vec<_>>(), "from {level}");
         let stream = root("order", 1);
         let events = store.read(stream, 0, None).await.unwrap();
         assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");
@@ -739,6 +743,38 @@ async fn an_upgraded_stores_letters_count_only_once_they_fail_again() {
     let written = put_failure(&store, LEDGER, &failure).await.unwrap();
     assert!(!written.suspended, "1 of 2");
     assert_eq!(counting().await, [true, false]);
+}
+
+/// Why (BUS-STUCK-005): of a letter kept before a letter said whether its
+/// failure can pass, nobody judged it. It counts as permanent, so an upgrade has
+/// none put back by its age; from its next failure on, that one says.
+#[tokio::test]
+async fn an_upgraded_stores_letters_can_pass_only_once_they_fail_again() {
+    use angzarr_ports::contract::{every_letter, fails, put_failure};
+    use angzarr_ports::{DeadLetterStore, LetterId, UnixTime};
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 24).await;
+    let failure = fails(root("order", 1), 0, 1, 1).passing();
+    let sql = "INSERT INTO dead_letters (handler, handler_kind, domain, edition, root, event, \
+               failures, first_at, first_why_kind, first_why, latest_at, latest_why_kind, \
+               latest_why) \
+               VALUES (?, 3, 'order', '', ?, ?, 1, x'', 'reason', x'', x'', 'reason', x'')";
+    let event = prost::Message::encode_to_vec(&failure.event);
+    let row = sqlx::query(sql)
+        .bind(LEDGER)
+        .bind(vec![1u8; 16])
+        .bind(event);
+    row.execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+    let store = crate::test_database::open(&path).await.unwrap();
+    assert!(!every_letter(&store).await[0].passes);
+    assert_eq!(store.next_passing(None).await, Ok(None));
+    put_failure(&store, LEDGER, &failure).await.unwrap();
+    assert!(every_letter(&store).await[0].passes);
+    let failed = UnixTime::from(failure.latest.at);
+    let found = store.next_passing(None).await;
+    assert_eq!(found, Ok(Some((failed, LetterId(1)))));
 }
 
 /// Why: an upgrade holds the write lock, so its cost is the time no command

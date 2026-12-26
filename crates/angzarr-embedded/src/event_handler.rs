@@ -356,6 +356,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             first: &tried.first,
             latest: &tried.latest,
             counts: counts.then(|| self.kernel.settings().suspended_after()),
+            passes: tried.passes,
         };
         let write = Write {
             failure: Some(failure),

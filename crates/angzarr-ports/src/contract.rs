@@ -430,6 +430,8 @@ pub struct Fails {
     pub latest: LetterFailure,
     /// [`FailedEvent::counts`].
     pub counts: Option<NonZeroU32>,
+    /// [`FailedEvent::passes`].
+    pub passes: bool,
 }
 
 /// A failure on the event at `position` of `stream`, tried `tries` times: for
@@ -443,10 +445,19 @@ pub fn fails(stream: StreamRef<'static>, position: u64, tries: u32, n: u8) -> Fa
         first: cause(n),
         latest: cause(n + 1),
         counts: None,
+        passes: false,
     }
 }
 
 impl Fails {
+    /// It, for causes that can pass.
+    pub fn passing(self) -> Fails {
+        Fails {
+            passes: true,
+            ..self
+        }
+    }
+
     /// It, counting towards suspending its handler at `limit` streams.
     pub fn counting(self, limit: u32) -> Fails {
         Fails {
@@ -466,6 +477,7 @@ impl Fails {
             first: &self.first,
             latest: &self.latest,
             counts: self.counts,
+            passes: self.passes,
         }
     }
 
@@ -481,6 +493,7 @@ impl Fails {
             first: self.first.clone(),
             latest: self.latest.clone(),
             counts: self.counts.is_some(),
+            passes: self.passes,
         }
     }
 }
@@ -3193,6 +3206,56 @@ where
     assert_eq!(every_letter(&store).await, [counted]);
 }
 
+/// Every dead letter of `store` whose failure can pass, as
+/// [`DeadLetterStore::next_passing`] gives one after the other: when each failed,
+/// in seconds, and its id.
+async fn each_passing<S: DeadLetterStore>(store: &S) -> Vec<(u64, u64)> {
+    let mut each = Vec::new();
+    let mut after = None;
+    while let Some(next) = store.next_passing(after).await.expect("the store answers") {
+        let (when, id) = next;
+        each.push((when.since_epoch().as_secs(), id.0));
+        assert!(each.len() < 10, "it goes on: {each:?}");
+        after = Some(next);
+    }
+    each
+}
+
+/// Why (BUS-STUCK-005, C-1547, C-1725): a platform has the dead letter of a
+/// failure that can pass put back once that failure is old enough. So the one
+/// that failed the longest ago is found first, by its LATEST failure, and the
+/// rest behind it; a permanent failure is never among them, whatever the ones
+/// before it were, and neither is one whose event was handled. Of two that failed
+/// at one moment both are found.
+pub async fn the_letters_that_can_pass_are_given_from_the_longest_failed<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let on = |n| main_stream("order", n);
+    assert_eq!(store.next_passing(None).await, Ok(None), "none is kept");
+    let kept = [
+        fails(on(1), 0, 1, 7).passing(),
+        fails(on(2), 0, 1, 3).passing(),
+        fails(on(3), 0, 1, 1),
+        fails(on(4), 0, 1, 3).passing(),
+    ];
+    for failure in &kept {
+        put_failure(&store, "summary", failure).await.unwrap();
+    }
+    assert_eq!(each_passing(&store).await, [(4, 2), (4, 4), (8, 1)]);
+    let again = [
+        fails(on(2), 0, 1, 8).passing(),
+        fails(on(3), 0, 1, 5).passing(),
+        fails(on(4), 0, 1, 6),
+    ];
+    for failure in &again {
+        put_failure(&store, "summary", failure).await.unwrap();
+    }
+    assert_eq!(each_passing(&store).await, [(6, 3), (8, 1), (9, 2)]);
+    put(&store, key("summary", on(1)), 1).await.unwrap();
+    assert_eq!(each_passing(&store).await, [(6, 3), (9, 2)]);
+}
+
 /// Why (C-1159, C-1477): a dead letter is there exactly as long as its event is
 /// unhandled. The step that handles it takes the dead letter in the write that
 /// says so, and so does a reset; a dead letter of another handler's, or of
@@ -4815,6 +4878,28 @@ where
     assert!(letters[2].id > LetterId(9), "above every imported id");
 }
 
+/// Why (BUS-STUCK-005): a store moved goes on where it was: a dead letter whose
+/// failure can pass is still found by when it failed, so it is put back by its
+/// age there too, and a permanent one is not.
+pub async fn an_imported_letter_can_pass_as_it_did<S>(store: S)
+where
+    S: Store + Import + DeadLetterStore,
+{
+    let letters = [
+        fails(main_stream("order", 1), 0, 1, 7)
+            .passing()
+            .letter("summary", 3),
+        fails(main_stream("order", 2), 0, 1, 1).letter("summary", 5),
+        fails(main_stream("order", 3), 0, 1, 2)
+            .passing()
+            .letter("summary", 8),
+    ];
+    let rows = (letters.clone()).map(|letter| ImportRow::DeadLetter(Box::new(letter)));
+    imported(&store, &rows, "three letters").await;
+    assert_eq!(every_letter(&store).await, letters);
+    assert_eq!(each_passing(&store).await, [(3, 8), (8, 3)]);
+}
+
 /// I11: watchers see an import: the change token moves.
 pub async fn an_import_moves_the_change_token<S>(store: S)
 where
@@ -5107,6 +5192,7 @@ macro_rules! store_contract {
             a_write_refused_leaves_none_of_its_failure,
             a_failure_is_judged_where_its_writes_own_mark_leaves_its_handler,
             letters_are_listed_by_id_of_a_handler_and_of_a_stream,
+            the_letters_that_can_pass_are_given_from_the_longest_failed,
             a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_every_store,
         );
     };
@@ -5176,6 +5262,7 @@ macro_rules! store_contract {
             a_reactors_state_crosses_an_export_and_an_import,
             records_of_an_edition_not_held_cross_an_export_and_an_import,
             an_import_keeps_each_letters_id_and_new_ids_are_above_them,
+            an_imported_letter_can_pass_as_it_did,
         );
     };
     (migrations, $(#[$t:meta])+, $f:expr) => {

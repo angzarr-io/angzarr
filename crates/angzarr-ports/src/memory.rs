@@ -43,6 +43,7 @@ use crate::store::{
     ReadUntilTime, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
+use crate::time::UnixTime;
 use crate::tombstone;
 
 /// A position's place: the stream, then the handler.
@@ -285,6 +286,7 @@ impl Data {
             letter.failures = letter.failures.saturating_add(tries);
             letter.latest = failure.latest.clone();
             letter.counts |= failure.counts.is_some();
+            letter.passes = failure.passes;
             return;
         }
         self.last_letter += 1;
@@ -298,6 +300,7 @@ impl Data {
             first: failure.first.clone(),
             latest: failure.latest.clone(),
             counts: failure.counts.is_some(),
+            passes: failure.passes,
         };
         letters.insert(at, letter);
     }
@@ -1034,6 +1037,19 @@ impl DeadLetterStore for MemoryStore {
             .collect();
         kept.sort_by_key(|letter| letter.id);
         Ok(kept.into_iter().take(limit).cloned().collect())
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        let state = self.lock();
+        let letters = state.data.dead_letters.values();
+        let passing = letters.filter(|letter| letter.passes);
+        let passing = passing.map(|letter| (UnixTime::from(letter.latest.at), letter.id));
+        Ok(passing
+            .filter(|next| after.is_none_or(|after| *next > after))
+            .min())
     }
 }
 

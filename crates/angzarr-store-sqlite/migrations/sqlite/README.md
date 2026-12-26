@@ -56,6 +56,7 @@ as the refusal's message says.
 | 0022 | No outbox: its table with its index, and any entry still pending. |
 | 0023 | A handler stays at the event it fails on: `dead_letters` made again, one dead letter of a handler and a stream, with the triggers that take it as its handler's position moves; no park marks, no feed park marks, no replays, and nothing waited on beside a position. |
 | 0024 | Whether a dead letter counts towards suspending its whole handler (`dead_letters.counts`), with the index that counts them; and since when a suspension is in place (`runtime_state.since`). |
+| 0025 | When a dead letter's latest failure was, if it can pass by itself (`dead_letters.passing_at`, NULL of a permanent one), with the index that finds the one that failed the longest ago. |
 
 A dead letter (0023; angzarr-ports' `Letter`) is the event its handler's
 position is at. A failure there again counts on the dead letter it finds
@@ -66,6 +67,11 @@ there exactly as long as its event is unhandled. 0023 carries over none of the
 dead letters 0006 and 0014 kept, whose key and bytes are of another kind, and
 deletes the positions at 0, which 0020 wrote only to say that a handler waited
 there.
+
+A dead letter can pass (0025) while its latest failure can: each failure's write
+says so anew. `latest_at` is an encoded `Timestamp`, which has no order in SQL, so
+`passing_at` holds the same instant in nanoseconds since the Unix epoch. A dead
+letter kept before 0025 counts as permanent until its event fails again.
 
 A dead letter `counts` (0024) while its latest failure was for good or a crash, on
 an event other than its stream's delete, and its handler has not been resumed

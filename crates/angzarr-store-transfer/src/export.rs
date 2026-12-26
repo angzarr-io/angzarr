@@ -253,6 +253,7 @@ impl<'p> Writer<'p> {
                 first: self.failure(&letter.first, &at)?,
                 latest: self.failure(&letter.latest, &at)?,
                 counts: letter.counts,
+                passes: letter.passes,
             }),
             ExportRow::Suspension(Suspended { suspension, since }) => {
                 Record::Suspension(SuspensionRecord {

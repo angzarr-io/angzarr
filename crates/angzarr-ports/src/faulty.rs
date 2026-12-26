@@ -46,7 +46,7 @@ use crate::store::{
     Processed, ReadStore, ReadUnit, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
-use crate::{Cause, StoreError, Uuid};
+use crate::{Cause, StoreError, UnixTime, Uuid};
 
 /// How one write (or purge) goes wrong.
 #[derive(Clone, PartialEq, Debug)]
@@ -643,6 +643,14 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
     ) -> Result<Vec<Letter>, StoreError> {
         self.interleave(At::Letters);
         self.inner.letters(handler, stream, after, limit).await
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        self.interleave(At::Letters);
+        self.inner.next_passing(after).await
     }
 }
 

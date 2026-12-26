@@ -55,7 +55,7 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head, Letter,
     LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, Slice,
-    SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write, Written,
+    SnapshotStore, StoreError, StreamRef, Unavailability, UnixTime, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
@@ -329,6 +329,13 @@ impl<S: DeadLetterStore> DeadLetterStore for Observed<S> {
         limit: usize,
     ) -> Result<Vec<Letter>, StoreError> {
         self.answered(self.store.letters(handler, stream, after, limit).await)
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        self.answered(self.store.next_passing(after).await)
     }
 }
 

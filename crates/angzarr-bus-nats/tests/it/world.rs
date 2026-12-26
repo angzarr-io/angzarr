@@ -520,6 +520,7 @@ impl Noted {
             first: &failed,
             latest: &failed,
             counts: None,
+            passes: false,
         };
         let Some(mark) = book.mark(position) else {
             return Handled::Moved;

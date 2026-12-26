@@ -31,8 +31,8 @@ use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
     Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
     ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState, ReadStore, ReadUnit,
-    ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Touched, Uuid, Watch,
-    Write, Written,
+    ReadUntilTime, Slice, SnapshotStore, StateWrite, StoreError, StreamRef, Touched, UnixTime,
+    Uuid, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -267,6 +267,19 @@ enum Bug {
     ListingIgnoresAfter,
     /// The listing gives more letters than asked for.
     ListingIgnoresLimit,
+    /// A letter whose failure is permanent is among those that can pass.
+    PermanentPasses,
+    /// Whether a letter's first failure could pass decides, whatever its later
+    /// ones are.
+    FirstFailurePasses,
+    /// The letters that can pass are given by when they first failed.
+    PassingByFirst,
+    /// The letters that can pass are given by id.
+    PassingById,
+    /// Of two that failed at one moment, only one is given.
+    PassingOncePerInstant,
+    /// An imported letter can pass no more.
+    ImportForgetsPasses,
     #[cfg(feature = "purge")]
     /// A purge keeps the stream's letters.
     PurgeKeepsLetters,
@@ -543,6 +556,7 @@ impl Broken {
             first: failed.first.clone(),
             latest: failed.latest.clone(),
             counts: failed.counts.is_some(),
+            passes: failed.passes,
         });
     }
 }
@@ -1586,6 +1600,40 @@ impl DeadLetterStore for Broken {
             .take(limit)
             .collect())
     }
+
+    async fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        let failed = |letter: &Letter| {
+            UnixTime::from(match self.bug {
+                Bug::PassingByFirst => letter.first.at,
+                _ => letter.latest.at,
+            })
+        };
+        let past = |next: &(UnixTime, LetterId)| match (self.bug, after) {
+            (_, None) => true,
+            (Bug::PassingById, Some(after)) => next.1 > after.1,
+            (Bug::PassingOncePerInstant, Some(after)) => next.0 > after.0,
+            (_, Some(after)) => *next > after,
+        };
+        let listed = self.listed().await?;
+        let failures = self.shared.failures.lock().unwrap();
+        let passes = |letter: &&Letter| match self.bug {
+            Bug::PermanentPasses => true,
+            Bug::FirstFailurePasses => failures
+                .iter()
+                .find(|first| (&first.handler, &first.stream) == (&letter.handler, &letter.stream))
+                .is_some_and(|first| first.passes),
+            _ => letter.passes,
+        };
+        let passing = listed.iter().filter(passes);
+        let passing = passing.map(|letter| (failed(letter), letter.id));
+        Ok(match self.is(Bug::PassingById) {
+            true => passing.filter(past).min_by_key(|next| next.1),
+            false => passing.filter(past).min(),
+        })
+    }
 }
 
 /// The id a store with [`Bug::FactKeyDerived`] keys `page` by: a fact's
@@ -1897,6 +1945,13 @@ impl Broken {
                 });
                 for (id, letter) in (1..).zip(letters) {
                     letter.id = LetterId(id);
+                }
+            }
+            Bug::ImportForgetsPasses => {
+                for row in &mut rows {
+                    if let ImportRow::DeadLetter(letter) = row {
+                        letter.passes = false;
+                    }
                 }
             }
             Bug::ImportAcceptsAGap => {
@@ -2808,6 +2863,8 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_failure_is_handed_to_nobody,
         a_letter_kept_counted_and_gone_change_the_change_token,
         an_import_keeps_each_letters_id_and_new_ids_are_above_them,
+        the_letters_that_can_pass_are_given_from_the_longest_failed,
+        an_imported_letter_can_pass_as_it_did,
     );
 }
 
@@ -3647,6 +3704,22 @@ fn the_dead_letter_checks_catch_a_letter_lost_kept_too_long_or_miscounted() {
         ListingIgnoresAfter,
         ListingIgnoresLimit,
         IdsArePositions,
+    );
+    catches!(
+        the_letters_that_can_pass_are_given_from_the_longest_failed,
+        broken,
+        PermanentPasses,
+        FirstFailurePasses,
+        PassingByFirst,
+        PassingById,
+        PassingOncePerInstant,
+        MoveLeavesTheLetter,
+    );
+    catches!(
+        an_imported_letter_can_pass_as_it_did,
+        broken,
+        ImportForgetsPasses,
+        PermanentPasses,
     );
     catches!(
         an_import_keeps_each_letters_id_and_new_ids_are_above_them,

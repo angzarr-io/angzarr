@@ -1,10 +1,12 @@
 //! Stored values read back: what a backend's rows decode to.
 
+use std::time::Duration;
+
 use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{
-    Letter, LetterFailure, LetterId, StoreError, SuspendedStream, Suspension, Why,
+    Letter, LetterFailure, LetterId, StoreError, SuspendedStream, Suspension, UnixTime, Why,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -103,6 +105,7 @@ pub(crate) struct LetterRow {
     pub(crate) first: (Vec<u8>, String, Vec<u8>),
     pub(crate) latest: (Vec<u8>, String, Vec<u8>),
     pub(crate) counts: bool,
+    pub(crate) passing_at: Option<i64>,
 }
 
 impl LetterRow {
@@ -133,8 +136,20 @@ impl LetterRow {
             first: failure(&self.first, ["first_at", "first_why_kind", "first_why"])?,
             latest: failure(&self.latest, ["latest_at", "latest_why_kind", "latest_why"])?,
             counts: self.counts,
+            passes: self.passing_at.is_some(),
         })
     }
+}
+
+/// `at` as `dead_letters.passing_at` holds it: nanoseconds since the epoch, and
+/// one past the last that it counts, that one.
+pub(crate) fn nanos(at: UnixTime) -> i64 {
+    i64::try_from(at.since_epoch().as_nanos()).unwrap_or(i64::MAX)
+}
+
+/// The instant that [`nanos`] stored.
+pub(crate) fn instant(nanos: i64) -> UnixTime {
+    UnixTime::from_since_epoch(Duration::from_nanos(u64::try_from(nanos).unwrap_or(0)))
 }
 
 /// A stored failure, decoded, or the one of its columns that is damaged.

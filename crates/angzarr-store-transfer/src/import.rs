@@ -364,6 +364,7 @@ impl<'p> Decoder<'p> {
             first: self.failure(&d.first, line)?,
             latest: self.failure(&d.latest, line)?,
             counts: d.counts,
+            passes: d.passes,
         })
     }
 

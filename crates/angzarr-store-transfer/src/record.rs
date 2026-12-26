@@ -82,8 +82,9 @@ pub struct ReactorStateRecord {
 
 /// A dead letter: its stream, its store-assigned id, the handler that failed
 /// and its kind (a `ComponentKind` by name), the event it failed on
-/// (`EventPage`), how many tries failed, why the first and the latest did, and
-/// whether it counts towards suspending its whole handler.
+/// (`EventPage`), how many tries failed, why the first and the latest did,
+/// whether it counts towards suspending its whole handler, and whether the latest
+/// failure can pass by itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeadLetterRecord {
@@ -96,6 +97,7 @@ pub struct DeadLetterRecord {
     pub first: FailureRecord,
     pub latest: FailureRecord,
     pub counts: bool,
+    pub passes: bool,
 }
 
 /// When a try failed (`Timestamp`) and why.

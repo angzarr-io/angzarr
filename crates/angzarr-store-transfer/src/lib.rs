@@ -16,12 +16,12 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 10, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 11, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
 //! | `reactorState` | `{"reactorState": {"cover": Cover, "reactor": "...", "state": Snapshot}}` | reactor's state on a stream |
-//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "id": "N", "handler": "...", "handlerKind": ComponentKind, "event": EventPage, "failures": n, "first": Failure, "latest": Failure, "counts": b}}`, a `Failure` being `{"at": Timestamp, "why": {"reason": Diagnostic} or {"transport": Any}}` | dead letter |
+//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "id": "N", "handler": "...", "handlerKind": ComponentKind, "event": EventPage, "failures": n, "first": Failure, "latest": Failure, "counts": b, "passes": b}}`, a `Failure` being `{"at": Timestamp, "why": {"reason": Diagnostic} or {"transport": Any}}` | dead letter |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "...", "since": Timestamp}}`, `root` absent for the whole aggregate, `edition` for main, and `aggregate` empty for the whole handler | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "reactorStates": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
@@ -34,7 +34,7 @@
 //!   one its store gave it; a store landing the file keeps it and gives a dead letter kept
 //!   later an id above it, and a file whose dead letters repeat an id is
 //!   refused. One that counts towards suspending its handler goes on counting
-//!   where it lands.
+//!   where it lands, and one whose failure can pass can pass there.
 //! - **A reactor's state crosses with its position** (spec 14.181): what
 //!   the reactor keeps on a stream it reacts to, which no other row gives
 //!   again. It is no snapshot of the stream, and its record says whose it
@@ -119,7 +119,7 @@ pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes and reads: a header's
 /// `schema_version`.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

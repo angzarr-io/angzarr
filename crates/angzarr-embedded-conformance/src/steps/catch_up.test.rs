@@ -16,8 +16,8 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey,
-    PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore, Uuid, Write,
-    WriteLockHook, Written,
+    PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore, UnixTime, Uuid,
+    Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -389,6 +389,13 @@ impl DeadLetterStore for Yielding {
             return Err(StoreError::transient(cause));
         }
         self.store.letters(handler, stream, after, limit).await
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        self.store.next_passing(after).await
     }
 }
 

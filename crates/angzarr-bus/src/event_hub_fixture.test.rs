@@ -596,6 +596,7 @@ impl Ledger {
             first: &failed,
             latest: &failed,
             counts: None,
+            passes: false,
         };
         // Below it a purge may have left a gap.
         let Some(mark) = book.mark(position) else {
