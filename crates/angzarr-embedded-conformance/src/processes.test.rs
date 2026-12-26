@@ -254,7 +254,6 @@ impl Coordinator {
     /// The App, started, served over `end` alone to who may send what
     /// `allowed` lists.
     fn served_over(&mut self, end: TcpStream, allowed: Allowlist) -> Running {
-        let sampled = self.sampled_now();
         let time = Arc::clone(&self.hosted().clock);
         let running = self.started();
         let app = Arc::clone(&running.app);
@@ -262,7 +261,7 @@ impl Coordinator {
         let served = async move {
             let spawn = Arc::new(TokioSpawn::current());
             let read = reads(store, app.exposure().clone(), &app);
-            let commands = ServedApp::new(app, move || sampled.clone());
+            let commands = ServedApp::new(app);
             let edge = edge(
                 commands,
                 read,

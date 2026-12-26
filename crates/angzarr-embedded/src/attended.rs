@@ -19,10 +19,10 @@ use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
 
 use crate::angzarr_router::Deadline;
-use crate::v1::{CommandBook, Cover, ReferenceBook};
+use crate::v1::{CommandBook, Cover, ReferenceBook, Uuid};
 use crate::{
     Aggregate, Answer, CatchUpError, EventHandlers, Failure, Handled, HandledSync, Kernel, OnTasks,
-    Sampled, Store, StoreError, StreamRef, Telling,
+    Store, StoreError, StreamRef, Telling, Timestamp,
 };
 
 /// A kernel and its event handlers, as an application's App runs them, but on
@@ -165,12 +165,12 @@ impl Attended {
         &self,
         store: &S,
         book: CommandBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Answer, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.handle::<D, S>(store, book, sampled);
+        let call = self.kernel.handle::<D, S>(store, book, now);
         self.during(store, call).await
     }
 
@@ -179,12 +179,12 @@ impl Attended {
         &self,
         store: &S,
         book: ReferenceBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Handled, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.record::<D, S>(store, book, sampled);
+        let call = self.kernel.record::<D, S>(store, book, now);
         self.during(store, call).await
     }
 
@@ -193,12 +193,12 @@ impl Attended {
         &self,
         store: &S,
         book: CommandBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Answer, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.handle_any(store, book, sampled);
+        let call = self.kernel.handle_any(store, book, now);
         self.during(store, call).await
     }
 
@@ -207,12 +207,12 @@ impl Attended {
         &self,
         store: &S,
         book: ReferenceBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Handled, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.record_any(store, book, sampled);
+        let call = self.kernel.record_any(store, book, now);
         self.during(store, call).await
     }
 
@@ -222,12 +222,12 @@ impl Attended {
         store: &S,
         book: CommandBook,
         projectors: &[String],
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.handle_sync(store, book, projectors, sampled);
+        let call = self.kernel.handle_sync(store, book, projectors, now);
         self.during(store, call).await
     }
 
@@ -237,12 +237,12 @@ impl Attended {
         store: &S,
         book: ReferenceBook,
         projectors: &[String],
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<HandledSync, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.record_sync(store, book, projectors, sampled);
+        let call = self.kernel.record_sync(store, book, projectors, now);
         self.during(store, call).await
     }
 
@@ -252,12 +252,13 @@ impl Attended {
         store: &S,
         stream: StreamRef<'_>,
         expected: u64,
-        sampled: &Sampled,
+        request: &Uuid,
+        now: Timestamp,
     ) -> Result<u64, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.purge(store, stream, expected, sampled);
+        let call = self.kernel.purge(store, stream, expected, request, now);
         self.during(store, call).await
     }
 

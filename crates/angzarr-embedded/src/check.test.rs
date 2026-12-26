@@ -7,12 +7,13 @@ use angzarr_proto::v1::event_meta::Causation;
 use super::*;
 use crate::pack;
 use crate::toys::{
-    account, at, command, command_id, correlation, cover, cover_in, fact, instant, minted, origin,
-    registry, Edit, EditFact,
+    account, command, command_id, correlation, cover, cover_in, fact, instant, origin, registry,
+    Edit, EditFact,
 };
 use crate::v1::{
     command_cause, fact_cause, ClientCause, CommandCause, EventMeta, FactCause, Sequence,
 };
+use crate::Timestamp;
 
 /// What the kernel stamps `id`'s events with when its handler is handed it
 /// at `recorded_at`, under `rules_version`: the router's context of the
@@ -77,10 +78,8 @@ fn assert_refused(cases: Vec<(&str, Input, Malformed)>) {
     }
 }
 
-fn identified(input: impl Into<Input>, seconds: i64) -> Identified {
-    check(input, registry().catalog())
-        .unwrap()
-        .identify(&at(seconds))
+fn identified(input: impl Into<Input>) -> Identified {
+    check(input, registry().catalog()).unwrap().identify()
 }
 
 /// The cover: present, its aggregate known, its root 16 bytes, its edition
@@ -241,7 +240,7 @@ fn a_malformed_external_fact_is_refused() {
 
 #[test]
 fn a_checked_command_has_non_optional_accessors() {
-    let checked = check(ok().expecting(4), registry().catalog()).unwrap();
+    let checked = check(ok().id(4).expecting(4), registry().catalog()).unwrap();
     assert_eq!(checked.cover(), &cover("account", 1));
     assert_eq!(checked.aggregate(), "account");
     assert_eq!(Some(checked.root()), cover("account", 1).root.as_ref());
@@ -250,7 +249,7 @@ fn a_checked_command_has_non_optional_accessors() {
     assert_eq!(checked.arm(), Arm::Command);
     assert_eq!(checked.body().source(), None);
     assert_eq!(checked.expected_sequence(), Some(4), "as sent");
-    assert_eq!(checked.command_id(), None, "assigned at identify");
+    assert_eq!(checked.command_id(), &command_id(4));
     assert_eq!(checked.correlation_id(), None);
     assert!(!checked.is_reaction());
     let unexpecting = check(ok(), registry().catalog()).unwrap();
@@ -269,16 +268,12 @@ fn a_checked_fact_carries_its_source_in_its_body_and_no_expected_sequence() {
 }
 
 #[test]
-fn a_client_command_without_ids_gets_the_minted_one_as_both() {
-    let id = identified(command(cover("account", 1), deposit(5)), 30);
-    assert_eq!(
-        id.command_id(),
-        &minted(30),
-        "the application's UUIDv7, from Sampled"
-    );
+fn a_client_command_without_a_correlation_is_its_own() {
+    let id = identified(command(cover("account", 1), deposit(5)).id(30));
+    assert_eq!(id.command_id(), &command_id(30));
     assert_eq!(
         id.correlation_id(),
-        &minted(30),
+        &command_id(30),
         "an absent correlation is the command id"
     );
     assert_eq!(id.causation(), None);
@@ -290,14 +285,11 @@ fn a_client_command_without_ids_gets_the_minted_one_as_both() {
 
 #[test]
 fn a_client_command_keeps_the_ids_it_sent() {
-    let id = identified(
-        command(cover("account", 1), deposit(5)).id(7).correlated(8),
-        30,
-    );
+    let id = identified(command(cover("account", 1), deposit(5)).id(7).correlated(8));
     assert_eq!(id.command_id(), &command_id(7), "reused verbatim on retry");
     assert_eq!(id.correlation_id(), &correlation(8));
 
-    let id = identified(command(cover("account", 1), deposit(5)).id(7), 31);
+    let id = identified(command(cover("account", 1), deposit(5)).id(7));
     assert_eq!(
         id.correlation_id(),
         &command_id(7),
@@ -310,7 +302,7 @@ fn a_client_command_keeps_the_ids_it_sent() {
 /// (identity-and-streams.md §6.4).
 #[test]
 fn an_external_fact_is_identified_by_its_external_id() {
-    let id = identified(fact(cover("account", 1), payment(70), "pi_1234"), 30);
+    let id = identified(fact(cover("account", 1), payment(70), "pi_1234"));
     let derived = "917f26ae-ea2e-58af-86de-77013a69617e"
         .parse()
         .expect("types.proto's worked example");
@@ -321,13 +313,9 @@ fn an_external_fact_is_identified_by_its_external_id() {
         &ids::external_fact_correlation("pi_1234"),
         "and, unsupplied, its correlation"
     );
-    assert_ne!(id.command_id(), &minted(30), "nothing minted for a fact");
     assert_eq!(id.depth(), 0, "an outside system's fact starts a chain");
 
-    let id = identified(
-        fact(cover("account", 1), payment(70), "pi_1234").correlated(3),
-        30,
-    );
+    let id = identified(fact(cover("account", 1), payment(70), "pi_1234").correlated(3));
     assert_eq!(id.command_id(), &derived);
     assert_eq!(id.correlation_id(), &correlation(3), "a sent one is kept");
 }
@@ -337,10 +325,7 @@ fn an_external_fact_is_identified_by_its_external_id() {
 /// decision 14.127), an external fact with its origin.
 #[test]
 fn every_event_of_an_input_carries_it_as_causation_by_its_arm() {
-    let id = identified(
-        command(cover("account", 1), deposit(5)).id(7).expecting(2),
-        30,
-    );
+    let id = identified(command(cover("account", 1), deposit(5)).id(7).expecting(2));
     assert_eq!(
         stamped(&id, instant(31), "v2"),
         EventMeta {
@@ -354,7 +339,7 @@ fn every_event_of_an_input_carries_it_as_causation_by_its_arm() {
         }
     );
 
-    let id = identified(fact(cover("account", 1), payment(70), "pi_9"), 30);
+    let id = identified(fact(cover("account", 1), payment(70), "pi_9"));
     assert_eq!(
         stamped(&id, instant(31), "v2").causation,
         Some(Causation::Fact(FactCause {
@@ -380,10 +365,10 @@ fn an_identified_input_checks_again_and_identifies_the_same() {
         produced_fact(cover("account", 1), payment(1)).into(),
     ];
     for input in inputs {
-        let first = check(input, registry.catalog()).unwrap().identify(&at(40));
+        let first = check(input, registry.catalog()).unwrap().identify();
         let again = check(first.to_input(), registry.catalog())
             .expect("its ids are well formed, a fact's the derived one")
-            .identify(&at(41));
+            .identify();
         // Its correlation, filled in when unset, is set in the input: so
         // the re-read's is the sender's, which only a remote coordinator's
         // input tells apart (`to_remote_input`).
@@ -401,23 +386,20 @@ fn an_identified_input_checks_again_and_identifies_the_same() {
 /// fixed here.
 #[test]
 fn a_remote_input_leaves_an_unsent_correlation_unset() {
-    let id = identified(command(cover("account", 1), deposit(5)).id(2), 40);
+    let id = identified(command(cover("account", 1), deposit(5)).id(2));
     let Input::Command(book) = id.to_remote_input() else {
         panic!("a command stays a command");
     };
     let page = book.page.unwrap();
     assert_eq!(page.command_id, Some(command_id(2)), "fixed here");
     assert_eq!(page.correlation_id, None, "the remote's default");
-    let sent = identified(
-        command(cover("account", 1), deposit(5)).id(2).correlated(3),
-        40,
-    );
+    let sent = identified(command(cover("account", 1), deposit(5)).id(2).correlated(3));
     let Input::Command(book) = sent.to_remote_input() else {
         panic!("a command stays a command");
     };
     assert_eq!(book.page.unwrap().correlation_id, Some(correlation(3)));
 
-    let fact = identified(ok_fact(), 40);
+    let fact = identified(ok_fact());
     let Input::Fact(book) = fact.to_remote_input() else {
         panic!("a fact stays a fact");
     };
@@ -428,15 +410,12 @@ fn a_remote_input_leaves_an_unsent_correlation_unset() {
 
 #[test]
 fn with_payload_keeps_the_arm_identity_and_handling() {
-    let id = identified(
-        command(cover("account", 1), deposit(5)).id(2).expecting(6),
-        40,
-    );
+    let id = identified(command(cover("account", 1), deposit(5)).id(2).expecting(6));
     let upcast = id.with_payload(deposit(9));
     assert_eq!(upcast.payload(), &deposit(9));
     assert_eq!(upcast.command_id(), id.command_id());
     assert_eq!(upcast.expected_sequence(), Some(6));
-    let fact = identified(fact(cover("account", 1), payment(1), "pi_3"), 40);
+    let fact = identified(fact(cover("account", 1), payment(1), "pi_3"));
     let upcast = fact.with_payload(payment(2));
     assert_eq!(upcast.arm(), Arm::Fact);
     assert_eq!(upcast.body().source(), fact.body().source());
@@ -540,7 +519,7 @@ fn a_produced_command_is_identified_by_its_stamp() {
         None,
         "a produced one names none"
     );
-    let id = checked.identify(&at(50));
+    let id = checked.identify();
     assert_eq!(id.command_id(), &stamp(), "its stamp, never the minted one");
     assert_eq!(id.correlation_id(), &correlation(8));
     assert_eq!(id.causation(), Some(&trigger()));
@@ -566,7 +545,7 @@ fn a_produced_command_is_identified_by_its_stamp() {
 /// sender's, recorded in its events' causation (types.proto FactCause).
 #[test]
 fn a_produced_fact_records_its_provenance_as_its_cause() {
-    let id = identified(produced_fact(cover("account", 1), payment(1)), 50);
+    let id = identified(produced_fact(cover("account", 1), payment(1)));
     assert_eq!(id.arm(), Arm::Fact);
     assert_eq!(id.body().source(), None, "no outside origin");
     assert_eq!(id.produced(), Some(&provenance()));
@@ -638,12 +617,9 @@ fn a_malformed_produced_input_is_refused() {
 /// A produced input with no correlation is in its own: its id's.
 #[test]
 fn a_produced_input_without_a_correlation_is_its_ids() {
-    let id = identified(
-        edit(produced_command(ledger(), record()), &|b| {
-            b.page_mut().correlation_id = None
-        }),
-        50,
-    );
+    let id = identified(edit(produced_command(ledger(), record()), &|b| {
+        b.page_mut().correlation_id = None
+    }));
     assert_eq!(id.correlation_id(), &stamp());
 }
 
@@ -659,86 +635,4 @@ fn a_malformations_code_is_its_own_and_names_its_args() {
         concat!(code!("malformed-bad-cause"), " reason=missing-cause")
     );
     assert_eq!(Malformed::NoProvenance.args().len(), 0);
-}
-
-/// A time at `millis` past the epoch, drawing `draw` every time.
-struct At {
-    millis: u64,
-    draw: f64,
-}
-
-impl Time for At {
-    fn sleep(&self, _after: std::time::Duration) -> angzarr_ports::BoxFuture<'_, ()> {
-        Box::pin(std::future::ready(()))
-    }
-
-    fn now(&self) -> crate::UnixTime {
-        crate::UnixTime::from_since_epoch(std::time::Duration::from_millis(self.millis))
-    }
-
-    fn steady(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
-    }
-
-    fn draw(&self) -> f64 {
-        self.draw
-    }
-}
-
-/// Why: a client's command arriving without an id is identified by the
-/// id its host samples (and correlated by it), so it must be a UUIDv7 of
-/// the host's now (RFC 9562: sortable by when it was minted), its random
-/// bits the host's draws, and the sample's instant the host's clock.
-#[test]
-fn a_sample_is_the_hosts_now_and_a_uuid_v7_of_it_from_its_draws() {
-    let at = At {
-        millis: 1_700_000_000_123,
-        draw: 0.25,
-    };
-    let sampled = Sampled::at(&at);
-    assert_eq!(
-        sampled.now,
-        Timestamp {
-            seconds: 1_700_000_000,
-            nanos: 123_000_000
-        }
-    );
-    let id =
-        angzarr_proto::uuid::Uuid::from_bytes(sampled.command_id.value[..].try_into().unwrap());
-    assert_eq!(id.get_version_num(), 7);
-    let (seconds, nanos) = id.get_timestamp().expect("a v7 has a time").to_unix();
-    assert_eq!((seconds, nanos), (1_700_000_000, 123_000_000));
-    let other = Sampled::at(&At { draw: 0.75, ..at });
-    assert_ne!(
-        other.command_id, sampled.command_id,
-        "its random bits are drawn"
-    );
-}
-
-/// Why: a host's clock may stand at its floor, the epoch (a test's, a
-/// broken one), and its draw be NaN: sampling them must not panic or
-/// wrap: the epoch, and no random bits.
-#[test]
-fn a_sample_at_the_epoch_of_a_nan_draw_is_the_epoch() {
-    struct Before;
-    impl Time for Before {
-        fn sleep(&self, _after: std::time::Duration) -> angzarr_ports::BoxFuture<'_, ()> {
-            Box::pin(std::future::ready(()))
-        }
-        fn now(&self) -> crate::UnixTime {
-            crate::UnixTime::EPOCH
-        }
-
-        fn steady(&self) -> std::time::Duration {
-            std::time::Duration::ZERO
-        }
-        fn draw(&self) -> f64 {
-            f64::NAN
-        }
-    }
-    let sampled = Sampled::at(&Before);
-    let id =
-        angzarr_proto::uuid::Uuid::from_bytes(sampled.command_id.value[..].try_into().unwrap());
-    assert_eq!(id.get_version_num(), 7);
-    assert_eq!(id.get_timestamp().unwrap().to_unix(), (0, 0));
 }

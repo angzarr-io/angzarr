@@ -760,7 +760,7 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
     w.begin();
     let book = w.command(&cover, "RecordHappened");
     let registry = Arc::new(w.registry());
-    let sampled = w.next_sample();
+    let (now, _) = w.next_sample();
     let store = Yielding::over(&w.store);
     let kernel = w.kernel(&registry);
     let looking = async {
@@ -777,7 +777,7 @@ async fn arrives_with(w: &mut Coordinator, name: String, at: u64, second: Second
             }
         }
     };
-    let arriving = kernel.kernel().handle_any(&store, book, &sampled);
+    let arriving = kernel.kernel().handle_any(&store, book, now);
     let both = async { tokio::join!(looking, arriving) };
     let ((), arrived) = kernel.during(&store, both).await;
     assert!(arrived.is_ok(), "{arrived:?}");

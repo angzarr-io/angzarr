@@ -318,7 +318,7 @@ impl World {
     ) {
         let book = command(cover(aggregate, n), payload).id(u128::from(sequence) + 1);
         let when = at(1);
-        let handled = self.kernel.handle::<A, _>(&*self.store, book, &when);
+        let handled = self.kernel.handle::<A, _>(&*self.store, book, when);
         accepted(handled.await.expect("handled"));
         let head = slice(&*self.store, &cover(aggregate, n)).next_sequence;
         assert_eq!(head, sequence + 1, "{aggregate} {n}");
@@ -327,8 +327,8 @@ impl World {
     /// Account `n`, at `head`, deleted.
     #[cfg(feature = "purge")]
     async fn delete(&self, n: u128, head: u64) {
-        let (stream, when) = (cover("account", n), at(2));
-        let purged = (self.kernel).purge(&*self.store, sref(&stream), head, &when);
+        let (stream, id) = (cover("account", n), crate::toys::command_id(40));
+        let purged = (self.kernel).purge(&*self.store, sref(&stream), head, &id, at(2));
         assert_eq!(purged.await.expect("deleted"), head);
     }
 }
@@ -493,7 +493,7 @@ async fn a_handler_suspended_over_a_file_is_so_once_the_file_is_opened_again() {
         let handlers = EventHandlers::start(&kernel, &store, &on);
         for n in accounts {
             let book = command(cover("account", n), crate::pack(&cmd::Open {})).id(1);
-            let handled = kernel.handle::<Account, _>(&*store, book, &at(1)).await;
+            let handled = kernel.handle::<Account, _>(&*store, book, at(1)).await;
             accepted(handled.expect("handled"));
             handlers.quiet().await;
         }
@@ -638,7 +638,7 @@ async fn a_caller_is_told_at_once_of_a_suspended_projector_beside_the_others_res
     let names = [PROJECTOR, AUDIT].map(str::to_string);
     let book = command(cover("account", 9), crate::pack(&cmd::Open {})).id(1);
     let (store, when) = (&*shop.world.store, at(1));
-    let answered = (shop.world.kernel).handle_sync(store, book, &names, &when);
+    let answered = (shop.world.kernel).handle_sync(store, book, &names, when);
     let answered = answered.await.expect("handled").accepted();
     let answered = answered.expect("accepted");
     assert_eq!(tokio::time::Instant::now(), began, "at once");

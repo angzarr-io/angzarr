@@ -27,25 +27,10 @@ fn block_on_ready_refuses_a_future_that_waits() {
 #[test]
 fn samples_are_a_second_apart_each_under_its_own_command_id() {
     let mut samples = Samples::starting_at(100);
-    let first = samples.next_sample();
-    let second = samples.next_sample();
-    assert_eq!(
-        first.now,
-        Timestamp {
-            seconds: 101,
-            nanos: 0
-        }
-    );
-    assert_eq!(
-        second.now,
-        Timestamp {
-            seconds: 102,
-            nanos: 0
-        }
-    );
-    assert_ne!(first.command_id, second.command_id);
-    assert_eq!(first.command_id, Samples::command_id(1));
-    assert_eq!(second.command_id, Samples::command_id(2));
+    let at = |seconds| Timestamp { seconds, nanos: 0 };
+    assert_eq!(samples.next_sample(), (at(101), Samples::command_id(1)));
+    assert_eq!(samples.next_sample(), (at(102), Samples::command_id(2)));
+    assert_ne!(Samples::command_id(1), Samples::command_id(2));
     assert_ne!(Samples::command_id(1), crate::v1::Uuid::from_bytes([0; 16]));
 }
 

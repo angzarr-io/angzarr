@@ -175,8 +175,7 @@ impl ShipmentBooker for Watched {
 fn crashes(store: &Mem, reactor: Watched, book: CommandBook, reached: impl Fn(&Carrier) -> bool) {
     let carrier = reactor.booker.carrier.clone();
     let kernel = Attended::new(Kernel::new(Settings::new(with(reactor))));
-    let sampled = sampled(9);
-    let mut call = std::pin::pin!(kernel.handle::<adapters::Order, _>(store, book, &sampled));
+    let mut call = std::pin::pin!(kernel.handle::<adapters::Order, _>(store, book, now(9)));
     let mut task = Task::from_waker(Waker::noop());
     for _ in 0..100 {
         assert!(call.as_mut().poll(&mut task).is_pending(), "it halts");

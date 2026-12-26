@@ -271,7 +271,7 @@ impl World {
     /// The account's `n`th command, accepted: its event `n - 1`.
     pub(crate) async fn commit(&self, n: u128) {
         let when = at(n as i64);
-        let handled = (self.kernel).handle::<Account, _>(&*self.store, nth(n), &when);
+        let handled = (self.kernel).handle::<Account, _>(&*self.store, nth(n), when);
         crate::toys::accepted(handled.await.expect("handled"));
     }
 

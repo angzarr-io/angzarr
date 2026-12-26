@@ -316,7 +316,7 @@ fn an_old_command_is_upcast_then_decided() {
         pack(&account::cmd::v0::Credit { euros: 2 }),
     )
     .id(5);
-    let handled = accepted(handle::<Account>(&store, &registry, old, &at(20)).unwrap());
+    let handled = accepted(handle::<Account>(&store, &registry, old, at(20)).unwrap());
     assert_eq!(
         payloads::<AccountEvent>(&handled.books()),
         [AccountEvent::Deposited(200)]
@@ -328,7 +328,7 @@ fn an_old_command_is_upcast_then_decided() {
         pack(&account::cmd::v0::Credit { euros: 2 }),
     )
     .id(6);
-    let refused = handle::<Account>(&store, &without, old, &at(21))
+    let refused = handle::<Account>(&store, &without, old, at(21))
         .err()
         .unwrap();
     assert!(
@@ -471,7 +471,7 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
         &store,
         &registry,
         command(cover("account", 1), old.clone()),
-        &at(1),
+        at(1),
     )
     .err()
     .unwrap();
@@ -561,7 +561,7 @@ fn an_upcaster_taking_a_current_type_is_refused_when_registered() {
         pack(&account::cmd::Deposit { cents: 200 }),
     )
     .id(5);
-    let handled = accepted(handle::<Account>(&store, &registry, deposit, &at(20)).unwrap());
+    let handled = accepted(handle::<Account>(&store, &registry, deposit, at(20)).unwrap());
     assert_eq!(
         payloads::<AccountEvent>(&handled.books()),
         [AccountEvent::Deposited(200)],
@@ -596,7 +596,7 @@ fn an_upcaster_whose_chains_end_in_current_types_is_registered_and_upcasts() {
         pack(&account::cmd::v0::Credit { euros: 2 }),
     )
     .id(5);
-    let handled = accepted(handle::<Account>(&store, &registry, old, &at(20)).unwrap());
+    let handled = accepted(handle::<Account>(&store, &registry, old, at(20)).unwrap());
     assert_eq!(
         payloads::<AccountEvent>(&handled.books()),
         [AccountEvent::Deposited(200)]

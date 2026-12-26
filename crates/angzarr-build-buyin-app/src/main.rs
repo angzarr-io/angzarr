@@ -9,7 +9,7 @@ use angzarr_build_buyin_app::domain::{Deposit, JoinTable};
 use angzarr_build_buyin_app::{adapters, register};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid, event_page};
-use angzarr_embedded::{Aggregate, CommandBookExt, Payload, Sampled, Timestamp, pack};
+use angzarr_embedded::{Aggregate, CommandBookExt, Payload, pack};
 use angzarr_embedded_host::App;
 
 fn root(n: u8) -> Uuid {
@@ -36,16 +36,7 @@ fn command_id(n: u8) -> Uuid {
 async fn send<D: Aggregate, C: DomainMessage>(app: &App, n: u8, root: Uuid, command: C) {
     let book =
         CommandBook::command(cover::<D>(root), pack(&command.to_wire())).with_id(command_id(n));
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    app.handle(book, &sampled)
-        .await
-        .expect("the command is handled");
+    app.handle(book).await.expect("the command is handled");
     app.quiet().await;
 }
 

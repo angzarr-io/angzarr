@@ -8,8 +8,7 @@
 //! - [`ServedApp`]: the edge's command half, an embedded application
 //!   (angzarr-embedded-host's `App`) of one store: a command is its
 //!   `handle` (`HandleSync` its `handle_sync`), a fact its `record`
-//!   (`RecordSync` its `record_sync`), each
-//!   sampled afresh by the application's sampler, under the App's own
+//!   (`RecordSync` its `record_sync`), under the App's own
 //!   retries and wait. Who may reach each aggregate is the App's exposure
 //!   (`App::exposure`).
 //! - [`reads`]: the edge's read half, angzarr-reads' engine over the same

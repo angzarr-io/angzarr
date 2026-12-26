@@ -310,20 +310,20 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
     let mut a = Stream::<Account>::new(root(1), None).unwrap();
     let mut b = Stream::<Account>::new(root(2), None).unwrap();
     let open = |n| command(cover("account", n), AccountCmd::Open.into_any());
-    a.execute(open(1), &registry, &at(1)).ready().unwrap();
+    a.execute(open(1), &registry, at(1)).ready().unwrap();
     // Another stream's book, as one at another head, is refused
     // ExpectedSequenceMismatch at this stream's head.
     assert_eq!(
-        mismatch(a.execute(open(2), &registry, &at(2)).ready().err()),
+        mismatch(a.execute(open(2), &registry, at(2)).ready().err()),
         Some((1, 1))
     );
     assert_eq!(
-        mismatch(b.execute(open(1), &registry, &at(2)).ready().err()),
+        mismatch(b.execute(open(1), &registry, at(2)).ready().err()),
         Some((0, 0))
     );
     assert_eq!(
         mismatch(
-            a.execute(open(1).expecting(0), &registry, &at(2))
+            a.execute(open(1).expecting(0), &registry, at(2))
                 .ready()
                 .err()
         ),
@@ -334,7 +334,7 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
         a.execute(
             command(cover("ledger", 1), AccountCmd::Open.into_any()),
             &registry,
-            &at(2)
+            at(2)
         )
         .ready()
         .err(),
@@ -360,9 +360,9 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
         })
     );
     let deposit = || command(cover("account", 1), AccountCmd::Deposit(4).into_any()).id(9);
-    let applied = a.execute(deposit(), &registry, &at(3)).ready().unwrap();
+    let applied = a.execute(deposit(), &registry, at(3)).ready().unwrap();
     assert!(matches!(applied, crate::Executed::Applied(e) if e.len() == 1));
-    let duplicate = a.execute(deposit(), &registry, &at(4)).ready().unwrap();
+    let duplicate = a.execute(deposit(), &registry, at(4)).ready().unwrap();
     assert!(matches!(duplicate, crate::Executed::Duplicate(e)
         if e.len() == 1 && e[0].sequence() == 1));
     assert_eq!(a.state().cents, 4, "applied once");
@@ -922,7 +922,7 @@ fn a_facts_events_read_back_with_its_origin() {
             crate::toys::AccountFact::PaymentReceived(3).into_any(),
             "pi_r",
         ),
-        &at(5),
+        at(5),
     )
     .unwrap();
     let pages = pages(&store, &cover("account", 1));
@@ -960,7 +960,7 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
     .ready()
     .unwrap();
     let withdraw = command(cover("account", 1), AccountCmd::Withdraw(149).into_any()).id(9);
-    let executed = stream.execute(withdraw, &registry, &at(9)).ready();
+    let executed = stream.execute(withdraw, &registry, at(9)).ready();
     assert!(executed.is_ok(), "{:?}", executed.err());
     assert_eq!(stream.state().cents, 0, "150, less 149 and the fee");
 }

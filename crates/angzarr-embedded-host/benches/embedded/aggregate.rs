@@ -23,8 +23,7 @@ use angzarr_embedded::v1::{
     RootKind, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    Aggregate, Any, PageContext, Payload, PayloadError, Registry, Sampled, State, Timestamp,
-    WireError,
+    Aggregate, Any, PageContext, Payload, PayloadError, Registry, State, Timestamp, WireError,
 };
 
 pub const AGGREGATE: &str = "tally";
@@ -337,12 +336,8 @@ pub fn add(root: u128, id: u128, times: u32) -> CommandBook {
     }
 }
 
-pub fn sampled() -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: 10,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x07; 16]),
-    }
-}
+/// When every command is handled.
+pub const NOW: Timestamp = Timestamp {
+    seconds: 10,
+    nanos: 0,
+};

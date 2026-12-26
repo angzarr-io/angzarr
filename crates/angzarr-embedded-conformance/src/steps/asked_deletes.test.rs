@@ -258,14 +258,16 @@ async fn deleted_while_awaited(w: &mut Coordinator, projector: String) {
         pauses.lock().unwrap().clone().expect("it waits")
     };
     let registry = Arc::new(w.registry());
-    let samples = [w.next_sample(), w.next_sample()];
+    let [(sent_at, _), (deleted_at, request)] = [w.next_sample(), w.next_sample()];
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
     let call = async {
         let asked = [projector];
-        let waits = (kernel.kernel()).handle_sync(&store, sent.clone(), &asked, &samples[0]);
+        let waits = (kernel.kernel()).handle_sync(&store, sent.clone(), &asked, sent_at);
         let deleted = async {
             midway.reached.notified().await;
-            let purge = kernel.kernel().purge(&store, sref(&order), 2, &samples[1]);
+            let purge = kernel
+                .kernel()
+                .purge(&store, sref(&order), 2, &request, deleted_at);
             purge.await.expect("deleted");
             midway.goes_on.notify_one();
         };
@@ -286,8 +288,8 @@ async fn deleted_while_awaited(w: &mut Coordinator, projector: String) {
 pub(crate) async fn deleted_untold(w: &mut Coordinator, order: &Cover) {
     let head = w.pages(order).len() as u64;
     let registry = Arc::new(w.registry());
-    let sampled = w.next_sample();
+    let (now, request) = w.next_sample();
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
-    let purged = (kernel.kernel()).purge(&store, sref(order), head, &sampled);
+    let purged = (kernel.kernel()).purge(&store, sref(order), head, &request, now);
     purged.await.expect("the stream is deleted");
 }

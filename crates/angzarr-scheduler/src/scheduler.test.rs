@@ -4,7 +4,7 @@
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::{Attended, Harness, Ready as _};
 use angzarr_embedded::v1::{FactOrigin, ReferenceBook, Uuid};
-use angzarr_embedded::{Failure, Kernel, Recovery, ReferenceBookExt as _, Sampled, Settings};
+use angzarr_embedded::{Failure, Kernel, Recovery, ReferenceBookExt as _, Settings};
 
 use super::*;
 
@@ -94,11 +94,7 @@ fn on_due(on: &Harness<Scheduler>, name: &str, sequence: u64) -> Vec<SchedulerAg
         register(&mut registry).expect("registered");
         registry
     }))));
-    let sampled = Sampled {
-        now: at(1_000),
-        command_id: Uuid::from_bytes([0x70; 16]),
-    };
-    let told = kernel.record::<Scheduler, _>(on.store(), book, &sampled);
+    let told = kernel.record::<Scheduler, _>(on.store(), book, at(1_000));
     told.ready().expect("a due alarm is never refused");
     let recorded = on.pages().split_off(before);
     let events = recorded

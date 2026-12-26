@@ -48,8 +48,7 @@
 //!    What comes out is a [`Checked`], whose accessors are never optional
 //!    where the book was required to say something. Nothing downstream
 //!    unwraps a prost `Option`.
-//! 2. **Identify** ([`Checked::identify`]): the command id (the client's,
-//!    else the application's minted UUIDv7 from [`Sampled`]; a fact's
+//! 2. **Identify** ([`Checked::identify`]): the command id (the client's; a fact's
 //!    UUIDv5 of its external id; a reaction's UUIDv5 of its trigger), the
 //!    correlation (given, else the command id; a reaction's trigger's) and,
 //!    for a reaction, its causation (its trigger: handed to business code
@@ -241,7 +240,6 @@ pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
 pub use catalog::{Catalog, Description};
 pub use check::{
     check, known_edition, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed,
-    Sampled,
 };
 /// coded-diagnostic, the crate every error here implements
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
@@ -441,6 +439,7 @@ fn malformed_samples() -> Vec<Malformed> {
         Malformed::NoPage,
         Malformed::NoProvenance,
         Malformed::NoPayload,
+        Malformed::NoCommandId,
         Malformed::BadCommandId { len: 1 },
         Malformed::BadCorrelationId { len: 17 },
         Malformed::BadCause(ids::UuidError::MissingCause),

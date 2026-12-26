@@ -20,6 +20,7 @@ malformed-unknown-edition = the edition "{ $edition }" is unknown: leave the edi
 malformed-no-page = the book has no page
 malformed-no-provenance = the page has no provenance: a command is a client's or produced, a fact external or produced
 malformed-no-payload = the command or fact has no payload
+malformed-no-command-id = the command has no id: its sender gives it one, and the same one each time it sends it
 malformed-bad-command-id = the command id is { $len ->
         [one] one byte
        *[other] { $len } bytes

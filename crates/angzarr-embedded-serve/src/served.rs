@@ -8,32 +8,24 @@ use angzarr_coordinator::{Commands, Exposure, Served, Synced};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, ReferenceBook};
 use angzarr_embedded::{
-    Answer as AppAnswer, Failure, Handled, HandledSync, KernelError, Malformed, Sampled,
+    Answer as AppAnswer, Failure, Handled, HandledSync, KernelError, Malformed,
 };
 use angzarr_embedded_host::{App, Stores};
 
-/// What the edge samples each call at: the application's clock and its
-/// minted UUIDv7.
-type Sample = Arc<dyn Fn() -> Sampled + Send + Sync>;
-
 /// An application of one store as the edge's command half: a command is
 /// `App::handle` (`HandleSync`: `App::handle_sync`), a fact `App::record`
-/// (`RecordSync`: `App::record_sync`), each sampled afresh by the application's sampler and run under the
+/// (`RecordSync`: `App::record_sync`), each run under the
 /// App's own retries and wait. Each aggregate is served at its exposure
 /// ([`App::exposure`]), so the edge refuses one not exposed to where a
 /// request arrived as it refuses one nobody serves.
 pub struct ServedApp<R: Stores> {
     app: Arc<App<R>>,
-    sample: Sample,
 }
 
 impl<R: Stores> ServedApp<R> {
-    /// `app`, each call sampled by `sample`.
-    pub fn new(app: Arc<App<R>>, sample: impl Fn() -> Sampled + Send + Sync + 'static) -> Self {
-        ServedApp {
-            app,
-            sample: Arc::new(sample),
-        }
+    /// `app`, as the edge's.
+    pub fn new(app: Arc<App<R>>) -> Self {
+        ServedApp { app }
     }
 }
 
@@ -88,7 +80,7 @@ impl<R: Stores<Key = ()>> Commands for ServedApp<R> {
     fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone();
-            let answer = self.app.handle(book, &(self.sample)()).await;
+            let answer = self.app.handle(book).await;
             match answer.map_err(|failure| failed(&failure))? {
                 AppAnswer::Accepted(handled) => Ok(Answer::Accepted(answered(&handled, cover))),
                 AppAnswer::Refused(rejected) => {
@@ -101,7 +93,7 @@ impl<R: Stores<Key = ()>> Commands for ServedApp<R> {
     fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone();
-            let handled = self.app.record(book, &(self.sample)()).await;
+            let handled = self.app.record(book).await;
             let handled = handled.map_err(|failure| failed(&failure))?;
             Ok(answered(&handled, cover))
         })
@@ -114,9 +106,7 @@ impl<R: Stores<Key = ()>> Commands for ServedApp<R> {
     ) -> BoxFuture<'a, Result<Answer<Synced>, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone();
-            let answer = (self.app)
-                .handle_sync(book, &projectors, &(self.sample)())
-                .await;
+            let answer = (self.app).handle_sync(book, &projectors).await;
             match answer.map_err(|failure| failed(&failure))? {
                 AppAnswer::Accepted(synced) => Ok(Answer::Accepted(synced_of(synced, cover))),
                 AppAnswer::Refused(rejected) => {
@@ -133,9 +123,7 @@ impl<R: Stores<Key = ()>> Commands for ServedApp<R> {
     ) -> BoxFuture<'a, Result<Synced, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone();
-            let synced = (self.app)
-                .record_sync(book, &projectors, &(self.sample)())
-                .await;
+            let synced = (self.app).record_sync(book, &projectors).await;
             Ok(synced_of(
                 synced.map_err(|failure| failed(&failure))?,
                 cover,

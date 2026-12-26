@@ -222,7 +222,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             Box::pin(async move {
                 let mut reference = Coordinator::new();
-                let now = w.sampled_now().now;
+                let now = w.now();
                 reference.clock = Some(now);
                 reference.waits = std::sync::Arc::new(Waits::at(now.into()));
                 the_same_logic(&mut reference);

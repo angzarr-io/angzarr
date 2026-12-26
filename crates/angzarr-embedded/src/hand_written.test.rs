@@ -51,7 +51,7 @@ use ::angzarr_embedded::v1::{
 };
 use ::angzarr_embedded::{
     type_name, Aggregate, Answer, Any, Handled, Kernel, OnRetryable, Payload, PayloadError,
-    Registry, Sampled, State, Timestamp, WireError,
+    Registry, State, Timestamp, WireError,
 };
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
@@ -643,7 +643,8 @@ fn notes() -> Uuid {
     Uuid::from_bytes([0x3d; 16])
 }
 
-/// A bump by `by` of the counter at [`root`], as a client sends it.
+/// A bump by `by` of the counter at [`root`], as a client sends it, its id
+/// the amount's.
 fn bump(by: i64) -> CommandBook {
     CommandBook {
         cover: Some(Cover {
@@ -656,6 +657,7 @@ fn bump(by: i64) -> CommandBook {
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(Uuid::from_bytes([0x70 | by as u8; 16])),
             ..CommandPage::default()
         }),
     }
@@ -691,12 +693,9 @@ fn counter(root: Uuid) -> Cover {
 /// (the command's, then the notes') holding events.
 fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
     let store = Mem::default();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x71; 16]),
+    let sampled = Timestamp {
+        seconds: 1,
+        nanos: 0,
     };
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone()).on_retryable(
         OnRetryable {
@@ -707,7 +706,7 @@ fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let handled = runtime.block_on(kernel.handle::<Counter, _>(&store, book, &sampled));
+    let handled = runtime.block_on(kernel.handle::<Counter, _>(&store, book, sampled));
     match handled {
         Ok(Answer::Accepted(Handled::Applied(_))) => Ok([root(), notes()]
             .into_iter()
@@ -763,12 +762,9 @@ fn a_hand_written_aggregates_refusal_is_the_callers() {
 fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
     let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x71; 16]),
+    let sampled = Timestamp {
+        seconds: 1,
+        nanos: 0,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -778,7 +774,7 @@ fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
             Kernel::new(Settings::new(registry.clone())).handle::<Counter, _>(
                 &store,
                 bump(0),
-                &sampled,
+                sampled,
             ),
         )
         .expect("answered");
@@ -997,6 +993,7 @@ fn decide() -> CommandBook {
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(Uuid::from_bytes([0x07; 16])),
             ..CommandPage::default()
         }),
     }
@@ -1019,18 +1016,15 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
         .unwrap();
     let registry = Arc::new(registry);
     let store = Mem::default();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x72; 16]),
+    let sampled = Timestamp {
+        seconds: 1,
+        nanos: 0,
     };
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let handled = runtime.block_on(kernel.handle_any(&store, decide(), &sampled));
+    let handled = runtime.block_on(kernel.handle_any(&store, decide(), sampled));
     match handled {
         Ok(Answer::Accepted(Handled::Applied(_))) => {}
         Ok(_) => panic!("not applied"),
@@ -1073,19 +1067,16 @@ fn an_aggregate_is_its_own_event_source() {
 fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
     let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x72; 16]),
+    let sampled = Timestamp {
+        seconds: 1,
+        nanos: 0,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     runtime
-        .block_on(kernel.handle::<Counter, _>(&store, bump(2), &sampled))
+        .block_on(kernel.handle::<Counter, _>(&store, bump(2), sampled))
         .unwrap_or_else(|failure| panic!("{failure:?}"));
     let folded = runtime
         .block_on(kernel.fold_digest::<Counter, _>(&store))
@@ -1112,12 +1103,9 @@ fn a_state_keeping_the_defaults_writes_no_snapshot_and_restores_none() {
 
     let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x73; 16]),
+    let sampled = Timestamp {
+        seconds: 1,
+        nanos: 0,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -1128,7 +1116,7 @@ fn a_state_keeping_the_defaults_writes_no_snapshot_and_restores_none() {
     let book = bump(3);
     let cover = book.cover.clone().expect("a cover");
     runtime
-        .block_on(kernel.handle::<Counter, _>(&store, book, &sampled))
+        .block_on(kernel.handle::<Counter, _>(&store, book, sampled))
         .unwrap_or_else(|failure| panic!("{failure:?}"));
     let stream = StreamRef::try_from(&cover).expect("a stream");
     assert_eq!(runtime.block_on(store.read_snapshot(stream)), Ok(None));

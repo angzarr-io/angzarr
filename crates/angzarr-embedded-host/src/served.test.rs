@@ -4,7 +4,6 @@
 //! and a bearer gate), as an embedded application is served.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use angzarr_coordinator::{
@@ -21,7 +20,7 @@ use angzarr_embedded::v1::{
     component_descriptor, AggregateDescriptor, CommandDescriptor, ComponentDescriptor, Cover,
     EventPage, FactDescriptor, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Registry, Sampled, Timestamp};
+use angzarr_embedded::{Any, Registry};
 /// The App as angzarr-embedded-serve links it: this crate built as a
 /// library, not the copy under test, whose `App` is another type.
 use angzarr_embedded_serve::angzarr_embedded_host as served_host;
@@ -140,19 +139,6 @@ fn table_descriptor() -> ComponentDescriptor {
 /// The application served: the table on a memory store.
 pub type TableApp = served_host::App<std::sync::Arc<MemoryStore>>;
 
-/// The moment and a fresh command id for request `n` (from 1).
-fn sampled(n: u64) -> Sampled {
-    let mut id = [0x70; 16];
-    id[8..].copy_from_slice(&n.to_be_bytes());
-    Sampled {
-        now: Timestamp {
-            seconds: n as i64,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes(id),
-    }
-}
-
 /// A gate of one bearer token: [`TOKEN`] is a principal that may send the
 /// table's commands and fact, owning every stream; anything else is
 /// unauthenticated.
@@ -234,10 +220,7 @@ pub async fn serve() -> Coordinated {
     .await
     .expect("the app starts");
     let app = Arc::new(app);
-    let minted = AtomicU64::new(0);
-    let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app), move || {
-        sampled(minted.fetch_add(1, Ordering::SeqCst) + 1)
-    });
+    let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app));
     let reads = angzarr_embedded_serve::reads(store, app.exposure().clone(), &app);
     let edge = angzarr_embedded_serve::edge(
         commands,

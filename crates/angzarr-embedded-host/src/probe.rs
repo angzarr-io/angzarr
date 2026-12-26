@@ -84,7 +84,8 @@ pub enum Input {
 pub const PROBE_ROOT: [u8; 16] = [7; 16];
 
 impl Input {
-    /// A command to `aggregate`, on [`PROBE_ROOT`]: one page, its payload of
+    /// A command to `aggregate`, on [`PROBE_ROOT`] and under the id of
+    /// the same bytes: one page, its payload of
     /// `type_url`, `payload` its encoded message (empty: every field its
     /// default).
     pub fn command(aggregate: &str, type_url: &str, payload: Vec<u8>) -> Input {
@@ -96,6 +97,7 @@ impl Input {
                     provenance: Some(pb::command_page::Provenance::Client(pb::ClientProvenance {
                         handling: None,
                     })),
+                    command_id: Some(pb::Uuid::from_bytes(PROBE_ROOT)),
                     ..pb::CommandPage::default()
                 }),
             }),

@@ -665,9 +665,10 @@ impl World {
         (aggregate, n): (&str, u128),
         value: u64,
     ) {
-        let book = CommandBook::command(cover(aggregate, n), message(aggregate, "Do", value));
+        let book = CommandBook::command(cover(aggregate, n), message(aggregate, "Do", value))
+            .with_id(crate::toys::another_id());
         let when = at(1000 + value as i64 + 100 * n as i64);
-        let handled = self.kernel.handle_any(store, book, &when).await;
+        let handled = self.kernel.handle_any(store, book, when).await;
         crate::toys::accepted(handled.expect("handled"));
     }
 
@@ -678,7 +679,7 @@ impl World {
         value: u64,
     ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
         let payload = message(&stream.aggregate, "Do", value);
-        self.sent(CommandBook::command(stream.clone(), payload))
+        self.sent(CommandBook::command(stream.clone(), payload).with_id(crate::toys::another_id()))
             .await
     }
 
@@ -687,15 +688,16 @@ impl World {
         &self,
         book: CommandBook,
     ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
-        self.kernel.handle_any(&*self.store, book, &at(1000)).await
+        self.kernel.handle_any(&*self.store, book, at(1000)).await
     }
 
     /// [`World::records`] of the order `n`, by a caller who waits until
     /// [`PROJECTOR`] has seen it: what of it he is told.
     pub(super) async fn records_and_waits(&self, n: u128, value: u64) -> handler_result::Outcome {
-        let book = CommandBook::command(cover("order", n), message("order", "Do", value));
+        let book = CommandBook::command(cover("order", n), message("order", "Do", value))
+            .with_id(crate::toys::another_id());
         let (names, when) = ([PROJECTOR.to_string()], at(n as i64));
-        let handled = (self.kernel).handle_sync(&*self.store, book, &names, &when);
+        let handled = (self.kernel).handle_sync(&*self.store, book, &names, when);
         let handled = tokio::time::timeout(HOUR, handled).await.expect("answered");
         let accepted = handled.expect("projected").accepted().expect("accepted");
         let [result] = &accepted.results[..] else {

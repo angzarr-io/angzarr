@@ -14,8 +14,8 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Any, CommandBookExt as _, DeadLetterStore as _, EventStore as _, Kernel, PositionKey,
-    PositionStore as _, ReferenceBookExt as _, Registry, Sampled, Settings, StreamRef, Timestamp,
-    log, type_name,
+    PositionStore as _, ReferenceBookExt as _, Registry, Settings, StreamRef, Timestamp, log,
+    type_name,
 };
 use angzarr_scheduler::domain::{ArmAlarm, RecordAlarmDue};
 use angzarr_scheduler::scheduler_of;
@@ -137,20 +137,17 @@ impl Shop {
         }
     }
 
-    /// What the next call is stamped with.
-    fn sampled(&mut self) -> Sampled {
+    /// The next call's time and an id that no other call has.
+    fn next(&mut self) -> (Timestamp, Uuid) {
         self.sent += 1;
-        Sampled {
-            now: at(i64::from(self.sent)),
-            command_id: Uuid::from_bytes([self.sent; 16]),
-        }
+        (at(i64::from(self.sent)), Uuid::from_bytes([self.sent; 16]))
     }
 
     /// `command` to `target`, as a client sends it, and all that it leads to.
     async fn send(&mut self, target: &Cover, command: impl DomainMessage) {
-        let book = CommandBook::command(target.clone(), pack_message(command));
-        let sampled = self.sampled();
-        let sent = self.kernel.handle_any(&self.store, book, &sampled);
+        let (now, id) = self.next();
+        let book = CommandBook::command(target.clone(), pack_message(command)).with_id(id);
+        let sent = self.kernel.handle_any(&self.store, book, now);
         self.logged.during(sent).await.expect("handled");
     }
 
@@ -181,8 +178,8 @@ impl Shop {
         if let Some(page) = &mut book.page {
             page.correlation_id = Some(correlation);
         }
-        let sampled = self.sampled();
-        let told = self.kernel.record_any(&self.store, book, &sampled);
+        let (now, _) = self.next();
+        let told = self.kernel.record_any(&self.store, book, now);
         self.logged.during(told).await.expect("recorded");
     }
 
@@ -362,8 +359,8 @@ async fn a_deleted_scheduler_stream_sets_no_alarm_again() {
     let scheduler = schedule(&order);
     shop.send(&order, PlaceOrder { pay_by: at(900) }).await;
     let stream = StreamRef::try_from(&scheduler).expect("a stream");
-    let sampled = shop.sampled();
-    let removed = shop.kernel.purge(&shop.store, stream, 1, &sampled).await;
+    let (now, id) = shop.next();
+    let removed = shop.kernel.purge(&shop.store, stream, 1, &id, now).await;
     assert_eq!(removed.expect("deleted"), 1);
     let left = shop.pages(&scheduler).await;
 

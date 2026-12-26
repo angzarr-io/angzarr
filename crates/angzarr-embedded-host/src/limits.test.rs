@@ -15,7 +15,6 @@ use angzarr_embedded::{Answer, Failure, KernelError, Misconfigured, Registry, Ti
 use coded_diagnostic::Diagnostic as _;
 
 use super::tests::fixtures::{book, decided, descriptor, no_facts, MET, VERSION};
-use super::tests::sampled;
 use super::{App, AppBuilder};
 use crate::clock::ManualClock;
 
@@ -73,7 +72,7 @@ fn sent(
     let (app, clock) = (Arc::clone(app), Arc::clone(clock));
     let command = book(aggregate, 1, 1, MEET);
     let sent = tokio::spawn(async move {
-        let answered = app.handle(command, &sampled(1)).await;
+        let answered = app.handle(command).await;
         let how = match answered {
             Ok(Answer::Accepted(_)) => "accepted",
             Err(Failure::Kernel(KernelError::HandlerUnavailable { cause, .. })) => {

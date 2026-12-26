@@ -7,13 +7,14 @@ use crate::testing::Ready;
 use angzarr_proto::v1::{EventPage, Snapshot};
 
 use crate::aggregate::Aggregate;
-use crate::check::{Identified, Sampled};
+use crate::check::Identified;
 use crate::error::{Failure, KernelError};
 use crate::registry::Registry;
 use crate::route::Rejected;
 use crate::store::{Store, StorePort};
 use crate::stream::Stream;
 use crate::toys::ready;
+use crate::Timestamp;
 
 use super::{decide, deduplicate, load, Contextual, Deduplicated, Novel};
 
@@ -110,7 +111,7 @@ impl<D: Aggregate> Prepared<D> {
     /// Step 5: through the router, the stamped events.
     pub fn decide(
         &self,
-        sampled: &Sampled,
+        sampled: Timestamp,
         registry: &Registry,
     ) -> Result<Vec<angzarr_proto::v1::EventPage>, Failure<Rejected>> {
         crate::toys::ready(decide(&self.contextual, sampled, registry, None))

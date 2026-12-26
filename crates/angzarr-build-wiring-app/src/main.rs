@@ -7,7 +7,7 @@
 use angzarr_build_wiring_approvals_app::domain::RequestApproval;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid, event_page};
-use angzarr_embedded::{CommandBookExt, Sampled, Timestamp, pack, type_name};
+use angzarr_embedded::{CommandBookExt, pack, type_name};
 use angzarr_embedded_host::App;
 
 fn cover(aggregate: &str, n: u8) -> Cover {
@@ -23,16 +23,7 @@ fn cover(aggregate: &str, n: u8) -> Cover {
 async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
     let book = CommandBook::command(cover(aggregate, n), pack(&command.to_wire()))
         .with_id(Uuid::from_bytes([0xc0 | n; 16]));
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    app.handle(book, &sampled)
-        .await
-        .expect("the command is handled");
+    app.handle(book).await.expect("the command is handled");
     app.quiet().await;
 }
 

@@ -237,17 +237,19 @@ pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
     let last = w.pages(stream).pop();
     let head = last.map_or(0, |last| last.plain_sequence() + 1);
     if w.hosted.is_some() {
-        let sampled = w.sampled_now();
+        let (_, request) = w.next_sample();
         let running = w.started();
-        let purged = running.app.purge(stream, head, &sampled);
+        let purged = running.app.purge(stream, head, &request);
         let purged = running.block_on("the delete", purged);
         purged.expect("the stream is deleted");
         return w.settled();
     }
     let registry = std::sync::Arc::new(w.registry());
-    let sampled = w.next_sample();
+    let (now, request) = w.next_sample();
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
-    let purged = kernel.purge(&store, sref(stream), head, &sampled).await;
+    let purged = kernel
+        .purge(&store, sref(stream), head, &request, now)
+        .await;
     purged.expect("the stream is deleted");
 }
 
@@ -256,13 +258,13 @@ pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
 /// while it is at work.
 fn answers_a_deleted(w: &mut Coordinator, order: &Cover) {
     let book = w.command(order, &format!("Record{REACTED}"));
-    let sampled = w.next_sample();
+    let (now, _) = w.next_sample();
     let kernel = w.kernel(&Arc::new(w.registry()));
     let store = Arc::new(FaultyStore::new(w.store.clone()));
     let runtime = tokio::runtime::Builder::new_current_thread().build();
     runtime.expect("a runtime").block_on(async {
         let handlers = started(kernel.kernel(), &store);
-        let recorded = kernel.kernel().handle_any(&*store, book, &sampled).await;
+        let recorded = kernel.kernel().handle_any(&*store, book, now).await;
         recorded.expect("recorded");
         handlers.quiet().await;
         handlers.shutdown(std::time::Duration::ZERO).await;

@@ -238,7 +238,7 @@ fn say(store: &MemoryStore, registry: &Arc<Registry>, cmd: RunCmd, id: u128, sec
         store,
         registry,
         command(cover("run", 1), cmd.into_any()).id(id),
-        &at(seconds),
+        at(seconds),
     )
     .unwrap();
 }
@@ -259,7 +259,7 @@ fn a_fact_on_an_ended_stream_is_recorded_when_the_aggregate_accepts_it() {
     say(&store, &registry, RunCmd::Start, 1, 10);
     say(&store, &registry, RunCmd::End, 2, 11);
 
-    let handled = record::<Run>(&store, &registry, outcome("t1"), &at(12)).unwrap();
+    let handled = record::<Run>(&store, &registry, outcome("t1"), at(12)).unwrap();
 
     assert_eq!(
         recorded(&handled.books()),
@@ -281,12 +281,12 @@ fn a_fact_arriving_after_further_events_and_a_stale_clock_is_still_decided_by_th
     let (registry, store) = (Arc::new(registry()), MemoryStore::new());
     say(&store, &registry, RunCmd::Start, 1, 10);
     say(&store, &registry, RunCmd::End, 2, 11);
-    record::<Run>(&store, &registry, outcome("t1"), &at(40)).unwrap();
+    record::<Run>(&store, &registry, outcome("t1"), at(40)).unwrap();
 
     // A fact's book carries no expected sequence (a `ReferenceBook` has no
     // Handling), so no stale one can refuse it; its instant is behind the
     // stream's last.
-    let handled = record::<Run>(&store, &registry, outcome("t2"), &at(5)).unwrap();
+    let handled = record::<Run>(&store, &registry, outcome("t2"), at(5)).unwrap();
 
     assert_eq!(
         recorded(&handled.books()),

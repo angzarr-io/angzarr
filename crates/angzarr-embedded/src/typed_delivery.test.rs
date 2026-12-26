@@ -40,7 +40,7 @@ use crate::markup::{
 };
 use crate::{
     Aggregate, Answer, Failure, Handled, Kernel, KernelError, Payload, PayloadError, Registry,
-    Sampled, State, Upcaster, WireError,
+    State, Upcaster, WireError,
 };
 
 mod wire {
@@ -446,13 +446,13 @@ fn root() -> Uuid {
 }
 
 /// The tally at the one root, `Tally { by }` sent to it as command `n`.
-fn tally(by: i64, n: u8) -> (CommandBook, Sampled) {
+fn tally(by: i64, n: u8) -> (CommandBook, Timestamp) {
     let payload = markup::pack_message(command(by, root()));
     sent(Tallies::NAME, payload, n)
 }
 
 /// `payload` sent to the `aggregate` at the one root as command `n`.
-fn sent(aggregate: &str, payload: Any, n: u8) -> (CommandBook, Sampled) {
+fn sent(aggregate: &str, payload: Any, n: u8) -> (CommandBook, Timestamp) {
     let book = CommandBook {
         cover: Some(Cover {
             aggregate: aggregate.to_string(),
@@ -464,26 +464,28 @@ fn sent(aggregate: &str, payload: Any, n: u8) -> (CommandBook, Sampled) {
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(Uuid::from_bytes([n; 16])),
             ..CommandPage::default()
         }),
     };
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([n; 16]),
+    let sampled = Timestamp {
+        seconds: i64::from(n),
+        nanos: 0,
     };
     (book, sampled)
 }
 
 /// `book` handled by `registry`'s kernel over `store`, accepted.
-fn handle(registry: &Arc<Registry>, store: &MemoryStore, (book, sampled): (CommandBook, Sampled)) {
+fn handle(
+    registry: &Arc<Registry>,
+    store: &MemoryStore,
+    (book, sampled): (CommandBook, Timestamp),
+) {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let handled = runtime.block_on(kernel.handle::<Tallies, _>(store, book, &sampled));
+    let handled = runtime.block_on(kernel.handle::<Tallies, _>(store, book, sampled));
     assert!(
         matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
         "{handled:?}"
@@ -578,15 +580,15 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_from_the_store() {
         .build()
         .expect("a runtime");
     let sampled_at = |n: i64| {
-        let (book, sampled) = tally(3, 1);
+        let (book, _) = tally(3, 1);
         let now = Timestamp {
             seconds: n,
             nanos: 0,
         };
-        (book, Sampled { now, ..sampled })
+        (book, now)
     };
     let (book, sampled) = sampled_at(1);
-    let handled = runtime.block_on(kernel.handle_any(&store, book, &sampled));
+    let handled = runtime.block_on(kernel.handle_any(&store, book, sampled));
     assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
     assert_eq!(
         *seen.lock().unwrap(),
@@ -594,7 +596,7 @@ fn a_resends_named_projector_behind_the_events_is_handed_them_from_the_store() {
         "no projector run by the call"
     );
     let (book, sampled) = sampled_at(2);
-    let handled = runtime.block_on(attended.handle_sync(&store, book, &names, &sampled));
+    let handled = runtime.block_on(attended.handle_sync(&store, book, &names, sampled));
     assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
     assert_eq!(
         *seen.lock().unwrap(),
@@ -654,7 +656,7 @@ fn an_event_that_cannot_be_encoded_is_its_handlers_crash() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a runtime");
-        let failed = runtime.block_on(kernel.handle_any(&store, book, &sampled));
+        let failed = runtime.block_on(kernel.handle_any(&store, book, sampled));
         let failed = failed.expect_err("crashed");
         let Failure::Kernel(KernelError::Router(crash)) = failed else {
             panic!("the handler's: {failed:?}");
@@ -676,13 +678,13 @@ fn sent_and_given() -> (Sent, Vec<(i64, Made)>) {
 fn answered(
     registry: Registry,
     store: &MemoryStore,
-    (book, sampled): (CommandBook, Sampled),
+    (book, sampled): (CommandBook, Timestamp),
 ) -> Result<Answer, Failure<Infallible>> {
     let kernel = Kernel::new(Settings::new(Arc::new(registry)));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    runtime.block_on(kernel.handle_any(store, book, &sampled))
+    runtime.block_on(kernel.handle_any(store, book, sampled))
 }
 
 /// Why: a program that sends its own aggregate a command pays for no bytes: the
@@ -726,7 +728,7 @@ fn a_command_decided_again_after_a_lost_race_is_the_same_object() {
     MEANWHILE.set(Some(Box::new(move || {
         let kernel = Kernel::new(Settings::new(Arc::new(tally_alone())));
         let (book, sampled) = tally(4, 2);
-        let mut other = std::pin::pin!(kernel.handle_any(&other, book, &sampled));
+        let mut other = std::pin::pin!(kernel.handle_any(&other, book, sampled));
         let mut now = std::task::Context::from_waker(std::task::Waker::noop());
         let won = std::future::Future::poll(other.as_mut(), &mut now);
         assert!(won.is_ready(), "a memory store never waits");

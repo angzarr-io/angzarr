@@ -131,13 +131,13 @@ fn after_account_1_fails(how: How) -> (Fails, MemoryStore) {
     opened(&store, &plain, 1, 0);
     opened(&store, &plain, 2, 0);
     let _first = kernel
-        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
+        .handle::<Account, _>(&store, deposit(1, 5, 3), at(20))
         .ready();
     let _other = kernel
-        .handle::<Account, _>(&store, deposit(2, 5, 3), &at(21))
+        .handle::<Account, _>(&store, deposit(2, 5, 3), at(21))
         .ready();
     let _second = kernel
-        .handle::<Account, _>(&store, deposit(1, 6, 4), &at(22))
+        .handle::<Account, _>(&store, deposit(1, 6, 4), at(22))
         .ready();
     (projector, store)
 }
@@ -200,7 +200,7 @@ fn a_retryable_failure_is_tried_three_times_and_again_with_the_next_event() {
     let store = MemoryStore::new();
     opened(&store, &Arc::new(registry_without()), 1, 0);
     let handled = kernel()
-        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
+        .handle::<Account, _>(&store, deposit(1, 5, 3), at(20))
         .ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     let letter = one_letter(&store);
@@ -209,7 +209,7 @@ fn a_retryable_failure_is_tried_three_times_and_again_with_the_next_event() {
 
     projector.mended();
     let next = kernel()
-        .handle::<Account, _>(&store, deposit(1, 7, 4), &at(31))
+        .handle::<Account, _>(&store, deposit(1, 7, 4), at(31))
         .ready();
     assert!(next.is_ok(), "the next event lands");
     assert_eq!(
@@ -242,7 +242,7 @@ fn a_projector_that_crashes_in_the_router_is_tried_again() {
     let open = command(cover("account", 1), AccountCmd::Open.into_any());
 
     let handled = crate::testing::Attended::new(Kernel::new(Settings::new(registry)))
-        .handle::<Account, _>(&store, open.id(1), &at(10))
+        .handle::<Account, _>(&store, open.id(1), at(10))
         .ready();
 
     assert!(handled.is_ok(), "{handled:?}");
@@ -280,7 +280,7 @@ fn a_projector_that_answers_unavailable_in_the_router_is_tried_as_set() {
         let settings = Settings::new(registry).on_retryable(tries);
         let open = command(cover("account", 1), AccountCmd::Open.into_any());
         let handled = crate::testing::Attended::new(Kernel::new(settings))
-            .handle::<Account, _>(&store, open.id(1), &at(10))
+            .handle::<Account, _>(&store, open.id(1), at(10))
             .ready();
         assert!(handled.is_ok(), "{handled:?}");
         assert_eq!(calls.load(Ordering::Relaxed), times);
@@ -307,7 +307,7 @@ fn a_simple_call_tries_its_named_projectors_failed_event_again() {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry)));
     let named = ["summary".to_string()];
     let answered = kernel
-        .handle_sync(&store, deposit(1, 7, 5), &named, &at(23))
+        .handle_sync(&store, deposit(1, 7, 5), &named, at(23))
         .ready();
     assert!(answered.is_ok(), "{answered:?}");
     let account = cover("account", 1);

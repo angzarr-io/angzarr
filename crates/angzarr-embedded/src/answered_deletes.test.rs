@@ -886,9 +886,9 @@ mod on_sqlite {
         world.records_in(&*store, ("order", 1), 10).await;
         store.before(At::Write, another_process(&file, order.clone(), false));
         let payload = message("order", "Do", 11);
-        let book = CommandBook::command(order.clone(), payload);
+        let book = CommandBook::command(order.clone(), payload).with_id(crate::toys::another_id());
         let when = crate::toys::at(2000);
-        let refused = world.kernel.handle_any(&*store, book, &when).await;
+        let refused = world.kernel.handle_any(&*store, book, when).await;
         let refused = refused.expect_err("the stream is deleted");
         assert!(store.ran(At::Write), "it came between");
         let purged = AngzarrReason::StreamPurged.as_str_name();

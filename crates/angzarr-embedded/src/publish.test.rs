@@ -92,7 +92,7 @@ fn every_step_is_published_after_its_commit_in_commit_order() {
     ));
     let account_head = pages(&store, &cover("account", 1)).len() as u64;
     kernel
-        .handle::<Account, _>(&store, deposit(), &at(30))
+        .handle::<Account, _>(&store, deposit(), at(30))
         .ready()
         .unwrap();
     let ledger_head = pages(&store, &ledger()).len() as u64;
@@ -160,7 +160,7 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
     let logged = crate::testing::Logged::new();
     let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {
         kernel
-            .handle::<Account, _>(&store, deposit(), &at(30))
+            .handle::<Account, _>(&store, deposit(), at(30))
             .ready()
     });
     assert!(handled.is_ok(), "the commit stands");

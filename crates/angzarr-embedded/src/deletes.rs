@@ -49,7 +49,7 @@ impl Kernel {
     /// the head the caller read (`expected`, as [`Purge::purge`] takes it):
     /// how many events were removed. The tombstone the purge appended is
     /// an event of the stream as any other, handed to the stream's
-    /// readers; it names `sampled`'s id as the request that caused it, and as
+    /// readers; it names `request`, the caller's id of it, as what caused it, and as
     /// its correlation. A purge that removed none appended no tombstone; a
     /// refused one (a stale `expected`) changed nothing and is the call's
     /// [`Failure::Kernel`]. A stream of an edition is refused, in every build
@@ -59,12 +59,15 @@ impl Kernel {
         store: &S,
         stream: StreamRef<'_>,
         expected: u64,
-        sampled: &Sampled,
+        request: &Uuid,
+        now: Timestamp,
     ) -> Result<u64, Failure<Infallible>> {
         let cover = stream.to_cover();
-        known_edition(&cover).map_err(|e| Failure::Kernel(KernelError::Malformed(e)))?;
+        let malformed = |e| Failure::Kernel(KernelError::Malformed(e));
+        known_edition(&cover).map_err(malformed)?;
+        well_formed(Some(request), |len| Malformed::BadCommandId { len }).map_err(malformed)?;
         let mut port = self.port(store);
-        let purged = purged(&mut port, &cover, expected, sampled).await;
+        let purged = purged(&mut port, &cover, expected, (request, now)).await;
         purged.map_err(|e| Failure::Kernel(KernelError::Store(e)))
     }
 
@@ -112,9 +115,9 @@ impl Kernel {
         }
         let expected = request.expected_sequence.map(|expected| expected.sequence);
         let cause = asked_by(id, request.correlation_id.as_ref());
-        let sampled = Sampled::at(self.time());
+        let now = Timestamp::from(self.time().now());
         let mut port = self.port(store);
-        let deleted = self.deleted(&mut port, (stream, expected), (cause, &sampled));
+        let deleted = self.deleted(&mut port, (stream, expected), (cause, now));
         deleted.await.map_err(|error| coded(&error))
     }
 
@@ -132,7 +135,7 @@ impl Kernel {
         &self,
         port: &mut StorePort<'_, S>,
         (stream, expected): (&Cover, Option<u64>),
-        (cause, sampled): (EventMeta, &Sampled),
+        (cause, now): (EventMeta, Timestamp),
     ) -> Result<Outcome, KernelError> {
         let mut tries = Tries::default();
         loop {
@@ -148,7 +151,7 @@ impl Kernel {
                 return Ok(Outcome::MovedOn(MovedOn { next_sequence }));
             }
             let meta = EventMeta {
-                recorded_at: Some(recorded_after(Some(&last), sampled)),
+                recorded_at: Some(recorded_after(Some(&last), now)),
                 ..cause.clone()
             };
             let refused = match port.purge(stream, head, &meta).await {
@@ -198,7 +201,7 @@ async fn purged<S: Store + Purge>(
     port: &mut StorePort<'_, S>,
     stream: &Cover,
     expected: u64,
-    sampled: &Sampled,
+    (request, now): (&Uuid, Timestamp),
 ) -> Result<u64, StoreError> {
     if !ENABLED {
         return Err(StoreError::PurgeNotEnabled);
@@ -209,8 +212,8 @@ async fn purged<S: Store + Purge>(
         return Err(StoreError::conflict(stream, expected, head));
     }
     let meta = EventMeta {
-        recorded_at: Some(recorded_after(last.as_ref(), sampled)),
-        ..asked_by(&sampled.command_id, None)
+        recorded_at: Some(recorded_after(last.as_ref(), now)),
+        ..asked_by(request, None)
     };
     port.purge(stream, expected, &meta).await
 }
@@ -336,10 +339,10 @@ pub(super) async fn is_gone<S: Store>(
 }
 
 /// When what follows `last` is recorded: now, and never before it.
-fn recorded_after(last: Option<&EventPage>, sampled: &Sampled) -> prost_types::Timestamp {
+fn recorded_after(last: Option<&EventPage>, now: Timestamp) -> Timestamp {
     let meta = last.and_then(|last| last.meta.as_ref());
     let floor = meta.and_then(|meta| meta.recorded_at.as_ref());
-    crate::not_before(floor, sampled.now)
+    crate::not_before(floor, now)
 }
 
 /// Whether `message`, a handler's, is a delete.
@@ -367,7 +370,7 @@ impl Run<'_> {
         deletes: Vec<Checked>,
     ) -> Result<Reacted, Ended> {
         let own = |delete: &Identified| Some(delete.cover()) == turn.event.cover.as_ref();
-        let deletes = deletes.into_iter().map(|one| one.identify(self.sampled));
+        let deletes = deletes.into_iter().map(|one| one.identify());
         let (last, first): (Vec<_>, Vec<_>) = deletes.partition(own);
         let none = first.is_empty() && last.is_empty();
         if (self.over || (ENABLED && !none)) && self.event_gone(port, turn).await? {
@@ -445,7 +448,7 @@ impl Run<'_> {
                 deleted_elsewhere(elsewhere, delete, limit).await?
             }
             None => {
-                let cause = (caused_by(delete), self.sampled);
+                let cause = (caused_by(delete), self.now);
                 (self.kernel.deleted(port, (stream, None), cause)).await?
             }
         };

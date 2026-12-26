@@ -400,7 +400,7 @@ fn started_retrying(policy: &Flaky) -> Started {
             .time_with(waits.clone()),
     ))
     .told(reports.told());
-    let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), &sampled(2)));
+    let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), now(2)));
     Started {
         answered,
         failed: reports.failed(),

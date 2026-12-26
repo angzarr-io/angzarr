@@ -408,11 +408,11 @@ fn drops_the_call(w: &mut Coordinator) {
         panic!("a command, not {input:?}");
     };
     let registry = Arc::new(w.registry());
-    let sampled = w.next_sample();
+    let (now, _) = w.next_sample();
     let store = w.store.clone();
     {
         let kernel = w.kernel(&registry);
-        let mut call = pin!(kernel.handle_any(&store, book, &sampled));
+        let mut call = pin!(kernel.handle_any(&store, book, now));
         let mut context = Context::from_waker(Waker::noop());
         let polled = call.as_mut().poll(&mut context);
         assert!(

@@ -560,7 +560,9 @@ impl Objects {
 /// `command` sent to order `order` of the Rust aggregate.
 fn sent<'w, C: DomainMessage>(w: &'w mut Coordinator, order: &str, command: C) -> &'w Answer {
     let cover = w.cover("order", order);
-    let book = angzarr_embedded::v1::CommandBook::command(cover, markup::pack_message(command));
+    let (_, id) = w.next_sample();
+    let book = angzarr_embedded::v1::CommandBook::command(cover, markup::pack_message(command))
+        .with_id(id);
     w.sent_to_app(book.into());
     let (_, answer) = w.handled.last().expect("sent");
     answer.as_ref().expect("answered")

@@ -132,8 +132,7 @@ pub use angzarr_router::error::{Bug, BugExt};
 ///   edition), `next_sequence`, `had_prior_events` (events since the stream's
 ///   latest tombstone), `arm` (a command's
 ///   expected sequence as sent, or a fact's origin), the input's identity:
-///   `command_id` (a client's, the one the application minted, a policy's
-///   derived one, or, for a fact, the one derived from its origin; a
+///   `command_id` (a client's, a policy's derived one, or, for a fact, the one derived from its origin; a
 ///   refusal callback's output's is derived from the refused command's)
 ///   and `correlation_id`, and,
 ///   for a policy's input, its `causation`, the event the policy reacted

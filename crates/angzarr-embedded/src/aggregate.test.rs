@@ -27,7 +27,7 @@ mod ingest {
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
 
-        let handled = record::<Account>(&store, &registry, payment(70, "pi_7"), &at(40)).unwrap();
+        let handled = record::<Account>(&store, &registry, payment(70, "pi_7"), at(40)).unwrap();
         assert_eq!(
             payloads::<AccountEvent>(&handled.books()),
             [AccountEvent::Received(account::Received {
@@ -58,7 +58,7 @@ mod ingest {
         let store = MemoryStore::new();
 
         // The account was never opened: a Deposit command would be refused.
-        let handled = record::<Account>(&store, &registry, payment(70, "pi_8"), &at(40)).unwrap();
+        let handled = record::<Account>(&store, &registry, payment(70, "pi_8"), at(40)).unwrap();
         let [AccountEvent::Received(received)] = &payloads::<AccountEvent>(&handled.books())[..]
         else {
             panic!("one event");
@@ -68,7 +68,7 @@ mod ingest {
             &store,
             &registry,
             command(cover("account", 1), AccountCmd::Deposit(70).into_any()),
-            &at(41),
+            at(41),
         )
         .unwrap();
         refused(answer); // where the command is refused
@@ -79,7 +79,7 @@ mod ingest {
         let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
-        let handled = record::<Account>(&store, &registry, payment(1, "pi_9"), &at(40)).unwrap();
+        let handled = record::<Account>(&store, &registry, payment(1, "pi_9"), at(40)).unwrap();
         assert_eq!(handled.books()[0].pages[0].plain_sequence(), 2);
     }
 }
@@ -376,7 +376,7 @@ mod tx {
             .id(3)
             .correlated(6);
         kernel
-            .handle::<Account, _>(&store, book, &at(50))
+            .handle::<Account, _>(&store, book, at(50))
             .ready()
             .unwrap();
         let trigger = crate::v1::EventRef {
@@ -419,7 +419,7 @@ mod tx {
         let book = command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(4);
         clock.set(51);
         kernel
-            .handle::<Account, _>(&store, book, &at(51))
+            .handle::<Account, _>(&store, book, at(51))
             .ready()
             .unwrap();
         let probed = &probes(&probe_book(&store))[1];
@@ -448,7 +448,7 @@ mod tx {
         book: CommandBook,
         seconds: i64,
     ) -> Probed {
-        let answer = handle::<ProbeAggregate>(store, registry, book, &at(seconds)).unwrap();
+        let answer = handle::<ProbeAggregate>(store, registry, book, at(seconds)).unwrap();
         probes(&accepted(answer).books()).remove(0)
     }
 
@@ -555,7 +555,7 @@ mod tx {
 
         let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
         kernel
-            .handle::<Account, _>(&store, deposit(), &at(50))
+            .handle::<Account, _>(&store, deposit(), at(50))
             .ready()
             .unwrap();
         let probe = crate::v1::Cover {
@@ -589,7 +589,7 @@ mod tx {
         let refusing = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
             .told(reports.told());
         let handled = refusing
-            .handle::<Account, _>(&store, deposit(), &at(50))
+            .handle::<Account, _>(&store, deposit(), at(50))
             .ready();
         assert!(handled.is_ok(), "the call's own answer: {handled:?}");
         let failed = reports.failed();
@@ -760,10 +760,10 @@ mod applier {
         let badge = cover("badge", 1);
         let issue = |id: u128| command(badge.clone(), Issue {}.into_any()).id(id);
         for id in 1..=2 {
-            accepted(handle::<Badge>(&store, &registry, issue(id), &at(id as i64)).unwrap());
+            accepted(handle::<Badge>(&store, &registry, issue(id), at(id as i64)).unwrap());
         }
         DECIDED.with(|decided| decided.borrow_mut().clear());
-        accepted(handle::<Badge>(&store, &registry, issue(3), &at(3)).unwrap());
+        accepted(handle::<Badge>(&store, &registry, issue(3), at(3)).unwrap());
         let stored = pages(&store, &badge);
         let decided = DECIDED.with(|decided| decided.take());
         assert_eq!(decided.len(), 1, "one continuation ran");

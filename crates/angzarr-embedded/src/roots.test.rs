@@ -192,7 +192,7 @@ fn the_key_that_a_message_holds_is_answered_and_not_logged() {
     let to = stream(natural("SKU-7"));
     let book = command(to.clone(), reserve_stock("ann@example.com")).id(1);
     let (logged, when) = (crate::testing::Logged::new(), at(10));
-    let handled = logged.during(kernel.handle_any(&store, book, &when));
+    let handled = logged.during(kernel.handle_any(&store, book, when));
     let failure = handled.ready().expect_err("refused");
     assert_not_its_stream(&failure, &to, RESERVE_STOCK, "ann@example.com");
     let [line] = &logged.of(crate::log::COMMAND)[..] else {
@@ -215,7 +215,7 @@ fn a_command_sent_to_a_stream_its_key_does_not_name_is_not_its_stream() {
     let to = stream(natural("SKU-7"));
     let book = command(to.clone(), reserve_stock("SKU-42")).id(1);
     let failure = kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect_err("refused");
     assert_not_its_stream(&failure, &to, RESERVE_STOCK, "SKU-42");
@@ -236,7 +236,7 @@ fn a_command_with_an_empty_key_is_not_another_keys_stream() {
     let to = stream(natural("SKU-42"));
     let book = command(to.clone(), reserve_stock("")).id(1);
     let failure = kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect_err("refused");
     assert_not_its_stream(&failure, &to, RESERVE_STOCK, "");
@@ -253,7 +253,7 @@ fn a_fact_sent_to_a_stream_its_uuid_field_does_not_name_is_not_its_stream() {
     let bin = Uuid::from_bytes([0x70; 16]);
     let to = stream(Uuid::from_bytes([0x71; 16]));
     let book = fact(to.clone(), stock_counted(&bin), "count-1");
-    let Err(failure) = kernel.record_any(&store, book, &at(10)).ready() else {
+    let Err(failure) = kernel.record_any(&store, book, at(10)).ready() else {
         panic!("refused, not recorded");
     };
     assert_not_its_stream(&failure, &to, STOCK_COUNTED, &bin.to_string());
@@ -271,13 +271,13 @@ fn an_input_sent_to_the_stream_its_field_names_is_handled() {
     let to = stream(natural("SKU-42"));
     let book = command(to.clone(), reserve_stock("SKU-42")).id(1);
     kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect("handled");
     let bin = Uuid::from_bytes([0x70; 16]);
     let binned = stream(bin.clone());
     let book = fact(binned.clone(), stock_counted(&bin), "count-1");
-    let Ok(_) = kernel.record_any(&store, book, &at(11)).ready() else {
+    let Ok(_) = kernel.record_any(&store, book, at(11)).ready() else {
         panic!("recorded");
     };
     assert_eq!(*inventory.delivered.lock().unwrap(), 2);

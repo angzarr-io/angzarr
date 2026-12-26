@@ -80,7 +80,7 @@
 //! // every remote one with them, by its kind.
 //! let app = App::from_config(&config, &languages, host, register).await?;
 //! let app = app.stores(store, time).spawn_on(spawn).start().await?;
-//! // ... app.handle(book, &sampled) for any aggregate;
+//! // ... app.handle(book) for any aggregate;
 //! app.shutdown(within).await; // or drop it: the children are told to stop
 //! # Ok(())
 //! # }

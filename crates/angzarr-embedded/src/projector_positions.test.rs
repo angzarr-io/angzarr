@@ -143,7 +143,7 @@ fn handled(
     let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let answered = crate::testing::Attended::new(kernel)
         .told(reports.told())
-        .handle::<Account, _>(store, book, &at(seconds))
+        .handle::<Account, _>(store, book, at(seconds))
         .ready();
     (answered, reports.failed())
 }
@@ -533,7 +533,7 @@ fn synced(
     let answer = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ))
-    .handle_sync(store, book, &[SEEN.to_string()], &at(seconds))
+    .handle_sync(store, book, &[SEEN.to_string()], at(seconds))
     .ready()?;
     Ok(answer.accepted().expect("accepted"))
 }
@@ -651,7 +651,7 @@ fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
         Settings::new(ours.clone()).on_retryable(no_retries()),
     ));
     let failure = kernel
-        .handle_sync(&store, nth(1), &named, &at(1))
+        .handle_sync(&store, nth(1), &named, at(1))
         .ready()
         .err();
     let Some(Failure::Kernel(KernelError::SyncProjectionFailed {
@@ -725,7 +725,7 @@ fn a_store_over_another_holds_the_handler_that_the_one_underneath_suspended() {
         use crate::toys::Edit as _;
         let open = crate::pack(&crate::toys::account::cmd::Open {});
         let book = crate::toys::command(cover("account", account), open).id(1);
-        let handled = kernel.handle::<Account, _>(&store, book, &at(1)).ready();
+        let handled = kernel.handle::<Account, _>(&store, book, at(1)).ready();
         handled.expect("the commit stands");
     }
     let kept = angzarr_ports::RuntimeStore::suspensions(store.memory(), SEEN);

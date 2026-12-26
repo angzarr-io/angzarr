@@ -186,7 +186,7 @@ fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     let Answer::Accepted(_) = kernel
-        .handle::<Ledger, _>(&store, record_command(5), &at(1))
+        .handle::<Ledger, _>(&store, record_command(5), at(1))
         .ready()
         .unwrap()
     else {
@@ -211,7 +211,7 @@ fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     let failure = kernel
-        .handle::<Ledger, _>(&store, record_command(5), &at(1))
+        .handle::<Ledger, _>(&store, record_command(5), at(1))
         .ready()
         .expect_err("an undeclared event fails the command");
     let coded = coded(&failure);
@@ -233,7 +233,7 @@ fn a_hand_written_aggregates_undeclared_refusal_is_refused_at_run_time() {
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     let failure = kernel
-        .handle::<Ledger, _>(&store, record_command(LEDGER_LIMIT + 1), &at(1))
+        .handle::<Ledger, _>(&store, record_command(LEDGER_LIMIT + 1), at(1))
         .ready()
         .expect_err("an undeclared refusal fails the command");
     assert_eq!(
@@ -330,7 +330,7 @@ fn a_hand_written_policy_runs_under_its_descriptors_name_sources_and_target() {
     ));
     for (seconds, book) in [(1, open()), (2, deposit(7))] {
         kernel
-            .handle::<Account, _>(&store, book, &at(seconds))
+            .handle::<Account, _>(&store, book, at(seconds))
             .ready()
             .expect("handled, with its policy step");
     }
@@ -370,11 +370,11 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
         .told(reports.told());
     kernel
-        .handle::<Account, _>(&store, open(), &at(1))
+        .handle::<Account, _>(&store, open(), at(1))
         .ready()
         .unwrap();
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(7), &at(2))
+        .handle::<Account, _>(&store, deposit(7), at(2))
         .ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     let failed = crate::toys::one_failure(&reports, "bookkeeping");
@@ -451,11 +451,11 @@ fn a_hand_written_projector_is_named_and_sourced_by_its_descriptor() {
         Settings::new(registry.clone()).on_retryable(no_retries()),
     ));
     kernel
-        .handle::<Account, _>(&store, open(), &at(1))
+        .handle::<Account, _>(&store, open(), at(1))
         .ready()
         .unwrap();
     kernel
-        .handle::<Ledger, _>(&store, record_command(5), &at(2))
+        .handle::<Ledger, _>(&store, record_command(5), at(2))
         .ready()
         .unwrap();
     assert_eq!(*counting.0.lock().unwrap(), ["account"]);

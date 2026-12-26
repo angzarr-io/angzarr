@@ -186,7 +186,7 @@ fn a_command_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
     let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = command(stream(), any(ADD_ITEM)).id(1);
     let failure = kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect_err("a failure");
     assert_undeclared_event(coded(&failure), "order", ADD_ITEM, ORDER_CLOSED);
@@ -206,7 +206,7 @@ fn a_fact_answered_with_an_event_its_emits_does_not_list_is_a_bug() {
     let store = MemoryStore::new();
     let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = fact(stream(), any(PAYMENT_NOTED), "payment-1");
-    let Err(failure) = kernel.record_any(&store, book, &at(10)).ready() else {
+    let Err(failure) = kernel.record_any(&store, book, at(10)).ready() else {
         panic!("a failure, not a recorded fact");
     };
     assert_undeclared_event(coded(&failure), "order", PAYMENT_NOTED, ORDER_CLOSED);
@@ -223,7 +223,7 @@ fn a_fact_answered_with_the_events_its_emits_lists_is_recorded() {
     let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = fact(stream(), any(PAYMENT_NOTED), "payment-1");
     kernel
-        .record_any(&store, book, &at(10))
+        .record_any(&store, book, at(10))
         .ready()
         .expect("accepted");
     assert_eq!(pages(&store, &stream()).len(), 1);
@@ -239,7 +239,7 @@ fn an_empty_emits_accepts_an_answer_of_no_events() {
     let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = command(stream(), any(NOTE_SEEN)).id(1);
     kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect("accepted");
     assert!(pages(&store, &stream()).is_empty());
@@ -255,7 +255,7 @@ fn an_empty_emits_refuses_any_event_as_undeclared() {
     let kernel = Kernel::new(Settings::new(registry.clone()));
     let book = command(stream(), any(NOTE_SEEN)).id(1);
     let failure = kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect_err("a failure");
     assert_undeclared_event(coded(&failure), "order", NOTE_SEEN, ITEM_ADDED);
@@ -277,7 +277,7 @@ fn an_answer_from_another_build_is_a_version_mismatch_not_an_undeclared_answer()
         let kernel = Kernel::new(Settings::new(registry.clone()));
         let book = command(stream(), any(CANCEL_ORDER)).id(1);
         let failure = kernel
-            .handle_any(&store, book, &at(10))
+            .handle_any(&store, book, at(10))
             .ready()
             .expect_err("a failure");
         match &failure {

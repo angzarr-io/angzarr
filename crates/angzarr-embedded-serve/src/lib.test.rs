@@ -27,8 +27,8 @@ use tonic::transport::{Channel, Endpoint};
 
 use super::{edge, reads, serve};
 use crate::served::tests::{
-    any, app_on, command, descriptor_of, served as served_app, summary_descriptor, table_app,
-    table_registry, Summary, TableApp, OVERFILL, SUMMARY, TABLE_FULL, WAIT,
+    any, app_on, command, descriptor_of, summary_descriptor, table_app, table_registry, Summary,
+    TableApp, OVERFILL, SUMMARY, TABLE_FULL, WAIT,
 };
 
 /// A gate giving every caller one allowlist, owning every stream.
@@ -70,7 +70,7 @@ pub(crate) async fn served_app_of(
     allowlist: Allowlist,
 ) -> (Running, Channel) {
     let read_half = reads(store, app.exposure().clone(), &app);
-    let (commands, _) = served_app(app);
+    let commands = crate::ServedApp::new(app);
     let spawn: Arc<dyn Spawn> = Arc::new(TokioSpawn::current());
     let served = edge(
         commands,

@@ -65,7 +65,7 @@ use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
 use super::catalog::Declares;
-use super::check::{Identified, Input, Malformed, Sampled};
+use super::check::{Identified, Input, Malformed};
 use super::error::{cover_text, Failure, KernelError, UpcastError};
 use super::log;
 use super::payload::type_name;
@@ -574,7 +574,7 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
 
 /// Step 5: `command` through its aggregate's router, against its stream's
 /// history: the events it answers, stamped at the instant the input was
-/// accepted, `recorded_at = max(sampled now, the stream's last)` (the
+/// accepted, `recorded_at = max(now, the stream's last)` (the
 /// `HandleRequest.recorded_at` its handler read), with the rules version
 /// the answer reports, in full, from the head on. An answer reporting
 /// another version than the registered one (C-0558:
@@ -587,7 +587,7 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
 /// of `watch`, if any.
 pub(crate) async fn decide(
     command: &Contextual,
-    sampled: &Sampled,
+    now: Timestamp,
     registry: &Registry,
     watch: Option<Watch<'_>>,
 ) -> Result<Decided, Failure<Rejected>> {
@@ -598,7 +598,7 @@ pub(crate) async fn decide(
         .handler(aggregate)
         .ok_or_else(|| kernel(unknown_aggregate(aggregate)))?;
     let history = upcast_history(command, registry).await.map_err(kernel)?;
-    let request = Arc::new(handle_request(command, &history, sampled.now));
+    let request = Arc::new(handle_request(command, &history, now));
     let answered = {
         let (request, handler) = (Arc::clone(&request), Arc::clone(handler));
         let call = || async move { request.dispatch(&*handler).await };

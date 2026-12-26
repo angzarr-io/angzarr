@@ -275,7 +275,7 @@ fn a_command_for_a_remote_aggregate_reaches_its_coordinator_and_answers_as_if_lo
     let registry = Arc::new(registry_with(&coordinator));
     let store = MemoryStore::new();
     let handled = Kernel::new(Settings::new(registry.clone()))
-        .handle_any(&store, deposit(1), &at(1))
+        .handle_any(&store, deposit(1), at(1))
         .ready()
         .expect("handled remotely");
 
@@ -317,28 +317,31 @@ fn a_command_for_a_remote_aggregate_reaches_its_coordinator_and_answers_as_if_lo
     );
 }
 
-/// A command with no id is handed to the coordinator with the one the
-/// application sampled: fixed here, before the network, so a retry of the
-/// same call is deduplicated there.
+/// Why (C-1719): a command is known by its sender's id wherever it is decided, so
+/// it is handed on with it, and one without is not handed on: the coordinator
+/// would only refuse it.
 #[test]
-fn a_remote_command_is_sent_with_the_id_sampled_here() {
+fn a_remote_command_is_handed_on_with_its_senders_id() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
-    let registry = Arc::new(registry_with(&coordinator));
-    let sampled = at(7);
-    Kernel::new(Settings::new(registry.clone()))
-        .handle_any(
-            &MemoryStore::new(),
-            command(cover("bank", 1), any("/toy.bank.v1.Deposit")),
-            &sampled,
-        )
-        .ready()
-        .expect("handled remotely");
-    let handed = coordinator.handed();
-    assert_eq!(
-        handed[0].page.as_ref().and_then(|p| p.command_id.clone()),
-        Some(sampled.command_id)
-    );
+    let kernel = Kernel::new(Settings::new(Arc::new(registry_with(&coordinator))));
+    let sent = command(cover("bank", 1), any("/toy.bank.v1.Deposit")).id(7);
+    let mut nameless = sent.clone();
+    nameless.page.as_mut().unwrap().command_id = None;
+    let store = MemoryStore::new();
+    let handled = kernel.handle_any(&store, sent, at(7)).ready();
+    handled.expect("handled remotely");
+    let refused = kernel.handle_any(&store, nameless, at(8)).ready();
+    assert!(matches!(
+        refused,
+        Err(Failure::Kernel(KernelError::Malformed(
+            crate::Malformed::NoCommandId
+        )))
+    ));
+    let handed: Vec<_> = (coordinator.handed().into_iter())
+        .map(|book| book.page.expect("a page").command_id)
+        .collect();
+    assert_eq!(handed, [Some(crate::toys::command_id(7))]);
 }
 
 /// The coordinator's DUPLICATE is the kernel's duplicate, with its events.
@@ -348,7 +351,7 @@ fn a_remote_duplicate_is_a_duplicate() {
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Duplicate, deposited()));
     let registry = Arc::new(registry_with(&coordinator));
     let handled = Kernel::new(Settings::new(registry.clone()))
-        .handle_any(&MemoryStore::new(), deposit(1), &at(1))
+        .handle_any(&MemoryStore::new(), deposit(1), at(1))
         .ready()
         .expect("handled remotely");
     let Answer::Accepted(Handled::Duplicate(book)) = handled else {
@@ -369,7 +372,7 @@ fn a_remote_refusal_is_the_callers_rejection() {
     let registry = Arc::new(registry_with(&coordinator));
     let store = MemoryStore::new();
     let answer = Kernel::new(Settings::new(registry.clone()))
-        .handle_any(&store, deposit(1), &at(1))
+        .handle_any(&store, deposit(1), at(1))
         .ready()
         .expect("answered");
     let Answer::Refused(rejected) = &answer else {
@@ -395,7 +398,7 @@ fn a_remote_framework_key_under_a_business_status_is_no_refusal() {
     let registry = Arc::new(registry_with(&coordinator));
     let store = MemoryStore::new();
     let failed = Kernel::new(Settings::new(registry.clone()))
-        .handle_any(&store, deposit(1), &at(1))
+        .handle_any(&store, deposit(1), at(1))
         .ready()
         .expect_err("answered");
     assert_eq!(failed, Failure::Kernel(KernelError::Router(ended)));
@@ -413,7 +416,7 @@ fn an_aggregate_neither_here_nor_remote_is_unknown() {
         .handle_any(
             &MemoryStore::new(),
             command(cover("nowhere", 1), any("/toy.x.v1.X")),
-            &at(1),
+            at(1),
         )
         .ready()
         .expect_err("refused");
@@ -457,7 +460,7 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
     let handled = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
-        .handle_any(&store, ring, &at(1))
+        .handle_any(&store, ring, at(1))
         .ready()
         .expect("handled");
 
@@ -605,7 +608,7 @@ fn a_remote_command_without_a_correlation_is_sent_without_one() {
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let registry = Arc::new(registry_with(&coordinator));
     Kernel::new(Settings::new(registry.clone()))
-        .handle_any(&MemoryStore::new(), deposit(1), &at(1))
+        .handle_any(&MemoryStore::new(), deposit(1), at(1))
         .ready()
         .expect("handled remotely");
     let page = coordinator.handed()[0].page.clone().unwrap();
@@ -620,7 +623,7 @@ fn a_remote_command_keeps_the_correlation_its_caller_set() {
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let registry = Arc::new(registry_with(&coordinator));
     Kernel::new(Settings::new(registry.clone()))
-        .handle_any(&MemoryStore::new(), deposit(1).correlated(5), &at(1))
+        .handle_any(&MemoryStore::new(), deposit(1).correlated(5), at(1))
         .ready()
         .expect("handled remotely");
     let page = coordinator.handed()[0].page.clone().unwrap();
@@ -638,7 +641,7 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
     let registry = Arc::new(registry);
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring")).correlated(6);
     crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
-        .handle_any(&MemoryStore::new(), ring, &at(1))
+        .handle_any(&MemoryStore::new(), ring, at(1))
         .ready()
         .expect("handled");
     let handed = coordinator.handed();
@@ -657,7 +660,7 @@ fn a_fact_for_a_remote_aggregate_is_recorded_by_its_coordinator() {
     let registry = Arc::new(registry_with(&coordinator));
     let fact = crate::toys::fact(cover("bank", 1), any("/toy.bank.v1.Paid"), "pi_9");
     let handled = Kernel::new(Settings::new(registry.clone()))
-        .record_any(&MemoryStore::new(), fact, &at(1))
+        .record_any(&MemoryStore::new(), fact, at(1))
         .ready()
         .expect("recorded remotely");
     assert!(coordinator.handed().is_empty(), "a fact, never a command");
@@ -694,7 +697,7 @@ fn an_aggregate_without_a_handle_is_a_fatal_bug_naming_the_call() {
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
     let failure = Kernel::new(Settings::new(Arc::new(registry)))
-        .handle_any(&store, ring, &at(1))
+        .handle_any(&store, ring, at(1))
         .ready()
         .expect_err("it has no Handle");
     let error = crate::toys::coded(&failure);
@@ -731,7 +734,7 @@ fn a_message_that_was_answered_elsewhere_is_told_of_there_and_one_that_failed_he
         let (kernel, store) = (Kernel::new(settings), MemoryStore::new());
         let logged = crate::testing::Logged::new();
         let _answer = logged
-            .during(kernel.handle_any(&store, deposit(1), &at(1)))
+            .during(kernel.handle_any(&store, deposit(1), at(1)))
             .ready();
         let told = logged.of(crate::log::COMMAND);
         assert_eq!(told.len(), lines, "row {at_row}: {told:?}");
@@ -783,7 +786,7 @@ async fn a_coordinator_elsewhere_that_does_not_answer_is_given_up_and_asked_agai
         let store = MemoryStore::new();
         let book = command(cover("bank", 1), any("/toy.bank.v1.Pay"));
         let when = at(1);
-        let mut call = std::pin::pin!(kernel.handle_any(&store, book, &when));
+        let mut call = std::pin::pin!(kernel.handle_any(&store, book, when));
         let moment = std::time::Duration::from_millis(1);
         for tries in 1..=retry.max_retries as usize + 1 {
             assert!(now(call.as_mut()).await.is_none());

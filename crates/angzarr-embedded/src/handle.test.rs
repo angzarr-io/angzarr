@@ -95,7 +95,7 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25).correlated(8), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25).correlated(8), at(30))
         .ready()
         .unwrap();
     let answered = accepted(handled).books();
@@ -152,7 +152,7 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit() {
     let before = slice(&store, &cover("account", 1)).next_sequence;
 
     kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), at(30))
         .ready()
         .expect("the policy's bug is the bus's report, not the call's answer");
     // The step: the ledger's command, caused by the account's deposit.
@@ -194,7 +194,7 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit() {
     );
 
     let retried = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(31))
+        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), at(31))
         .ready()
         .unwrap();
     assert!(matches!(accepted(retried), crate::Handled::Duplicate(..)));
@@ -263,7 +263,7 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     kernel
-        .handle::<Account, _>(&store, deposit(3, 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 1), at(30))
         .ready()
         .unwrap();
     let deepest = crate::v1::Cover {
@@ -309,7 +309,7 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let _ = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), at(30))
         .ready();
     assert_eq!(metrics.depths("account"), [0]);
     assert_eq!(metrics.depths("ledger"), [1]);
@@ -341,11 +341,11 @@ fn an_input_that_names_an_edition_is_refused_and_records_nothing() {
     let paid = crate::toys::fact(stream, payment, "pi_1");
     let refused = [
         kernel
-            .handle::<Account, _>(&store, open, &at(30))
+            .handle::<Account, _>(&store, open, at(30))
             .ready()
             .err(),
         kernel
-            .record::<Account, _>(&store, paid, &at(30))
+            .record::<Account, _>(&store, paid, at(30))
             .ready()
             .err(),
     ];
@@ -424,7 +424,7 @@ fn a_book_for_another_aggregate_is_refused() {
         .handle::<Ledger, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready()
         .err()
@@ -453,11 +453,11 @@ fn each_step_loads_what_the_steps_before_it_committed() {
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .unwrap();
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(4, 5), &at(31))
+        .handle::<Account, _>(&store, deposit(4, 5), at(31))
         .ready()
         .unwrap();
     let crate::Handled::Applied(recorded) = accepted(handled) else {
@@ -565,7 +565,7 @@ fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), at(30))
         .ready()
         .expect("the call's own decision");
     let failed = crate::toys::one_failure(&reports, "bookkeeping");
@@ -627,7 +627,7 @@ fn a_panicking_projector_is_tried_again_and_reported_and_the_projectors_after_it
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .expect("the call's own decision");
     let failed = reports.failed();
@@ -704,7 +704,13 @@ fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
     opened(&store, &plain, 1, 5);
 
     let removed = kernel
-        .purge(&store, crate::toys::sref(&cover("account", 1)), 2, &at(40))
+        .purge(
+            &store,
+            crate::toys::sref(&cover("account", 1)),
+            2,
+            &crate::toys::command_id(40),
+            at(40),
+        )
         .ready()
         .unwrap();
     assert_eq!(removed, 2, "the account's two events");
@@ -731,7 +737,13 @@ fn a_purge_that_changes_nothing_announces_nothing() {
     opened(&store, &plain, 1, 5);
 
     let stale = kernel
-        .purge(&store, crate::toys::sref(&cover("account", 1)), 1, &at(40))
+        .purge(
+            &store,
+            crate::toys::sref(&cover("account", 1)),
+            1,
+            &crate::toys::command_id(40),
+            at(40),
+        )
         .ready()
         .err()
         .unwrap();
@@ -742,11 +754,23 @@ fn a_purge_that_changes_nothing_announces_nothing() {
     assert_eq!(seen.0.lock().unwrap().len(), 0);
 
     kernel
-        .purge(&store, crate::toys::sref(&cover("account", 1)), 2, &at(41))
+        .purge(
+            &store,
+            crate::toys::sref(&cover("account", 1)),
+            2,
+            &crate::toys::command_id(40),
+            at(41),
+        )
         .ready()
         .unwrap();
     let again = kernel
-        .purge(&store, crate::toys::sref(&cover("account", 1)), 3, &at(42))
+        .purge(
+            &store,
+            crate::toys::sref(&cover("account", 1)),
+            3,
+            &crate::toys::command_id(40),
+            at(42),
+        )
         .ready()
         .unwrap();
     assert_eq!(again, 0, "nothing after the tombstone");
@@ -771,7 +795,7 @@ fn projectors_run_after_commit_over_their_sources_streams() {
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .unwrap();
     assert_eq!(
@@ -823,7 +847,7 @@ fn a_duplicate_runs_no_projector_and_commits_nothing() {
     opened(&store, &Arc::new(crate::toys::registry()), 1, 0);
     let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     let handled = kernel
-        .handle::<Account, _>(&store, open, &at(30))
+        .handle::<Account, _>(&store, open, at(30))
         .ready()
         .unwrap();
     assert!(matches!(accepted(handled), crate::Handled::Duplicate(..)));
@@ -844,7 +868,7 @@ fn handle_is_a_send_future_over_a_send_store() {
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
-    let handled = send(kernel.handle::<Account, _>(&store, deposit(3, 25), &at(30)))
+    let handled = send(kernel.handle::<Account, _>(&store, deposit(3, 25), at(30)))
         .ready()
         .unwrap();
     assert_eq!(accepted(handled).books().len(), 1, "the call's own");
@@ -915,7 +939,7 @@ fn a_policys_error_dead_letters_its_event() {
     let before = slice(&store, &cover("account", 1)).next_sequence;
 
     kernel
-        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 13), at(30))
         .ready()
         .expect("the policy's error is the bus's report, not the call's answer");
     let failed = crate::toys::one_failure(&reports, "unlucky");
@@ -964,7 +988,7 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
         deposit(4, 7),
     ] {
         kernel
-            .handle::<Account, _>(&store, book, &at(30))
+            .handle::<Account, _>(&store, book, at(30))
             .ready()
             .unwrap();
     }
@@ -1025,7 +1049,7 @@ fn unroutable_policy_command() -> MemoryStore {
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready();
     let failed = reported(failure, &reports, "bookkeeping");
@@ -1079,7 +1103,7 @@ fn a_commands_chain_reacts_to_everything_its_policies_still_owe_in_order() {
     opened(&store, &plain, 1, 0);
     for n in [3, 4] {
         kernel
-            .handle::<Account, _>(&store, deposit(n, 1), &at(30))
+            .handle::<Account, _>(&store, deposit(n, 1), at(30))
             .ready()
             .unwrap();
     }
@@ -1140,7 +1164,7 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
     .ready()
     .unwrap();
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .unwrap();
     let crate::Handled::Applied(recorded) = accepted(handled) else {
@@ -1166,7 +1190,7 @@ fn a_triggers_commands_to_two_streams_are_identified_by_their_streams() {
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .unwrap();
     let trigger = event_ref(cover("account", 1), 2);
@@ -1201,7 +1225,7 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
     let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     for (book, second) in [(open, 30), (deposit(2, 5), 31)] {
         kernel
-            .handle::<Account, _>(&store, book, &at(second))
+            .handle::<Account, _>(&store, book, at(second))
             .ready()
             .unwrap();
     }
@@ -1252,7 +1276,7 @@ fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
     kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .unwrap();
     let writes = store.writes();
@@ -1311,7 +1335,7 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     let before = store.writes().len();
     store.fail(failing(1, Fault::Unavailable));
     let failure = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     let failed = reported(failure, &reports, "bookkeeping");
     assert_eq!(
@@ -1351,7 +1375,7 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     );
     assert_eq!(position(store.inner(), "bookkeeping", &account), 2);
     (kernel
-        .handle::<Account, _>(&store, deposit(4, 5), &at(32))
+        .handle::<Account, _>(&store, deposit(4, 5), at(32))
         .ready())
     .unwrap();
     let ledger = stored(store.inner(), &ledger_cover());
@@ -1413,7 +1437,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     let store = Recording::default();
     let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
     kernel
-        .handle::<Account, _>(&store, open, &at(30))
+        .handle::<Account, _>(&store, open, at(30))
         .ready()
         .unwrap();
     let account = cover("account", 1);
@@ -1544,11 +1568,11 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .unwrap();
     kernel
-        .handle::<Account, _>(&store, deposit(4, LEDGER_LIMIT + 1), &at(31))
+        .handle::<Account, _>(&store, deposit(4, LEDGER_LIMIT + 1), at(31))
         .ready()
         .unwrap();
     let refusals = refusals.lock().unwrap();
@@ -1614,7 +1638,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), at(30))
         .ready()
         .expect("translated: the chain goes on");
     let handled = accepted(handled);
@@ -1700,7 +1724,7 @@ fn a_policys_refusal_answer_error_dead_letters_its_event() {
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let before = slice(&store, &cover("account", 1)).next_sequence;
     let failure = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), at(30))
         .ready();
     let failed = reported(failure, &reports, "unanswering-bookkeeping");
     assert_eq!(
@@ -1739,7 +1763,7 @@ fn a_policys_refusal_answer_error_dead_letters_its_event() {
     );
 
     kernel
-        .handle::<Account, _>(&store, deposit(4, 5), &at(31))
+        .handle::<Account, _>(&store, deposit(4, 5), at(31))
         .ready()
         .expect("the account's own command is taken");
     assert_eq!(
@@ -1769,7 +1793,7 @@ fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_its_next_event() {
     store.fail(failing(1, Fault::Unavailable));
     let handled = |id, cents, seconds| {
         let when = at(seconds);
-        let handled = kernel.handle::<Account, _>(&store, deposit(id, cents), &when);
+        let handled = kernel.handle::<Account, _>(&store, deposit(id, cents), when);
         accepted(handled.ready().expect("the call's own decision"))
     };
     handled(3, 25, 30);
@@ -1821,7 +1845,7 @@ fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
     // step lands and its answer is lost.
     store.fail(failing(1, Fault::LandsThenFails));
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, DEEP - 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, DEEP - 1), at(30))
         .ready();
     assert!(handled.is_ok(), "the call's own decision: {handled:?}");
     assert_eq!(pages(store.inner(), &ledger_cover()).len(), 1, "one hop");
@@ -1855,7 +1879,7 @@ fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
     store.fail(faults);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, DEEP - 1), &at(30))
+        .handle::<Account, _>(&store, deposit(3, DEEP - 1), at(30))
         .ready()
         .unwrap();
     assert!(matches!(accepted(handled), crate::Handled::Applied(_)));
@@ -1959,7 +1983,7 @@ fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready()
         .err()
@@ -2014,7 +2038,7 @@ fn a_policy_step_failing_once_lands_on_its_retry(error: crate::StoreError) {
     // The deposit's write, then the policy's step's.
     store.fail(failing(1, Fault::Error(error)));
     kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .unwrap();
     assert_eq!(
@@ -2100,7 +2124,7 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
         }),
     ));
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     assert!(
         matches!(
@@ -2141,7 +2165,7 @@ fn a_lost_race_whose_rollback_failed_is_still_run_again() {
         Fault::Error(crate::StoreError::conflict(cover("account", 1), 2, 3).then(rollback)),
     ));
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     assert!(
         matches!(
@@ -2183,7 +2207,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
         }),
     ));
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25).expecting(2), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25).expecting(2), at(30))
         .ready();
     assert!(
         matches!(
@@ -2317,7 +2341,7 @@ fn unchecked_refusal(answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>) -> R
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready()
         .expect("the policy's bug is the bus's report, not the call's answer");
@@ -2502,7 +2526,7 @@ fn a_policy_commands_the_stream_that_triggered_it() {
     let store = MemoryStore::new();
     let open = command(cover("account", 1), AccountCmd::Open.into_any());
     crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
-        .handle::<Account, _>(&store, open, &at(30))
+        .handle::<Account, _>(&store, open, at(30))
         .ready()
         .expect("answered");
     assert_eq!(crate::toys::letters(&store), []);
@@ -2530,7 +2554,7 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
     let store = MemoryStore::new();
     let open = command(cover("account", 1), AccountCmd::Open.into_any()).correlated(5);
     crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
-        .handle::<Account, _>(&store, open, &at(30))
+        .handle::<Account, _>(&store, open, at(30))
         .ready()
         .expect("delivered");
     assert_eq!(crate::toys::letters(&store), []);
@@ -2583,7 +2607,7 @@ fn a_fact_of_no_handlers_type() -> (angzarr_bus::Failed, MemoryStore) {
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.into_any()),
-        &at(30),
+        at(30),
     )
     .ready();
     (reported(failure, &reports, "unchecked"), store)
@@ -2653,7 +2677,7 @@ fn a_bad_fact_before_a_delivered_output_leaves_its_event_unhandled() {
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.into_any()),
-        &at(30),
+        at(30),
     )
     .ready();
     let failed = reported(failed, &reports, "unchecked");
@@ -2739,7 +2763,7 @@ fn a_destination_handlers_own_invalid_argument_is_not_the_senders() {
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready();
     let failed = reported(failure, &reports, "unchecked");
@@ -2832,7 +2856,7 @@ fn a_fact_rejected(code: &'static str) -> (MemoryStore, crate::Letter) {
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.into_any()),
-        &at(30),
+        at(30),
     )
     .ready();
     let failed = reported(failure, &reports, "unchecked");
@@ -2925,7 +2949,7 @@ fn a_policys_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.into_any()),
-        &at(30),
+        at(30),
     )
     .ready();
     let failed = reported(failure, &reports, "unchecked");
@@ -2962,7 +2986,7 @@ fn a_clients_fact_answered_with_a_status_is_answered_and_never_dead_lettered() {
     );
     let failure =
         Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()))
-            .record::<Ledger, _>(&store, fact, &at(30))
+            .record::<Ledger, _>(&store, fact, at(30))
             .ready()
             .err()
             .expect("its sender is answered");
@@ -3032,7 +3056,7 @@ fn why_compensated(translated: Translated) -> crate::v1::Diagnostic {
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready();
     let failed = reported(failure, &reports, "unchecked");
@@ -3146,7 +3170,7 @@ fn a_refusal_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.into_any()),
-        &at(30),
+        at(30),
     )
     .ready();
     let failed = reported(failure, &reports, "unchecked");
@@ -3182,7 +3206,7 @@ fn a_step_folds_its_stream_once() {
     let folds = |n: u128| {
         APPLIED.with(|applied| applied.set(0));
         let sampled = at(20);
-        let handled = kernel.handle::<Account, _>(&store, deposit(n, 1), &sampled);
+        let handled = kernel.handle::<Account, _>(&store, deposit(n, 1), sampled);
         handled.ready().unwrap();
         APPLIED.with(std::cell::Cell::get)
     };
@@ -3219,7 +3243,7 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let account = cover("account", 1);
     let held = position(&store, "unlucky", &account);
     let failed = kernel
-        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 13), at(30))
         .ready();
     let failed = reported(failed, &reports, "unlucky");
     assert_eq!(
@@ -3230,7 +3254,7 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     assert_eq!(position(&store, "unlucky", &account), held, "held");
 
     let _later = kernel
-        .handle::<Account, _>(&store, deposit(4, 5), &at(31))
+        .handle::<Account, _>(&store, deposit(4, 5), at(31))
         .ready();
     let now = position(&store, "unlucky", &account);
     assert!(
@@ -3260,7 +3284,7 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
     // The deposit's write, then the ledger's fails.
     store.fail(failing(1, Fault::Unavailable));
     let failed = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     let failed = reported(failed, &reports, "bookkeeping");
     assert_eq!(
@@ -3269,7 +3293,7 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
         "the store's failure: {failed:?}"
     );
     let _later = kernel
-        .handle::<Account, _>(&store, deposit(4, 5), &at(31))
+        .handle::<Account, _>(&store, deposit(4, 5), at(31))
         .ready();
     let book = crate::v1::EventBook {
         pages: pages(store.inner(), &ledger_cover()),
@@ -3315,13 +3339,13 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
             registry.declared_policy(Bookkeeping).unwrap();
             let registry = Arc::new(registry);
             Kernel::new(Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()))
-                .handle::<Account, _>(inner, deposit(4, 5), &at(31))
+                .handle::<Account, _>(inner, deposit(4, 5), at(31))
                 .ready()
                 .expect("the second command and its chain");
         });
     });
     kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .expect("the first command and its chain");
     assert!(store.ran(At::Position), "the second command ran mid-chain");
@@ -3352,7 +3376,7 @@ fn second_chain(inner: &MemoryStore) {
     crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone()).on_retryable(crate::toys::no_retries()),
     ))
-    .handle::<Account, _>(inner, deposit(4, 5), &at(31))
+    .handle::<Account, _>(inner, deposit(4, 5), at(31))
     .ready()
     .expect("the second command and its chain");
 }
@@ -3384,7 +3408,7 @@ fn a_mark_another_chain_covered_before_it_landed_does_not_fail_the_call() {
         armed.before_nth(At::Write, 2, second_chain);
     });
     let first = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready();
     assert!(store.ran(At::Write), "the second chain ran before the mark");
     if let Err(failure) = &first {
@@ -3477,7 +3501,7 @@ fn first_of_two_outputs_faults() -> MemoryStore {
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.into_any()),
-            &at(30),
+            at(30),
         )
         .ready();
     let failed = reported(failure, &reports, "unchecked");
@@ -3533,7 +3557,7 @@ fn an_output_that_fails_holds_its_event_and_the_rest_are_delivered() {
     // The command's write lands, the first ledger's fails.
     store.fail(failing(1, Fault::Unavailable));
     let failed = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready();
     assert!(failed.is_ok(), "the call's own decision: {failed:?}");
     assert_eq!(
@@ -3584,7 +3608,7 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     // output fails before writing; the second's write fails.
     store.fail(failing(1, Fault::Unavailable));
     let failure = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready();
     let failed = reported(failure, &reports, "two-ledgers");
     assert_eq!(
@@ -3636,7 +3660,7 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     // The command's write lands; the policy's letter's write fails.
     store.fail(failing(1, Fault::Unavailable));
     let failure = kernel
-        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 13), at(30))
         .ready();
     let failed = reported(failure, &reports, "unlucky");
     assert_eq!(

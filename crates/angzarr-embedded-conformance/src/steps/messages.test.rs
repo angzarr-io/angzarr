@@ -144,24 +144,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the call fails INVALID_ARGUMENT, naming the id, which tells it not to send the same again$",
-        |w, _| {
-            let answer = w.answer();
-            assert_eq!(
-                answer.status(),
-                Some(status("INVALID_ARGUMENT")),
-                "{answer:?}"
-            );
-            let reason = answer.reason().expect("a reason");
-            let id = match w.said.message {
-                Some(Input::Command(_)) => "no-command-id",
-                _ => "empty-external-id",
-            };
-            assert!(reason.ends_with(id), "{answer:?}");
-            done()
-        },
-    ),
-    then(
         r#"^business logic is not asked, and nothing is recorded on order "[\w-]+"$"#,
         |w, _| {
             assert_eq!(asked(w), 0, "business logic is not asked");
@@ -1426,14 +1408,14 @@ async fn both_answered(w: &mut Coordinator) {
     let copies = std::mem::take(&mut w.said.copies);
     marked(w, &copies[0]);
     let registry = Arc::new(w.registry());
-    let samples = [w.next_sample(), w.next_sample()];
+    let samples = [w.next_sample().0, w.next_sample().0];
     let store = Yielding::over(&w.store);
     let kernel = w.kernel(&registry);
     let [one, two] = [0, 1].map(|n| {
         let Input::Command(book) = copies[n].clone() else {
             panic!("a command: {:?}", copies[n]);
         };
-        kernel.kernel().handle_any(&store, book, &samples[n])
+        kernel.kernel().handle_any(&store, book, samples[n])
     });
     let both = async { tokio::join!(one, two) };
     let (one, two) = kernel.during(&store, both).await;
@@ -1577,6 +1559,14 @@ fn fails(w: &Coordinator, code: &str, reason: &str, naming: &str) {
 
 /// `answer`'s args, as `naming` says them.
 fn names_args(w: &Coordinator, answer: &Answered, naming: &str) {
+    if naming == "naming the id" {
+        let id = match w.said.message {
+            Some(Input::Command(_)) => "no-command-id",
+            _ => "empty-external-id",
+        };
+        let reason = answer.reason().expect("a reason");
+        return assert!(reason.ends_with(id), "{answer:?}");
+    }
     if naming.contains("the stream") {
         let cover = w.said.message.as_ref().and_then(Input::cover);
         let stream = crate::tests::streams::text(cover.expect("a cover"));

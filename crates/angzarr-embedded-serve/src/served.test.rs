@@ -2,7 +2,7 @@
 //! aggregate, `table` (a hand-written router `CommandHandlerService`), on a
 //! memory store.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use angzarr_coordinator::angzarr_coordinator_base::{Answer, Code};
 use angzarr_coordinator::{Commands, Exposure, Reach, Served};
@@ -11,7 +11,7 @@ use angzarr_embedded::angzarr_router::cpb::{CommandHandlerService, ProjectorServ
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::testing::{MemoryStore, Samples};
+use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover,
@@ -224,14 +224,6 @@ pub(crate) async fn app_on(store: MemoryStore, registry: Registry) -> Arc<TableA
     Arc::new(app)
 }
 
-/// `app` served, sampled from `Samples` at 1_700_000_000; the samples.
-pub(crate) fn served(app: Arc<TableApp>) -> (ServedApp<Arc<MemoryStore>>, Arc<Mutex<Samples>>) {
-    let samples = Arc::new(Mutex::new(Samples::starting_at(1_700_000_000)));
-    let taken = Arc::clone(&samples);
-    let served = ServedApp::new(app, move || taken.lock().unwrap().next_sample());
-    (served, samples)
-}
-
 pub(crate) fn cover(n: u8) -> Cover {
     Cover {
         aggregate: AGGREGATE.to_string(),
@@ -286,7 +278,7 @@ fn types(pages: &[EventPage]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_is_handled_by_the_app_accepted_or_refused() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
 
     let accepted = served.handle(command(1, SEAT)).await.expect("handled");
     let Answer::Accepted(answered) = accepted else {
@@ -311,7 +303,7 @@ async fn a_command_is_handled_by_the_app_accepted_or_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fact_is_recorded_by_the_app() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
     let answered = served.record(fact(3)).await.expect("recorded");
     assert_eq!(answered.delivery, DeliveryOutcome::Applied);
     let events = answered.events.expect("the stream's events");
@@ -328,7 +320,7 @@ async fn a_fact_is_recorded_by_the_app() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_edge_asks_the_apps_exposure_and_refuses_as_the_app_does() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
     assert_eq!(served.exposure(), app.exposure());
     assert_eq!(
         app.exposure(),
@@ -337,8 +329,7 @@ async fn the_edge_asks_the_apps_exposure_and_refuses_as_the_app_does() {
 
     let mut elsewhere = command(4, SEAT);
     elsewhere.cover.as_mut().unwrap().aggregate = "elsewhere".to_string();
-    let sampled = Samples::starting_at(0).next_sample();
-    let unknown = app.handle(elsewhere, &sampled).await.unwrap_err();
+    let unknown = app.handle(elsewhere).await.unwrap_err();
     assert_eq!(served.unknown_aggregate("elsewhere"), failed(&unknown));
 }
 
@@ -347,7 +338,7 @@ async fn the_edge_asks_the_apps_exposure_and_refuses_as_the_app_does() {
 /// addressed, empty.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_decision_with_no_events_answers_the_addressed_stream_empty() {
-    let (served, _) = served(table_app(MemoryStore::new()).await);
+    let served = ServedApp::new(table_app(MemoryStore::new()).await);
     let answered = served.handle(command(5, WAIT)).await.expect("handled");
     let Answer::Accepted(answered) = answered else {
         panic!("accepted: {answered:?}")
@@ -373,7 +364,7 @@ fn projectors(results: &[angzarr_embedded::v1::HandlerResult]) -> Vec<&str> {
 #[tokio::test(flavor = "multi_thread")]
 async fn handle_sync_answers_the_named_projectors_results() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
     let twice = vec![SUMMARY.to_string(), SUMMARY.to_string()];
 
     let answer = served.handle_sync(command(1, SEAT), twice.clone()).await;
@@ -400,7 +391,7 @@ async fn handle_sync_answers_the_named_projectors_results() {
 #[tokio::test(flavor = "multi_thread")]
 async fn record_sync_answers_the_named_projectors_results() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
     let synced = served
         .record_sync(fact(4), vec![SUMMARY.to_string()])
         .await

@@ -454,7 +454,7 @@ async fn a_restarted_reactor_runs_no_effect_for_what_it_handled() {
             store,
             &Arc::new(crate::toys::registry()),
             book,
-            &at(30),
+            at(30),
         )
         .unwrap();
     };
@@ -655,7 +655,7 @@ async fn a_trigger_handed_again_after_its_effect_is_verdicted_again() {
             inner,
             &Arc::new(crate::toys::registry()),
             book,
-            &at(10),
+            at(10),
         )
         .unwrap();
         // The step's one write, after the effect, is lost.
@@ -688,7 +688,7 @@ async fn an_output_sent_again_under_its_reaction_id_is_recorded_once() {
             &store,
             &Arc::new(crate::toys::registry()),
             book,
-            &at(10),
+            at(10),
         )
         .unwrap();
         // What the earlier delivery sent landed; its position did not move.
@@ -704,7 +704,7 @@ async fn an_output_sent_again_under_its_reaction_id_is_recorded_once() {
             &store,
             &Arc::new(crate::toys::registry()),
             sent,
-            &at(11),
+            at(11),
         )
         .unwrap();
     };
@@ -737,7 +737,7 @@ async fn an_idempotent_reactor_is_never_asked_and_runs_on_every_delivery() {
             inner,
             &Arc::new(crate::toys::registry()),
             book,
-            &at(10),
+            at(10),
         )
         .unwrap();
         store.fail([Fault::Unavailable]);
@@ -771,7 +771,7 @@ async fn a_refusal_is_verdicted_before_its_effect() {
             &store,
             &Arc::new(crate::toys::registry()),
             book,
-            &at(10),
+            at(10),
         )
         .unwrap();
     };
@@ -1035,7 +1035,7 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
         cover: of.stream.clone(),
         pages: vec![crate::v1::EventPage {
             meta: Some(crate::v1::EventMeta {
-                recorded_at: Some(at(7).now),
+                recorded_at: Some(at(7)),
                 ..Default::default()
             }),
             sequence: of.sequence,
@@ -1065,14 +1065,14 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
         assert_eq!(*ctx.key(), key);
         assert_eq!(*ctx.trigger(), of);
         assert_eq!(Some(ctx.source_root()), stream.root.as_ref());
-        assert_eq!(ctx.recorded_at(), at(7).now);
+        assert_eq!(ctx.recorded_at(), at(7));
     }
     assert_eq!(*Received::from(&trigger).any(), event);
     let refused = Refused::from(&refusal);
     assert_eq!(*refused.command_book(), command);
     assert_eq!(*refused.refusal_object(), event);
     assert_eq!(*refused.trigger(), of);
-    assert_eq!(refused.meta().recorded_at, Some(at(7).now));
+    assert_eq!(refused.meta().recorded_at, Some(at(7)));
     // An answer to a trigger that names nothing is nobody's panic.
     let empty = cpb::ReactorTrigger::default();
     assert_eq!(Received::from(&empty).type_url(), "");

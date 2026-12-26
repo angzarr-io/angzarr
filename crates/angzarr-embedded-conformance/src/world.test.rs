@@ -1120,16 +1120,14 @@ impl Coordinator {
     {
         let input = input.into();
         let registry = Arc::new(self.registry());
-        let mut sampled = self.samples.next_sample();
-        if let Some(now) = self.clock {
-            sampled.now = now;
-        }
+        let (next, _) = self.samples.next_sample();
+        let now = self.clock.unwrap_or(next);
         let kernel = self.kernel(&registry);
         let call = async {
             match input.clone() {
-                Input::Command(book) => kernel.handle_any(store, book, &sampled).await,
+                Input::Command(book) => kernel.handle_any(store, book, now).await,
                 Input::Fact(book) => {
-                    (kernel.record_any(store, book, &sampled).await).map(Answer::Accepted)
+                    (kernel.record_any(store, book, now).await).map(Answer::Accepted)
                 }
             }
         };
@@ -1148,13 +1146,13 @@ impl Coordinator {
             self.register_projectors(&mut registry);
         }
         let registry = Arc::new(registry);
-        let sampled = self.samples.next_sample();
+        let (now, _) = self.samples.next_sample();
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
         let call = async {
             match input.clone() {
                 Input::Command(book) => {
-                    let answer = kernel.handle_sync(&store, book, projectors, &sampled).await;
+                    let answer = kernel.handle_sync(&store, book, projectors, now).await;
                     answer.map(|answer| match answer {
                         Answer::Accepted(synced) => {
                             (Answer::Accepted(synced.handled), synced.results)
@@ -1162,7 +1160,7 @@ impl Coordinator {
                         Answer::Refused(refused) => (Answer::Refused(refused), Vec::new()),
                     })
                 }
-                Input::Fact(book) => (kernel.record_sync(&store, book, projectors, &sampled).await)
+                Input::Fact(book) => (kernel.record_sync(&store, book, projectors, now).await)
                     .map(|synced| (Answer::Accepted(synced.handled), synced.results)),
             }
         };
@@ -1248,9 +1246,8 @@ impl Coordinator {
         failed.last().cloned().expect("a failure the bus reported")
     }
 
-    /// The next sampled time and command id, as the kernel's every call
-    /// takes them.
-    pub(crate) fn next_sample(&mut self) -> angzarr_embedded::Sampled {
+    /// The next call's time, and an id for a command or a purge that has none.
+    pub(crate) fn next_sample(&mut self) -> (angzarr_embedded::Timestamp, Uuid) {
         self.samples.next_sample()
     }
 

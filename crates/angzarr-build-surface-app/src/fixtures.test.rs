@@ -21,7 +21,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, Letter, OnRetryable, Payload,
-    Registry, Rejected, Sampled, Stream, StreamRef, Time, Timestamp, Upcaster,
+    Registry, Rejected, Stream, StreamRef, Time, Timestamp, Upcaster,
 };
 
 use crate::adapters;
@@ -115,7 +115,7 @@ pub fn send(aggregate: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> 
     }
 }
 
-/// Execute `book` (command `n`, sampled at `n` seconds) on `stream`: the
+/// Execute `book` (command `n`, handled at `n` seconds) on `stream`: the
 /// events it committed, as the `Any`s they are stored as, or why it was
 /// refused.
 pub fn execute<D: Aggregate>(
@@ -124,11 +124,7 @@ pub fn execute<D: Aggregate>(
     n: u8,
     book: CommandBook,
 ) -> Result<Vec<Any>, Failure<Rejected>> {
-    let sampled = Sampled {
-        now: at(i64::from(n)),
-        command_id: Uuid::from_bytes([0x07; 16]),
-    };
-    let executed = block_on_ready(stream.execute(book, registry, &sampled));
+    let executed = block_on_ready(stream.execute(book, registry, now(n)));
     match executed? {
         Executed::Applied(events) => Ok(events
             .iter()
@@ -176,15 +172,12 @@ pub fn refusal(failure: Failure<Rejected>) -> WalletRefused {
 /// The store the kernel runs on in these tests: angzarr-ports' in memory.
 pub type Mem = MemoryStore;
 
-/// What a call sampled at `n` seconds samples.
-pub fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: at(i64::from(n)),
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    }
+/// When the call `n` is handled: at `n` seconds.
+pub fn now(n: u8) -> Timestamp {
+    at(i64::from(n))
 }
 
-/// Handle `book` (sampled at `n` seconds) through the kernel and `store`,
+/// Handle `book` (at `n` seconds) through the kernel and `store`,
 /// its handlers running, every reaction run before this returns, retrying
 /// nothing.
 pub fn handle<D: Aggregate>(
@@ -211,7 +204,7 @@ pub fn reported<D: Aggregate>(
         },
     )))
     .told(reports.told());
-    block_on_ready(kernel.handle::<D, _>(store, book, &sampled(n)))
+    block_on_ready(kernel.handle::<D, _>(store, book, now(n)))
 }
 
 /// Command `n`, `payload`, to the `D` stream at `root`, handled as

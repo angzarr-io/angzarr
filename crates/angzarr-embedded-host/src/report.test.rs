@@ -12,7 +12,7 @@ use angzarr_ports::memory::MemoryStore;
 use super::Report;
 use crate::counted::Logging;
 use crate::described::{Described as _, Named};
-use crate::seating::{registry, sampled, send, Broken, BROKEN};
+use crate::seating::{registry, send, Broken, BROKEN};
 use crate::stores::tests::Opening;
 use crate::App;
 
@@ -37,8 +37,7 @@ async fn an_event_a_handler_failed_is_logged_with_no_report_callback() {
         .start()
         .await
         .expect("the App starts");
-    let at = sampled(1);
-    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    let call = app.handle(send("table", 1, "test.table.v1.Seat"));
     call.await.expect("the call's own decision stands");
     app.quiet().await;
 
@@ -81,8 +80,7 @@ async fn a_suspended_handler_is_told_and_logged_once_and_resumed_through_the_app
     .await
     .expect("the App starts");
     for n in [1, 2] {
-        let at = sampled(n);
-        let call = app.handle(send("table", n, "test.table.v1.Seat"), &at);
+        let call = app.handle(send("table", n, "test.table.v1.Seat"));
         call.await.expect("the call's own decision stands");
         app.quiet().await;
     }
@@ -128,8 +126,8 @@ async fn the_alert_of_a_suspended_handler_names_the_store_it_is_suspended_in() {
     .expect("the App starts");
     let of = |tenant: &str| (format!("tenant {tenant}"), BROKEN.to_string());
     for tenant in ["a", "b"] {
-        let (key, at) = (tenant.to_string(), sampled(1));
-        let call = app.handle_in(&key, send("table", 1, "test.table.v1.Seat"), &at);
+        let key = tenant.to_string();
+        let call = app.handle_in(&key, send("table", 1, "test.table.v1.Seat"));
         call.await.expect("the call's own decision stands");
         app.quiet().await;
     }

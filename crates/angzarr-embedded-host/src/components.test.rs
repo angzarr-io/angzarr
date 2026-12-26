@@ -29,8 +29,8 @@ use angzarr_embedded::v1::{
     Uuid,
 };
 use angzarr_embedded::{
-    Any, DeadLetterStore, EventStore, Failure, Kernel, Letter, OnRetryable, Registry, Sampled,
-    StreamRef, Timestamp, UpcasterReadiness,
+    Any, DeadLetterStore, EventStore, Failure, Kernel, Letter, OnRetryable, Registry, StreamRef,
+    Timestamp, UpcasterReadiness,
 };
 use angzarr_ports::memory::MemoryStore;
 use coded_diagnostic::Diagnostic;
@@ -79,13 +79,10 @@ fn send(aggregate: &str, n: u8, payload: Any) -> CommandBook {
     }
 }
 
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x60 | n; 16]),
+fn sampled(n: u8) -> Timestamp {
+    Timestamp {
+        seconds: i64::from(n),
+        nanos: 0,
     }
 }
 
@@ -354,7 +351,7 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
     block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.Seat")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
 
@@ -393,7 +390,7 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatBig")),
-        &sampled(1),
+        sampled(1),
     ));
 
     assert!(
@@ -502,7 +499,7 @@ fn a_remote_projector_receives_its_sources_committed_events() {
     block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.Seat")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
 
@@ -527,7 +524,7 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatBreak")),
-        &sampled(1),
+        sampled(1),
     ));
 
     assert_eq!(
@@ -573,7 +570,7 @@ fn a_remote_projectors_business_status_is_its_bug() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatRefuse")),
-        &sampled(1),
+        sampled(1),
     ));
 
     assert_eq!(
@@ -613,7 +610,7 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatDown")),
-        &sampled(1),
+        sampled(1),
     ));
 
     assert_eq!(
@@ -733,7 +730,7 @@ fn a_remote_projectors_retryable_status_is_retried() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatFlaky")),
-        &sampled(1),
+        sampled(1),
     ));
 
     let line = "handle /test.table.v1.SeatedFlaky".to_string();
@@ -760,7 +757,7 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 2, any("/test.table.v1.SeatStale")),
-        &sampled(2),
+        sampled(2),
     ));
 
     let line = "handle /test.table.v1.SeatedStale".to_string();
@@ -856,7 +853,7 @@ fn a_remote_upcaster_upcasts_its_aggregates_inputs_before_dispatch() {
     block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Sit")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
     assert_eq!(
@@ -878,7 +875,7 @@ fn a_remote_upcaster_that_is_down_is_retryable() {
     let failure = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Die")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect_err("not delivered");
     assert!(
@@ -918,7 +915,7 @@ fn a_remote_upcasters_failing_rule_is_a_bug() {
     let failure = block_on(Kernel::new(Settings::new(registry.clone())).handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Bad")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect_err("not delivered");
     let Failure::Kernel(angzarr_embedded::KernelError::Upcast {
@@ -1007,7 +1004,7 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
         block_on(kernel.handle_any(
             &store,
             send("table", n, any("/test.table.v0.Sit")),
-            &sampled(n),
+            sampled(n),
         ))
         .err()
     };
@@ -1083,7 +1080,7 @@ fn a_sidecar_whose_rules_end_in_no_type_of_its_aggregate_is_refused() {
     let failure = block_on(Kernel::new(Settings::new(registry.clone())).handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Sit")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect_err("not delivered");
     assert!(not_serving(&failure), "{failure:?}");
@@ -1126,7 +1123,7 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
         let refused = block_on(kernel.handle_any(
             &store,
             send("table", 1, any("/test.table.v0.Sit")),
-            &sampled(1),
+            sampled(1),
         ))
         .expect_err("not delivered");
         assert!(not_serving(&refused), "{status}: {refused:?}");

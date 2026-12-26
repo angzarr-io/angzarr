@@ -41,7 +41,6 @@ fn write_begun(w: &mut Coordinator) {
     // The one row whose caller has a deadline, which the server that he calls
     // keeps.
     let served = (w.row["cut"] == DEADLINE).then(|| w.client("order", "AddItem"));
-    let sampled = w.sampled_now();
     let logged = w.logged.clone();
     let running = w.started();
     let (reached, begun) = mpsc::channel();
@@ -61,7 +60,7 @@ fn write_begun(w: &mut Coordinator) {
             })
         }
         (_, input) => {
-            let call = called(Arc::clone(&running.app), input, sampled);
+            let call = called(Arc::clone(&running.app), input);
             running.begin(async move { Answered::of(&logged.during(call).await) })
         }
     };

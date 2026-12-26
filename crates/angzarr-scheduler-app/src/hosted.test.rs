@@ -68,8 +68,9 @@ async fn an_alarm_outlives_a_stop_in_the_event_stores_file() {
         seconds: 900,
         nanos: 0,
     };
-    let place = CommandBook::command(order.clone(), pack_message(PlaceOrder { pay_by }));
-    app.handle(place, &app.sample()).await.expect("placed");
+    let place = CommandBook::command(order.clone(), pack_message(PlaceOrder { pay_by }))
+        .with_id(Uuid::from_bytes([1; 16]));
+    app.handle(place).await.expect("placed");
     app.quiet().await;
     app.shutdown(Duration::ZERO).await;
     drop(app);
@@ -96,7 +97,7 @@ async fn an_alarm_outlives_a_stop_in_the_event_stores_file() {
         ..FactOrigin::default()
     };
     let due = ReferenceBook::fact(scheduler, pack_message(due), origin);
-    app.record(due, &app.sample()).await.expect("recorded");
+    app.record(due).await.expect("recorded");
     app.quiet().await;
     let pages = app.events(&order).await.expect("the order reads");
     let last = pages.last().and_then(page_event).expect("an event");

@@ -22,7 +22,6 @@ use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_store_sqlite::SqliteStore;
 
 use super::tests::fixtures::{any, book, cover, decided, descriptor, no_facts, MET, VERSION};
-use super::tests::sampled;
 use super::{App, AppBuilder};
 use crate::clock::ManualClock;
 use crate::counted::Living;
@@ -141,7 +140,7 @@ where
     R: Stores<Key = ()> + 'static,
 {
     let app = Arc::clone(app);
-    tokio::spawn(async move { app.handle(book, &sampled(1)).await })
+    tokio::spawn(async move { app.handle(book).await })
 }
 
 /// The reason that `answered` failed for, which may pass, and the component it
@@ -198,7 +197,7 @@ async fn a_call_beyond_the_room_is_turned_away_at_once() {
     let first = sent(&app, order(1));
     gate.came(1);
     let another = book("order", 2, 2, MEET);
-    let busy = app.handle(another.clone(), &sampled(1)).await;
+    let busy = app.handle(another.clone()).await;
     assert_eq!(turned_away(busy), turned(BUSY, "order"));
     let deleted = DeleteStreamRequest {
         stream: Some(cover("order", 2)),
@@ -206,10 +205,10 @@ async fn a_call_beyond_the_room_is_turned_away_at_once() {
     };
     let deleted = app.delete_stream(&(), &deleted).await.expect_err("no room");
     assert_eq!(deleted.key, BUSY);
-    applied(app.handle(book("payment", 1, 3, MEET), &sampled(1)).await);
+    applied(app.handle(book("payment", 1, 3, MEET)).await);
     gate.let_go(usize::MAX);
     applied(first.await.unwrap());
-    applied(app.handle(another, &sampled(1)).await);
+    applied(app.handle(another).await);
 }
 
 /// Why (C-1120, C-0786; the owner's ruling Q16): a stop loses no call that was
@@ -225,14 +224,14 @@ async fn a_stop_serves_the_calls_under_way_and_takes_no_later_one() {
     gate.came(1);
     let mut stop = Box::pin(app.shutdown(seconds(10)));
     assert!(goes_on(&mut stop).await);
-    let later = app.handle(order(2), &sampled(1)).await;
+    let later = app.handle(order(2)).await;
     assert_eq!(turned_away(later), turned(STOPPED, "order"));
     gate.let_go(usize::MAX);
     applied(first.await.unwrap());
     stop.await;
     assert_eq!(clock.elapsed(), Duration::ZERO);
     gate.came(1);
-    let after = app.handle(order(2), &sampled(1)).await;
+    let after = app.handle(order(2)).await;
     assert_eq!(turned_away(after), turned(STOPPED, "order"));
 }
 
@@ -265,7 +264,7 @@ async fn a_call_that_outlasts_the_stop_is_cut_off_and_can_be_sent_again() {
         let app = over(Arc::clone(&store), gated(&[("order", &open())]), &clock);
         let app = app.start().await.expect("it starts again");
         assert_eq!(events(&app, &cover("order", 1)).await, 0);
-        applied(app.handle(order(1), &sampled(1)).await);
+        applied(app.handle(order(1)).await);
         assert_eq!(events(&app, &cover("order", 1)).await, 1);
     }
 }
@@ -281,8 +280,8 @@ async fn a_stop_closes_the_stores_while_a_call_is_held() {
     let app = Arc::new(app.start().await.expect("the app starts"));
     let held = Arc::clone(&app);
     let held = tokio::spawn(async move {
-        let (key, sampled) = ("a".to_string(), sampled(1));
-        turned_away(held.handle_in(&key, order(1), &sampled).await)
+        let key = "a".to_string();
+        turned_away(held.handle_in(&key, order(1)).await)
     });
     gate.came(1);
     app.shutdown(Duration::ZERO).await;
@@ -317,11 +316,11 @@ async fn while_an_application_stops_its_components_still_reach_each_other() {
     let store = Arc::new(MemoryStore::new());
     let app = over(Arc::clone(&store), registry, &clock);
     let app = Arc::new(app.start().await.expect("the app starts"));
-    applied(app.handle(order(1), &sampled(1)).await);
+    applied(app.handle(order(1)).await);
     gate.came(1);
     let mut stop = Box::pin(app.shutdown(seconds(10)));
     assert!(goes_on(&mut stop).await);
-    let client = app.handle(book("inventory", 7, 2, MEET), &sampled(1)).await;
+    let client = app.handle(book("inventory", 7, 2, MEET)).await;
     assert_eq!(turned_away(client), turned(STOPPED, "inventory"));
     gate.let_go(usize::MAX);
     stop.await;
@@ -408,7 +407,7 @@ async fn a_write_that_has_begun_is_finished_though_its_caller_leaves() {
     // Once its place is free it has ended.
     app.door.until(|inside| inside.calls.is_empty()).await;
     assert_eq!(events(&app, &cover("order", 1)).await, 1);
-    match app.handle(order(1), &sampled(1)).await {
+    match app.handle(order(1)).await {
         Ok(Answer::Accepted(Handled::Duplicate(found))) => assert_eq!(found.pages.len(), 1),
         other => panic!("{:?}", other.map(drop)),
     }
