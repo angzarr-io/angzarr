@@ -387,6 +387,9 @@ async fn a_store_whose_tables_were_changed_is_refused_and_left_as_it_was() {
         "DROP TABLE positions",
         "DROP INDEX events_by_time",
         "DROP TRIGGER events_wire_newest",
+        "DROP TRIGGER events_run_on; \
+         CREATE TRIGGER events_run_on BEFORE INSERT ON events BEGIN SELECT 1; END",
+        "DROP INDEX events_by_time; CREATE INDEX events_by_time ON events (recorded_at)",
     ];
     for change in changes {
         for current in [true, false] {
@@ -396,7 +399,7 @@ async fn a_store_whose_tables_were_changed_is_refused_and_left_as_it_was() {
                 open(&db).await.unwrap().close().await.unwrap();
             }
             let mut conn = raw(&db).await;
-            sqlx::query(change).execute(&mut conn).await.unwrap();
+            sqlx::raw_sql(change).execute(&mut conn).await.unwrap();
             let before = crate::probe::ledger(&mut conn).await.unwrap();
             let read = to_read(&real(), &db, &settings).await;
             for refused in [to_write(&db, &settings).await.map(drop), read.map(drop)] {
@@ -414,6 +417,40 @@ async fn a_store_whose_tables_were_changed_is_refused_and_left_as_it_was() {
     open(&db).await.unwrap().close().await.unwrap();
     let mut conn = raw(&db).await;
     let own = "CREATE TABLE summaries (id INTEGER); CREATE INDEX of_mine ON summaries (id)";
+    sqlx::raw_sql(own).execute(&mut conn).await.unwrap();
+    open(&db).await.unwrap().close().await.unwrap();
+}
+
+/// Why: what a host keeps beside angzarr's tables is the host's, and nothing of
+/// it is asked for: a virtual table whose module only the host's own
+/// connections load would have every open told to try again, for ever.
+#[tokio::test]
+async fn a_hosts_table_that_only_the_host_can_read_keeps_no_store_shut() {
+    let db = database();
+    open(&db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&db).await;
+    let own = "PRAGMA writable_schema = ON; \
+               INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES \
+               ('table', 'mine', 'mine', 0, 'CREATE VIRTUAL TABLE mine USING of_the_host(x)'); \
+               PRAGMA writable_schema = OFF";
+    sqlx::raw_sql(own).execute(&mut conn).await.unwrap();
+    drop(conn);
+    let store = open(&db).await.unwrap();
+    store.close().await.unwrap();
+}
+
+/// Why: SQLite keeps an index's and a trigger's text as it was given, and an
+/// open holds each to it, so nothing that a host does to its own file may
+/// change it: a vacuum, a table of its own renamed, a column of it dropped.
+#[tokio::test]
+async fn a_store_opens_whatever_its_host_does_beside_it() {
+    let db = database();
+    of_an_earlier_release(&db, &[old_page(0).encode_to_vec()], true).await;
+    open(&db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&db).await;
+    let own = "CREATE TABLE mine (id INTEGER, note TEXT); ALTER TABLE mine RENAME TO notes; \
+               ALTER TABLE notes RENAME COLUMN note TO said; ALTER TABLE notes DROP COLUMN said; \
+               ANALYZE; VACUUM";
     sqlx::raw_sql(own).execute(&mut conn).await.unwrap();
     open(&db).await.unwrap().close().await.unwrap();
 }
