@@ -14,3 +14,4 @@ probe-refused = the probe's command to component "{ $component }" was refused ({
 config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_err_txt })
 store = the store could not be opened: { $cause }
 wedged-write-factor-too-small = { $key_path } is { $factor }: the wedge bound is at least { $least } lock waits
+put-back-after-zero = dead letters cannot be put back after no time at all: the age to put one back at is above zero

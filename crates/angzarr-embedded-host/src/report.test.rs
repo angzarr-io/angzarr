@@ -127,9 +127,13 @@ async fn the_alert_of_a_suspended_handler_names_the_store_it_is_suspended_in() {
     let of = |tenant: &str| (format!("tenant {tenant}"), BROKEN.to_string());
     for tenant in ["a", "b"] {
         let key = tenant.to_string();
+        let before = app.component_readiness(&key, BROKEN).await;
+        assert_eq!(before.expect("read").suspensions, [], "nor by the other's");
         let call = app.handle_in(&key, send("table", 1, "test.table.v1.Seat"));
         call.await.expect("the call's own decision stands");
         app.quiet().await;
+        let after = app.component_readiness(&key, BROKEN).await;
+        assert_eq!(after.expect("read").suspensions.len(), 1);
     }
     assert_eq!(*told.lock().unwrap(), [of("a"), of("b")]);
     let lines = logged.of(angzarr_embedded::log::BUS);

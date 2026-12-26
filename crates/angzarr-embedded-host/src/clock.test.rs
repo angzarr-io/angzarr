@@ -63,6 +63,15 @@ impl ManualClock {
         *self.now.borrow()
     }
 
+    /// When each that sleeps past now wakes, the first first.
+    pub(crate) fn wakes(&self) -> Vec<Duration> {
+        let now = self.elapsed();
+        let ends = self.lock().iter().map(|(_, end)| *end).collect::<Vec<_>>();
+        let mut wakes: Vec<_> = ends.into_iter().filter(|end| *end > now).collect();
+        wakes.sort();
+        wakes
+    }
+
     /// Sets what the clock reads to `ahead` of what has passed on it: forward,
     /// or, less than before, back.
     pub(crate) fn set_ahead(&self, ahead: Duration) {

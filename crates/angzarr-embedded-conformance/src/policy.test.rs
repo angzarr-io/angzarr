@@ -84,6 +84,8 @@ pub(crate) enum Translation {
     Nothing,
     /// It fails so.
     Fails(CodedError),
+    /// It never answers; told once it was asked.
+    Never(Arc<tokio::sync::Notify>),
 }
 
 /// A policy's script, and what it was handed.
@@ -217,7 +219,7 @@ impl Script {
                 ));
             }
             Some(Translation::Fails(error)) => return Err(error.clone()),
-            Some(Translation::Nothing) => None,
+            Some(Translation::Nothing | Translation::Never(_)) => None,
             Some(Translation::Empty) => Some(Any::default()),
             // A fact of the trigger's own aggregate.
             Some(Translation::Fact(name)) => {
@@ -338,6 +340,16 @@ impl Policy {
         }
         Ok(outputs)
     }
+
+    /// What its callback answers `refused` with.
+    async fn refused(&self, refused: &RefusedCommand) -> Result<HandleRefusalResponse, CodedError> {
+        let translation = locked(&self.script).translation.clone();
+        if let Some(Translation::Never(asked)) = translation {
+            asked.notify_one();
+            std::future::pending::<()>().await;
+        }
+        locked(&self.script).refused(refused)
+    }
 }
 
 impl PolicyService for Policy {
@@ -358,7 +370,7 @@ impl PolicyService for Policy {
         request: &'a RefusedCommand,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleRefusalResponse, CodedError>> {
-        Box::pin(async move { locked(&self.script).refused(request) })
+        Box::pin(self.refused(request))
     }
 }
 
@@ -415,7 +427,7 @@ impl ReactorService for Policy {
     ) -> BoxFuture<'a, Result<HandleRefusalResponse, CodedError>> {
         Box::pin(async move {
             let refusal = request.refusal.clone().unwrap_or_default();
-            locked(&self.script).refused(&refusal)
+            self.refused(&refusal).await
         })
     }
 }

@@ -401,6 +401,8 @@ pub(crate) enum Seen {
 pub(crate) struct Ledger {
     disk: Arc<Disk>,
     books: Mutex<Vec<(Cover, Vec<u64>)>>,
+    /// Beside each book, whether its first event may have been handed before.
+    again: Mutex<Vec<(Cover, bool)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
     seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
@@ -427,6 +429,7 @@ impl Ledger {
         Ledger {
             disk,
             books: Mutex::default(),
+            again: Mutex::default(),
             held: Mutex::default(),
             seen: Mutex::default(),
             script: Mutex::default(),
@@ -481,6 +484,14 @@ impl Ledger {
         let books = self.books().into_iter();
         let of = books.filter(|(stream, _)| *stream == ledger(root));
         of.map(|(_, book)| book).collect()
+    }
+
+    /// Of each of those of the ledger of `root`, whether its first event may have
+    /// been handed before.
+    pub(crate) fn again_on(&self, root: u8) -> Vec<bool> {
+        let again = locked(&self.again);
+        let of = again.iter().filter(|(stream, _)| *stream == ledger(root));
+        of.map(|(_, again)| *again).collect()
     }
 
     /// Each time it was told that a stream is held, in order: where it stood,
@@ -585,6 +596,7 @@ impl Ledger {
             first: &failed,
             latest: &failed,
             counts: None,
+            passes: false,
         };
         // Below it a purge may have left a gap.
         let Some(mark) = book.mark(position) else {
@@ -654,6 +666,7 @@ impl Handler for Ledger {
             let stream = book.stream.cover().clone();
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
             locked(&self.books).push((stream.clone(), sequences.collect()));
+            locked(&self.again).push((stream.clone(), book.may_be_again()));
             let first = book.pages[0].plain_sequence();
             self.sees(&stream, Seen::Tries(first));
             let how = self.comes_to(&book).await;

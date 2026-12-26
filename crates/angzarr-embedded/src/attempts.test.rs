@@ -19,6 +19,7 @@ fn failed(times: u32, first: &str, latest: &str) -> Ended {
         latest: failure(latest),
         error: KernelError::Router(CodedError::new(Code::Internal, latest, [])),
         counts: false,
+        passes: false,
     }))
 }
 
@@ -55,6 +56,29 @@ fn one_message_that_fails_for_good_is_enough_to_count() {
             panic!("failed");
         };
         assert_eq!(both.counts, want, "{one} and {other}");
+    }
+}
+
+/// Why (BUS-STUCK-005, C-1547): a dead letter is put back by its age only where a
+/// wait can mend it. One message that failed for good would fail again however
+/// often the event is given, whichever of the two was sent last.
+#[test]
+fn an_event_can_pass_only_if_each_of_its_messages_can() {
+    let passing = |passes| {
+        let Ended::Failed(tried) = failed(1, "a", "a") else {
+            panic!("failed");
+        };
+        Ended::Failed(Box::new(Tried { passes, ..*tried }))
+    };
+    for (one, other, want) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let Ended::Failed(both) = passing(one).and(passing(other)) else {
+            panic!("failed");
+        };
+        assert_eq!(both.passes, want, "{one} and {other}");
     }
 }
 

@@ -121,6 +121,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(r"^every answer is the same$", |w, _| {
+        if let Some(first) = w.stands.first() {
+            assert_eq!(w.stands.len(), 8);
+            let suspended =
+                |stands: &angzarr_embedded::v1::ComponentReadiness| stands.suspensions.len() == 1;
+            assert!(first.as_ref().is_ok_and(suspended), "{first:?}");
+            assert!(w.stands.iter().all(|one| one == first), "{:?}", w.stands);
+            return done();
+        }
         let every = &w.dlq.every;
         assert_eq!(every.len(), 8);
         assert_eq!(every[0].len(), 3, "each letter");
@@ -493,7 +501,7 @@ fn told(w: &Coordinator) -> Vec<Outcome> {
 
 // ------------------------------------------------------- a handler that breaks
 
-fn suspends_after(w: &mut Coordinator, streams: u32) {
+pub(crate) fn suspends_after(w: &mut Coordinator, streams: u32) {
     w.suspend_after = NonZeroU32::new(streams);
 }
 
@@ -535,7 +543,7 @@ async fn stops_at(w: &mut Coordinator, numbers: std::ops::RangeInclusive<u32>) {
 }
 
 /// The projector `name`, suspended by the last of the `orders` it stopped at.
-async fn suspended_by(w: &mut Coordinator, name: &str, orders: u32) {
+pub(crate) async fn suspended_by(w: &mut Coordinator, name: &str, orders: u32) {
     run_inline(w, name, "order");
     breaks(w, name, PLACED, Broken::Fails(internal(FAULT)));
     stops_at(w, 1..=orders).await;

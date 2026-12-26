@@ -191,7 +191,9 @@ was tried. Those of one stream, here and in the list, are the dead letters of it
 
 **Put back by age** (BUS-STUCK-005). A platform may set an age; none is set at first. The dead letter of a transient whose
 last failure is that old is then put back by itself, again and again until it is handled. That of a permanent
-failure never is. The bus looks for such dead letters from time to time, on the platform's clock.
+failure never is. The bus knows when the oldest is due and waits for that, on the platform's clock; it looks at no fixed
+pace. What came due while the application was down is put back as its store opens. Several that are due together come one after the
+other.
 
 **Two measurements** *(planned)* for each handler: how many dead letters it has, and how old the oldest is (Management).
 

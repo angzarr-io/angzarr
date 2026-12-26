@@ -106,6 +106,25 @@ async fn a_process_that_dies_before_its_answer_loses_nothing_and_repeats_nothing
     }
 }
 
+/// Why (ruling 528, C-2252): what a handler did for an event that a crash cut off
+/// is looked for in the store only where the event may be one handed before, so
+/// a message sent again must say so, and one that comes for the first time must
+/// not: that would be a read for each event.
+#[tokio::test]
+async fn an_event_whose_message_is_sent_again_says_that_it_may_be_again() {
+    let world = World::new(impatient()).await;
+    let (process, _attached) = world.attached(HELD).await;
+    let _gate = world.waits_on(1);
+    world.write(1, 1).await;
+    let first = world.until(|seen| !seen.again.is_empty()).await;
+    assert_eq!(first.again, [false], "it came");
+    process.dies().await;
+
+    let (_process, _attached) = world.attached(HELD).await;
+    let seen = world.until(|seen| seen.done(1) == [1]).await;
+    assert_eq!(seen.again, [false, true], "it was read");
+}
+
 /// Why: B2. The server stops sending once a window's worth of messages is
 /// unanswered, for every stream. A root whose event fails for an hour, with
 /// more events than the window has, must not stop another's: its messages are

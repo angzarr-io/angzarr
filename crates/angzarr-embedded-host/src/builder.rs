@@ -9,13 +9,14 @@ use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
-    Backoff, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings, SnapshotPolicy, Spawn,
-    StateCache, WriteWatches,
+    Backoff, DeadLetterStore, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings,
+    SnapshotPolicy, Spawn, StateCache, WriteWatches,
 };
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition};
 use coded_diagnostic::Report;
 
 use crate::app::App;
+use crate::by_age::PutBackAfter;
 use crate::door::Door;
 use crate::error::HostError;
 use crate::host::Host;
@@ -58,6 +59,9 @@ pub struct AppBuilder<R: Stores> {
     pub(crate) components_within: BTreeMap<String, Option<Duration>>,
     /// Where what is recorded is published ([`AppBuilder::publish_to`]).
     pub(crate) publish: Option<Arc<dyn Publishes>>,
+    /// The age that dead letters are put back at
+    /// ([`AppBuilder::put_back_after`]).
+    pub(crate) put_back_after: Option<PutBackAfter<R::Store>>,
     /// How many calls each aggregate has room for
     /// ([`AppBuilder::calls_at_once`]).
     pub(crate) room: NonZeroUsize,
@@ -185,6 +189,34 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// Puts each dead letter back by itself once its latest failure is `age` old
+    /// (BUS-STUCK-005), as an operator does ([`App::put_back`]), again and again
+    /// until its event is handled; that of a permanent failure never. Off until
+    /// given; an age of zero is refused at start
+    /// ([`HostError::Register`]).
+    ///
+    /// It takes one task for each open store, on the host's spawner, which sleeps
+    /// on the host's time until the first is due. A dead letter that came due while
+    /// the application was down is put back as its store opens, and those due
+    /// together one after the other: after a long outage they are many. One kept
+    /// by a build that did not say yet whether its failure can pass counts as
+    /// permanent. Setting the computer's clock loses none: it may have one put back
+    /// early, or, set back, at most one age late.
+    ///
+    /// One after the other means that one whose handler, or the target of its
+    /// handler's command, hangs holds up every other dead letter of that store, other
+    /// handlers' too: for as long as the handler's limit is
+    /// ([`AppBuilder::logic_within`], [`AppBuilder::component_within`]), again at each
+    /// age, and as many times over as there are such dead letters. Without a limit
+    /// it holds them up for good.
+    pub fn put_back_after(mut self, age: Duration) -> AppBuilder<R>
+    where
+        R::Store: DeadLetterStore,
+    {
+        self.put_back_after = Some(PutBackAfter::new(age));
+        self
+    }
+
     /// Whether the application's business code (an aggregate's decide, a
     /// policy) may block its thread: true until told otherwise. While it
     /// may, each poll of a call on a multi-threaded runtime hands the
@@ -247,9 +279,10 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`App::catch_up`]).
     ///
     /// A limit for a component that is not there
-    /// ([`AppBuilder::component_within`]), and a handler that cannot be fed (one with no aggregate to handle, or of
+    /// ([`AppBuilder::component_within`]), an age of zero
+    /// ([`AppBuilder::put_back_after`]), and a handler that cannot be fed (one with no aggregate to handle, or of
     /// another application's, or a policy or reactor of one that is nowhere)
-    /// fails the start with its [`Misconfigured`]
+    /// fails the start with why, a handler's a [`Misconfigured`]
     /// ([`HostError::Register`]): no application runs with half its
     /// components, the host's children stopped and its stores closed again
     /// first ([`App::shutdown`]).
@@ -295,21 +328,16 @@ impl<R: Stores> AppBuilder<R> {
                 may_block: self.may_block,
             },
             stores: self.stores,
+            put_back_after: self.put_back_after,
             exposure: self.exposure,
             opened: Mutex::new(Vec::new()),
             door,
             stopping: Default::default(),
             closed: Default::default(),
         };
-        let admitted = match unknown {
-            Some(component) => Err(Misconfigured::UnknownComponent { component }),
-            None => EventHandlers::admitted(app.registry()),
-        };
-        if let Err(refused) = admitted {
+        if let Err(cause) = app.admitted(unknown) {
             app.shutdown(Duration::ZERO).await;
-            return Err(HostError::Register {
-                cause: Report::of(&refused),
-            });
+            return Err(HostError::Register { cause });
         }
         if let Err(cause) = app.opened_at_start().await {
             app.shutdown(Duration::ZERO).await;
@@ -355,5 +383,20 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`App::runtime_conditions`]).
     pub fn runtime_conditions(&self) -> RuntimeConditions {
         self.conditions.clone()
+    }
+}
+
+impl<R: Stores> App<R> {
+    /// Whether it can run as it was built, `unknown` a component given a limit that
+    /// is not there; else why not.
+    fn admitted(&self, unknown: Option<String>) -> Result<(), Report> {
+        if let Some(component) = unknown {
+            let refused = Misconfigured::UnknownComponent { component };
+            return Err(Report::of(&refused));
+        }
+        if let Some(after) = &self.put_back_after {
+            after.admitted().map_err(|refused| Report::of(&refused))?;
+        }
+        EventHandlers::admitted(self.registry()).map_err(|refused| Report::of(&refused))
     }
 }

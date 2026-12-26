@@ -18,10 +18,11 @@
 //! tested whenever it refuses writes ([`recovering`]; decision 14.200):
 //! UNWRITABLE clears, and the handlers go on, with no call made to the App.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{self, StopHandle};
+use angzarr_embedded::angzarr_bus::{self, Stop, StopHandle};
 use angzarr_embedded::{Backoff, EventStore, Observed, Spawn, Time, WriteWatch};
 
 use crate::spawn::{spawned, Joined};
@@ -41,14 +42,9 @@ pub(crate) fn start(
     bound: Duration,
     spawn: &dyn Spawn,
 ) -> Watching {
-    let (stop, stopped) = angzarr_bus::stop();
-    let task = spawned(spawn, async move {
+    Watching::begun(spawn, |stopped| async move {
         watch.watch(&*time, bound, stopped.fired()).await;
-    });
-    Watching {
-        stop,
-        task: Some(task),
-    }
+    })
 }
 
 /// `store`'s medium tested whenever it refuses writes
@@ -63,17 +59,23 @@ pub(crate) fn recovering<S>(
 where
     S: EventStore + Send + Sync + 'static,
 {
-    let (stop, stopped) = angzarr_bus::stop();
-    let task = spawned(spawn, async move {
+    Watching::begun(spawn, |stopped| async move {
         store.recover(&*time, backoff, stopped.fired()).await;
-    });
-    Watching {
-        stop,
-        task: Some(task),
-    }
+    })
 }
 
 impl Watching {
+    /// `work`, which ends once it is stopped, on a task handed to `spawn`, the
+    /// host's spawner.
+    pub(crate) fn begun<W>(spawn: &dyn Spawn, work: impl FnOnce(Stop) -> W) -> Watching
+    where
+        W: Future<Output = ()> + Send + 'static,
+    {
+        let (stop, stopped) = angzarr_bus::stop();
+        let task = Some(spawned(spawn, work(stopped)));
+        Watching { stop, task }
+    }
+
     /// Told to stop, and its task awaited: by the next who asks, where one is
     /// dropped at it.
     pub(crate) async fn stopped(&mut self) {

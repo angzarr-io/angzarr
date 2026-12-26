@@ -101,11 +101,10 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
-/// A1): built in its own unit of work. No call answers how a handler
-/// stands.
+/// A1), beyond how one component stands (`Kernel::component_readiness`).
 const UNBOUND_READINESS_ADMIN: Tag = Tag {
     name: "unbound_readiness_admin_service",
-    why: "ListComponentReadiness and GetComponentReadiness answer UNIMPLEMENTED (angzarr-coordinator-grpc), and no other call answers how a handler stands",
+    why: "not built until somebody asks (ruling 529): ListComponentReadiness answers UNIMPLEMENTED, and an operator asks how one component stands",
 };
 
 /// Decision 14.167's admin application: a component's registration with
@@ -206,13 +205,11 @@ const PENDING_UPCAST_NAMES_EVENT: Tag = Tag {
     why: "not built: an upcaster's failure names the stream and the types, not the sequence of the event it failed at",
 };
 
-/// What becomes of a handler that goes on failing: its letter's event put back
-/// by itself once it is old enough; a handler
-/// suspended everywhere once too many of its streams have stopped; and events
-/// left unhandled, with no letter, while its own process is away.
+/// Events left unhandled, with no letter, while a handler's own process, or what
+/// feeds it, is away.
 const PENDING_HOLDS: Tag = Tag {
     name: "pending_handler_holds",
-    why: "not built: a letter's event put back by its age, and no letter while the handler's own process is away",
+    why: "not built: no letter while the handler's own process is away",
 };
 
 /// A projector's entry for a stream, kept by the platform: looked up, made
@@ -303,12 +300,6 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
-/// A command whose refusal was compensated, when its event is handled again.
-const PENDING_COMPENSATED_ONCE: Tag = Tag {
-    name: "pending_compensated_once",
-    why: "not built (ruling 518, task-compensation.md): the trigger's stream is not looked in for a compensation before a command is sent again, so a compensated command is sent again and decided afresh",
-};
-
 /// A row for another kind of handler than its scenario's steps script: a policy
 /// and a reactor have one script (`policy.test.rs`), which has a stream deleted
 /// before a policy's answer alone; a projector another (`projecting.test.rs`).
@@ -355,7 +346,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1476", PENDING_BROKER_FEED),
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
-    ("C-0958", UNBOUND_READINESS_ADMIN),
     ("C-1218#4", PARKED),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
@@ -445,8 +435,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1549", PENDING_HOLDS),
     ("C-1506", PENDING_PUBLISH_OUTBOX),
     ("C-2305", PENDING_CURRENT_TYPES_GO_ON),
-    ("C-1547", PENDING_HOLDS),
-    ("C-1725", PENDING_HOLDS),
     // handler_sources.feature
     ("C-1452", PENDING_REMOTE_FEED),
     // handler_suspension.feature
@@ -472,9 +460,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_facts.feature
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
-    // policy_refusal.feature
-    ("C-2252", PENDING_COMPENSATED_ONCE),
-    ("C-2299", PENDING_COMPENSATED_ONCE),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1811", PENDING_ENTRIES),
@@ -517,22 +502,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1439#5", PARKED),
     ("C-1439#6", PARKED),
     // readiness.feature
-    ("C-1138#1", UNBOUND_READINESS_ADMIN),
-    ("C-1138#2", UNBOUND_READINESS_ADMIN),
-    ("C-1138#3", UNBOUND_READINESS_ADMIN),
-    ("C-1138#4", UNBOUND_READINESS_ADMIN),
-    ("C-1138#5", UNBOUND_READINESS_ADMIN),
-    ("C-1138#6", UNBOUND_READINESS_ADMIN),
-    ("C-1138#7", UNBOUND_READINESS_ADMIN),
-    ("C-2290", UNBOUND_READINESS_ADMIN),
     ("C-1184", PARKED),
-    ("C-1501#2", UNBOUND_READINESS_ADMIN),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
-    ("C-1150", UNBOUND_READINESS_ADMIN),
     ("C-1529", UNBOUND_READINESS_ADMIN),
-    ("C-1152", UNBOUND_READINESS_ADMIN),
     // rules_version.feature
     ("C-1435#1", STATE_ALWAYS_BYTES),
     // runtime_health.feature

@@ -82,6 +82,7 @@
 mod answer;
 pub mod app;
 mod builder;
+mod by_age;
 pub mod config;
 pub mod coordinator;
 mod door;
@@ -146,6 +147,7 @@ pub const EN_US: (&str, &str) = (
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let mut samples = error::diagnostic_samples();
     samples.extend(config::diagnostic_samples());
+    samples.push(Box::new(by_age::PutBackAfterZero));
     samples
 }
 

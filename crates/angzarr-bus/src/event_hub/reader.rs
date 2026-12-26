@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, EventRead, MaybeSend, StoreError, Time, Touched};
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{reason_args, Cover};
+use angzarr_proto::v1::{reason_args, Cover, EventPage};
 use angzarr_proto::CodedError;
 
 use super::events::{Pages, Read, PAGE};
@@ -272,8 +272,15 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         stream: &StreamKey,
         position: u64,
         task: &Task,
-        (Pages { pages, next: whole }, seen): (Pages, u64),
+        (book, seen): (Pages, u64),
     ) -> Result<Stepped<H::Answer>, CodedError> {
+        let Pages {
+            pages,
+            next: whole,
+            read,
+        } = book;
+        let first = pages.first().map_or(position, EventPage::plain_sequence);
+        let handed = locked(&self.mail).handing(stream, first..whole);
         let (came, writing, deleted) = locked(&self.mail).steps(stream);
         let seen = seen.max(came);
         let end = Some(task.told.max(seen));
@@ -285,6 +292,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             cancellation: task.cancellation.clone(),
             writing,
             deleted,
+            again: read || handed,
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {

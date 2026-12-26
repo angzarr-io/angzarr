@@ -58,6 +58,10 @@ that aggregate's own emits.
 
 An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter.
 
+A message nested more than about 100 deep, which only one of a type that contains itself can be, is written but cannot be
+read back. Such an event is stored, and its stream then takes no command; angzarr does not check it. So write a tree flat, as
+a list whose entries name their parent.
+
 A projector that declares a state answers that state. One that declares none may answer messages to publish instead, so
 nobody has to declare what it publishes. An ingester is not designed yet.
 

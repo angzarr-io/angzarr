@@ -858,6 +858,33 @@ pub(crate) fn compensation(
     Ok(stamped(declared.name, (trigger, trigger_meta), addressed, id).pop())
 }
 
+/// The id that each compensation has with which `declared`'s refusal callback may
+/// have answered the refusal of `refused` (its id), the reaction to an event of
+/// `trigger`: one for each fact that the handler sends and the event's aggregate
+/// takes ([`compensation`]).
+pub(crate) fn compensation_ids(
+    declared: Declared<'_>,
+    catalog: &Catalog,
+    refused: &Uuid,
+    trigger: &Cover,
+) -> Vec<Uuid> {
+    let Some(root) = trigger.root.as_ref() else {
+        return Vec::new();
+    };
+    let facts = declared.sends.iter();
+    let facts = facts.filter(|fact| catalog.takes_fact(&trigger.aggregate, fact));
+    let id = |type_name: &String| {
+        let placed = Placed {
+            aggregate: &trigger.aggregate,
+            root,
+            type_name,
+            place: 0,
+        };
+        callback_output_id(refused, declared.name, placed).ok()
+    };
+    facts.filter_map(id).collect()
+}
+
 /// The aggregate and full name of each event a policy is handed of each of
 /// `P`'s sources: those the source records, and the delete and the end of its
 /// streams, which every handler is told of (ruling 421).

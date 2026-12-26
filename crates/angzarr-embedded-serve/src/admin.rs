@@ -1,10 +1,11 @@
 //! What an operator calls ([`serve_admin`]): `ReadinessAdminService`,
 //! `DeadLetterQueueService`, `StreamAdminService` and `SuspensionAdminService`,
-//! over an embedded application. `CatchUp` is `App::catch_up`, `ListDeadLetters`
+//! over an embedded application. `GetComponentReadiness` is
+//! `App::component_readiness`, `CatchUp` `App::catch_up`, `ListDeadLetters`
 //! `App::dead_letters`, `ReplayDeadLetters` `App::put_back`, `ResumeSuspension`
 //! `App::resume_suspension` and `DeleteStream` `App::delete_stream`, which a
-//! handler of another process calls too; `EndStream`, `SuspendStream` and
-//! `SuspendAggregate` are not built. A stream of answers has each as it
+//! handler of another process calls too; `ListComponentReadiness`, `EndStream`,
+//! `SuspendStream` and `SuspendAggregate` are not built, and say so. A stream of answers has each as it
 //! comes, polled by the connection it goes over, so a caller who leaves drops
 //! it, and the act ends after the event in hand. `GetRuntimeReadiness` is
 //! angzarr-coordinator-grpc's, over the App's own conditions.
@@ -99,7 +100,9 @@ where
         &self,
         request: Request<GetComponentReadinessRequest>,
     ) -> Result<Response<v1::ComponentReadiness>, Status> {
-        self.runtime.get_component_readiness(request).await
+        let component = &request.get_ref().component;
+        let stands = self.app.component_readiness(&(), component).await;
+        stands.map(Response::new).map_err(|error| to_status(&error))
     }
 
     async fn get_runtime_readiness(

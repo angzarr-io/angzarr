@@ -33,6 +33,7 @@ use crate::error::StoreError;
 use crate::runtime_store::Suspended;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
+use crate::time::UnixTime;
 
 // =================================================================== write
 
@@ -153,6 +154,8 @@ pub struct FailedEvent<'a> {
     ///
     /// [`Suspension::of_handler`]: crate::Suspension::of_handler
     pub counts: Option<NonZeroU32>,
+    /// Whether the latest failure can pass by itself, as [`Letter::passes`].
+    pub passes: bool,
 }
 
 /// One stream's pages at the length the writer expects it to have, and its
@@ -730,6 +733,10 @@ pub struct Letter {
     /// failure of it did ([`FailedEvent::counts`]), whatever its later ones
     /// were, and the handler has not been resumed since.
     pub counts: bool,
+    /// Whether the latest failure can pass by itself, so that its event may be
+    /// handled when it is given again; false of one that is permanent, and of
+    /// one of which nobody said.
+    pub passes: bool,
 }
 
 impl From<LetterFailure> for DeadLetterFailure {
@@ -781,6 +788,14 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         after: Option<LetterId>,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend;
+
+    /// Of the dead letters whose latest failure can pass ([`Letter::passes`]),
+    /// the one that failed the longest ago: when that was, and its id. After
+    /// `after`, the next one, by when and then by id. None where there is none.
+    fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> impl Future<Output = Result<Option<(UnixTime, LetterId)>, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1063,6 +1078,13 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         limit: usize,
     ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend {
         (**self).letters(handler, stream, after, limit)
+    }
+
+    fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> impl Future<Output = Result<Option<(UnixTime, LetterId)>, StoreError>> + MaybeSend {
+        (**self).next_passing(after)
     }
 }
 

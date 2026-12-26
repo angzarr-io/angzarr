@@ -26,7 +26,8 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
     FailedEvent, Follower, Import, ImportRow, Imported, Letter, LetterId, Purge, RuntimeStore,
-    Slice, Store, StoreError, StreamRef, Suspended, Suspension, Touched, Uuid, Write, Written,
+    Slice, Store, StoreError, StreamRef, Suspended, Suspension, Touched, UnixTime, Uuid, Write,
+    Written,
 };
 use prost_types::Timestamp;
 
@@ -323,6 +324,13 @@ impl DeadLetterStore for Kept {
         limit: usize,
     ) -> Result<Vec<Letter>, StoreError> {
         self.events.letters(handler, stream, after, limit).await
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        self.events.next_passing(after).await
     }
 }
 

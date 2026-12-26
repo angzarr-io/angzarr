@@ -685,7 +685,7 @@ const HIDDEN: &str = "ALTER TABLE events RENAME TO events_out_of_reach";
 const SHOWN: &str = "ALTER TABLE events_out_of_reach RENAME TO events";
 
 /// The hour that `text` names (`10:15`), since the epoch.
-fn hour(text: &str) -> Duration {
+pub(crate) fn hour(text: &str) -> Duration {
     let (hours, minutes) = text.split_once(':').expect("an hour");
     let number = |text: &str| text.parse::<u64>().expect("a number");
     MIDNIGHT
@@ -693,7 +693,7 @@ fn hour(text: &str) -> Duration {
         + Duration::from_secs(60 * number(minutes))
 }
 
-fn since_epoch(at: Duration) -> Timestamp {
+pub(crate) fn since_epoch(at: Duration) -> Timestamp {
     Timestamp {
         seconds: i64::try_from(at.as_secs()).expect("an instant"),
         nanos: 0,

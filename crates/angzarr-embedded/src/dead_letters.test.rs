@@ -698,6 +698,14 @@ impl DeadLetterStore for Unread {
         let cause = angzarr_ports::Cause::new("toy-away", []);
         Err(crate::StoreError::transient(cause))
     }
+
+    async fn next_passing(
+        &self,
+        _: Option<(angzarr_ports::UnixTime, crate::LetterId)>,
+    ) -> Result<Option<(angzarr_ports::UnixTime, crate::LetterId)>, crate::StoreError> {
+        let cause = angzarr_ports::Cause::new("toy-away", []);
+        Err(crate::StoreError::transient(cause))
+    }
 }
 
 /// Why (C-1031): letters that cannot be read must not look like none.

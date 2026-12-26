@@ -59,15 +59,16 @@ use crate::tests::world::Coordinator;
 const HOSTED: &[&str] = &[
     "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
     "C-0808", "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965", "C-1120",
-    "C-1124", "C-1125", "C-1185", "C-1188", "C-1189", "C-1190", "C-1191", "C-1193", "C-1199",
-    "C-1210", "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1494#3", "C-1503", "C-1504",
-    "C-1530", "C-1531", "C-1538", "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803",
-    "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1812", "C-1816", "C-1920", "C-1921",
-    "C-1922", "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928", "C-1929", "C-1930",
-    "C-1931", "C-1932", "C-1933", "C-1934", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105",
-    "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251",
-    "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294", "C-2300", "C-2301",
-    "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308", "C-2309",
+    "C-1124", "C-1125", "C-1138", "C-1185", "C-1188", "C-1189", "C-1190", "C-1191", "C-1193",
+    "C-1199", "C-1210", "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1494#3", "C-1503",
+    "C-1504", "C-1530", "C-1531", "C-1538", "C-1541#1", "C-1547", "C-1725", "C-1727", "C-1800#1",
+    "C-1801", "C-1802", "C-1803", "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1812",
+    "C-1816", "C-1920", "C-1921", "C-1922", "C-1923", "C-1924", "C-1925", "C-1926", "C-1927",
+    "C-1928", "C-1929", "C-1930", "C-1931", "C-1932", "C-1933", "C-1934", "C-2101", "C-2102",
+    "C-2103#1", "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113",
+    "C-2120", "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272",
+    "C-2294", "C-2300", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308",
+    "C-2309",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -116,6 +117,8 @@ pub(crate) struct Hosted {
     /// its name.
     pub(crate) logic_within: Option<Duration>,
     pub(crate) component_within: Option<(String, Option<Duration>)>,
+    /// The age that the platform has dead letters put back at, if a Given says.
+    pub(crate) put_back_after: Option<Duration>,
     /// How long the platform waits for a coordinator elsewhere, if it says.
     pub(crate) elsewhere_within: Option<Duration>,
     /// The projector that goes on to what a call recorded, from where it is held,
@@ -390,6 +393,7 @@ impl Hosted {
             room: None,
             logic_within: None,
             component_within: None,
+            put_back_after: None,
             elsewhere_within: None,
             overtakes: None,
             next_hangs: None,
@@ -868,6 +872,10 @@ impl Coordinator {
         };
         let builder = match hosted.logic_within {
             Some(limit) => builder.logic_within(Some(limit)),
+            None => builder,
+        };
+        let builder = match hosted.put_back_after {
+            Some(age) => builder.put_back_after(age),
             None => builder,
         };
         let builder = match hosted.overtakes.clone() {

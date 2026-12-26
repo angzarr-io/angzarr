@@ -34,6 +34,7 @@ fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
         event: event.clone(),
         failures: 5,
         counts: false,
+        passes: false,
         first: failed(1, Why::Reason(reason.clone())),
         latest: failed(2, Why::Transport(transport.clone())),
     };

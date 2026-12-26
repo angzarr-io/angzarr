@@ -59,6 +59,7 @@ impl Ended {
                 tries: one.tries.saturating_add(other.tries.get()),
                 first: one.first,
                 counts: one.counts || other.counts,
+                passes: one.passes && other.passes,
                 ..*other
             })),
             (away @ Ended::Away(_), _) | (_, away) => away,
@@ -77,6 +78,9 @@ pub(crate) struct Tried {
     /// Whether it is one that a wait does not mend, the handler's or a
     /// target's: for good, or a crash. It counts towards suspending the handler.
     pub(crate) counts: bool,
+    /// Whether it can pass by itself ([`may_pass`]), so that its dead letter is put
+    /// back by its age; of several messages' failures, whether every one can.
+    pub(crate) passes: bool,
 }
 
 /// The event `sequence` of `stream` at the handler registered as `handler`:
@@ -165,9 +169,10 @@ impl Tries<'_> {
             None => (NonZeroU32::MIN, latest.clone()),
             Some(before) => (before.tries.saturating_add(1), before.first),
         };
-        let counts = !may_pass(&error) || crashed(&error);
+        let passes = may_pass(&error);
+        let counts = !passes || crashed(&error);
         let retry = kernel.retryable();
-        let over = !may_pass(&error) || kernel.hangs(&error);
+        let over = !passes || kernel.hangs(&error);
         if over || tries.get() > retry.max_retries {
             let away = (self.away)(&error);
             let tried = Box::new(Tried {
@@ -176,6 +181,7 @@ impl Tries<'_> {
                 latest,
                 error,
                 counts,
+                passes,
             });
             return Err(match away {
                 true => Ended::Away(tried),
@@ -189,6 +195,7 @@ impl Tries<'_> {
             latest,
             error,
             counts,
+            passes,
         });
         Ok(())
     }

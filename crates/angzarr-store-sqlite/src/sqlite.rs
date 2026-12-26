@@ -39,7 +39,7 @@ use angzarr_ports::{
     EventStore, Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported,
     Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState,
     ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StateWrite, StoreError,
-    StreamRef, Suspended, Suspension, Touched, Uuid, Watch, WireStamp, Write, Written,
+    StreamRef, Suspended, Suspension, Touched, UnixTime, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost_types::Timestamp;
@@ -1391,6 +1391,21 @@ impl DeadLetterStore for SqliteStore {
             })
             .collect()
     }
+
+    /// One statement, by the index of migration 0025.
+    async fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        let next = statements::next_passing(after);
+        let rows = self.conn.exec().await?.rows(next).await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let at: i64 = row.try_get(0).map_err(unavailable)?;
+        let id: i64 = row.try_get(1).map_err(unavailable)?;
+        Ok(Some((rows::instant(at), LetterId(id.unsigned_abs()))))
+    }
 }
 
 /// `rows` of `statements::suspension_rows` as suspensions.
@@ -1676,6 +1691,7 @@ fn letter_row(row: &SqliteRow) -> Result<rows::LetterRow, Cause> {
         first: (column(row, 8)?, column(row, 9)?, column(row, 10)?),
         latest: (column(row, 11)?, column(row, 12)?, column(row, 13)?),
         counts: column(row, 14)?,
+        passing_at: column(row, 15)?,
     })
 }
 
@@ -1779,6 +1795,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 first: &letter.first,
                 latest: &letter.latest,
                 counts: letter.counts.then_some(NonZeroU32::MIN),
+                passes: letter.passes,
             };
             let put = statements::put_letter(&letter.handler, &failed, Some(letter.id))?;
             self.execute(put).await?;

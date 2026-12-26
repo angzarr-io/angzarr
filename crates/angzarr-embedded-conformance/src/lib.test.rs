@@ -71,6 +71,8 @@ mod business_failures;
 pub(crate) mod catch_up;
 #[path = "steps/command_buses.test.rs"]
 mod command_buses;
+#[path = "steps/compensated.test.rs"]
+pub(crate) mod compensated;
 #[path = "steps/conflict.test.rs"]
 mod conflict;
 #[path = "steps/dead_letter_queue.test.rs"]
@@ -101,6 +103,8 @@ mod handler_kinds;
 mod health;
 #[path = "steps/history.test.rs"]
 mod history;
+#[path = "steps/how_it_stands.test.rs"]
+pub(crate) mod how_it_stands;
 #[path = "steps/ingesters.test.rs"]
 mod ingesters;
 #[path = "steps/kept_store.test.rs"]
@@ -133,6 +137,8 @@ pub(crate) mod policy_facts;
 pub(crate) mod processed;
 #[path = "steps/projecting.test.rs"]
 pub(crate) mod projecting;
+#[path = "steps/put_back_by_age.test.rs"]
+mod put_back_by_age;
 #[path = "steps/queries.test.rs"]
 pub(crate) mod queries;
 #[path = "steps/reactors.test.rs"]
@@ -228,6 +234,9 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         deliveries::STEPS,
         delivery_configurations::STEPS,
         nothing_written::STEPS,
+        compensated::STEPS,
+        how_it_stands::STEPS,
+        put_back_by_age::STEPS,
         late_copies::STEPS,
         facts::STEPS,
         failed_messages::STEPS,

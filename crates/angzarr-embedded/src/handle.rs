@@ -34,7 +34,8 @@
 //!   checked, addressed to the event's stream and stamped as React's outputs
 //!   but with an id derived from the refused command's (decision
 //!   14.145), and recorded there and then, a step of its own: the stream is the
-//!   [saga log]. A target's failure
+//!   [saga log], and is looked in before a command is sent for an event that may
+//!   have been handled before ([`Run::is_compensated`]). A target's failure
 //!   is no answer, whatever its status, and is never translated;
 //! - **a call or a message that fails** is tried a few times
 //!   ([`super::attempts`]). What is still not done then is the event's failure,
@@ -73,7 +74,7 @@ use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelE
 use super::failures::RuntimeMemory;
 use super::log;
 use super::payload::type_name;
-use super::policy::{addressed, answered, compensation, refusal_request, Order};
+use super::policy::{addressed, answered, compensation, compensation_ids, refusal_request, Order};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::settings::Settings;
@@ -919,6 +920,10 @@ struct Turn<'a> {
     policy: &'a PolicyEntry,
     event: &'a EventBook,
     tries: &'a Attempts<'a>,
+    /// It may have been handled before, in part ([`Book::may_be_again`]).
+    ///
+    /// [`Book::may_be_again`]: angzarr_bus::event_hub::Book::may_be_again
+    again: bool,
     /// What is sent for it now is the compensation of a refusal.
     compensates: bool,
 }
@@ -1114,7 +1119,8 @@ impl<'k> Run<'k> {
     /// refused, the compensation that the refusal callback answers
     /// ([`Run::handle_refusal`]): one fact, which nothing refuses, or none. A
     /// message for a stream that is over ([`is_over`]) nothing mends: it is
-    /// done.
+    /// done. A command that was compensated before is neither sent nor told of
+    /// ([`Run::is_compensated`]).
     async fn output<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -1122,6 +1128,9 @@ impl<'k> Run<'k> {
         checked: Checked,
     ) -> Result<(), Ended> {
         let delivered = checked.identify();
+        if self.is_compensated(port, turn, &delivered).await? {
+            return Ok(());
+        }
         let refusal = match self.delivered(port, turn, &delivered).await? {
             Sent::Refused(refusal) => refusal,
             Sent::Over | Sent::Untaken | Sent::Taken => return Ok(()),
@@ -1136,6 +1145,38 @@ impl<'k> Run<'k> {
         let fact = fact.identify();
         self.delivered(port, turn, &fact).await?;
         Ok(())
+    }
+
+    /// Whether `message` is a command whose refusal has its compensation in the
+    /// stream of `turn`'s event, the [saga log]: its target recorded nothing when it
+    /// refused, and could take it now. Looked for only where the event may have
+    /// been handled before; a fact and a delete are never refused.
+    ///
+    /// [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
+    async fn is_compensated<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        turn: Turn<'_>,
+        message: &Identified,
+    ) -> Result<bool, Ended> {
+        if !turn.again || message.arm() != Arm::Command {
+            return Ok(false);
+        }
+        let (stream, catalog) = (turn.tries.stream, self.kernel.registry().catalog());
+        let declared = turn.policy.declared();
+        for id in compensation_ids(declared, catalog, message.command_id(), stream) {
+            let mut tries = turn.tries.tries();
+            let recorded = loop {
+                match port.find_command(stream, &id).await {
+                    Ok(events) => break events,
+                    Err(error) => tries.again(KernelError::Store(error)).await?,
+                }
+            };
+            if !recorded.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `message`, of `turn`'s event, as a step of its own, sent a few times

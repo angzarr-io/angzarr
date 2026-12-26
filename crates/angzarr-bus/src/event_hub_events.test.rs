@@ -540,6 +540,94 @@ fn a_held_streams_events_are_no_others() {
     assert!(world.disk.reads().is_empty());
 }
 
+// ------------------------------------------- an event that may be given again
+
+/// Why (C-2252, ruling 528): a handler must know when what it does for an event
+/// may have been done before a crash, and is not to look for it each time. What
+/// came with its message is new. What was read may not be.
+#[test]
+fn an_event_may_be_again_where_it_was_read_and_not_where_it_came() {
+    let mut world = World::one_a_call();
+    let _hub = standing(&world, 7);
+    for _ in 0..2 {
+        world.disk.commit(1, 1);
+        world.run();
+    }
+    assert_eq!(world.ledger.books_of(1), [[5], [6], [7], [8]]);
+    assert_eq!(world.ledger.again_on(1), [true, true, false, false]);
+    assert_eq!(world.disk.read_of(1).concat(), [5, 6]);
+}
+
+/// Why (ruling 528): an event that is tried again is given from memory, and its
+/// first try may have done half of what it led to.
+#[test]
+fn an_event_that_is_tried_again_may_be_again_though_nothing_was_read() {
+    let mut world = World::one_a_call();
+    world.ledger.next_on(1, Does::Away("target-away"));
+    let hub = standing(&world, 5);
+    world.disk.commit(1, 2);
+    world.run();
+    world.pass(SECOND);
+    assert_eq!(world.ledger.books_of(1), [[5], [5], [6]]);
+    assert_eq!(world.ledger.again_on(1), [false, true, false]);
+    assert_eq!(world.disk.read_of(1), NOTHING);
+    assert_eq!(super::reader::locked(&hub.mail).handed_on(), 0);
+}
+
+/// Why (ruling 528): a dead letter's event is given again with its stream's next
+/// one, and so is one whose first message comes late, after the hub had read
+/// and handed it for a later one's sake: that message carries it.
+#[test]
+fn an_event_given_up_may_be_again_wherever_it_comes_from() {
+    for comes_itself in [false, true] {
+        let mut world = World::one_a_call();
+        world.ledger.next_on(1, Does::GivesUp("bad-event"));
+        let broker = Broker::new(&world.disk);
+        world.disk.commit(1, 2);
+        let hub = world.start_fed(1);
+        let _attached = world.attach(&hub, &broker);
+        broker.publish_whole(1, 1);
+        world.run();
+        assert_eq!(world.ledger.again_on(1), [true], "read for the next one");
+        match comes_itself {
+            true => broker.publish_whole(1, 0),
+            false => {
+                world.disk.commit(1, 1);
+                broker.publish_whole(1, 2)
+            }
+        };
+        world.run();
+        assert_eq!(world.ledger.books_of(1)[1], [0]);
+        assert!(world.ledger.again_on(1)[1], "comes itself: {comes_itself}");
+        assert_eq!(world.disk.letter(1), None);
+        assert_eq!(super::reader::locked(&hub.mail).handed_on(), 0);
+    }
+}
+
+/// Why (ruling 528): what a broker sends again after a crash is what a crash cut
+/// off. Such a message carries no event ([`Notice::pages`](super::Notice)), so
+/// it is read, and may be again; the one sent first carries its own, and is not.
+#[test]
+fn an_event_whose_message_is_sent_again_after_a_crash_may_be_again() {
+    let mut world = World::one_a_call();
+    let broker = Broker::new(&world.disk);
+    world.disk.commit(1, 1);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    broker.publish_whole(1, 0);
+    world.fuse.cut(0);
+    world.run();
+    assert_eq!(world.ledger.again_on(1), [false]);
+    assert_eq!(world.disk.position(1), 0, "it died before its write");
+
+    world.crash();
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    world.run();
+    assert_eq!(world.ledger.again_on(1), [true]);
+    assert_eq!(world.disk.position(1), 1);
+}
+
 // ------------------------------------------------ what is over leaves nothing
 
 /// How many streams the hub has an entry of, and the bytes of the events it has.

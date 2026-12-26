@@ -16,7 +16,7 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     FailedEvent, LetterFailure, LetterId, Mark, PositionKey, StoreError, StreamRef, Suspension,
-    Uuid, Why, WireVersion,
+    UnixTime, Uuid, Why, WireVersion,
 };
 use prost::{Message, Name};
 use prost_types::Timestamp;
@@ -29,6 +29,7 @@ use sea_query_sqlx::{SqlxBinder, SqlxValues};
 use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 
 use crate::error::unavailable;
+use crate::rows;
 use crate::schema::{
     Backfills, BulkLoad, DeadLetters, Events, KeepsSnapshots, Keyed, Positions, PragmaDataVersion,
     PragmaIntegrityCheck, ReactorStates, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations,
@@ -391,7 +392,7 @@ pub(crate) fn export_positions() -> SelectStatement {
 }
 
 /// A dead letter's columns, its stream's first.
-const LETTER: [DeadLetters; 15] = [
+const LETTER: [DeadLetters; 16] = [
     DeadLetters::Domain,
     DeadLetters::Edition,
     DeadLetters::Root,
@@ -407,6 +408,7 @@ const LETTER: [DeadLetters; 15] = [
     DeadLetters::LatestWhyKind,
     DeadLetters::LatestWhy,
     DeadLetters::Counts,
+    DeadLetters::PassingAt,
 ];
 
 /// Rows of [`LETTER`]: every dead letter, by stream and handler.
@@ -443,6 +445,28 @@ pub(crate) fn letters(
         .cond_where(of)
         .order_by(DeadLetters::Id, Order::Asc)
         .limit(limit(count))
+        .to_owned()
+}
+
+/// One `(passing_at, id)` row at most: the first of the dead letters whose latest
+/// failure can pass, in that order, after `after`.
+pub(crate) fn next_passing(after: Option<(UnixTime, LetterId)>) -> SelectStatement {
+    let place = || {
+        let columns = [DeadLetters::PassingAt, DeadLetters::Id];
+        Expr::tuple(columns.map(Expr::col))
+    };
+    let mut passing = Cond::all().add(Expr::col(DeadLetters::PassingAt).is_not_null());
+    if let Some((at, id)) = after {
+        let after = [rows::nanos(at), stored_id(id)].map(SimpleExpr::from);
+        passing = passing.add(place().gt(Expr::tuple(after)));
+    }
+    Query::select()
+        .columns([DeadLetters::PassingAt, DeadLetters::Id])
+        .from(DeadLetters::Table)
+        .cond_where(passing)
+        .order_by(DeadLetters::PassingAt, Order::Asc)
+        .order_by(DeadLetters::Id, Order::Asc)
+        .limit(1)
         .to_owned()
 }
 
@@ -527,7 +551,8 @@ fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3]
 
 /// Keep `owner`'s dead letter of `failed`, under `id` when given, else the
 /// next. Kept already, the dead letter counts these tries, says why the latest
-/// failed, counts from now on if this failure does, and is otherwise as it was.
+/// failed and whether that can pass, counts from now on if this failure does,
+/// and is otherwise as it was.
 pub(crate) fn put_letter(
     owner: &str,
     failed: &FailedEvent<'_>,
@@ -547,6 +572,8 @@ pub(crate) fn put_letter(
     values.extend(failure_columns(failed.first));
     values.extend(failure_columns(failed.latest));
     values.push(i32::from(failed.counts.is_some()).into());
+    let passing = (failed.passes).then(|| rows::nanos(failed.latest.at.into()));
+    values.push(passing.into());
     let [domain, edition, root] = DeadLetters::KEY;
     let mut again = OnConflict::columns([domain, edition, root, DeadLetters::Handler]);
     let counted = Expr::col((DeadLetters::Table, DeadLetters::Failures));
@@ -554,6 +581,7 @@ pub(crate) fn put_letter(
         DeadLetters::LatestAt,
         DeadLetters::LatestWhyKind,
         DeadLetters::LatestWhy,
+        DeadLetters::PassingAt,
     ]);
     if failed.counts.is_some() {
         again.update_column(DeadLetters::Counts);

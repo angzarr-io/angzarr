@@ -31,7 +31,7 @@ const SEATED: &str = "test.table.v1.Seated";
 const GREETED: &str = "test.table.v1.Greeted";
 pub(crate) const OVERFILL: &str = "test.table.v1.Overfill";
 pub(crate) const TABLE_FULL: &str = "test.table.v1.TableFull";
-const ARRIVE: &str = "test.table.v1.Arrive";
+pub(crate) const ARRIVE: &str = "test.table.v1.Arrive";
 pub(crate) const ARRIVED: &str = "test.table.v1.Arrived";
 /// The table's one projector.
 pub(crate) const SUMMARY: &str = "table-summary";

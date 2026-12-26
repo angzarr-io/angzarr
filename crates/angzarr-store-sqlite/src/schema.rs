@@ -54,7 +54,7 @@ pub(crate) enum Positions {
     Next,
 }
 
-/// Dead letters (migrations 0023 and 0024): one of a handler and a stream at
+/// Dead letters (migrations 0023 to 0025): one of a handler and a stream at
 /// most, `id` the store's row number.
 #[derive(Iden, Clone, Copy, PartialEq)]
 pub(crate) enum DeadLetters {
@@ -74,6 +74,7 @@ pub(crate) enum DeadLetters {
     LatestWhyKind,
     LatestWhy,
     Counts,
+    PassingAt,
 }
 
 /// The runtime's operational state (migrations 0013, 0020 and 0024): a row
@@ -240,6 +241,7 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
             "latest_why_kind",
             "latest_why",
             "counts",
+            "passing_at",
         ],
     ),
     (
@@ -280,10 +282,11 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
 ];
 
 /// The indexes and triggers of those tables.
-pub(crate) const RULES: [&str; 14] = [
+pub(crate) const RULES: [&str; 15] = [
     "a_first_event_handled_takes_its_letter",
     "a_moved_position_takes_its_letter",
     "dead_letters_by_handler",
+    "dead_letters_that_can_pass",
     "dead_letters_that_count",
     "events_by_command",
     "events_by_correlation",

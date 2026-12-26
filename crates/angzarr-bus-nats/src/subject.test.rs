@@ -107,5 +107,8 @@ fn a_calls_subject_is_its_streams_and_the_calls_name() {
     let stream = cover("run", None, Some(vec![1]));
     let call = of_call("commands", &stream, "io.test.Service/HandleSync");
     assert_eq!(call, "commands.~run._.~01.HandleSync");
-    assert_eq!(of_calls("commands", &stream), "commands.~run._.~01.*");
+    assert_eq!(
+        command_subject("commands", &stream),
+        "commands.~run._.~01.*"
+    );
 }

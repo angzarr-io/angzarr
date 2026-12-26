@@ -1146,6 +1146,27 @@ async fn a_handlers_letters_are_found_by_an_index_and_not_by_reading_them_all() 
     assert_eq!(plan, [index], "no sort beside it");
 }
 
+/// Why (BUS-STUCK-005): the dead letter to put back next is looked for beside
+/// each open store, whose dead letters after a long outage are many, each with
+/// its event whole: the first is found by the index alone, and so is each after
+/// it, with no letter read.
+#[tokio::test]
+async fn the_next_letter_that_can_pass_is_found_by_its_index_alone() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let after = (angzarr_ports::UnixTime::EPOCH, angzarr_ports::LetterId(3));
+    for after in [None, Some(after)] {
+        let next = crate::statements::next_passing(after);
+        let plan = plan_of(&database, &next).await;
+        let index = "SEARCH dead_letters USING COVERING INDEX dead_letters_that_can_pass";
+        assert_eq!(
+            plan,
+            [format!("{index} (passing_at>?)")],
+            "no sort beside it"
+        );
+    }
+}
+
 /// Why: whether a handler is suspended is read at its every turn, and
 /// suspensions of single streams may be many. Each place that would hold it
 /// there is looked up by its whole key; by a part of one, every turn of every
@@ -1309,7 +1330,10 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+            25
+        ]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(

@@ -16,7 +16,8 @@
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
 //!   next write, purge, stream read, read unit's read, position read, read
-//!   of the dead letters, or whichever of the first three comes first).
+//!   of the dead letters, lookup of a command, or whichever of the first three
+//!   comes first).
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
@@ -45,7 +46,7 @@ use crate::store::{
     Processed, ReadStore, ReadUnit, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
-use crate::{Cause, StoreError, Uuid};
+use crate::{Cause, StoreError, UnixTime, Uuid};
 
 /// How one write (or purge) goes wrong.
 #[derive(Clone, PartialEq, Debug)]
@@ -88,16 +89,18 @@ pub enum At {
     Position,
     /// A read of the dead letters ([`DeadLetterStore::letters`]).
     Letters,
+    /// A look for a command's events ([`EventStore::find_command`]).
+    Lookup,
     /// Whichever comes first of a write, a purge and a stream read.
     Any,
 }
 
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
-    /// call but a read unit's read, a position read and a read of the dead
-    /// letters; `at` is a call, so never `Any`.
+    /// call but a read unit's read, a position read, a read of the dead
+    /// letters and a lookup; `at` is a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        let unnamed = matches!(at, At::UnitRead | At::Position | At::Letters);
+        let unnamed = matches!(at, At::UnitRead | At::Position | At::Letters | At::Lookup);
         self == at || (self == At::Any && !unnamed)
     }
 }
@@ -172,6 +175,10 @@ struct Script<S> {
     hollow: bool,
     units: u32,
     unit_pages: u32,
+    /// Looks for the next dead letter that can pass made, and how many more
+    /// fail.
+    passing_reads: u32,
+    failing_passing: u32,
 }
 
 impl<S> Default for Script<S> {
@@ -192,6 +199,8 @@ impl<S> Default for Script<S> {
             hollow: false,
             units: 0,
             unit_pages: 0,
+            passing_reads: 0,
+            failing_passing: 0,
         }
     }
 }
@@ -343,8 +352,28 @@ impl<S> FaultyStore<S> {
         self.script().unit_pages
     }
 
+    /// Looks for the next dead letter that can pass
+    /// ([`DeadLetterStore::next_passing`]) made so far.
+    pub fn passing_reads(&self) -> u32 {
+        self.script().passing_reads
+    }
+
+    /// The next `times` such looks fail: the store could not say.
+    pub fn fail_passing_reads(&self, times: u32) {
+        self.script().failing_passing = times;
+    }
+
     fn script(&self) -> MutexGuard<'_, Script<S>> {
         locked(&self.script)
+    }
+
+    /// Whether this look for the next dead letter that can pass fails, counting it.
+    fn passing_read_fails(&self) -> bool {
+        let mut script = self.script();
+        script.passing_reads += 1;
+        let fails = script.failing_passing > 0;
+        script.failing_passing = script.failing_passing.saturating_sub(1);
+        fails
     }
 
     /// How this snapshot write fails, if it does, counting it.
@@ -515,6 +544,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         stream: StreamRef<'_>,
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
+        self.interleave(At::Lookup);
         self.inner.find_command(stream, command_id).await
     }
 
@@ -639,6 +669,16 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
     ) -> Result<Vec<Letter>, StoreError> {
         self.interleave(At::Letters);
         self.inner.letters(handler, stream, after, limit).await
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(UnixTime, LetterId)>,
+    ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
+        if self.passing_read_fails() {
+            return Err(unavailable());
+        }
+        self.inner.next_passing(after).await
     }
 }
 

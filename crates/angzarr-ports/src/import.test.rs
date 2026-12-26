@@ -197,6 +197,7 @@ fn letter(id: u64) -> ImportRow {
         first: why.clone(),
         latest: why,
         counts: false,
+        passes: false,
     }))
 }
 

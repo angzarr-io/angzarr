@@ -9,7 +9,7 @@ use angzarr_embedded::angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, S
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, DeleteStreamRequest, Uuid};
-use angzarr_embedded::Registry;
+use angzarr_embedded::{Registry, Timestamp};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::{CodedError, Deadline};
@@ -23,9 +23,10 @@ use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::suspension_admin_service_client::SuspensionAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpBehind, CatchUpOutcome, CatchUpRequest, EndStreamRequest, GetRuntimeReadinessRequest,
-    Handled, ListDeadLettersRequest, ReplayDeadLettersRequest, ResumeSuspensionRequest,
-    StreamCatchUp, SuspendAggregateRequest, SuspendStreamRequest,
+    CatchUpBehind, CatchUpOutcome, CatchUpRequest, EndStreamRequest, GetComponentReadinessRequest,
+    GetRuntimeReadinessRequest, Handled, ListComponentReadinessRequest, ListDeadLettersRequest,
+    ReplayDeadLettersRequest, ResumeSuspensionRequest, StreamCatchUp, SuspendAggregateRequest,
+    SuspendStreamRequest,
 };
 use tonic::transport::{Channel, Endpoint};
 
@@ -230,6 +231,45 @@ async fn a_suspended_handler_is_resumed_by_a_call() {
         let unbuilt = unbuilt.expect_err("not built");
         assert_eq!(unbuilt.code(), tonic::Code::Unimplemented);
     }
+}
+
+/// Why (C-1150, C-1152, C-2290, ruling 529): over the wire an operator learns that
+/// a handler is suspended and since when, and that a name is nobody's. The list of
+/// all of them is not built, and says so: an empty one would read as "nothing
+/// runs".
+#[tokio::test(flavor = "multi_thread")]
+async fn how_a_component_stands_is_answered_over_the_wire() {
+    let store = MemoryStore::new();
+    let app = table_app(store.clone()).await;
+    let since = Timestamp {
+        seconds: 36_000,
+        nanos: 0,
+    };
+    let suspended = Suspended {
+        suspension: Suspension::of_handler(SUMMARY),
+        since,
+    };
+    store.suspend(&suspended).await.expect("suspended");
+    let (_running, channel) = administered(&app).await;
+    let mut admin = Admin::new(channel);
+
+    let of = |component: &str| GetComponentReadinessRequest {
+        component: component.to_string(),
+    };
+    let stands = admin.get_component_readiness(of(SUMMARY)).await;
+    let stands = stands.expect("answered").into_inner();
+    let [suspension] = &stands.suspensions[..] else {
+        panic!("one: {stands:?}");
+    };
+    assert_eq!(suspension.since, Some(since));
+    let refused = admin.get_component_readiness(of("nobody")).await;
+    let refused = from_status(&refused.expect_err("nobody"));
+    let not_found = "ANGZARR_REASON_COMPONENT_NOT_FOUND";
+    assert_eq!((refused.code, &*refused.key), (Code::NotFound, not_found));
+
+    let listed = admin.list_component_readiness(ListComponentReadinessRequest::default());
+    let unbuilt = listed.await.expect_err("not built");
+    assert_eq!(unbuilt.code(), tonic::Code::Unimplemented);
 }
 
 /// Why (C-1900, C-1029, C-1030): what an operator reads on the wire is all he
