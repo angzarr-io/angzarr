@@ -939,20 +939,24 @@ pub(crate) enum Forwarded {
 /// its stream (a command by `Handle`, a fact by `Record`, either
 /// provenance), and its answer in the kernel's terms: its events, under
 /// their delivery; its refusal, as a local handler's; or its failure. An
-/// answer naming no stream is for the command's.
+/// answer naming no stream is for the command's. The command is encoded as it
+/// leaves: a panic of that is a crash of this call.
 pub(crate) async fn forward(
     elsewhere: &dyn CommandHandlerCoordinatorService,
     command: &Identified,
 ) -> Result<Forwarded, Failure<Rejected>> {
-    let answered = match command.to_remote_input() {
-        Input::Command(book) => elsewhere.handle(&book, Deadline::NONE).await,
-        Input::Fact(book) => {
-            let recorded = elsewhere.record(&book, Deadline::NONE).await;
-            recorded.map(|accepted| CommandResult {
-                answer: Some(command_result::Answer::Accepted(accepted)),
-            })
+    let sending = || async {
+        match command.to_remote_input() {
+            Input::Command(book) => elsewhere.handle(&book, Deadline::NONE).await,
+            Input::Fact(book) => {
+                let recorded = elsewhere.record(&book, Deadline::NONE).await;
+                recorded.map(|accepted| CommandResult {
+                    answer: Some(command_result::Answer::Accepted(accepted)),
+                })
+            }
         }
     };
+    let answered = route::guarded(sending).await;
     match answered.map(|result| result.answer) {
         Ok(Some(command_result::Answer::Refused(refusal))) => {
             Err(Failure::Rejected(Rejected::of(refusal)))

@@ -104,6 +104,18 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
     assert_eq!(pages(&store, &wallet(other())), None);
 }
 
+/// Why: a Hold sent inside the program is checked by the stream that it says it
+/// is for, and is not encoded for that; one that names no wallet says nothing,
+/// and a command marking no root field neither.
+#[test]
+fn a_hold_says_which_wallet_it_is_for() {
+    use angzarr_embedded::markup::DomainMessage as _;
+    let hold = |wallet| Hold { cents: 3, wallet };
+    assert_eq!(hold(other()).its_root(), Some(("wallet", other())));
+    assert_eq!(hold(Uuid::default()).its_root(), None);
+    assert_eq!(Open { bonus: 10 }.its_root(), None);
+}
+
 /// C-1106: a Hold sent to the wallet its field names is handled as any
 /// command: the wallet decides it.
 #[test]

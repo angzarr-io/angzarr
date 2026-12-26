@@ -503,8 +503,8 @@ fn test_only_an_aggregate_handles_handler_takes_the_window() {
         "Resolved,WindowOf",
         "::angzarr_embedded::markup::windowed::<Self,AddItem,_,_>(cctx,Self::add_item)?",
         "window:WindowOf<Self>,ctx:&Context)->Result<Resolved<Emit<Self>>,Failed<OrderClosed>>",
-        "crate::domain::Order::add_item(&self.0,&cmd,window,ctx).map(|resolved|resolved.map(Self::add_item_emits))}",
-        "fnadd_note(&self,cmd:AddNote,ctx:&Context)->Result<Emit<Self>,Failed<Unrefusable>>",
+        "crate::domain::Order::add_item(&self.0,cmd,window,ctx).map(|resolved|resolved.map(Self::add_item_emits))}",
+        "fnadd_note(&self,cmd:&AddNote,ctx:&Context)->Result<Emit<Self>,Failed<Unrefusable>>",
     ] {
         assert!(adapters.contains(wanted), "{wanted}:\n{adapters}");
     }
@@ -639,7 +639,7 @@ fn test_adapters_forward_a_fact_handlers_context() {
         .expect("the RefundCaptured handler");
     assert_eq!(
         text(&fact.block),
-        "{crate::domain::Wallet::refund_captured(&self.0,&fact,ctx).map(|emits|FactEmit::of(Self::refund_captured_emits(emits))).map_err(::angzarr_embedded::markup::Bug::from)}"
+        "{crate::domain::Wallet::refund_captured(&self.0,fact,ctx).map(|emits|FactEmit::of(Self::refund_captured_emits(emits))).map_err(::angzarr_embedded::markup::Bug::from)}"
     );
     assert_eq!(
         text(&fact.sig.output),
@@ -672,9 +672,9 @@ fn test_each_handler_is_marked_and_typed_by_its_messages_option() {
     assert_eq!(
         signatures(wallet)[..3],
         [
-            "fndeposit(&self,cmd:Deposit,ctx:&Context,)->Result<Emit<Self>,Failed<DepositRefused>>",
-            "fnhold(&self,cmd:Hold,ctx:&Context,)->Result<Emit<Self>,Failed<InsufficientFunds>>",
-            "fncapture_held(&self,fact:CaptureHeld,ctx:&Context,)->Result<FactEmit<Self>,::angzarr_embedded::markup::Bug>",
+            "fndeposit(&self,cmd:&Deposit,ctx:&Context,)->Result<Emit<Self>,Failed<DepositRefused>>",
+            "fnhold(&self,cmd:&Hold,ctx:&Context,)->Result<Emit<Self>,Failed<InsufficientFunds>>",
+            "fncapture_held(&self,fact:&CaptureHeld,ctx:&Context,)->Result<FactEmit<Self>,::angzarr_embedded::markup::Bug>",
         ]
     );
     // A command that refuses nothing cannot refuse: it fails with
@@ -741,7 +741,7 @@ fn test_adapters_forward_each_handlers_context() {
     let wallet = inherent_impl(&file, "Wallet");
     assert_eq!(
         text(&methods(wallet)[0].block),
-        "{crate::domain::Wallet::deposit(&self.0,&cmd,ctx).map(Self::deposit_emits)}"
+        "{crate::domain::Wallet::deposit(&self.0,cmd,ctx).map(Self::deposit_emits)}"
     );
     let policy = inherent_impl(&file, "BuyInWalletPolicy");
     let reaction = methods(policy)[1];

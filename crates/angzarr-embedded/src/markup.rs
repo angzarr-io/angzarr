@@ -201,6 +201,14 @@ pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {
 
     /// The aggregate value a decoded message holds, or why it holds none.
     fn from_wire(wire: Self::Wire) -> Result<Self, WireError>;
+
+    /// The aggregate and the root that its `(root)` field names, if its type
+    /// marks one and it says one: what the coordinator checks a message by
+    /// that it need not encode. Generated code's alone.
+    #[doc(hidden)]
+    fn its_root(&self) -> Option<(&'static str, Uuid)> {
+        None
+    }
 }
 
 /// A continuation step: a pure `&self` method of the aggregate (or a
@@ -213,7 +221,7 @@ type Step<A> = Box<dyn FnOnce(&A, &Context) -> Result<Emit<A>, Failed<TypedRefus
 /// continuation step to run on the instance after them.
 ///
 /// ```text
-/// fn deposit(&self, cmd: Deposit, ctx: &Context) -> Result<Emit<Self>, Refused> {
+/// fn deposit(&self, cmd: &Deposit, ctx: &Context) -> Result<Emit<Self>, Refused> {
 ///     Ok(Emit::of(Deposited { .. }).then(Self::settle))
 /// }
 ///
@@ -523,13 +531,13 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// `result_large_err` bound.
 ///
 /// ```text
-/// fn gauge(&self, cmd: Gauge, ctx: &Context) -> Result<Gauged, Failed<Unrefusable>> {
+/// fn gauge(&self, cmd: &Gauge, ctx: &Context) -> Result<Gauged, Failed<Unrefusable>> {
 ///     if broken { return Err(Failed::bug(&MeterBroke { seat })); }
 ///     if offline { return Err(Failed::retryable_bug(RetryableStatus::Unavailable, &MeterOffline { seat })); }
 ///     ..
 /// }
 ///
-/// fn hold(&self, cmd: Hold, ctx: &Context) -> Result<Held, Failed<InsufficientFunds>> {
+/// fn hold(&self, cmd: &Hold, ctx: &Context) -> Result<Held, Failed<InsufficientFunds>> {
 ///     if broken { return Err(Failed::bug(&WalletBroke {})); }
 ///     Err(Failed::rejected(InsufficientFunds { short }))
 /// }
@@ -1172,7 +1180,12 @@ fn decided<A: Aggregate>(working: &mut A::State, event: &A::Event, ctx: &Context
 /// payload enum's [`Payload::into_any`](super::Payload::into_any) does for a
 /// domain type, and a fact handler for each event of its `FactEmit`.
 pub fn pack_message<T: DomainMessage>(value: T) -> Any {
-    payload::made(type_url_of::<T>(), value, None, |value| {
+    let stream = value.its_root().map(|(aggregate, root)| Cover {
+        aggregate: aggregate.to_string(),
+        root: Some(root),
+        edition: None,
+    });
+    payload::made(type_url_of::<T>(), value, stream, |value| {
         prost::Message::encode_to_vec(&value.to_wire()).into()
     })
 }
@@ -1263,7 +1276,7 @@ fn context_of(cctx: &CommandContext) -> Context {
 /// malformed input, never a refusal (decision 14.160). Bytes that do not
 /// decode carry prost's text as `ext_err_txt`; a payload of another type,
 /// or not a valid `T`, its type and the reason it is not one.
-fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<T, HandlerError> {
+fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<Arc<T>, HandlerError> {
     input_coded(kind, any).map_err(HandlerError::Coded)
 }
 
@@ -1272,9 +1285,9 @@ fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<T, HandlerErr
 fn input_coded<T: DomainMessage>(
     kind: PayloadKind,
     any: &Any,
-) -> Result<T, angzarr_router::error::CodedError> {
+) -> Result<Arc<T>, angzarr_router::error::CodedError> {
     match decode_message::<T>(any) {
-        Ok(Some(value)) => Ok(Arc::unwrap_or_clone(value)),
+        Ok(Some(value)) => Ok(value),
         Ok(None) => Err(unreadable(kind, any, None)),
         Err(error) => Err(unreadable(kind, any, Some(error))),
     }
@@ -1356,7 +1369,7 @@ pub fn run_command<A, C, O, E>(
     any: &Any,
     state: &A,
     cctx: &CommandContext,
-    handler: impl FnOnce(&A, C, &Context) -> Result<O, E>,
+    handler: impl FnOnce(&A, &C, &Context) -> Result<O, E>,
 ) -> Result<angzarr_router::aggregate::Emit<A>, HandlerError>
 where
     A: Aggregate<State = A>,
@@ -1366,7 +1379,7 @@ where
 {
     let ctx = context_of(cctx);
     let command = input::<C>(PayloadKind::Command, any)?;
-    decide(state, command, &ctx, handler)
+    decide(state, &*command, &ctx, handler)
 }
 
 /// An AGGREGATE_HANDLES command's window (decision 14.122, C-1048): the
@@ -1428,8 +1441,8 @@ impl<O> Resolved<O> {
 /// router's ANGZARR_REASON_PAYLOAD_UNDECODABLE, kind `event`.
 pub fn windowed<A, C, O, E>(
     cctx: &CommandContext,
-    handler: impl FnOnce(&A, C, WindowOf<A>, &Context) -> Result<Resolved<O>, E>,
-) -> Result<impl FnOnce(&A, C, &Context) -> Result<O, E>, HandlerError>
+    handler: impl FnOnce(&A, &C, WindowOf<A>, &Context) -> Result<Resolved<O>, E>,
+) -> Result<impl FnOnce(&A, &C, &Context) -> Result<O, E>, HandlerError>
 where
     A: Aggregate,
 {
@@ -1446,7 +1459,7 @@ where
         .collect::<Result<Vec<_>, _>>()
         .map_err(HandlerError::Coded)?;
     let window = Window::of(events);
-    Ok(move |state: &A, command: C, ctx: &Context| {
+    Ok(move |state: &A, command: &C, ctx: &Context| {
         handler(state, command, window, ctx).map(|resolved| resolved.answer)
     })
 }
@@ -1454,9 +1467,9 @@ where
 /// `handler`'s decision on `command`, as the router's `Emit`.
 fn decide<A, C, O, E>(
     state: &A,
-    command: C,
+    command: &C,
     ctx: &Context,
-    handler: impl FnOnce(&A, C, &Context) -> Result<O, E>,
+    handler: impl FnOnce(&A, &C, &Context) -> Result<O, E>,
 ) -> Result<angzarr_router::aggregate::Emit<A>, HandlerError>
 where
     A: Aggregate<State = A>,
@@ -1487,7 +1500,7 @@ where
 /// # fn commanding<A: Aggregate<State = A>, F: DomainMessage>(
 /// #     any: &Any, state: &A, cctx: &CommandContext,
 /// # ) {
-/// let _ = run_fact::<A, F>(any, state, cctx, |_: &A, _: F, _: &Context| {
+/// let _ = run_fact::<A, F>(any, state, cctx, |_: &A, _: &F, _: &Context| {
 ///     Ok::<Emit<A>, angzarr_embedded::angzarr_router::error::Bug>(unimplemented!())
 /// });
 /// # }
@@ -1496,7 +1509,7 @@ pub fn run_fact<A, F>(
     any: &Any,
     state: &A,
     cctx: &CommandContext,
-    handler: impl FnOnce(&A, F, &Context) -> Result<FactEmit<A>, Bug>,
+    handler: impl FnOnce(&A, &F, &Context) -> Result<FactEmit<A>, Bug>,
 ) -> Result<FactEmit<A>, Bug>
 where
     A: Aggregate<State = A>,
@@ -1504,7 +1517,7 @@ where
 {
     let ctx = context_of(cctx);
     let fact = input_coded::<F>(PayloadKind::Fact, any).bug()?;
-    handler(state, fact, &ctx)
+    handler(state, &fact, &ctx)
 }
 
 /// A policy's event handler's answer as [`Policy::on_event`] returns it:

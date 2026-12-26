@@ -1689,10 +1689,10 @@ fn fact_method(input: &Input, interface: &TokenStream) -> TokenStream {
     quote! {
         fn #m(
             &self,
-            fact: #ty,
+            fact: &#ty,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, #root::markup::Bug> {
-            #interface::#m(&self.0, &fact, ctx)
+            #interface::#m(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::#convert(emits)))
                 .map_err(#root::markup::Bug::from)
         }
@@ -1712,17 +1712,17 @@ fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
         ConflictMode::AggregateHandles => quote! {
             fn #m(
                 &self,
-                cmd: #ty,
+                cmd: &#ty,
                 window: WindowOf<Self>,
                 ctx: &Context,
             ) -> Result<Resolved<Emit<Self>>, #failed> {
-                #interface::#m(&self.0, &cmd, window, ctx)
+                #interface::#m(&self.0, cmd, window, ctx)
                     .map(|resolved| resolved.map(Self::#emit))
             }
         },
         _ => quote! {
-            fn #m(&self, cmd: #ty, ctx: &Context) -> Result<Emit<Self>, #failed> {
-                #interface::#m(&self.0, &cmd, ctx).map(Self::#emit)
+            fn #m(&self, cmd: &#ty, ctx: &Context) -> Result<Emit<Self>, #failed> {
+                #interface::#m(&self.0, cmd, ctx).map(Self::#emit)
             }
         },
     }

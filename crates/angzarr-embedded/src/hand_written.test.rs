@@ -390,7 +390,7 @@ pub struct Counter {
 }
 
 impl Counter {
-    fn bump(&self, command: Bump, _ctx: &Context) -> Result<Bumped, BumpRefuses> {
+    fn bump(&self, command: &Bump, _ctx: &Context) -> Result<Bumped, BumpRefuses> {
         match command.by > 0 {
             true => Ok(Bumped { by: command.by }),
             false => Err(BumpRefuses::NotPositive(NotPositive { by: command.by })),
@@ -398,7 +398,7 @@ impl Counter {
     }
 
     /// A note lists no refusal: it cannot refuse.
-    fn note(&self, _command: Note, _ctx: &Context) -> Result<Noted, Failed<Unrefusable>> {
+    fn note(&self, _command: &Note, _ctx: &Context) -> Result<Noted, Failed<Unrefusable>> {
         Ok(Noted)
     }
 }

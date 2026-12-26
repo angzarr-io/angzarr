@@ -87,9 +87,9 @@ fn test_the_adapter_hands_the_markup_each_inputs_events_and_steps() {
         "step.run(&this.0,ctx).map(Self::batch_emits)",
         // A fact's events, packed.
         "fnarrived_emits(emits:ArrivedEmits)->::std::vec::Vec<::angzarr_embedded::Any>{",
-        "crate::domain::Ledger::arrived(&self.0,&fact,ctx).map(|emits|FactEmit::of(Self::arrived_emits(emits)))",
+        "crate::domain::Ledger::arrived(&self.0,fact,ctx).map(|emits|FactEmit::of(Self::arrived_emits(emits)))",
         // Each handler converts its own.
-        "crate::domain::Ledger::raw(&self.0,&cmd,ctx).map(Self::raw_emits)",
+        "crate::domain::Ledger::raw(&self.0,cmd,ctx).map(Self::raw_emits)",
     ] {
         assert!(flat.contains(expected), "{expected}:\n{source}");
     }

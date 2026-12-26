@@ -248,6 +248,7 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     for message in messages {
         let name = ident(&message_name(message));
         let w = at.wire_type(message);
+        let its_root = its_root(package, message);
         items.extend(quote! {
             impl #root::markup::DomainMessage for #name {
                 type Wire = #w;
@@ -259,10 +260,29 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
                 fn from_wire(wire: #w) -> Result<Self, #root::WireError> {
                     #name::try_from(wire)
                 }
+
+                #its_root
             }
         });
     }
     items
+}
+
+/// What `message` answers for its `(root)` field, where it is an input of an
+/// aggregate of `package` that marks one: nothing, for any other.
+fn its_root(package: &Package, message: &MessageDescriptor) -> Option<TokenStream> {
+    let root = root();
+    let (aggregate, field) = package.components.iter().find_map(|component| {
+        let mut taken = component.inputs.iter();
+        let input = taken.find(|i| i.message == *message && component.at_home(i))?;
+        Some((&component.aggregate, input.root.as_ref()?))
+    })?;
+    let derived = crate::decided::derived_root(aggregate, field);
+    Some(quote! {
+        fn its_root(&self) -> Option<(&'static str, #root::v1::Uuid)> {
+            Some((#aggregate, #derived.ok()?))
+        }
+    })
 }
 
 /// The event type of an aggregate with no events (`{Component}Event`, an enum

@@ -231,14 +231,18 @@ impl Aggregate for Order {
 }
 
 impl Order {
-    fn place(&self, command: PlaceOrder, _: &Context) -> Result<OrderPlaced, Failed<TypedRefusal>> {
+    fn place(
+        &self,
+        command: &PlaceOrder,
+        _: &Context,
+    ) -> Result<OrderPlaced, Failed<TypedRefusal>> {
         let placed = OrderPlaced::new(command.of.scenario, command.of.number);
         see(&self.seen, "recorded", placed.made);
         Ok(placed)
     }
 
     /// Refused, on what it was built from.
-    fn add(&self, command: AddItem, _: &Context) -> Result<OrderPlaced, Failed<TypedRefusal>> {
+    fn add(&self, command: &AddItem, _: &Context) -> Result<OrderPlaced, Failed<TypedRefusal>> {
         for event in &self.events {
             see(&self.seen, "folded", *event);
         }
@@ -280,12 +284,12 @@ impl Aggregate for Inventory {
 
 impl Routed for Inventory {
     fn route(table: AggregateDispatch<Inventory>) -> AggregateDispatch<Inventory> {
-        let reserve = |state: &Inventory, command: ReserveStock, _: &Context| {
+        let reserve = |state: &Inventory, command: &ReserveStock, _: &Context| {
             see(&state.0, "inventory", command.made);
             let reserved = StockReserved::new(command.of.scenario, command.of.number);
             Ok::<_, Failed<TypedRefusal>>(reserved)
         };
-        let request = |state: &Inventory, fact: RecordStockHoldRequest, _: &Context| {
+        let request = |state: &Inventory, fact: &RecordStockHoldRequest, _: &Context| {
             see(&state.0, "inventory", fact.made);
             let reserved = StockReserved::new(fact.of.scenario, fact.of.number);
             Ok(FactEmit::of([markup::pack_message(reserved)]))

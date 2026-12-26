@@ -28,33 +28,33 @@ pub mod adapters {
     impl<I: crate::domain::Wallet> Wallet<I> {
         fn deposit(
             &self,
-            cmd: Deposit,
+            cmd: &Deposit,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<DepositRefused>> {
-            crate::domain::Wallet::deposit(&self.0, &cmd, ctx).map(Self::deposit_emits)
+            crate::domain::Wallet::deposit(&self.0, cmd, ctx).map(Self::deposit_emits)
         }
         fn hold(
             &self,
-            cmd: Hold,
+            cmd: &Hold,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<InsufficientFunds>> {
-            crate::domain::Wallet::hold(&self.0, &cmd, ctx).map(Self::hold_emits)
+            crate::domain::Wallet::hold(&self.0, cmd, ctx).map(Self::hold_emits)
         }
         fn capture_held(
             &self,
-            fact: CaptureHeld,
+            fact: &CaptureHeld,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::Wallet::capture_held(&self.0, &fact, ctx)
+            crate::domain::Wallet::capture_held(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::capture_held_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         fn refund_captured(
             &self,
-            fact: RefundCaptured,
+            fact: &RefundCaptured,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::Wallet::refund_captured(&self.0, &fact, ctx)
+            crate::domain::Wallet::refund_captured(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::refund_captured_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
@@ -253,28 +253,28 @@ pub mod adapters {
     impl<I: crate::domain::BuyIn> BuyIn<I> {
         fn record_seat_requested(
             &self,
-            fact: RecordSeatRequested,
+            fact: &RecordSeatRequested,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::BuyIn::record_seat_requested(&self.0, &fact, ctx)
+            crate::domain::BuyIn::record_seat_requested(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::record_seat_requested_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         fn record_held(
             &self,
-            fact: RecordHeld,
+            fact: &RecordHeld,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::BuyIn::record_held(&self.0, &fact, ctx)
+            crate::domain::BuyIn::record_held(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::record_held_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         fn record_hold_refused(
             &self,
-            fact: RecordHoldRefused,
+            fact: &RecordHoldRefused,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::BuyIn::record_hold_refused(&self.0, &fact, ctx)
+            crate::domain::BuyIn::record_hold_refused(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::record_hold_refused_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
@@ -424,18 +424,18 @@ pub mod adapters {
     impl<I: crate::domain::Table> Table<I> {
         fn join_table(
             &self,
-            cmd: JoinTable,
+            cmd: &JoinTable,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<TableFull>> {
-            crate::domain::Table::join_table(&self.0, &cmd, ctx)
+            crate::domain::Table::join_table(&self.0, cmd, ctx)
                 .map(Self::join_table_emits)
         }
         fn seat_player(
             &self,
-            cmd: SeatPlayer,
+            cmd: &SeatPlayer,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<TableFull>> {
-            crate::domain::Table::seat_player(&self.0, &cmd, ctx)
+            crate::domain::Table::seat_player(&self.0, cmd, ctx)
                 .map(Self::seat_player_emits)
         }
         /// A decision's events, in order, and its continuation.

@@ -11,7 +11,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use crate::common::{emits_name, message_name, root_type_name};
-use crate::model::{Component, Input};
+use crate::model::{Component, Input, Root};
 use crate::rust::{ident, root};
 
 /// Every input's emits enum, the aggregate's root type and each input's
@@ -170,6 +170,17 @@ fn root_type(component: &Component) -> TokenStream {
     }
 }
 
+/// The root that `field` of the message `self` names, a stream of `aggregate`.
+pub(crate) fn derived_root(aggregate: &str, field: &Root) -> TokenStream {
+    let root = root();
+    let f = ident(field.field.name());
+    let name = field.field.name();
+    match field.kind {
+        RootKind::Uuid => quote!(#root::markup::uuid_root::<Self>(#name, &self.#f)),
+        _ => quote!(#root::markup::natural_root::<Self>(#aggregate, #name, &self.#f)),
+    }
+}
+
 /// `input`'s `Sendable`, and its `Rooted` by its `(root)` field or its
 /// `Unrooted` by its aggregate's root type.
 fn sendable(component: &Component, input: &Input) -> TokenStream {
@@ -182,13 +193,8 @@ fn sendable(component: &Component, input: &Input) -> TokenStream {
     let aggregate = &component.aggregate;
     let rooted = match &input.root {
         Some(field) => {
-            let f = ident(field.field.name());
-            let name = field.field.name();
             let root = root();
-            let derived = match field.kind {
-                RootKind::Uuid => quote!(#m::uuid_root::<Self>(#name, &self.#f)),
-                _ => quote!(#m::natural_root::<Self>(#aggregate, #name, &self.#f)),
-            };
+            let derived = derived_root(aggregate, field);
             quote! {
                 impl #m::Rooted for #ty {
                     fn root(&self) -> Result<#root::v1::Uuid, #m::RootError> {

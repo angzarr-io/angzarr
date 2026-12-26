@@ -29,69 +29,69 @@ pub mod adapters {
     impl<I: crate::domain::Ledger> Ledger<I> {
         fn post(
             &self,
-            cmd: Post,
+            cmd: &Post,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<PostRefuses>> {
-            crate::domain::Ledger::post(&self.0, &cmd, ctx).map(Self::post_emits)
+            crate::domain::Ledger::post(&self.0, cmd, ctx).map(Self::post_emits)
         }
         fn open(
             &self,
-            cmd: Open,
+            cmd: &Open,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::open(&self.0, &cmd, ctx).map(Self::open_emits)
+            crate::domain::Ledger::open(&self.0, cmd, ctx).map(Self::open_emits)
         }
         fn four(
             &self,
-            cmd: Four,
+            cmd: &Four,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::four(&self.0, &cmd, ctx).map(Self::four_emits)
+            crate::domain::Ledger::four(&self.0, cmd, ctx).map(Self::four_emits)
         }
         fn maybe(
             &self,
-            cmd: Maybe,
+            cmd: &Maybe,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::maybe(&self.0, &cmd, ctx).map(Self::maybe_emits)
+            crate::domain::Ledger::maybe(&self.0, cmd, ctx).map(Self::maybe_emits)
         }
         fn maybe_both(
             &self,
-            cmd: MaybeBoth,
+            cmd: &MaybeBoth,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::maybe_both(&self.0, &cmd, ctx)
+            crate::domain::Ledger::maybe_both(&self.0, cmd, ctx)
                 .map(Self::maybe_both_emits)
         }
         fn batch(
             &self,
-            cmd: Batch,
+            cmd: &Batch,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<PostRefused>> {
-            crate::domain::Ledger::batch(&self.0, &cmd, ctx).map(Self::batch_emits)
+            crate::domain::Ledger::batch(&self.0, cmd, ctx).map(Self::batch_emits)
         }
         fn raw(
             &self,
-            cmd: Raw,
+            cmd: &Raw,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::raw(&self.0, &cmd, ctx).map(Self::raw_emits)
+            crate::domain::Ledger::raw(&self.0, cmd, ctx).map(Self::raw_emits)
         }
         fn arrived(
             &self,
-            fact: Arrived,
+            fact: &Arrived,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::Ledger::arrived(&self.0, &fact, ctx)
+            crate::domain::Ledger::arrived(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::arrived_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         fn swept(
             &self,
-            fact: Swept,
+            fact: &Swept,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::Ledger::swept(&self.0, &fact, ctx)
+            crate::domain::Ledger::swept(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::swept_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
@@ -448,11 +448,10 @@ pub mod adapters {
     impl<I: crate::domain::Audit> Audit<I> {
         fn run_audit(
             &self,
-            cmd: RunAudit,
+            cmd: &RunAudit,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<RunAuditRefuses>> {
-            crate::domain::Audit::run_audit(&self.0, &cmd, ctx)
-                .map(Self::run_audit_emits)
+            crate::domain::Audit::run_audit(&self.0, cmd, ctx).map(Self::run_audit_emits)
         }
         /// A decision's events, in order, and its continuation.
         fn run_audit_emits(emits: RunAuditEmits<I>) -> Emit<Self> {

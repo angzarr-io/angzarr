@@ -3,11 +3,14 @@
 //! descriptor lists it, with no schema. The kernel is business-blind: it
 //! walks the protobuf wire format to the field and derives the root, a
 //! `string`'s natural key under the stream's aggregate
-//! ([`compute_root`]) or an `io.angzarr.v1.UUID`'s value. An input
+//! ([`compute_root`]) or an `io.angzarr.v1.UUID`'s value. A message made in
+//! this process told its stream when it was packed, and is not encoded to be
+//! asked again. An input
 //! addressed to any other stream is malformed: INVALID_ARGUMENT
 //! `ANGZARR_REASON_NOT_ITS_STREAM`, before business code.
 
 use angzarr_proto::ids::compute_root;
+use angzarr_proto::payload;
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, Cover, RootField, RootKind, Uuid};
 use prost::Message as _;
 
@@ -23,6 +26,10 @@ pub(crate) fn its_stream(
     current: &Any,
     root: &RootField,
 ) -> Result<(), Failure<Rejected>> {
+    let told = payload::stream(current);
+    if told.is_some_and(|told| told.aggregate == cover.aggregate && told.root == cover.root) {
+        return Ok(());
+    }
     let value = last_field(&current.value, root.number);
     let (named, key) = match root.kind() {
         RootKind::Uuid => {

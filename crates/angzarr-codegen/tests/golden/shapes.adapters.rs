@@ -32,10 +32,10 @@ pub mod adapters {
         impl<I: crate::domain::catalog::Catalog> Catalog<I> {
             fn list_item(
                 &self,
-                cmd: ListItem,
+                cmd: &ListItem,
                 ctx: &Context,
             ) -> Result<Emit<Self>, Failed<ItemRefused>> {
-                crate::domain::catalog::Catalog::list_item(&self.0, &cmd, ctx)
+                crate::domain::catalog::Catalog::list_item(&self.0, cmd, ctx)
                     .map(Self::list_item_emits)
             }
             /// A decision's events, in order, and its continuation.
@@ -136,10 +136,10 @@ pub mod adapters {
         impl<I: crate::domain::order::Order> Order<I> {
             fn place_order(
                 &self,
-                cmd: PlaceOrder,
+                cmd: &PlaceOrder,
                 ctx: &Context,
             ) -> Result<Emit<Self>, Failed<OrderRefused>> {
-                crate::domain::order::Order::place_order(&self.0, &cmd, ctx)
+                crate::domain::order::Order::place_order(&self.0, cmd, ctx)
                     .map(Self::place_order_emits)
             }
             /// A decision's events, in order, and its continuation.
