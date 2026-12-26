@@ -7,7 +7,7 @@ use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::{Answer, Kernel, Settings, State as _};
 use angzarr_ports::memory::MemoryStore;
 
-use crate::tally::{add, registry, sampled, stream, Add, Count, Tally};
+use crate::tally::{add, adding, registry, sampled, stream, Tally, TallyCommand};
 use crate::App;
 
 /// An App of the tally over a new store, `adds` made to it: each a root, a
@@ -50,19 +50,13 @@ async fn a_command_is_shaped_again_from_a_stream_that_moved() {
     let store = app.store().clone();
     let elsewhere = Kernel::new(Settings::new(registry()));
     let (mut seen, beside) = (Vec::new(), sampled());
-    let double = |state: &Count| {
+    let double = |state: &Tally| {
         seen.push(state.n);
         if seen.len() == 1 {
             let one = elsewhere.handle_any(&store, add(1, 9, 1), &beside);
             block_on_ready(one).expect("another writer's");
         }
-        (
-            Some(Add {
-                n: state.n,
-                times: 1,
-            }),
-            state.n,
-        )
+        (Some(TallyCommand::Add(adding(1, state.n, 1))), state.n)
     };
     let (answer, shaped) = (app.handle_shaped::<Tally, _, _>(&stream(1), &sampled(), double))
         .await
@@ -78,7 +72,7 @@ async fn a_command_is_shaped_again_from_a_stream_that_moved() {
 #[tokio::test]
 async fn a_shape_that_makes_no_command_sends_none() {
     let app = counting(&[(1, 1, 2)]).await;
-    let none = |state: &Count| (None::<Add>, state.n);
+    let none = |state: &Tally| (None::<TallyCommand>, state.n);
     let (answer, seen) = (app.handle_shaped::<Tally, _, _>(&stream(1), &sampled(), none))
         .await
         .expect("nothing to refuse");
@@ -98,7 +92,7 @@ async fn every_stream_is_folded_with_its_head_and_state() {
         .map(|one| (one.cover, one.head, one.state))
         .collect();
     let count = |n| {
-        Count { n }
+        Tally { n }
             .snapshot()
             .map(|count| angzarr_embedded::pack(&count))
     };
