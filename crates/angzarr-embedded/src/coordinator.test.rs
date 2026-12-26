@@ -1198,6 +1198,45 @@ mod snapshot {
         assert_eq!(cached, Some(0), "the cache holds what is committed");
     }
 
+    /// Why (C-2258): the policy counts from the last snapshot stored, wherever
+    /// the state comes from. Counted from the cached state, which moves with
+    /// every command, no snapshot of a stream in use would ever be due again.
+    /// One left out for its size is still owed, so the next command makes it.
+    #[test]
+    fn the_state_cache_changes_nothing_of_which_snapshots_are_stored() {
+        let stored = |cached: bool, refused: bool| -> Vec<Option<u64>> {
+            let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+            if refused {
+                store.fail_snapshot_write_with(2, too_large());
+            }
+            let mut settings = Settings::new(Arc::new(registry()))
+                .snapshot_policy(crate::SnapshotPolicy::every(every(3)));
+            if cached {
+                settings = settings.state_cache(crate::StateCache::new(64 * 1024));
+            }
+            let kernel = crate::Kernel::new(settings);
+            let stream = cover("account", 1);
+            let more = (7..=10).map(|id| (id, AccountCmd::Deposit(1)));
+            (six_writes().into_iter().chain(more))
+                .map(|(id, cmd)| {
+                    let book = command(stream.clone(), cmd.to_any()).id(id);
+                    let sampled = at(10 + id as i64);
+                    let answered = kernel.handle::<Account, _>(&store, book, &sampled);
+                    answered.ready().expect("accepted");
+                    let kept = store.inner().read_snapshot(sref(&stream)).ready();
+                    kept.unwrap().map(|s| s.plain_sequence())
+                })
+                .collect()
+        };
+        let first = [None, None, Some(2), Some(2), Some(2)];
+        for cached in [false, true] {
+            let all = [&first[..], &[Some(5), Some(5), Some(5), Some(8), Some(8)]].concat();
+            assert_eq!(stored(cached, false), all, "cached: {cached}");
+            let owed = [&first[..], &[Some(2), Some(6), Some(6), Some(6), Some(9)]].concat();
+            assert_eq!(stored(cached, true), owed, "one left out, cached: {cached}");
+        }
+    }
+
     /// The kernel's default policy writes one at every write.
     #[test]
     fn the_default_policy_writes_a_snapshot_at_every_write() {
