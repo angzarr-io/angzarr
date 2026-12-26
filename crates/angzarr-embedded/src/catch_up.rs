@@ -233,6 +233,12 @@ impl Kernel {
     /// CatchUp: `component` handed `scope`'s streams in `store`, each from its
     /// position to its head, in turn (see the module). Every refusal is
     /// answered here, before anything is handed.
+    ///
+    /// `scope` is one stream ([`Scope::Stream`]) or every stream that it is
+    /// behind on ([`Scope::Behind`]); the type is at
+    /// [`angzarr_proto_transport_distributed::v1::catch_up_request`](crate::angzarr_proto_transport_distributed::v1::catch_up_request).
+    /// `None`, which a request without one brings, is refused
+    /// ([`CatchUpError::RequestInvalid`]).
     pub async fn catch_up<P>(
         &self,
         store: P,
