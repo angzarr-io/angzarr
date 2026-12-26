@@ -11,7 +11,7 @@
 //! [`check`] is the one place an input is checked. It is business-blind: it
 //! knows no aggregate's types, only the [`Catalog`]'s entry for
 //! `cover.aggregate` (is it registered here or remote). Everything it refuses
-//! is [`Malformed`], before any id is minted, anything is looked up or any
+//! is [`Malformed`], before anything is looked up or any
 //! business code runs (docs/design/pipeline.md §3). What it accepts is a
 //! [`Checked`]: the same input, its required parts taken out of their prost
 //! `Option`s, so nothing downstream unwraps one.
@@ -31,7 +31,7 @@
 
 use std::fmt;
 
-use angzarr_ports::Time;
+use super::payload::type_name;
 use angzarr_proto::ids::{self, UuidError};
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventRef,
@@ -39,7 +39,6 @@ use angzarr_proto::v1::{
 };
 use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic};
-use prost_types::Timestamp;
 
 use super::catalog::Catalog;
 
@@ -88,7 +87,7 @@ impl Input {
     }
 }
 
-/// Why an input was refused before anything was minted, looked up or
+/// Why an input was refused before anything was looked up or
 /// decided: angzarr's INVALID_ARGUMENT for a caller's input. For one the
 /// kernel built of a handler's answer, it is that handler's bug.
 /// Listed in the order [`check`] tries them; the first that applies is the
@@ -113,6 +112,10 @@ pub enum Malformed {
     NoProvenance,
     /// The command or fact has no payload.
     NoPayload,
+    /// A client's command without its id: only its sender knows whether a second
+    /// command is meant as a second one.
+    // @spec AGG-REPEAT-002
+    NoCommandId,
     /// A set command or fact id that is not 16 bytes.
     BadCommandId { len: usize },
     /// A set `correlation_id` that is not 16 bytes.
@@ -124,11 +127,12 @@ pub enum Malformed {
     /// A produced input without its id: derived by the sending handler's
     /// coordinator, never minted by the receiver.
     ProducedWithoutId,
-    /// An external fact whose `external_id` is empty: it is the fact's
-    /// identity.
+    /// An external fact that nothing identifies: its `external_id` is empty, and
+    /// its type marks no field that is set as a part of its id.
     EmptyExternalId,
     /// An external fact whose `fact_id` is set to anything but its
-    /// derivation, [`ids::external_fact_id`] of its external id.
+    /// derivation, [`ids::external_fact_id`] of its external id or, without
+    /// one, [`ids::marked_fact_id`].
     FactIdNotDerived,
 }
 
@@ -149,6 +153,7 @@ impl Diagnostic for Malformed {
             Malformed::NoPage => code!("malformed-no-page"),
             Malformed::NoProvenance => code!("malformed-no-provenance"),
             Malformed::NoPayload => code!("malformed-no-payload"),
+            Malformed::NoCommandId => code!("malformed-no-command-id"),
             Malformed::BadCommandId { .. } => code!("malformed-bad-command-id"),
             Malformed::BadCorrelationId { .. } => code!("malformed-bad-correlation-id"),
             Malformed::BadCause(_) => code!("malformed-bad-cause"),
@@ -180,54 +185,6 @@ impl Diagnostic for Malformed {
             _ => Vec::new(),
         }
     }
-}
-
-/// What the application supplies for one input and its whole chain: the
-/// kernel has no clock and no randomness, so it stays deterministic.
-/// [`Sampled::at`] samples the host's [`Time`].
-#[derive(Clone, PartialEq, Debug)]
-pub struct Sampled {
-    /// The instant: every event of the chain is recorded at it, or at its
-    /// stream's previous `recorded_at` if that is later.
-    pub now: Timestamp,
-    /// A fresh UUIDv7 (RFC 9562), minted by the application for this
-    /// input: its command id if a client's command arrives without one
-    /// (and so its correlation, if it supplies none). Unused otherwise.
-    pub command_id: Uuid,
-}
-
-impl Sampled {
-    /// A sample of the host's `time`: its now, and a UUIDv7 (RFC 9562) of
-    /// that now to the millisecond, its random bits drawn from it
-    /// ([`Time::draw`]). Before the epoch is the epoch.
-    pub fn at(time: &dyn Time) -> Sampled {
-        let now = time.now();
-        let since = now.since_epoch();
-        let millis = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
-        let mut random = [0_u8; 12];
-        for chunk in random.chunks_exact_mut(4) {
-            chunk.copy_from_slice(&drawn_bits(time.draw()).to_be_bytes());
-        }
-        let mut bits = [0_u8; 10];
-        bits.copy_from_slice(&random[..10]);
-        let id = angzarr_proto::uuid::Builder::from_unix_timestamp_millis(millis, &bits);
-        Sampled {
-            now: Timestamp::from(now),
-            command_id: Uuid::from(id.into_uuid()),
-        }
-    }
-}
-
-/// A draw uniform in `[0, 1)` as 32 uniform bits: outside it, the nearer
-/// end; NaN, none.
-fn drawn_bits(draw: f64) -> u32 {
-    let draw = if draw.is_nan() {
-        0.0
-    } else {
-        draw.clamp(0.0, 1.0)
-    };
-    // A cast from a float saturates: a draw of 1 is every bit.
-    (draw * 4_294_967_296.0) as u32
 }
 
 /// A command's provenance, checked: a client's or an event handler's.
@@ -343,13 +300,13 @@ pub enum Arm {
 
 /// An input that passed [`check`]. Every accessor that the input had to
 /// provide is non-optional; the ones that stay `Option` are the sender's
-/// genuine choices (an id to be assigned).
+/// genuine choices (a correlation to be assigned).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Checked {
     cover: Cover,
     root: Uuid,
     body: Body,
-    command_id: Option<Uuid>,
+    command_id: Uuid,
     correlation_id: Option<Uuid>,
 }
 
@@ -371,7 +328,16 @@ pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malf
     well_formed(correlation_id.as_ref(), |len| Malformed::BadCorrelationId {
         len,
     })?;
-    identity_checked(&body, command_id.as_ref())?;
+    let command_id = identity_checked(&body, command_id, || {
+        let payload = body.payload();
+        let name = type_name(&payload.type_url);
+        let parts = catalog.id_parts(&cover.aggregate, name);
+        // Its bytes are read, so made, only for a type that marks some.
+        if parts.is_empty() {
+            return None;
+        }
+        ids::marked_fact_id(&cover.aggregate, &root, name, &payload.value, &parts)
+    })?;
     // A set correlation is kept, whatever it is (decision 14.36).
     Ok(Checked {
         cover,
@@ -423,26 +389,31 @@ fn fact_body(page: FactPage) -> Result<(Body, Option<Uuid>, Option<Uuid>), Malfo
 }
 
 /// The identity rules of docs/design/identity-and-streams.md §6.5: an
-/// external fact's external id is set and its id, when sent, its
-/// derivation; a produced input names a cause that can derive an id, and
-/// carries the id its sender's coordinator derived.
-fn identity_checked(body: &Body, id: Option<&Uuid>) -> Result<(), Malformed> {
+/// client's command carries its id; an
+/// external fact's id is the derivation of its external id or, without one, of
+/// the parts that its type marks (`marked`), and equal to it when sent; a produced input names a cause that can derive an id, and
+/// carries the id its sender's coordinator derived. The input's id.
+fn identity_checked(
+    body: &Body,
+    id: Option<Uuid>,
+    marked: impl FnOnce() -> Option<Uuid>,
+) -> Result<Uuid, Malformed> {
     if let Some(origin) = body.source() {
-        if origin.external_id.is_empty() {
-            return Err(Malformed::EmptyExternalId);
-        }
-        if id.is_some_and(|id| *id != ids::external_fact_id(&origin.external_id)) {
-            return Err(Malformed::FactIdNotDerived);
-        }
+        let derived = match origin.external_id.as_str() {
+            "" => marked().ok_or(Malformed::EmptyExternalId)?,
+            external_id => ids::external_fact_id(external_id),
+        };
+        return match id.is_none_or(|id| id == derived) {
+            true => Ok(derived),
+            false => Err(Malformed::FactIdNotDerived),
+        };
     }
-    if let Some(produced) = body.produced() {
-        let cause = produced.causation.clone().unwrap_or_default();
-        ids::trigger_key(&cause, &produced.component).map_err(Malformed::BadCause)?;
-        if id.is_none() {
-            return Err(Malformed::ProducedWithoutId);
-        }
-    }
-    Ok(())
+    let Some(produced) = body.produced() else {
+        return id.ok_or(Malformed::NoCommandId);
+    };
+    let cause = produced.causation.clone().unwrap_or_default();
+    ids::trigger_key(&cause, &produced.component).map_err(Malformed::BadCause)?;
+    id.ok_or(Malformed::ProducedWithoutId)
 }
 
 /// The book's cover, and its root: an aggregate here or a remote one's, a
@@ -473,7 +444,10 @@ pub fn known_edition(cover: &Cover) -> Result<(), Malformed> {
 
 /// `id`, when there is one, is 16 bytes; else it is `malformed` of its
 /// length.
-fn well_formed(id: Option<&Uuid>, malformed: fn(usize) -> Malformed) -> Result<(), Malformed> {
+pub(crate) fn well_formed(
+    id: Option<&Uuid>,
+    malformed: fn(usize) -> Malformed,
+) -> Result<(), Malformed> {
     match id {
         Some(id) if !id.is_well_formed() => Err(malformed(id.value.len())),
         _ => Ok(()),
@@ -515,10 +489,12 @@ impl Checked {
         self.body.arm()
     }
 
-    /// The sender's id, 16 bytes when set. `None`: one is assigned at
-    /// [`Checked::identify`].
-    pub fn command_id(&self) -> Option<&Uuid> {
-        self.command_id.as_ref()
+    /// The input's id, 16 bytes: a command's as its client sent it, an external
+    /// fact's [`ids::external_fact_id`] of its external id or, without one,
+    /// [`ids::marked_fact_id`], a produced input's as its sender's coordinator
+    /// derived it.
+    pub fn command_id(&self) -> &Uuid {
+        &self.command_id
     }
 
     /// The sender's correlation, 16 bytes when set. `None`: one is
@@ -538,20 +514,9 @@ impl Checked {
         self.body.produced().is_some()
     }
 
-    /// Step 2: assign the ids (angzarr's `command_identity` region).
-    ///
-    /// - A client's command: `command_id` as sent, else `sampled.command_id`
-    ///   (the application's UUIDv7); correlation as sent, else the command
-    ///   id.
-    /// - An external fact: its id [`ids::external_fact_id`] of its external
-    ///   id (a sent one was checked equal); correlation as sent, else
-    ///   [`ids::external_fact_correlation`].
-    /// - A produced input: its id as its sender's coordinator derived it;
-    ///   correlation as sent (its cause's), else its id.
-    ///
-    /// Infallible: everything that could make it fail was refused by the
-    /// check.
-    pub fn identify(self, sampled: &Sampled) -> Identified {
+    /// Step 2: its correlation assigned (angzarr's `command_identity` region):
+    /// as sent, else the input's own id.
+    pub fn identify(self) -> Identified {
         let Checked {
             cover,
             root,
@@ -560,27 +525,12 @@ impl Checked {
             correlation_id,
         } = self;
         let correlation_sent = correlation_id.is_some();
-        let id = match (&body, command_id) {
-            (
-                Body::Fact {
-                    from: FactFrom::External(origin),
-                    ..
-                },
-                _,
-            ) => ids::external_fact_id(&origin.external_id),
-            (_, Some(id)) => id,
-            (_, None) => sampled.command_id.clone(),
-        };
-        let correlation_id = match (correlation_id, body.source()) {
-            (Some(correlation), _) => correlation,
-            (None, Some(origin)) => ids::external_fact_correlation(&origin.external_id),
-            (None, None) => id.clone(),
-        };
+        let correlation_id = correlation_id.unwrap_or_else(|| command_id.clone());
         Identified {
             cover,
             root,
             body,
-            command_id: id,
+            command_id,
             correlation_id,
             correlation_sent,
         }

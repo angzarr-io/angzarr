@@ -2,6 +2,7 @@
 //! per subject, and the helpers they share.
 
 mod app;
+mod client;
 mod common;
 mod cross_package;
 mod descriptor;

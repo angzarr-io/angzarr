@@ -48,8 +48,7 @@
 //!    What comes out is a [`Checked`], whose accessors are never optional
 //!    where the book was required to say something. Nothing downstream
 //!    unwraps a prost `Option`.
-//! 2. **Identify** ([`Checked::identify`]): the command id (the client's,
-//!    else the application's minted UUIDv7 from [`Sampled`]; a fact's
+//! 2. **Identify** ([`Checked::identify`]): the command id (the client's; a fact's
 //!    UUIDv5 of its external id; a reaction's UUIDv5 of its trigger), the
 //!    correlation (given, else the command id; a reaction's trigger's) and,
 //!    for a reaction, its causation (its trigger: handed to business code
@@ -108,6 +107,7 @@ mod attempts;
 mod book;
 mod catalog;
 mod check;
+mod client;
 mod coordinator;
 mod dead_letters;
 mod digest;
@@ -133,6 +133,7 @@ mod publish;
 mod reactor;
 mod recover;
 mod registry;
+mod remote;
 mod root;
 mod route;
 mod settings;
@@ -241,8 +242,8 @@ pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
 pub use catalog::{Catalog, Description};
 pub use check::{
     check, known_edition, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed,
-    Sampled,
 };
+pub use client::Done;
 /// coded-diagnostic, the crate every error here implements
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.
@@ -270,6 +271,7 @@ pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{no_refusal_handler, CommandTarget, EventSource, Order, Policy, Refused};
 pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
+pub use remote::Remote;
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use settings::{Settings, DEFAULT_SUSPEND_AFTER};
 pub use snapshot_policy::SnapshotPolicy;
@@ -284,7 +286,7 @@ pub use store::{
 pub use stream::execute::Executed;
 pub use stream::{Envelope, Stream};
 pub use suspension::resume_unopened;
-pub use sync::{DeadlinePassed, HandledSync, DEFAULT_SYNC_DEADLINE};
+pub use sync::{HandledSync, DEFAULT_SYNC_DEADLINE};
 pub use upcast::{UpcastFn, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
 pub use wedge::{
@@ -296,7 +298,7 @@ pub use wire::WireError;
 /// angzarr's id helpers: `Display`/`FromStr` for [`v1::Uuid`] (text only at
 /// display and input), and the UUIDv5 derivations ([`ids::compute_root`],
 /// [`ids::reaction_id`], [`ids::external_fact_id`],
-/// [`ids::external_fact_correlation`]).
+/// [`ids::marked_fact_id`]).
 pub use angzarr_proto::ids;
 /// angzarr's wire contract, as the kernel uses it: the `io.angzarr.v1`
 /// messages.
@@ -372,6 +374,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         field: "handlers",
     }));
     samples.push(Box::new(handle::deletes::Undeletable::WaitsUnwritten));
+    samples.push(Box::new(handle::deletes::Undeletable::NotGiven {
+        aggregate: "order".to_string(),
+    }));
     samples.push(Box::new(sync::Stopped::of("bookkeeping", &sample_stream())));
     // The escape hatch's refusals, under their spec keys (decision
     // 14.157): a hand-written component's descriptor not found,
@@ -392,9 +397,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }));
     samples.push(Box::new(WriterWedged {
         store: "tenants".to_string(),
-    }));
-    samples.push(Box::new(DeadlinePassed {
-        deadline: std::time::Duration::from_millis(250),
     }));
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
@@ -441,6 +443,7 @@ fn malformed_samples() -> Vec<Malformed> {
         Malformed::NoPage,
         Malformed::NoProvenance,
         Malformed::NoPayload,
+        Malformed::NoCommandId,
         Malformed::BadCommandId { len: 1 },
         Malformed::BadCorrelationId { len: 17 },
         Malformed::BadCause(ids::UuidError::MissingCause),
@@ -515,17 +518,10 @@ fn kernel_samples() -> Vec<KernelError> {
             aggregate: sample_aggregate(),
             projector: "balances".to_string(),
         },
-        KernelError::SyncProjectionFailed {
-            stream: Box::new(sample_stream()),
-            projector: "balances".to_string(),
-            cause: Report::of(&DeadlinePassed {
-                deadline: std::time::Duration::from_secs(30),
-            }),
-        },
         KernelError::PositionUnanswered {
             ingester: "payments".to_string(),
-            cause: Report::of(&DeadlinePassed {
-                deadline: std::time::Duration::from_secs(30),
+            cause: Report::of(&PayloadError::UnknownType {
+                type_url: "/toy.v9.Bonus".to_string(),
             }),
         },
     ]

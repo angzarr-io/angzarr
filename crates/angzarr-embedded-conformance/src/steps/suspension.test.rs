@@ -644,7 +644,7 @@ pub(crate) fn is_suspended(w: &Coordinator, name: &str) -> bool {
 pub(crate) fn suspended(w: &mut Coordinator, name: &str) {
     let suspended = Suspended {
         suspension: Suspension::of_handler(name),
-        since: w.next_sample().now,
+        since: w.next_sample().0,
     };
     block_on_ready(w.store.suspend(&suspended)).expect("suspended");
 }

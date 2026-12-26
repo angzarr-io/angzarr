@@ -1,5 +1,6 @@
 //! What an application's registry holds once the scheduler is added.
 
+use angzarr_embedded::Remote;
 use angzarr_embedded::angzarr_proto::{BoxFuture, CodedError, Deadline};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1 as distributed;
 use angzarr_embedded::v1::{CommandBook, ComponentKind, DeleteStreamRequest, ReferenceBook};
@@ -56,10 +57,7 @@ async fn a_second_scheduler_is_refused() {
     let mut registry = Registry::new();
     register(&mut registry, pool().await).await.expect("added");
     let refused = register(&mut registry, pool().await).await;
-    let taken = Misconfigured::DuplicateComponent {
-        component: "scheduler".to_string(),
-    };
-    assert_eq!(refused, Err(SchedulerError::Misconfigured(taken)));
+    assert_taken(refused, "scheduler");
 }
 
 /// The tables that `pool`'s database has.
@@ -70,10 +68,10 @@ async fn tables(pool: &SqlitePool) -> i64 {
 
 /// `refused` names `taken` as the component that is registered already.
 #[track_caller]
-fn assert_taken(refused: Result<(), SchedulerError>, taken: &str) {
+fn assert_taken(refused: Result<Alarms, SchedulerError>, taken: &str) {
     let component = taken.to_string();
     let taken = Misconfigured::DuplicateComponent { component };
-    assert_eq!(refused, Err(SchedulerError::Misconfigured(taken)));
+    assert_eq!(refused.err(), Some(SchedulerError::Misconfigured(taken)));
 }
 
 /// Why: a host whose database cannot be reached as it starts tries again. A scheduler left
@@ -92,7 +90,7 @@ async fn a_try_that_failed_in_the_database_is_made_again() {
     let kinds = ["scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
     assert_eq!(kinds, [None; 3]);
     let again = register(&mut registry, pool().await).await;
-    assert_eq!(again, Ok(()));
+    assert_eq!(again.err(), None);
 }
 
 /// Why: a list named as another of the scheduler's components is refused by the
@@ -106,7 +104,8 @@ async fn a_list_named_as_another_component_leaves_nothing() {
         let refused = register_with_list(&mut registry, pool.clone(), taken).await;
         assert_taken(refused, taken);
         assert_eq!(tables(&pool).await, 0, "{taken}");
-        assert_eq!(register(&mut registry, pool).await, Ok(()), "{taken}");
+        let corrected = register(&mut registry, pool).await;
+        assert_eq!(corrected.err(), None, "{taken}");
     }
 }
 
@@ -139,7 +138,7 @@ async fn an_aggregate_that_is_taken_leaves_nothing() {
     own.name = "agg-scheduler".to_string();
     here.aggregate(own, Scheduler::default).expect("registered");
     let mut elsewhere = Registry::new();
-    (elsewhere.remote("scheduler", Elsewhere, Elsewhere)).expect("routed");
+    (elsewhere.remote("scheduler", Remote::new(Elsewhere))).expect("routed");
 
     for mut registry in [here, elsewhere] {
         let pool = pool().await;

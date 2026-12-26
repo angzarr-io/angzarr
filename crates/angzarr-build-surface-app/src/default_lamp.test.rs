@@ -154,7 +154,7 @@ fn an_applier_folds_its_pages_sequence_and_recorded_instant() {
     let cover = book.cover.clone().unwrap();
     let kernel = angzarr_embedded::Kernel::new(Settings::new(registry.clone()));
     let angzarr_embedded::Answer::Accepted(handled) =
-        block_on_ready(kernel.handle_any(&store, book, &sampled(3))).unwrap()
+        block_on_ready(kernel.handle_any(&store, book, now(3))).unwrap()
     else {
         panic!("a lamp is switched on");
     };
@@ -263,7 +263,7 @@ mod upcast {
         let (store, cover) = stored(&old_log());
         let book = send("lamp", 6, any(SwitchOn {}), None);
         let Answer::Accepted(handled) = block_on_ready(
-            Kernel::new(Settings::new(registry.clone())).handle_any(&store, book, &sampled(6)),
+            Kernel::new(Settings::new(registry.clone())).handle_any(&store, book, now(6)),
         )
         .unwrap() else {
             panic!("a lamp is switched on");
@@ -362,7 +362,7 @@ mod upcast {
         let (store, cover) = stored(&old_log());
         let book = send("lamp", 6, any(SwitchOn {}), None);
         let Answer::Accepted(handled) = block_on_ready(
-            Kernel::new(Settings::new(registry.clone())).handle_any(&store, book, &sampled(6)),
+            Kernel::new(Settings::new(registry.clone())).handle_any(&store, book, now(6)),
         )
         .unwrap() else {
             panic!("a lamp is switched on");

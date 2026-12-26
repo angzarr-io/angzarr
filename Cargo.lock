@@ -111,15 +111,23 @@ name = "angzarr-build-surface-app"
 version = "0.0.0"
 dependencies = [
  "angzarr-build",
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
  "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-embedded-serve",
  "angzarr-project",
  "angzarr-proto",
  "angzarr-router",
  "file-system",
+ "hyper-util",
  "os",
  "prost",
  "prost-types",
  "test-dir",
+ "tokio",
+ "tonic",
+ "tower",
 ]
 
 [[package]]
@@ -270,6 +278,7 @@ dependencies = [
  "coded-diagnostic",
  "file-system",
  "futures-channel",
+ "futures-util",
  "os",
  "prost",
  "prost-types",
@@ -545,6 +554,7 @@ version = "0.1.0"
 dependencies = [
  "angzarr-build",
  "angzarr-embedded",
+ "angzarr-embedded-host",
  "angzarr-project",
  "angzarr-proto",
  "angzarr-store-sqlite",

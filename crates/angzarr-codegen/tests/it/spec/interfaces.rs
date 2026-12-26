@@ -444,6 +444,55 @@ fn answer_does_not_compile(w: &mut Generator, other: String) {
     assert!(!returns.contains(short(&other)), "{returns}");
 }
 
+// ---- C-1047: a command's refuses, at its handler and at its callers
+
+/// The names in `one of A and B`.
+fn listed(names: &str) -> Vec<String> {
+    names.split(" and ").map(str::to_string).collect()
+}
+
+/// The handler fails with the command's own choice, which has a place for each
+/// of its refusals and for nothing else.
+#[then(
+    regex = r#"^the (\w+) handler returns either its events or one of (\w+ and \w+), and any other answer does not compile$"#
+)]
+fn returns_events_or_a_refusal(w: &mut Generator, message: String, refusals: String) {
+    let file = domain(w);
+    let returns = text(&handler(&file, &snake(&message)).sig.output);
+    let wanted = format!("->Result<{message}Emits<Self>,Failed<{message}Refuses>>");
+    assert_eq!(returns, wanted);
+    assert_eq!(
+        variants(&file, &format!("{message}Refuses")),
+        listed(&refusals)
+    );
+}
+
+/// What the client's call of `message` answers, by its `send`.
+#[then(
+    regex = r#"^the generated client answer for (\w+) is accepted, or refused with a choice of exactly (\w+ and \w+)$"#
+)]
+fn client_answer(w: &mut Generator, message: String, refusals: String) {
+    let file = domain(w);
+    let source = w.interfaces().domain.replace([' ', '\n'], "");
+    let send = format!("limit:::std::time::Duration,)->Result<{message}Answer,");
+    assert!(source.contains(&send), "{send}");
+    let answer = file.items.iter().find_map(|item| match item {
+        syn::Item::Type(t) if t.ident == format!("{message}Answer") => Some(text(&t.ty)),
+        _ => None,
+    });
+    let answer = answer.expect("the answer's type");
+    let refused = format!(",{message}Refuses,>");
+    let accepted = "::angzarr_embedded::Answer<::angzarr_embedded::Done<";
+    assert!(
+        answer.starts_with(accepted) && answer.ends_with(&refused),
+        "{answer}"
+    );
+    assert_eq!(
+        variants(&file, &format!("{message}Refuses")),
+        listed(&refusals)
+    );
+}
+
 // ---- C-1048: an AGGREGATE_HANDLES handler is handed the window
 
 /// The argument types of a signature, after its receiver, by name.

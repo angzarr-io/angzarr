@@ -77,6 +77,7 @@
 //! [`PolicyService`]: angzarr_router::cpb::PolicyService
 //! [`ProjectorService`]: angzarr_router::cpb::ProjectorService
 
+mod answer;
 pub mod app;
 mod builder;
 pub mod config;
@@ -105,6 +106,7 @@ mod without_unix;
 pub use angzarr_coordinator::{Arrival, Exposure, Hidden, Reach};
 /// The host config's schema crate, whose types [`config`] re-exports.
 pub use angzarr_embedded_host_config;
+pub use answer::coded;
 pub use app::{App, AppBuilder, Shutdown};
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,

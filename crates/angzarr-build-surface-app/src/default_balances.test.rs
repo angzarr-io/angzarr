@@ -142,7 +142,7 @@ fn opened_retrying(port: &BalancePort) -> Opened {
     ))
     .told(reports.told());
     let book = send("wallet", 1, any(Open { bonus: 5 }), None);
-    let answered = block_on(kernel.handle::<adapters::Wallet, _>(&store, book, &sampled(1)));
+    let answered = block_on(kernel.handle::<adapters::Wallet, _>(&store, book, now(1)));
     Opened {
         answered,
         failed: reports.failed(),

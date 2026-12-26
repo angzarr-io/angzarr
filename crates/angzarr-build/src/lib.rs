@@ -1,6 +1,6 @@
 //! Helpers for `build.rs`: angzarr's settings for prost types ([`wire`]),
-//! and the generated domain layer for generated components
-//! ([`markup_domain`]), adapters ([`adapters`]), descriptors
+//! and the generated domain layer for generated components, each aggregate's
+//! client in it ([`markup_domain`]), adapters ([`adapters`]), descriptors
 //! ([`descriptors`]) and component registration ([`register`]), or a
 //! wiring crate's policies alone ([`policies`]), written to `OUT_DIR`,
 //! never into the source tree. And the one thing written into

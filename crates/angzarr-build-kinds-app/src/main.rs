@@ -10,7 +10,7 @@ use angzarr_build_kinds_app::domain::*;
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
-use angzarr_embedded::{Answer, CommandBookExt, Sampled, Timestamp, pack};
+use angzarr_embedded::{Answer, CommandBookExt, Timestamp, pack};
 use angzarr_embedded_host::App;
 
 fn line(diagnostic: &dyn Diagnostic) -> String {
@@ -38,16 +38,7 @@ async fn handle<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C)
     };
     let book = CommandBook::command(cover, pack(&command.to_wire()))
         .with_id(Uuid::from_bytes([0xc0 | n; 16]));
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    app.handle(book, &sampled)
-        .await
-        .expect("the command is answered")
+    app.handle(book).await.expect("the command is answered")
 }
 
 /// `command` to `aggregate`'s stream at root `n`, the `n`th command, which

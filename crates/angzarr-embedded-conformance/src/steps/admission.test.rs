@@ -2,16 +2,13 @@
 //! its write begins (fact_flow.feature, C-1124), an aggregate that hangs, is busy
 //! or has stopped (C-0786), and a stop (component_admission.feature).
 //!
-//! A call is its caller's own future, so a client that gives it up while
-//! business code is still deciding drops the whole step with it, and nothing it
-//! would have written is written. The same command id sent again is decided
-//! afresh. A deadline is kept by the server that the call is served by.
+//! A client that gives its call up while business code is still deciding takes
+//! the step with it: what that answers later goes nowhere, and the same command
+//! id sent again is decided afresh. A deadline is kept by the server that the
+//! call is served by.
 
-use std::future::Future as _;
 use std::num::NonZeroUsize;
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context, Waker};
 
 use std::time::Duration;
 
@@ -25,7 +22,6 @@ use crate::tests::apps::{records_each, sends as reaction};
 use crate::tests::begun_writes::WITHIN;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::recorded;
-use crate::tests::hosted::until;
 use crate::tests::messages::{marked, message, nothing_recorded, sends, since_sent};
 use crate::tests::policy::{locked, Arm};
 use crate::tests::refusals::events_of;
@@ -61,7 +57,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^the command records nothing, even when business logic then answers it$",
         |w, _| {
-            w.business("order").every(|answer| answer.stall = false);
+            let hold = w.apps.hangs.take().expect("it has not answered");
+            assert_eq!(hold.blocked(), 1, "it still decides");
+            w.hosted().running().lets_go(&hold);
             nothing_recorded(w);
             done()
         },
@@ -399,9 +397,7 @@ fn passes_the_deadline(w: &mut Coordinator) {
     let client = w.client("order", "AddItem");
     let clock = Arc::clone(&w.hosted().clock);
     let call = client.sends(w.hosted().running(), book, WITHIN);
-    until("business code decides", || {
-        !w.business("order").delivered().is_empty()
-    });
+    w.apps.hangs.as_ref().expect("it does not answer").blocks(1);
     clock.advance_ending(WITHIN);
     let answer = w.hosted().running().block_on("the call", call);
     let failed = answer.expect("the call ends").expect_err("it fails");
@@ -410,28 +406,15 @@ fn passes_the_deadline(w: &mut Coordinator) {
     w.said.told = Some(Answered::of_status(&failed));
 }
 
-/// The client's call, its first poll run to where it waits on business
-/// code, then dropped by its client.
+/// The client's call, dropped by its client while business code is still
+/// deciding.
 fn drops_the_call(w: &mut Coordinator) {
     let cover = w.order();
     let input = message(w, "a client's AddItem command", &cover, None);
     marked(w, &input);
-    let Input::Command(book) = input else {
-        panic!("a command, not {input:?}");
-    };
-    let registry = Arc::new(w.registry());
-    let sampled = w.next_sample();
-    let store = w.store.clone();
-    {
-        let kernel = w.kernel(&registry);
-        let mut call = pin!(kernel.handle_any(&store, book, &sampled));
-        let mut context = Context::from_waker(Waker::noop());
-        let polled = call.as_mut().poll(&mut context);
-        assert!(
-            polled.is_pending(),
-            "answered before business code: {polled:?}"
-        );
-    }
-    let delivered = w.business("order").delivered();
-    assert_eq!(delivered.len(), 1, "business code decides: {delivered:?}");
+    let call = w.begun(input);
+    w.apps.hangs.as_ref().expect("it does not answer").blocks(1);
+    call.abort();
+    let left = w.hosted().running().block_on("the client leaves", call);
+    assert!(left.expect_err("no answer").is_cancelled());
 }

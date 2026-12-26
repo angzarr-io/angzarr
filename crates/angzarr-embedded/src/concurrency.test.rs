@@ -174,7 +174,7 @@ fn race(
                     tokio::runtime::Builder::new_current_thread()
                         .build()
                         .unwrap()
-                        .block_on(kernel.handle_any(store, book, &at(k as i64 + 1)))
+                        .block_on(kernel.handle_any(store, book, at(k as i64 + 1)))
                 })
             })
             .collect();
@@ -262,11 +262,11 @@ fn an_expected_sequence_already_passed_is_aborted_before_its_handler() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let first = runtime.block_on(kernel.handle_any(&store, ring(1, None), &at(1)));
+    let first = runtime.block_on(kernel.handle_any(&store, ring(1, None), at(1)));
     assert!(applied(&first), "{:?}", first.err());
 
     let late = runtime
-        .block_on(kernel.handle_any(&store, ring(2, Some(0)), &at(2)))
+        .block_on(kernel.handle_any(&store, ring(2, Some(0)), at(2)))
         .expect_err("aborted");
     assert_stale(&late, 0, 1);
     assert_eq!(

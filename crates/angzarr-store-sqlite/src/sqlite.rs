@@ -51,8 +51,8 @@ use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{
-    another_store, bad_column, bad_identity, damaged, no_data_version, unavailable, Damage, Driven,
-    SqlError, SQLITE_ERROR,
+    another_store, bad_column, bad_identity, damaged, no_data_version, unasked, unavailable,
+    Damage, Driven, SqlError,
 };
 use crate::returns::{HandOver, Taken};
 use crate::schema::{ReactorStates, Snapshots};
@@ -322,10 +322,7 @@ impl Conn {
             return Ok(());
         }
         let asked = ex.asked(statements::format()).await;
-        let rows = asked.map_err(|error| match Driven::errno(&error) {
-            Some(SQLITE_ERROR) => StoreError::FormatChanged,
-            _ => unavailable(error),
-        })?;
+        let rows = asked.map_err(|error| unasked(error, unavailable))?;
         let row = rows.first().ok_or_else(no_data_version)?;
         let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
         let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;

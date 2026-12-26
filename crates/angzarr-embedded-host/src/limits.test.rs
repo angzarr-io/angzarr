@@ -7,15 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::memory::MemoryStore;
-use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
+use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService, IngesterService};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, IngesterDescriptor};
 use angzarr_embedded::{Answer, Failure, KernelError, Misconfigured, Registry, Time as _};
 use coded_diagnostic::Diagnostic as _;
 
 use super::tests::fixtures::{book, decided, descriptor, no_facts, MET, VERSION};
-use super::tests::sampled;
 use super::{App, AppBuilder};
 use crate::clock::ManualClock;
 
@@ -73,7 +73,7 @@ fn sent(
     let (app, clock) = (Arc::clone(app), Arc::clone(clock));
     let command = book(aggregate, 1, 1, MEET);
     let sent = tokio::spawn(async move {
-        let answered = app.handle(command, &sampled(1)).await;
+        let answered = app.handle(command).await;
         let how = match answered {
             Ok(Answer::Accepted(_)) => "accepted",
             Err(Failure::Kernel(KernelError::HandlerUnavailable { cause, .. })) => {
@@ -101,18 +101,19 @@ async fn a_component_is_given_up_after_its_own_limit_or_the_applications() {
         (seconds(10), Some(seconds(5)), "given up", seconds(5)),
         (seconds(600), None, "accepted", seconds(600)),
     ] {
-        let clock = ManualClock::new();
-        let app = slow(&clock, &[("order", takes), ("payment", takes)])
-            .logic_within(Some(seconds(2)))
-            .component_within("payment", own);
-        let app = Arc::new(app.start().await.expect("the app starts"));
-        let order = sent(&app, &clock, "order");
-        clock.advance_ending(seconds(2));
-        assert_eq!(order.await, (seconds(2), "given up"));
-        let began = clock.elapsed();
-        let payment = sent(&app, &clock, "payment");
-        clock.advance_ending(passed);
-        assert_eq!(payment.await, (began + passed, how));
+        let cases = [("order", "given up", seconds(2)), ("payment", how, passed)];
+        // On a clock each: what one's call still sleeps would else be taken for
+        // the other's.
+        for (component, how, passed) in cases {
+            let clock = ManualClock::new();
+            let app = slow(&clock, &[("order", takes), ("payment", takes)])
+                .logic_within(Some(seconds(2)))
+                .component_within("payment", own);
+            let app = Arc::new(app.start().await.expect("the app starts"));
+            let answered = sent(&app, &clock, component);
+            clock.advance_ending(passed);
+            assert_eq!(answered.await, (passed, how), "{component}");
+        }
     }
 }
 
@@ -145,19 +146,54 @@ async fn an_application_told_to_have_no_limit_waits_as_long_as_a_call_takes() {
     assert_eq!(order.await, (takes, "accepted"));
 }
 
-/// Why: a limit set under a name that is misspelt would hold nothing, and nobody
-/// would know until a component hangs.
-#[tokio::test]
-async fn a_limit_for_a_component_that_is_not_there_is_refused_at_start() {
-    let clock = ManualClock::new();
-    let app = slow(&clock, &[("order", Duration::ZERO)]);
-    let refused = app.component_within("ordr", None).start().await;
-    let cause = match refused.err().expect("refused") {
-        crate::HostError::Register { cause } => cause,
-        other => panic!("{other:?}"),
+/// An ingester that nobody runs.
+struct Feed;
+
+macro_rules! unasked {
+    ($($call:ident($request:ty) -> $answer:ty),+ $(,)?) => {
+        $(fn $call<'a>(
+            &'a self,
+            _: &'a $request,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<$answer, CodedError>> {
+            unreachable!("the application is refused")
+        })+
     };
-    assert_eq!(cause.code(), "ANGZARR_REASON_COMPONENT_NOT_DECLARED");
-    let component = "ordr".to_string();
-    let named = Misconfigured::UnknownComponent { component };
-    assert_eq!(cause.to_string(), named.to_string());
+}
+
+impl IngesterService for Feed {
+    unasked! {
+        read(cpb::ReadRequest) -> cpb::ReadResponse,
+        positions(cpb::FeedPositionsRequest) -> cpb::FeedPositionsResponse,
+        advance(cpb::FeedAdvanceRequest) -> cpb::FeedAdvanceResponse,
+    }
+}
+
+/// Why: a limit set under a name that is misspelt, or an ingester's, whose reads
+/// have none, would hold nothing, and nobody would know until a component hangs.
+#[tokio::test]
+async fn a_limit_for_a_component_that_has_none_is_refused_at_start() {
+    for component in ["ordr", "feed"] {
+        let clock = ManualClock::new();
+        let mut registry = Registry::new();
+        let feed = ComponentDescriptor {
+            name: "feed".to_string(),
+            rules_version: VERSION.to_string(),
+            kind: Some(component_descriptor::Kind::Ingester(IngesterDescriptor {
+                sends: vec!["test.meet.v1.Met".to_string()],
+            })),
+        };
+        registry.described_ingester(feed, Feed).unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let app = App::builder(store, registry, clock).spawn_on(crate::counted::current());
+        let refused = app.component_within(component, None).start().await;
+        let cause = match refused.err().expect("refused") {
+            crate::HostError::Register { cause } => cause,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cause.code(), "ANGZARR_REASON_COMPONENT_NOT_DECLARED");
+        let component = component.to_string();
+        let named = Misconfigured::UnknownComponent { component };
+        assert_eq!(cause.to_string(), named.to_string());
+    }
 }

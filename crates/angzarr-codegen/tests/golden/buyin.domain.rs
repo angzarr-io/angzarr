@@ -1583,6 +1583,638 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for TableFull {
         args
     }
 }
+/// Calls to `wallet`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct WalletClient(::angzarr_embedded::markup::Client);
+#[allow(clippy::wrong_self_convention)]
+impl WalletClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        WalletClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `Deposit`.
+    pub fn deposit(&self, root: WalletRoot) -> DepositCall {
+        DepositCall {
+            call: self.0.call().to(root),
+            cents: ::std::default::Default::default(),
+        }
+    }
+    /// The command `Hold`.
+    pub fn hold(&self, root: WalletRoot) -> HoldCall {
+        HoldCall {
+            call: self.0.call().to(root),
+            cents: ::std::default::Default::default(),
+            buy_in: ::std::default::Default::default(),
+        }
+    }
+    /// The fact `CaptureHeld`.
+    pub fn capture_held(&self, root: WalletRoot) -> CaptureHeldCall {
+        CaptureHeldCall {
+            call: self.0.call().to(root),
+            cents: ::std::default::Default::default(),
+            table: ::std::default::Default::default(),
+        }
+    }
+    /// The fact `RefundCaptured`.
+    pub fn refund_captured(&self, root: WalletRoot) -> RefundCapturedCall {
+        RefundCapturedCall {
+            call: self.0.call().to(root),
+            cents: ::std::default::Default::default(),
+        }
+    }
+}
+/// What `Deposit` answers: accepted, or one of its refusals.
+pub type DepositAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<WalletEvent>,
+    DepositRefused,
+>;
+/// A call of `Deposit`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct DepositCall {
+    call: ::angzarr_embedded::markup::Call,
+    cents: Option<i64>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl DepositCall {
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<DepositAnswer, ::angzarr_embedded::KernelError> {
+        let message = Deposit {
+            cents: ::angzarr_embedded::markup::required(
+                "buyin.v1.Deposit",
+                "cents",
+                self.cents,
+            )?,
+        };
+        self.call.command(message, id.into(), limit).await
+    }
+}
+/// What `Hold` answers: accepted, or one of its refusals.
+pub type HoldAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<WalletEvent>,
+    InsufficientFunds,
+>;
+/// A call of `Hold`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct HoldCall {
+    call: ::angzarr_embedded::markup::Call,
+    cents: Option<i64>,
+    buy_in: Option<Vec<u8>>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl HoldCall {
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+    pub fn buy_in(mut self, value: Vec<u8>) -> Self {
+        self.buy_in = Some(value);
+        self
+    }
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<HoldAnswer, ::angzarr_embedded::KernelError> {
+        let message = Hold {
+            cents: ::angzarr_embedded::markup::required(
+                "buyin.v1.Hold",
+                "cents",
+                self.cents,
+            )?,
+            buy_in: ::angzarr_embedded::markup::required(
+                "buyin.v1.Hold",
+                "buy_in",
+                self.buy_in,
+            )?,
+        };
+        self.call.command(message, id.into(), limit).await
+    }
+}
+/// A call of `CaptureHeld`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct CaptureHeldCall {
+    call: ::angzarr_embedded::markup::Call,
+    cents: Option<i64>,
+    table: Option<Vec<u8>>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl CaptureHeldCall {
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+    pub fn table(mut self, value: Vec<u8>) -> Self {
+        self.table = Some(value);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<WalletEvent>, ::angzarr_embedded::KernelError> {
+        let message = CaptureHeld {
+            cents: ::angzarr_embedded::markup::required(
+                "buyin.v1.CaptureHeld",
+                "cents",
+                self.cents,
+            )?,
+            table: ::angzarr_embedded::markup::required(
+                "buyin.v1.CaptureHeld",
+                "table",
+                self.table,
+            )?,
+        };
+        self.call.fact(message, Some(id), limit).await
+    }
+}
+/// A call of `RefundCaptured`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RefundCapturedCall {
+    call: ::angzarr_embedded::markup::Call,
+    cents: Option<i64>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl RefundCapturedCall {
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<WalletEvent>, ::angzarr_embedded::KernelError> {
+        let message = RefundCaptured {
+            cents: ::angzarr_embedded::markup::required(
+                "buyin.v1.RefundCaptured",
+                "cents",
+                self.cents,
+            )?,
+        };
+        self.call.fact(message, Some(id), limit).await
+    }
+}
+/// Calls to `buyin`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct BuyInClient(::angzarr_embedded::markup::Client);
+#[allow(clippy::wrong_self_convention)]
+impl BuyInClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        BuyInClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The fact `RecordSeatRequested`.
+    pub fn record_seat_requested(&self, root: BuyInRoot) -> RecordSeatRequestedCall {
+        RecordSeatRequestedCall {
+            call: self.0.call().to(root),
+            wallet: ::std::default::Default::default(),
+            cents: ::std::default::Default::default(),
+            table: ::std::default::Default::default(),
+        }
+    }
+    /// The fact `RecordHeld`.
+    pub fn record_held(&self, root: BuyInRoot) -> RecordHeldCall {
+        RecordHeldCall {
+            call: self.0.call().to(root),
+            cents: ::std::default::Default::default(),
+        }
+    }
+    /// The fact `RecordHoldRefused`.
+    pub fn record_hold_refused(&self, root: BuyInRoot) -> RecordHoldRefusedCall {
+        RecordHoldRefusedCall {
+            call: self.0.call().to(root),
+            short: ::std::default::Default::default(),
+        }
+    }
+}
+/// A call of `RecordSeatRequested`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RecordSeatRequestedCall {
+    call: ::angzarr_embedded::markup::Call,
+    wallet: Option<Vec<u8>>,
+    cents: Option<i64>,
+    table: Option<Vec<u8>>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl RecordSeatRequestedCall {
+    pub fn wallet(mut self, value: Vec<u8>) -> Self {
+        self.wallet = Some(value);
+        self
+    }
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+    pub fn table(mut self, value: Vec<u8>) -> Self {
+        self.table = Some(value);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<BuyInEvent>, ::angzarr_embedded::KernelError> {
+        let message = RecordSeatRequested {
+            wallet: ::angzarr_embedded::markup::required(
+                "buyin.v1.RecordSeatRequested",
+                "wallet",
+                self.wallet,
+            )?,
+            cents: ::angzarr_embedded::markup::required(
+                "buyin.v1.RecordSeatRequested",
+                "cents",
+                self.cents,
+            )?,
+            table: ::angzarr_embedded::markup::required(
+                "buyin.v1.RecordSeatRequested",
+                "table",
+                self.table,
+            )?,
+        };
+        self.call.fact(message, Some(id), limit).await
+    }
+}
+/// A call of `RecordHeld`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RecordHeldCall {
+    call: ::angzarr_embedded::markup::Call,
+    cents: Option<i64>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl RecordHeldCall {
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<BuyInEvent>, ::angzarr_embedded::KernelError> {
+        let message = RecordHeld {
+            cents: ::angzarr_embedded::markup::required(
+                "buyin.v1.RecordHeld",
+                "cents",
+                self.cents,
+            )?,
+        };
+        self.call.fact(message, Some(id), limit).await
+    }
+}
+/// A call of `RecordHoldRefused`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RecordHoldRefusedCall {
+    call: ::angzarr_embedded::markup::Call,
+    short: Option<i64>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl RecordHoldRefusedCall {
+    pub fn short(mut self, value: i64) -> Self {
+        self.short = Some(value);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: ::std::time::Duration,
+    ) -> Result<::angzarr_embedded::Done<BuyInEvent>, ::angzarr_embedded::KernelError> {
+        let message = RecordHoldRefused {
+            short: ::angzarr_embedded::markup::required(
+                "buyin.v1.RecordHoldRefused",
+                "short",
+                self.short,
+            )?,
+        };
+        self.call.fact(message, Some(id), limit).await
+    }
+}
+/// Calls to `table`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct TableClient(::angzarr_embedded::markup::Client);
+#[allow(clippy::wrong_self_convention)]
+impl TableClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        TableClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `JoinTable`.
+    pub fn join_table(&self, root: TableRoot) -> JoinTableCall {
+        JoinTableCall {
+            call: self.0.call().to(root),
+            wallet: ::std::default::Default::default(),
+            cents: ::std::default::Default::default(),
+            buy_in: ::std::default::Default::default(),
+        }
+    }
+    /// The command `SeatPlayer`.
+    pub fn seat_player(&self, root: TableRoot) -> SeatPlayerCall {
+        SeatPlayerCall {
+            call: self.0.call().to(root),
+            cents: ::std::default::Default::default(),
+        }
+    }
+}
+/// What `JoinTable` answers: accepted, or one of its refusals.
+pub type JoinTableAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<TableEvent>,
+    TableFull,
+>;
+/// A call of `JoinTable`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct JoinTableCall {
+    call: ::angzarr_embedded::markup::Call,
+    wallet: Option<Vec<u8>>,
+    cents: Option<i64>,
+    buy_in: Option<Vec<u8>>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl JoinTableCall {
+    pub fn wallet(mut self, value: Vec<u8>) -> Self {
+        self.wallet = Some(value);
+        self
+    }
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+    pub fn buy_in(mut self, value: Vec<u8>) -> Self {
+        self.buy_in = Some(value);
+        self
+    }
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<JoinTableAnswer, ::angzarr_embedded::KernelError> {
+        let message = JoinTable {
+            wallet: ::angzarr_embedded::markup::required(
+                "buyin.v1.JoinTable",
+                "wallet",
+                self.wallet,
+            )?,
+            cents: ::angzarr_embedded::markup::required(
+                "buyin.v1.JoinTable",
+                "cents",
+                self.cents,
+            )?,
+            buy_in: ::angzarr_embedded::markup::required(
+                "buyin.v1.JoinTable",
+                "buy_in",
+                self.buy_in,
+            )?,
+        };
+        self.call.command(message, id.into(), limit).await
+    }
+}
+/// What `SeatPlayer` answers: accepted, or one of its refusals.
+pub type SeatPlayerAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Done<TableEvent>,
+    TableFull,
+>;
+/// A call of `SeatPlayer`: a step for each field, then `send`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct SeatPlayerCall {
+    call: ::angzarr_embedded::markup::Call,
+    cents: Option<i64>,
+}
+#[allow(clippy::wrong_self_convention)]
+impl SeatPlayerCall {
+    pub fn cents(mut self, value: i64) -> Self {
+        self.cents = Some(value);
+        self
+    }
+    /// The command is decided on the stream at `head`: on one that has
+    /// moved past it, as the command declares.
+    pub fn expected_sequence(mut self, head: u64) -> Self {
+        self.call = self.call.expected_sequence(head);
+        self
+    }
+    /// What the call belongs to.
+    pub fn correlation_id(
+        mut self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+    ) -> Self {
+        self.call = self.call.correlation_id(id);
+        self
+    }
+    /// The handlers that the answer waits for, by name.
+    pub fn wait_for(
+        mut self,
+        handlers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.call = self.call.wait_for(handlers);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit` is a failure
+    /// that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: ::std::time::Duration,
+    ) -> Result<SeatPlayerAnswer, ::angzarr_embedded::KernelError> {
+        let message = SeatPlayer {
+            cents: ::angzarr_embedded::markup::required(
+                "buyin.v1.SeatPlayer",
+                "cents",
+                self.cents,
+            )?,
+        };
+        self.call.command(message, id.into(), limit).await
+    }
+}
 /// The prost settings this layer is generated for, checked against
 /// the wire types: bytes as `Vec<u8>`, maps as `BTreeMap`.
 mod wire_settings {

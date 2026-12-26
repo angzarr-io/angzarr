@@ -399,7 +399,7 @@ impl<'a> Arrival<'a> {
                     ..self.line("refused")
                 });
             }
-            Failure::Rejected(refused) => self.failed(&undeclared(refused), over),
+            Failure::Rejected(refused) => self.failed(&undeclared(refused.refusal_object()), over),
             Failure::Kernel(error) => self.failed(error, over),
         }
     }

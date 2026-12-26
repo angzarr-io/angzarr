@@ -206,13 +206,6 @@ const PENDING_UPCAST_NAMES_EVENT: Tag = Tag {
     why: "not built: an upcaster's failure names the stream and the types, not the sequence of the event it failed at",
 };
 
-/// A client's message that nothing identifies, refused; and a fact's id made
-/// from the fields its type marks as its parts.
-const PENDING_MESSAGE_IDS: Tag = Tag {
-    name: "pending_message_ids",
-    why: "a client's command with no id is given one, not refused, and a fact with none is not known by the fields its type marks",
-};
-
 /// What becomes of a handler that goes on failing: its letter's event put back
 /// by itself once it is old enough; a handler
 /// suspended everywhere once too many of its streams have stopped; and events
@@ -229,11 +222,10 @@ const PENDING_ENTRIES: Tag = Tag {
     why: "not built: the kernel keeps no projector's entry, so there is no lookup, no entry to make again and no alias",
 };
 
-/// A synchronous call's wait for handlers of any kind, each answered with a
-/// result or an error of its own.
+/// A synchronous call's wait for a handler that is not a projector.
 const PENDING_SYNC_HANDLERS: Tag = Tag {
     name: "pending_sync_handlers",
-    why: "not built: a synchronous call names projectors alone; a projector that fails fails the call, not its own result, and one that ordinary delivery told of the event first is said to have handled it already, without what it answered",
+    why: "not built: a synchronous call names projectors alone, and refuses the name of a policy or a reactor",
 };
 
 /// What the spec parks (`@parked`): nothing is built for it until it is needed.
@@ -394,9 +386,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", PARKED),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
-    ("C-1719", PENDING_MESSAGE_IDS),
-    ("C-1720", PENDING_MESSAGE_IDS),
-    ("C-1721", PENDING_MESSAGE_IDS),
     // dead_letter_queue.feature
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
@@ -428,7 +417,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2280#3", PENDING_END),
     ("C-2281#1", PENDING_END),
     ("C-1600#9", PARKED),
-    ("C-2260#1", PENDING_MESSAGE_IDS),
     // handler_failure.feature
     ("C-2123#6", PARKED),
     ("C-2123#7", PARKED),
@@ -623,8 +611,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1474#2", PENDING_BROKER_FEED),
     ("C-1522", PENDING_SYNC_HANDLERS),
     ("C-0808", PENDING_SYNC_HANDLERS),
-    ("C-1531", PENDING_SYNC_HANDLERS),
-    ("C-0811", PENDING_SYNC_HANDLERS),
+    ("C-0811#3", PENDING_SYNC_HANDLERS),
+    ("C-0811#4", PENDING_SYNC_HANDLERS),
     ("C-1534", PENDING_SYNC_HANDLERS),
     ("C-1535", PENDING_SYNC_HANDLERS),
     ("C-0677", PENDING_SYNC_HANDLERS),

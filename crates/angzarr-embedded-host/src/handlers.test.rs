@@ -24,9 +24,7 @@ use angzarr_ports::memory::MemoryStore;
 use tokio::sync::Notify;
 
 use crate::counted::{current, Living};
-use crate::seating::{
-    cover, pages, registry, sampled, seating, seating_descriptor, send, SAT_DOWN, SEATED,
-};
+use crate::seating::{cover, pages, registry, seating, seating_descriptor, send, SAT_DOWN, SEATED};
 use crate::App;
 
 const VIEW: &str = "projector-seating-view";
@@ -194,8 +192,7 @@ async fn letters(store: &MemoryStore) -> Vec<Letter> {
 
 /// The `n`th person seated at the table, by a call to `app`.
 async fn seat(app: &App<Arc<MemoryStore>>, n: u8) {
-    let at = sampled(n);
-    let answer = app.handle(send("table", n, "test.table.v1.Seat"), &at);
+    let answer = app.handle(send("table", n, "test.table.v1.Seat"));
     answer.await.expect("the caller's answer is its decision");
 }
 
@@ -388,8 +385,7 @@ async fn a_store_lost_at_a_handlers_work_has_its_event_handed_again_after_a_rest
     .start()
     .await
     .expect("it starts");
-    let at = sampled(1);
-    let first = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    let first = app.handle(send("table", 1, "test.table.v1.Seat"));
     first.await.expect("recorded");
     begun(&view, 1).await;
     let cause = Cause::new("x-moved", []);
@@ -508,12 +504,12 @@ async fn a_clock_set_forward_and_back_changes_no_wait_between_tries() {
     view.failing.store(false, Ordering::SeqCst);
 
     clock.set_ahead(HOUR);
-    assert_eq!(app.sample().now.seconds, 3_600, "it follows the clock");
+    assert_eq!(app.now().seconds, 3_600, "it follows the clock");
     clock.advance(OnRetryable::default().backoff.initial - 2 * TICK);
     settled().await;
     assert_eq!(view.seen(), [SEATED], "not early");
     clock.set_ahead(Duration::ZERO);
-    assert_eq!(app.sample().now.seconds, 0, "and back");
+    assert_eq!(app.now().seconds, 0, "and back");
     clock.advance(TICK);
     begun(&view, 2).await;
     app.shutdown(Duration::ZERO).await;

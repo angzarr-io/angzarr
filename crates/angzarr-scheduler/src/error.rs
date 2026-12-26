@@ -3,7 +3,7 @@
 use std::fmt;
 
 use angzarr_embedded::Misconfigured;
-use angzarr_embedded::coded_diagnostic::{self, Arg, Diagnostic, code};
+use angzarr_embedded::coded_diagnostic::{self, Arg, Diagnostic, Report, code};
 use angzarr_store_sqlite::sqlx;
 
 /// Why the scheduler could not do what it was asked.
@@ -14,7 +14,19 @@ pub enum SchedulerError {
     AlarmWithoutName,
     /// An alarm whose target names no stream: its sender's error.
     AlarmWithoutTarget,
-    /// The list's table, `list`, was not made, or a row of it not written.
+    /// An alarm of the target `aggregate`/`root` is due, and the scheduler did not
+    /// confirm that it was told: the clock's report ([`Clock::run`](crate::Clock::run)).
+    NotFired {
+        /// The target's aggregate.
+        aggregate: String,
+        /// The target's root.
+        root: String,
+        /// The alarm's name.
+        alarm_id: String,
+        /// Why, as the call to the scheduler failed.
+        cause: Report,
+    },
+    /// The list's table, `list`, was not made, not read, or a row of it not written.
     List {
         /// The list's name, which its table has.
         list: String,
@@ -47,6 +59,7 @@ impl Diagnostic for SchedulerError {
         match self {
             SchedulerError::AlarmWithoutName => code!("alarm-without-name"),
             SchedulerError::AlarmWithoutTarget => code!("alarm-without-target"),
+            SchedulerError::NotFired { .. } => code!("not-fired"),
             SchedulerError::List { .. } => code!("list"),
             SchedulerError::Misconfigured(refused) => refused.code(),
         }
@@ -55,6 +68,17 @@ impl Diagnostic for SchedulerError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             SchedulerError::AlarmWithoutName | SchedulerError::AlarmWithoutTarget => Vec::new(),
+            SchedulerError::NotFired {
+                aggregate,
+                root,
+                alarm_id,
+                cause,
+            } => vec![
+                ("aggregate", Arg::from(aggregate.as_str())),
+                ("root", Arg::from(root.as_str())),
+                ("alarm_id", Arg::from(alarm_id.as_str())),
+                ("cause", Arg::nested(cause)),
+            ],
             SchedulerError::List { list, ext_err_txt } => vec![
                 ("list", Arg::from(list.as_str())),
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),

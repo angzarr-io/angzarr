@@ -25,7 +25,8 @@ use angzarr_bus::{Failed, Lost as _, Outcome, Report};
 use angzarr_ports::{LetterFailure, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic};
 
-use super::check::Sampled;
+use prost_types::Timestamp;
+
 use super::error::{crashed, fault_of_kernel, KernelError, Recovery, UpcastError};
 use super::event_handler::Telling;
 use super::handle::Kernel;
@@ -157,7 +158,7 @@ impl Tries<'_> {
         let kernel = self.of.kernel;
         self.of.tell(&error, Outcome::Tried);
         let latest = LetterFailure {
-            at: Sampled::at(kernel.time()).now,
+            at: Timestamp::from(kernel.time().now()),
             why: Why::Reason(reason(&error)),
         };
         let (tries, first) = match self.failed.take() {

@@ -55,20 +55,17 @@ angzarr code starts its own runtime.
      dead-letter sink for the call);
   2. runs `Run::origin` (dedupe, load, decide, write) on the caller's
      future;
-  3. runs `finish`, which hands a SIMPLE call's named projectors what the
-     call committed (`project_waited`). Every other reader, policy,
-     reactor or projector, runs on tasks of its own.
+  3. waits for a SIMPLE call's named projectors
+     (`wait_for_projectors`). Every reader, policy, reactor or projector,
+     runs on tasks of its own.
 - The caller awaits its own step and its named projectors.
-  `Handled::Applied(Recorded)` carries the call's books; a named
-  projector's failure is the call's
-  (`KernelError::SyncProjectionFailed`), its decision committed.
-- **A sync call's named projectors** (`Kernel::handle_sync`) are handed the
-  call's books through `sync::Waited::project` (`project_named`,
-  `project_committed`), guarded by `sync::guarded_dispatch`
-  (`catch_unwind`): each from its position, the events between read from
-  the store first, its mark moved past what it answered
-  (`StorePort::write_mark`, through the crate's one `step_write`), so the
-  stream's next commit does not hand those events again.
+  `Handled::Applied(Recorded)` carries the call's books. A command that is
+  recorded is accepted, whatever a named projector did with its events: that is
+  the projector's own `HandlerResult`.
+- **A sync call's named projectors** (`Kernel::handle_sync`) are asked all at
+  once (`sync::Waited::on`), each for a turn of the stream on its own hub, and
+  waited for once. The call listens from before its write (`sync::Listening`),
+  so what a projector answered before it was asked is not lost.
 - **The handlers run on tasks of their own.** An App runs its registry's
   policies, reactors and projectors through `angzarr-embedded`'s
   `EventHandlers`: a hub for each
@@ -319,7 +316,9 @@ Each is shown to the owner before it lands.
    - the reason keys `COMPONENT_BUSY` (Q4), `DEADLINE_PASSED` (Q12) and
      `COMPONENT_STOPPED` (Q13);
    - the HandleSync and Handle answer wording in embedded's tags.
-9. New dependency: `futures-channel` in angzarr-bus.
+9. New dependencies: `futures-channel` in angzarr-bus; `futures-util` in
+   angzarr-embedded, without executor or macros, for `Shared`: a stopped
+   handler's end, which several may wait for and any of them finishes.
 
 **The spec decision for Q4, drafted** (for angzarr-project; its number is
 the next free decision, the key's the next free value of `AngzarrReason`):

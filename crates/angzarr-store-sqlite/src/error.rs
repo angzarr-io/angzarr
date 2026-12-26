@@ -363,6 +363,17 @@ fn class(code: u64) -> Class {
     }
 }
 
+/// Why the store did not answer in what format it is: SQLite finding no such
+/// table or column in its ledger or its stamp says that it is in one that this
+/// build cannot ask, which no later try changes; any other failure is as
+/// `otherwise` says.
+pub(crate) fn unasked<E: Driven>(error: E, otherwise: fn(E) -> StoreError) -> StoreError {
+    match error.errno() {
+        Some(SQLITE_ERROR) => StoreError::FormatChanged,
+        _ => otherwise(error),
+    }
+}
+
 /// The database's failure, as the port's, in its class (decision 14.164):
 /// contention, or a driver failure with no code of SQLite's, transient; the
 /// medium refusing unwritable; a moved file or a failed fsync lost; a

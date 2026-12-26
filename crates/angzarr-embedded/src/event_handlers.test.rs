@@ -8,13 +8,18 @@ use std::time::Duration;
 
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::faulty::{At, FaultyStore};
+use angzarr_ports::BoxFuture;
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
 use super::{EventHandlers, OnTasks, Telling};
+use crate::angzarr_router::cpb;
+use crate::angzarr_router::error::CodedError;
+use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{
     account, away, bug, key, Books, Scripted, Tasks, View, World, POLICY, PROJECTOR, RETRY,
 };
 use crate::toys::prelude::*;
+use crate::toys::Named;
 use crate::toys::{at, ledger_root, nth, registry};
 use crate::v1::handler_result;
 use crate::v1::Cover;
@@ -56,7 +61,7 @@ impl World {
     /// The account's `n`th command, answered once `PROJECTOR` has seen it.
     async fn commit_sync(&self, n: u128) -> Result<crate::HandledSync, KernelError> {
         let (names, when) = ([PROJECTOR.to_string()], at(n as i64));
-        let handled = (self.kernel).handle_sync(&*self.store, nth(n), &names, &when);
+        let handled = (self.kernel).handle_sync(&*self.store, nth(n), &names, when);
         match handled.await {
             Ok(crate::Answer::Accepted(handled)) => Ok(handled),
             Ok(crate::Answer::Refused(rejected)) => panic!("refused: {rejected:?}"),
@@ -221,20 +226,18 @@ async fn a_sync_call_is_answered_by_the_projector_it_names_which_sees_each_event
     assert_eq!(view.handed(), [0, 1, 2]);
 }
 
-/// Why: the event is stored, so the caller must hear that its read model did
-/// not take it, and why, rather than wait; and the stream's next event has it
-/// tried again.
+/// Why (C-0677): the event is stored, so the caller must hear that, and that its
+/// read model did not take it, and why, rather than wait; and the stream's next
+/// event has it tried again.
 #[tokio::test(start_paused = true)]
 async fn a_sync_call_on_a_projector_that_fails_says_so_and_the_event_is_handled_later() {
     let view = Scripted::failing([away()]);
     let world = World::projecting(&view);
     let handlers = world.running().await;
-    let refused = world.commit_sync(1).await.err().expect("not projected");
-    assert!(
-        matches!(&refused, KernelError::SyncProjectionFailed { projector, .. }
-            if projector == PROJECTOR),
-        "{refused:?}"
-    );
+    let answered = world.commit_sync(1).await.expect("accepted");
+    assert_eq!(answered.handled.books().len(), 1, "its event");
+    let why = crate::toys::why_failed(&answered.results[0]);
+    assert_eq!(why["cause"], away().key);
     world.commit(2).await;
     handlers.quiet().await;
     assert_eq!(world.position(PROJECTOR), 2);
@@ -248,13 +251,16 @@ async fn a_command_sent_again_has_all_that_followed_its_event_handled() {
     let view = Scripted::failing(std::iter::repeat_n(crate::event_handler::tests::bug(), 3));
     let world = World::projecting(&view);
     let handlers = world.running().await;
-    assert!(world.commit_sync(1).await.is_err());
+    let answered = world.commit_sync(1).await.expect("accepted");
+    crate::toys::why_failed(&answered.results[0]);
     for n in [2, 3] {
         world.commit(n).await;
         handlers.quiet().await;
     }
     assert_eq!(view.handed(), [0, 0, 0]);
-    world.commit_sync(1).await.expect("projected");
+    let again = world.commit_sync(1).await.expect("accepted");
+    let made = again.results[0].outcome.as_ref();
+    assert!(matches!(made, Some(handler_result::Outcome::Answered(_))));
     handlers.quiet().await;
     assert_eq!(view.handed(), [0, 0, 0, 0, 1, 2]);
     assert_eq!(world.letters(), []);
@@ -278,7 +284,8 @@ async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
         *told.lock().unwrap() += u32::from(failed.outcome == Outcome::DeadLettered);
     })))
     .await;
-    assert!(world.commit_sync(1).await.is_err());
+    let answered = world.commit_sync(1).await.expect("accepted");
+    crate::toys::why_failed(&answered.results[0]);
     handlers.quiet().await;
     assert_eq!(view.handed(), [0, 0, 0]);
     let counted: Vec<u32> = world.letters().iter().map(|one| one.failures).collect();
@@ -286,21 +293,120 @@ async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
     assert_eq!(*alerts.lock().unwrap(), 1);
 }
 
-/// Why: a projector that never answers must not keep the caller for good.
+/// [`View`] under another name.
+struct Audit(View);
+
+const AUDIT: &str = "scripted-audit";
+
+impl cpb::ProjectorService for Audit {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        within: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        self.0.project(request, within)
+    }
+}
+
+impl Named for Audit {
+    fn name(&self) -> &str {
+        AUDIT
+    }
+}
+
+/// Why (C-0677): a projector that never answers must not keep the caller for
+/// good, nor the caller from what the other made of the event. The caller waits
+/// once, however many it names and in whatever order. The projector works on.
 #[tokio::test(start_paused = true)]
-async fn a_sync_call_gives_up_at_its_deadline() {
-    let view = Scripted::default();
-    let world = World::projecting_so(&view, |settings| {
-        settings.sync_within(Some(Duration::from_secs(2)))
-    });
-    let _gate = busy(&view);
-    let _handlers = world.running().await;
-    let late = world.commit_sync(1).await.err().expect("too late");
-    let KernelError::SyncProjectionFailed { cause, .. } = &late else {
-        panic!("not {late:?}");
+async fn a_sync_call_waits_once_and_is_answered_what_each_projector_did_by_then() {
+    let (view, audit) = (Scripted::default(), Scripted::default());
+    let within = Duration::from_secs(2);
+    let mut registry = registry();
+    for name in [PROJECTOR, AUDIT] {
+        match name {
+            AUDIT => registry.handler_projector(&["account"], Audit(View(audit.clone()))),
+            _ => registry.handler_projector(&["account"], View(view.clone())),
+        }
+        .unwrap();
+    }
+    let world = World::new(registry, |settings| settings.sync_within(Some(within)));
+    let gate = busy(&view);
+    let handlers = world.running().await;
+    let began = tokio::time::Instant::now();
+    let (names, when) = ([PROJECTOR, AUDIT].map(str::to_string), at(1));
+    let answered = (world.kernel).handle_sync(&*world.store, nth(1), &names, when);
+    let answered = answered.await.expect("handled").accepted();
+    let answered = answered.expect("accepted");
+    assert_eq!(began.elapsed(), within, "one wait for them all");
+    assert_eq!(answered.handled.books().len(), 1, "its event");
+    let [late, other] = &answered.results[..] else {
+        panic!("one of each: {:?}", answered.results);
     };
-    assert!(format!("{cause:?}").contains("sync-deadline-passed"));
+    let why = crate::toys::why_failed(late);
+    assert_eq!(why["cause"], "ANGZARR_REASON_HANDLER_UNAVAILABLE");
+    assert_eq!(why["cause.cause"], "timeout");
+    let made = other.outcome.as_ref();
+    assert!(matches!(made, Some(handler_result::Outcome::Answered(_))));
     assert_eq!(world.position(PROJECTOR), 0);
+
+    gate.notify_one();
+    handlers.quiet().await;
+    assert_eq!((view.handed(), world.position(PROJECTOR)), (vec![0], 1));
+}
+
+/// A broker that takes an event once [`PROJECTOR`] has handled it.
+struct AfterIt(Arc<MemoryStore>);
+
+impl crate::Publishes for AfterIt {
+    fn publish_committed<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [crate::v1::EventPage],
+    ) -> BoxFuture<'a, Result<(), Box<dyn crate::PublishFailure + 'a>>> {
+        Box::pin(async move {
+            let last = pages.last().map_or(0, |page| page.plain_sequence());
+            while position(&self.0, PROJECTOR, stream).await <= last {
+                tokio::task::yield_now().await;
+            }
+            Ok(())
+        })
+    }
+}
+
+async fn position(store: &MemoryStore, handler: &str, stream: &Cover) -> u64 {
+    let stream = crate::StreamRef::try_from(stream).expect("a stream");
+    let key = crate::PositionKey { handler, stream };
+    crate::PositionStore::position(store, key)
+        .await
+        .expect("read")
+}
+
+/// Why (C-1531): the commit's own notice is on its way as the call goes on to its
+/// wait, so the projector is often done with the event first. Here it always is:
+/// the event is published between the two, by a broker that waits for it. The
+/// caller is still told what the projector made of it.
+#[tokio::test(start_paused = true)]
+async fn a_sync_call_has_the_result_of_a_projector_that_was_faster_than_the_call() {
+    let view = Scripted::default();
+    let store = Arc::new(MemoryStore::new());
+    let broker = AfterIt(Arc::clone(&store));
+    let mut registry = registry();
+    (registry.handler_projector(&["account"], View(view.clone()))).unwrap();
+    let world = World {
+        store,
+        ..World::new(registry, |settings| settings.publish_to(Arc::new(broker)))
+    };
+    let _handlers = world.running().await;
+    let answered = world.commit_sync(1).await.expect("accepted");
+    let Some(handler_result::Outcome::Answered(answer)) = &answered.results[0].outcome else {
+        panic!("what it made of the event: {:?}", answered.results);
+    };
+    let made = crate::toys::ledger::Record {
+        source_sequence: 0,
+        cents: 0,
+    };
+    assert_eq!(answer.state, Some(crate::pack(&made)));
+    assert_eq!(view.handed(), [0], "once");
 }
 
 // ---------------------------------------------------------------- a start
@@ -436,7 +542,7 @@ pub(crate) async fn open_second(world: &World) {
     let opened = crate::toys::AccountCmd::Open.into_any();
     let when = at(9);
     let opened = crate::toys::command(crate::toys::cover("account", 2), opened).id(1);
-    let handled = (world.kernel).handle::<crate::toys::Account, _>(&*world.store, opened, &when);
+    let handled = (world.kernel).handle::<crate::toys::Account, _>(&*world.store, opened, when);
     crate::toys::accepted(handled.await.expect("handled"));
 }
 
@@ -497,15 +603,10 @@ async fn a_call_that_waits_for_a_stopped_projector_is_answered_that_it_does_not_
     let view = Scripted::default();
     let world = World::projecting(&view);
     let handlers = world.running().await;
-    // A call under way holds the handler that it waits for.
-    let _held = world.kernel.memory().on_tasks(PROJECTOR).expect("it runs");
     handlers.shutdown(Duration::ZERO).await;
-    let failed = world.commit_sync(1).await.err().expect("not projected");
-    let KernelError::SyncProjectionFailed { cause, .. } = failed else {
-        panic!("its projector's failure: {failed:?}");
-    };
-    let key = coded_diagnostic::Diagnostic::code(&cause);
-    assert_eq!(key, "angzarr-embedded-handler-stopped");
+    let answered = world.commit_sync(1).await.expect("accepted");
+    let why = crate::toys::why_failed(&answered.results[0]);
+    assert_eq!(why["cause"], "ANGZARR_REASON_COMPONENT_STOPPED");
     assert_eq!(view.handed(), []);
     assert_eq!(pages(&*world.store, &account()).len(), 1, "it is recorded");
 }
@@ -546,8 +647,8 @@ async fn a_catch_up_hands_a_stream_that_was_deleted_its_delete_once() {
     world.commit(2).await;
     let cover = account();
     let stream = crate::StreamRef::try_from(&cover).expect("a stream");
-    let when = at(3);
-    let purged = (world.kernel).purge(&*world.store, stream, 2, &when);
+    let id = crate::toys::command_id(40);
+    let purged = (world.kernel).purge(&*world.store, stream, 2, &id, at(3));
     purged.await.expect("deleted");
     let _handlers = world.running().await;
     assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::CaughtUp]);
@@ -601,8 +702,10 @@ async fn nothing_holds_the_store_after_a_shutdown() {
     world.commit(1).await;
     handlers.shutdown(HOUR).await;
     assert_eq!(Arc::strong_count(&world.store), 1, "the test's own");
-    // Asked of a handler that has stopped, the kernel has nobody to ask.
-    assert!(world.kernel.memory().on_tasks(PROJECTOR).is_none());
+    // The kernel reaches a handler that has stopped, and hears that it has.
+    let stopped = world.kernel.memory().on_tasks(PROJECTOR).expect("known of");
+    assert!(stopped.backfill(&key(), 0).is_none());
+    assert_eq!(Arc::strong_count(&world.store), 1, "nor is it held again");
     assert_eq!(world.position(PROJECTOR), 0);
     assert_eq!(key().cover(), &account());
 }

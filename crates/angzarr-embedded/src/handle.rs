@@ -62,7 +62,7 @@ use super::answer::{answer, recorded, undeclared, unrefused, Answer, Handled, Re
 use super::attempts::{may_pass, Attempts, Ended};
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
-use super::check::{check, known_edition, Arm, Checked, Identified, Input, Sampled};
+use super::check::{check, known_edition, well_formed, Arm, Checked, Identified, Input, Malformed};
 use super::coordinator::{decide, deduplicate, load, read_history, Deduplicated};
 use super::coordinator::{forward, router_failure, Contextual, Decided, Forwarded};
 use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelError};
@@ -78,13 +78,14 @@ use super::state_cache::StateCache;
 use super::store::StreamRef;
 use super::store::{Store, StoreError, StorePort};
 use super::stream::Stream;
-use super::sync::Waited;
+use super::sync::{Listening, Waited};
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::{Backoff, Purge, Time};
+use prost_types::Timestamp;
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
@@ -300,13 +301,13 @@ impl Kernel {
         &self,
         store: &S,
         book: CommandBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Answer, Failure<Infallible>>
     where
         D: Aggregate,
         S: Store,
     {
-        answer(self.handle_refusable::<D, S>(store, book, sampled).await)
+        answer(self.handle_refusable::<D, S>(store, book, now).await)
     }
 
     /// [`Kernel::handle`], its refusal still the internal failure.
@@ -314,14 +315,14 @@ impl Kernel {
         &self,
         store: &S,
         book: CommandBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Handled, Failure<Rejected>>
     where
         D: Aggregate,
         S: Store,
     {
         let checked = self.check::<D>(book.into())?;
-        self.handle_checked(store, checked, sampled, None).await
+        self.handle_checked(store, checked, now).await
     }
 
     /// Record one fact on the `D` stream it names, then every policy step
@@ -335,13 +336,13 @@ impl Kernel {
         &self,
         store: &S,
         book: ReferenceBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Handled, Failure<Infallible>>
     where
         D: Aggregate,
         S: Store,
     {
-        recorded(self.record_refusable::<D, S>(store, book, sampled).await)
+        recorded(self.record_refusable::<D, S>(store, book, now).await)
     }
 
     /// [`Kernel::record`], its failure as the chain answered it.
@@ -349,14 +350,14 @@ impl Kernel {
         &self,
         store: &S,
         book: ReferenceBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Handled, Failure<Rejected>>
     where
         D: Aggregate,
         S: Store,
     {
         let checked = self.check::<D>(book.into())?;
-        self.handle_checked(store, checked, sampled, None).await
+        self.handle_checked(store, checked, now).await
     }
 
     /// The `D` stream `stream` as the kernel's step 3 loads it, and its
@@ -408,8 +409,8 @@ impl Kernel {
         Ok((history.stream::<D>(stream.clone(), registry)?, head))
     }
 
-    /// A command shaped from the `D` stream `stream`'s state, sent at the
-    /// head it was shaped from: [`Kernel::load`]s the stream, hands
+    /// The command `command_id`, shaped from the `D` stream `stream`'s state and
+    /// sent at the head it was shaped from: [`Kernel::load`]s the stream, hands
     /// `shape` its state, and sends the payload it makes, if any, as
     /// [`Kernel::handle`] does, its expected sequence the head loaded, so
     /// a write landing between the load and the send is answered ABORTED
@@ -427,7 +428,8 @@ impl Kernel {
         &self,
         store: &S,
         stream: &Cover,
-        sampled: &Sampled,
+        command_id: Uuid,
+        now: Timestamp,
         shape: impl FnMut(&D::State) -> (Option<P>, T),
     ) -> Result<(Option<Answer>, T), Failure<Infallible>>
     where
@@ -436,7 +438,7 @@ impl Kernel {
         P: super::payload::Payload,
     {
         (self
-            .shaped::<D, S, P, T>(store, stream, sampled, shape)
+            .shaped::<D, S, P, T>(store, (stream, command_id, now), shape)
             .await)
             .map_err(unrefused)
     }
@@ -445,8 +447,7 @@ impl Kernel {
     async fn shaped<D, S, P, T>(
         &self,
         store: &S,
-        stream: &Cover,
-        sampled: &Sampled,
+        sent: (&Cover, Uuid, Timestamp),
         shape: impl FnMut(&D::State) -> (Option<P>, T),
     ) -> Result<(Option<Answer>, T), Failure<Rejected>>
     where
@@ -455,7 +456,7 @@ impl Kernel {
         P: super::payload::Payload,
     {
         let mut arrival = None;
-        let shaped = self.sent_shaped::<D, S, P, T>(store, (stream, sampled), shape, &mut arrival);
+        let shaped = self.sent_shaped::<D, S, P, T>(store, sent, shape, &mut arrival);
         let shaped = shaped.await;
         if let Some(arrival) = &mut arrival {
             arrival.ended(shaped.as_ref().err());
@@ -468,7 +469,7 @@ impl Kernel {
     async fn sent_shaped<'k, D, S, P, T>(
         &'k self,
         store: &S,
-        (stream, sampled): (&Cover, &Sampled),
+        (stream, command_id, now): (&Cover, Uuid, Timestamp),
         mut shape: impl FnMut(&D::State) -> (Option<P>, T),
         arrival: &mut Option<log::Arrival<'k>>,
     ) -> Result<(Option<Answer>, T), Failure<Rejected>>
@@ -491,7 +492,8 @@ impl Kernel {
                 return Ok((None, value));
             };
             let book = CommandBook::command(stream.clone(), payload.into_any()).at(head);
-            let sent = self.check::<D>(book.into())?.identify(sampled);
+            let book = book.with_id(command_id.clone());
+            let sent = self.check::<D>(book.into())?.identify();
             let arrival = match arrival {
                 Some(arrival) => {
                     arrival.again(sent.clone());
@@ -502,7 +504,7 @@ impl Kernel {
                     self.registry().catalog(),
                 )),
             };
-            match self.arrived(store, &sent, sampled, None, arrival).await {
+            match self.arrived(store, &sent, now, None, arrival).await {
                 Err(failure) if is_mismatch(&failure) => {
                     self.rerun(stream, &mut tries).await?;
                 }
@@ -561,9 +563,9 @@ impl Kernel {
         &self,
         store: &S,
         book: CommandBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Answer, Failure<Infallible>> {
-        answer(self.any(store, book.into(), sampled).await)
+        answer(self.any(store, book.into(), now).await)
     }
 
     /// Record one fact for whatever registered aggregate's stream it names,
@@ -572,9 +574,9 @@ impl Kernel {
         &self,
         store: &S,
         book: ReferenceBook,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Handled, Failure<Infallible>> {
-        recorded(self.any(store, book.into(), sampled).await)
+        recorded(self.any(store, book.into(), now).await)
     }
 
     /// `input`, for whatever registered aggregate's stream it names, its
@@ -583,10 +585,10 @@ impl Kernel {
         &self,
         store: &S,
         input: Input,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Handled, Failure<Rejected>> {
         let checked = self.admitted(input, Ok)?;
-        self.handle_checked(store, checked, sampled, None).await
+        self.handle_checked(store, checked, now).await
     }
 
     /// SIMPLE (angzarr's `HandleSync`, docs/design/command-handling.md
@@ -599,10 +601,10 @@ impl Kernel {
     /// ([`KernelError::SyncNoProjectors`]), or one not registered for the
     /// events of the book's aggregate, an unknown name included
     /// ([`KernelError::SyncProjectorNotSubscribed`]); a malformed book is
-    /// refused as [`Kernel::handle_any`] refuses it. A named projector that
-    /// fails, or outlasts the deadline ([`Settings::sync_within`]), fails the
-    /// call [`KernelError::SyncProjectionFailed`] with its decision
-    /// committed; resent with the same command id, the call is a DUPLICATE
+    /// refused as [`Kernel::handle_any`] refuses it. The command is
+    /// answered as accepted once it is recorded: a named projector that fails, or
+    /// outlasts the deadline ([`Settings::sync_within`]), has that as its result.
+    /// Resent with the same command id, the call is a DUPLICATE
     /// whose named projectors are handed the command's events from their
     /// positions: one past them is handed nothing, its projection covering
     /// them by its position alone.
@@ -611,9 +613,9 @@ impl Kernel {
         store: &S,
         book: CommandBook,
         projectors: &[String],
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Answer<super::HandledSync>, Failure<Infallible>> {
-        answer(self.synced(store, book.into(), projectors, sampled).await)
+        answer(self.synced(store, book.into(), projectors, now).await)
     }
 
     /// SIMPLE for a fact (angzarr's `RecordSync`): `book` recorded as
@@ -624,9 +626,9 @@ impl Kernel {
         store: &S,
         book: ReferenceBook,
         projectors: &[String],
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<super::HandledSync, Failure<Infallible>> {
-        recorded(self.synced(store, book.into(), projectors, sampled).await)
+        recorded(self.synced(store, book.into(), projectors, now).await)
     }
 
     /// A SIMPLE call of `input`, its refusal still the internal failure.
@@ -635,56 +637,63 @@ impl Kernel {
         store: &S,
         input: Input,
         projectors: &[String],
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<super::HandledSync, Failure<Rejected>> {
         let (checked, names) = self.admitted(input, |checked| {
             let names = super::sync::named(projectors, checked.aggregate(), self.registry())?;
             Ok((checked, names))
         })?;
-        let mut waited = Waited::new(names, self.sync_deadline(), self.time());
+        let identified = checked.identify();
+        // From before the write: a projector may be done with its events before
+        // the call asks.
+        let listening = Listening::to(&names, &identified);
+        self.memory.listens(&listening);
+        let mut waited = Waited::new(listening, self.sync_deadline(), self.time());
         let handled = self
-            .handle_checked(store, checked, sampled, Some(&mut waited))
-            .await;
-        // A named projector's failure is the call's answer, over any the
-        // chain met, a store failure included: the spec's exception to
-        // "store wins" (sync_modes.feature, C-0677: such a call fails
-        // SYNC_HANDLER_FAILED, and no mode waits for reactions). Its
-        // caller resends, which waits on the named projectors again.
-        let results = waited.finish().map_err(Failure::Kernel)?;
-        Ok(super::HandledSync {
-            handled: handled?,
-            results,
-        })
+            .handle_identified(store, identified, now, Some(&mut waited))
+            .await?;
+        let results = waited.finish();
+        Ok(super::HandledSync { handled, results })
     }
 
-    /// [`Kernel::handle`] from step 2 on; a SIMPLE call's named projectors run
-    /// as `waited` says.
+    /// [`Kernel::handle`] from step 2 on.
     async fn handle_checked<S: Store>(
         &self,
         store: &S,
         checked: Checked,
-        sampled: &Sampled,
+        now: Timestamp,
+    ) -> Result<Handled, Failure<Rejected>> {
+        let identified = checked.identify();
+        self.handle_identified(store, identified, now, None).await
+    }
+
+    /// [`Kernel::handle`] of `identified`; a SIMPLE call's named projectors are
+    /// waited for as `waited` says.
+    async fn handle_identified<S: Store>(
+        &self,
+        store: &S,
+        identified: Identified,
+        now: Timestamp,
         waited: Option<&mut Waited<'_>>,
     ) -> Result<Handled, Failure<Rejected>> {
-        let identified = checked.identify(sampled);
         let mut arrival = log::Arrival::of(&identified, self.registry().catalog());
-        self.arrived(store, &identified, sampled, waited, &mut arrival)
+        self.arrived(store, &identified, now, waited, &mut arrival)
             .await
     }
 
-    /// [`Kernel::handle_checked`] of `identified`, whose `arrival` says what
+    /// [`Kernel::handle_identified`] of `identified`, whose `arrival` says what
     /// becomes of it.
     async fn arrived<S: Store>(
         &self,
         store: &S,
         identified: &Identified,
-        sampled: &Sampled,
+        now: Timestamp,
         waited: Option<&mut Waited<'_>>,
         arrival: &mut log::Arrival<'_>,
     ) -> Result<Handled, Failure<Rejected>> {
         let mut port = self.port(store);
         let port = &mut port;
-        let mut run = Run::new(self, sampled);
+        let mut run = Run::new(self, now);
         let mut tries = Tries::default();
         let origin = loop {
             let failure = match run.origin(port, identified.clone()).await {
@@ -711,58 +720,39 @@ impl Kernel {
             Origin::Duplicate(events) => {
                 // A SIMPLE call waits again for the projectors it names;
                 // one past the command's events is handed nothing.
-                let books = std::iter::once(&events).chain(&run.recorded.steps);
-                self.wait_for_projectors(port, books, waited).await;
+                self.wait_for_projectors(store, Some(&events), waited).await;
                 Ok(Handled::Duplicate(events))
             }
             Origin::Forwarded(Forwarded::Duplicate(events)) => Ok(Handled::Duplicate(events)),
             Origin::Forwarded(Forwarded::Applied(events)) => {
                 run.answered(events);
-                (self.wait_for_projectors(port, run.recorded.steps.iter(), waited)).await;
+                (self.wait_for_projectors(store, run.recorded.steps.last(), waited)).await;
                 Ok(Handled::Applied(run.recorded))
             }
             Origin::Wrote(_) => {
-                (self.wait_for_projectors(port, run.recorded.steps.iter(), waited)).await;
+                (self.wait_for_projectors(store, run.recorded.steps.last(), waited)).await;
                 Ok(Handled::Applied(run.recorded))
             }
         }
     }
 
-    /// The projectors `waited` names, if any, waited for on each of `books`,
-    /// what the call committed, a duplicate's own events first: their failure
-    /// is in `waited`, the call's own. One that is not running has not
-    /// projected them, and fails the call.
-    async fn wait_for_projectors<'b, S: Store>(
+    /// The projectors `waited` names, if any, waited for on `book`, what the
+    /// call recorded or, sent again, had recorded.
+    async fn wait_for_projectors<S: Store>(
         &self,
-        port: &mut StorePort<'_, S>,
-        books: impl Iterator<Item = &'b EventBook> + Clone,
+        store: &S,
+        book: Option<&EventBook>,
         waited: Option<&mut Waited<'_>>,
     ) {
-        let Some(waited) = waited else {
+        let (Some(waited), Some(book)) = (waited, book) else {
             return;
         };
-        for entry in self.registry().projectors() {
-            if !waited.waits_for(&entry.name) {
-                continue;
-            }
-            let ours = |book: &&EventBook| {
-                let cover = book.cover.as_ref();
-                !book.pages.is_empty()
-                    && cover.is_some_and(|c| entry.sources.contains(&c.aggregate))
-            };
-            let runs = self.memory.on_tasks(&entry.name);
-            for book in books.clone().filter(ours) {
-                match &runs {
-                    Some(runs) => {
-                        let gone = deletes::is_gone(port, book.cover.as_ref());
-                        waited.asked(&entry.name, &**runs, book, gone).await;
-                    }
-                    None => {
-                        waited.stopped(&entry.name, book);
-                    }
-                }
-            }
-        }
+        let running = |name: &str| self.memory.on_tasks(name);
+        let gone = || async {
+            let mut port = self.port(store);
+            deletes::is_gone(&mut port, book.cover.as_ref()).await
+        };
+        waited.on(book, running, gone).await;
     }
 
     /// Step 1 for a `D` stream: the input checked, and naming a `D` stream.
@@ -815,30 +805,11 @@ fn is_over(failure: &Failure<Rejected>) -> bool {
     )
 }
 
-/// Of `kept`, the failure met first (none yet), and `met`, met after it, the
-/// one a call answers: a store failure wins over any other, whatever failed
-/// before it (owner's rulings, 2026-12-12, "store wins everywhere"); else the
-/// first stands.
-pub(crate) fn keep_failure<F: Weighed>(kept: Option<F>, met: F) -> F {
-    match kept {
-        Some(kept) if kept.stored() || !met.stored() => kept,
-        _ => met,
-    }
-}
-
-/// A failure [`keep_failure`] weighs: whether it is the store's.
-pub(crate) trait Weighed {
-    /// Whether the store failed.
-    fn stored(&self) -> bool;
-}
-
-/// A call or a step in progress: what the application sampled for the whole of
-/// it (one instant; one minted command id, for the originating command only);
-/// and what it recorded.
+/// A call or a step in progress: its one instant and what it recorded.
 struct Run<'k> {
     /// The kernel it runs on: its settings, and what it remembers.
     kernel: &'k Kernel,
-    sampled: &'k Sampled,
+    now: Timestamp,
     recorded: Recorded,
     /// How a failure that may pass, and a race lost, is tried again.
     retry: OnRetryable,
@@ -949,10 +920,10 @@ struct Turn<'a> {
 }
 
 impl<'k> Run<'k> {
-    fn new(kernel: &'k Kernel, sampled: &'k Sampled) -> Run<'k> {
+    fn new(kernel: &'k Kernel, now: Timestamp) -> Run<'k> {
         Run {
             kernel,
-            sampled,
+            now,
             recorded: Recorded::default(),
             retry: kernel.retryable(),
             over: false,
@@ -981,10 +952,10 @@ impl<'k> Run<'k> {
         self.kernel
             .measured_by()
             .causation_depth(input.aggregate(), input.depth());
-        let mut decided = decide(&contextual, self.sampled, registry, watch).await;
+        let mut decided = decide(&contextual, self.now, registry, watch).await;
         if let Some(why) = contextual.snapshot_undecoded(&decided) {
             contextual = contextual.without_its_snapshot(&why, port).await?;
-            decided = decide(&contextual, self.sampled, registry, watch).await;
+            decided = decide(&contextual, self.now, registry, watch).await;
         }
         if let Err(Failure::Rejected(rejected)) = &decided {
             let command_type = super::payload::type_name(&contextual.current.type_url);
@@ -1069,13 +1040,9 @@ impl<'k> Run<'k> {
         port: &mut StorePort<'_, S>,
         identified: Identified,
     ) -> Result<Origin, Failure<Rejected>> {
-        if let Some(remote) = self
-            .kernel
-            .registry()
-            .remote_coordinator(identified.aggregate())
-        {
-            let limit = self.kernel.limit_elsewhere(identified.aggregate());
-            let forwarded = forward(remote, &identified, limit).await?;
+        if let Some(remote) = (self.kernel.registry()).elsewhere(identified.aggregate()) {
+            let limit = self.kernel.limit_elsewhere(remote);
+            let forwarded = forward(&*remote.coordinator, &identified, limit).await?;
             return Ok(Origin::Forwarded(forwarded));
         }
         let cover = identified.cover().clone();
@@ -1150,7 +1117,7 @@ impl<'k> Run<'k> {
         turn: Turn<'_>,
         checked: Checked,
     ) -> Result<(), Ended> {
-        let delivered = checked.identify(self.sampled);
+        let delivered = checked.identify();
         let refusal = match self.delivered(port, turn, &delivered).await? {
             Sent::Refused(refusal) => refusal,
             Sent::Over | Sent::Untaken | Sent::Taken => return Ok(()),
@@ -1162,7 +1129,7 @@ impl<'k> Run<'k> {
             compensates: true,
             ..turn
         };
-        let fact = fact.identify(self.sampled);
+        let fact = fact.identify();
         self.delivered(port, turn, &fact).await?;
         Ok(())
     }
@@ -1267,7 +1234,7 @@ impl<'k> Run<'k> {
             Failure::Rejected(rejected) if !fact => {
                 Ok(Sent::Refused(rejected.refusal_object().clone()))
             }
-            Failure::Rejected(rejected) => Err(undeclared(&rejected)),
+            Failure::Rejected(rejected) => Err(undeclared(rejected.refusal_object())),
             Failure::Kernel(error) => Err(error),
         }
     }

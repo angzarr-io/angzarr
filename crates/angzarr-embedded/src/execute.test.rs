@@ -4,7 +4,7 @@
 //! loop, with a store and a chain.
 
 use crate::aggregate::{Aggregate, State};
-use crate::check::{check, Sampled};
+use crate::check::check;
 use crate::coordinator::{
     admit, decide, mismatch, unknown_aggregate, upcast, Admitted, Contextual,
 };
@@ -14,6 +14,7 @@ use crate::registry::Registry;
 use crate::route::Rejected;
 use crate::stream::{Envelope, Stream};
 use crate::v1::{EventPage, Snapshot};
+use crate::Timestamp;
 
 /// What [`Stream::execute`] did.
 #[derive(Debug, PartialEq)]
@@ -36,7 +37,7 @@ impl<D: Aggregate> Stream<D> {
         &mut self,
         book: impl Into<crate::check::Input>,
         registry: &Registry,
-        sampled: &Sampled,
+        now: Timestamp,
     ) -> Result<Executed<'_, D::Event>, Failure<Rejected>> {
         let kernel = Failure::Kernel;
         let checked = check(book, registry.catalog())
@@ -47,7 +48,7 @@ impl<D: Aggregate> Stream<D> {
                 expected: D::NAME,
             }));
         }
-        let command = checked.identify(sampled);
+        let command = checked.identify();
         let head = self.len();
         if command.cover() != &self.cover {
             let expected = command.expected_sequence().unwrap_or(head);
@@ -97,7 +98,7 @@ impl<D: Aggregate> Stream<D> {
             conflict: crate::v1::ConflictMode::Unspecified,
             window: Vec::new(),
         };
-        let pages = decide(&contextual, sampled, registry, None).await?.pages;
+        let pages = decide(&contextual, now, registry, None).await?.pages;
         let from = self.events.len();
         self.fold(&pages, registry).map_err(kernel)?;
         Ok(Executed::Applied(&self.events[from..]))

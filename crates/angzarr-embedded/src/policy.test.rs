@@ -375,7 +375,7 @@ fn a_compensation_is_named_apart_from_its_events_outputs() {
 /// `order`, as it is sent.
 fn identified(order: &super::Order) -> crate::check::Identified {
     let checked = order.check(crate::toys::registry().catalog());
-    checked.unwrap().identify(&crate::toys::at(1))
+    checked.unwrap().identify()
 }
 
 /// A trigger a client's command recorded is depth 0: its outputs are

@@ -13,10 +13,13 @@
 
 use std::marker::PhantomData;
 
+use angzarr_proto::google::rpc::Code;
 use angzarr_proto::ids::{compute_root, UuidError};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, DeleteStreamRequest, Uuid};
+use angzarr_proto::CodedError;
 
 use super::markup::{pack_message, Bug, Context, DomainMessage, Failed, IntoBug};
+use super::DiagnosticToWire as _;
 
 /// What a policy declares it sends: its generated marker `M` implements
 /// `Sends<C>` for each command or fact its `sends` lists, so a reaction
@@ -147,6 +150,19 @@ impl RootError {
             field: field.to_string(),
         }
     }
+
+    /// As its sender is answered: the message is its to mend.
+    pub(crate) fn coded(&self) -> CodedError {
+        let args = angzarr_coordinator_base::flat_args(self);
+        match self {
+            RootError::Empty { .. } => {
+                super::route::spec_coded(AngzarrReason::RootFieldEmpty, args)
+            }
+            RootError::Underived { .. } => {
+                CodedError::from_diagnostic(Code::InvalidArgument, &self.to_wire())
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for RootError {
@@ -186,15 +202,12 @@ impl coded_diagnostic::Diagnostic for RootError {
 /// its code.
 impl IntoBug for RootError {
     fn into_bug(self) -> Bug {
-        let args = angzarr_coordinator_base::flat_args(&self);
         match self {
-            RootError::Empty { .. } => Bug::from_error(super::route::spec_coded(
-                AngzarrReason::RootFieldEmpty,
-                args,
-            )),
-            RootError::Underived { .. } => {
-                Bug::coded(coded_diagnostic::Diagnostic::code(&self), args)
-            }
+            RootError::Empty { .. } => Bug::from_error(self.coded()),
+            RootError::Underived { .. } => Bug::coded(
+                coded_diagnostic::Diagnostic::code(&self),
+                angzarr_coordinator_base::flat_args(&self),
+            ),
         }
     }
 }

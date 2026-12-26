@@ -30,10 +30,12 @@ use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
+use angzarr_embedded::v1::{Cover, EventPage};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{
-    Answer, Failure, Input, OnRetryable, Registry, Sampled, Spawn, Time, Timestamp, UnixTime,
+    Answer, Failure, Input, OnRetryable, Registry, Spawn, Time, Timestamp, UnixTime,
 };
+use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -48,18 +50,19 @@ use tokio::task::JoinHandle;
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
 use crate::tests::policy::locked;
+use crate::tests::processed::Midway;
 use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
     "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
-    "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965", "C-1120", "C-1124#1",
+    "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965", "C-1120", "C-1124",
     "C-1125", "C-1185", "C-1188", "C-1189", "C-1190", "C-1191", "C-1193", "C-1199", "C-1210",
-    "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1503", "C-1504", "C-1538", "C-1530",
-    "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805", "C-1806",
-    "C-1807", "C-1810", "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105",
-    "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251",
-    "C-2264", "C-2268", "C-2269", "C-2294", "C-2306", "C-2307", "C-2308",
+    "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1503", "C-1504", "C-1530", "C-1531",
+    "C-1538", "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805",
+    "C-1806", "C-1807", "C-1810", "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104",
+    "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123",
+    "C-2251", "C-2264", "C-2268", "C-2269", "C-2294", "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -105,6 +108,11 @@ pub(crate) struct Hosted {
     /// its name.
     pub(crate) logic_within: Option<Duration>,
     pub(crate) component_within: Option<(String, Option<Duration>)>,
+    /// How long the platform waits for a coordinator elsewhere, if it says.
+    pub(crate) elsewhere_within: Option<Duration>,
+    /// The projector that goes on to what a call recorded, from where it is held,
+    /// before the call takes up its wait, if a Given says.
+    pub(crate) overtakes: Option<(String, Arc<Midway>)>,
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
     /// The delays between the tries of what waits for the store, if a Given
@@ -188,6 +196,39 @@ impl Spawn for Tasks {
             let _living = living;
             logged.during(running).await;
         }));
+    }
+}
+
+/// The App's broker, which a call publishes to between its write and its wait:
+/// it takes what follows a stream's first event once `projector`, let go from
+/// where it is `held`, has handled it.
+struct Overtaken {
+    projector: String,
+    held: Arc<Midway>,
+    store: Arc<Store>,
+}
+
+impl Publishes for Overtaken {
+    fn publish_committed<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
+        Box::pin(async move {
+            let last = pages.last().expect("an event").plain_sequence();
+            if last == 0 {
+                return Ok(());
+            }
+            self.held.goes_on.notify_one();
+            let key = PositionKey {
+                handler: &self.projector,
+                stream: StreamRef::try_from(stream).expect("a stream"),
+            };
+            while self.store.position(key).await.expect("a position") <= last {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -317,6 +358,8 @@ impl Hosted {
             room: None,
             logic_within: None,
             component_within: None,
+            elsewhere_within: None,
+            overtakes: None,
             next_hangs: None,
             scheduled: false,
             file,
@@ -615,11 +658,10 @@ impl Running {
 pub(crate) async fn called(
     app: Arc<App<Arc<Store>>>,
     input: Input,
-    sampled: Sampled,
 ) -> Result<Answer, Failure<std::convert::Infallible>> {
     match input {
-        Input::Command(book) => app.handle(book, &sampled).await,
-        Input::Fact(book) => app.record(book, &sampled).await.map(Answer::Accepted),
+        Input::Command(book) => app.handle(book).await,
+        Input::Fact(book) => app.record(book).await.map(Answer::Accepted),
     }
 }
 
@@ -720,6 +762,14 @@ impl Coordinator {
             Some(limit) => builder.logic_within(Some(limit)),
             None => builder,
         };
+        let builder = match hosted.overtakes.clone() {
+            Some((projector, held)) => builder.publish_to(Arc::new(Overtaken {
+                projector,
+                held,
+                store: Arc::clone(&store),
+            })),
+            None => builder,
+        };
         let builder = match hosted.component_within.clone() {
             Some((component, limit)) => builder.component_within(component, limit),
             None => builder,
@@ -766,22 +816,16 @@ impl Coordinator {
         started.err().expect("the start fails")
     }
 
-    /// The next sample, at the time on the scenario's clock.
-    pub(crate) fn sampled_now(&mut self) -> Sampled {
-        let now = Time::now(&*self.hosted().clock);
-        let now = Timestamp::from(now);
-        Sampled {
-            now,
-            ..self.next_sample()
-        }
+    /// The time on the scenario's clock.
+    pub(crate) fn now(&mut self) -> Timestamp {
+        Timestamp::from(Time::now(&*self.hosted().clock))
     }
 
     /// `input` sent to the App, its answer not awaited.
     pub(crate) fn begun(&mut self, input: Input) -> UnderWay {
-        let sampled = self.sampled_now();
         let logged = self.logged.clone();
         let running = self.started();
-        let call = called(Arc::clone(&running.app), input, sampled);
+        let call = called(Arc::clone(&running.app), input);
         running.begin(async move { logged.during(call).await })
     }
 
@@ -803,14 +847,13 @@ impl Coordinator {
         if let Some(hold) = self.hosted().next_hangs.take() {
             return self.hung(input, (&hold, 1));
         }
-        let sampled = self.sampled_now();
         let logged = self.logged.clone();
         let refused = self.snapshot_refused.take();
         let running = self.started();
         if let Some(refused) = refused {
             running.store.fail_snapshot_write_with(1, refused);
         }
-        let call = called(Arc::clone(&running.app), input.clone(), sampled);
+        let call = called(Arc::clone(&running.app), input.clone());
         let answer = running.block_on("the call", logged.during(call));
         self.handled.push((input, answer));
         self.settled();

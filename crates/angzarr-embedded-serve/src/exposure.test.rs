@@ -17,7 +17,7 @@ use angzarr_coordinator::{
 };
 use angzarr_coordinator_grpc::{Edge, Follow, ServedReads};
 use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore, StreamRef, Time, UnixTime, Write};
-use angzarr_embedded::testing::{MemoryStore, Samples};
+use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_embedded::Any;
 use angzarr_embedded_host::{config, App, AppBuilder, Host, TokioSpawn, TokioTime};
@@ -32,7 +32,7 @@ use tokio::sync::watch;
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::{Code, Request, Status};
 
-use crate::served::tests::{command, fact, register, served, tables, TableApp, SUMMARY};
+use crate::served::tests::{command, fact, register, tables, TableApp, SUMMARY};
 use crate::ServedApp;
 
 /// Exposed to the network, to this machine, to nobody; one nobody ever
@@ -225,11 +225,10 @@ async fn subject_of(
 ) -> Subject {
     let app = app.spawn_on(Arc::new(TokioSpawn::current())).start().await;
     let app = Arc::new(app.expect("the app starts"));
-    let mut samples = Samples::starting_at(1_600_000_000);
     for aggregate in [PUBLIC, INSIDE, HIDDEN] {
         let mut book = command(1, "test.table.v1.Seat");
         name(&mut book.cover, aggregate);
-        (app.handle(book, &samples.next_sample()).await).expect("the host's own call");
+        (app.handle(book).await).expect("the host's own call");
     }
     let revoked = Arc::new(AtomicBool::new(false));
     let gate = Scoped {
@@ -239,7 +238,7 @@ async fn subject_of(
     let (begun, rounds) = watch::channel(0);
     let reads = crate::reads(store.clone(), app.exposure().clone(), &app);
     let edge = crate::edge(
-        served(Arc::clone(&app)).0,
+        ServedApp::new(Arc::clone(&app)),
         reads,
         gate,
         Arc::new(TokioSpawn::current()),

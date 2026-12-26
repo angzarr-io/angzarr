@@ -118,7 +118,7 @@ async fn a_clients_fact_that_meets_a_bug_is_told_of_in_the_one_alert() {
     let book = fact(order.clone(), message("order", "Note", 10), "outside-1");
     let logged = Logged::new();
     let when = at(1);
-    let recorded = world.kernel.record_any(&*world.store, book, &when);
+    let recorded = world.kernel.record_any(&*world.store, book, when);
     assert!(logged.during(recorded).await.is_err(), "a bug");
     let lines = arrivals(&logged);
     let [alert] = &lines[..] else {
@@ -156,8 +156,10 @@ async fn a_command_whose_writes_answer_is_lost_is_told_of_as_accepted() {
     world.store.fail([Fault::LandsThenFails]);
     let logged = Logged::new();
     let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let book = CommandBook::command(order.clone(), message("order", "Do", 10));
+    let book = book.with_id(command_id(1));
     for _ in 0..2 {
-        world.sends(&order, 10).await.expect("answered");
+        world.sent(book.clone()).await.expect("answered");
     }
     assert_eq!(world.recorded("order", 1), [10], "recorded once");
     let first = line(Level::INFO, "accepted", "");
@@ -173,7 +175,7 @@ async fn an_outside_fact_that_is_refused_is_told_of_by_its_id() {
     let mut book = fact(cover("order", 1), message("order", "Note", 10), "outside-1");
     book.page.as_mut().unwrap().payload = None;
     let (logged, when) = (Logged::new(), at(1));
-    let recorded = world.kernel.record_any(&*world.store, book, &when);
+    let recorded = world.kernel.record_any(&*world.store, book, when);
     assert!(logged.during(recorded).await.is_err(), "refused");
     let [line] = &logged.of(log::FACT)[..] else {
         panic!("one line");
@@ -189,7 +191,9 @@ async fn an_outside_fact_that_is_refused_is_told_of_by_its_id() {
 async fn a_name_that_nothing_here_is_called_is_logged_as_it_came() {
     let world = World::of([]);
     let order = || cover("order", 1);
-    let to = |cover: Cover| CommandBook::command(cover, message("order", "Do", 10));
+    let to = |cover: Cover| {
+        CommandBook::command(cover, message("order", "Do", 10)).with_id(crate::toys::another_id())
+    };
     let mut edition = order();
     edition.edition = Some("draft".to_string());
     let mut aggregate = order();
@@ -211,7 +215,7 @@ async fn a_name_that_nothing_here_is_called_is_logged_as_it_came() {
         assert_eq!(line.field(field), Some(&*name));
     }
     let (names, when) = (["Nobody".to_string()], at(1));
-    let waited = (world.kernel).handle_sync(&*world.store, to(order()), &names, &when);
+    let waited = (world.kernel).handle_sync(&*world.store, to(order()), &names, when);
     waited.await.expect_err("refused");
     let line = logged.of(log::COMMAND).pop().expect("a line");
     let error = line.field(log::ERROR).expect("the error");
@@ -360,10 +364,11 @@ async fn a_malformed_message_is_told_of_with_what_could_be_read() {
 async fn a_command_that_waits_for_an_unknown_handler_is_told_of() {
     let world = World::of([]);
     let order = cover("order", 1);
-    let book = CommandBook::command(order.clone(), message("order", "Do", 10));
+    let book = CommandBook::command(order.clone(), message("order", "Do", 10))
+        .with_id(crate::toys::another_id());
     let logged = Logged::new();
     let (names, when) = (["Nobody".to_string()], at(1));
-    let call = (world.kernel).handle_sync(&*world.store, book, &names, &when);
+    let call = (world.kernel).handle_sync(&*world.store, book, &names, when);
     assert!(logged.during(call).await.is_err(), "refused");
     let reason = AngzarrReason::SyncHandlerNotSubscribed.as_str_name();
     let failed = line(Level::WARN, "failed", reason);

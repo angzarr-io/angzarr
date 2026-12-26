@@ -1,11 +1,18 @@
 //! The adapter's own parts of migrating: sqlx's ledger's time read back,
 //! a backup's name, and a backup that fails leaving nothing.
 
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use super::{backup_path, installed_on, utc_stamp, vacuum_into};
+use super::{backup_path, installed_on, utc_stamp, vacuum_into, Made};
 use crate::test_database::{database, exists, write};
 use angzarr_ports::{StoreError, UnixTime};
+use file_system::Fs;
+
+/// A backup that was made, kept.
+fn kept(made: Arc<Made>) {
+    made.keep(true);
+}
 
 /// Why: the ledger's `installed_on` is SQLite's `CURRENT_TIMESTAMP`, UTC
 /// with a space for the `T`; it reads as that second, before the epoch
@@ -78,8 +85,9 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
         .connect()
         .await
         .unwrap();
-    let fs = Recording::over(std::sync::Arc::new(crate::test_database::real()));
-    let copied = vacuum_into(&mut conn, &fs, &dest).await;
+    let fs = Arc::new(Recording::over(Arc::new(crate::test_database::real())));
+    let on: Arc<dyn Fs> = fs.clone();
+    let copied = vacuum_into(&mut conn, &on, &dest).await.map(kept);
     conn.close().await.unwrap();
     assert!(copied.is_err(), "{copied:?}");
     assert!(!exists(&dest), "nothing left at the destination");
@@ -95,7 +103,7 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
 #[tokio::test]
 async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
     use sqlx::{ConnectOptions, Connection};
-    let rooted = file_system::Rooted::temp().unwrap();
+    let rooted: Arc<dyn Fs> = Arc::new(file_system::Rooted::temp().unwrap());
     let source = database();
     drop(crate::test_database::open(&source).await.unwrap());
     let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
@@ -105,10 +113,10 @@ async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
         .await
         .unwrap();
     let dest = std::path::Path::new("/backups-are-here.db");
-    let copied = vacuum_into(&mut conn, &rooted, dest).await;
+    let copied = vacuum_into(&mut conn, &rooted, dest).await.map(kept);
     conn.close().await.unwrap();
     assert_eq!(copied, Ok(()));
-    let real = file_system::Fs::real_path(&rooted, dest).unwrap();
+    let real = rooted.real_path(dest).unwrap();
     assert!(exists(&real), "made where the filesystem says: {real:?}");
     assert!(!exists(dest), "not at the caller's path on the real disk");
     assert_eq!(
@@ -122,7 +130,8 @@ async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
             &rooted,
             dest
         )
-        .await,
+        .await
+        .map(kept),
         Err(StoreError::BackupExists {
             target: dest.display().to_string()
         }),
@@ -882,6 +891,100 @@ async fn a_store_that_cannot_be_backed_up_stays_as_it_was() {
     }
 }
 
+/// Why (STORE-OPEN-002): a store in no WAL cannot be migrated while another
+/// process reads it, and a platform that starts the application again and again
+/// meanwhile would fill the disk with a whole copy at each start. A migration
+/// that is not made needs no copy; the one that is keeps its.
+#[tokio::test]
+async fn a_migration_that_a_reader_holds_up_keeps_no_backup() {
+    use crate::connect::{to_read, to_write, Settings};
+    use crate::test_database::{real, settings};
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 12).await;
+    let journal = "PRAGMA journal_mode = DELETE";
+    sqlx::query(journal).execute(&mut conn).await.unwrap();
+    let before = directory_of(&path);
+    let mut reader = conn.begin().await.unwrap();
+    crate::probe::ledger(&mut reader).await.unwrap();
+    let settings = Settings {
+        busy_timeout: Duration::from_millis(50),
+        ..settings()
+    };
+    for start in 0..2 {
+        let written = to_write(&path, &settings).await.map(drop);
+        let read = to_read(&real(), &path, &settings).await.map(drop);
+        for held_up in [written, read] {
+            let code = held_up.as_ref().map_err(StoreError::code);
+            assert_eq!(code, Err("angzarr-ports-store-unavailable"), "{start}");
+        }
+        assert_eq!(names(&before), names(&directory_of(&path)), "{start}");
+        assert!(before == directory_of(&path), "{start}");
+    }
+    reader.rollback().await.unwrap();
+    conn.close().await.unwrap();
+    let opened = crate::test_database::open(&path).await.unwrap();
+    opened.close().await.unwrap();
+    let after = directory_of(&path);
+    let backups = after.keys().filter(|name| name.contains(".pre-12-"));
+    assert_eq!(backups.count(), 1, "{:?}", names(&after));
+}
+
+/// Why: a failure does not always say that nothing was committed, by this
+/// process or by one that took the lock after it. The copy is then the store as
+/// it was, which nothing else holds any more.
+#[tokio::test]
+async fn a_backup_of_a_store_that_has_moved_on_stays() {
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 12).await;
+    let before = super::ledger(&mut conn).await.unwrap();
+    let dest = path.with_file_name("kept");
+    let fs: Arc<dyn Fs> = Arc::new(crate::test_database::real());
+    let made = vacuum_into(&mut conn, &fs, &dest).await.unwrap();
+    super::run_to(&mut conn, None, &crate::sqlite::MIGRATOR, 13)
+        .await
+        .unwrap();
+    super::unneeded(&mut conn, &made, &before).await;
+    drop(made);
+    assert!(exists(&dest), "the only copy of level 12");
+    let now = super::ledger(&mut conn).await.unwrap();
+    let dest = path.with_file_name("needless");
+    let made = vacuum_into(&mut conn, &fs, &dest).await.unwrap();
+    super::unneeded(&mut conn, &made, &now).await;
+    drop(made);
+    assert!(!exists(&dest), "a copy of what the store still is");
+    conn.close().await.unwrap();
+}
+
+/// Why (STORE-FORMAT-001): a store whose ledger or stamp has a column of another
+/// name is of a form that this build cannot ask, and no later try finds it any
+/// better. Told that the store is away, a platform would try for ever.
+#[tokio::test]
+async fn a_store_whose_ledger_or_stamp_names_its_columns_anew_has_changed_its_format() {
+    use sqlx::ConnectOptions;
+    for renamed in [
+        "ALTER TABLE _sqlx_migrations RENAME COLUMN version TO number",
+        "ALTER TABLE _sqlx_migrations RENAME COLUMN checksum TO hash",
+        "ALTER TABLE wire_stamp RENAME COLUMN oldest TO first",
+        "ALTER TABLE wire_stamp RENAME COLUMN newest TO latest",
+    ] {
+        let path = database();
+        let store = crate::test_database::open(&path).await.unwrap();
+        store.close().await.unwrap();
+        let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query(renamed).execute(&mut conn).await.unwrap();
+        let written = crate::test_database::open(&path).await.map(drop);
+        let read = crate::test_database::open_existing(&path).await.map(drop);
+        let changed = || Err(StoreError::FormatChanged);
+        assert_eq!([written, read], [changed(), changed()], "{renamed}");
+    }
+}
+
 /// [`directory_of`] a store opened to read: without the empty log that SQLite
 /// keeps beside a file in WAL that a connection which may not write it was the
 /// last to close.
@@ -895,4 +998,137 @@ fn read_of(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>
 /// The names in a directory's `files`.
 fn names(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<&String> {
     files.keys().collect()
+}
+
+/// What an open that was dropped after `polls` polls of it left beside the store
+/// at `path`: the level that the store is at, and how many backups. `None` once it opened.
+async fn left_by_an_open_dropped_after(
+    path: &std::path::Path,
+    polls: usize,
+) -> Option<(u64, usize)> {
+    use std::future::Future as _;
+    use std::task::Poll;
+    let settings = crate::test_database::settings();
+    let fs = backs_up_on(&settings);
+    let mut open = Box::pin(crate::connect::to_write(path, &settings));
+    let mut polled = 0;
+    let opened = std::future::poll_fn(|cx| {
+        polled += 1;
+        match open.as_mut().poll(cx) {
+            Poll::Ready(opened) => Poll::Ready(Some(opened)),
+            Poll::Pending if polled == polls => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    });
+    if let Some(opened) = opened.await {
+        opened.unwrap().close().await;
+        return None;
+    }
+    drop(open);
+    drop(settings);
+    Some(left_beside(path, fs).await)
+}
+
+/// The filesystem that `settings` back a store up on, not held.
+fn backs_up_on(settings: &crate::connect::Settings) -> Weak<dyn Fs> {
+    Arc::downgrade(&settings.backer.as_ref().unwrap().fs)
+}
+
+/// The level that the store at `path` is at, and how many backups are beside it,
+/// once the open that was dropped, which backs up on `fs`, is done with both.
+async fn left_beside(path: &std::path::Path, fs: Weak<dyn Fs>) -> (u64, usize) {
+    use sqlx::Connection;
+    // SQLite's threads end what they were sent, and hold the filesystem while
+    // a backup is theirs to remove.
+    let ended = async {
+        while fs.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    ended.expect("the copy is let go of");
+    // Under the lock: a commit that was sent has ended.
+    let mut conn = connected(path).await;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let ledger = super::ledger(&mut tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    conn.close().await.unwrap();
+    // Their names alone: a connection that closes takes its log with it.
+    let left = (crate::test_database::real().read_dir(path.parent().unwrap())).unwrap();
+    let names = left.iter().map(|entry| entry.name.to_string_lossy());
+    let backups = names.filter(|name| name.contains(".pre-12-"));
+    (ledger.last().unwrap().version, backups.count())
+}
+
+/// A connection to the database at `path`.
+async fn connected(path: &std::path::Path) -> sqlx::SqliteConnection {
+    use sqlx::ConnectOptions;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    options.connect().await.unwrap()
+}
+
+/// Why (STORE-OPEN-002): a host that stops drops the open that is under way, and
+/// a platform that starts it again and again would fill the disk with a whole
+/// copy at each start. Dropped at each of its waits in turn, SQLite's thread in
+/// the middle of what it was sent: a store that is as it was has no copy beside
+/// it.
+#[tokio::test]
+async fn an_open_that_is_dropped_leaves_no_backup_that_nothing_needs() {
+    use sqlx::Connection;
+    let mut path = database();
+    shipped_to(&path, 12).await.close().await.unwrap();
+    let mut as_it_was = 0;
+    for polls in 1.. {
+        match left_by_an_open_dropped_after(&path, polls).await {
+            None => break,
+            Some((12, backups)) => {
+                assert_eq!(backups, 0, "dropped after {polls} polls");
+                as_it_was += 1;
+            }
+            // As the next test has it.
+            Some((level, backups)) => {
+                assert_eq!(backups, 1, "at {level}, dropped after {polls} polls");
+                path = database();
+                shipped_to(&path, 12).await.close().await.unwrap();
+            }
+        }
+    }
+    assert!(as_it_was > 0, "dropped before its commit");
+}
+
+/// Why (STORE-OPEN-002): SQLite ends a commit that it was sent, though the open
+/// that sent it is dropped. The copy is then the only one of the store as it was.
+/// The commit is held by a reader of a store in no WAL, and is known to have
+/// begun by nobody else being let in.
+#[tokio::test]
+async fn an_open_that_is_dropped_in_its_commit_leaves_the_backup() {
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 12).await;
+    let journal = "PRAGMA journal_mode = DELETE";
+    sqlx::query(journal).execute(&mut conn).await.unwrap();
+    let mut reader = conn.begin().await.unwrap();
+    super::ledger(&mut reader).await.unwrap();
+    let settings = crate::connect::Settings {
+        busy_timeout: Duration::from_secs(10),
+        ..crate::test_database::settings()
+    };
+    let fs = backs_up_on(&settings);
+    let opened = path.to_path_buf();
+    let open =
+        tokio::spawn(async move { crate::connect::to_write(&opened, &settings).await.map(drop) });
+    let mut other = connected(&path).await;
+    let at_once = "PRAGMA busy_timeout = 0";
+    sqlx::query(at_once).execute(&mut other).await.unwrap();
+    while super::ledger(&mut other).await.is_ok() {
+        assert!(!open.is_finished(), "the reader holds its commit up");
+        tokio::task::yield_now().await;
+    }
+    open.abort();
+    assert!(open.await.unwrap_err().is_cancelled());
+    other.close().await.unwrap();
+    reader.rollback().await.unwrap();
+    conn.close().await.unwrap();
+    let latest = PINNED.len() as u64;
+    assert_eq!(left_beside(&path, fs).await, (latest, 1));
 }

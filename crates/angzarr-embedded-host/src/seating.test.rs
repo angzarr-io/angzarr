@@ -14,7 +14,7 @@ use angzarr_embedded::v1::{
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, PolicyDescriptor,
     StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, EventStore, Registry, Sampled, StreamRef, Timestamp};
+use angzarr_embedded::{Any, EventStore, Registry, StreamRef};
 use angzarr_ports::memory::MemoryStore;
 
 use crate::described::Named;
@@ -38,16 +38,6 @@ pub(crate) fn cover(aggregate: &str) -> Cover {
         aggregate: aggregate.to_string(),
         root: Some(root()),
         edition: None,
-    }
-}
-
-pub(crate) fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
     }
 }
 

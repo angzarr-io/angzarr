@@ -115,11 +115,8 @@ fn clock() -> crate::Timestamp {
 
 /// What a served step the tests take themselves is sampled at: the tests'
 /// clock, and no minted id (no step identifies a command by one).
-fn at_clock() -> crate::Sampled {
-    crate::Sampled {
-        now: clock(),
-        command_id: crate::v1::Uuid::default(),
-    }
+fn at_clock() -> crate::Timestamp {
+    clock()
 }
 
 /// `served`'s policy asked about `page` of account 1, and what it answers sent.
@@ -138,7 +135,7 @@ async fn stepped<S: crate::Store + angzarr_ports::Purge>(
         told: None,
     };
     let (at, sampled) = ((&account, page), at_clock());
-    let step = kernel.react_served(store, policy, at, (&sampled, &tries));
+    let step = kernel.react_served(store, policy, at, (sampled, &tries));
     step.await.map(drop)
 }
 
@@ -158,7 +155,7 @@ fn deposit(store: &impl crate::toys::Fed, registry: &Arc<Registry>, n: u128, id:
         store,
         registry,
         command(cover("account", n), AccountCmd::Deposit(cents).into_any()).id(id),
-        &at(20 + id as i64),
+        at(20 + id as i64),
     )
     .unwrap();
 }

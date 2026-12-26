@@ -93,7 +93,7 @@ fn reported<D: Aggregate>(
     let reports = crate::toys::Reports::new();
     let answered = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
         .told(reports.told())
-        .handle::<D, _>(store, book, &at(seconds))
+        .handle::<D, _>(store, book, at(seconds))
         .ready();
     (answered, reports.failed())
 }

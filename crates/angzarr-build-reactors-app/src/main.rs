@@ -8,7 +8,7 @@ use angzarr_build_reactors_orders_app::domain::{PlaceOrder, RecordPaid};
 use angzarr_build_reactors_payments_app::domain::TakePayment;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, FactOrigin, ReferenceBook, Uuid, event_page};
-use angzarr_embedded::{CommandBookExt, ReferenceBookExt, Sampled, Timestamp, pack, type_name};
+use angzarr_embedded::{CommandBookExt, ReferenceBookExt, pack, type_name};
 use angzarr_embedded_host::App;
 
 fn cover(aggregate: &str, root: Uuid) -> Cover {
@@ -24,15 +24,9 @@ fn order(n: u8) -> Uuid {
     Uuid::from_bytes([n; 16])
 }
 
-/// What the run's `n`th input samples: its second, and its id.
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    }
+/// The id of the run's `n`th command.
+fn command_id(n: u8) -> Uuid {
+    Uuid::from_bytes([0x70 | n; 16])
 }
 
 /// The events of `aggregate`'s stream at `root`, by type, as one line.
@@ -88,16 +82,18 @@ async fn main() {
     let place = CommandBook::command(
         cover("orders", order(1)),
         pack(&PlaceOrder { cents: 30 }.to_wire()),
-    );
-    let placed = app.handle(place, &sampled(1)).await;
+    )
+    .with_id(command_id(1));
+    let placed = app.handle(place).await;
     placed.expect("the order is placed");
     // No order crosses streams: the projector is done with this one first.
     app.quiet().await;
     let take = CommandBook::command(
         cover("payments", order(1)),
         pack(&TakePayment { cents: 30 }.to_wire()),
-    );
-    let taken = app.handle(take, &sampled(2)).await;
+    )
+    .with_id(command_id(2));
+    let taken = app.handle(take).await;
     taken.expect("the payment is taken");
     app.quiet().await;
     let paid = ReferenceBook::fact(
@@ -108,7 +104,7 @@ async fn main() {
             description: "the payment provider".to_string(),
         },
     );
-    let recorded = app.record(paid, &sampled(3)).await;
+    let recorded = app.record(paid).await;
     recorded.expect("the fact is recorded");
     app.quiet().await;
 

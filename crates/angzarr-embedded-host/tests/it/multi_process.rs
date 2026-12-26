@@ -37,8 +37,8 @@ use angzarr_embedded::v1::{
     PolicyDescriptor, ProjectorDescriptor, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    ids, Answer, Any, DeadLetterStore, Handled, PositionKey, PositionStore, Registry, Sampled,
-    StreamRef, Time, Timestamp,
+    ids, Answer, Any, DeadLetterStore, Handled, PositionKey, PositionStore, Registry, StreamRef,
+    Time,
 };
 use angzarr_embedded_host::App;
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -400,10 +400,9 @@ async fn process(dir: &Path, registry: Registry) -> App<Arc<SqliteStore>> {
         .expect("the process's app starts")
 }
 
-/// Command `n` to `aggregate`'s stream, as a client sends it, and its
-/// instant.
-fn send(aggregate: &str, type_name: &str, n: u8) -> (CommandBook, Sampled) {
-    let book = CommandBook {
+/// Command `n` to `aggregate`'s stream, as a client sends it.
+fn send(aggregate: &str, type_name: &str, n: u8) -> CommandBook {
+    CommandBook {
         cover: Some(cover(aggregate)),
         page: Some(CommandPage {
             payload: Some(any(type_name)),
@@ -413,21 +412,13 @@ fn send(aggregate: &str, type_name: &str, n: u8) -> (CommandBook, Sampled) {
             command_id: Some(Uuid::from_bytes([n; 16])),
             ..CommandPage::default()
         }),
-    };
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    (book, sampled)
+    }
 }
 
 /// Seat `n` at the table, through `app`: applied.
 async fn seat(app: &App<Arc<SqliteStore>>, n: u8) {
-    let (book, sampled) = send("table", SEAT, n);
-    let answer = app.handle(book, &sampled).await.expect("handled");
+    let book = send("table", SEAT, n);
+    let answer = app.handle(book).await.expect("handled");
     assert!(
         matches!(answer, Answer::Accepted(Handled::Applied(_))),
         "seat {n} applied: {answer:?}"
@@ -495,12 +486,8 @@ async fn a_command_that_loses_the_race_to_another_process_lands_once_on_the_new_
     let a = process(&dir, registry(table_a.clone(), OneEvent::player())).await;
     let b = process(&dir, registry(table_b.clone(), OneEvent::player())).await;
 
-    let ((book_a, sampled_a), (book_b, sampled_b)) =
-        (send("table", SEAT, 1), send("table", SEAT, 2));
-    let (answer_a, answer_b) = tokio::join!(
-        a.handle(book_a, &sampled_a),
-        held.while_held(b.handle(book_b, &sampled_b)),
-    );
+    let (book_a, book_b) = (send("table", SEAT, 1), send("table", SEAT, 2));
+    let (answer_a, answer_b) = tokio::join!(a.handle(book_a), held.while_held(b.handle(book_b)),);
     for answer in [answer_a, answer_b] {
         let answer = answer.expect("handled");
         assert!(
@@ -537,10 +524,10 @@ async fn one_command_through_both_processes_is_applied_once() {
     let a = process(&dir, registry(table_a.clone(), OneEvent::player())).await;
     let b = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
 
-    let (book, sampled) = send("table", SEAT, 1);
+    let book = send("table", SEAT, 1);
     let (answer_a, answer_b) = tokio::join!(
-        a.handle(book.clone(), &sampled),
-        held.while_held(b.handle(book.clone(), &sampled)),
+        a.handle(book.clone()),
+        held.while_held(b.handle(book.clone())),
     );
     let answer_b = answer_b.expect("handled");
     assert!(

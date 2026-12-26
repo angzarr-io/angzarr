@@ -33,6 +33,17 @@ prost-types.workspace = true
 angzarr-build.workspace = true
 angzarr-project.workspace = true
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support", "purge"] }
+# The generated client's tests: an application of this program, and one of another
+# served over loopback gRPC as an embedded application is, called by both
+# (client.test.rs); the clock of tokio's runtime, paused where a call is given up.
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
+angzarr-coordinator = { path = "../angzarr-coordinator" }
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
 # The scratch directory the undeclared-send test compiles its reaction in.
 test-dir.workspace = true
 # The test's files and cargo's build output are reached through rust-support's

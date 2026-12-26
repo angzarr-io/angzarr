@@ -135,7 +135,7 @@ async fn holds(w: &mut Coordinator, held: &str) {
         "angzarr's suspension of the projector \"OrderSummary\", and an event of order \"order-1\" recorded since" => {
             let suspended = Suspended {
                 suspension: Suspension::of_handler(SUMMARY),
-                since: w.sampled_now().now,
+                since: w.now(),
             };
             let kept = (w.hosted()).outside(|store| store.suspend(&suspended));
             kept.expect("suspended");

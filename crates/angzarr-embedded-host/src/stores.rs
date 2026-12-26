@@ -39,6 +39,12 @@ pub trait Stores: Send + Sync {
     /// the application runs every call of `key` over the store answered. A
     /// store that cannot be had fails the call ([`StoreError`]), and the
     /// next call asks again.
+    ///
+    /// [`App::shutdown`](crate::App::shutdown) waits for no store that is being
+    /// opened. This future is then dropped where it waits; or, where its thread
+    /// was in it, it goes on to its next wait or its end, which may be after
+    /// [`Stores::close_opened`], and the store it answers is dropped. A set that
+    /// keeps what it opens is asked to close it again then.
     fn store(
         &self,
         key: &Self::Key,
@@ -59,6 +65,12 @@ pub trait Stores: Send + Sync {
     /// Closes the stores this set opened itself, awaited by
     /// [`App::shutdown`](crate::App::shutdown) once the application's
     /// children have stopped, so a caller that goes on finds them closed.
+    /// Asked again, by the call that was opening a store as the application
+    /// stopped, where [`Stores::store`] may have opened it since, and by another
+    /// stop: it closes what is open by then, and what it closed before is no
+    /// error. What it answers that call is told to nobody. An opening that a set
+    /// goes on with apart from [`Stores::store`]'s future is the set's own to
+    /// close.
     /// A store the host opened and handed over is the host's to close:
     /// by default nothing is closed. Not `close`: on an `Arc` of an adapter
     /// (one store), a trait method `close` in scope would be found before

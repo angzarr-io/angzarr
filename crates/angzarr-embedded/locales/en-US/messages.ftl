@@ -20,6 +20,7 @@ malformed-unknown-edition = the edition "{ $edition }" is unknown: leave the edi
 malformed-no-page = the book has no page
 malformed-no-provenance = the page has no provenance: a command is a client's or produced, a fact external or produced
 malformed-no-payload = the command or fact has no payload
+malformed-no-command-id = the command has no id: its sender gives it one, and the same one each time it sends it
 malformed-bad-command-id = the command id is { $len ->
         [one] one byte
        *[other] { $len } bytes
@@ -36,15 +37,15 @@ malformed-bad-cause = the produced input's cause cannot name an id: { $reason ->
        *[other] { $reason }
     }
 malformed-produced-without-id = the produced input has no id: its sender's coordinator derives it
-malformed-empty-external-id = the fact's external id is empty: it is the fact's identity
-malformed-fact-id-not-derived = the fact's id is not the one derived from its external id
+malformed-empty-external-id = the fact has no id: its external id is empty, and it holds none of the fields that its type marks as the parts of one
+malformed-fact-id-not-derived = the fact's id is not the one derived from its external id or, without one, from the fields that its type marks as the parts of its id
 
-sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
 compensation-no-fact-of = a refusal is compensated with { $payload_type }, which is no fact of { $aggregate }, the aggregate whose event caused the refused command
 output-of-another-event = an output names { $named } as its cause, not the event it was answered to, { $handed }
 reactor-state-not-kept = reactor { $component } declares a state, and no reactor's state is kept yet: declare none
 policy-output-no-body = an output holds neither a command nor a fact
 malformed-delete = the delete is malformed in its { $field }
+deletes-elsewhere-not-given = another process has the aggregate { $aggregate }, and the application did not say what deletes its streams there
 delete-waits-unwritten = a delete that names handlers to wait for is not built: name none
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }

@@ -10,9 +10,8 @@ use angzarr_embedded::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, DeliveryOutcome,
     FactOrigin, FactPage, ReferenceBook, Uuid,
 };
-use angzarr_embedded::{
-    BoxFuture, Failure, Handled, KernelError, OnRetryable, Recovery, Registry, Sampled, Timestamp,
-};
+use angzarr_embedded::Remote;
+use angzarr_embedded::{BoxFuture, Failure, Handled, KernelError, OnRetryable, Recovery, Registry};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Export;
 use angzarr_proto::{CodedError, Deadline};
@@ -45,7 +44,7 @@ async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     let port = RemoteCoordinator::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
     let client = StreamAdminServiceClient::with_interceptor(channel, bearer);
     let streams = RemoteStreams::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
-    (registry.remote(AGGREGATE, port, streams)).expect("routes");
+    (registry.remote(AGGREGATE, Remote::new(port).deletes(streams))).expect("routes");
     App::builder(
         Arc::new(MemoryStore::new()),
         registry,
@@ -66,17 +65,7 @@ async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     .expect("the app starts")
 }
 
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    }
-}
-
-/// A client's command for stream `n`, its id left to the runner.
+/// A client's command `n`, for stream `n`.
 fn seat(n: u8) -> CommandBook {
     CommandBook {
         cover: Some(cover(n)),
@@ -85,6 +74,7 @@ fn seat(n: u8) -> CommandBook {
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(Uuid::from_bytes([n; 16])),
             ..CommandPage::default()
         }),
     }
@@ -126,9 +116,9 @@ async fn a_runner_whose_every_aggregate_is_remote_forwards_and_writes_nothing_lo
     let served = serve().await;
     let runner = runner(served.channel().await).await;
 
-    let seated = accepted(runner.handle(seat(1), &sampled(1)).await.expect("applied"));
+    let seated = accepted(runner.handle(seat(1)).await.expect("applied"));
     let arrived = runner
-        .record(arrive(2, "arrival-1"), &sampled(2))
+        .record(arrive(2, "arrival-1"))
         .await
         .expect("recorded");
 
@@ -161,11 +151,11 @@ async fn a_resent_fact_is_a_duplicate_there_and_nothing_is_kept_here() {
     let runner = runner(served.channel().await).await;
 
     runner
-        .record(arrive(3, "arrival-2"), &sampled(1))
+        .record(arrive(3, "arrival-2"))
         .await
         .expect("recorded");
     let again = runner
-        .record(arrive(3, "arrival-2"), &sampled(2))
+        .record(arrive(3, "arrival-2"))
         .await
         .expect("a duplicate");
 
@@ -182,7 +172,7 @@ async fn a_fact_the_owner_could_not_be_reached_for_is_answered_retryable_and_lea
     let runner = runner(nowhere()).await;
 
     let failed = runner
-        .record(arrive(4, "arrival-3"), &sampled(1))
+        .record(arrive(4, "arrival-3"))
         .await
         .err()
         .expect("not reached");
@@ -198,10 +188,7 @@ async fn a_fact_the_owner_could_not_be_reached_for_is_answered_retryable_and_lea
 async fn a_command_the_owner_could_not_be_reached_for_is_its_callers_and_leaves_nothing() {
     let runner = runner(nowhere()).await;
 
-    let failed = runner
-        .handle(seat(5), &sampled(1))
-        .await
-        .expect_err("not reached");
+    let failed = runner.handle(seat(5)).await.expect_err("not reached");
 
     assert_eq!(failed.recovery(), Recovery::Retry, "{failed:?}");
     assert_eq!(rows(runner.store()).await, 0);
@@ -234,20 +221,10 @@ async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike()
             .collect()
     };
 
-    let sent = accepted(remote.handle(seat(6), &sampled(1)).await.expect("applied"));
-    let handled = accepted(local.handle(seat(6), &sampled(1)).await.expect("applied"));
-    let sent_again = accepted(
-        remote
-            .handle(seat(6), &sampled(1))
-            .await
-            .expect("a duplicate"),
-    );
-    let handled_again = accepted(
-        local
-            .handle(seat(6), &sampled(1))
-            .await
-            .expect("a duplicate"),
-    );
+    let sent = accepted(remote.handle(seat(6)).await.expect("applied"));
+    let handled = accepted(local.handle(seat(6)).await.expect("applied"));
+    let sent_again = accepted(remote.handle(seat(6)).await.expect("a duplicate"));
+    let handled_again = accepted(local.handle(seat(6)).await.expect("a duplicate"));
 
     assert_eq!(sent.delivery(), DeliveryOutcome::Applied);
     assert_eq!(handled.delivery(), sent.delivery());
@@ -327,12 +304,11 @@ async fn what_cannot_be_encoded_fails_no_other_command_on_the_connection() {
     command.page.as_mut().unwrap().payload = Some(unwritable());
     fact.page.as_mut().unwrap().payload = Some(unwritable());
     let others = async {
-        let command = runner.handle(command, &sampled(2)).await.map(drop);
-        let fact = runner.record(fact, &sampled(3)).await.map(drop);
+        let command = runner.handle(command).await.map(drop);
+        let fact = runner.record(fact).await.map(drop);
         [command.map_err(cause), fact.map_err(cause)]
     };
-    let first = sampled(1);
-    let innocent = runner.handle(seat(1), &first);
+    let innocent = runner.handle(seat(1));
     let (innocent, others) = owner.0.beside(innocent, others).await;
     let crash = || Err("ANGZARR_REASON_HANDLER_PANICKED".to_string());
     assert_eq!(others, [crash(), crash()]);

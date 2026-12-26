@@ -17,7 +17,7 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{log, Settings};
 use angzarr_embedded::{
     Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, Misconfigured, Recovery,
-    Registry, Sampled, StreamRef, Timestamp,
+    Registry, StreamRef, Timestamp,
 };
 use angzarr_ports::memory::MemoryStore;
 use std::sync::Arc;
@@ -59,13 +59,10 @@ fn send(aggregate: &str, n: u8, payload: Any) -> CommandBook {
     }
 }
 
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
+fn sampled(n: u8) -> Timestamp {
+    Timestamp {
+        seconds: i64::from(n),
+        nanos: 0,
     }
 }
 
@@ -180,14 +177,14 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.SitDown")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
     assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
     block_on(kernel.handle_any(
         &store,
         send("player", 2, any("/test.player.v1.Bet")),
-        &sampled(2),
+        sampled(2),
     ))
     .expect("handled");
 
@@ -213,7 +210,7 @@ fn a_snapshot_the_child_cannot_decode_is_logged_and_the_events_decide() {
     let kernel = Kernel::new(Settings::new(Arc::new(registry)));
     let sent = async |n, command: &str| {
         let book = send("player", n, any(&format!("/test.player.v1.{command}")));
-        let handled = kernel.handle_any(&store, book, &sampled(n)).await;
+        let handled = kernel.handle_any(&store, book, sampled(n)).await;
         let handled = handled.expect("handled");
         assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
     };
@@ -278,7 +275,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.Seat")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled")
     .accepted()
@@ -306,7 +303,7 @@ fn a_remote_refusal_is_the_refused_answer() {
     let answer = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Refuse")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("answered");
     let Answer::Refused(rejected) = &answer else {
@@ -338,7 +335,7 @@ fn a_remote_internal_failure_under_its_own_code_is_a_bug() {
     let failed = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Break")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect_err("failed");
     let Failure::Kernel(KernelError::Router(error)) = &failed else {
@@ -426,7 +423,7 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.SitDown")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
     let written = pages(&store, &cover("player"));

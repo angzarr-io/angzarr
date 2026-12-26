@@ -5,7 +5,7 @@ use test_dir::TestDir;
 
 use super::*;
 use crate::app::tests::{
-    fixtures, kernel, nothing, player, player_config, run_config, sampled, sit_down, written,
+    fixtures, kernel, nothing, player, player_config, run_config, sit_down, written,
 };
 use crate::fake_child::{mode, noted, SOCKETS};
 
@@ -46,11 +46,11 @@ async fn the_store_is_the_configured_sqlite_file() {
     config.store.path = dir.join("app.db");
     config.store.in_memory = false;
     let app = run_config(&config, nothing).await.unwrap();
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    app.handle(sit_down(1)).await.unwrap();
     drop(app);
     assert!(crate::disk::exists(dir.join("app.db")));
     let app = run_config(&config, nothing).await.unwrap();
-    app.handle(sit_down(2), &sampled(2)).await.unwrap();
+    app.handle(sit_down(2)).await.unwrap();
     let events: Vec<_> = app
         .events(&player())
         .await
@@ -109,7 +109,7 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
     let found = rooted.read_dir(sockets).unwrap();
     assert_eq!(found.len(), 1, "its child's socket there: {found:?}");
     let socket = sockets.join(&found[0].name);
-    let answer = app.handle(sit_down(1), &sampled(1)).await;
+    let answer = app.handle(sit_down(1)).await;
     assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
     app.shutdown(std::time::Duration::ZERO).await;
     assert_eq!(rooted.read_dir(sockets).unwrap().len(), 0, "and removed");
@@ -1003,7 +1003,7 @@ mod hosted {
         config.store.in_memory = false;
         config.store.in_memory = false;
         let app = run_config(&config, nothing).await.unwrap();
-        app.handle(sit_down(1), &sampled(1)).await.unwrap();
+        app.handle(sit_down(1)).await.unwrap();
         assert!(
             crate::disk::exists(dir.join("app.db-wal")),
             "the store writes ahead"

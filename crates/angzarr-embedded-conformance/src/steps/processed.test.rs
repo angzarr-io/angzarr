@@ -26,6 +26,8 @@ use crate::tests::world::Coordinator;
 pub(crate) struct Projected {
     pub(crate) aggregates: Vec<String>,
     pub(crate) books: Arc<Mutex<Vec<EventBook>>>,
+    /// How many runs it did not fail.
+    pub(crate) handled: Arc<Mutex<usize>>,
     /// What it answers every run with, for as long as it is set.
     pub(crate) down: Arc<Mutex<Option<CodedError>>>,
     /// The event type every run holding one fails on, if any.
@@ -52,6 +54,7 @@ impl Projected {
     pub(crate) fn recording(&self) -> Recording {
         Recording {
             books: Arc::clone(&self.books),
+            handled: Arc::clone(&self.handled),
             down: Arc::clone(&self.down),
             fails_on: self.fails_on.clone(),
             fails_at: self.fails_at,
@@ -64,6 +67,7 @@ impl Projected {
 /// The projector handler that records what it is handed.
 pub(crate) struct Recording {
     books: Arc<Mutex<Vec<EventBook>>>,
+    handled: Arc<Mutex<usize>>,
     down: Arc<Mutex<Option<CodedError>>>,
     fails_on: Option<String>,
     fails_at: Option<u64>,
@@ -116,6 +120,7 @@ impl ProjectorService for Recording {
                     [("type".to_string(), name.clone())],
                 ));
             }
+            *locked(&self.handled) += 1;
             Ok(angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
         })
     }

@@ -10,6 +10,12 @@ fn own() -> Vec<SchedulerError> {
     vec![
         SchedulerError::AlarmWithoutName,
         SchedulerError::AlarmWithoutTarget,
+        SchedulerError::NotFired {
+            aggregate: "order".to_string(),
+            root: "01010101-0101-0101-0101-010101010101".to_string(),
+            alarm_id: "payment".to_string(),
+            cause: Report::of(&SchedulerError::AlarmWithoutName),
+        },
         SchedulerError::List {
             list: "projector-scheduler-list".to_string(),
             ext_err_txt: "database is locked".to_string(),

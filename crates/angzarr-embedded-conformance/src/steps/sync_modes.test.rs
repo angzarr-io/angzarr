@@ -5,17 +5,23 @@
 //! background declares the components the other scenarios of the feature
 //! drive; a refusal is the business code's typed one. A synchronous call's
 //! refusals before anything runs (no projector named, one not subscribed),
-//! a named projector failing after the commit, and the retry that
-//! deduplicates and waits again are the kernel's answers, as the caller
-//! is given them.
+//! what each named projector made of a recorded command's events, and the
+//! retry that deduplicates and waits again are the kernel's answers, as the
+//! caller is given them.
 
-use angzarr_embedded::v1::{handler_result, Cover, EventPage};
-use angzarr_embedded::{type_name, Answer};
+use std::sync::Arc;
+
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
+use angzarr_embedded::v1::handler_result::Outcome;
+use angzarr_embedded::v1::{AlreadyHandled, Cover, EventPage, HandlerAnswer};
+use angzarr_embedded::{type_name, Answer, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Refusal, Rule};
+use crate::tests::messages::{marked, since_sent};
 use crate::tests::policies::quoted;
 use crate::tests::policy::{locked, Root};
+use crate::tests::processed::{Midway, Projected};
 use crate::tests::world::{package, Coordinator};
 
 /// The refusal OrderUnknown of the order package, naming `order` when it
@@ -135,9 +141,88 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             // It keeps no entry, so its answer is that it has handled them, and
             // not that it had before the call.
             let outcome = &one.outcome;
-            let answered = matches!(outcome, Some(handler_result::Outcome::Answered(_)));
+            let answered = matches!(outcome, Some(Outcome::Answered(_)));
             assert!(answered, "{outcome:?}");
             assert_eq!(w.position(c.text(0), &w.order()), 4);
+            done()
+        },
+    ),
+    // C-1531
+    given(
+        r#"^"(\w+)" is projecting an earlier event of order "([\w-]+)"$"#,
+        |w, c| {
+            is_projecting(w, c.arg(0), c.text(1));
+            done()
+        },
+    ),
+    when(
+        r#"^a command to order "([\w-]+)" is sent through HandleSync naming the projector "(\w+)"$"#,
+        |w, c| {
+            // Sent as the next step says how the projector meets it.
+            let order = w.cover("order", c.text(0));
+            let sent = w.command(&order, "AddItem");
+            marked(w, &sent.into());
+            assert!(w.projectors.contains_key(c.text(1)));
+            done()
+        },
+    ),
+    when(
+        r#"^"(\w+)" goes straight on to the command's event, before it takes up the call that waits$"#,
+        |w, c| {
+            goes_straight_on(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the answer is accepted, its results holding that of "(\w+)" for that event, with what "\w+" answered for it$"#,
+        |w, c| {
+            assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+            assert_eq!(since_sent(w), [("ItemAdded".to_string(), 1)]);
+            assert_eq!(result(w, c.text(0)), &answered());
+            done()
+        },
+    ),
+    then(r#"^"(\w+)" projects the event once$"#, |w, c| {
+        assert_eq!(times_handed(w, c.text(0)), 1);
+        done()
+    }),
+    // C-0811
+    given(
+        r#"^a CreateOrder command sent through HandleSync naming the projector "(\w+)" recorded its OrderCreated event, and (the call answered its error (\w+), for a cause that passes while the repeated call waits|it has handled the event)$"#,
+        |w, c| {
+            let (name, code): (String, String) = (c.arg(0), c.arg(2));
+            Box::pin(async move { was_sent(w, name, &code).await })
+        },
+    ),
+    when(
+        r#"^the caller sends the command again with the same command_id through HandleSync naming the projector "(\w+)"$"#,
+        |w, c| Box::pin(async move { sent_again(w, c.arg(0)).await }),
+    ),
+    then(
+        r"^business code is not invoked, and nothing is recorded$",
+        |w, _| {
+            assert_eq!(w.business("order").delivered().len(), w.said.asked);
+            assert_eq!(since_sent(w), []);
+            done()
+        },
+    ),
+    then(
+        r#"^the answer is accepted, holding that event with delivery DUPLICATE, and for the projector "(\w+)" (what it answered once it had handled the event|that it had already handled it, without its result)$"#,
+        |w, c| {
+            accepted_holding(w, "OrderCreated".to_string(), "DUPLICATE".to_string());
+            let expected = match c.text(1).starts_with("what it answered") {
+                true => answered(),
+                false => Outcome::AlreadyHandled(AlreadyHandled {}),
+            };
+            assert_eq!(result(w, c.text(0)), &expected);
+            done()
+        },
+    ),
+    then(
+        r#"^the projector "(\w+)" handled the event once in all$"#,
+        |w, c| {
+            assert_eq!(*locked(&w.projectors[c.text(0)].handled), 1);
+            assert_eq!(w.position(c.text(0), &w.order()), 1);
             done()
         },
     ),
@@ -259,4 +344,105 @@ async fn failed_on_the_first(w: &mut Coordinator, name: &str, order: &Cover) {
     assert!(letters.iter().any(|one| one.handler == name), "{letters:?}");
     *locked(&w.projectors[name].down) = None;
     locked(&w.projectors[name].books).clear();
+}
+
+/// What the scenario's projectors answer an event they handle.
+fn answered() -> Outcome {
+    Outcome::Answered(HandlerAnswer::default())
+}
+
+/// The one result of the last call, which is `projector`'s.
+fn result<'w>(w: &'w Coordinator, projector: &str) -> &'w Outcome {
+    let [one] = &w.results[..] else {
+        panic!("one result: {:?}", w.results);
+    };
+    assert_eq!(one.handler, projector);
+    one.outcome.as_ref().expect("an outcome")
+}
+
+/// How many runs handed `projector` the last event of the last command's stream.
+fn times_handed(w: &Coordinator, projector: &str) -> usize {
+    let last = w.pages(&w.order()).len() as u64 - 1;
+    let books = locked(&w.projectors[projector].books);
+    let pages = books.iter().flat_map(|book| &book.pages);
+    pages.filter(|page| page.plain_sequence() == last).count()
+}
+
+/// `projector`, on the App, held in the middle of the first event of `order`.
+fn is_projecting(w: &mut Coordinator, projector: String, order: &str) {
+    let held = Arc::<Midway>::default();
+    *locked(&w.projectors[&projector].pauses) = Some(Arc::clone(&held));
+    w.caught.inline = true;
+    w.hosted().settles = false;
+    w.hosted().overtakes = Some((projector, Arc::clone(&held)));
+    let order = w.cover("order", order);
+    let earlier = w.command(&order, "CreateOrder");
+    // Declared before the App starts, whose registry is made then.
+    w.command(&order, "AddItem");
+    let call = w.begun(earlier.into());
+    let running = w.hosted().running();
+    let answer = running.block_on("the earlier call", call);
+    assert!(answer.expect("the call ends").is_ok());
+    running.block_on("it is projecting", held.reached.notified());
+}
+
+/// The command said, sent to the App through HandleSync naming `projector`,
+/// which is let go once its event is recorded and done with it before the call
+/// goes on ([`Overtaken`](crate::tests::hosted)).
+fn goes_straight_on(w: &mut Coordinator, projector: String) {
+    let Some(Input::Command(sent)) = w.said.message.clone() else {
+        panic!("the command said");
+    };
+    let running = w.hosted().running();
+    let named = [projector];
+    let call = running.app.handle_sync(sent.clone(), &named);
+    let answer = match running.block_on("the call", call) {
+        Ok(Answer::Accepted(synced)) => {
+            w.results = synced.results;
+            Ok(Answer::Accepted(synced.handled))
+        }
+        Ok(Answer::Refused(refused)) => Ok(Answer::Refused(refused)),
+        Err(failure) => Err(failure),
+    };
+    w.handled.push((sent.into(), answer));
+}
+
+/// CreateOrder sent through HandleSync naming `projector`, which fails it if the
+/// call is answered with `code`, and handles it if with none.
+async fn was_sent(w: &mut Coordinator, projector: String, code: &str) {
+    let down = Arc::clone(&w.projectors[&projector].down);
+    if !code.is_empty() {
+        *locked(&down) = Some(CodedError {
+            code: Code::Unavailable,
+            ..CodedError::bug("VIEW_OFFLINE", [])
+        });
+    }
+    let sent = w.command(&w.order(), "CreateOrder");
+    w.handle_sync(sent.clone(), std::slice::from_ref(&projector))
+        .await;
+    accepted_holding(w, "OrderCreated".to_string(), "APPLIED".to_string());
+    match result(w, &projector) {
+        Outcome::Failed(error) => assert_eq!(error.code, code),
+        other => assert_eq!((other, code), (&answered(), "")),
+    }
+    marked(w, &sent.into());
+}
+
+/// That command sent again. What the projector fails for passes once the call
+/// has it handed the event, before it answers that.
+async fn sent_again(w: &mut Coordinator, projector: String) {
+    let Projected { down, pauses, .. } = w.projectors[&projector].clone();
+    let sent = w.said.message.clone().expect("the command");
+    if locked(&down).is_none() {
+        return w.handle_sync(sent, &[projector]).await;
+    }
+    let held = Arc::<Midway>::default();
+    *locked(&pauses) = Some(Arc::clone(&held));
+    let passes = async {
+        held.reached.notified().await;
+        *locked(&down) = None;
+        held.goes_on.notify_one();
+    };
+    let named = [projector];
+    tokio::join!(w.handle_sync(sent, &named), passes);
 }

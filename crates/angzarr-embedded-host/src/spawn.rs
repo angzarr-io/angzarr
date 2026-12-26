@@ -118,9 +118,10 @@ pub(crate) struct Joined<T>(oneshot::Receiver<Ended<T>>);
 
 impl<T> Joined<T> {
     /// The task's output once it ends; its panic resumed here; `None` when
-    /// the host's executor dropped it first (its runtime shutting down).
-    pub(crate) async fn ended(self) -> Option<T> {
-        match self.0.await {
+    /// the host's executor dropped it first (its runtime shutting down). Asked
+    /// once it has ended, never again.
+    pub(crate) async fn ended(&mut self) -> Option<T> {
+        match (&mut self.0).await {
             Ok(Ok(output)) => Some(output),
             Ok(Err(panic)) => std::panic::resume_unwind(panic),
             Err(_) => None,

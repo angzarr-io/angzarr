@@ -48,8 +48,9 @@ impl CoverExt for Cover {
 pub trait CommandBookExt: Sized {
     /// A client's command carrying `payload` (packed: an aggregate's
     /// [`Payload::into_any`](super::Payload::into_any), or [`pack`](super::pack)
-    /// of a message) to `cover`: no command id (the kernel takes the
-    /// [`Sampled`](super::Sampled) one), no correlation, no expected
+    /// of a message) to `cover`: no command id, which its client says
+    /// ([`CommandBookExt::with_id`]) and without which it is refused, no
+    /// correlation, no expected
     /// sequence (it is decided on the stream as it is when it is loaded).
     fn command(cover: Cover, payload: Any) -> Self;
 

@@ -272,7 +272,7 @@ impl World {
     /// The account's `n`th command, accepted: its event `n - 1`.
     pub(crate) async fn commit(&self, n: u128) {
         let when = at(n as i64);
-        let handled = (self.kernel).handle::<Account, _>(&*self.store, nth(n), &when);
+        let handled = (self.kernel).handle::<Account, _>(&*self.store, nth(n), when);
         crate::toys::accepted(handled.await.expect("handled"));
     }
 
@@ -412,7 +412,7 @@ async fn what_met_a_full_disk_goes_on_with_the_first_write_that_lands() {
     faulty.refuse_writes(None);
     let began = tokio::time::Instant::now();
     let when = at(2);
-    let another = (world.kernel).handle::<Account, _>(&*store, nth(2), &when);
+    let another = (world.kernel).handle::<Account, _>(&*store, nth(2), when);
     crate::toys::accepted(another.await.expect("handled"));
     hub.quiet().await;
     assert_eq!(world.position(PROJECTOR), 2);

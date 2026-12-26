@@ -28,6 +28,8 @@ use crate::error::ProtoError;
 use crate::model::{COVER, DURATION, Package, SEQUENCE, TIMESTAMP, UUID};
 use crate::scaffold::Home;
 
+mod client;
+
 /// The runtime crate the generated code targets, as its Rust identifier:
 /// every path into it and the prose naming it in generated docs are built
 /// from this one name.
@@ -135,6 +137,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         items.extend(refusal_diagnostic(refusal));
     }
     items.extend(package.components.iter().map(choices_of_refusals));
+    items.extend(package.components.iter().map(|c| client::items(c, &at)));
     items.extend(wire_settings(&package.messages, &at));
     items.extend(domain_messages(package, &at));
     for component in package
@@ -225,7 +228,7 @@ pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError>
         .flat_map(|c| read.iter().map(move |name| (c, name.clone())));
     let payloads = (package.components.iter()).flat_map(|c| {
         let of = declared_in(payloads(c)).chain(declared_in(choices_of_refusals(c)));
-        of.map(move |name| (c, name))
+        of.chain(client::names(c)).map(move |name| (c, name))
     });
     items.extend((payloads.chain(read)).map(|(c, name)| (c.marker.full_name().to_string(), name)));
     for (at, (component, name)) in items.iter().enumerate() {
@@ -839,6 +842,15 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
             }
         }
 
+        /// A refusal that a client was answered, as the one of these it is.
+        impl ::angzarr_embedded::markup::Refusals for #name {
+            fn read(
+                refusal: &::angzarr_embedded::Any,
+            ) -> Result<Option<Self>, ::angzarr_embedded::PayloadError> {
+                Ok(None #(.or(<#types as ::angzarr_embedded::markup::Refusals>::read(refusal)?.map(Self::from)))*)
+            }
+        }
+
         /// A bug of the handler refusing with this, as it fails:
         /// `Failed::Bug`, or `Failed::RetryableBug` under its status when
         /// it is retryable.
@@ -1408,11 +1420,9 @@ fn defaultable(message: &MessageDescriptor, visiting: &mut Vec<String>) -> bool 
     all
 }
 
-fn structure(message: &MessageDescriptor, at: &Layer) -> TokenStream {
-    let root = root();
-    let name = ident(&message_name(message));
-    let wire = at.wire_type(message);
-    let full = message.full_name();
+/// The fields of `message`'s domain type, each oneof as one, and the choice that
+/// each oneof is.
+fn fields_of(message: &MessageDescriptor, at: &Layer) -> (Vec<Field>, TokenStream) {
     let mut fields: Vec<Field> = Vec::new();
     let mut choices = TokenStream::new();
     for f in message.fields() {
@@ -1428,6 +1438,15 @@ fn structure(message: &MessageDescriptor, at: &Layer) -> TokenStream {
             _ => fields.push(Field::of(&f, at)),
         }
     }
+    (fields, choices)
+}
+
+fn structure(message: &MessageDescriptor, at: &Layer) -> TokenStream {
+    let root = root();
+    let name = ident(&message_name(message));
+    let wire = at.wire_type(message);
+    let full = message.full_name();
+    let (fields, choices) = fields_of(message, at);
     let decls = fields.iter().map(|f| {
         let (n, ty) = (&f.name, f.shape.domain_type());
         quote!(pub #n: #ty)

@@ -596,9 +596,8 @@ pub(crate) fn handles(w: &mut Coordinator, book: CommandBook) {
     if w.apps.on_tasks.running.is_none() {
         starts(w, Told::ByCommits);
     }
-    let sampled = w.next_sample();
     let app = Arc::clone(&w.apps.on_tasks.running().app);
-    let called = app.handle(book.clone(), &sampled);
+    let called = app.handle(book.clone());
     let answer = block_on(w, "the call", called);
     w.handled.push((book.into(), answer));
 }

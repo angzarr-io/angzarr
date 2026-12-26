@@ -13,7 +13,7 @@ use super::direct_tests::{
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use crate::angzarr_router::Deadline;
-use crate::toys::{cover, root, Elsewhere};
+use crate::toys::{cover, root};
 use crate::v1::{
     component_descriptor, CommandBook, ComponentDescriptor, Cover, ReferenceBook,
     UpcasterDescriptor,
@@ -57,7 +57,7 @@ fn registry(bank: CodedError) -> Registry {
     let shelf = OfDesk(Arc::<Desk>::default());
     let added = registry.command_handler("shelf", shelf, aggregate("shelf", None));
     added.expect("registered");
-    let added = registry.remote("bank", Failing(bank), Elsewhere);
+    let added = registry.remote("bank", crate::Remote::new(Failing(bank)));
     added.expect("registered");
     registry
 }

@@ -57,6 +57,10 @@ tracing = { workspace = true }
 # over (`watched`), as angzarr-bus answers its callers': no executor and no
 # macros, and it builds for wasm32-unknown-unknown.
 futures-channel = "0.3.32"
+# `Shared`: the end of a stopped event handler, which whoever asks for it waits
+# for, and finishes where another was dropped at it (`event_handlers`). No
+# executor and no macros; it builds for wasm32-unknown-unknown.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # angzarr's shared SQLite store, re-exported (`angzarr_embedded::angzarr_store_sqlite`)
 # so an application pins it through angzarr-embedded, at the rev the kernel
 # is built with. Behind the `sqlite` feature, off by default: it brings
