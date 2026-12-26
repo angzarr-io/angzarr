@@ -6,8 +6,8 @@ prefix: BUS
 
 ## Purpose
 
-The bus brings recorded events to the handlers that want them. One handler gets a stream's events one after the
-other; different streams run side by side. The bus decides what a handler is given, in what order, and what happens
+The bus brings recorded events to the handlers that want them ([publish-subscribe](../../prior-art.md#publish-subscribe)). One handler gets a stream's events one after the
+other; different streams run side by side (a [sequential convoy](../../prior-art.md#sequential-convoy)). The bus decides what a handler is given, in what order, and what happens
 when it fails. Commands and facts do not travel by the bus: they go by a gRPC call to their target's coordinator.
 The words, and what a transient and a permanent failure are, stand in the [high-level design](../../high-level-design.md). The
 rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
@@ -19,7 +19,7 @@ rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]`, `[in
 | **Handler** | A projector, policy or reactor. Two parts of angzarr follow the same rules without being handlers: what sends events to a broker, and each coordinator that follows the shreds. |
 | **Position** | How far one handler has got on one stream. |
 | **Behind** | Said of a handler whose position is not at the end of a stream, whatever the reason. |
-| **DLQ** | Short for dead letter queue. Where the bus puts what a handler failed on, for whoever watches. |
+| **DLQ** | Short for [dead letter queue](../../prior-art.md#dead-letter-queue). Where the bus puts what a handler failed on, for whoever watches. |
 | **Dead letter** | One entry in the DLQ: the event that failed, with the cause. |
 
 ## How it works
@@ -45,7 +45,7 @@ flowchart LR
 
 1. **An event arrives.** The coordinator works on a stream only once at a time, and on many streams side by side.
 2. It reads the handler's **position** in that stream, and whether the handler is suspended there. It does so every time, from its local
-   store, since several consumers may share the work of one handler.
+   store, since several consumers may share the work of one handler ([competing consumers](../../prior-art.md#competing-consumers)).
 3. It compares the event with the position:
    - it is the next one: go on;
    - the handler is past it: a repeat, which is answered as done and not given again;
@@ -94,7 +94,7 @@ coordinator looks at the position again.
 - A broker *(planned)* may bring an event in an old form. It is brought to its current form before the handler is given it `[proposed]`.
 
 ### When it fails
-**A failure.** A permanent failure puts the event on the DLQ at once. A transient is tried a few times with short pauses, and
+**A failure.** A permanent failure puts the event on the DLQ at once. A transient is tried a few times with short pauses ([retry](../../prior-art.md#retry)), and
 then puts it there too. The platform sets the number and the pause once for the whole application; it is three tries unless the
 platform says otherwise. The dead letter raises an alert, and the coordinator leaves the stream. The position stays before the
 failed event. A projector's entry that cannot be loaded is a failure of the event that needed it; the dead letter's
@@ -153,7 +153,7 @@ or when an operator has it brought up to date.
 
 **Taken down by its own failures** (BUS-STUCK-006). When 128 streams of one handler are stopped now, each by a permanent
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
-every aggregate it follows, and alerts. All other handlers go on. The platform can set another number. It does not matter whether the handler or
+every aggregate it follows (a [circuit breaker](../../prior-art.md#circuit-breaker)), and alerts. All other handlers go on. The platform can set another number. It does not matter whether the handler or
 the target of its message failed, so a healthy policy may go down because of its target. What does not
 count is a failure that the logic itself reports as a transient, something that is away, or a call that ran out of time: an outage mends by itself. A stream counts until its failed event is handled. One that was deleted does not count, even if the delete is what the handler failed on `[proposed]`.
 
@@ -238,12 +238,12 @@ every failed one raises an alert.
 | | The in-process bus | A broker: NATS *(planned)* |
 |---|---|---|
 | Who uses it | A handler beside the store; or one in another process, over a gRPC connection *(planned)* | Handlers in other processes |
-| How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler, named by the platform |
+| How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform |
 | Who keeps events while a handler is busy | The bus, in memory, up to a limit | The broker |
 | Events a handler missed while away | Given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable** *(planned)*: it keeps an event for each handler until that handler's coordinator says "done",
-within the limits of age and amount that the platform sets. NATS is the first, and RabbitMQ is next; others are added
+within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) is the first, and RabbitMQ is next; others are added
 as they are needed, and each passes the same shared tests.
 
 **When a broker is told "done"** *(planned)*. Only when the event is handled. Otherwise the answer is no (a nack), and the
@@ -267,12 +267,12 @@ message to another target is new, and both stand. What makes a message the same 
 | A dead letter leaves by itself once it is handled | A flag "processed", which an operator clears; a call to discard one; choosing by error code | Nobody has to tidy it. Discarding would not let the stream go on, since the event is still in the store. The cost: a repaired failure is only in the log. |
 | The bus manages its DLQ, and a broker its own | A management service for dead letters, over every bus | A broker's tools do it already. The cost: an operator works with other tools behind a broker than on angzarr's own bus. |
 | Dead letters of transients may be put back by age | Never; always | A quiet stream mends without an operator. After a long outage many come back together, and what fails for ever is tried for ever. |
-| A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until an operator acts, as Axon and Marten do | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
-| 128 streams stopped by permanent failures or crashes take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot put an event of every stream on the DLQ, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a failure that the logic calls a transient never counts, nor does a hang, so a handler that always hangs is never suspended. Axon and Marten draw the line elsewhere: in Axon a full queue, of 1,024 unless changed, makes one segment wait and try again by itself; Marten stops at 1,000 in the store, or at more than half of one batch and at least 20. |
-| A position for each stream | One saved place for all events, read on from there, as Akka and Marten do | Order is kept within a stream only, so a stuck stream holds up no other. One place needs one order over all streams, which a shared database gives only with extra work. The cost: only comparing every stream shows which of them wait. |
+| A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until someone starts it again: an operator, as in [Marten](../../prior-art.md#marten), or the application, as in [Axon](../../prior-art.md#axon) | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
+| 128 streams stopped by permanent failures or crashes take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot put an event of every stream on the DLQ, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a failure that the logic calls a transient never counts, nor does a hang, so a handler that always hangs is never suspended. [Axon](../../prior-art.md#axon) and [Marten](../../prior-art.md#marten) draw the line elsewhere: in Axon a full queue, of 1,024 unless changed, makes one segment wait and try again by itself; Marten stops at 1,000 in the store, or at more than half of one batch and at least 20. |
+| A position for each stream | One saved place for all events, read on from there, as [Marten](../../prior-art.md#marten) does; or one by time for each slice of the streams, as [Akka](../../prior-art.md#akka) does | Order is kept within a stream only, so a stuck stream holds up no other. One place needs one order over all streams, which a shared database gives only with extra work. The cost: only comparing every stream shows which of them wait. |
 | Nothing saves or searches for the streams that wait | A list saved with every write, or at an orderly stop; comparing every stream at a start | Events and positions are saved already, and a stream's next event brings all that is missing. A list is one more thing to write and to keep right, and a comparison would load everything just when everything restarts. The cost stands under *Stops and crashes*. |
 | An event that ends the process waits for a corrected release, until events can be blanked (Store) | Suspend before the start; count the crashes and stop by itself | What is stored is never rewritten, and an aggregate loads the event again with the next command. The cost: until the release the application goes down each time the event is given or loaded. |
-| A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an outbox) | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile leaves both messages standing; and a target that is away holds the whole source stream. |
+| A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an [outbox](../../prior-art.md#transactional-outbox)) | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile leaves both messages standing; and a target that is away holds the whole source stream. |
 | A handler in another process may do without a broker *(planned)* | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits for the stream's next event. |
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
 | Give the event that came with the message, and read the event store only for a gap | Read the event store for every event | Reading each time would swamp the store as handlers and events grow. The cost: the bus has two ways to come by an event, and both must give the same. |
@@ -295,4 +295,4 @@ message to another target is new, and both stand. What makes a message the same 
 - **Platform and transports:** *Business logic, wherever it is* (PLATFORM-FAIL-001); *Start and stop* (PLATFORM-STOP-001); *What
   the platform hands in* (PLATFORM-GIVEN-001).
 - **Code generation:** *What an author declares*, for the types a handler names; *What is made from it*, for passing over the others.
-- **NATS:** a durable consumer brings again what was not answered (JetStream documentation, Consumers).
+- **NATS:** a durable consumer brings again what was not answered ([JetStream](../../prior-art.md#nats) documentation, Consumers).

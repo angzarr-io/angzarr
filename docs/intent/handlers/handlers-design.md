@@ -17,14 +17,14 @@ and *(planned)* mean stands there too.
 |---|---|
 | **Position** | How far a handler has got in a stream. angzarr alone keeps it, and always saves it. |
 | **Entry** | The one thing that angzarr keeps for a projector or a reactor about one stream. |
-| **Integration aggregate** | An ordinary aggregate whose purpose is to join several others. Elsewhere often a process manager, or a saga. |
+| **Integration aggregate** | An ordinary aggregate whose purpose is to join several others. Elsewhere often a [process manager](../../prior-art.md#process-manager), or a [saga](../../prior-art.md#saga). |
 
 ## What each kind is asked, and answers
 | | Follows | Given with each event | Answers | Remembers |
 |---|---|---|---|---|
-| **Policy** | one aggregate | nothing more | messages | nothing |
+| **[Policy](../../prior-art.md#policy)** | one aggregate | nothing more | messages | nothing |
 | **Reactor** | one aggregate | its last entry *(planned)*, if it declares one | messages, and its new entry *(planned)* | its entry *(planned)*, or nothing |
-| **Projector** | one aggregate or more | its last entry *(planned)* | its new entry *(planned)*, which is also its result; or what to publish | its entry *(planned)*, its own storage, or nothing |
+| **[Projector](../../prior-art.md#materialized-view)** | one aggregate or more | its last entry *(planned)* | its new entry *(planned)*, which is also its result; or what to publish | its entry *(planned)*, its own storage, or nothing |
 
 **One aggregate, or several.** Each aggregate is a domain. What joins several is an integration aggregate (below), so a policy
 or a reactor that follows two is refused. A projector may follow several, since it decides nothing. No order is promised
@@ -33,7 +33,7 @@ between them.
 **Sending.** The business logic answers with messages, each with a payload and a root. They have no order among them, but that
 a delete goes last; what depends on something having happened follows the event that records it. Any aggregate may be the target. It
 follows from the message's type; if several aggregates take the type, or it is unknown here, the cover names which one. The
-coordinator adds the rest: the id (Aggregates), the correlation, the cause, and how many reactions led to this message.
+coordinator adds the rest of the [envelope](../../prior-art.md#envelope): the id (Aggregates), the [correlation](../../prior-art.md#correlation-identifier), the cause, and how many reactions led to this message.
 angzarr counts them, so that an endless ring can be seen, but never stops one. A handler states no expected
 sequence: sequences are for control, not data (Aggregates). The target decides on its present state.
 
@@ -50,13 +50,13 @@ The description of a handler names those facts among the messages that it sends,
 with a wrong target. The generator sees which they are; the author states nothing.
 
 **A refusal comes back, and is compensated.** The handler that sent the command is called once, with the event, the command and
-the refusal. Its answer is a **compensation**: one fact or none, for the stream whose event led to the command. The author names
-no target. A policy translates here too; its aggregate decides what follows. Who else must know hears it from that aggregate's
+the refusal. Its answer is a **[compensation](../../prior-art.md#compensating-transaction)**: one fact or none, for the stream whose event led to the command. The author names
+no target. A policy [translates](../../prior-art.md#message-translator) here too; its aggregate decides what follows. Who else must know hears it from that aggregate's
 event, by another policy. One message only, or a crash could fall between two; and a fact, since a command could be refused in turn,
 without end. The same call is made for a command that its target cannot record because the subject of a value was shredded (Sealing).
 If this call fails, the whole event is handled again later.
 
-**That stream is the saga log.** A target records nothing when it refuses, so a command sent again after a crash might be
+**That stream is the [saga log](../../prior-art.md#saga-log).** A target records nothing when it refuses, so a command sent again after a crash might be
 accepted, after its refusal was compensated. So before a coordinator sends a command again, it looks in the stream of the event for the
 compensation of that command, by its id. If it is there, the command is not sent, and the handler is not asked. If it is not
 there, nobody has acted on a refusal, and the command may be decided afresh. The first time an event is handled nothing is
@@ -68,10 +68,10 @@ target stream has ended or was deleted; that raises an alert, and the event coun
 rejected fact, one that needs a new value for a shredded subject; the event that led to it goes on the DLQ (Sealing).
 
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
-logic is asked for a **verdict**: is this already done? It answers *deliver*, and is told to act; or *skip*, already done,
+logic is asked for a **verdict**: is this already done ([observe before acting](../../prior-art.md#observe-then-act))? It answers *deliver*, and is told to act; or *skip*, already done,
 perhaps with messages and a new entry. Without a verdict nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
 may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile.
-So the act is handed a key, the same for every try of one event, by which the outside can recognise it.
+So the act is handed an [idempotency key](../../prior-art.md#idempotency-key), the same for every try of one event, by which the outside can recognise it.
 
 **A reactor does one act for each event.** Two acts are two reactors, each with a key, tries and dead letters of its own, so that
 one can fail without the other. If the second must follow the first, it follows an event that the first one's message led to.
@@ -86,7 +86,8 @@ that had arrived does no harm. After a crash between the act and its messages, o
 
 ## Joining several aggregates
 Work that waits for several aggregates, such as an order that ships once it is placed and paid, is an **integration
-aggregate**. Nothing in angzarr treats it differently from any other aggregate.
+aggregate** ([orchestration](../../prior-art.md#process-manager)). Without one, each policy just sends on what its
+aggregate recorded ([choreography](../../prior-art.md#choreography)). Nothing in angzarr treats it differently from any other aggregate.
 
 1. **In.** A policy on each aggregate sends it a fact, or a command where it may say no.
 2. **Decide.** It records events of its own. It takes one message at a time in each stream, so two that arrive together
@@ -167,7 +168,7 @@ component's service works on several streams at once, and there only the one str
 **A caller may wait** for handlers of any kind (Bus).
 
 ## A new name, and the alias
-A corrected projector gets a new name and is backfilled beside the old one, so readers have the old model until the new one
+A corrected projector gets a new name and is backfilled beside the old one (a [blue-green](../../prior-art.md#blue-green) rebuild), so readers have the old model until the new one
 is whole. They use an **alias**: one saved record that says which projector a name stands for, in lookups and in calls that
 wait. The answer to the backfill tells how each stream ended; then a person moves the alias with one management call.
 All readers move together, while everything runs. Both projectors run in one process, for now. The application
@@ -195,7 +196,7 @@ overlooked. If only the target's build cannot, or the target cannot be reached, 
 **Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.
 Nothing is cleared.
 
-**Given a shred** *(planned)*. Destroying the key does not reach copies that a handler made in the clear. So the shred event, which
+**Given a shred** *(planned)*. Destroying the key ([crypto-shredding](../../prior-art.md#crypto-shredding)) does not reach copies that a handler made in the clear. So the shred event, which
 names the subject by its id, is given in order to every handler of a stream that held such a value (Sealing). The handler
 erases its copies, those in its entry included. In what angzarr keeps for it, only that subject's values change: they read
 as erased. If the events it follows hold sensitive fields and its author wrote nothing for a shred, it fails with
@@ -208,11 +209,11 @@ cut off, hears only when an operator has it brought up to date, since the stream
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| A refusal is compensated with one fact or none, to the event's own stream, which serves as the saga log | Several messages to anyone; a log of refusals beside the events; the target keeps its refusals; one write for both sides; two-phase commit | The event already says what was compensated, in one program or several. A log beside it is a second record of the same. A target that keeps refusals does so for every caller. The two sides have a coordinator and maybe a store each, so no write covers both, and a commit in two phases blocks the target while the sender is away. The cost: news for a third aggregate takes one event and one policy more |
+| A refusal is compensated with one fact or none, to the event's own stream, which serves as the saga log | Several messages to anyone; a log of refusals beside the events; the target keeps its refusals; one write for both sides; [two-phase commit](../../prior-art.md#two-phase-commit) | The event already says what was compensated, in one program or several. A log beside it is a second record of the same. A target that keeps refusals does so for every caller. The two sides have a coordinator and maybe a store each, so no write covers both, and a commit in two phases blocks the target while the sender is away. The cost: news for a third aggregate takes one event and one policy more |
 | angzarr keeps the entry and answers lookups | Each application does | Moving from memory to the store changes no logic. The cost: a field and a service |
 | angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up. The position is saved after the answer, so an event may come twice but is never lost |
 | A person moves the alias, live | A setting of the platform | No restart. The cost: a saved record and a call |
-| What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a process manager, a saga) | Such a kind sends on a decision that is not saved yet; after a crash or a failure it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
+| What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a [process manager](../../prior-art.md#process-manager), a [saga](../../prior-art.md#saga)) | Such a kind sends on a decision that is not saved yet; after a crash or a failure it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
 | Wrapped events are a policy, run by the coordinator of the aggregate that is fed *(planned)* | A way into the aggregate of their own | Order, tries, dead letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
 | A handler's delete goes last, a policy's of its own stream too | Send it with the other messages | The delete would take the rest of the answer with it. The cost: while the target cannot be reached, or cannot delete, the handler waits on that stream |

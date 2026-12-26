@@ -21,7 +21,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | | For | Kept until |
 |---|---|---|
 | **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
-| **Newest snapshot** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
+| **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
 | **Entry**: the one thing angzarr keeps about a stream for a projector or reactor | each such handler and stream | replaced |
 | **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, or its stream is deleted |
@@ -54,7 +54,7 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 
 A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted *(planned)*.
 
-**Only on what was read.** Business logic may be slow, so nothing is locked while it decides. Instead, a write says how long the stream it adds to
+**Only on what was read.** Business logic may be slow, so nothing is locked while it decides ([optimistic concurrency](../../prior-art.md#optimistic-concurrency)). Instead, a write says how long the stream it adds to
 was, where the handler's position was, and which entry the handler was given. If any of these has changed or gone, in this process or another, the
 whole write is refused. So is an answer to a stream that was deleted meanwhile, even the handler's first one there `[inferred]`. Whoever asked then
 decides again. Two cases escape:
@@ -72,7 +72,7 @@ A deleted stream reads as its mark, so nobody takes the gap for lost events. Whe
 worked out from what was read: a snapshot may cover the end.
 
 ## Choosing and moving the store
-The platform opens the connections and hands them in. The store is an interface, and others are added as they are needed: SQLite is the first, and
+The platform opens the connections and hands them in. The store is an interface ([ports and adapters](../../prior-art.md#ports-and-adapters)), and others are added as they are needed: [SQLite](../../prior-art.md#sqlite) is the first, and
 Postgres is next *(planned)*. SQLite is one file, for one process or a few on one machine. Postgres is a server. Every store passes one shared set of tests, and
 business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 

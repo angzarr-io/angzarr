@@ -26,11 +26,11 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 |---|---|---|
 | **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot; or a projector's or reactor's entry *(planned)*; a reactor that must remember declares one) | the name keeps its position in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets | its coordinator checks every answer against this |
-| **An event** | only which events it does not conflict with, if any | its coordinator can then stack commands |
+| **An event** | only which events it does not conflict with, if any ([conflict detection](../../prior-art.md#conflict-detection)) | its coordinator can then stack commands |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | the generated code passes over all other events, and its coordinator refuses to send other messages |
 | **A field** | that it names the message's stream; that it holds a sensitive value *(planned)*; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
-Marks, and the two names that are saved, a component's and an aggregate's, are standard Protobuf options. **Another type is
+Marks, and the two names that are saved, a component's and an aggregate's, are standard [Protobuf](../../prior-art.md#protobuf) options. **Another type is
 referred to by a field**, in a nested message with a fixed name, so `protoc` finds a wrong one. No data is ever put in it.
 
 ```proto
@@ -61,7 +61,7 @@ An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts wi
 A projector that declares a state answers that state. One that declares none may answer messages to publish instead, so
 nobody has to declare what it publishes. An ingester is not designed yet.
 
-An upcaster is not declared: only its code knows which old types it takes, and it says so itself when asked. Its author
+An [upcaster](../../prior-art.md#upcasting) is not declared: only its code knows which old types it takes, and it says so itself when asked. Its author
 registers a function for each old type with the client library, and that function's shape gives exactly one message,
 always of one type.
 
@@ -76,11 +76,11 @@ angzarr uses it as it is. A build that adds the commit to the number cannot forg
 
 **Functions to fill in.** There is one for each message a component takes, with that message's own type, and one for
 each further question its kind is asked, such as what follows a refusal, or whether an outside effect already happened.
-An aggregate has one more for each event it records, which brings the state up to date. It may
+An aggregate has one more for each event it records, which brings the state up to date (a [decider](../../prior-art.md#decider)). It may
 be left empty, but not left out, so an event added later cannot be forgotten.
 
 What a function may answer is a closed choice: the events or refusals declared for that command, or the messages
-declared for that handler. What a handler answers to a refusal, its compensation, is one fact of the aggregate that it follows, or none; no target is named. A fact's function has no way to refuse.
+declared for that handler. What a handler answers to a refusal, its [compensation](../../prior-art.md#compensating-transaction), is one fact of the aggregate that it follows, or none; no target is named. A fact's function has no way to refuse.
 - **In a language that is checked before it runs**, a wrong or a missing answer does not build.
 - **In any other**, such as Python, a missing function stops the component from starting `[inferred]`. A function that
   ends without an answer has failed; it has not answered "nothing". A wrong answer is caught by the coordinator, which

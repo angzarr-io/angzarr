@@ -6,9 +6,9 @@ prefix: SEAL
 
 ## Purpose
 Events are never changed, yet some of what they hold must be erasable: a person's data first of all, but also a
-contract's terms or a deal's price. So a sensitive value is taken out of its message and stored encrypted, under the key
-of its subject, and the message carries a reference to it. Destroying the key erases all of the subject's values at
-once, and no event is touched.
+contract's terms or a deal's price. So a sensitive value is taken out of its message and stored encrypted ([forgettable payloads](../../prior-art.md#forgettable-payloads)), under the key
+of its subject, and the message carries a reference to it (a [claim check](../../prior-art.md#claim-check)). Destroying the key erases all of the subject's values at
+once ([crypto-shredding](../../prior-art.md#crypto-shredding)), and no event is touched.
 
 **The feature is planned here and built later. Nothing of it is built now:** no field is marked, encrypted or shredded, and
 what other pages say of sensitive values and shreds holds once it is. Until then data in an event stays readable, and
@@ -210,10 +210,10 @@ The author must keep these free of sensitive data, or erase them when given the 
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| A reference in the message, the value apart | Encrypted in the event, as Axon does; or travelling beside it | No value lies in a broker or on a link between coordinators, and a shred can delete it. The cost: a call for each value from elsewhere. A handler waits while the coordinator that stored the value is away, even if it never looks at it; behind a broker its other streams may then be held back too. |
+| A reference in the message, the value apart | Encrypted in the event, as [Axon](../../prior-art.md#axon) does; or travelling beside it | No value lies in a broker or on a link between coordinators, and a shred can delete it. The cost: a call for each value from elsewhere. A handler waits while the coordinator that stored the value is away, even if it never looks at it; behind a broker its other streams may then be held back too. |
 | Each event and message has values of its own | One stored value that all refer to; finding by comparison what was passed on | Each stream stands by itself, and angzarr does not interpret an answer. The cost: more encrypted copies, and a write before a message is sent directly. |
 | Encrypt for one subject, chosen by the application | Always for a person; a key for each stream; several subjects, any of which erases the value | Not only personal data must be erasable, and each value has one answer to "is it erased?". The cost: a value that concerns two goes with only one of them. |
-| An erased value is a value | A blank, as in Axon; a failure | A blank passes for "never set"; a failure would stop every stream that holds the value. |
+| An erased value is a value | A replacement text, or an empty field, as in [Axon](../../prior-art.md#axon); a failure | An empty field passes for "never set", and a replacement text for a real one; a failure would stop every stream that holds the value. |
 | A shred deletes the values too, in every build | Destroy the key alone; delete them only in a delete build | An erasure does not rest on the key alone: neither an old key store nor a broken cipher brings a value back from the store. No event is removed, so no special build is needed. |
 | The event first, then the key at once | The key first; the key last, once every handler has erased its copies | With the key first, a crash between the two would leave streams untold, and nothing would say so. With the key last, a slow handler would keep the data readable. The cost: it stays readable for the moment between the two, while the key store is away, or after a crash in between until the shred is taken up again. |
 | Every coordinator follows one stream of shreds | A register of components, and a reactor that calls them all | It needs nothing of its own to go on after a failure. The cost: angzarr cannot say whether all have done it. |

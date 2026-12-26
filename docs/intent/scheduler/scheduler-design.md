@@ -5,7 +5,7 @@ prefix: SCHED
 # The scheduler
 
 ## Purpose
-The scheduler lets an application wait for a time: "if no payment arrives within 15 minutes, cancel the order". It is
+The scheduler lets an application wait for a time (a [durable timer](../../prior-art.md#durable-timer)): "if no payment arrives within 15 minutes, cancel the order". It is
 a **package of ordinary components** that angzarr brings, for whoever wants alarms. **It can be taken out**: angzarr's core and
 bus know nothing of it, nothing else of angzarr's depends on it but the supplied program *(planned)*, and a check of the build holds that `[proposed]`. It uses only what any
 application can use. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell
@@ -148,7 +148,7 @@ An alarm does not start a program that is closed.
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
-| The clock is a small loop of our own | A library such as apalis or tokio-cron-scheduler; an outside cron | A library's own store would be a second record of the alarms. On our store, the query and the waiting would still be ours to write. The cost: the loop is ours to keep right |
+| The clock is a small loop of our own | A library such as [apalis or tokio-cron-scheduler](../../prior-art.md#apalis); an outside cron | A library's own store would be a second record of the alarms. On our store, the query and the waiting would still be ours to write. The cost: the loop is ours to keep right |
 | The list is kept | Rebuild it at each start | No start reads the history. The cost: its table needs care |
 | A firing is known by the event that set the alarm | By name and instant | The state would keep every instant ever reached. The cost: a policy that goes through old events fires old alarms again |
 

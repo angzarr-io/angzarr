@@ -44,7 +44,7 @@ or it is refused, and nothing is recorded. The sender is given the reason, as a 
 **A fact** takes the same road, without an expected sequence. It has already happened, so the business logic may not
 refuse it; doing so is its error. It may record that the fact does not fit. The errors in the chart meet a fact too.
 
-**The business logic is pure.** It is fed facts and data from the outside world, and decides on what it knows: the
+**The business logic is pure**, a [decider](../../prior-art.md#decider). It is fed facts and data from the outside world, and decides on what it knows: the
 message, the state and the time that it is given. It neither reads the outside world nor changes it. The coordinator
 may ask it again, when another write came first or after a crash, and must get the same answer to the same question.
 If a decision needs data that is up to the second, such as a price, that data belongs in the command. What may be a
@@ -64,7 +64,7 @@ Every command and fact has an id. Once a message is found well formed, its id is
 anything else is judged. If it is there, this is the same message again, whatever its content. Nothing runs, and the
 answer is "already applied", with the events it recorded, even if the stream has since moved on or ended. A handler that
 the call names is waited for only if it has still to handle them. So a sender whose answer was lost can safely send
-again. The content does not count, because a handler that is asked about an event again may answer a little differently, and
+again: an aggregate is an [idempotent receiver](../../prior-art.md#idempotent-receiver). The content does not count, because a handler that is asked about an event again may answer a little differently, and
 would be stuck if that were refused. So an id must never be used for a second message: its sender hears "already applied",
 and the message is not looked at.
 
@@ -74,14 +74,14 @@ expected sequence. For a handler's command it is accepted as a cost.
 
 | Message | Its id |
 |---|---|
-| **A client's command** | The one that its caller set, such as the number of the form that was sent. It must have one. |
+| **A client's command** | The one that its caller set, such as the number of the form that was sent (an [idempotency key](../../prior-art.md#idempotency-key)). It must have one. |
 | **A fact from outside** | The id that the outside system gave it, if the sender names one, and it should. Without one, a hash of the fields that its type marks as the parts of its id. |
 | **A handler's command or fact** | Made from the event it answers, or the refused command, the handler's name, the target stream, the message's type, and its rank among those of that type to that stream. |
 
 **The outside id** must name what happened, not what it happened to: the capture, not the payment. The sender keeps the
 ids of several outside systems apart, since an id counts within one stream.
 
-**The hash of a fact's parts** is a name-based UUID (version 5), as a stream's root is when it is made from a business
+**The hash of a fact's parts** is a [name-based UUID](../../prior-art.md#uuid) (version 5), as a stream's root is when it is made from a business
 key. It covers the stream, the fact's type, and the fields that the author marked as the parts of the id:
 the payment's number and the attempt, say. Nothing else counts, so the time of sending may differ. The target's
 coordinator makes it, so all languages agree. The parts must tell apart what may rightly be reported twice:
@@ -96,14 +96,14 @@ sequence stands in a payload. What a decision rests on, such as a balance or a d
 checks in its own state.
 
 **A conflict.** Whoever decided on an old view must not overwrite what it did not see. So a client's command may state the
-expected sequence; a handler's states none (Handlers). A number ahead of the stream is always a sequence error. For an outdated command, its type says what
+expected sequence ([optimistic concurrency](../../prior-art.md#optimistic-concurrency)); a handler's states none (Handlers). A number ahead of the stream is always a sequence error. For an outdated command, its type says what
 happens:
 
 | Conflict mode | What an outdated command meets |
 |---|---|
 | STRICT, unless its type says otherwise | A sequence error. The business logic is not asked. |
 | AGGREGATE_HANDLES | The business logic is also given the events the sender had not seen, and decides. |
-| COMMUTATIVE | It is decided on the present state. Its events are recorded only if their types are declared not to conflict with the types of all events that the sender had not seen. Otherwise it gets the same sequence error. |
+| COMMUTATIVE | It is decided on the present state. Its events are recorded only if their types are declared not to conflict with the types of all events that the sender had not seen ([conflict detection](../../prior-art.md#conflict-detection)). Otherwise it gets the same sequence error. |
 
 **Commands and facts can be stacked**: several are sent on one view of the stream, by one sender or many, and none waits
 for another. Each is decided, one after another, on what those before it left, and recorded after them. Facts always stack, and so do
@@ -121,7 +121,7 @@ a limit that the platform sets; then its sender is told to try later.
 **State** is built from the stream's events, in order. The business logic is given all of them in their current form, so
 it need not know old ones.
 
-**An upcaster** turns an old event, command or fact into its current form when it is met. What is stored never changes.
+**An [upcaster](../../prior-art.md#upcasting)** turns an old event, command or fact into its current form when it is met. What is stored never changes.
 It makes one event of each event, and one new type of each old type; anything else is its error. Splitting an event into several,
 the first at the old sequence and the others at the end of the stream, is *(planned)*.
 
@@ -133,7 +133,7 @@ Content that cannot be decoded is a permanent failure. These stop nothing:
 - an event that a usable snapshot already covers;
 - an erased value, which reads as erased, and the shred event.
 
-**A snapshot** saves reading, and changes no decision. One made for another kind of state, or under any other version of
+**A [snapshot](../../prior-art.md#snapshot)** saves reading, and changes no decision. One made for another kind of state, or under any other version of
 the business logic, is not used, and none is ever upcast. One is due when a stream has gained 100 events since its last; the
 platform can set another number, also for a single aggregate. A due snapshot is saved in the same write as the events, so an
 older one never replaces a newer one. If it cannot be made, saved or read, that is logged and the command goes on; it
@@ -176,8 +176,8 @@ message.
 What is over never begins again by accident; a new life is a new root. The handlers are told (Bus).
 
 ## A cover as text *(planned)*
-Between components a cover is a message. Wherever a string is wanted, it has one text form, by the URI standard, RFC
-3986. One function in each language's library writes and reads it.
+Between components a cover is a message. Wherever a string is wanted, it has one text form, by the [URI standard, RFC
+3986](../../prior-art.md#uri). One function in each language's library writes and reads it.
 
 ```text
 order/0192f3a4-5b6c-7d8e-9f01-23456789ab07            a stream

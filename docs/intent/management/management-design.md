@@ -7,7 +7,7 @@ prefix: MANAGE
 ## Purpose
 Management is what an operator sees of a running application and does to it. This part owns the asking and the answer.
 
-It does **not** own the DLQ (Bus), what an act does (the part named beside it), who may ask (the platform), or the grouping of alerts (monitoring). angzarr never
+It does **not** own the [DLQ](../../prior-art.md#dead-letter-queue) (Bus), what an act does (the part named beside it), who may ask (the platform), or the grouping of alerts (monitoring). angzarr never
 replays, resumes, deletes or shreds by itself; putting dead letters back by age is the bus's. The words stand in the
 [high-level design](../../high-level-design.md) and in the designs of the bus and of sealing. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands
 there too.
@@ -31,7 +31,7 @@ there too.
 The first two cost the same however long the history is.
 
 **Two measurements** *(planned)*. For each handler angzarr also reports, without being asked, how many dead letters it has, and how old the
-oldest is. They go out through OpenTelemetry, on the meter that the platform hands in. So a missed alert
+oldest is. They go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. So a missed alert
 still shows. How far a handler is behind is shown nowhere, since that would compare every stream. The cost:
 nobody can see that a quiet stream waits, short of having it brought up to date.
 
@@ -66,7 +66,7 @@ is suspended is left as it is.
 **Suspend** *(planned)*. A suspension holds from the moment it is saved. A call that already runs may still finish. Operators share it: any of them can end it. A stream can also be suspended together with its
 aggregate, and a resume ends only the suspension it names.
 
-**Suspended by the bus.** The bus sets a suspension itself when too many streams of a handler are stopped by permanent
+**Suspended by the bus.** The bus sets a suspension itself (a [circuit breaker](../../prior-art.md#circuit-breaker)) when too many streams of a handler are stopped by permanent
 failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing can be replayed.
 A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, or at a backfill.
 
@@ -88,7 +88,7 @@ so, and nothing changes. Each act, done or not, leaves one line in the log.
 ## How a call arrives
 **Embedded**, the platform makes the calls in its own process. **Distributed** *(planned)*, one **admin application** stands before all components. It passes a call on to the
 component it names, and passes back that component's own answer. It has no store. Each component makes itself known to it at its start and every few seconds after `[proposed]`,
-and is itself asked what it can do, by gRPC reflection. One that has been silent for longer than the platform allows is shown as gone, since its dead letters would otherwise vanish from sight `[proposed]`. After a restart the admin application knows
+and is itself asked what it can do, by [gRPC reflection](../../prior-art.md#grpc-reflection). One that has been silent for longer than the platform allows is shown as gone, since its dead letters would otherwise vanish from sight `[proposed]`. After a restart the admin application knows
 only the components that are running.
 
 angzarr does not check who asks. Whoever runs the application must put that check in front, since these calls can erase data. The supplied program
