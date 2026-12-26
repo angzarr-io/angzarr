@@ -1307,7 +1307,7 @@ fn troubled(w: &mut Coordinator, trouble: Option<&str>) {
             Some(own("LEDGER_OFFLINE"))
         }
         Some("business logic has not yet answered a client's AddItem command for it") => {
-            w.business("order").every(|answer| answer.stall = true);
+            w.apps.hangs = Some(w.business("order").hangs_on(Vec::new()));
             return;
         }
         Some("the upcaster of \"order\" cannot be reached") => {

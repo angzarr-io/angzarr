@@ -274,11 +274,10 @@ const PENDING_ENTRIES: Tag = Tag {
     why: "not built: the kernel keeps no projector's entry, so there is no lookup, no entry to make again and no alias",
 };
 
-/// A synchronous call's wait for handlers of any kind, each answered with a
-/// result or an error of its own.
+/// A synchronous call's wait for a handler that is not a projector.
 const PENDING_SYNC_HANDLERS: Tag = Tag {
     name: "pending_sync_handlers",
-    why: "not built: a synchronous call names projectors alone; a projector that fails fails the call, not its own result, and one that ordinary delivery told of the event first is said to have handled it already, without what it answered",
+    why: "not built: a synchronous call names projectors alone, and refuses the name of a policy or a reactor",
 };
 
 /// What the spec parks (`@parked`): nothing is built for it until it is needed.
@@ -718,8 +717,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1522", PENDING_SYNC_HANDLERS),
     ("C-1457", UNBOUND_HANDLERS_ON_TASKS),
     ("C-0808", PENDING_SYNC_HANDLERS),
-    ("C-1531", PENDING_SYNC_HANDLERS),
-    ("C-0811", PENDING_SYNC_HANDLERS),
+    ("C-0811#3", PENDING_SYNC_HANDLERS),
+    ("C-0811#4", PENDING_SYNC_HANDLERS),
     ("C-1534", PENDING_SYNC_HANDLERS),
     ("C-1535", PENDING_SYNC_HANDLERS),
     ("C-0677", PENDING_SYNC_HANDLERS),

@@ -316,7 +316,9 @@ Each is shown to the owner before it lands.
    - the reason keys `COMPONENT_BUSY` (Q4), `DEADLINE_PASSED` (Q12) and
      `COMPONENT_STOPPED` (Q13);
    - the HandleSync and Handle answer wording in embedded's tags.
-9. New dependency: `futures-channel` in angzarr-bus.
+9. New dependencies: `futures-channel` in angzarr-bus; `futures-util` in
+   angzarr-embedded, without executor or macros, for `Shared`: a stopped
+   handler's end, which several may wait for and any of them finishes.
 
 **The spec decision for Q4, drafted** (for angzarr-project; its number is
 the next free decision, the key's the next free value of `AngzarrReason`):
@@ -487,9 +489,7 @@ finished and dropped, and whose books come to what the test scripts),
   - a panic is one step's failure, where panics unwind: a call is answered
     with it, a book is held with it; a task the executor drops leaves no
     caller waiting and no stream taken.
-- **Dependencies:** `futures-channel` (§3, the channels); `futures-util`,
-  without executor or macros, for `Shared`: a stopped handler's end, which
-  several may wait for and any of them finishes.
+- **Dependency:** `futures-channel` (§3, the channels).
 - **Acceptance tests:** S0's, with angzarr-bus's `component/lanes.test.rs`
   (the lanes alone), `component.test.rs` (notices, holds, panics, dropped
   tasks, the stop), `component_threads.test.rs` (all of it racing on several
