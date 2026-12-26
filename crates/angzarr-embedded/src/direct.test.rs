@@ -751,7 +751,7 @@ impl World {
     }
 
     /// [`World::caught_up`], or why the call ended.
-    async fn catches_up(&self, n: u128) -> Result<CatchUpOutcome, crate::CatchUpError> {
+    pub(super) async fn catches_up(&self, n: u128) -> Result<CatchUpOutcome, crate::CatchUpError> {
         let scope = crate::toys::Scope::Stream(cover("order", n));
         let caught = (self.kernel).catch_up(&*self.store, POLICY, scope);
         let caught = tokio::time::timeout(HOUR, crate::testing::to_end(caught)).await;

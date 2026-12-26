@@ -68,7 +68,7 @@ use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelE
 use super::failures::RuntimeMemory;
 use super::log;
 use super::payload::type_name;
-use super::policy::{addressed, answered, compensation, refusal_request, Declared, Order};
+use super::policy::{addressed, answered, compensation, refusal_request, Order};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::settings::Settings;
@@ -778,6 +778,9 @@ struct Run<'k> {
     retry: OnRetryable,
     /// A message to the stream of the event in hand found it over ([`is_over`]).
     over: bool,
+    /// The facts of the event in hand that nobody takes ([`Sent::Untaken`]),
+    /// each with why: told of once the whole answer is through.
+    untaken: Vec<(Input, AngzarrReason)>,
 }
 
 /// What the messages of an answer came to, each of them answered.
@@ -839,7 +842,7 @@ enum Sent {
     Taken,
     /// Its target's stream is over ([`is_over`]), and nobody will take it.
     Over(Failure<Rejected>),
-    /// Its aggregate takes no fact of its type, which any may take: told of.
+    /// Its aggregate takes no fact of its type, which any may take.
     Untaken,
     /// A command, refused with this typed refusal, packed.
     Refused(Any),
@@ -862,6 +865,7 @@ impl<'k> Run<'k> {
             recorded: Recorded::default(),
             retry: kernel.retryable(),
             over: false,
+            untaken: Vec::new(),
         }
     }
 
@@ -1054,7 +1058,7 @@ impl<'k> Run<'k> {
                 log::command_not_taken(&delivered, &failure);
                 return Ok(());
             }
-            // A fact not recorded is logged by its step.
+            // A fact not recorded is logged as it is sent.
             Sent::Over(_) | Sent::Untaken | Sent::Taken => return Ok(()),
         };
         let Some(fact) = self.handle_refusal(turn, &refusal, &delivered).await? else {
@@ -1090,10 +1094,10 @@ impl<'k> Run<'k> {
     /// malformed (decision 14.141 among them, and an output the kernel would
     /// refuse as any input, [`Run::sound`]: one for an aggregate it cannot
     /// route, C-0736) is refused whole, a failure of the call as any other,
-    /// nothing sent (policies.md §2). A fact that any aggregate may take, and
-    /// that this one does not, is told of and left out.
+    /// nothing sent (policies.md §2). A fact that any aggregate may take, to one
+    /// that runs nowhere, is left out ([`Run::tell_untaken`]).
     async fn orders<S: Store>(
-        &self,
+        &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
     ) -> Result<Vec<Checked>, Ended> {
@@ -1106,46 +1110,64 @@ impl<'k> Run<'k> {
         let handed = &(event.cover.as_ref())
             .map(|cover| port.handed(cover, &event.pages))
             .unwrap_or_default();
-        let catalog = self.kernel.registry().catalog();
+        let run = &*self;
+        let catalog = run.kernel.registry().catalog();
         let reacted = || async move {
             let answer = route::handing(handed.clone(), || policy.react(request)).await;
             let answer = answer.map_err(handlers_own)?;
             let orders = checked_orders(policy, catalog, event, answer.outputs);
             let orders = orders.map_err(KernelError::Router)?;
-            let (orders, left) = taken(policy.declared(), catalog, orders);
-            let orders = self.sound(orders)?;
-            for (order, why) in left {
-                log::fact_not_taken(order.cover(), order.input.payload(), why);
-            }
-            Ok(orders)
+            let to_nobody = |order: &Order| policy.declared().is_to_nobody(catalog, order);
+            let (left, orders): (Vec<_>, Vec<_>) = orders.into_iter().partition(to_nobody);
+            Ok((run.sound(orders)?, left))
         };
-        turn.tries.trying(reacted).await
+        let (orders, left) = turn.tries.trying(reacted).await?;
+        let nowhere = AngzarrReason::PolicyCommandUnknownAggregate;
+        (self.untaken).extend(left.into_iter().map(|order| (order.input, nowhere)));
+        Ok(orders)
+    }
+
+    /// A person told of each fact of `turn`'s event that nobody took, its whole
+    /// answer being through: told sooner, one fact would be told of each time
+    /// that its event is handed again.
+    fn tell_untaken(self, turn: Turn<'_>) {
+        let (event, _) = trigger_of(turn.event);
+        for (fact, why) in &self.untaken {
+            log::fact_not_taken((turn.policy.name(), &event), fact, *why);
+        }
     }
 
     /// `delivered`, a message of `turn`'s handler, sent once, as a step of its
     /// own, and what became of it. A status is no answer (ruling 366), but for
     /// the one that says of a fact that any aggregate may take that this one,
-    /// elsewhere, does not: it is told of, and passed over.
+    /// elsewhere, does not. One here is asked before ([`Run::is_unlisted`]).
     async fn sent<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
         delivered: &Identified,
     ) -> Result<Sent, KernelError> {
+        let fact = delivered.arm() == Arm::Fact;
+        let payload_type = type_name(&delivered.payload().type_url);
+        let shared = fact && turn.policy.declared().shares(payload_type);
+        if shared && self.is_unlisted(delivered).await? {
+            return Ok(self.passed_over(delivered));
+        }
         let Err(failure) = self.step(port, delivered).await else {
             return Ok(Sent::Taken);
         };
+        if shared && self.is_unlisted_elsewhere(delivered, &failure) {
+            return Ok(self.passed_over(delivered));
+        }
+        if fact {
+            log::fact_not_recorded(delivered, &failure);
+        }
         if is_over(&failure) {
             self.over |= turn.event.cover.as_ref() == Some(delivered.cover());
             return Ok(Sent::Over(failure));
         }
-        if self.is_untaken(turn, delivered, &failure) {
-            let fact = Some(delivered.payload());
-            log::fact_not_taken(delivered.cover(), fact, AngzarrReason::NoFactHandler);
-            return Ok(Sent::Untaken);
-        }
         match failure {
-            Failure::Rejected(rejected) if delivered.arm() == Arm::Command => {
+            Failure::Rejected(rejected) if !fact => {
                 Ok(Sent::Refused(rejected.refusal_object().clone()))
             }
             Failure::Rejected(rejected) => Err(undeclared(&rejected)),
@@ -1153,20 +1175,42 @@ impl<'k> Run<'k> {
         }
     }
 
-    /// Whether `failure` says of `message`, a fact of `turn`'s handler that any
-    /// aggregate may take, that the one it was sent to, elsewhere, does not. One
-    /// here has its descriptor asked before ([`taken`]).
-    fn is_untaken(
-        &self,
-        turn: Turn<'_>,
-        message: &Identified,
-        failure: &Failure<Rejected>,
-    ) -> bool {
-        let catalog = self.kernel.registry().catalog();
+    /// `fact`, which its aggregate does not take, kept to be told of
+    /// ([`Run::tell_untaken`]).
+    fn passed_over(&mut self, fact: &Identified) -> Sent {
+        let why = AngzarrReason::NoFactHandler;
+        self.untaken.push((fact.to_input(), why));
+        Sent::Untaken
+    }
+
+    /// Whether the aggregate of `fact` runs here and does not list its type, as
+    /// its upcaster has it now: what its coordinator decides a client's fact by.
+    ///
+    /// # Errors
+    ///
+    /// The upcaster does not say: it is not described yet, it is away, or it is
+    /// wrong.
+    async fn is_unlisted(&self, fact: &Identified) -> Result<bool, KernelError> {
+        let registry = self.kernel.registry();
+        let (catalog, aggregate) = (registry.catalog(), fact.aggregate());
+        if catalog.is_remote(aggregate) {
+            return Ok(false);
+        }
+        let current = crate::coordinator::upcast(registry, fact).await;
+        let current = current.map_err(|error| {
+            let stream = Box::new(fact.cover().clone());
+            let unknown = KernelError::Upcast { stream, error };
+            log::fact_not_recorded(fact, &unknown);
+            unknown
+        })?;
+        Ok(!catalog.takes_fact(aggregate, type_name(&current.type_url)))
+    }
+
+    /// Whether `failure` is the word of `fact`'s aggregate, elsewhere, that it
+    /// takes none of its type.
+    fn is_unlisted_elsewhere(&self, fact: &Identified, failure: &Failure<Rejected>) -> bool {
         let reason = AngzarrReason::NoFactHandler.as_str_name();
-        message.arm() == Arm::Fact
-            && (turn.policy.declared()).shares(type_name(&message.payload().type_url))
-            && catalog.is_remote(message.aggregate())
+        (self.kernel.registry().catalog()).is_remote(fact.aggregate())
             && matches!(failure, Failure::Kernel(KernelError::Router(coded)) if coded.key == reason)
     }
 
@@ -1224,17 +1268,10 @@ impl<'k> Run<'k> {
             let Err(failure) = self.attempt(port, command.clone()).await else {
                 return Ok(());
             };
-            let failure = match raced(&failure) {
-                None => failure,
-                Some(refused) => match self.race_lost(refused, &mut tries, command).await {
-                    Ok(()) => continue,
-                    Err(given_up) => given_up,
-                },
-            };
-            if command.arm() == Arm::Fact {
-                log::fact_not_recorded(command, &failure);
+            match raced(&failure) {
+                None => return Err(failure),
+                Some(refused) => self.race_lost(refused, &mut tries, command).await?,
             }
-            return Err(failure);
         }
     }
 
@@ -1324,23 +1361,6 @@ fn checked_orders(
     let (trigger, meta) = trigger_of(event);
     let addressed = addressed(policy.declared(), catalog, &trigger, outputs)?;
     Ok(answered(policy.name(), &trigger, &meta, addressed))
-}
-
-/// `orders`, those that go out, and the facts that nobody will take, each with
-/// why ([`Declared::untaken`]).
-fn taken(
-    declared: Declared<'_>,
-    catalog: &Catalog,
-    orders: Vec<Order>,
-) -> (Vec<Order>, Vec<(Order, AngzarrReason)>) {
-    let (mut taken, mut left) = (Vec::new(), Vec::new());
-    for order in orders {
-        match declared.untaken(catalog, &order) {
-            None => taken.push(order),
-            Some(why) => left.push((order, why)),
-        }
-    }
-    (taken, left)
 }
 
 /// The one event of `event`, as its handler's outputs name it, and its meta.

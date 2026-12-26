@@ -25,7 +25,10 @@
 //! - an event handler's fact that any aggregate may take, and that the one it
 //!   was sent to does not, or that is sent to one that runs nowhere (C-2146):
 //!   nobody records it, and its event is handled all the same, so it is told at
-//!   error under [`FACT`], naming the stream, the fact's type and the reason.
+//!   error under [`FACT`], once its event is handled and in this one line,
+//!   naming the handler ([`SUBSCRIPTION`]), the event it was sent for (`event`:
+//!   its stream, `#` and its sequence), the stream, the fact's type, its
+//!   `fact_id` and the reason.
 //!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
@@ -119,11 +122,10 @@
 
 use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::StoreError;
-use angzarr_proto::v1::{AngzarrReason, Cover};
-use angzarr_proto::Any;
+use angzarr_proto::v1::{AngzarrReason, Cover, EventRef};
 use coded_diagnostic::Diagnostic;
 
-use super::check::{Arm, Identified};
+use super::check::{Arm, Identified, Input};
 use super::error::{cover_text, crashed, Failure, KernelError};
 use super::payload::type_name;
 use super::route::is_handler_fault;
@@ -332,13 +334,27 @@ pub(crate) fn compensation_not_recorded(fact: &Identified, failure: &dyn Diagnos
     );
 }
 
-/// `fact`, one that any aggregate may take, to `stream`, whose aggregate does
-/// not, for `reason`: nobody records it, and its event counts as handled.
-pub(crate) fn fact_not_taken(stream: &Cover, fact: Option<&Any>, reason: AngzarrReason) {
+/// `fact`, one that any aggregate may take, which `handler` sent for `event` to
+/// an aggregate that does not, for `reason`: nobody records it, and its event
+/// counts as handled.
+pub(crate) fn fact_not_taken(
+    (handler, event): (&str, &EventRef),
+    fact: &Input,
+    reason: AngzarrReason,
+) {
+    let of = |cover: Option<&Cover>| cover.map(cover_text).unwrap_or_default();
+    let sequence = event.sequence.unwrap_or_default().sequence;
+    let id = match fact {
+        Input::Fact(book) => book.page.as_ref().and_then(|page| page.fact_id.as_ref()),
+        Input::Command(_) => None,
+    };
     tracing::error!(
         target: FACT,
-        stream = %cover_text(stream),
-        fact_type = %type_name(fact.map_or("", |fact| &fact.type_url)),
+        subscription = %handler,
+        event = %format_args!("{}#{sequence}", of(event.stream.as_ref())),
+        stream = %of(fact.cover()),
+        fact_type = %type_name(fact.payload().map_or("", |fact| &fact.type_url)),
+        fact_id = %id.map(ToString::to_string).unwrap_or_default(),
         reason = reason.as_str_name(),
         "a fact to an aggregate that does not take it",
     );

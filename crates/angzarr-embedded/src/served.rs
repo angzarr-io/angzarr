@@ -41,7 +41,9 @@ impl Kernel {
         };
         let mut run = Run::new(self, sampled);
         let due = run.orders(&mut port, turn).await?;
-        run.deliver(&mut port, turn, due).await
+        let reacted = run.deliver(&mut port, turn, due).await?;
+        run.tell_untaken(turn);
+        Ok(reacted)
     }
 
     /// `page` of `source` as its aggregate's upcaster has it now, as the book
