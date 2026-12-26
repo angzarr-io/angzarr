@@ -43,7 +43,9 @@ impl Remote {
 
     /// Waits for an answer of it, of either service, for `limit`. A call that is
     /// given up has failed as one that did not arrive: it is sent again, under the
-    /// same id, as after any failure that may pass.
+    /// same id, as after any failure that may pass. A limit of zero is refused as
+    /// the aggregate is registered
+    /// ([`Misconfigured::ZeroLimit`](crate::Misconfigured::ZeroLimit)).
     pub fn limit(mut self, limit: Duration) -> Remote {
         self.limit = limit;
         self

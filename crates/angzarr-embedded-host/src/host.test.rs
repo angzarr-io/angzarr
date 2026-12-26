@@ -346,7 +346,7 @@ fn a_describe_that_never_reached_its_child_carries_the_transports_text() {
 #[test]
 fn a_hung_child_times_out_retryably() {
     let mut config = config(vec![player(mode::SERVE)]);
-    config.supervision.call_timeout_ms = 300;
+    config.supervision.call_timeout_ms = 300u64.try_into().unwrap();
     let host = Host::start_blocking(config).unwrap();
     let handler = host.handler("player").unwrap();
     let started = Instant::now();
@@ -591,7 +591,7 @@ fn the_python_player_comes_up_by_its_default_launch() {
         expose: Default::default(),
     };
     let mut config = config(vec![player]);
-    config.supervision.handshake_timeout_ms = 120_000;
+    config.supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
     let host = Host::start_blocking(config).expect("the player comes up");
     let handler = host.handler("player").unwrap();
     assert_eq!(
@@ -1501,7 +1501,7 @@ fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig
 #[test]
 fn stdout_is_drained_from_the_launch() {
     let mut config = config(vec![player(mode::FLOOD)]);
-    config.supervision.call_timeout_ms = 5_000;
+    config.supervision.call_timeout_ms = 5_000u64.try_into().unwrap();
     let (started, start) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = started.send(Host::start_blocking(config).map(|host| host.shutdown_blocking()));
@@ -2370,7 +2370,7 @@ fn start_seeing(
     let sockets = for_sockets("angzarr-start");
     let mut config = config(vec![player]);
     let dir = sockets.to_path_buf();
-    config.supervision.handshake_timeout_ms = START_LIMIT_MS;
+    config.supervision.handshake_timeout_ms = START_LIMIT_MS.try_into().unwrap();
     config.supervision.health_check_interval_ms = millis(INTERVAL);
     config.supervision.health_check_deadline_ms = millis(DEADLINE);
     let clock = crate::clock::ManualClock::new();
@@ -2414,7 +2414,7 @@ fn a_starting_child_is_looked_at_again_on_the_hosts_time() {
     );
     let mut config = config(vec![child]);
     config.supervision.start_poll_ms = millis(HOUR);
-    config.supervision.handshake_timeout_ms = NEVER_MS;
+    config.supervision.handshake_timeout_ms = NEVER_MS.try_into().unwrap();
     config.supervision.health_check_interval_ms = NEVER_MS.try_into().unwrap();
     config.supervision.health_check_deadline_ms = NEVER_MS.try_into().unwrap();
     let clock = crate::clock::ManualClock::new();
@@ -2470,7 +2470,7 @@ async fn a_describe_is_given_up_on_the_hosts_time() {
     let clock = crate::clock::ManualClock::new();
     let mut supervisor = fake_supervisor(&sockets);
     supervisor.kind = ComponentKindConfig::Upcaster;
-    supervisor.supervision.call_timeout_ms = HOUR.as_millis() as u64;
+    supervisor.supervision.call_timeout_ms = millis(HOUR);
     supervisor.time = clock.clone();
     let passes = tokio::task::spawn_blocking(move || clock.advance(HOUR));
     let asking = supervisor.describe_sidecar(&channel);

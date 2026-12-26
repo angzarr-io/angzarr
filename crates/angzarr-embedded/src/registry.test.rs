@@ -852,3 +852,20 @@ fn a_policy_elsewhere_without_a_refusal_callback_is_the_same_bug() {
     assert_eq!(error.key, "ANGZARR_REASON_NO_REFUSAL_HANDLER");
     assert_eq!(error.code, Code::Internal);
 }
+
+/// Why (ruling 538): a limit of zero gives every call to the other process up
+/// almost at once, as if it were away for good. It is refused, naming the
+/// aggregate, and the registry is as it was: the corrected one is taken.
+#[test]
+fn a_remote_waited_for_no_time_at_all_is_refused() {
+    let elsewhere = || crate::Remote::new(crate::toys::Elsewhere);
+    let mut registry = Registry::new();
+    let refused = registry.remote("bank", elsewhere().limit(std::time::Duration::ZERO));
+    let refused = refused.err().expect("refused").to_string();
+    assert_eq!(
+        refused,
+        "angzarr-embedded-zero-limit limit=Remote::limit(bank)"
+    );
+    let corrected = registry.remote("bank", elsewhere());
+    assert_eq!(corrected.err(), None);
+}

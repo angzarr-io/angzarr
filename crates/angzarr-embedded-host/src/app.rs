@@ -191,9 +191,7 @@ impl<R: Stores> App<R> {
     pub fn builder(stores: R, registry: Registry, time: impl Time + 'static) -> AppBuilder<R> {
         AppBuilder {
             host: Host::none(),
-            settings: Settings::new(registry)
-                .time_with(Arc::new(time))
-                .logic_within(Some(crate::builder::LOGIC_WITHIN)),
+            settings: Settings::new(registry).time_with(Arc::new(time)),
             stores,
             may_block: true,
             retry: crate::report::RETRY,
@@ -202,6 +200,7 @@ impl<R: Stores> App<R> {
             spawn: None,
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
+            logic_within: Some(crate::builder::LOGIC_WITHIN),
             components_within: BTreeMap::new(),
             publish: None,
             put_back_after: None,

@@ -302,3 +302,22 @@ async fn a_zero_connection_age_grace_is_refused_at_bind() {
     // The smallest grace that is not zero binds.
     let _running = serve(loopback().max_connection_age_grace(Duration::from_nanos(1))).await;
 }
+
+/// Why (ruling 538): a limit of zero cuts every request, or every connection at its
+/// first ping, as soon as it begins. It is refused at bind, by its name; without
+/// pings nothing waits for their answer.
+#[tokio::test]
+async fn a_limit_of_zero_is_refused_at_bind() {
+    let zero = Duration::ZERO;
+    for (listener, limit) in [
+        (loopback().request_timeout(zero), "request_timeout"),
+        (loopback().keepalive(Some(SHORT), zero), "keepalive"),
+    ] {
+        let server = Server::builder(support::spawner(), support::time());
+        let bound = server.add_service(support::Probe).listen(listener).bind();
+        let refused = bound.await.err().expect("refused").to_string();
+        let expected = format!("angzarr-coordinator-grpc-listen-zero-limit limit={limit}");
+        assert_eq!(refused, expected);
+    }
+    let _running = serve(loopback().keepalive(None, zero)).await;
+}

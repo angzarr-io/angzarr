@@ -1,7 +1,6 @@
 //! What the scheduler decides, one target's stream at a time, on the kernel in
 //! memory. Every test names an alarm by a constant, as an author does.
 
-use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::{Attended, Harness, Ready as _};
 use angzarr_embedded::v1::{FactOrigin, ReferenceBook, Uuid};
 use angzarr_embedded::{Failure, Kernel, Recovery, ReferenceBookExt as _, Settings};
@@ -236,15 +235,10 @@ fn an_alarm_without_its_name_or_target_is_its_senders_failure() {
 /// Why (SCHED-FIRE-001): the list sorts an instant by its seconds, then its
 /// nanos, so one whose nanos make up a second or more comes before instants that
 /// it is after, and its alarm would fire early. It is no instant (Timestamp's own
-/// definition), so the alarm is refused as one without: its sender's failure.
+/// definition): its sender's failure (ruling 538), and the refusal says so, since
+/// "it is absent" sends its reader looking for an `at` that is there.
 #[test]
-fn an_alarm_whose_nanos_are_out_of_range_has_no_instant() {
-    let absent = wire::ArmAlarm {
-        at: None,
-        ..arm(PAYMENT, 900).into()
-    };
-    let absent = ArmAlarm::try_from(absent).expect_err("it has no instant");
-    assert_eq!(absent, NO_INSTANT);
+fn an_alarm_whose_nanos_are_out_of_range_is_at_an_impossible_instant() {
     let of = |nanos| ArmAlarm {
         at: Timestamp {
             seconds: 900,
@@ -255,8 +249,10 @@ fn an_alarm_whose_nanos_are_out_of_range_has_no_instant() {
     let mut on = scheduler();
     for nanos in [-1, 1_000_000_000, i32::MIN, i32::MAX] {
         let refused = failed(&mut on, of(nanos));
-        assert!(refused.contains(absent.code()), "{nanos}: {refused}");
-        assert!(refused.contains("cause.field=at"), "{nanos}: {refused}");
+        let impossible = "angzarr-scheduler-alarm-at-impossible-instant";
+        assert!(refused.contains(impossible), "{nanos}: {refused}");
+        let given = format!("nanos={nanos}");
+        assert!(refused.contains(&given), "{nanos}: {refused}");
     }
     assert_eq!(on.pages(), []);
     for nanos in [0, 999_999_999] {

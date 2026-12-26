@@ -2,7 +2,8 @@
 //! decides it (decision 14.65, the owner's ruling): an aggregate, policy or projector registered in Rust and a
 //! child's descriptor are held to the same rules, each refusal under a spec
 //! key, verbatim, with that key's args (decision 14.60), but for what is not
-//! built here ([`Misconfigured::ReactorStateNotKept`]).
+//! built here ([`Misconfigured::ReactorStateNotKept`]) and a time limit of zero
+//! ([`Misconfigured::ZeroLimit`]).
 
 use std::fmt;
 
@@ -122,6 +123,11 @@ pub enum Misconfigured {
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
     NoSpawner,
+    /// A time limit of zero, which would give every call up almost at once:
+    /// `limit` is what set it, and of which component, as
+    /// `component_within(payment)`. No limit is `None`. The spec has no key for
+    /// it.
+    ZeroLimit { limit: String },
 }
 
 impl fmt::Display for Misconfigured {
@@ -139,6 +145,7 @@ impl Diagnostic for Misconfigured {
             M::ReactorStateNotKept { .. } => {
                 return coded_diagnostic::code!("reactor-state-not-kept")
             }
+            M::ZeroLimit { .. } => return coded_diagnostic::code!("zero-limit"),
             M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
             M::UpcasterUnknownAggregate { .. } => AngzarrReason::UpcasterUnknownAggregate,
             M::UpcasterForAnotherAggregate { .. } => AngzarrReason::UpcasterOtherAggregate,
@@ -243,6 +250,7 @@ impl Diagnostic for Misconfigured {
                 text(args::TO_TYPE, to_type),
             ],
             M::NoSpawner => Vec::new(),
+            M::ZeroLimit { limit } => vec![text("limit", limit)],
             M::IngesterSendsCommand {
                 component,
                 output_type,

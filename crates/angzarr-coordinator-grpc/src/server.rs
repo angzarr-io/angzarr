@@ -173,8 +173,8 @@ impl Listener {
     /// `timeout` (default [`Listener::DEFAULT_TLS_HANDSHAKE_TIMEOUT`]): a
     /// client that connects and never says hello is not held open.
     /// It replaces any timeout set on the listener's `ServerTlsConfig`; a
-    /// listener without TLS has no handshake, so nothing to time. Needs the
-    /// `tls` feature.
+    /// listener without TLS has no handshake, so nothing to time. Zero is
+    /// refused at bind ([`ListenError::ZeroLimit`]). Needs the `tls` feature.
     #[cfg(feature = "tls")]
     pub fn tls_handshake_timeout(mut self, timeout: Duration) -> Listener {
         self.limits.tls_handshake_timeout = timeout;
@@ -187,7 +187,8 @@ impl Listener {
     /// [`Listener::DEFAULT_KEEPALIVE_TIMEOUT`]). A peer that is alive
     /// answers and is kept, however long it is idle; one that went silent
     /// (gone, stalled, or never speaking HTTP/2 past its preface) is closed.
-    /// `None` pings never, as tonic does by default.
+    /// `None` pings never, as tonic does by default. A `timeout` of zero beside
+    /// an interval is refused at bind ([`ListenError::ZeroLimit`]).
     pub fn keepalive(mut self, interval: Option<Duration>, timeout: Duration) -> Listener {
         self.limits.keepalive_interval = interval;
         self.limits.keepalive_timeout = timeout;
@@ -230,7 +231,8 @@ impl Listener {
     /// tonic keeps a caller's `grpc-timeout` too, and where its own timer is
     /// seen first the answer is tonic's bare CANCELLED. A call with no
     /// `grpc-timeout` is always answered the key. A streaming response is
-    /// timed until its headers, not over its whole body.
+    /// timed until its headers, not over its whole body. Zero is refused at bind
+    /// ([`ListenError::ZeroLimit`]).
     pub fn request_timeout(mut self, timeout: Duration) -> Listener {
         self.limits.request_timeout = Some(timeout);
         self
@@ -262,12 +264,15 @@ impl Listener {
         })
     }
 
-    /// Refuse a zero connection-age grace, a loopback declaration on a
+    /// Refuse a zero connection-age grace, a time limit of zero, a loopback declaration on a
     /// bind that is not loopback, TLS on a Unix socket, and a TLS
     /// configuration the TLS layer rejects.
     fn check(&self) -> Result<(), ListenError> {
         if self.limits.max_connection_age_grace.is_zero() {
             return Err(ListenError::ZeroConnectionAgeGrace);
+        }
+        if let Some(limit) = self.limits.zero() {
+            return Err(ListenError::ZeroLimit { limit });
         }
         #[cfg(feature = "tls")]
         if let Some(config) = &self.tls {

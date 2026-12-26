@@ -6,6 +6,8 @@ use angzarr_embedded::Misconfigured;
 use angzarr_embedded::coded_diagnostic::{self, Arg, Diagnostic, Report, code};
 use angzarr_store_sqlite::sqlx;
 
+use crate::list;
+
 /// Why the scheduler could not do what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -14,6 +16,12 @@ pub enum SchedulerError {
     AlarmWithoutName,
     /// An alarm whose target names no stream: its sender's error.
     AlarmWithoutTarget,
+    /// An alarm at an instant that there is none of, its nanoseconds negative or a
+    /// second or more: its sender's error.
+    AlarmAtImpossibleInstant {
+        /// The instant's nanoseconds, as sent.
+        nanos: i32,
+    },
     /// An alarm of the target `aggregate`/`root` is due, and the scheduler did not
     /// confirm that it was told: the clock's report ([`Clock::run`](crate::Clock::run)).
     NotFired {
@@ -38,10 +46,10 @@ pub enum SchedulerError {
 }
 
 impl SchedulerError {
-    /// `error`, met in the table of the list named `list`.
-    pub(crate) fn in_list(list: &str, error: &sqlx::Error) -> SchedulerError {
+    /// `error`, met in the table of the list.
+    pub(crate) fn in_list(error: &sqlx::Error) -> SchedulerError {
         SchedulerError::List {
-            list: list.to_string(),
+            list: list::DECLARED.to_string(),
             ext_err_txt: error.to_string(),
         }
     }
@@ -59,6 +67,9 @@ impl Diagnostic for SchedulerError {
         match self {
             SchedulerError::AlarmWithoutName => code!("alarm-without-name"),
             SchedulerError::AlarmWithoutTarget => code!("alarm-without-target"),
+            SchedulerError::AlarmAtImpossibleInstant { .. } => {
+                code!("alarm-at-impossible-instant")
+            }
             SchedulerError::NotFired { .. } => code!("not-fired"),
             SchedulerError::List { .. } => code!("list"),
             SchedulerError::Misconfigured(refused) => refused.code(),
@@ -68,6 +79,9 @@ impl Diagnostic for SchedulerError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             SchedulerError::AlarmWithoutName | SchedulerError::AlarmWithoutTarget => Vec::new(),
+            SchedulerError::AlarmAtImpossibleInstant { nanos } => {
+                vec![("nanos", Arg::Int(i64::from(*nanos)))]
+            }
             SchedulerError::NotFired {
                 aggregate,
                 root,
