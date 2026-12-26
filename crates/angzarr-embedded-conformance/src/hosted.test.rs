@@ -243,14 +243,6 @@ impl Beside {
     }
 }
 
-impl Drop for Beside {
-    /// Its connections closed while its runtime still runs: a delete leaves one
-    /// that is given back by the next call or by a close.
-    fn drop(&mut self) {
-        let _closed = self.runtime.block_on(self.store.close());
-    }
-}
-
 impl Hosted {
     pub(crate) fn new() -> Hosted {
         let dir = TestDir::new("angzarr-conformance-app");

@@ -250,6 +250,25 @@ async fn a_purge_dropped_after_any_poll_leaves_no_connection_impatient() {
     store.close().await.unwrap();
 }
 
+/// Why: a host whose runtime ends before it drops its store, a program that
+/// builds one for its calls alone, is no less done with the store right after a
+/// purge than after any other call. A connection then still on its way back,
+/// its wait being given back to it, would be let go of on a runtime that is not
+/// there, and take the host down as it ends.
+#[test]
+fn a_store_dropped_outside_a_runtime_right_after_a_purge_goes_quietly() {
+    let path = database();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let store = runtime.block_on(async {
+        let store = open(&path).await.unwrap();
+        purged(&store, &path).await;
+        store
+    });
+    drop(runtime);
+    drop(store);
+    assert_gone(&path);
+}
+
 /// `call` polled up to `polls` times: whether it ended. Between polls the
 /// connection's thread is let answer, so the polls reach the call's later
 /// steps; what is asserted depends on where a drop falls, never on how long
