@@ -1,6 +1,6 @@
 use angzarr_embedded::testing::to_end;
 use angzarr_embedded::Settings;
-use angzarr_proto::time::{SignedDuration, TimeLimit, WireTime};
+use angzarr_proto::time::{SignedDuration, WireTime};
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
@@ -1162,7 +1162,7 @@ mod parts {
         let spawner = crate::counted::Counting::on(tokio::runtime::Handle::current());
         let app = App::builder(RefusedOnce::default(), registry, crate::TokioTime::new())
             // A call with a limit is a task of its own.
-            .logic_within(None::<TimeLimit>)
+            .logic_without_limit()
             .spawn_on(spawner.clone())
             .start()
             .await
@@ -1522,7 +1522,7 @@ mod hosted {
             .spawn_on(crate::counted::current())
             .publish_to(published.clone())
             .metrics(metrics.clone())
-            .sync_within(Some(Duration::from_secs(7)))
+            .sync_within(Duration::from_secs(7))
             .window_cap(3)
             .start()
             .await
@@ -1853,7 +1853,7 @@ mod wedge {
         let app = Arc::new(
             App::builder(Arc::new(store.clone()), registry, held.clone())
                 // The waits counted are the store's alone.
-                .logic_within(None::<TimeLimit>)
+                .logic_without_limit()
                 .spawn_on(crate::counted::current())
                 .wedged_write_factor(4)
                 .start()
@@ -1948,7 +1948,7 @@ mod wedge {
         let app = Arc::new(
             App::builder(LockedTenants::default(), registry, held.clone())
                 // The waits counted are the store's alone.
-                .logic_within(None::<TimeLimit>)
+                .logic_without_limit()
                 .spawn_on(crate::counted::current())
                 .wedged_write_factor(4)
                 .start()
@@ -1999,7 +1999,7 @@ mod wedge {
         parts_meeting(&mut registry);
         let app = App::builder(Arc::clone(&store), registry, held.clone())
             // The waits counted are the store's alone.
-            .logic_within(None::<TimeLimit>)
+            .logic_without_limit()
             .spawn_on(crate::counted::current())
             .on_retryable(angzarr_embedded::OnRetryable {
                 max_retries: 0,

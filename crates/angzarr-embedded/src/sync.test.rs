@@ -620,7 +620,7 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
     let kernel = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry.clone())
             .time_with(timer.clone())
-            .sync_within(None::<TimeLimit>),
+            .sync_without_limit(),
     ));
     let store = store();
 
@@ -657,12 +657,12 @@ fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
         "without the host's time the kernel times nothing"
     );
     let set = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).sync_within(Some(Duration::from_secs(2))),
+        Settings::new(registry.clone()).sync_within(Duration::from_secs(2)),
     ));
     assert_eq!(set.sync_deadline(), Some(SignedDuration::from_secs(2)));
     let set_first = crate::testing::Attended::new(Kernel::new(
         Settings::new(registry)
-            .sync_within(None::<TimeLimit>)
+            .sync_without_limit()
             .time_with(timer),
     ));
     assert_eq!(set_first.sync_deadline(), None);

@@ -332,8 +332,8 @@ impl<'p> Writer<'p> {
 
     /// `bytes`, a message of `descriptor`, as proto3 JSON, refused if any
     /// field at any depth is unknown or any `Any` unresolved; an `Any`
-    /// whose bytes do not decode as its type is written raw
-    /// ([`crate::raw`]).
+    /// whose bytes do not decode as its type, or that holds a value which
+    /// JSON has no form for, is written raw ([`crate::raw`]).
     fn json(
         &self,
         descriptor: &MessageDescriptor,

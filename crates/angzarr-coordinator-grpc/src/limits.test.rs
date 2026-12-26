@@ -2,7 +2,7 @@
 //! to an unlimited one as a limit can, and every setter sets its own limit
 //! alone.
 
-use angzarr_proto::time::{SignedDuration, TimeLimit};
+use angzarr_proto::time::SignedDuration;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -66,7 +66,7 @@ fn a_negative_limit_is_zero_and_refused_where_zero_is() {
     let timeout = base().request_timeout(negative).limits;
     assert_eq!(timeout.request_timeout, Some(Duration::ZERO));
     assert_eq!(timeout.zero(), Some("request_timeout"));
-    let silent = base().keepalive(Some(negative), negative).limits;
+    let silent = base().keepalive(negative, negative).limits;
     assert_eq!(silent.zero(), Some("keepalive"));
     let grace = base().max_connection_age_grace(negative).limits;
     assert_eq!(grace.max_connection_age_grace, Duration::ZERO);
@@ -93,7 +93,7 @@ fn each_setter_sets_its_limit_alone() {
     }
 
     let set = base()
-        .keepalive(Some(Duration::from_millis(5)), Duration::from_millis(6))
+        .keepalive(Duration::from_millis(5), Duration::from_millis(6))
         .limits;
     assert_eq!(
         set,
@@ -103,9 +103,7 @@ fn each_setter_sets_its_limit_alone() {
             ..defaults.clone()
         }
     );
-    let set = base()
-        .keepalive(None::<TimeLimit>, Duration::from_millis(6))
-        .limits;
+    let set = base().without_keepalive().limits;
     assert_eq!(set.keepalive_interval, None);
 
     let set = base().max_connection_age(Duration::from_millis(8)).limits;

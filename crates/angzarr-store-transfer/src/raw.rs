@@ -1,8 +1,16 @@
-//! A payload whose bytes do not decode, written raw (the owner's ruling):
-//! an `Any` of a type the pool names whose value does not decode as that
-//! type is written `{"@type": type_url, "@undecodable": base64}`, its type
-//! URL and its bytes as they are stored, so the export neither fails nor
-//! drops the row, and an import lands it byte for byte.
+//! A payload that has no JSON, written raw (the owner's ruling): an `Any` of a
+//! type the pool names is written `{"@type": type_url, "@undecodable": base64}`,
+//! its type URL and its bytes as they are stored, for either of two reasons:
+//!
+//! - its value does not decode as its type;
+//! - it decodes, and holds a value that proto3's JSON has no form for: an instant
+//!   before the year 0001 (jiff's first is of -9999), or a duration past 10,000
+//!   years.
+//!
+//! So the export neither fails nor drops the row, and an import lands it byte
+//! for byte. The key names the first reason and stands for both: whoever reads
+//! the file does the same with either. The raw one is the innermost `Any` that
+//! holds the value; what packs it is written as JSON.
 //!
 //! proto3's JSON mapping has no form for such an `Any`, so a message
 //! holding one is written and read through a stand-in: each raw `Any`
@@ -61,6 +69,12 @@ fn set_any(any: &mut DynamicMessage, type_url: String, value: Vec<u8>) {
     any.set_field_by_name("value", Value::Bytes(value.into()));
 }
 
+/// `any` packing `message`, of the type that it names.
+fn pack(any: &mut DynamicMessage, message: &DynamicMessage) {
+    let (type_url, _) = any_parts(any);
+    set_any(any, type_url, prost::Message::encode_to_vec(message));
+}
+
 /// The message `any` packs, decoded through `pool`: none for a type the
 /// pool does not name, or bytes that do not decode as it.
 fn unpacked(pool: &DescriptorPool, any: &DynamicMessage) -> Option<DynamicMessage> {
@@ -70,13 +84,15 @@ fn unpacked(pool: &DescriptorPool, any: &DynamicMessage) -> Option<DynamicMessag
     DynamicMessage::decode(descriptor, value.as_slice()).ok()
 }
 
-/// Whether `any` is written raw: its type one `pool` names, its bytes not
-/// decoding as it.
-pub(crate) fn undecodable(pool: &DescriptorPool, any: &DynamicMessage) -> bool {
-    let (type_url, value) = any_parts(any);
-    let name = type_url.rsplit('/').next().unwrap_or_default();
-    pool.get_message_by_name(name)
-        .is_some_and(|descriptor| DynamicMessage::decode(descriptor, value.as_slice()).is_err())
+/// The message `any` packs as it is written, each raw `Any` in it swapped for the
+/// stand-in, and whether there was one. None if `any` is written raw itself: its
+/// bytes do not decode, or proto3's JSON has no form for a value in it. Its type
+/// is one that `pool` names, and so is each within: the export has seen to it.
+fn written(pool: &DescriptorPool, any: &DynamicMessage) -> Option<(DynamicMessage, bool)> {
+    let mut message = unpacked(pool, any)?;
+    let changed = placed(pool, &mut message);
+    let json = serde_json::to_value(&message);
+    json.is_ok().then_some((message, changed))
 }
 
 /// Whether `json` is an `Any` written raw.
@@ -96,12 +112,20 @@ pub(crate) fn holds_raw(json: &Json) -> bool {
 /// `message` as written: each raw `Any` in it swapped for the stand-in,
 /// whether there was one.
 pub(crate) fn placed(pool: &DescriptorPool, message: &mut DynamicMessage) -> bool {
-    let mut visit = |any: &mut DynamicMessage, _: Option<&mut Json>| match undecodable(pool, any) {
-        true => {
-            set_any(any, placeholder_url(), Vec::new());
-            Ok(Visit::Done(true))
-        }
-        false => Ok(Visit::Descend),
+    let mut visit = |any: &mut DynamicMessage, _: Option<&mut Json>| {
+        let changed = match written(pool, any) {
+            None => {
+                set_any(any, placeholder_url(), Vec::new());
+                true
+            }
+            Some((message, changed)) => {
+                if changed {
+                    pack(any, &message);
+                }
+                changed
+            }
+        };
+        Ok(Visit::Done(changed))
     };
     walk(pool, message, None, &mut visit).unwrap_or(false)
 }
@@ -130,7 +154,7 @@ pub(crate) fn marked(
     json: &mut Json,
 ) -> Result<(), String> {
     let mut visit = |any: &mut DynamicMessage, json: Option<&mut Json>| {
-        if !undecodable(pool, any) {
+        if written(pool, any).is_some() {
             return Ok(Visit::Descend);
         }
         let (type_url, value) = any_parts(any);
@@ -231,8 +255,7 @@ fn walk_any(
     };
     let changed = walk(pool, &mut inner, inner_json, visit)?;
     if changed {
-        let (type_url, _) = any_parts(any);
-        set_any(any, type_url, prost::Message::encode_to_vec(&inner));
+        pack(any, &inner);
     }
     Ok(changed)
 }

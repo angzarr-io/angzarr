@@ -10,7 +10,6 @@
 //! defaults, so a limit left at its default fails the test).
 
 use crate::support;
-use angzarr_proto::time::TimeLimit;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -142,7 +141,7 @@ fn pings(frames: &[Frame]) -> usize {
 /// unanswered.
 #[tokio::test]
 async fn a_peer_that_never_answers_a_ping_is_closed() {
-    let running = serve(loopback().keepalive(Some(SHORT), SHORT)).await;
+    let running = serve(loopback().keepalive(SHORT, SHORT)).await;
     let mut stream = frames::open(tcp_addr(&running)).await;
     let read = within("the close", frames_until_closed(&mut stream, 0)).await;
     assert_eq!(pings(&read), 1, "{read:?}");
@@ -153,7 +152,7 @@ async fn a_peer_that_never_answers_a_ping_is_closed() {
 /// closed only once it stops answering.
 #[tokio::test]
 async fn a_peer_that_answers_pings_is_kept() {
-    let running = serve(loopback().keepalive(Some(SHORT), SHORT)).await;
+    let running = serve(loopback().keepalive(SHORT, SHORT)).await;
     let mut stream = frames::open(tcp_addr(&running)).await;
     let read = within("the close", frames_until_closed(&mut stream, 3)).await;
     assert_eq!(pings(&read), 4, "{read:?}");
@@ -312,7 +311,8 @@ async fn a_limit_of_zero_is_refused_at_bind() {
     let zero = Duration::ZERO;
     for (listener, limit) in [
         (loopback().request_timeout(zero), "request_timeout"),
-        (loopback().keepalive(Some(SHORT), zero), "keepalive"),
+        (loopback().keepalive(SHORT, zero), "keepalive"),
+        (loopback().keepalive(zero, SHORT), "keepalive"),
     ] {
         let server = Server::builder(support::spawner(), support::time());
         let bound = server.add_service(support::Probe).listen(listener).bind();
@@ -320,5 +320,5 @@ async fn a_limit_of_zero_is_refused_at_bind() {
         let expected = format!("angzarr-coordinator-grpc-listen-zero-limit limit={limit}");
         assert_eq!(refused, expected);
     }
-    let _running = serve(loopback().keepalive(None::<TimeLimit>, zero)).await;
+    let _running = serve(loopback().keepalive(SHORT, zero).without_keepalive()).await;
 }

@@ -125,8 +125,9 @@ pub enum Misconfigured {
     NoSpawner,
     /// A time limit of zero, which would give every call up almost at once:
     /// `limit` is what set it, and of which component, as
-    /// `component_within(payment)`. No limit is `None`. The spec has no key for
-    /// it.
+    /// `component_within(payment)`. What turns a limit off is a method of its own
+    /// ([`Settings::logic_without_limit`](super::Settings::logic_without_limit)).
+    /// The spec has no key for it.
     ZeroLimit { limit: String },
 }
 

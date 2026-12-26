@@ -3,8 +3,8 @@
 //! generated values; and prost-reflect's canonical mapping reading what it
 //! writes, and the other way round.
 
-use prost::{Message, Name};
 use proptest::prelude::*;
+use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage};
 
 use crate::json::{Json, JsonError, JsonMessage, Registered, Registry};
@@ -71,8 +71,12 @@ fn edges() -> Plain {
         blobs: vec![vec![], vec![255; 4]],
         totals: [("b".to_string(), 2), ("a".to_string(), i64::MIN)].into(),
         moods: [("z".to_string(), Tone::Loud as i32), ("y".to_string(), 5)].into(),
-        names: [(10, "ten".to_string()), (-1, "minus".to_string()), (2, "two".to_string())]
-            .into(),
+        names: [
+            (10, "ten".to_string()),
+            (-1, "minus".to_string()),
+            (2, "two".to_string()),
+        ]
+        .into(),
         nested: [(
             3,
             Plain {
@@ -103,11 +107,13 @@ fn known() -> Known {
             nanos: -500_000,
         }),
         id: Some(uuid(0xab)),
-        payload: Some(prost_types::Any::from_msg(&Plain {
-            text: "packed".to_string(),
-            ..Plain::default()
-        })
-        .unwrap()),
+        payload: Some(
+            prost_types::Any::from_msg(&Plain {
+                text: "packed".to_string(),
+                ..Plain::default()
+            })
+            .unwrap(),
+        ),
         payloads: vec![
             prost_types::Any::from_msg(&prost_types::Timestamp {
                 seconds: 0,
@@ -442,8 +448,8 @@ fn plain() -> impl Strategy<Value = Plain> {
 }
 
 fn timestamp() -> impl Strategy<Value = prost_types::Timestamp> {
-    // The proto3 range: 0001-01-01T00:00:00Z to 9999-12-31T23:59:59Z.
-    (-62_135_596_800_i64..=253_402_300_799, 0..1_000_000_000_i32)
+    // From 0001-01-01T00:00:00Z to the last second that jiff holds.
+    (-62_135_596_800_i64..=253_402_207_200, 0..1_000_000_000_i32)
         .prop_map(|(seconds, nanos)| prost_types::Timestamp { seconds, nanos })
 }
 

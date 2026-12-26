@@ -32,6 +32,7 @@ fn grpc_errors_have_catalog_messages() {
         "listen-io",
         "listen-zero-limit",
         "temporal-query-no-point",
+        "temporal-query-not-a-time",
     ]
     .into_iter()
     .map(|suffix| format!("angzarr-coordinator-grpc-{suffix}"))

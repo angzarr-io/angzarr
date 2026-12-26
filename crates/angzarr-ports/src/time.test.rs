@@ -142,6 +142,18 @@ impl Time for Recorded {
     }
 }
 
+/// Why: whoever says "never" with the longest limit there is has a deadline all the
+/// same, which must neither overflow nor pass at once: it falls at the last instant.
+#[test]
+fn a_limit_ends_at_its_instant_or_at_the_last() {
+    let host = Recorded {
+        stamp: Timestamp::constant(60, 0),
+    };
+    let soon = Duration::from_secs(5);
+    assert_eq!(host.falls(soon), Timestamp::constant(65, 0));
+    assert_eq!(host.falls(Duration::MAX), Timestamp::MAX);
+}
+
 /// Why: a host whose lints forbid the wall clock's std type outside its
 /// one clock port must be able to implement [`Time`] without naming it:
 /// its now is jiff's [`Timestamp`], made from the time since the epoch.

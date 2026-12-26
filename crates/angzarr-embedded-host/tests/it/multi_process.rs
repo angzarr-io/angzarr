@@ -15,7 +15,6 @@
 //! Both run on one thread (a current-thread runtime), so the order is the
 //! test's, every run.
 
-use angzarr_proto::time::TimeLimit;
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -394,7 +393,7 @@ async fn process(dir: &Path, registry: Registry) -> App<Arc<SqliteStore>> {
         .expect("the process opens the shared file");
     App::builder(Arc::new(SqliteStore::over(connections)), registry, AtOnce)
         // Every wait on its time is over at once, a limit's too.
-        .logic_within(None::<TimeLimit>)
+        .logic_without_limit()
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
         .start()
         .await

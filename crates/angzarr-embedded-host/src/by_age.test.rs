@@ -111,7 +111,7 @@ fn built(store: &Stored, view: &View, clock: &Arc<ManualClock>) -> AppBuilder<St
     (registry.handler_projector(&["table"], view.clone())).unwrap();
     App::builder(Arc::clone(store), registry, Arc::clone(clock))
         .spawn_on(current())
-        .logic_within(None::<TimeLimit>)
+        .logic_without_limit()
         .on_retryable(OnRetryable {
             max_retries: 0,
             ..OnRetryable::default()

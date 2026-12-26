@@ -3,7 +3,6 @@
 //! start, STOPPING from its shutdown, and its calls' store outcomes
 //! setting and clearing the store's conditions.
 
-use angzarr_proto::time::TimeLimit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -186,7 +185,7 @@ async fn started() -> App<Faulty> {
         Instant,
     )
     // Every wait on its time is over at once, a limit's too.
-    .logic_within(None::<TimeLimit>)
+    .logic_without_limit()
     .spawn_on(crate::counted::current())
     .start()
     .await

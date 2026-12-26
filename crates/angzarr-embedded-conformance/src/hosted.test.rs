@@ -872,7 +872,7 @@ impl Coordinator {
             None => builder,
         };
         let builder = match hosted.logic_within {
-            Some(limit) => builder.logic_within(Some(limit)),
+            Some(limit) => builder.logic_within(limit),
             None => builder,
         };
         let builder = match hosted.put_back_after {
@@ -888,7 +888,8 @@ impl Coordinator {
             None => builder,
         };
         let builder = match hosted.component_within.clone() {
-            Some((component, limit)) => builder.component_within(component, limit),
+            Some((component, Some(limit))) => builder.component_within(component, limit),
+            Some((component, None)) => builder.component_without_limit(component),
             None => builder,
         };
         Ok(Built {

@@ -6,7 +6,6 @@
 //! thens read the answers, the deliveries and the store.
 
 use angzarr_embedded::Settings;
-use angzarr_embedded::TimeLimit;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
@@ -1229,7 +1228,7 @@ impl Coordinator {
             .time_with(self.waits.clone())
             // Every wait is over at once here, and no scenario's call
             // outlasts its deadline.
-            .sync_within(None::<TimeLimit>);
+            .sync_without_limit();
         let settings = match self.window_cap {
             Some(cap) => settings.window_cap(cap),
             None => settings,

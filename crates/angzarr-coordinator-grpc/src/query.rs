@@ -2,7 +2,7 @@
 //! filter) through the gate onto the reads engine; `GetEventBook` is
 //! UNIMPLEMENTED with a typed status.
 
-use angzarr_proto::time::StoredInstant;
+use angzarr_proto::time::WireTime;
 use std::fmt;
 use std::pin::Pin;
 
@@ -31,35 +31,58 @@ fn plain(at: Option<Sequence>) -> u64 {
     at.map_or(0, |at| at.sequence)
 }
 
-/// A temporal query that names no point in time: malformed, INVALID_ARGUMENT.
+/// A temporal query that is malformed, INVALID_ARGUMENT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TemporalNoPoint;
+pub(crate) enum TemporalError {
+    /// It names no point in time.
+    NoPoint,
+    /// Its `field` holds no instant, or one past the last that can be held
+    /// (ruling 543).
+    NotATime { field: &'static str },
+}
 
-impl fmt::Display for TemporalNoPoint {
+/// One of each variant, for the catalog check.
+pub(crate) fn samples() -> [TemporalError; 2] {
+    let field = "as_of_time";
+    [TemporalError::NoPoint, TemporalError::NotATime { field }]
+}
+
+impl fmt::Display for TemporalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         coded_diagnostic::display(self, f)
     }
 }
 
-impl Diagnostic for TemporalNoPoint {
+impl Diagnostic for TemporalError {
     fn code(&self) -> &str {
-        code!("temporal-query-no-point")
+        match self {
+            TemporalError::NoPoint => code!("temporal-query-no-point"),
+            TemporalError::NotATime { .. } => code!("temporal-query-not-a-time"),
+        }
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
-        Vec::new()
+        match self {
+            TemporalError::NoPoint => Vec::new(),
+            TemporalError::NotATime { field } => vec![("field", (*field).into())],
+        }
     }
 }
 
-impl From<TemporalNoPoint> for Status {
-    fn from(error: TemporalNoPoint) -> Status {
-        to_status(&CodedError::new(Code::InvalidArgument, error.code(), []))
+impl From<TemporalError> for Status {
+    fn from(error: TemporalError) -> Status {
+        let field = match error {
+            TemporalError::NoPoint => None,
+            TemporalError::NotATime { field } => Some(("field".to_string(), field.to_string())),
+        };
+        to_status(&CodedError::new(Code::InvalidArgument, error.code(), field))
     }
 }
 
 /// The wire query as the reads engine's: which pages of the stream. An
 /// unset selection is every page. One from a time is UNIMPLEMENTED, and one as
-/// of no point INVALID_ARGUMENT ([`TemporalNoPoint`]), never answered whole.
+/// of no point, or of none that exists, INVALID_ARGUMENT ([`TemporalError`]),
+/// never answered whole or as of another.
 fn read_query(query: Query) -> Result<ReadQuery, Status> {
     let select = match query.selection {
         None => Select::All,
@@ -74,8 +97,12 @@ fn read_query(query: Query) -> Result<ReadQuery, Status> {
             Some(PointInTime::AsOfSequence(sequence)) => {
                 Select::AsOfSequence(plain(Some(sequence)))
             }
-            Some(PointInTime::AsOfTime(time)) => Select::AsOfTime(time.nearest()),
-            None => return Err(TemporalNoPoint.into()),
+            Some(PointInTime::AsOfTime(time)) => {
+                let field = "as_of_time";
+                let time = time.time().ok_or(TemporalError::NotATime { field })?;
+                Select::AsOfTime(time)
+            }
+            None => return Err(TemporalError::NoPoint.into()),
         },
         Some(query::Selection::FromTime(_)) => return Err(unimplemented("get_events_from_time")),
     };

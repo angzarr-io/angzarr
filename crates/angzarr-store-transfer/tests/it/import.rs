@@ -18,6 +18,8 @@ use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
 };
 use prost::Message;
+use prost_types::field_descriptor_proto::{Label, Type};
+use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet};
 use serde_json::{json, Value};
 
 fn uuid(n: u8) -> Uuid {
@@ -28,8 +30,33 @@ fn stream() -> StreamRef<'static> {
     StreamRef::main("tasks", uuid(1))
 }
 
+/// The pool of an application that has angzarr's own types and Protobuf's
+/// `Duration`, which none of those uses.
 fn pool() -> DescriptorPool {
-    descriptor_pool(&[]).unwrap()
+    let field = |name: &str, number, kind: Type| FieldDescriptorProto {
+        name: Some(name.to_string()),
+        number: Some(number),
+        label: Some(Label::Optional.into()),
+        r#type: Some(kind.into()),
+        ..Default::default()
+    };
+    let duration = DescriptorProto {
+        name: Some("Duration".to_string()),
+        field: vec![
+            field("seconds", 1, Type::Int64),
+            field("nanos", 2, Type::Int32),
+        ],
+        ..Default::default()
+    };
+    let file = FileDescriptorProto {
+        name: Some("google/protobuf/duration.proto".to_string()),
+        package: Some("google.protobuf".to_string()),
+        message_type: vec![duration],
+        syntax: Some("proto3".to_string()),
+        ..Default::default()
+    };
+    let set = FileDescriptorSet { file: vec![file] };
+    descriptor_pool(&[&set.encode_to_vec()]).unwrap()
 }
 
 /// A payload the pool resolves: angzarr's own `FactOrigin`, standing in
@@ -742,6 +769,61 @@ async fn an_undecodable_payload_in_a_list_or_a_packed_message_crosses_raw() {
     import(&target, &pool(), original.as_slice()).await.unwrap();
     let read = target.read(stream(), 0, None).await.unwrap().pages;
     assert_eq!(read, pages);
+    assert_eq!(exported(&target).await, original);
+}
+
+/// `message` packed as `name`'s.
+fn packed(name: &str, message: &impl Message) -> Any {
+    Any {
+        type_url: format!("/{name}"),
+        value: message.encode_to_vec().into(),
+    }
+}
+
+/// WHY: jiff holds instants before the year 0001 and durations past 10,000
+/// years, and business logic writes `Timestamp::MIN` for "never" and
+/// `SignedDuration::MAX` for "no limit". Protobuf's JSON has no form for either,
+/// and one such event would keep the whole store from being exported: it is
+/// written raw, as one that does not decode is, and lands byte for byte. The
+/// innermost payload that holds the time is the raw one; what packs it, and its
+/// neighbours, are written as JSON as ever.
+#[tokio::test]
+async fn a_time_that_json_has_no_form_for_crosses_raw_byte_for_byte() {
+    let never = prost_types::Timestamp::of(Timestamp::MIN);
+    let unlimited = prost_types::Duration::of(SignedDuration::MAX);
+    let instant = packed("google.protobuf.Timestamp", &never);
+    let duration = packed("google.protobuf.Duration", &unlimited);
+    // The instant is a field of what the event packs, not a payload itself.
+    let mut held = page(7);
+    held.meta.as_mut().expect("a meta").recorded_at = Some(never);
+    let field = packed("io.angzarr.v1.EventPage", &held);
+    let packing = packed("io.angzarr.v1.EventPage", &page_with(8, instant.clone()));
+    let sound = packed(
+        "google.protobuf.Timestamp",
+        &prost_types::Timestamp::of(Timestamp::constant(1, 0)),
+    );
+    let events = [instant.clone(), duration, field, packing, sound];
+    let pages: Vec<EventPage> = (0..).zip(events).map(|(n, e)| page_with(n, e)).collect();
+    let source = MemoryStore::new();
+    let write = Write::append("projector", stream(), 0, &pages);
+    source.write(write).await.unwrap();
+
+    let original = exported(&source).await;
+    let records = lines(&original);
+    let written: Vec<&Value> = (records.iter())
+        .filter_map(|r| r.get("page").map(|p| &p["page"]["event"]))
+        .collect();
+    for (n, event) in written.iter().take(3).enumerate() {
+        assert!(event["@undecodable"].is_string(), "{n}: {event}");
+    }
+    assert_eq!(written[3]["sequence"], json!({"sequence": "8"}));
+    assert_eq!(&written[3]["event"], written[0], "raw where it sits");
+    assert_eq!(written[4]["value"], json!("1970-01-01T00:00:01Z"));
+
+    let target = MemoryStore::new();
+    import(&target, &pool(), original.as_slice()).await.unwrap();
+    let read = target.read(stream(), 0, None).await.unwrap().pages;
+    assert_eq!(read, pages, "each event, its type and bytes");
     assert_eq!(exported(&target).await, original);
 }
 

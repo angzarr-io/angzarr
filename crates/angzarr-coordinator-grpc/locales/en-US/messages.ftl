@@ -10,6 +10,7 @@ authorization-not-text = the authorization header is not text
 authorization-not-bearer = the authorization header is not a bearer credential
 authorization-empty = the bearer credential is empty
 temporal-query-no-point = the query is as of a point in time and names no point: neither a time nor a sequence
+temporal-query-not-a-time = the query is as of a time that is none, or past the last that can be held, 9999-12-30T22:00Z: its { $field }
 listen-socket-in-use = another process is listening on { $path }
 listen-not-a-socket = { $path } exists and is not a socket
 listen-directory-not-private = the directory of the socket, { $path }, is not a directory we own with mode 0700

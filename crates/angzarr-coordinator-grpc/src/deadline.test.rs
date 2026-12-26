@@ -189,6 +189,19 @@ async fn a_calls_deadline_is_kept_on_the_hosts_time() {
     assert_eq!(passed_at(&response), arrived + LONG);
 }
 
+/// Why: a request timeout past the last instant there is is a deadline like any
+/// other, kept, and its answer names that instant.
+#[tokio::test]
+async fn a_deadline_past_the_last_instant_falls_there() {
+    let time = std::sync::Arc::new(Leaps::default());
+    let service = Deadline::new(Hung, Some(Duration::MAX), time.clone());
+    let last = angzarr_ports::Timestamp::MAX;
+    let fell = passed_at(&answer(service, call(None)).await);
+    let since = fell.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    assert_eq!(angzarr_ports::Timestamp::UNIX_EPOCH + since, last);
+    assert_eq!(*time.slept.lock().unwrap(), [Duration::MAX]);
+}
+
 /// The host's time whose clock is set an hour forward after each reading,
 /// while none passes; each sleep is noted, and over at once.
 #[derive(Default)]
