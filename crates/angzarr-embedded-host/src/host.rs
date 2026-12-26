@@ -963,9 +963,7 @@ async fn watched(
 /// §2; decision 14.80: there is no handshake line): a `Check` of its
 /// readiness sent on the socket the host chose, `socket`, until it
 /// answers SERVING (for a sidecar, `ready_at_any`, until it answers at
-/// all), within the start limit, as the clock tells it a check interval at
-/// a time (and every `start_poll_ms` meanwhile, so a child is ready as soon
-/// as it serves). Refused ([`HostError::NotServing`]) when the limit passes
+/// all), every `start_poll_ms` and within the start limit, both on the clock. Refused ([`HostError::NotServing`]) when the limit passes
 /// first, or `child` exits first: `status` the last status a check
 /// answered, `none` for none; and at once when its health answers the name
 /// NOT_FOUND or UNIMPLEMENTED, `status` that code's name: a child that
@@ -980,7 +978,6 @@ async fn ready(
     ready_at_any: bool,
 ) -> Result<(tonic::transport::Channel, ServingStatus), HostError> {
     let limit = Duration::from_millis(supervision.handshake_timeout_ms);
-    let interval = Duration::from_millis(supervision.health_check_interval_ms.get());
     let deadline = Duration::from_millis(supervision.health_check_deadline_ms.get());
     let start_poll = Duration::from_millis(supervision.start_poll_ms.get());
     let started = clock.now();
@@ -1022,11 +1019,10 @@ async fn ready(
         if waited >= limit {
             return Err(not_serving(seen.map(|s| s.as_str_name())));
         }
-        let pause = interval.min(limit - waited);
+        let pause = start_poll.min(limit - waited);
         tokio::select! {
             _ = child.wait() => return Err(not_serving(seen.map(|s| s.as_str_name()))),
             _ = clock.sleep(pause) => {}
-            _ = tokio::time::sleep(start_poll) => {}
         }
     }
 }
@@ -1436,7 +1432,7 @@ impl Supervisor {
             return;
         }
         let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
-        let Ok(descriptor) = describe(channel, call_timeout).await else {
+        let Ok(descriptor) = describe(channel, call_timeout, &*self.time).await else {
             return;
         };
         let mut registered = self.link.registered();
@@ -1564,7 +1560,7 @@ impl Supervisor {
                 let descriptor = pb::ComponentDescriptor::default();
                 return Ok((channel, descriptor, watch));
             }
-            let descriptor = describe(&channel, call_timeout)
+            let descriptor = describe(&channel, call_timeout, &*self.time)
                 .await
                 .map_err(|status| described_not(&self.aggregate, &status))?;
             check_kind(&self.aggregate, self.kind, &descriptor)?;
@@ -1628,17 +1624,21 @@ pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostErro
     }
 }
 
-/// The child on `channel`'s answer to `Describe`, within `call_timeout`.
+/// The child on `channel`'s answer to `Describe`, within `call_timeout` on
+/// `time`, the host's: past it, DEADLINE_EXCEEDED, and the call is cancelled.
+/// It carries no `grpc-timeout`, which tonic would time on a timer of its own.
 pub(crate) async fn describe(
     channel: &tonic::transport::Channel,
     call_timeout: Duration,
+    time: &dyn Time,
 ) -> Result<pb::ComponentDescriptor, tonic::Status> {
-    let mut describe = tonic::Request::new(angzarr_proto_component::v1::DescribeRequest::default());
-    describe.set_timeout(call_timeout);
-    let described = ComponentServiceClient::new(channel.clone())
-        .describe(describe)
-        .await?;
-    Ok(described.into_inner())
+    let mut client = ComponentServiceClient::new(channel.clone());
+    let asked = angzarr_proto_component::v1::DescribeRequest::default();
+    tokio::select! {
+        biased;
+        described = client.describe(asked) => Ok(described?.into_inner()),
+        () = time.sleep(call_timeout) => Err(tonic::Status::deadline_exceeded("")),
+    }
 }
 
 /// How the stop of the child of `component` ended at its last step, its

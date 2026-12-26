@@ -8,6 +8,9 @@
 //! has reached its end, counted from when the sleep was made; what the clock
 //! reads can be set besides ([`ManualClock::set_ahead`]), as an operator or
 //! NTP sets a computer's, which ends no sleep.
+//! A starting child takes a real process's time, so the pause between two
+//! looks at one ([`START_POLL`]) passes by itself, and moves the clock by
+//! nothing.
 //! [`ManualClock::advance`] moves the clock on, but only once something
 //! sleeps past now, so a test that advances is never ahead of the
 //! supervisor it drives. Its draw is the one it was made with.
@@ -19,6 +22,10 @@ use std::time::Duration;
 /// the test: a safety net for a supervisor that never sleeps again, never
 /// the way a test passes.
 const SAFETY_NET: Duration = Duration::from_secs(20);
+
+/// The pause between two looks at a starting child that no test sets
+/// ([`Supervision::start_poll_ms`](crate::config::Supervision)).
+const START_POLL: Duration = Duration::from_millis(20);
 
 pub(crate) struct ManualClock {
     now: tokio::sync::watch::Sender<Duration>,
@@ -74,11 +81,23 @@ impl ManualClock {
 
     /// Moves the clock `by` on, once something sleeps past now.
     pub(crate) fn advance(&self, by: Duration) {
+        self.advance_past(by, Duration::MAX);
+    }
+
+    /// [`ManualClock::advance`], once there is a sleep that it ends: where
+    /// something else sleeps longer, a call that waits out its timeout.
+    pub(crate) fn advance_ending(&self, by: Duration) {
+        self.advance_past(by, self.elapsed() + by);
+    }
+
+    /// Moves the clock `by` on, once something sleeps past now and to `last`
+    /// at most.
+    fn advance_past(&self, by: Duration, last: Duration) {
         let now = self.elapsed();
         let (sleepers, waited) = self
             .slept
             .wait_timeout_while(self.lock(), SAFETY_NET, |sleepers| {
-                !sleepers.iter().any(|(_, end)| *end > now)
+                !sleepers.iter().any(|(_, end)| *end > now && *end <= last)
             })
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(
@@ -107,7 +126,12 @@ impl angzarr_embedded::Time for ManualClock {
     /// Ends once the clock has moved `after` on from now, when it is made.
     fn sleep(&self, after: Duration) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
         let end = self.elapsed().saturating_add(after);
-        Box::pin(self.until(end))
+        Box::pin(async move {
+            tokio::select! {
+                () = self.until(end) => {}
+                () = tokio::time::sleep(START_POLL), if after == START_POLL => {}
+            }
+        })
     }
 
     fn now(&self) -> angzarr_embedded::UnixTime {

@@ -219,7 +219,7 @@ pub async fn probe(
     let call_timeout = Duration::from_millis(supervision.call_timeout_ms);
     let handled = match component.kind {
         ComponentKindConfig::Upcaster => {
-            let described = sidecar_described(&component.name, &up, call_timeout).await;
+            let described = sidecar_described(&component.name, &up, (call_timeout, &*time)).await;
             let refused = described.is_err();
             ran(Step::Describe, described);
             if refused {
@@ -274,10 +274,14 @@ fn not_run_after(mut steps: Vec<(Step, Outcome)>) -> Probed {
     Probed { steps }
 }
 
-/// The upcaster sidecar `up`, `component`, described within
-/// `call_timeout`: its descriptor the upcaster arm.
-async fn sidecar_described(component: &str, up: &Up, call_timeout: Duration) -> Result<(), Report> {
-    let descriptor = crate::host::describe(&up.channel, call_timeout)
+/// The upcaster sidecar `up`, `component`, described within the call
+/// timeout, on the host's time given with it: its descriptor the upcaster arm.
+async fn sidecar_described(
+    component: &str,
+    up: &Up,
+    (call_timeout, time): (Duration, &dyn Time),
+) -> Result<(), Report> {
+    let descriptor = crate::host::describe(&up.channel, call_timeout, time)
         .await
         .map_err(|status| Report::of(&crate::host::described_not(component, &status)))?;
     crate::host::check_kind(component, ComponentKindConfig::Upcaster, &descriptor)

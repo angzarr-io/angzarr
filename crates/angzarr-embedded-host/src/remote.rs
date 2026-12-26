@@ -81,7 +81,7 @@ struct Remote {
     descriptor: pb::ComponentDescriptor,
     link: Arc<Link>,
     call_timeout: Duration,
-    /// What a call's own deadline is waited out on.
+    /// What the call timeout and a call's own deadline are waited out on.
     time: Arc<dyn Time>,
 }
 
@@ -145,10 +145,9 @@ impl Remote {
     }
 
     /// `call` on the current child's channel, awaited on the caller's
-    /// runtime until it answers or the call timeout passes (retryable,
-    /// [`causes::TIMEOUT`]). No thread is blocked: the caller's task yields
-    /// while the call is out. The caller is on a tokio runtime with its
-    /// timer enabled.
+    /// runtime until it answers or the call timeout passes on the host's
+    /// time (retryable, [`causes::TIMEOUT`]). No thread is blocked: the
+    /// caller's task yields while the call is out.
     async fn call<T, Fut>(
         &self,
         call: impl FnOnce(String, Channel, Arc<dyn Time>) -> Fut,
@@ -165,9 +164,10 @@ impl Remote {
             .clone();
         let channel = channel.map_err(|cause| unavailable(name, cause))?;
         let asked = call(name.clone(), channel, Arc::clone(&self.time));
-        match tokio::time::timeout(self.call_timeout, asked).await {
-            Ok(answer) => answer,
-            Err(_elapsed) => Err(unavailable(name, causes::TIMEOUT)),
+        tokio::select! {
+            biased;
+            answer = asked => answer,
+            () = self.time.sleep(self.call_timeout) => Err(unavailable(name, causes::TIMEOUT)),
         }
     }
 }

@@ -1673,9 +1673,9 @@ impl OnTheClock {
     /// One check: the interval passes, and, for a child that does not
     /// `answer`, the check's deadline; the verdict on what it found.
     fn check(&self, answer: bool) -> crate::vitals::Verdict {
-        self.clock.advance(INTERVAL);
+        self.clock.advance_ending(INTERVAL);
         if !answer {
-            self.clock.advance(DEADLINE);
+            self.clock.advance_ending(DEADLINE);
         }
         self.verdict()
     }
