@@ -16,20 +16,24 @@
 //!
 //! **At a stop** what is pending is handed out for as long as the host allows
 //! ([`EventHandlers::shutdown`]). What is left keeps its position, and is
-//! handed when its stream is next heard of.
+//! handed when its stream is next heard of. Who waits for a handler then is
+//! answered that it is stopped, as its steps are cut off.
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey};
-use angzarr_bus::StopHandle;
+use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Purge, Spawn, Store, Time,
 };
+use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
+use futures_util::future::Shared;
+use futures_util::FutureExt as _;
 
 use super::event_handler::{Answered, EventHandler, Telling};
 use super::handle::Kernel;
@@ -42,12 +46,13 @@ pub(crate) const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
     None => NonZeroUsize::MIN,
 };
 
-/// What a hub answers of a stream it was asked for; none, it was stopped.
+/// What a hub answers of a stream it was asked for; none, it was not asked.
 pub(crate) type Asked = Option<BoxFuture<'static, Result<Called<Answered>, CodedError>>>;
 
 /// One event handler that runs on tasks of its own, as the kernel reaches it.
 pub(crate) trait Runs: MaybeSend + MaybeSync {
-    /// [`Hub::call`].
+    /// [`Hub::call`]; answered `ANGZARR_REASON_COMPONENT_STOPPED` once it is
+    /// [`cut`](Self::cut), whatever its logic does then.
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked;
 
     /// [`Hub::backfill`].
@@ -56,24 +61,43 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
 
-    /// [`Hub::cut`]; none, it was stopped.
-    fn cut(&self) -> Option<StopHandle>;
+    /// [`Hub::cut`], fired. Again, it does nothing.
+    fn cut(&self);
 
-    /// [`Hub::stop`]; nothing, once it was stopped.
+    /// [`Hub::stop`]. Whoever asks waits for the one end, and finishes it where
+    /// another was dropped at it.
     fn stop(&self) -> BoxFuture<'static, ()>;
 }
 
-/// A handler's hub, until it is stopped.
+/// A handler's hub.
 struct Running<S: Store + Purge + 'static> {
-    hub: Mutex<Option<Hub<EventHandler<S>>>>,
+    name: String,
+    hub: Mutex<State<Hub<EventHandler<S>>>>,
+    cutting: StopHandle,
+    cut: Stop,
+}
+
+/// Where `H` is.
+enum State<H> {
+    Runs(H),
+    /// Its end, once it is stopped.
+    Ends(Shared<BoxFuture<'static, ()>>),
 }
 
 impl<S: Store + Purge + 'static> Running<S> {
     /// `asked` of the hub; `stopped`, once there is none. No future is made
     /// under the lock that borrows the hub.
     fn hub<T>(&self, asked: impl FnOnce(&Hub<EventHandler<S>>) -> T, stopped: T) -> T {
-        let hub = self.hub.lock().unwrap_or_else(PoisonError::into_inner);
-        hub.as_ref().map_or(stopped, asked)
+        match &*self.hub.lock().unwrap_or_else(PoisonError::into_inner) {
+            State::Runs(hub) => asked(hub),
+            State::Ends(_) => stopped,
+        }
+    }
+
+    /// What whoever waits for it is told once it is cut.
+    fn stopped(&self) -> CodedError {
+        let component = (reason_args::COMPONENT.to_string(), self.name.clone());
+        CodedError::spec(AngzarrReason::ComponentStopped, [component])
     }
 }
 
@@ -84,7 +108,13 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
 
 impl<S: Store + Purge + 'static> Runs for Running<S> {
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
-        self.hub(|hub| Some(hub.call(stream, head, deadline)), None)
+        let stopped = Err(self.stopped());
+        let called = match self.hub(|hub| Some(hub.call(stream, head, deadline)), None) {
+            Some(called) => called,
+            None => return Some(now(stopped)),
+        };
+        let cut = self.cut.fired().map(|()| stopped);
+        Some(Box::pin(first(called, Box::pin(cut))))
     }
 
     fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked {
@@ -95,16 +125,25 @@ impl<S: Store + Purge + 'static> Runs for Running<S> {
         self.hub(|hub| Box::pin(hub.quiet()), now(0))
     }
 
-    fn cut(&self) -> Option<StopHandle> {
-        self.hub(|hub| Some(hub.cut()), None)
+    fn cut(&self) {
+        // The hub's answers first: they say more.
+        if let Some(steps) = self.hub(|hub| Some(hub.cut()), None) {
+            steps.fire();
+        }
+        self.cutting.fire();
     }
 
     fn stop(&self) -> BoxFuture<'static, ()> {
-        let mut hub = self.hub.lock().unwrap_or_else(PoisonError::into_inner);
-        match hub.take() {
-            Some(hub) => Box::pin(hub.stop()),
-            None => now(()),
-        }
+        let mut state = self.hub.lock().unwrap_or_else(PoisonError::into_inner);
+        let ends = match std::mem::replace(&mut *state, State::Ends(now(()).shared())) {
+            State::Runs(hub) => {
+                let ends: BoxFuture<'static, ()> = Box::pin(hub.stop());
+                ends.shared()
+            }
+            State::Ends(ends) => ends,
+        };
+        *state = State::Ends(ends.clone());
+        Box::pin(ends)
     }
 }
 
@@ -219,8 +258,13 @@ impl EventHandlers {
                 retry: on.retry,
             };
             let hub = event_hub::start(&name, parts, on.spawn, Arc::clone(&time));
-            let hub = Mutex::new(Some(hub));
-            let runs: Arc<dyn Runs> = Arc::new(Running { hub });
+            let (cutting, cut) = angzarr_bus::stop();
+            let runs: Arc<dyn Runs> = Arc::new(Running {
+                name: name.clone(),
+                hub: Mutex::new(State::Runs(hub)),
+                cutting,
+                cut,
+            });
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));
         }
@@ -257,31 +301,33 @@ impl EventHandlers {
     /// Stop. What is pending is handed out, and what that leads to, for no
     /// longer than `within`; then the steps still running are cut off, which a
     /// step handed again makes good, its messages under the same ids. Nothing
-    /// more is begun where `within` is zero.
+    /// more is begun where `within` is zero. A step whose logic blocks its thread
+    /// is cut off once that comes back.
+    ///
+    /// Dropped before its end, it is finished by the next; two at once end
+    /// together.
     pub async fn shutdown(&self, within: Duration) {
         if !within.is_zero() {
             first(Box::pin(self.quiet()), self.time.sleep(within)).await;
         }
         // Whatever ended the wait, what runs now had its time.
-        let running = {
-            let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::take(&mut *running)
-        };
-        let steps = running.iter().filter_map(|(_, runs)| runs.cut());
-        steps.for_each(|steps| steps.fire());
+        let running = self.running();
+        running.iter().for_each(|(_, runs)| runs.cut());
         for (_, runs) in running {
             runs.stop().await;
         }
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.clear();
     }
 }
 
 /// Wait for whichever of the two is first.
-async fn first(mut one: BoxFuture<'_, ()>, mut other: BoxFuture<'_, ()>) {
+async fn first<T>(mut one: BoxFuture<'_, T>, mut other: BoxFuture<'_, T>) -> T {
     std::future::poll_fn(|cx| match one.as_mut().poll(cx) {
-        std::task::Poll::Ready(()) => std::task::Poll::Ready(()),
         std::task::Poll::Pending => other.as_mut().poll(cx),
+        ended => ended,
     })
-    .await;
+    .await
 }
 
 #[cfg(test)]

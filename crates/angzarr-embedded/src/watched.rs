@@ -8,7 +8,8 @@
 //! - **At the limit**, or when whoever asked leaves, nobody waits any more, and
 //!   what the call answers goes nowhere.
 //! - **A call that only waits** (its future is not being polled) is ended there
-//!   and then, and nothing is left of it.
+//!   and then, and nothing is left of it. One that panics as it is ended has
+//!   crashed.
 //! - **A call that blocks its thread** runs on. The runtime remembers it
 //!   ([`RuntimeMemory`](crate::RuntimeMemory)) for as long as it does, and the
 //!   same component is not asked about the same stream meanwhile
@@ -36,7 +37,7 @@ use futures_channel::oneshot;
 use super::error::{cover_text, KernelError};
 use super::failures::RuntimeMemory;
 use super::handle::Kernel;
-use super::route::guarded;
+use super::route::{crashes, guarded};
 
 /// The `cause` of `ANGZARR_REASON_HANDLER_UNAVAILABLE` for a call that ran past
 /// its limit.
@@ -120,6 +121,12 @@ impl Watch<'_> {
     }
 }
 
+/// `component` had not answered about `stream` when whoever asked it stopped
+/// waiting.
+pub(crate) fn late(component: &str, stream: &Cover) -> CodedError {
+    unanswered(component, stream, PAST_LIMIT)
+}
+
 fn unanswered(component: &str, stream: &Cover, cause: &str) -> CodedError {
     let args = [
         (reason_args::STREAM, cover_text(stream)),
@@ -152,20 +159,22 @@ where
     let work: Arc<Work<T>> = Arc::new(Mutex::new(Some(Box::pin(guarded(call)))));
     let (answer, answered) = oneshot::channel();
     let running = Arc::new(());
-    let asked = Asked {
+    let mut asked = Asked {
         watch,
         stream,
+        left: false,
         running: Arc::downgrade(&running),
         work: Arc::clone(&work),
     };
     watch.spawn.spawn(Box::pin(ran(work, answer, running)));
     let ended = first(answered, limit).await;
-    drop(asked);
+    let crashed = asked.leaves();
     match ended {
         Some(Ok(answered)) => answered,
         // The host's executor dropped the call: it goes on no more.
         Some(Err(oneshot::Canceled)) => Err(CodedError::panicked()),
-        None => Err(unanswered(watch.component, stream, PAST_LIMIT)),
+        None if crashed => Err(CodedError::panicked()),
+        None => Err(late(watch.component, stream)),
     }
 }
 
@@ -231,12 +240,18 @@ async fn ran<T>(
 struct Asked<'a, T> {
     watch: Watch<'a>,
     stream: &'a Cover,
+    left: bool,
     running: Weak<()>,
     work: Arc<Work<T>>,
 }
 
-impl<T> Drop for Asked<'_, T> {
-    fn drop(&mut self) {
+impl<T> Asked<'_, T> {
+    /// Nobody waits any more: a call that only waits is ended. Whether it
+    /// crashed at that.
+    fn leaves(&mut self) -> bool {
+        if std::mem::replace(&mut self.left, true) {
+            return false;
+        }
         let ended = match self.work.try_lock() {
             Ok(mut work) => work.take(),
             Err(TryLockError::Poisoned(work)) => work.into_inner().take(),
@@ -248,7 +263,14 @@ impl<T> Drop for Asked<'_, T> {
                 None
             }
         };
-        drop(ended);
+        crashes(ended)
+    }
+}
+
+impl<T> Drop for Asked<'_, T> {
+    fn drop(&mut self) {
+        // Whoever left is told of nothing.
+        let _crashed = self.leaves();
     }
 }
 

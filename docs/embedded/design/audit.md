@@ -879,16 +879,13 @@ runs three ways:
   `Registry::projector` for a generated one), by its descriptor, as every
   [event handler](#event-handlers): after a commit it is handed its stream's
   events from its position on, and no call waits for it.
-- **Named by a call** (`handle_sync`): it is handed the call's events by the
-  call itself, from its position, the events between read from the store
-  first, and its position moves past them, so its own tasks do not hand them
-  again. Its failure, or a position the store cannot read, fails the call and
-  moves no position. Of the named projectors' failures, a store failure is
-  the call's answer whatever failed before it, else the first (owner's ruling
-  "store wins everywhere", 2026-12-12). The decision stands: the call is
-  answered `ANGZARR_REASON_SYNC_HANDLER_FAILED` (sync_modes.feature,
-  C-0677); no mode waits for reactions. One that is suspended on the stream
-  fails no call: that is its own result, beside the others' (C-1458).
+- **Named by a call** (`handle_sync`): it is asked for a turn of the stream, on
+  its own tasks, from its position on, and the call waits for it. A command that
+  is recorded is accepted. What each named projector made of its events is that
+  projector's own result, beside the others' (sync_modes.feature, C-0677,
+  C-1458): `ANGZARR_REASON_SYNC_HANDLER_FAILED` where it failed, was too slow, is
+  suspended or does not run, or where the store cannot say what it has handled.
+  Its position moves as it does for any event.
 - **Caught up**, when an operator asks (`Kernel::catch_up`): one stream, or
   every stream it is behind on, each from where the projector is on it. The
   running handler is asked for a turn of the stream, so what a commit hands

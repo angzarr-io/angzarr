@@ -625,9 +625,6 @@ async fn a_failure_on_a_streams_delete_does_not_count() {
 async fn a_caller_is_told_at_once_of_a_suspended_projector_beside_the_others_results() {
     let (summary, audit) = (Summary::broken(), Summary::taking(|_, _| Ok(())));
     let mut registry = registry();
-    // Registered first, it is asked first: while a call waits for one projector
-    // the commit's own notice may hand another the event, whose answer is then
-    // not kept (C-1531, not built).
     (registry.handler_projector(&["account"], Audit(audit.clone()))).unwrap();
     let shop = Shop::open(with(registry, &summary), Some(1));
     shop.world.open(1).await;

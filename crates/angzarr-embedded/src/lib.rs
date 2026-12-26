@@ -284,7 +284,7 @@ pub use store::{
 pub use stream::execute::Executed;
 pub use stream::{Envelope, Stream};
 pub use suspension::resume_unopened;
-pub use sync::{DeadlinePassed, HandledSync, DEFAULT_SYNC_DEADLINE};
+pub use sync::{HandledSync, DEFAULT_SYNC_DEADLINE};
 pub use upcast::{UpcastFn, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
 pub use wedge::{
@@ -392,9 +392,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }));
     samples.push(Box::new(WriterWedged {
         store: "tenants".to_string(),
-    }));
-    samples.push(Box::new(DeadlinePassed {
-        deadline: std::time::Duration::from_millis(250),
     }));
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
@@ -515,17 +512,10 @@ fn kernel_samples() -> Vec<KernelError> {
             aggregate: sample_aggregate(),
             projector: "balances".to_string(),
         },
-        KernelError::SyncProjectionFailed {
-            stream: Box::new(sample_stream()),
-            projector: "balances".to_string(),
-            cause: Report::of(&DeadlinePassed {
-                deadline: std::time::Duration::from_secs(30),
-            }),
-        },
         KernelError::PositionUnanswered {
             ingester: "payments".to_string(),
-            cause: Report::of(&DeadlinePassed {
-                deadline: std::time::Duration::from_secs(30),
+            cause: Report::of(&PayloadError::UnknownType {
+                type_url: "/toy.v9.Bonus".to_string(),
             }),
         },
     ]

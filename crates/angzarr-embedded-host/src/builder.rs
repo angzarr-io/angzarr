@@ -12,7 +12,7 @@ use angzarr_embedded::{
     Backoff, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings, SnapshotPolicy, Spawn,
     StateCache, WriteWatches,
 };
-use angzarr_proto::v1::RuntimeCondition;
+use angzarr_proto::v1::{ComponentKind, RuntimeCondition};
 use coded_diagnostic::Report;
 
 use crate::app::App;
@@ -56,6 +56,8 @@ pub struct AppBuilder<R: Stores> {
     /// The components that have a limit of their own
     /// ([`AppBuilder::component_within`]).
     pub(crate) components_within: BTreeMap<String, Option<Duration>>,
+    /// Where what is recorded is published ([`AppBuilder::publish_to`]).
+    pub(crate) publish: Option<Arc<dyn Publishes>>,
     /// How many calls each aggregate has room for
     /// ([`AppBuilder::calls_at_once`]).
     pub(crate) room: NonZeroUsize,
@@ -118,9 +120,10 @@ impl<R: Stores> AppBuilder<R> {
     /// Where each step's committed events are published, right after its
     /// write lands ([`Settings::publish_to`]: a publish that fails retried
     /// as the kernel retries, then reported): a broker, say.
-    /// Nowhere until given.
+    /// Nowhere until given. One that a stop's time does not suffice for is given
+    /// up on ([`App::shutdown`]).
     pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {
-        self.settings = self.settings.publish_to(publish);
+        self.publish = Some(publish);
         self
     }
 
@@ -147,7 +150,8 @@ impl<R: Stores> AppBuilder<R> {
 
     /// [`AppBuilder::logic_within`] of one `component` alone, by the name it is
     /// registered as; of a coordinator elsewhere, by its aggregate's. A name that
-    /// neither is refused at start ([`Misconfigured::UnknownComponent`]).
+    /// neither is refused at start ([`Misconfigured::UnknownComponent`]), and so
+    /// is an ingester's: its reads have no limit.
     pub fn component_within(
         mut self,
         component: impl Into<String>,
@@ -267,6 +271,10 @@ impl<R: Stores> AppBuilder<R> {
             spawn: Arc::clone(&spawn),
             may_block: self.may_block,
         }));
+        let door = Door::new(self.room, self.publish.is_some());
+        if let Some(publisher) = self.publish {
+            settings = settings.publish_to(door.hurried(publisher));
+        }
         for launched in self.host.names() {
             settings = settings.component_within(launched, None);
         }
@@ -289,7 +297,7 @@ impl<R: Stores> AppBuilder<R> {
             stores: self.stores,
             exposure: self.exposure,
             opened: Mutex::new(Vec::new()),
-            door: Door::new(self.room),
+            door,
             stopping: Default::default(),
         };
         let admitted = match unknown {
@@ -313,11 +321,13 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// The first component given a limit that the application neither runs nor
-    /// reaches.
+    /// reaches, or whose calls have none.
     fn unknown_component(&self) -> Option<String> {
         let registry = self.settings.registry();
         let known = |name: &&String| {
-            registry.kind_of(name).is_some() || registry.catalog().remotes().any(|one| one == *name)
+            let kind = registry.kind_of(name);
+            kind.is_some_and(|kind| kind != ComponentKind::Ingester)
+                || registry.catalog().remotes().any(|one| one == *name)
         };
         let mut limited = self.components_within.keys();
         limited.find(|name| !known(name)).cloned()

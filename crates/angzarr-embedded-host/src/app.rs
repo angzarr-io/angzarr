@@ -84,7 +84,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -109,10 +109,9 @@ use angzarr_proto_transport_distributed::v1::{
     DeleteStreamResponse, ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest,
 };
 use angzarr_store_sqlite::SqliteStore;
-use tokio::sync::OnceCell;
 
 pub use crate::builder::AppBuilder;
-use crate::door::{AtDoor, Call, Door};
+use crate::door::{AtDoor, Call, CutOff, Door};
 use crate::host::{ChildExit, Host};
 use crate::open::{Open, Opening, Slot};
 use crate::spawn::{off_worker, OffWorker};
@@ -187,6 +186,7 @@ impl<R: Stores> App<R> {
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
             components_within: BTreeMap::new(),
+            publish: None,
             room: crate::door::ROOM,
         }
     }
@@ -229,7 +229,8 @@ impl<R: Stores> App<R> {
         }
         let slot = Arc::new(Slot {
             kernel: Kernel::of_store(&self.opening.settings, &self.stores.named(key)),
-            open: OnceCell::new(),
+            opening: Default::default(),
+            open: OnceLock::new(),
         });
         opened.push((key.clone(), Arc::clone(&slot)));
         slot
@@ -238,18 +239,40 @@ impl<R: Stores> App<R> {
     /// The store of `key`, open: by the first call that needs it, at start
     /// or lazily, as [`Stores::store`] opens it, and held until
     /// [`App::shutdown`]. An open refused is the call's failure, and the
-    /// next call opens again. None is opened once the application has stopped.
+    /// next call opens again. None is opened once the application has stopped:
+    /// nobody waits for one that is being opened then, and it is let go.
     pub(crate) async fn open_in(&self, key: &R::Key) -> Result<Arc<Open<R::Store>>, StoreError> {
         let slot = self.slot(key);
-        let opened = slot.open.get_or_try_init(|| async {
-            if self.door.is_cut() {
-                return Err(gone(&self.stores.named(key)));
-            }
-            let store = self.stores.store(key).await?;
-            let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
-            Ok(Arc::new(self.opening.open(&name, kernel, store)))
-        });
-        opened.await.map(Arc::clone)
+        if let Some(open) = slot.open.get() {
+            return Ok(Arc::clone(open));
+        }
+        tokio::select! {
+            biased;
+            () = self.door.cut() => Err(gone(&self.stores.named(key))),
+            opened = self.opened_in(key, &slot) => opened,
+        }
+    }
+
+    /// The store of `key` opened in `slot`, unless another call did.
+    async fn opened_in(
+        &self,
+        key: &R::Key,
+        slot: &Slot<R::Store>,
+    ) -> Result<Arc<Open<R::Store>>, StoreError> {
+        let _opening = slot.opening.lock().await;
+        if let Some(open) = slot.open.get() {
+            return Ok(Arc::clone(open));
+        }
+        let store = self.stores.store(key).await?;
+        let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
+        // Under the lock that a stop looks for the open ones under: it finds this
+        // one, or this one finds that it is late.
+        let _opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
+        if self.door.is_cut() {
+            return Err(gone(&name));
+        }
+        let open = (slot.open).get_or_init(|| Arc::new(self.opening.open(&name, kernel, store)));
+        Ok(Arc::clone(open))
     }
 
     /// The runtime's own conditions (decision 14.164; `health.md` §3),
@@ -272,14 +295,8 @@ impl<R: Stores> App<R> {
     /// event is handled, and every event that led to. One that waits on
     /// something away is waited for, so how long is the caller's to bound.
     pub async fn quiet(&self) {
-        let opened: Vec<_> = {
-            let opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
-            opened.iter().map(|(_, slot)| Arc::clone(slot)).collect()
-        };
-        for slot in opened {
-            if let Some(open) = slot.open.get() {
-                open.handlers.quiet().await;
-            }
+        for open in self.opened_by_now() {
+            open.handlers.quiet().await;
         }
     }
 
@@ -405,13 +422,13 @@ impl<R: Stores> App<R> {
 
     /// `call`, made from outside of the stream `cover` in the store of `key`,
     /// through the door ([`crate::door`]). What it was not made for, or was cut
-    /// off by, is a failure as `refused` has it, or `unopened`.
+    /// off by, is a failure as `refused` has it, or the store's as `stored` has.
     async fn passed<T, E, F>(
         &self,
         key: &R::Key,
         cover: Option<&Cover>,
         call: impl FnOnce(Arc<Open<R::Store>>, AtDoor<R::Store>) -> F,
-        (refused, unopened): (fn(CodedError) -> E, impl FnOnce(StoreError) -> E),
+        (refused, stored): (fn(CodedError) -> E, impl FnOnce(StoreError) -> E),
     ) -> Result<T, E>
     where
         T: Send + 'static,
@@ -422,7 +439,13 @@ impl<R: Stores> App<R> {
         let component = self.registry().catalog().component_name(aggregate);
         let component = component.unwrap_or_else(|| aggregate.to_string());
         let place = self.door.enter(component).map_err(refused)?;
-        let open = self.open_in(key).await.map_err(unopened)?;
+        let open = match self.open_in(key).await {
+            Ok(open) => open,
+            Err(_) if self.door.is_cut() => {
+                return Err(refused(place.stopped()));
+            }
+            Err(error) => return Err(stored(error)),
+        };
         let store = AtDoor {
             store: Arc::clone(&open.store),
             place: Arc::clone(&place),
@@ -433,7 +456,29 @@ impl<R: Stores> App<R> {
         });
         let call = Call::new(Arc::clone(&place), call(open, store), spawn);
         let answered = off_worker(self.may_block, call).await;
-        answered.unwrap_or_else(|| Err(refused(place.cut_off())))
+        answered.unwrap_or_else(|| {
+            Err(match place.cut_off() {
+                CutOff::Stopped(stopped) => refused(self.maybe_there(cover, stopped)),
+                CutOff::Unsure(error) => stored(error),
+            })
+        })
+    }
+
+    /// `stopped`, what a call that was cut off is told; but where the aggregate of
+    /// `cover` is elsewhere, that its coordinator has not answered: it may have
+    /// recorded the input.
+    fn maybe_there(&self, cover: Option<&Cover>, stopped: CodedError) -> CodedError {
+        let catalog = self.registry().catalog();
+        let Some(stream) =
+            cover.filter(|cover| (catalog.remotes()).any(|one| one == cover.aggregate))
+        else {
+            return stopped;
+        };
+        let unanswered = KernelError::HandlerUnavailable {
+            stream: Box::new(stream.clone()),
+            cause: stopped.key.clone(),
+        };
+        unanswered.as_coded().unwrap_or(stopped)
     }
 
     /// Handles one command book in the store of `key`, for any aggregate,
@@ -612,9 +657,15 @@ impl<R: Stores> App<R> {
     /// here on (`ANGZARR_REASON_COMPONENT_STOPPED`), and what is under way goes
     /// on: the calls, then the event handlers, handed what is pending and what it
     /// leads to. Once `within` is over (zero: at once) the rest is cut off. A
-    /// caller whose call is cut off is told so and may send the same again, and
-    /// what the handlers still owe on a stream they are handed with its next
-    /// event, or by a catch-up. Only a write that has begun is waited for.
+    /// caller whose call is cut off is told so and may send the same again. One
+    /// whose command is recorded is told that, and what is known of the handlers
+    /// it waited for. What the handlers still owe on a stream they are handed with
+    /// its next event, or by a catch-up. A store that is being opened is let go.
+    ///
+    /// Two things are waited for past `within`: a write that has begun, and a
+    /// handler whose logic blocks its thread, up to its limit
+    /// ([`AppBuilder::logic_within`]); one with no limit holds the stop for as long
+    /// as it blocks.
     ///
     /// Then the remote components' children ([`Host::shutdown`], each awaited),
     /// then the stores its [`Stores`] opened itself, closed and awaited
@@ -625,7 +676,8 @@ impl<R: Stores> App<R> {
     /// ended, and whether the stores closed.
     ///
     /// Whoever else holds the application, a caller that is served above all, holds
-    /// nothing up. Asked for twice, the second waits for the first.
+    /// nothing up. Asked for twice, the second waits for the first, and finishes
+    /// one that was dropped before its end.
     pub async fn shutdown(&self, within: Duration) -> Shutdown {
         let _first = self.stopping.lock().await;
         self.opening
@@ -638,7 +690,7 @@ impl<R: Stores> App<R> {
             true => within.saturating_sub(time.steady().saturating_sub(began)),
             false => Duration::ZERO,
         };
-        let opened = self.opened_by_now().await;
+        let opened = self.opened_by_now();
         // At once: what is left of `within` is the whole App's.
         let stopping = opened
             .iter()
@@ -650,18 +702,11 @@ impl<R: Stores> App<R> {
         Shutdown { children, stores }
     }
 
-    /// Every store that is open, one being opened awaited; none is opened after.
-    async fn opened_by_now(&self) -> Vec<Arc<Open<R::Store>>> {
-        let slots: Vec<_> = {
-            let opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
-            opened.iter().map(|(_, slot)| Arc::clone(slot)).collect()
-        };
-        let mut opened = Vec::with_capacity(slots.len());
-        for slot in slots {
-            let open = slot.open.get_or_try_init(|| async { Err(()) }).await;
-            opened.extend(open.map(Arc::clone));
-        }
-        opened
+    /// Every store that is open.
+    fn opened_by_now(&self) -> Vec<Arc<Open<R::Store>>> {
+        let slots = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
+        let open = slots.iter().filter_map(|(_, slot)| slot.open.get());
+        open.map(Arc::clone).collect()
     }
 }
 
@@ -837,6 +882,10 @@ mod handlers_tests;
 #[cfg(test)]
 #[path = "door.test.rs"]
 mod door_tests;
+
+#[cfg(test)]
+#[path = "stops.test.rs"]
+mod stops_tests;
 
 #[cfg(test)]
 #[path = "limits.test.rs"]

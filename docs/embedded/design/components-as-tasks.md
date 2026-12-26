@@ -55,20 +55,17 @@ angzarr code starts its own runtime.
      dead-letter sink for the call);
   2. runs `Run::origin` (dedupe, load, decide, write) on the caller's
      future;
-  3. runs `finish`, which hands a SIMPLE call's named projectors what the
-     call committed (`project_waited`). Every other reader, policy,
-     reactor or projector, runs on tasks of its own.
+  3. waits for a SIMPLE call's named projectors
+     (`wait_for_projectors`). Every reader, policy, reactor or projector,
+     runs on tasks of its own.
 - The caller awaits its own step and its named projectors.
-  `Handled::Applied(Recorded)` carries the call's books; a named
-  projector's failure is the call's
-  (`KernelError::SyncProjectionFailed`), its decision committed.
-- **A sync call's named projectors** (`Kernel::handle_sync`) are handed the
-  call's books through `sync::Waited::project` (`project_named`,
-  `project_committed`), guarded by `sync::guarded_dispatch`
-  (`catch_unwind`): each from its position, the events between read from
-  the store first, its mark moved past what it answered
-  (`StorePort::write_mark`, through the crate's one `step_write`), so the
-  stream's next commit does not hand those events again.
+  `Handled::Applied(Recorded)` carries the call's books. A command that is
+  recorded is accepted, whatever a named projector did with its events: that is
+  the projector's own `HandlerResult`.
+- **A sync call's named projectors** (`Kernel::handle_sync`) are asked all at
+  once (`sync::Waited::on`), each for a turn of the stream on its own hub, and
+  waited for once. The call listens from before its write (`sync::Listening`),
+  so what a projector answered before it was asked is not lost.
 - **The handlers run on tasks of their own.** An App runs its registry's
   policies, reactors and projectors through `angzarr-embedded`'s
   `EventHandlers`: a hub for each
@@ -490,7 +487,9 @@ finished and dropped, and whose books come to what the test scripts),
   - a panic is one step's failure, where panics unwind: a call is answered
     with it, a book is held with it; a task the executor drops leaves no
     caller waiting and no stream taken.
-- **Dependency:** `futures-channel` (§3, the channels).
+- **Dependencies:** `futures-channel` (§3, the channels); `futures-util`,
+  without executor or macros, for `Shared`: a stopped handler's end, which
+  several may wait for and any of them finishes.
 - **Acceptance tests:** S0's, with angzarr-bus's `component/lanes.test.rs`
   (the lanes alone), `component.test.rs` (notices, holds, panics, dropped
   tasks, the stop), `component_threads.test.rs` (all of it racing on several

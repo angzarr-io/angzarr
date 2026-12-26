@@ -78,7 +78,7 @@ use super::state_cache::StateCache;
 use super::store::StreamRef;
 use super::store::{Store, StoreError, StorePort};
 use super::stream::Stream;
-use super::sync::Waited;
+use super::sync::{Listening, Waited};
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
@@ -321,7 +321,7 @@ impl Kernel {
         S: Store,
     {
         let checked = self.check::<D>(book.into())?;
-        self.handle_checked(store, checked, sampled, None).await
+        self.handle_checked(store, checked, sampled).await
     }
 
     /// Record one fact on the `D` stream it names, then every policy step
@@ -356,7 +356,7 @@ impl Kernel {
         S: Store,
     {
         let checked = self.check::<D>(book.into())?;
-        self.handle_checked(store, checked, sampled, None).await
+        self.handle_checked(store, checked, sampled).await
     }
 
     /// The `D` stream `stream` as the kernel's step 3 loads it, and its
@@ -586,7 +586,7 @@ impl Kernel {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Rejected>> {
         let checked = self.admitted(input, Ok)?;
-        self.handle_checked(store, checked, sampled, None).await
+        self.handle_checked(store, checked, sampled).await
     }
 
     /// SIMPLE (angzarr's `HandleSync`, docs/design/command-handling.md
@@ -599,10 +599,10 @@ impl Kernel {
     /// ([`KernelError::SyncNoProjectors`]), or one not registered for the
     /// events of the book's aggregate, an unknown name included
     /// ([`KernelError::SyncProjectorNotSubscribed`]); a malformed book is
-    /// refused as [`Kernel::handle_any`] refuses it. A named projector that
-    /// fails, or outlasts the deadline ([`Settings::sync_within`]), fails the
-    /// call [`KernelError::SyncProjectionFailed`] with its decision
-    /// committed; resent with the same command id, the call is a DUPLICATE
+    /// refused as [`Kernel::handle_any`] refuses it. The command is
+    /// answered as accepted once it is recorded: a named projector that fails, or
+    /// outlasts the deadline ([`Settings::sync_within`]), has that as its result.
+    /// Resent with the same command id, the call is a DUPLICATE
     /// whose named projectors are handed the command's events from their
     /// positions: one past them is handed nothing, its projection covering
     /// them by its position alone.
@@ -641,38 +641,46 @@ impl Kernel {
             let names = super::sync::named(projectors, checked.aggregate(), self.registry())?;
             Ok((checked, names))
         })?;
-        let mut waited = Waited::new(names, self.sync_deadline(), self.time());
+        let identified = checked.identify(sampled);
+        // From before the write: a projector may be done with its events before
+        // the call asks.
+        let listening = Listening::to(&names, &identified);
+        self.memory.listens(&listening);
+        let mut waited = Waited::new(listening, self.sync_deadline(), self.time());
         let handled = self
-            .handle_checked(store, checked, sampled, Some(&mut waited))
-            .await;
-        // A named projector's failure is the call's answer, over any the
-        // chain met, a store failure included: the spec's exception to
-        // "store wins" (sync_modes.feature, C-0677: such a call fails
-        // SYNC_HANDLER_FAILED, and no mode waits for reactions). Its
-        // caller resends, which waits on the named projectors again.
-        let results = waited.finish().map_err(Failure::Kernel)?;
-        Ok(super::HandledSync {
-            handled: handled?,
-            results,
-        })
+            .handle_identified(store, identified, sampled, Some(&mut waited))
+            .await?;
+        let results = waited.finish();
+        Ok(super::HandledSync { handled, results })
     }
 
-    /// [`Kernel::handle`] from step 2 on; a SIMPLE call's named projectors run
-    /// as `waited` says.
+    /// [`Kernel::handle`] from step 2 on.
     async fn handle_checked<S: Store>(
         &self,
         store: &S,
         checked: Checked,
         sampled: &Sampled,
-        waited: Option<&mut Waited<'_>>,
     ) -> Result<Handled, Failure<Rejected>> {
         let identified = checked.identify(sampled);
+        self.handle_identified(store, identified, sampled, None)
+            .await
+    }
+
+    /// [`Kernel::handle`] of `identified`; a SIMPLE call's named projectors are
+    /// waited for as `waited` says.
+    async fn handle_identified<S: Store>(
+        &self,
+        store: &S,
+        identified: Identified,
+        sampled: &Sampled,
+        waited: Option<&mut Waited<'_>>,
+    ) -> Result<Handled, Failure<Rejected>> {
         let mut arrival = log::Arrival::of(&identified, self.registry().catalog());
         self.arrived(store, &identified, sampled, waited, &mut arrival)
             .await
     }
 
-    /// [`Kernel::handle_checked`] of `identified`, whose `arrival` says what
+    /// [`Kernel::handle_identified`] of `identified`, whose `arrival` says what
     /// becomes of it.
     async fn arrived<S: Store>(
         &self,
@@ -711,58 +719,39 @@ impl Kernel {
             Origin::Duplicate(events) => {
                 // A SIMPLE call waits again for the projectors it names;
                 // one past the command's events is handed nothing.
-                let books = std::iter::once(&events).chain(&run.recorded.steps);
-                self.wait_for_projectors(port, books, waited).await;
+                self.wait_for_projectors(store, Some(&events), waited).await;
                 Ok(Handled::Duplicate(events))
             }
             Origin::Forwarded(Forwarded::Duplicate(events)) => Ok(Handled::Duplicate(events)),
             Origin::Forwarded(Forwarded::Applied(events)) => {
                 run.answered(events);
-                (self.wait_for_projectors(port, run.recorded.steps.iter(), waited)).await;
+                (self.wait_for_projectors(store, run.recorded.steps.last(), waited)).await;
                 Ok(Handled::Applied(run.recorded))
             }
             Origin::Wrote(_) => {
-                (self.wait_for_projectors(port, run.recorded.steps.iter(), waited)).await;
+                (self.wait_for_projectors(store, run.recorded.steps.last(), waited)).await;
                 Ok(Handled::Applied(run.recorded))
             }
         }
     }
 
-    /// The projectors `waited` names, if any, waited for on each of `books`,
-    /// what the call committed, a duplicate's own events first: their failure
-    /// is in `waited`, the call's own. One that is not running has not
-    /// projected them, and fails the call.
-    async fn wait_for_projectors<'b, S: Store>(
+    /// The projectors `waited` names, if any, waited for on `book`, what the
+    /// call recorded or, sent again, had recorded.
+    async fn wait_for_projectors<S: Store>(
         &self,
-        port: &mut StorePort<'_, S>,
-        books: impl Iterator<Item = &'b EventBook> + Clone,
+        store: &S,
+        book: Option<&EventBook>,
         waited: Option<&mut Waited<'_>>,
     ) {
-        let Some(waited) = waited else {
+        let (Some(waited), Some(book)) = (waited, book) else {
             return;
         };
-        for entry in self.registry().projectors() {
-            if !waited.waits_for(&entry.name) {
-                continue;
-            }
-            let ours = |book: &&EventBook| {
-                let cover = book.cover.as_ref();
-                !book.pages.is_empty()
-                    && cover.is_some_and(|c| entry.sources.contains(&c.aggregate))
-            };
-            let runs = self.memory.on_tasks(&entry.name);
-            for book in books.clone().filter(ours) {
-                match &runs {
-                    Some(runs) => {
-                        let gone = deletes::is_gone(port, book.cover.as_ref());
-                        waited.asked(&entry.name, &**runs, book, gone).await;
-                    }
-                    None => {
-                        waited.stopped(&entry.name, book);
-                    }
-                }
-            }
-        }
+        let running = |name: &str| self.memory.on_tasks(name);
+        let gone = || async {
+            let mut port = self.port(store);
+            deletes::is_gone(&mut port, book.cover.as_ref()).await
+        };
+        waited.on(book, running, gone).await;
     }
 
     /// Step 1 for a `D` stream: the input checked, and naming a `D` stream.
@@ -813,23 +802,6 @@ fn is_over(failure: &Failure<Rejected>) -> bool {
         failure,
         Failure::Kernel(KernelError::Router(coded)) if over.contains(&coded.key.as_str())
     )
-}
-
-/// Of `kept`, the failure met first (none yet), and `met`, met after it, the
-/// one a call answers: a store failure wins over any other, whatever failed
-/// before it (owner's rulings, 2026-12-12, "store wins everywhere"); else the
-/// first stands.
-pub(crate) fn keep_failure<F: Weighed>(kept: Option<F>, met: F) -> F {
-    match kept {
-        Some(kept) if kept.stored() || !met.stored() => kept,
-        _ => met,
-    }
-}
-
-/// A failure [`keep_failure`] weighs: whether it is the store's.
-pub(crate) trait Weighed {
-    /// Whether the store failed.
-    fn stored(&self) -> bool;
 }
 
 /// A call or a step in progress: what the application sampled for the whole of

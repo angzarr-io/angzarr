@@ -165,7 +165,8 @@ struct Beside<R>(R);
 /// making it, or in any poll of it) answered as a crash
 /// ([`CodedError::panicked`]): it unwinds into no caller, and its caller
 /// tries it as it does any failure that may pass. A panicked call is not
-/// polled again.
+/// polled again. One whose destructor panics once it has answered is a crash
+/// too.
 pub(crate) async fn guarded<T, F>(call: impl FnOnce() -> F) -> Result<T, CodedError>
 where
     F: Future<Output = Result<T, CodedError>>,
@@ -173,11 +174,20 @@ where
     let Ok(mut work) = catch_unwind(AssertUnwindSafe(|| Box::pin(call()))) else {
         return Err(CodedError::panicked());
     };
-    std::future::poll_fn(|cx| {
+    let answered = std::future::poll_fn(|cx| {
         catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)))
             .unwrap_or_else(|_| Poll::Ready(Err(CodedError::panicked())))
     })
-    .await
+    .await;
+    match crashes(work) {
+        true => Err(CodedError::panicked()),
+        false => answered,
+    }
+}
+
+/// Whether `work` panics as it is dropped, which goes no further.
+pub(crate) fn crashes<T>(work: T) -> bool {
+    catch_unwind(AssertUnwindSafe(|| drop(work))).is_err()
 }
 
 /// A handler's bug, as the router carries it (decision 14.37): INTERNAL

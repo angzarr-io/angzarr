@@ -199,6 +199,8 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                         true => Answered::Deleted,
                         false => answer,
                     };
+                    let stream = book.stream.cover();
+                    (self.kernel.memory()).handled(self.name(), stream, page, &answer);
                     return Handled::To { next, answer };
                 }
             },

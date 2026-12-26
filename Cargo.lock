@@ -270,6 +270,7 @@ dependencies = [
  "coded-diagnostic",
  "file-system",
  "futures-channel",
+ "futures-util",
  "os",
  "prost",
  "prost-types",

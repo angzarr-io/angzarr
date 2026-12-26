@@ -15,10 +15,10 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
-    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
+    command_page, component_descriptor, handler_result, AggregateDescriptor, ClientProvenance,
+    CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Time, Timestamp, UnixTime};
+use angzarr_embedded::{Any, Registry, Sampled, Time, Timestamp, UnixTime};
 
 use super::TokioTime;
 use crate::described::Described as _;
@@ -327,13 +327,11 @@ fn an_apps_simple_call_timed() {
                 panic!("the deadline was not timed on the host's clock")
             }
         };
+        let handled = handled.expect("handled").accepted().expect("accepted");
+        let result = &handled.results[0];
         assert!(
-            matches!(
-                handled,
-                Err(Failure::Kernel(KernelError::SyncProjectionFailed { .. }))
-            ),
-            "the deadline passed: {:?}",
-            handled.err()
+            matches!(result.outcome, Some(handler_result::Outcome::Failed(_))),
+            "the deadline passed: {result:?}"
         );
     });
 }

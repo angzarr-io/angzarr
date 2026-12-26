@@ -74,12 +74,14 @@ where
 }
 
 impl Watching {
-    /// Told to stop, and its task awaited.
-    pub(crate) async fn stopped(mut self) {
+    /// Told to stop, and its task awaited: by the next who asks, where one is
+    /// dropped at it.
+    pub(crate) async fn stopped(&mut self) {
         self.stop.fire();
-        if let Some(task) = self.task.take() {
+        if let Some(task) = &mut self.task {
             let _ = task.ended().await;
         }
+        self.task = None;
     }
 }
 
