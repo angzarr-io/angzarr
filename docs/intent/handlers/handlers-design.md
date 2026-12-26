@@ -23,8 +23,8 @@ and *(planned)* mean stands there too.
 | | Follows | Given with each event | Answers | Remembers |
 |---|---|---|---|---|
 | **Policy** | one aggregate | nothing more | messages | nothing |
-| **Reactor** | one aggregate | its last entry, if it declares one | messages, and its new entry | its entry, or nothing |
-| **Projector** | one aggregate or more | its last entry | its new entry, which is also its result; or what to publish | its entry, its own storage, or nothing |
+| **Reactor** | one aggregate | its last entry *(planned)*, if it declares one | messages, and its new entry *(planned)* | its entry *(planned)*, or nothing |
+| **Projector** | one aggregate or more | its last entry *(planned)* | its new entry *(planned)*, which is also its result; or what to publish | its entry *(planned)*, its own storage, or nothing |
 
 **One aggregate, or several.** Each aggregate is a domain. What joins several is an integration aggregate (below), so a policy
 or a reactor that follows two is refused. A projector may follow several, since it decides nothing. No order is promised
@@ -111,7 +111,9 @@ aggregate, wraps each such event as a fact, and gives it to its own aggregate.
 
 An author still writes a policy where an event needs translating, another root, or the right to be refused.
 
-## The entry
+## The entry *(planned)*
+Until it is built, a projector keeps a model of its own, and a reactor asks the outside whether an act was done, or is idempotent.
+
 A projector or a reactor may have one entry for each stream. angzarr hands it over with each event and keeps the new one,
 apart for each handler. **A reactor's entry is always durable.** Only its author knows whether it may forget: one that must
 remember declares an entry, and one that need not declares none. A projector's entry can be made again from its stream, so
@@ -149,9 +151,9 @@ sequence with its rows, and so an event given twice changes nothing.
 publisher that the platform supplies. A projector keeps a model or publishes, not both, so that loading a model never sends out
 old news. A crash can publish an event twice, under the same id. Whether sensitive values leave in the clear is `[open]`.
 
-**One event at a time, or several.** A projector whose code changes its model in memory without a lock of its own works on one event at a time.
-If one hangs and blocks, all its streams wait until it ends, and each gets a dead letter. A projector whose own store or
-lock allows it works on several streams at once, and there only the one stream waits.
+**One event at a time, or several.** A projector written on the generated functions works on one event at a time, whatever its store allows.
+If its code hangs and blocks, all its streams wait until it ends, and each event that waits past the limit gets a dead letter. One written on the
+component's service works on several streams at once, and there only the one stream waits.
 
 **A caller may wait** for handlers of any kind (Bus).
 

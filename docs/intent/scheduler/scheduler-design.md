@@ -7,7 +7,7 @@ prefix: SCHED
 ## Purpose
 The scheduler lets an application wait for a time: "if no payment arrives within 15 minutes, cancel the order". It is
 a **package of ordinary components** that angzarr brings, for whoever wants alarms. **It can be taken out**: angzarr's core and
-bus know nothing of it, nothing else of angzarr's depends on it, and a check of the build holds that. It uses only what any
+bus know nothing of it, nothing else of angzarr's depends on it but the supplied program *(planned)*, and a check of the build holds that `[proposed]`. It uses only what any
 application can use. It does **not** decide what a passed time means (the target does), deliver or retry (the bus), or tell
 the time (the platform). The words stand in the [high-level design](../../high-level-design.md); the rules are in the
 feature files, as `@SCHED-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
@@ -104,7 +104,7 @@ deadline fires at once, often before the cancel that follows it. The comparison 
 can set a start time (Bus), before the day the policy is added by more than the longest deadline.
 
 **After a crash.** An order that nobody pays has no next event of its own: the alarm was to cause it. So where a stop or a crash cut
-off an alarm on its way, from the policy that sets it to Delivery, only two things bring it: the next alarm for the same target, or an operator, who has
+off an alarm on its way, from the policy that sets it to Delivery, only an operator brings it for certain, or the application at its start, for the streams whose own events show that something is due; whoever does it has
 these handlers and the list brought up to date (Bus, *Stops and crashes*).
 
 **Dead letters of transients** wait for an operator in the same way, if the scheduler or a target is away for longer than a few
@@ -122,8 +122,8 @@ Everything above holds embedded, without a broker, as it does distributed, and t
 - **From a file** *(planned)*: the supplied program contains the package, switched off. The file switches it on, and names the
   list's storage and the pause. So an application in Python alone has alarms.
 - **By a Rust application:** it adds the package in code, and hands in the list's connection, the one time that it gives the
-  App, and a task for the clock. The package opens, starts and reads nothing by itself.
-- **Distributed** *(planned)*, the supplied program runs the scheduler's four components together `[proposed]`, and nothing else.
+  App, a task for the clock, and its way to send. The package opens, starts and reads nothing by itself.
+- **Distributed** *(planned)*, the supplied program runs the scheduler's three components and its clock together `[proposed]`, and nothing else.
 
 An alarm does not start a program that is closed.
 

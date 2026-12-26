@@ -24,7 +24,7 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 ## What an author declares
 | About | Declared | Needed because |
 |---|---|---|
-| **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot, or a projector's or reactor's entry; a reactor that must remember declares one) | the name keeps its position in each stream |
+| **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot; or a projector's or reactor's entry *(planned)*; a reactor that must remember declares one) | the name keeps its position in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets | its coordinator checks every answer against this |
 | **An event** | only which events it does not conflict with, if any | its coordinator can then stack commands |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | the generated code passes over all other events, and its coordinator refuses to send other messages |
@@ -118,7 +118,7 @@ stream is marked. A fact sent without an id is then known by those fields (Aggre
 cannot be marked so: its caller gives the id. A sensitive field cannot be a part, since its value could be guessed from
 the hash. Changing the marks of a released type is a break: a copy sent before and one sent after would count as two.
 
-**The typed client** gives a caller one function for each command and fact. The caller names the root, the id and a time
+**The typed client** gives a caller one function for each command and fact. Where no field of the message is marked as its stream's, the caller names the root. He gives the id and a time
 limit, and may state a sequence for a command. In a language without named arguments, such as Rust, the function gives a
 builder: one step for each field, then the sending. A field that is missing is an error that names it, and nothing is
 sent.

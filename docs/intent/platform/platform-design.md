@@ -37,9 +37,9 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | A server to answer on, or two, so that management is apart; and a check of who may see which stream *(planned)* | Adds its services, and asks the check about each stream that a client is about to be shown |
 | Where alerts and logs go, and an OpenTelemetry meter for the measures (Management) | Sends them there |
 
-**One time for everything.** What is recorded, every pause, every limit and the scheduler's clock read the one time that the platform gives, so a test moves all of them by hand. What time it is follows the computer's clock, also when somebody sets it or the computer has slept. How long something took comes from a second reading, which never jumps; else a component in good health could be taken for dead after a sleep. The system's clock is ready made, and takes one short expression to hand in.
+**One time for everything.** What is recorded, every pause, every limit and the scheduler's clock read the one time that the platform gives, so a test moves all of them by hand. What time it is follows the computer's clock, also when somebody sets it or the computer has slept. How long something took comes from a second reading, which never jumps; else a component in good health could be taken for dead after a sleep. The recorded time of a stream never goes back: an event is recorded at its stream's last time if the clock says something earlier. So after a clock that was an hour ahead is corrected, such a stream's time stands still for up to an hour, and a deadline worked out from it is late by as much `[proposed]`. The system's clock is ready made, and takes one short expression to hand in.
 
-Whatever is needed and missing stops the start, but for a key store; what is optional is off until given. Each part names further settings of its own, such as how often something is tried (Bus) or a snapshot taken (Aggregates).
+Whatever is needed and missing stops the start, but for a key store; what is optional is off until given, but for the limits in the table, which have a default. Each part names further settings of its own, such as how often something is tried (Bus) or a snapshot taken (Aggregates).
 
 **The App** is the one type through which an application is built, called and stopped. It also loads a stream, gives a digest of a state, and offers every look and act of Management. What lies beneath it is not offered.
 
@@ -96,7 +96,7 @@ Code can say whatever the file can, and may read the file and add its own compon
 A start waits for no component and no store server: it tries on, and alerts if that lasts. It looks at every store that is there before it updates any, so if one is refused the start fails and no store is changed. A store that was away and is refused when it comes stops the application, and the platform learns the reason at the App's end. On a shared database, the supplied program updates the store only when it is run once for that purpose `[proposed]`; why is Store's.
 
 **A stop** has the time that the platform gives.
-1. The application says that it is not ready, takes no new call from outside, ends its subscriptions and says so, and stops the scheduler's clock.
+1. The application says that it is not ready, takes no new call from outside, ends its subscriptions and says so. A program with a scheduler stops its clock before.
 2. It answers the calls that it has, and lets the bus finish what it can. What its components send each other still goes through, and it answers for sensitive values until its end, since a target may need them for a message just sent.
 3. When the time is up it cuts off what still runs, and ends its children. A caller who was cut off sends his command again under the same id.
 
