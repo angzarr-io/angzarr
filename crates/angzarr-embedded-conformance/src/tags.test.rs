@@ -254,12 +254,6 @@ const PENDING_DELETE_PREVIEW: Tag = Tag {
     why: "not built: no call answers what a delete of a stream would take",
 };
 
-/// One log line for each arrival of a client's message.
-const PENDING_ARRIVAL_LOG: Tag = Tag {
-    name: "pending_arrival_log",
-    why: "not built: a message that fails is logged, one that is accepted, repeated or refused is not, and a malformed one is answered before anything is logged",
-};
-
 /// A state that cannot be turned into bytes.
 const STATE_ALWAYS_BYTES: Tag = Tag {
     name: "divergence_state_always_bytes",
@@ -515,9 +509,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2280#1", PENDING_END),
     ("C-2280#3", PENDING_END),
     ("C-2281#1", PENDING_END),
-    ("C-1600", PENDING_ARRIVAL_LOG),
+    ("C-1600#9", PARKED),
     ("C-2260#1", PENDING_MESSAGE_IDS),
-    ("C-2260#2", PENDING_ARRIVAL_LOG),
     // handler_failure.feature
     ("C-2123", UNBOUND),
     ("C-1456", PENDING_ENTRIES),
@@ -676,7 +669,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0293#2", UNBOUND_FOLD),
     ("C-0293#3", UNBOUND_FOLD),
     ("C-0288#1", UNBOUND_FOLD),
-    ("C-0288#2", PENDING_ARRIVAL_LOG),
     ("C-2122", UNBOUND),
     // store_failure.feature
     ("C-1187", UNBOUND_RUNTIME_HEALTH),

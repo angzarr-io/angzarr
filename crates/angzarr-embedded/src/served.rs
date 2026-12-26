@@ -88,6 +88,11 @@ mod answered_deletes_tests;
 #[path = "tries.test.rs"]
 mod tries_tests;
 
+// The one log line of each command and fact that arrives.
+#[cfg(test)]
+#[path = "arrivals.test.rs"]
+mod arrivals_tests;
+
 // A fact that any aggregate may take.
 #[cfg(test)]
 #[path = "shared_facts.test.rs"]

@@ -704,3 +704,35 @@ fn an_aggregate_without_a_handle_is_a_fatal_bug_naming_the_call() {
         "{error}"
     );
 }
+
+/// Why (AGG-RECORD-002): the coordinator that a message was handed to tells what
+/// became of it. Told here too, one arrival would look like two to who reads the
+/// logs of both; but one that failed may never have come there.
+#[test]
+fn a_message_that_was_answered_elsewhere_is_told_of_there_and_one_that_failed_here_too() {
+    let away = CodedError::retryable_bug(
+        angzarr_router::error::RetryableStatus::Unavailable,
+        "test-away",
+        [],
+    );
+    let applied = Reply::Events(DeliveryOutcome::Applied, deposited());
+    let repeated = Reply::Events(DeliveryOutcome::Duplicate, deposited());
+    let refused = Reply::Refused(any("/toy.bank.v1.Closed"));
+    let rows = [
+        (applied, 0),
+        (repeated, 0),
+        (refused, 0),
+        (Reply::Failed(away), 1),
+    ];
+    for (at_row, (reply, lines)) in rows.into_iter().enumerate() {
+        let registry = registry_with(&FakeCoordinator::answering(reply));
+        let settings = Settings::new(registry).on_retryable(crate::toys::no_retries());
+        let (kernel, store) = (Kernel::new(settings), MemoryStore::new());
+        let logged = crate::testing::Logged::new();
+        let _answer = logged
+            .during(kernel.handle_any(&store, deposit(1), &at(1)))
+            .ready();
+        let told = logged.of(crate::log::COMMAND);
+        assert_eq!(told.len(), lines, "row {at_row}: {told:?}");
+    }
+}
