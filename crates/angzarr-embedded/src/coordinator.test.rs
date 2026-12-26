@@ -1062,13 +1062,102 @@ mod snapshot {
         );
     }
 
-    /// Why (owner ruling, 2026-12-22): a snapshot that cannot be written
-    /// fails its whole step. The command is answered the store's failure,
-    /// none of its events land, the earlier snapshot stays, and the state
-    /// cache, filled only once a step commits, holds no state of events the
-    /// stream never got.
+    /// What a store refuses for its size.
+    fn too_large() -> angzarr_ports::StoreError {
+        angzarr_ports::StoreError::TooLarge {
+            cause: angzarr_ports::Cause::new("test-too-large", []),
+        }
+    }
+
+    /// Why (C-1435, ruling 271): a snapshot only saves reading. One larger than
+    /// the store takes would have its stream refuse every command from then on,
+    /// so the events land without it, still at the length the step loaded: what
+    /// another process recorded meanwhile is not written over. The operator is
+    /// told once, and the next command saves one again.
     #[test]
-    fn a_snapshot_that_cannot_be_written_fails_its_command() {
+    fn a_snapshot_too_large_for_the_store_is_left_out_of_its_commands_write() {
+        for raced in [false, true] {
+            let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+            let kernel = crate::Kernel::new(Settings::new(Arc::new(registry())));
+            let stream = cover("account", 1);
+            let logged = crate::testing::Logged::new();
+            let handled = |id: u128, cmd: AccountCmd| {
+                let book = command(stream.clone(), cmd.to_any()).id(id);
+                let sampled = at(10 + id as i64);
+                let answered = kernel.handle::<Account, _>(&store, book, &sampled);
+                logged.during(answered).ready().expect("accepted");
+            };
+            let snapshot = || {
+                let kept = store.inner().read_snapshot(sref(&stream)).ready();
+                kept.unwrap().map(|s| s.plain_sequence())
+            };
+            handled(1, AccountCmd::Open);
+            store.fail_snapshot_write_with(1, too_large());
+            if raced {
+                store.fail_snapshot_write_with(2, too_large());
+                let elsewhere = Arc::new(registry());
+                store.before_nth(angzarr_ports::faulty::At::Write, 2, move |store| {
+                    let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any());
+                    crate::toys::handle::<Account>(store, &elsewhere, book.id(9), &at(11))
+                        .expect("another process's");
+                });
+            }
+            handled(2, AccountCmd::Deposit(7));
+            let held = 2 + usize::from(raced);
+            assert_eq!(crate::toys::pages(store.inner(), &stream).len(), held);
+            assert_eq!(snapshot(), Some(u64::from(raced)), "the one before");
+            let lines = logged.of(crate::log::STORE);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(lines[0].level, tracing::Level::WARN);
+            let field = |name| lines[0].field(name).unwrap_or_default();
+            let named = crate::error::cover_text(&stream);
+            assert_eq!(field(crate::log::STREAM), named);
+            assert_eq!(field(crate::log::REASON), "angzarr-ports-store-too-large");
+            assert!(field(crate::log::ERROR).contains("test-too-large"));
+
+            handled(3, AccountCmd::Deposit(1));
+            assert_eq!(snapshot(), Some(held as u64), "saved again");
+        }
+    }
+
+    /// Why (C-1435, C-1456): events that are too large themselves are the
+    /// aggregate's failure, whatever goes with them: nothing lands, and no line
+    /// says that a snapshot was left out of what was recorded. A write that has
+    /// no snapshot has nothing to leave out, and is not made twice.
+    #[test]
+    fn events_too_large_for_the_store_fail_their_command_with_a_snapshot_or_without() {
+        for (due_every, writes) in [(1, 2), (100, 1)] {
+            let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+            let policy = crate::SnapshotPolicy::every(every(due_every));
+            let settings = Settings::new(Arc::new(registry())).snapshot_policy(policy);
+            store.fail(std::iter::repeat_n(
+                angzarr_ports::faulty::Fault::Error(too_large()),
+                writes,
+            ));
+            let logged = crate::testing::Logged::new();
+            let kernel = crate::Kernel::new(settings);
+            let sampled = at(10);
+            let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+            let answered = kernel.handle::<Account, _>(&store, book, &sampled);
+            let refused = logged.during(answered).ready().expect_err("refused");
+            let crate::Failure::Kernel(crate::KernelError::Router(coded)) = &refused else {
+                panic!("the aggregate's: {refused:?}");
+            };
+            assert_eq!(coded.key, "ANGZARR_REASON_WRITE_TOO_LARGE");
+            assert_eq!(store.attempts() as usize, writes, "every {due_every}");
+            let recorded = crate::toys::pages(store.inner(), &cover("account", 1));
+            assert_eq!(recorded, []);
+            assert_eq!(logged.of(crate::log::STORE), []);
+        }
+    }
+
+    /// Why (ruling 271): only its size is a snapshot's own fault. A store that
+    /// cannot be written fails the command that a snapshot is due with: it is
+    /// answered the store's failure, none of its events land, the earlier
+    /// snapshot stays, and the state cache, filled only once a step commits,
+    /// holds no state of events the stream never got.
+    #[test]
+    fn a_store_that_cannot_be_written_fails_the_command_a_snapshot_is_due_with() {
         let registry = Arc::new(registry());
         let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
         let cache = crate::StateCache::new(64 * 1024);

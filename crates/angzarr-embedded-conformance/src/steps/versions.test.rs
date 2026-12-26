@@ -2,8 +2,11 @@
 //! answer, stamped on what the answer produced, and the rule by which a
 //! stored snapshot is offered with a delivery.
 
+use angzarr_embedded::angzarr_ports::Cause;
+use angzarr_embedded::{log, StoreError};
+
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::world::Coordinator;
+use crate::tests::world::{root, Coordinator};
 
 /// The order stream `name`, from here on the one the scenario speaks of.
 fn order_named(w: &mut Coordinator, name: &str) -> angzarr_embedded::v1::Cover {
@@ -70,6 +73,43 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r#"^a snapshot of order "([\w-]+)" is due with its next events, and it is larger than the store takes$"#,
+        |w, c| {
+            events_at(w, c.arg(0), 0, 0);
+            saves_snapshot(w, c.text(0), 0);
+            w.snapshot_refused = Some(StoreError::TooLarge {
+                cause: Cause::new("test-too-large", []),
+            });
+            done()
+        },
+    ),
+    then(
+        r"^the command is accepted, and its event is recorded$",
+        |w, _| {
+            assert!(w.handled[0].1.is_ok(), "{:?}", w.handled[0].1);
+            assert_eq!(w.pages(&w.order()).len(), 2);
+            done()
+        },
+    ),
+    then(
+        r#"^the snapshot stored before is as it was, and the log names order "([\w-]+)" and why the new one failed$"#,
+        |w, c| {
+            left_out(w, c.text(0));
+            done()
+        },
+    ),
+    then(
+        r#"^once that has passed, the next command to order "([\w-]+)" records its event and a snapshot with it$"#,
+        |w, c| {
+            Box::pin(async move {
+                delivers_add_item(w, c.arg(0)).await;
+                assert_eq!(w.pages(&w.order()).len(), 3);
+                let stored = w.stored_snapshot(&w.order()).expect("a snapshot");
+                assert_eq!(stored.plain_sequence(), 2);
+            })
+        },
+    ),
     when(
         r#"^the coordinator delivers (?:an|the next) AddItem command for order "([\w-]+)"$"#,
         |w, c| Box::pin(async move { delivers_add_item(w, c.arg(0)).await }),
@@ -126,6 +166,19 @@ fn saves_snapshot(w: &mut Coordinator, order: &str, sequence: u64) {
     let state = format!("/{}", registered.state_type);
     let version = registered.rules_version.clone();
     w.snapshot(&cover, sequence, &state, &version);
+}
+
+/// The one snapshot of `order` is the one given, and one line says why.
+fn left_out(w: &mut Coordinator, order: &str) {
+    let cover = order_named(w, order);
+    let stored = w.stored_snapshot(&cover).expect("the one before");
+    assert_eq!(stored.plain_sequence(), 0);
+    assert_eq!(stored.state.expect("a state").value.as_ref(), b"given");
+    let logged = w.logged.of(log::STORE);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let field = |name| logged[0].field(name).unwrap_or_default();
+    assert!(field(log::STREAM).contains(&root(order).to_string()));
+    assert_eq!(field(log::REASON), "angzarr-ports-store-too-large");
 }
 
 fn events_at(w: &mut Coordinator, order: String, first: u64, last: u64) {

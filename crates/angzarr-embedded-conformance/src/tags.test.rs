@@ -298,10 +298,10 @@ const PENDING_ARRIVAL_LOG: Tag = Tag {
     why: "not built: a message that fails is logged, one that is accepted, repeated or refused is not, and a malformed one is answered before anything is logged",
 };
 
-/// A snapshot that cannot be saved, left out of the command's write.
-const PENDING_SNAPSHOT_LEFT_OUT: Tag = Tag {
-    name: "pending_snapshot_left_out",
-    why: "not built: a snapshot is in the one write of its command's events, so one that the store refuses refuses the command",
+/// A state that cannot be turned into bytes.
+const STATE_ALWAYS_BYTES: Tag = Tag {
+    name: "divergence_state_always_bytes",
+    why: "it cannot happen: a state is a protobuf message, whose encoding has no failure, or comes from its component as bytes",
 };
 
 /// A stream read from a time.
@@ -630,7 +630,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0524#2", PENDING_SAME_VERSION),
     ("C-0524#3", PENDING_SAME_VERSION),
     ("C-0524#4", PENDING_SAME_VERSION),
-    ("C-1435", PENDING_SNAPSHOT_LEFT_OUT),
+    ("C-1435#1", STATE_ALWAYS_BYTES),
     ("C-1603", UNBOUND),
     // runtime_health.feature
     ("C-1185", UNBOUND_RUNTIME_HEALTH),

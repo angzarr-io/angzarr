@@ -93,6 +93,8 @@ pub(crate) struct Coordinator {
     pub(crate) store: MemoryStore,
     /// The writes that the last When made, where a Then speaks of them.
     pub(crate) writes: Vec<WriteRecord>,
+    /// How the store refuses the next write that holds a snapshot, if it does.
+    pub(crate) snapshot_refused: Option<StoreError>,
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
     /// How many streams may stop a handler before it is suspended, where the
@@ -509,6 +511,7 @@ impl Coordinator {
         Coordinator {
             store: MemoryStore::new(),
             writes: Vec::new(),
+            snapshot_refused: None,
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
             suspend_after: None,
@@ -1058,7 +1061,10 @@ impl Coordinator {
     /// `input`, handled (a command) or recorded (a fact) by the kernel as
     /// its caller sends it, and kept with its answer.
     pub(crate) async fn handle(&mut self, input: impl Into<Input>) {
-        let store = self.store.clone();
+        let store = FaultyStore::new(self.store.clone());
+        if let Some(refused) = self.snapshot_refused.take() {
+            store.fail_snapshot_write_with(1, refused);
+        }
         // Boxed: a call's whole chain is one future.
         Box::pin(self.handle_over(&store, input)).await;
     }
