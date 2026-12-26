@@ -272,7 +272,7 @@ impl<'p> Writer<'p> {
         })
     }
 
-    /// Why a letter's try failed, and when.
+    /// Why a dead letter's try failed, and when.
     fn failure(
         &self,
         failure: &LetterFailure,

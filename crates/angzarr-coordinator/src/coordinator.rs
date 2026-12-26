@@ -9,7 +9,7 @@
 //! allowed the request (its operation, its body or type, a stream it names)
 //! PERMISSION_DENIED naming the operation
 //! ([`PermissionDenied`](crate::PermissionDenied), decision 14.143; the
-//! owner's ruling 2026-12-10, everywhere), an aggregate not served as far as
+//! owner's ruling, everywhere), an aggregate not served as far as
 //! the request arrived from exactly as the endpoint answers an aggregate it
 //! does not serve. A bad credential ([`Unauthenticated`]) is shown, and,
 //! once the gate has admitted it, a malformed input

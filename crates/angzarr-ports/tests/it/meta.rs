@@ -1,7 +1,6 @@
 //! Every check of the suite, run against a store broken on purpose: each
 //! check must fail a store with the bug it exists to catch, so no check is
-//! green by accident (annals' `contract.test.rs`, carried over and widened
-//! to every section).
+//! green by accident.
 //!
 //! `Broken` wraps the shipped `MemoryStore` and gets exactly one thing
 //! wrong, its [`Bug`]. A check "catches" a bug when it panics on that store
@@ -2486,7 +2485,7 @@ fn the_purge_checks_catch_what_a_purge_leaves() {
 }
 
 /// Why: without the `purge` feature the port is visible and must refuse
-/// and keep everything (the owner's rule, 2026-12-12): a store that answers
+/// and keep everything (the owner's rule): a store that answers
 /// as if it purged, or that changes the stream or its snapshot before
 /// refusing, fails the check.
 #[cfg(not(feature = "purge"))]

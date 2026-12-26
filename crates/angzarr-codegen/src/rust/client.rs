@@ -22,10 +22,10 @@ const OF_THE_CALL: [&str; 4] = ["send", "expected_sequence", "correlation_id", "
 const OF_THE_CLIENT: [&str; 1] = ["new"];
 
 /// `name` as a function beside `own`.
-fn beside(name: &str, own: &[&str]) -> syn::Ident {
-    match own.contains(&name) {
+fn beside(name: &syn::Ident, own: &[&str]) -> syn::Ident {
+    match own.iter().any(|own| name == own) {
         true => format_ident!("{name}_"),
-        false => ident(name),
+        false => name.clone(),
     }
 }
 
@@ -119,7 +119,7 @@ fn allowed() -> TokenStream {
 /// message marks no field that names its stream.
 fn function(component: &Component, input: &Input, at: &Layer) -> TokenStream {
     let message = message_name(&input.message);
-    let function = beside(&snake(&message), &OF_THE_CLIENT);
+    let function = beside(&ident(&snake(&message)), &OF_THE_CLIENT);
     let call = format_ident!("{}", call_name(component, input));
     let fields = fields_of(&input.message, at).0;
     let holder = holder(&fields);
@@ -146,7 +146,7 @@ fn function(component: &Component, input: &Input, at: &Layer) -> TokenStream {
 
 /// The name of a call's own part beside the message's `fields`.
 fn holder(fields: &[Field]) -> syn::Ident {
-    match fields.iter().any(|f| f.proto_name == "call") {
+    match fields.iter().any(|f| f.name == "call") {
         true => format_ident!("call_"),
         false => format_ident!("call"),
     }
@@ -228,7 +228,7 @@ fn given(field: &Field, input: &Input, at: &Layer) -> TokenStream {
 /// left out as itself or as an `Option`.
 fn step(field: &Field, input: &Input, at: &Layer) -> TokenStream {
     let name = &field.name;
-    let function = beside(&field.proto_name, &OF_THE_CALL);
+    let function = beside(name, &OF_THE_CALL);
     let ty = given(field, input, at);
     let (param, value) = match field.shape {
         Shape::Single(_) if ty.to_string() == "String" => {

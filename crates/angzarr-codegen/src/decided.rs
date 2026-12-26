@@ -12,7 +12,7 @@ use quote::{format_ident, quote};
 
 use crate::common::{emits_name, message_name, root_type_name};
 use crate::model::{Component, Input, Root};
-use crate::rust::{ident, root};
+use crate::rust::{ident, prost_field, root};
 
 /// Every input's emits enum, the aggregate's root type and each input's
 /// sending impls.
@@ -173,7 +173,7 @@ fn root_type(component: &Component) -> TokenStream {
 /// The root that `field` of the message `self` names, a stream of `aggregate`.
 pub(crate) fn derived_root(aggregate: &str, field: &Root) -> TokenStream {
     let root = root();
-    let f = ident(field.field.name());
+    let f = prost_field(field.field.name());
     let name = field.field.name();
     match field.kind {
         RootKind::Uuid => quote!(#root::markup::uuid_root::<Self>(#name, &self.#f)),

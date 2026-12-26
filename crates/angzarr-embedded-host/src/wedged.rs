@@ -2,8 +2,8 @@
 //! 14.164; angzarr-project's `health.md` §4: WRITER_WEDGED and
 //! STORE_LOCKED): every store has its own [`WriteWatch`], named by
 //! [`Stores::named`](crate::Stores::named) and begun the first time the
-//! App opens the store, at start or lazily on a call (the owner's ruling
-//! of 2026-12-16). Every write to it, the App's calls' and its handlers', is
+//! App opens the store, at start or lazily on a call (the owner's
+//! ruling). Every write to it, the App's calls' and its handlers', is
 //! made with that watch as the store's write lock hook, the watch told its
 //! outcome ([`Observed::watched`](angzarr_embedded::Observed::watched)),
 //! and the watch ticks once every bound, `wedged_write_factor` times the

@@ -454,8 +454,8 @@ fn a_stamped_command_runs_again_with_retrying_off() {
 /// loses the race at every write runs 3 times, each against a newer head,
 /// backing off between runs, then its caller is answered INTERNAL,
 /// `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`, attempts 3 and cap 3. Its
-/// caller is waiting, so nothing is dead-lettered (owner ruling,
-/// 2026-10-31). It persists nothing.
+/// caller is waiting, so nothing is dead-lettered (owner
+/// ruling). It persists nothing.
 #[test]
 fn a_stamped_command_losing_every_race_stops_at_the_race_rerun_cap() {
     let store = store_at_three();

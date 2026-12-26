@@ -226,3 +226,32 @@ fn test_without_options_the_mapping_is_canonical() {
     assert!(!flat(&source).contains("Some((\""), "{source}");
     assert!(flat(&source).contains(r#"out.push(("openedAt".to_string()"#));
 }
+
+/// Why: the JSON is of prost's own types, which prost cases by Rust's rules
+/// whatever the author wrote; `gen` is a keyword of edition 2024. The key stays the
+/// proto's, as an outside reader knows it.
+#[test]
+fn what_prost_cases_its_own_way_is_read_and_written_as_prost_names_it() {
+    const FILE: &str = "cased/v1/cased.proto";
+    let source = r#"syntax = "proto3";
+        package cased.v1;
+        message HTTPGet {
+          message X509Name { string gen = 1; oneof WhichOne { int64 C__d = 2; } }
+          string _1st = 1;
+          string fooBar = 2;
+        }"#;
+    let set = descriptors_of(&[(FILE, source)], &[FILE]);
+    let json = json(&set, &[FILE], &[("cased.v1", "crate::wire")]).unwrap();
+    for expected in [
+        "crate::wire::HttpGet",
+        "crate::wire::http_get::X509Name",
+        "crate::wire::http_get::x509_name::WhichOne::CD(",
+        "self.r#gen",
+        "self.which_one",
+        "self._1st",
+        "self.foo_bar",
+        "\"fooBar\"",
+    ] {
+        assert!(json.contains(expected), "{expected}:\n{json}");
+    }
+}

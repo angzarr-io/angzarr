@@ -154,7 +154,7 @@ async fn a_purge_takes_the_next_fault_and_counts_as_an_attempt() {
 }
 
 /// Why: the wrapper passes the purge port through in every build (the
-/// owner's rule, 2026-12-12: the port is visible where purge is not
+/// owner's rule: the port is visible where purge is not
 /// enabled). There the store underneath refuses and keeps the stream, and
 /// the wrapper answers its refusal unchanged and counts it as an attempt.
 #[cfg(not(feature = "purge"))]

@@ -594,7 +594,7 @@ impl<R: Stores> App<R> {
     /// read ([`Kernel::purge`]); its readers are handed the tombstone, as
     /// any event, which names `request`, the caller's id of the purge, as its
     /// cause. A cover that names an edition is [`KernelError::Malformed`] in
-    /// every build. The purge an embedder makes, never [`Purge::purge`] on
+    /// every build. The purge an embedder makes, never [`Purge::purge`](angzarr_embedded::Purge::purge) on
     /// [`App::stores`]' store, which knows of none of the App's conditions.
     /// Answers how many events were removed.
     pub async fn purge_in(

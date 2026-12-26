@@ -142,7 +142,7 @@ fn a_type_url_is_the_bare_prefix_and_the_name() {
     assert_eq!(type_url("a.B"), "/a.B");
 }
 
-// Decision 14.37 (owner's rulings, 2026-10-29, late): prost's DecodeError
+// Decision 14.37 (owner's rulings): prost's DecodeError
 // is a third-party library's error, so its own text travels verbatim as
 // `ext_err_txt` (prost gives it no numeric code).
 #[test]

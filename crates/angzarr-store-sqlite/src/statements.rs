@@ -388,7 +388,7 @@ pub(crate) fn export_positions() -> SelectStatement {
         .to_owned()
 }
 
-/// A letter's columns, its stream's first.
+/// A dead letter's columns, its stream's first.
 const LETTER: [DeadLetters; 15] = [
     DeadLetters::Domain,
     DeadLetters::Edition,
@@ -417,7 +417,7 @@ pub(crate) fn export_dead_letters() -> SelectStatement {
         .to_owned()
 }
 
-/// Rows of [`LETTER`]: the letters of `handler` on `stream`, each of any
+/// Rows of [`LETTER`]: the dead letters of `handler` on `stream`, each of any
 /// where it is none, after `after`, at most `count`, by id.
 pub(crate) fn letters(
     handler: Option<&str>,
@@ -524,7 +524,7 @@ fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3]
 }
 
 /// Keep `owner`'s dead letter of `failed`, under `id` when given, else the
-/// next. Kept already, the letter counts these tries, says why the latest
+/// next. Kept already, the dead letter counts these tries, says why the latest
 /// failed, counts from now on if this failure does, and is otherwise as it was.
 pub(crate) fn put_letter(
     owner: &str,
@@ -569,7 +569,7 @@ pub(crate) fn put_letter(
         .to_owned())
 }
 
-/// Whether a `dead_letters` row is a letter of `handler`'s that counts, the
+/// Whether a `dead_letters` row is a dead letter of `handler`'s that counts, the
 /// condition migration 0024's index is made on.
 fn counting(handler: &str) -> Condition {
     Cond::all()
@@ -577,7 +577,7 @@ fn counting(handler: &str) -> Condition {
         .add(Expr::col(DeadLetters::Counts).eq(literal(1)))
 }
 
-/// One row if at least `limit` letters of `handler`'s count, reading no more
+/// One row if at least `limit` dead letters of `handler`'s count, reading no more
 /// than that many.
 pub(crate) fn stopped_at_least(handler: &str, limit: NonZeroU32) -> SelectStatement {
     Query::select()
@@ -589,7 +589,7 @@ pub(crate) fn stopped_at_least(handler: &str, limit: NonZeroU32) -> SelectStatem
         .to_owned()
 }
 
-/// Every letter of `handler`'s counts no more.
+/// Every dead letter of `handler`'s counts no more.
 pub(crate) fn count_none(handler: &str) -> UpdateStatement {
     Query::update()
         .table(DeadLetters::Table)

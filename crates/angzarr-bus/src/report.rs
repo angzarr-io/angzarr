@@ -14,9 +14,9 @@ pub enum Outcome {
     /// from here on.
     Held { alert: bool },
     /// A try of it failed, and what comes next is told apart: another try, or
-    /// its letter.
+    /// its dead letter.
     Tried,
-    /// Dead-lettered: its tries are over and its letter is kept. The handler
+    /// Dead-lettered: its tries are over and its dead letter is kept. The handler
     /// stays at it, and is handed it again with its stream's next event.
     DeadLettered,
 }

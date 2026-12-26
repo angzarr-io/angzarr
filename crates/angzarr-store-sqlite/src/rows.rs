@@ -106,7 +106,7 @@ pub(crate) struct LetterRow {
 }
 
 impl LetterRow {
-    /// The letter on `cover` it holds, decoded, and its event's own bytes.
+    /// The dead letter on `cover` it holds, decoded, and its event's own bytes.
     pub(crate) fn letter(self, cover: Cover) -> Result<(Letter, Vec<u8>), StoreError> {
         match self.decoded(&cover) {
             Ok(letter) => Ok((letter, self.event)),
@@ -117,7 +117,7 @@ impl LetterRow {
         }
     }
 
-    /// The letter, or the column whose value is none that a store writes.
+    /// The dead letter, or the column whose value is none that a store writes.
     fn decoded(&self, cover: &Cover) -> Result<Letter, &'static str> {
         let kind = i32::try_from(self.handler_kind).ok();
         let kind = kind.and_then(|kind| ComponentKind::try_from(kind).ok());

@@ -30,7 +30,7 @@ pub enum Denied {
 
 impl Denied {
     /// How the caller of `operation` is answered (decision 14.143; the
-    /// owner's ruling 2026-12-10, PERMISSION_DENIED everywhere): a caller
+    /// owner's ruling, PERMISSION_DENIED everywhere): a caller
     /// not allowed the request, its operation, its body or type, or a
     /// stream it names, is [`PermissionDenied`] naming the operation and
     /// nothing of why (the owner accepts that a caller can then learn by

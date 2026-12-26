@@ -268,7 +268,7 @@ fn conflict_then(rollback: StoreError) -> StoreError {
     StoreError::conflict(stream, 0, 1).then(rollback)
 }
 
-/// The owner's ruling (2026-12-17), conditions scan every error: a
+/// The owner's ruling, conditions scan every error: a
 /// cascade's later error sets the condition it is, though its first, the
 /// cause, sets none. A write that conflicted and whose rollback found the
 /// store lost is STORE_LOST, liveness down; read as its first alone, a lost

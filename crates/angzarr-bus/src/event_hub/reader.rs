@@ -120,9 +120,9 @@ pub(super) enum Ended {
     /// `end` as far as was told or read. No `end`: the handler was past what the
     /// call asks, and nobody looked whether there is more.
     At { next: u64, end: Option<u64> },
-    /// The handler gave the first of the events `let_go` up, its letter kept, for
+    /// The handler gave the first of the events `let_go` up, its dead letter kept, for
     /// this. They are all the stream had from its position on, as far as was read
-    /// or was told of before the letter's write began: nobody keeps the others.
+    /// or was told of before the dead letter's write began: nobody keeps the others.
     Stopped {
         let_go: Range<u64>,
         error: CodedError,

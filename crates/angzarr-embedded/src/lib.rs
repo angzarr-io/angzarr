@@ -1,17 +1,19 @@
 //! A small, deterministic event-sourcing engine on angzarr's wire types:
 //! angzarr's local runtime, designed in `docs/embedded/design/audit.md`: an aggregate
-//! decides commands and ingests facts into events, applied to its folded
+//! decides commands and facts into events, applied to its folded
 //! state, policies carry one aggregate's events into another's commands, and
 //! every step is committed on its own through angzarr's shared store ports.
 //!
 //! The crate knows nothing about any particular application.
 //!
-//! Its third-party dependencies beside the wire's (prost) are two:
+//! Its third-party dependencies beside the wire's (prost):
 //!
 //! - `tracing`: the log seam ([`log`]), so what the kernel accepts or fails
 //!   with nobody to answer reaches the application's own subscriber; the
 //!   router logs through it already, and it builds for
 //!   `wasm32-unknown-unknown`.
+//! - `futures-channel` and `futures-util`: a one-shot channel and a shared
+//!   future, with no executor.
 //! - `opentelemetry`, with the `opentelemetry` feature (off by default; its
 //!   metrics API only, through angzarr-ports' `opentelemetry` feature): the
 //!   kernel's default measure ([`Settings::metrics`]), the owner's choice of
@@ -36,9 +38,8 @@
 //! cause), a trigger an [`EventRef`](v1::EventRef),
 //! every id a 16-byte [`Uuid`](v1::Uuid), and derived ids are
 //! [`angzarr_proto::ids`]'. There is no parallel type for any of them.
-//! angzarr-embedded is **not** angzarr: where their execution models differ (the
-//! atomic in-process chain, above all) the difference is deliberate, and
-//! tagged on the coordinator-contract scenario that shows it
+//! Where it does otherwise than the specification's coordinators the difference is
+//! deliberate, and tagged on the coordinator-contract scenario that shows it
 //! (`crates/angzarr-embedded-conformance/src/tags.test.rs`).
 //!
 //! One command, end to end, in angzarr's normative order:
@@ -111,6 +112,7 @@ mod client;
 mod coordinator;
 mod dead_letters;
 mod digest;
+mod disk_waits;
 mod error;
 mod event_handler;
 mod event_handlers;

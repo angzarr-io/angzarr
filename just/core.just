@@ -19,7 +19,7 @@ default:
 # services' tonic stubs, and one crate per transport.
 # angzarr-proto-status beside them is a coded error to and from a gRPC
 # status.
-# Moved from angzarr-project's rust/. They run on the host, not in a
+# They run on the host, not in a
 # toolchain container: protoc, the wasm32-unknown-unknown target,
 # wasm-bindgen-test-runner (`just -f crates/angzarr-ports/justfile tools`)
 # and node. build.rs reads the protos from the angzarr-project cargo package.

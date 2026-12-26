@@ -47,15 +47,19 @@ pub(crate) const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
 };
 
 /// What a hub answers of a stream it was asked for; none, it was not asked.
-pub(crate) type Asked = Option<BoxFuture<'static, Result<Called<Answered>, CodedError>>>;
+pub(crate) type Asked = Option<Answering>;
+
+/// What a hub is to answer.
+type Answering = BoxFuture<'static, Result<Called<Answered>, CodedError>>;
 
 /// One event handler that runs on tasks of its own, as the kernel reaches it.
 pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::call`]; answered `ANGZARR_REASON_COMPONENT_STOPPED` once it is
-    /// [`cut`](Self::cut), whatever its logic does then.
+    /// [`cut`](Self::cut), whatever its logic does then, and with the failure
+    /// where a full disk keeps the events from being saved.
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked;
 
-    /// [`Hub::backfill`].
+    /// [`Hub::backfill`]; as of [`call`](Self::call) on a full disk.
     fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked;
 
     /// [`Hub::quiet`].
@@ -69,10 +73,30 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     fn stop(&self) -> BoxFuture<'static, ()>;
 }
 
+/// A handler, and the hub that runs it.
+struct Started<S: Store + Purge + 'static> {
+    handler: Arc<EventHandler<S>>,
+    hub: Hub<EventHandler<S>>,
+}
+
+impl<S: Store + Purge + 'static> Started<S> {
+    /// `called` for `stream`'s events below `head`, of the hub, unless the disk
+    /// keeps them from being saved ([`EventHandler::unsaved`]): the hub goes on
+    /// with them by itself.
+    fn answered(&self, (stream, head): (&StreamKey, u64), called: Answering) -> Answering {
+        let (handler, stream) = (Arc::clone(&self.handler), stream.clone());
+        let unsaved = async move {
+            let places = INSTANCES.get();
+            Ok(handler.unsaved(&stream, head, places).await)
+        };
+        Box::pin(first(called, Box::pin(unsaved)))
+    }
+}
+
 /// A handler's hub.
 struct Running<S: Store + Purge + 'static> {
     name: String,
-    hub: Mutex<State<Hub<EventHandler<S>>>>,
+    hub: Mutex<State<Started<S>>>,
     cutting: StopHandle,
     cut: Stop,
 }
@@ -87,9 +111,9 @@ enum State<H> {
 impl<S: Store + Purge + 'static> Running<S> {
     /// `asked` of the hub; `stopped`, once there is none. No future is made
     /// under the lock that borrows the hub.
-    fn hub<T>(&self, asked: impl FnOnce(&Hub<EventHandler<S>>) -> T, stopped: T) -> T {
+    fn hub<T>(&self, asked: impl FnOnce(&Started<S>) -> T, stopped: T) -> T {
         match &*self.hub.lock().unwrap_or_else(PoisonError::into_inner) {
-            State::Runs(hub) => asked(hub),
+            State::Runs(on) => asked(on),
             State::Ends(_) => stopped,
         }
     }
@@ -109,7 +133,11 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
 impl<S: Store + Purge + 'static> Runs for Running<S> {
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
         let stopped = Err(self.stopped());
-        let called = match self.hub(|hub| Some(hub.call(stream, head, deadline)), None) {
+        let call = |on: &Started<S>| {
+            let called = on.hub.call(stream, head, deadline);
+            Some(on.answered((stream, head), called))
+        };
+        let called = match self.hub(call, None) {
             Some(called) => called,
             None => return Some(now(stopped)),
         };
@@ -118,16 +146,20 @@ impl<S: Store + Purge + 'static> Runs for Running<S> {
     }
 
     fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked {
-        self.hub(|hub| Some(hub.backfill(stream, sequence)), None)
+        let call = |on: &Started<S>| {
+            let called = on.hub.backfill(stream, sequence);
+            Some(on.answered((stream, sequence.saturating_add(1)), called))
+        };
+        self.hub(call, None)
     }
 
     fn quiet(&self) -> BoxFuture<'static, u64> {
-        self.hub(|hub| Box::pin(hub.quiet()), now(0))
+        self.hub(|on| Box::pin(on.hub.quiet()), now(0))
     }
 
     fn cut(&self) {
         // The hub's answers first: they say more.
-        if let Some(steps) = self.hub(|hub| Some(hub.cut()), None) {
+        if let Some(steps) = self.hub(|on| Some(on.hub.cut()), None) {
             steps.fire();
         }
         self.cutting.fire();
@@ -136,8 +168,8 @@ impl<S: Store + Purge + 'static> Runs for Running<S> {
     fn stop(&self) -> BoxFuture<'static, ()> {
         let mut state = self.hub.lock().unwrap_or_else(PoisonError::into_inner);
         let ends = match std::mem::replace(&mut *state, State::Ends(now(()).shared())) {
-            State::Runs(hub) => {
-                let ends: BoxFuture<'static, ()> = Box::pin(hub.stop());
+            State::Runs(on) => {
+                let ends: BoxFuture<'static, ()> = Box::pin(on.hub.stop());
                 ends.shared()
             }
             State::Ends(ends) => ends,
@@ -252,7 +284,7 @@ impl EventHandlers {
             );
             let parts = Parts {
                 positions: handler.positions(),
-                handler,
+                handler: Arc::clone(&handler),
                 events: Arc::clone(&events),
                 commits: commits(),
                 instances: INSTANCES,
@@ -262,7 +294,7 @@ impl EventHandlers {
             let (cutting, cut) = angzarr_bus::stop();
             let runs: Arc<dyn Runs> = Arc::new(Running {
                 name: name.clone(),
-                hub: Mutex::new(State::Runs(hub)),
+                hub: Mutex::new(State::Runs(Started { handler, hub })),
                 cutting,
                 cut,
             });

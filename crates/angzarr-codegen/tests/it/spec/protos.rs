@@ -270,6 +270,9 @@ impl Protos {
             if m.fields.iter().any(|f| angzarrs(&f.ty)) {
                 imports.insert("io/angzarr/v1/types.proto".to_string());
             }
+            if m.fields.iter().any(|f| f.ty == "google.protobuf.Any") {
+                imports.insert("google/protobuf/any.proto".to_string());
+            }
         }
         (bodies.into_iter())
             .map(|(path, (body, mut imports))| {

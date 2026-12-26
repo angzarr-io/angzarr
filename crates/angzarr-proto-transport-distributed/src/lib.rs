@@ -42,8 +42,7 @@ pub use bearer::{BearerInterceptor, BearerNotText};
 // tonic-prost-build's code, not ours, whose routers' long, deeply nested
 // `call` arms trip the shared crates' complexity lints (the root
 // Cargo.toml's [workspace.lints]). The one stated exemption, at its include
-// site, as angzarr-proto's `grpc` feature had it before decision 14.64 moved
-// the stubs here. Core's messages are extern-pathed
+// site. Core's messages are extern-pathed
 // (`::angzarr_proto::v1`), so the module needs no nesting by package.
 #[allow(
     clippy::doc_overindented_list_items,

@@ -50,7 +50,7 @@ use crate::returns::{Returns, Taken};
 ///
 /// A connection a call took goes back outside any transaction: the store
 /// rolls back whatever a connection still holds open before it uses it,
-/// and [`crate::open`]'s pools roll back as each connection comes back.
+/// and the pools of [`crate::connect`] roll back as each connection comes back.
 /// Its way back is driven by the store's callers, never by a task of the
 /// caller's runtime: a caller whose runtime ends with its call, or with
 /// the call still running, loses the store no connection. A call answers
@@ -119,7 +119,7 @@ impl Probing {
 pub enum Backups {
     /// At `<path>.pre-<applied level>-<UTC time>`: for a database
     /// `state.db`, `path` is that file's to back up beside it (the owner's
-    /// ruling, 2026-10-31), or one in the host's own backup directory;
+    /// ruling), or one in the host's own backup directory;
     /// named by the host's time and made on the host's filesystem, its
     /// [`Backer`]'s. Without one, none is taken, and the migration or
     /// undo goes on.

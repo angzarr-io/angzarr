@@ -5,7 +5,7 @@ prefix: EDITION
 # Editions
 
 ## Purpose
-An edition asks "what if?" of a running application. Someone changes something, or invents it, and the application's
+An edition asks "what if?" of a running application (a [parallel model](../../prior-art.md#parallel-model)). Someone changes something, or invents it, and the application's
 own business logic works out all that follows, without touching the real history. An airline tries another aircraft on
 a flight and sees which crews, gates and passengers that would affect.
 
@@ -57,7 +57,7 @@ anew.
 
 ## Built now
 The name of an edition has its place in every address, and until the
-feature exists it is always empty `[proposed]`.
+feature exists it is always empty.
 
 | What | Where |
 |---|---|

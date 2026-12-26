@@ -437,6 +437,9 @@ async fn both_at_once(w: &mut Coordinator, both: [(Cover, String); 2]) {
 
 /// The decisions that were recorded, in order: business logic is asked again of
 /// a fact whose stream took another event meanwhile, and its last word counts.
+/// Who has it asked again is no matter of the scenario's: the call that lost the
+/// race, or, if that call failed, the handler, which sends its policy's answer
+/// again. Either way the first decision counts for nothing.
 fn decided(w: &mut Coordinator) -> Vec<Delivered> {
     let mut kept: Vec<Delivered> = Vec::new();
     for one in w.business(TOLD).delivered() {

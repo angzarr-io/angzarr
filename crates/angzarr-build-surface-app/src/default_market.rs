@@ -37,6 +37,20 @@ impl Market for DefaultMarket {
         Ok(restocked.into())
     }
 
+    fn http_get(
+        &self,
+        cmd: &HTTPGet,
+        _ctx: &Context,
+    ) -> Result<HTTPGetEmits<Self>, Failed<Unrefusable>> {
+        let restocked = Restocked {
+            call: format!("{}{}{}", cmd.r#gen, cmd.foo_bar, cmd.left),
+            note: Some(cmd.subject.r#gen.clone()),
+            shelves: cmd.upper.clone(),
+            counts: Default::default(),
+        };
+        Ok(restocked.into())
+    }
+
     fn record_sale(&self, fact: &RecordSale, _ctx: &Context) -> Result<RecordSaleEmits, Bug> {
         Ok(SaleRecorded { cents: fact.cents }.into())
     }

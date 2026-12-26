@@ -3,7 +3,7 @@
 # (coded_diagnostic::build); the variables are its args. A row is named by
 # $kind (page, snapshot, position, dead-letter), $stream
 # (aggregate:edition:root, the edition empty for main) and $place (a page's
-# sequence, a letter's place, a position's handler).
+# sequence, a dead letter's place, a position's handler).
 
 ## Export: refused, nothing written.
 

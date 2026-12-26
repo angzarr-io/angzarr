@@ -6,6 +6,7 @@
 //! ([`Reached`]). All of them run in this one program: what crosses a
 //! connection is all that they share.
 
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,24 +22,26 @@ use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
-    CommandBook, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
+    CommandBook, Cover, DeleteStreamRequest, EventBook, EventPage, ReferenceBook, Uuid,
 };
 use angzarr_embedded::Registry;
 use angzarr_embedded::Remote;
 use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn};
 use angzarr_embedded_serve::{edge, reads, serve, ServedApp};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::subscribe_request::Target;
 use angzarr_proto_transport_distributed::v1::subscribe_response::What;
-use angzarr_proto_transport_distributed::v1::{SubscribeRequest, SubscribeResponse};
+use angzarr_proto_transport_distributed::v1::{Query, SubscribeRequest, SubscribeResponse};
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Streaming;
 
-use crate::tests::hosted::{SAFETY_NET, TEN_SECONDS};
+use crate::tests::clock::ManualClock;
+use crate::tests::hosted::{self, SAFETY_NET, TEN_SECONDS};
 use crate::tests::policy::locked;
 use crate::tests::queries::Allowed;
 use crate::tests::world::Coordinator;
@@ -263,7 +266,7 @@ impl Client {
     /// what it is answered, if it fails.
     pub(crate) fn sends(
         &self,
-        runs: &crate::tests::hosted::Running,
+        runs: &hosted::Running,
         book: CommandBook,
         within: Duration,
     ) -> tokio::task::JoinHandle<Result<(), tonic::Status>> {
@@ -271,6 +274,61 @@ impl Client {
         let mut request = tonic::Request::new(book);
         request.set_timeout(within);
         runs.begin(async move { client.handle(request).await.map(drop) })
+    }
+}
+
+/// What `answer` comes to, before [`SAFETY_NET`] is over.
+async fn in_time<T>(answer: impl Future<Output = T>) -> T {
+    let answer = tokio::time::timeout(SAFETY_NET, answer).await;
+    answer.expect("it is told in time")
+}
+
+/// A client that reads streams at an App, over a connection to it.
+pub(crate) struct Reader {
+    _served: Running,
+    client: EventQueryServiceClient<Channel>,
+}
+
+/// A read that a client has begun: it was given the first of what it is answered,
+/// and has not asked for the rest.
+pub(crate) struct Reading {
+    first: EventBook,
+    rest: Streaming<EventBook>,
+}
+
+impl Reader {
+    /// It begins to read `stream`.
+    pub(crate) async fn begins(&mut self, stream: &Cover) -> Reading {
+        let query = Query {
+            cover: Some(stream.clone()),
+            selection: None,
+        };
+        let answered = in_time(self.client.get_events(query)).await;
+        let mut rest = answered.expect("answered").into_inner();
+        let first = in_time(rest.message()).await.expect("no error");
+        let first = first.expect("one book at the least");
+        Reading { first, rest }
+    }
+
+    /// The events that a read of `stream` gives, from its start to its end.
+    pub(crate) async fn reads(&mut self, stream: &Cover) -> Vec<EventPage> {
+        self.begins(stream).await.finished().await
+    }
+}
+
+impl Reading {
+    /// How many events it has been given.
+    pub(crate) fn given(&self) -> usize {
+        self.first.pages.len()
+    }
+
+    /// The events that it gives, once it is read to its end.
+    pub(crate) async fn finished(mut self) -> Vec<EventPage> {
+        let mut pages = self.first.pages;
+        while let Some(book) = in_time(self.rest.message()).await.expect("no error") {
+            pages.extend(book.pages);
+        }
+        pages
     }
 }
 
@@ -291,9 +349,8 @@ fn sequences(told: SubscribeResponse) -> Vec<u64> {
 impl Subscription {
     /// What it is told next.
     async fn next(&mut self) -> SubscribeResponse {
-        let next = tokio::time::timeout(SAFETY_NET, self.told.next()).await;
-        let next = next.expect("it is told in time").expect("it goes on");
-        next.expect("no error")
+        let next = in_time(self.told.next()).await;
+        next.expect("it goes on").expect("no error")
     }
 
     /// The sequence of every event that it was sent: those up to `last`, and
@@ -315,7 +372,7 @@ impl Subscription {
 
     /// The App's server stops, as a host stops it within ten seconds, and the client reads on to the end: what it is told
     /// last. `runs` is what the server runs on.
-    pub(crate) fn stopped(self, runs: &crate::tests::hosted::Running) -> tonic::Status {
+    pub(crate) fn stopped(self, runs: &hosted::Running) -> tonic::Status {
         let Subscription { served, mut told } = self;
         let stopping = runs.begin(served.shutdown_within(TEN_SECONDS));
         let last = runs.block_on("the subscription", async {
@@ -371,11 +428,41 @@ impl Coordinator {
         }
     }
 
-    /// The App, started, served over `end` alone to who may send what
-    /// `allowed` lists.
+    /// A client that reads at the App.
+    pub(crate) fn reader(&mut self) -> Reader {
+        let (ours, theirs) = self.hosted().block_outside(connected());
+        let served = self.served_over(theirs, Allowlist::none().read(ReadOp::Events));
+        self.reader_over(ours, served)
+    }
+
+    /// A client that reads at `copy`, another process of the application.
+    pub(crate) fn reader_at(&mut self, copy: &hosted::Running) -> Reader {
+        let (ours, theirs) = self.hosted().block_outside(connected());
+        let time = Arc::clone(&self.hosted().clock);
+        let allowed = Allowlist::none().read(ReadOp::Events);
+        self.reader_over(ours, copy.served_over(theirs, allowed, time))
+    }
+
+    fn reader_over(&mut self, ours: TcpStream, served: Running) -> Reader {
+        let channel = channel_over(ours, Arc::default());
+        let channel = self.hosted().block_outside(channel);
+        Reader {
+            _served: served,
+            client: EventQueryServiceClient::new(channel),
+        }
+    }
+
+    /// [`hosted::Running::served_over`], of the App, started.
     fn served_over(&mut self, end: TcpStream, allowed: Allowlist) -> Running {
         let time = Arc::clone(&self.hosted().clock);
-        let running = self.started();
+        self.started().served_over(end, allowed, time)
+    }
+}
+
+impl hosted::Running {
+    /// Its App, served over `end` alone to who may do what `allowed` lists.
+    fn served_over(&self, end: TcpStream, allowed: Allowlist, time: Arc<ManualClock>) -> Running {
+        let running = self;
         let app = Arc::clone(&running.app);
         let store = Arc::clone(&running.store);
         let served = async move {

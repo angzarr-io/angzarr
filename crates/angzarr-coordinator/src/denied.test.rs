@@ -73,7 +73,7 @@ fn a_denial_names_the_request_and_no_credential() {
     assert!(!owner.to_string().to_lowercase().contains("token"));
 }
 
-/// Decision 14.143, the owner's ruling 2026-12-10: every denial of the
+/// Decision 14.143, the owner's ruling: every denial of the
 /// caller is PERMISSION_DENIED naming the operation; an aggregate not
 /// served where the request arrived from is not the caller's permission
 /// and is answered as a missing aggregate (no PERMISSION_DENIED).

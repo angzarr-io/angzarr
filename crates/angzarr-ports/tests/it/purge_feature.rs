@@ -10,7 +10,7 @@ use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{tombstone, EventStore};
 
-/// Why: the owner's rule (2026-12-12) is that a history-destroying
+/// Why: the owner's rule is that a history-destroying
 /// operation is visible in every build, refusing where it is not enabled:
 /// a caller written against the port compiles in either flavour, and a
 /// store that dropped its implementation from one flavour fails here.

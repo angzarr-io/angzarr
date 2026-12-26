@@ -112,7 +112,7 @@ impl CodedError {
 
     /// A command or fact whose type URL reaches no registered handler
     /// (`code` ANGZARR_REASON_UNKNOWN_COMMAND_TYPE or ANGZARR_REASON_NO_FACT_HANDLER): a bug (INTERNAL;
-    /// owner ruling, 2026-10-29), its one arg `type_url` the type it was
+    /// owner ruling), its one arg `type_url` the type it was
     /// given (C-0682). The coordinator upcast it, and relays the type as sent
     /// beside it (decision 14.39).
     pub fn unknown_type(reason: AngzarrReason, type_url: &str) -> Self {
@@ -281,8 +281,8 @@ impl CodedError {
     }
 
     /// A bug the handler marks retryable (an external dependency that is
-    /// down), under the status it picks (decision 14.37, owner's rulings
-    /// 2026-10-29, latest): that status, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `code`
+    /// down), under the status it picks (decision 14.37, owner's
+    /// rulings): that status, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `code`
     /// and `details` as its cause, flattened as [`Self::bug`]'s are. The
     /// runtime retries it with capped backoff, then dead-letters it; it
     /// never reaches a policy's HandleRefusal.
@@ -314,7 +314,7 @@ impl std::error::Error for CodedError {}
 
 /// The status a handler picks for a bug it
 /// marks retryable ([`CodedError::retryable_bug`]; decision 14.37, owner's
-/// rulings 2026-10-29, latest). The statuses are not interchangeable, and
+/// rulings). The statuses are not interchangeable, and
 /// a retry loop honours the difference:
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryableStatus {

@@ -12,10 +12,10 @@
 //! ([`Roots::let_go`]). A stream at rest leaves nothing.
 //!
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
-//! event is saved, or the letter of an event before it is. So while an instance has a
+//! event is saved, or the dead letter of an event before it is. So while an instance has a
 //! stream its messages wait, and how the turn ended says which are answered
 //! ([`Roots::end`]). One that comes during the turn waits for the next, which
-//! being told of the stream brings: the letter may be gone by then, and a
+//! being told of the stream brings: the dead letter may be gone by then, and a
 //! crash before the message's own event would leave nothing that brings it.
 //!
 //! A message that does not say its head ([`Notice::head`](super::Notice::head))
@@ -241,7 +241,7 @@ impl<T> Roots<T> {
 
     /// A turn of `stream` stopped and let go of `let_go`, and nobody is told of
     /// those events again: any that came since go too, or they would stay for as
-    /// long as the letter does. Whether a message waits for a turn.
+    /// long as the dead letter does. Whether a message waits for a turn.
     pub(super) fn stopped(&mut self, stream: &StreamKey, let_go: &Range<u64>) -> bool {
         self.passed(stream, let_go.end);
         self.settle(stream);

@@ -517,7 +517,7 @@ fn a_refusal_names_its_streams_edition() {
     assert!(refusal.to_string().contains(&e), "{refusal}");
 }
 
-/// The streams are boxed (owner ruling, 2026-10-28) so the error stays
+/// The streams are boxed (owner ruling) so the error stays
 /// small: every `Result<_, StoreError>` carries it. The bound is the boxed
 /// layout's: the largest variant is `Unreadable` (a box, a sequence and a
 /// `Cause` of a `&'static str` and a `Vec` of args: 8 + 8 + 16 + 24 = 56

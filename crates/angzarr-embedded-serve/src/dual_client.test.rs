@@ -2,7 +2,7 @@
 //! process and through its gRPC client over loopback, against the same
 //! implementation of the service's generated trait. An embedded application
 //! moves a component out of the process by swapping the one client for the
-//! other (owner ruling 2026-12-10), so the two must answer alike: the same
+//! other (owner ruling), so the two must answer alike: the same
 //! messages, the same errors, key, args and listed errors, the same
 //! deadline, the same bug for a panic.
 
@@ -324,7 +324,7 @@ fn held(answers: &[(String, Told)]) {
 /// taken out. If the service's answers, errors, deadline or bugs differ
 /// between the two, an embedded application changes behaviour when it moves
 /// a component out of process, which the swap promises it never does (owner
-/// ruling 2026-12-10). A typed refusal (an answer, never an error) is among
+/// ruling). A typed refusal (an answer, never an error) is among
 /// its cases.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn command_service_suite_passes_over_the_local_and_the_grpc_client() {

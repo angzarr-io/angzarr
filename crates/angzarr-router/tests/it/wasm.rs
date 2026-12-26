@@ -1,5 +1,5 @@
-//! On wasm32 the services' generated traits ask no `Send` (owner rulings
-//! 2026-10-27 and 2026-10-30): a browser coordinator's components, whose
+//! On wasm32 the services' generated traits ask no `Send` (owner's
+//! rulings): a browser coordinator's components, whose
 //! handles are not `Send`, implement the same traits, and the router hosts
 //! them. `RcAggregate`, `RcPolicy` and `RcProjector` stand for such components:
 //! each holds an `Rc`, so neither it nor its dispatch future (which holds the

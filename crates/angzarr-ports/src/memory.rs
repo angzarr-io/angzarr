@@ -195,8 +195,8 @@ struct Data {
     dead_letters: Arc<BTreeMap<PositionPlace, Letter>>,
     /// Each suspension in place, and since when.
     suspensions: Arc<BTreeMap<Suspension, Timestamp>>,
-    /// The last letter id given: the next letter kept takes the one after,
-    /// so no id is ever given twice, a removed letter's included.
+    /// The last dead letter id given: the next dead letter kept takes the one after,
+    /// so no id is ever given twice, a removed dead letter's included.
     last_letter: u64,
     /// Commits of anything: the change token.
     commits: u64,
@@ -208,7 +208,7 @@ impl Data {
     }
 
     /// `write`'s marks, its owner's state and its failure, where its owner
-    /// keeps them: a position moved takes the letter with it, one forgotten
+    /// keeps them: a position moved takes the dead letter with it, one forgotten
     /// the state too; the state then lands one version past the one there (1
     /// where none is). Whether the failure suspended the owner.
     fn land_step(&mut self, write: &Write<'_>) -> bool {
@@ -243,7 +243,7 @@ impl Data {
     }
 
     /// Suspend `handler` whole, since `since`, if as many as `limit` of its
-    /// letters count; whether it did.
+    /// dead letters count; whether it did.
     fn suspend_at(&mut self, limit: NonZeroU32, handler: &str, since: Timestamp) -> bool {
         let letters = self.dead_letters.values();
         let counting = letters.filter(|letter| letter.counts && letter.handler == handler);
@@ -262,7 +262,7 @@ impl Data {
     }
 
     /// Lift `suspension`; false if it is not in place. A whole handler's
-    /// letters count no more once it is lifted.
+    /// dead letters count no more once it is lifted.
     fn resume(&mut self, suspension: &Suspension) -> bool {
         if !self.suspensions.contains_key(suspension) {
             return false;
@@ -277,7 +277,7 @@ impl Data {
         true
     }
 
-    /// `failure`, counted on the letter at `at`, or its first.
+    /// `failure`, counted on the dead letter at `at`, or its first.
     fn land_failure(&mut self, at: PositionPlace, failure: FailedEvent<'_>) {
         let letters = Arc::make_mut(&mut self.dead_letters);
         let tries = failure.tries.get();
@@ -379,7 +379,7 @@ impl Data {
     }
 
     /// Stream `k`'s rows: its pages, its snapshot, the positions on
-    /// it by handler, the reactors' states on it by reactor, the letters on it by handler.
+    /// it by handler, the reactors' states on it by reactor, the dead letters on it by handler.
     fn export_stream(&self, k: &Key) -> Vec<ExportRow> {
         let stream = cover(k);
         let mut rows: Vec<ExportRow> = self

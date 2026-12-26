@@ -1,6 +1,6 @@
 //! A component on tasks of its own, reached only through a client.
 //!
-//! [`start`] puts a component (an event handler's hub, or an aggregate) on
+//! [`start`] puts a component (an event handler's hub) on
 //! one dispatcher task and [`Limits::instances`] instance tasks, all handed
 //! to the host's [`Spawn`] then and none after. The component's own code is
 //! its [`Step`]. The dispatcher owns what waits, stream by stream, and gives
@@ -82,9 +82,8 @@
 //! step that never waits holds up the rest. So it does on a runtime of one
 //! thread.
 //!
-//! Its users are the hub, whose notices and synchronous calls to a projector
-//! share one component, and the aggregates, whose commands and facts arrive
-//! as calls.
+//! Its user is the hub ([`event_hub`](crate::event_hub)), whose notices and
+//! synchronous calls to a projector share one component.
 
 mod dispatcher;
 mod holds;

@@ -449,7 +449,7 @@ mod pipeline {
             "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE, named by its type URL: {refused:?}"
         );
         // The router's own error on malformed input is a bug, INTERNAL (the
-        // owner's ruling, 2026-10-29), never the sender's to fix.
+        // owner's ruling), never the sender's to fix.
         assert_eq!(refused.recovery(), Recovery::Bug);
 
         // Stale and undecodable: the staleness check comes first.
@@ -1030,7 +1030,7 @@ mod snapshot {
         );
     }
 
-    /// Why (owner ruling, 2026-12-22): a snapshot written by a call after
+    /// Why (owner ruling): a snapshot written by a call after
     /// its events' can be lost between the two. One that is due is in the
     /// one write that appends its events; one that is not due is in none.
     #[test]

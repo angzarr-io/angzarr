@@ -303,7 +303,7 @@ fn the_python_project_holds_its_components_generated_descriptor() {
     let order = generated().into_iter().find(|d| d.name == "order").unwrap();
     assert_eq!(python_bytes(&file.source), order.encoded);
     // The licence header is the one line past it: a comment, which Black
-    // leaves as it is (owner ruling 2026-10-31).
+    // leaves as it is (owner ruling).
     for line in file.source.lines().skip(1) {
         assert!(line.len() <= 88, "longer than Black's width: {line}");
     }

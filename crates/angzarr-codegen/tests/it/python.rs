@@ -315,8 +315,8 @@ fn write_player_project(root: &std::path::Path) {
     crate::common::write(root.join("tests/test_player.py"), PLAYER_TESTS).unwrap();
 }
 
-/// The codegen contract, proved from angzarr's side (owner ruling
-/// 2026-12-12: proved on both sides). The player's project, generated,
+/// The codegen contract, proved from angzarr's side (owner
+/// ruling: proved on both sides). The player's project, generated,
 /// runs its user's tests in an environment of its own, angzarr-client
 /// installed there from the commit its pyproject.toml pins
 /// ([`angzarr_codegen::CLIENT_PYTHON_REV`]): a pinned client lacking or
@@ -858,7 +858,7 @@ fn test_scaffold_python_keeps_a_call_of_88_columns_on_one_line() {
 #[test]
 fn test_scaffold_python_wraps_the_interfaces_doc_at_79_columns() {
     let logic = basket_file("src/angzarr_store/_gen/logic.py");
-    // After the licence header's line (owner ruling 2026-10-31) and the
+    // After the licence header's line (owner ruling) and the
     // generated marker's.
     let mut lines = logic.lines();
     assert!(

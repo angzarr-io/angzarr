@@ -84,7 +84,7 @@ pub enum MarkupError {
     CommutingNotOwn { event: String, other: String },
     /// A field marked `(id_part)` of a message that is no fact (C-2271).
     IdPartOnNonFact { message: String, field: String },
-    /// A field marked `(id_part)` that is a list or a map, or a message that
+    /// A field marked `(id_part)` that is a list or a map, an Any, or a message that
     /// holds one: nothing in its bytes says where an element ends, or in which
     /// order they come.
     IdPartFieldType { message: String, field: String },

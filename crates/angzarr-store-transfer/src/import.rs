@@ -342,7 +342,7 @@ impl<'p> Decoder<'p> {
         }))
     }
 
-    /// The letter of `d`, refused if its `handlerKind` names no kind of
+    /// The dead letter of `d`, refused if its `handlerKind` names no kind of
     /// component, the unspecified one among them: no store reads that back.
     fn letter(&self, d: &DeadLetterRecord, line: u64) -> Result<Letter, ImportError> {
         let kind = ComponentKind::from_str_name(&d.handler_kind)

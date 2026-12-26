@@ -12,24 +12,28 @@
 //!   looked at again, and then the same event first; every other stream goes
 //!   on.
 //! - **A handler stopped so on too many streams** is suspended by the write of
-//!   that letter, and is handed nothing of any stream ([`super::suspension`]).
+//!   that dead letter, and is handed nothing of any stream ([`super::suspension`]).
 //!   The host is told of it apart, once.
 //! - **What the handler needs being away** (the store, an upcaster) is no
 //!   failure of the event: the hub holds the stream and goes on by itself, for
-//!   as long as it takes. No letter is written, and the host is told each time.
+//!   as long as it takes. No dead letter is written, and the host is told each time.
 //! - **An event whose handling runs past its limit** is the dead letter at once.
 //!   While the call that was given up still runs, the handler is handed nothing of
 //!   the stream, and whoever has it looked at again is told so. A caller's own
 //!   deadline ends his wait alone.
 //! - **While the store takes no writes** (`UNWRITABLE`) no step begins
 //!   ([`EventHandler::paused_by`]), and one that it kept from being saved is
-//!   made again as soon as it takes them.
+//!   made again as soon as it takes them. Who waits for the handler's answer is
+//!   told of the failure meanwhile ([`EventHandler::unsaved`]).
 //!
 //! One event a call, whatever the handler declares.
 
+use std::pin::pin;
 use std::sync::Arc;
 
-use angzarr_bus::event_hub::{positions_of, Book, Handled, Handler, Positions, StreamKey};
+use angzarr_bus::event_hub::{
+    positions_of, Book, Called, Handled, Handler, Positions, StreamKey, Turned,
+};
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{tombstone, BoxFuture, FailedEvent, Purge, Write};
@@ -39,9 +43,11 @@ use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Diagnostic};
 
+use futures_util::future::{select, Either};
 use prost_types::Timestamp;
 
 use super::attempts::{Attempts, Ended, Tried};
+use super::disk_waits::{DiskWaits, Found};
 use super::error::{fault_of_kernel, on_write, KernelError};
 use super::handle::{Kernel, Reacted};
 use super::hatch::Projector;
@@ -78,6 +84,8 @@ pub struct EventHandler<S> {
     sources: Vec<String>,
     positions: Arc<dyn Positions>,
     unwritable: Option<RuntimeConditions>,
+    /// Its steps that wait for the store to take writes.
+    waits: DiskWaits,
     told: Option<Telling>,
 }
 
@@ -109,6 +117,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             receives,
             sources,
             unwritable: None,
+            waits: DiskWaits::default(),
             told: None,
         })
         .collect()
@@ -149,13 +158,20 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         Arc::clone(&self.positions)
     }
 
-    /// Resolves once nothing pauses a step ([`Self::paused_by`]): an error
-    /// where the runtime stops first.
-    async fn writable(&self) -> Result<(), StoreError> {
+    /// Resolves once nothing pauses the step on `stream`
+    /// ([`Self::paused_by`]), or a caller's write has landed
+    /// ([`Self::unsaved`]): an error where the runtime stops first. `met` is what
+    /// the step failed on, if it was tried.
+    async fn writable(
+        &self,
+        stream: &StreamKey,
+        met: Option<&CodedError>,
+    ) -> Result<(), StoreError> {
         use crate::v1::RuntimeCondition::{Stopping, Unwritable};
         let Some(conditions) = &self.unwritable else {
             return Ok(());
         };
+        let mut wait = None;
         loop {
             let seen = conditions.version();
             if !conditions.holds(Unwritable) {
@@ -165,8 +181,47 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                 let cause = angzarr_ports::Cause::new(StoppedUnwritable.code(), []);
                 return Err(StoreError::unwritable(cause));
             }
-            conditions.changed(seen).await;
+            let wait = wait.get_or_insert_with(|| self.waits.begin(stream, met));
+            let changed = pin!(conditions.changed(seen));
+            if let Either::Left(_) = select(pin!(wait.let_go()), changed).await {
+                return Ok(());
+            }
         }
+    }
+
+    /// What a call for `stream`'s events below `head` came to, that would wait for
+    /// the store to take writes: one of `places` steps at once, or none, begins
+    /// for it. Pending while nothing of it waits for that.
+    ///
+    /// The step's own failure answers it. One that waits untried is attempted
+    /// first, by a test write ([`angzarr_ports::EventStore::probe`]): the handler
+    /// is handed nothing while the disk is full. If it lands, the steps go on.
+    pub(crate) async fn unsaved(
+        &self,
+        stream: &StreamKey,
+        head: u64,
+        places: usize,
+    ) -> Called<Answered> {
+        let since = self.waits.begun();
+        let error = loop {
+            let error = match self.waits.found(stream, places, since).await {
+                Found::Failed(error) => error,
+                Found::Untried => match self.store.probe().await {
+                    Ok(()) => {
+                        self.waits.let_go();
+                        continue;
+                    }
+                    Err(error) => self.coded(&error),
+                },
+            };
+            break error;
+        };
+        let turned = match self.positions.position(stream).await {
+            Ok(next) if head <= next => Turned::To { next },
+            _ => Turned::Away(error),
+        };
+        let answer = None;
+        Called { turned, answer }
     }
 
     /// Whether the store's medium refused what a step met `error` at, and still
@@ -188,14 +243,14 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         (error, tries): (CodedError, u32),
     ) -> Handled<Answered> {
         self.held(&book.stream, Some(page.plain_sequence()), &error, tries);
-        match self.writable().await {
+        match self.writable(&book.stream, Some(&error)).await {
             Ok(()) => Handled::Moved,
             Err(stopped) => Handled::Away(self.coded(&stopped), 1),
         }
     }
 
     /// The step on `page` of `book`'s stream, the handler's next, and its one
-    /// write: its position past the event, or the event's letter.
+    /// write: its position past the event, or the event's dead letter.
     async fn stepped(&self, book: &Book, page: &EventPage) -> Handled<Answered> {
         let attempts = Attempts {
             kernel: &self.kernel,
@@ -238,7 +293,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         }
     }
 
-    /// What `book` comes to while the call that left its event `page` a letter
+    /// What `book` comes to while the call that left its event `page` a dead letter
     /// still runs: nothing is tried, and nothing is written.
     fn held_by_a_call(&self, book: &Book, page: &EventPage) -> Option<Handled<Answered>> {
         let watch = self.kernel.watch(self.name())?;
@@ -276,7 +331,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         true
     }
 
-    /// The event `stored`, `book`'s, its tries `tried` over: its letter, the
+    /// The event `stored`, `book`'s, its tries `tried` over: its dead letter, the
     /// position staying at it, the handler suspended if that is one too many,
     /// and the host told of each once.
     async fn given_up(
@@ -285,7 +340,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         stored: &EventPage,
         (attempts, tried): (&Attempts<'_>, Tried),
     ) -> Handled<Answered> {
-        // The hub was told that the event is deleted: the store refuses its letter,
+        // The hub was told that the event is deleted: the store refuses its dead letter,
         // which is logged as any write refused is.
         let mark = book.mark(book.next());
         let position = mark.map_or(attempts.sequence, |mark| mark.expected);
@@ -397,7 +452,7 @@ impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {
         Box::pin(async move {
-            if let Err(full) = self.writable().await {
+            if let Err(full) = self.writable(&book.stream, None).await {
                 return Handled::Away(self.coded(&full), 1);
             }
             // One event a call.

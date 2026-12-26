@@ -180,7 +180,7 @@ fn released<F: Future>(mut future: Pin<&mut F>, wait: &Released) -> (F::Output, 
     panic!("never ended");
 }
 
-/// The owner's ruling (2026-12-13): a broker that fails a publish once (a
+/// The owner's ruling: a broker that fails a publish once (a
 /// reconnect, a moment's backlog) is tried again after the kernel's
 /// backoff, waited out on the kernel's timer while the commit stands, and
 /// a publish that then succeeds is no failure: nothing is reported or
@@ -212,7 +212,7 @@ fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothin
     assert_eq!(metrics.measures(), [], "nothing counted");
 }
 
-/// The owner's ruling (2026-12-13): a broker that keeps failing is tried
+/// The owner's ruling: a broker that keeps failing is tried
 /// the kernel's cap of times (the first and `max_retries` more), then
 /// given up and reported once, never at an attempt before the last:
 /// logged at error under [`crate::log::PUBLISH`], naming the stream, the

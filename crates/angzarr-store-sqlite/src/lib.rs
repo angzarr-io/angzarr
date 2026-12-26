@@ -1,5 +1,4 @@
-//! angzarr-ports on SQLite: the one SQLite adapter angzarr-embedded and angzarr both
-//! use (plan ruling 10). A leaf: it depends on angzarr-ports and SQL, and
+//! angzarr-ports on [SQLite]: angzarr's one SQLite adapter. A leaf: it depends on angzarr-ports and SQL, and
 //! on nothing of angzarr-embedded; and on rust-support's `file-system` and
 //! `os`, the host's filesystem a backup before a migration is made on
 //! ([`connect::Backer`]). Its tests also take rust-support's
@@ -84,6 +83,8 @@
 //! condition, its key. Stored rows decode in
 //! `rows`. Pages are stored as written and never decoded except to read
 //! them back.
+//!
+//! [SQLite]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#sqlite
 
 // clippy::result_large_err: angzarr-ports' StoreError is over clippy's
 // 128-byte default, and the ports fix it, unboxed, as every method's error;

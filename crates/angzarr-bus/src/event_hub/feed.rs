@@ -29,7 +29,7 @@ pub struct Notice<T> {
     /// are handed as they are, with no look at the store; so they are the events
     /// the store has, not a guess at them. None where it carried none, or one
     /// that does not decode, or where the message was sent before: the events
-    /// after it may have been answered since, under the letter of this one, and
+    /// after it may have been answered since, under the dead letter of this one, and
     /// only the store still says that they are owed. The stream is then looked at
     /// in the store.
     pub pages: Vec<EventPage>,
@@ -45,7 +45,7 @@ pub struct Notice<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// The event is the store's to bring now: the handler's position is past
-    /// it, or the letter of the event the handler stands at is kept. Never
+    /// it, or the dead letter of the event the handler stands at is kept. Never
     /// sooner. Or the handler is paused on the stream, or does not read it, or
     /// the stream names an edition, which nobody knows.
     Done,

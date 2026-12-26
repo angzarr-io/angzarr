@@ -29,7 +29,7 @@ use coded_diagnostic::code;
 /// means "re-read and run again"; [`Unavailable`](StoreError::Unavailable)
 /// means "the store could not say".
 ///
-/// Every stream a variant names is boxed (owner ruling, 2026-10-28), so the
+/// Every stream a variant names is boxed (owner ruling), so the
 /// error stays small (pinned in `tests/it/error.rs`); build one with the
 /// constructors ([`StoreError::conflict`], ...) and read its stream with
 /// [`StoreError::stream`], and the box never shows.
@@ -450,7 +450,7 @@ pub enum Recovery {
 /// driver's own code) to args, and the driver's own text, a third-party
 /// library's, travels verbatim as the arg `ext_err_txt` inside; the
 /// outermost layer may adapt it to what carries or shows it (owner's
-/// rulings, 2026-10-29 and 2026-12-23).
+/// rulings).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cause {
     pub code: &'static str,
@@ -480,7 +480,7 @@ pub enum Arg {
 }
 
 /// A stream's text form, as its arg: `aggregate/root`, or
-/// `aggregate/root@edition` (annals' form).
+/// `aggregate/root@edition`.
 fn stream_text(stream: &Cover) -> String {
     let root = stream
         .root

@@ -203,6 +203,7 @@ dependencies = [
  "coded-diagnostic",
  "cucumber",
  "file-system",
+ "heck 0.5.0",
  "os",
  "presentation",
  "prettyplease 0.3.0",

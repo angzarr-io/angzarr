@@ -2,7 +2,7 @@
 //! application's file is exported (angzarr-store-transfer), imported into
 //! another, empty one, and the application is started on that.
 
-use angzarr_embedded::angzarr_ports::{RuntimeStore as _, Suspended, Suspension};
+use angzarr_embedded::angzarr_ports::{RuntimeStore as _, Suspension};
 use angzarr_embedded::v1::{
     command_cause, event_meta, event_page, ClientCause, CommandBook, CommandCause, EventMeta,
     EventPage, Sequence, Snapshot,
@@ -12,7 +12,7 @@ use angzarr_store_transfer::{descriptor_pool, export, import};
 use prost::Message as _;
 use prost_types::field_descriptor_proto::{Label, Type};
 use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::built_here::OrderState;
@@ -133,12 +133,15 @@ async fn holds(w: &mut Coordinator, held: &str) {
             assert_eq!(w.position(SUMMARY, &order), 1);
         }
         "angzarr's suspension of the projector \"OrderSummary\", and an event of order \"order-1\" recorded since" => {
-            let suspended = Suspended {
-                suspension: Suspension::of_handler(SUMMARY),
-                since: w.now(),
-            };
-            let kept = (w.hosted()).outside(|store| store.suspend(&suspended));
-            kept.expect("suspended");
+            // By the App, at the first stream that its projector stops at.
+            w.suspend_after = Some(NonZeroU32::MIN);
+            let projector = inline_named(w, SUMMARY).expect("the projector");
+            let fails = Broken::Fails(internal("LEDGER_BROKEN"));
+            *locked(&projector.broken) = Some(("OrderPlaced".to_string(), fails));
+            let other = w.cover("order", "order-2");
+            w.record(&other, "OrderPlaced", None).await;
+            assert_eq!(suspended(w, SUMMARY), [Suspension::of_handler(SUMMARY)]);
+            forgets(w);
             w.record(&order, "OrderPlaced", None).await;
             assert_eq!(handed_to(w, SUMMARY), []);
         }
@@ -181,16 +184,29 @@ pub(crate) fn exported(hosted: &Hosted) -> Vec<u8> {
     file
 }
 
+/// Every projector handles what it is handed from here on, and what it was handed
+/// is forgotten.
+fn forgets(w: &Coordinator) {
+    for projector in &w.projecting {
+        locked(&projector.handed).clear();
+        *locked(&projector.broken) = None;
+    }
+}
+
+/// How the store holds the handler `name` suspended.
+fn suspended(w: &mut Coordinator, name: &str) -> Vec<Suspension> {
+    let held = (w.hosted()).outside(|store| store.suspensions(name));
+    let held = held.expect("read").into_iter();
+    held.map(|held| held.suspension).collect()
+}
+
 /// The store exported, and imported into the empty one that the application
 /// then runs on.
 pub(crate) fn moved(w: &mut Coordinator) {
     w.apps.moved = Moved {
         letters: w.letters(),
     };
-    for projector in &w.projecting {
-        locked(&projector.handed).clear();
-        *locked(&projector.broken) = None;
-    }
+    forgets(w);
     let pool = descriptor_pool(&[&descriptors()]).expect("the application's descriptors");
     let mut first = std::mem::replace(w.hosted(), Hosted::new());
     first.crash();
@@ -265,10 +281,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 // Not even once another tells it of its stream.
                 w.record(&w.order(), "OrderNoted", None).await;
                 assert_eq!(handed_to(w, c.text(0)), []);
-                let kept = (w.hosted()).outside(|store| store.suspensions(c.text(0)));
-                let kept: Vec<Suspension> = (kept.expect("read").into_iter())
-                    .map(|held| held.suspension)
-                    .collect();
+                let kept = suspended(w, c.text(0));
                 assert_eq!(kept, [Suspension::of_handler(c.text(0))]);
             })
         },

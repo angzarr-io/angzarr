@@ -376,7 +376,7 @@ pub trait CommitNotify: MaybeSend + MaybeSync {
     /// by the time the call that committed answers. When that call's caller has
     /// gone it is told all the same, but of the head alone where nobody knows
     /// whether the commit landed: an event that may not be stored is given to
-    /// nobody. A position moved, a letter, a suspension or a refused write tells
+    /// nobody. A position moved, a dead letter, a suspension or a refused write tells
     /// nothing.
     fn follow(&self) -> Follower;
 }

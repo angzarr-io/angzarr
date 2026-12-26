@@ -1,5 +1,6 @@
 //! The hub: the one place that decides what an event handler gets, in what
-//! order, and what waits.
+//! order, and what waits. A failed event holds its own stream and no other, a
+//! [sequential convoy].
 //!
 //! [`start`] puts one handler on tasks of its own ([`component`]). What tells
 //! the hub of a stream is one of three things, all into the handler's one
@@ -50,7 +51,7 @@
 //!
 //! A tombstone takes the events that wait before it. A stream deleted while a
 //! turn of it begins, before the hub was told, may have such an event given once
-//! more, as it may where the delete lands a moment after a read. No letter of it
+//! more, as it may where the delete lands a moment after a read. No dead letter of it
 //! is kept, nor its position where the hub is told before the step's write begins
 //! ([`Book::mark`]), and the tombstone follows it.
 //!
@@ -59,11 +60,11 @@
 //! - **What a handler needs is away** ([`Handled::Away`], and the hub's own
 //!   reads): its stream is held, the others going on, and is tried again on
 //!   the host's curve with no further call. Nothing is written.
-//! - **An event its handler gave up** ([`Handled::Stopped`]) has its letter in
+//! - **An event its handler gave up** ([`Handled::Stopped`]) has its dead letter in
 //!   the handler's own write. The stream is let go, with what waited behind the
 //!   event, the position at the event, and the stream's next event has it handed
 //!   again, before anything after it. The next event is the first told of once
-//!   the letter's write has begun ([`Book::mark`]).
+//!   the dead letter's write has begun ([`Book::mark`]).
 //! - **A handler that is paused on a stream** ([`Handler::paused`]) is not
 //!   handed it. The stream is let go as well.
 //! - **An event that is missing** holds its stream like a store that cannot be
@@ -72,7 +73,7 @@
 //! # When a message is answered
 //!
 //! [`Answer::Done`] is given once the position past the event is saved, or the
-//! letter of an event before it; never sooner. One that comes while an instance
+//! dead letter of an event before it; never sooner. One that comes while an instance
 //! has its stream waits for the stream's next turn. Of a stream that is held
 //! nothing is saved, so its messages are answered [`Answer::Again`] at each
 //! attempt that fails. That rests on the store read being the authoritative one
@@ -108,6 +109,8 @@
 //! their feed brings them again.
 //!
 //! [`component`]: crate::component
+//!
+//! [sequential convoy]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#sequential-convoy
 
 mod events;
 mod feed;
@@ -165,7 +168,7 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
 
     /// The handler's whole step for `book`: its business code, with its short
     /// tries, its outputs, and its one write, which holds
-    /// [`Book::mark`], or the letter of the event it gave up. It never awaits a call that can come back to this
+    /// [`Book::mark`], or the dead letter of the event it gave up. It never awaits a call that can come back to this
     /// handler ([`Step`](crate::component::Step)).
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Self::Answer>>;
 
@@ -203,7 +206,7 @@ pub enum Handled<A = ()> {
     /// handler's own failed in the step, at least one.
     Away(CodedError, u32),
     /// The event at the handler's position is given up for now, for this: its
-    /// letter has landed, and the position stays. It is handed again once the
+    /// dead letter has landed, and the position stays. It is handed again once the
     /// stream is told of again.
     Stopped(CodedError),
 }
@@ -218,7 +221,7 @@ pub enum Turned {
     /// What the handler needs is away, for this. The stream is held, and tried
     /// again whoever asks.
     Away(CodedError),
-    /// The handler gave the event at its position up, for this, and its letter
+    /// The handler gave the event at its position up, for this, and its dead letter
     /// is kept.
     Stopped(CodedError),
     /// A suspension keeps the handler from the stream until its release.
@@ -284,7 +287,7 @@ impl Book {
     /// What the step's write says of the handler's position once the events
     /// below `next` are handled.
     ///
-    /// Taking it begins the write, a letter's as well as any other. An event told
+    /// Taking it begins the write, a dead letter's as well as any other. An event told
     /// of from here on is the stream's next one after an event that the write
     /// gives up, and a caller that leaves from here on ([`Hub::call`]) does not
     /// cut the step short. A handler whose business code saves the position

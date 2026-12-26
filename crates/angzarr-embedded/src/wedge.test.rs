@@ -266,7 +266,7 @@ fn wedged_failure(conditions: &RuntimeConditions) -> Option<(String, Vec<String>
     Some((cause.code.clone(), named))
 }
 
-/// Why: the owner's ruling of 2026-12-16 (decision 14.164): every store
+/// Why: the owner's ruling (decision 14.164): every store
 /// has its own wedge watch, and readiness names the store whose write is
 /// wedged. Two stores' watches over one runtime's conditions: a write
 /// wedged in one sets WRITER_WEDGED naming that store; the other's writes
@@ -361,6 +361,44 @@ fn a_store_found_wedged_or_locked_is_alerted_once_until_it_is_so_again() {
     b.contended(&busy());
     (0..4).for_each(|_| b.tick());
     assert_eq!(alerts(&logged).len(), 4);
+}
+
+/// `tick` of `watch` on a thread of its own, kept from saying what it found until
+/// `ends`, on another, has begun: what was alerted.
+fn ticked_while(watch: &std::sync::Arc<WriteWatch>, ends: fn(&WriteWatch)) -> usize {
+    let logged = crate::testing::Logged::new();
+    std::thread::scope(|scope| {
+        let judged = watch.watches.judged();
+        let before = watch.held().ticks;
+        scope.spawn(|| tracing::dispatcher::with_default(&logged.dispatch(), || watch.tick()));
+        while watch.held().ticks == before {
+            std::thread::yield_now();
+        }
+        scope.spawn(|| ends(watch));
+        while watch.held().judging() {
+            std::thread::yield_now();
+        }
+        drop(judged);
+    });
+    alerts(&logged).len()
+}
+
+/// Why: a write that ends while the watch is at finding that it hangs would be
+/// alerted when nothing hangs, and the runtime would ask for a restart until the
+/// store's next write ends; and so with a store that is free again.
+#[test]
+fn a_write_that_ends_as_it_is_judged_raises_no_alert() {
+    let conditions = RuntimeConditions::new();
+    let watch = WriteWatch::new(conditions.clone(), "store");
+    assert_eq!(watch.taken(), 0);
+    watch.tick();
+    assert_eq!(ticked_while(&watch, |watch| watch.released(0)), 0);
+    assert!(!conditions.holds(RuntimeCondition::WriterWedged));
+
+    watch.contended(&busy());
+    watch.tick();
+    assert_eq!(ticked_while(&watch, WriteWatch::committed), 0);
+    assert!(!conditions.holds(RuntimeCondition::StoreLocked));
 }
 
 /// Why: STORE_LOCKED is judged per store too: one store's commit says

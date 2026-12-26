@@ -1,7 +1,7 @@
 //! angzarr-embedded's host for remote components: an application's aggregates,
 //! policies and projectors written in another language (or another
 //! process) run as child processes speaking gRPC on a Unix socket, in the
-//! HashiCorp go-plugin model, and reach the kernel beside its in-process
+//! [HashiCorp go-plugin] model, and reach the kernel beside its in-process
 //! ones, each as its service's generated trait, which an in-process one is
 //! too: an aggregate a [`CommandHandlerService`], a policy a
 //! [`PolicyService`], a projector a [`ProjectorService`].
@@ -64,7 +64,7 @@
 //! none. SQLite's database and a child's socket are opened by SQLite, and
 //! by the child and tokio, at the path that filesystem places them at.
 //!
-//! **Event handlers.** An [`App`]'s projectors and policies run beside its
+//! **Event handlers.** An [`App`]'s policies, reactors and projectors run beside its
 //! store, on tasks handed to the host's spawner, fed by its commits; [`report`]
 //! is what the host is told of them.
 //!
@@ -76,6 +76,8 @@
 //! [`CommandHandlerService`]: angzarr_router::cpb::CommandHandlerService
 //! [`PolicyService`]: angzarr_router::cpb::PolicyService
 //! [`ProjectorService`]: angzarr_router::cpb::ProjectorService
+//!
+//! [HashiCorp go-plugin]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#go-plugin
 
 mod answer;
 pub mod app;

@@ -9,10 +9,10 @@ rust-version = "1.96"
 
 # The kernel operates on angzarr's wire types directly (`angzarr_embedded`), so
 # it depends on angzarr-proto: angzarr's own prost crate for io.angzarr.v1,
-# a git dependency pinned by rev, whose build needs `protoc`. prost and
+# whose build needs `protoc`. prost and
 # prost-types are the versions angzarr-proto generates for, so its messages
-# and the kernel's are the same types. Dependency-freeness was given up for
-# this deliberately: see docs/design/audit.md, *Layering*.
+# and the kernel's are the same types. Deliberate, and no mapping between the
+# two: see docs/embedded/design/audit.md, *Layering*.
 [dependencies]
 coded-diagnostic = { workspace = true }
 angzarr-proto = { path = "../angzarr-proto" }
@@ -27,9 +27,7 @@ prost-types = "0.14"
 # transport, and build for wasm32-unknown-unknown.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 # angzarr's shared storage contract (one async trait set, its errors and
-# codes): angzarr-embedded's store ports are these, pinned with angzarr-proto at the
-# same rev of angzarr core (both crates moved there from angzarr-project), so
-# both share one set of wire types. Its `opentelemetry` feature (this
+# codes): angzarr-embedded's store ports are these, on the same wire types. Its `opentelemetry` feature (this
 # crate's `opentelemetry`, off by default) is the metrics port's
 # OpenTelemetry implementation.
 angzarr-ports = { path = "../angzarr-ports" }

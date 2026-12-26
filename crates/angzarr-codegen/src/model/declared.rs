@@ -13,7 +13,7 @@ use prost_reflect::{
 
 use angzarr_proto::v1::{ConflictMode, RootKind};
 
-use super::{ComponentKind, Root, UUID};
+use super::{ANY, ComponentKind, Root, UUID};
 use crate::error::MarkupError;
 
 const COMPONENT: &str = "io.angzarr.v1.component";
@@ -168,11 +168,11 @@ impl Markup {
     }
 
     /// The numbers of the fields that the fact `message` marks `(id_part)`,
-    /// ascending; refused when one of them is, or holds, a list or a map
+    /// ascending; refused when one of them is, or may hold, a list or a map
     /// (identity-and-streams.md section 3.3).
     pub fn id_parts(&self, message: &MessageDescriptor) -> Result<Vec<u32>, MarkupError> {
         let parts = self.marked_id_parts(message);
-        if let Some(field) = parts.iter().find(|field| has_many(field)) {
+        if let Some(field) = parts.iter().find(|field| may_have_many(field)) {
             return Err(MarkupError::IdPartFieldType {
                 message: message.full_name().to_string(),
                 field: field.name().to_string(),
@@ -216,18 +216,22 @@ impl Markup {
     }
 }
 
-/// Whether `field` is a list or a map, or its message holds one, at any depth;
-/// each message is looked at once, for one may hold itself.
-fn has_many(field: &FieldDescriptor) -> bool {
+/// Whether `field` is a list or a map, or its message holds one, at any depth, as
+/// an Any may; each message is looked at once, for one may hold itself.
+fn may_have_many(field: &FieldDescriptor) -> bool {
     let mut seen = BTreeSet::new();
     let mut fields = vec![field.clone()];
     while let Some(field) = fields.pop() {
         if field.is_list() || field.is_map() {
             return true;
         }
-        if let Kind::Message(held) = field.kind()
-            && seen.insert(held.full_name().to_string())
-        {
+        let Kind::Message(held) = field.kind() else {
+            continue;
+        };
+        if held.full_name() == ANY {
+            return true;
+        }
+        if seen.insert(held.full_name().to_string()) {
             fields.extend(held.fields());
         }
     }

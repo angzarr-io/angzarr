@@ -1,4 +1,4 @@
-//! `Diagnostic`'s typed args (decision 14.37 as amended 2026-11-24): the
+//! `Diagnostic`'s typed args (decision 14.37): the
 //! constructors that give a flat list of text pairs, the flattening to
 //! text pairs that a transport's flat string metadata, a dead-letter line
 //! and a wrapped fold failure's `cause` arg all use, and the line a log

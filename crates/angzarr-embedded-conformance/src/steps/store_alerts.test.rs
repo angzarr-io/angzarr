@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_ports::faulty::WriteRecord;
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::log;
 use angzarr_embedded::EventStore as _;
@@ -113,7 +114,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^an alert is raised that says that a restart is needed, and no dead letter is written for that event$",
         |w, _| {
             alerted(w, None, "a restart is needed");
-            assert_eq!(w.letters(), []);
+            no_letter_was_asked_for(w);
             done()
         },
     ),
@@ -258,10 +259,24 @@ async fn lost_in_hand(w: &mut Coordinator) {
     w.hosted().settles = false;
     records_each(w, &[("order-1", "RecordOrderPlaced")]).await;
     hold.blocks(1);
+    // What is waited for from here on is the store.
+    locked(&w.hosted().slept).clear();
     let lost = trouble("is lost until a restart");
     w.started().store.refuse_writes(Some(lost));
     hold.let_go();
     until("the store is found lost", || !alerts(w).is_empty());
+}
+
+/// The App, which has put the event off, asked its store for no dead letter of it. The
+/// store, lost, would have taken none, so that none is there says nothing.
+fn no_letter_was_asked_for(w: &mut Coordinator) {
+    let slept = Arc::clone(&w.hosted().slept);
+    until("it waits", || !paused(&slept).is_empty());
+    let writes = w.started().store.writes();
+    let saved = |write: &WriteRecord| !write.positions.is_empty() && !write.landed;
+    assert!(writes.iter().any(saved), "it was to be saved as handled");
+    assert!(writes.iter().all(|write| write.failure.is_none()));
+    assert_eq!(w.letters(), []);
 }
 
 /// A write of the application's own holds its store, and does not end.

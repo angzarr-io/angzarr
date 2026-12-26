@@ -18,12 +18,12 @@
 //!   reverts the applied ones above a target, highest first, through their
 //!   downs (sqlx's `undo`, golang-migrate's `down`, diesel's revert).
 //! - **A store is migrated when it is opened,** for reading or for writing
-//!   (the owner, 2026-10-31): opening is the adapter's, and an adapter's
+//!   (the owner's ruling): opening is the adapter's, and an adapter's
 //!   every open runs [`Migrations::run`], to the latest, before it serves.
 //!   A store newer than the build, or one a migration failed in or was
 //!   changed in, is refused at open, untouched.
 //! - **A backend with [`Backup`] backs a store up before changing its
-//!   schema** (the owner, 2026-10-31): an open with migrations pending, and
+//!   schema** (the owner's ruling): an open with migrations pending, and
 //!   any undo that reverts something, first back the store up beside it,
 //!   as it stood; for a file `state.db`, to
 //!   `state.db.pre-<applied level>-<UTC time>`. An open with nothing

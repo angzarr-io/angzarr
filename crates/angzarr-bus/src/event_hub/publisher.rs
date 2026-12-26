@@ -15,7 +15,7 @@ use crate::Publish;
 /// each stream, the last event the broker has.
 ///
 /// - **In order.** An event is sent once the broker has the one before it.
-/// - **It never gives up** and leaves no letter. While the broker is away the
+/// - **It never gives up** and leaves no dead letter. While the broker is away the
 ///   stream is held and tried again on the hub's curve, and it goes on at its
 ///   position, with no further call. A stop or a crash meanwhile leaves the
 ///   event to its stream's next one, or to a person. So a [`Publish`] whose

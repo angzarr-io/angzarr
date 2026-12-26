@@ -1,6 +1,6 @@
 //! `Send` where there are threads: the kernel-facing dispatch traits' one
-//! bound that differs by target (owner ruling 2026-10-30, after the
-//! 2026-10-27 ruling for the store ports).
+//! bound that differs by target (the owner's ruling, as for
+//! the store ports).
 //!
 //! On every target but `wasm32`, [`MaybeSend`] is `Send` and [`MaybeSync`]
 //! is `Sync`: a component's dispatch futures are `Send`, so a server spawns

@@ -144,7 +144,7 @@ fn shown_value(value: &str) -> String {
 }
 
 // In process too, an error shows as its code then its args, ` name=value`
-// each (owner's clarification of 2026-10-29), a value quoted where it
+// each (owner's clarification), a value quoted where it
 // would not parse back.
 #[test]
 fn every_error_displays_as_its_code_then_its_args() {
@@ -432,7 +432,7 @@ fn no_component_for_the_request_is_unimplemented() {
 }
 
 // The router's own errors on malformed input are bugs (owner ruling on
-// decision 14.37, 2026-10-29): INTERNAL, never a policy's OnRefused.
+// decision 14.37): INTERNAL, never a policy's OnRefused.
 #[test]
 fn the_routers_own_malformed_input_is_a_bug() {
     crate::test_support::assert_bug(&CodedError::spec(AngzarrReason::NoRefusalHandler, []));
@@ -454,7 +454,7 @@ fn coded_handler_error_passes_through_unchanged() {
     assert_eq!(mapped, original);
 }
 
-// --- the statuses a handler picks (owner ruling, 2026-10-29) ---------------------
+// --- the statuses a handler picks (owner ruling) ---------------------
 
 // A handler's retryable bug crosses the handler boundary unchanged: the
 // router neither reclasses it nor folds it into a fatal bug.

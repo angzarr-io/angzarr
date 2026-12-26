@@ -198,7 +198,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
     );
 }
 
-/// The owner's ruling of 2026-12-16 (decision 14.164, C-1202 and C-1205;
+/// The owner's ruling (decision 14.164, C-1202 and C-1205;
 /// `health.md` §8): a child is restarted only past its liveness failure
 /// threshold, 3 by default, and its restarts wait on gRPC's connection
 /// backoff, 1 s first, 1.6 times the last, jittered by a fifth, at most

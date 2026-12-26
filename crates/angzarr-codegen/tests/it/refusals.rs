@@ -108,8 +108,8 @@ fn test_a_command_refusing_several_types_refuses_with_their_choice() {
 
 /// Why: a choice of refusals as large as its largest refusal message makes
 /// every handler's `Result<_, Failed<Choice>>` trip clippy's
-/// `result_large_err` once one refusal grows. The owner's ruling
-/// (2026-12-14): every variant boxes its refusal, and is still built from
+/// `result_large_err` once one refusal grows. The owner's
+/// ruling: every variant boxes its refusal, and is still built from
 /// the bare refusal (`From`), packed and shown as the refusal it holds.
 #[test]
 fn test_a_choice_of_refusals_boxes_every_refusal() {

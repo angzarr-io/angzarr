@@ -1,4 +1,4 @@
-//! Who closes a store (the owner's ruling, 2026-12-16): the host closes
+//! Who closes a store (the owner's ruling): the host closes
 //! what it opened, so the App never closes a store the host handed it,
 //! and a [`Stores`] that opens stores itself closes those. Which stores a
 //! start opens is the set's to say.
@@ -245,7 +245,7 @@ fn beside(db: &std::path::Path, suffix: &str) -> u64 {
     crate::disk::metadata(name).map(|m| m.len).unwrap_or(0)
 }
 
-/// Why: the owner's ruling (2026-12-16): the host closes what it opened.
+/// Why: the owner's ruling: the host closes what it opened.
 /// A host hands the App an `Arc` of its SQLite store and keeps one; the
 /// App's shutdown leaves it open (its WAL still there, a write still
 /// lands), and the host's own close then checkpoints it, so the file is
@@ -278,7 +278,7 @@ async fn a_host_closes_its_store_itself_after_the_app_shut_down() {
     assert_eq!(beside(&path, "-wal"), 0, "checkpointed and removed");
 }
 
-/// Why: the owner's ruling (2026-12-16; CLAUDE.md: where a resource is the
+/// Why: the owner's ruling (CLAUDE.md: where a resource is the
 /// contract, a test counts it): nothing in the App closes a store the
 /// host handed it, not its start, its calls or its shutdown.
 /// The host's own close is the one counted, and the store refuses a write
@@ -330,7 +330,7 @@ async fn the_set_says_which_stores_a_start_opens() {
     }
 }
 
-/// Why: the owner's ruling (2026-12-16): a [`Stores`] that opens stores
+/// Why: the owner's ruling: a [`Stores`] that opens stores
 /// itself (lazily, per tenant) still closes them at the App's shutdown,
 /// those opened at start and those opened on a call alike, once.
 #[tokio::test(flavor = "multi_thread")]

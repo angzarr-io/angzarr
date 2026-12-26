@@ -44,8 +44,8 @@ pub(crate) struct Earlier {
     /// The file's bytes before anything of this release touched it.
     before: Vec<u8>,
     stamp: Option<WireStamp>,
-    /// What the start with the updates kept for a step of their own came to.
-    kept: Option<Result<(), StoreError>>,
+    /// What the program's last start came to.
+    started: Option<Result<(), StoreError>>,
 }
 
 /// This module's steps, bound.
@@ -159,20 +159,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r"^a program that embeds angzarr, its platform (saying nothing about updates|keeping updates for a step of its own), is started on it$",
         |w, c| {
-            if c.text(0) == "saying nothing about updates" {
-                opens(w);
-                // What the program takes, before it starts.
-                w.business("order").sent("AddItem");
-                w.started();
-                return done();
-            }
-            let file = w.apps.earlier.file.clone();
-            let keeps = connect::Settings {
-                migrate: connect::Migrate::Refuse,
-                ..connect::Settings::default()
+            // What the program takes, before it starts.
+            w.business("order").sent("AddItem");
+            w.hosted().updates = match c.text(0) {
+                "saying nothing about updates" => connect::Settings::default().migrate,
+                _ => connect::Migrate::Refuse,
             };
-            let opened = w.hosted().block_outside(connect::to_write(&file, &keeps));
-            w.apps.earlier.kept = Some(opened.map(drop));
+            starts(w);
             done()
         },
     ),
@@ -184,8 +177,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^it does not start, for reason (\w+), the store is as it was, and after that step the application runs$",
         |w, c| {
             Box::pin(async move {
-                let kept = w.apps.earlier.kept.take().expect("it was started");
-                let refused = kept.expect_err("it does not start");
+                let started = w.apps.earlier.started.take().expect("it was started");
+                let refused = started.expect_err("it does not start");
                 assert_eq!(refused.code(), c.text(0));
                 as_it_was(w);
                 // The step of its own: the platform opens the store to update it,
@@ -196,12 +189,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     let updated = SqliteStore::over(updated.expect("the update"));
                     updated.close().await.expect("closed");
                 });
-                opens(w);
+                starts(w);
                 up_to_date_and_running(w).await;
             })
         },
     ),
 ];
+
+/// The program is started on the file, which nothing else of this release has
+/// opened.
+fn starts(w: &mut Coordinator) {
+    let file = w.apps.earlier.file.clone();
+    let started = w.started_on(file);
+    w.apps.earlier.started = Some(started);
+}
 
 /// The scenario's App is on the file from here on, which this release opens.
 fn opens(w: &mut Coordinator) {
@@ -238,6 +239,8 @@ fn as_it_was(w: &mut Coordinator) {
 /// The store has had every update of this release, as a new one has, and the App
 /// on it records what it is sent.
 async fn up_to_date_and_running(w: &mut Coordinator) {
+    let started = w.apps.earlier.started.take();
+    assert_eq!(started, Some(Ok(())), "it runs");
     let file = w.apps.earlier.file.clone();
     let new = w.hosted().beside("new.db");
     let settings = connect::Settings::default();

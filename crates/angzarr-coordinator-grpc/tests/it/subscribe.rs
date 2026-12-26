@@ -879,8 +879,8 @@ async fn a_long_commit_to_a_stream_taken_away_is_sent_no_further() {
 
 /// Why: a subscription the caller may not have (no follow read allowed, or a
 /// stream it does not own) is refused
-/// PERMISSION_DENIED at the call (decision 14.143; the owner's ruling
-/// 2026-12-10), never accepted as an absent stream that never grows; the
+/// PERMISSION_DENIED at the call (decision 14.143; the owner's
+/// ruling), never accepted as an absent stream that never grows; the
 /// real reason is the audit's. Its own stream it follows, and an aggregate
 /// subscription that names no stream is sent only the streams it owns.
 #[tokio::test]

@@ -1,27 +1,29 @@
-//! What an operator asks of the dead letters (dead-letters.md, sections 6 and
+//! What an operator asks of the [dead letters] (dead-letters.md, sections 6 and
 //! 7), over the messages of `DeadLetterQueueService`.
 //!
 //! [`list_dead_letters`] answers them by pages, as the store has them.
 //!
-//! [`Kernel::put_back`] has the handler of each letter it is asked for given
+//! [`Kernel::put_back`] has the handler of each dead letter it is asked for given
 //! that event, and no later one, through the running handler
 //! ([`EventHandlers`](crate::EventHandlers)). What the stream recorded since
 //! comes with its next event, or with a catch-up ([`Kernel::catch_up`]); one that
-//! arrives while the letter's is handled follows at once, with what is missing
+//! arrives while the dead letter's is handled follows at once, with what is missing
 //! before it (C-1159). So a stream that nothing happens on any more stays behind
 //! until it is caught up on. The call answers a [`PutBack`], which tells of
-//! each letter as its event ends ([`PutBack::next`]): handled, failed again and
+//! each dead letter as its event ends ([`PutBack::next`]): handled, failed again and
 //! why, or suspended. What became of it is read from the store: the handler's
-//! position is past the event, or the letter is still there. One whose event
-//! was deleted meanwhile is told as failed again, for a letter that is not
+//! position is past the event, or the dead letter is still there. One whose event
+//! was deleted meanwhile is told as failed again, for a dead letter that is not
 //! found. It writes nothing of its own: the handler's own step moves the
-//! position, and takes the letter off with it.
+//! position, and takes the dead letter off with it.
 //!
-//! The letters are those kept as the call begins, in the order they were first
+//! The dead letters are those kept as the call begins, in the order they were first
 //! kept: one that a stream has only since is not put back. A caller that
-//! leaves, dropping the [`PutBack`], has no further letter put back; the event in
+//! leaves, dropping the [`PutBack`], has no further dead letter put back; the event in
 //! hand is finished. It is an operator's act: one line of the log says what it came
 //! to ([`crate::log::ACTS`]).
+//!
+//! [dead letters]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#dead-letter-queue
 
 use std::collections::VecDeque;
 use std::ops::Deref;
@@ -47,7 +49,7 @@ use crate::{
     StreamRef, Timestamp,
 };
 
-/// How many letters a page holds unless fewer are asked for, and at most: each
+/// How many dead letters a page holds unless fewer are asked for, and at most: each
 /// holds its event whole.
 const PAGE: usize = 100;
 
@@ -108,7 +110,7 @@ pub async fn list_dead_letters(
     })
 }
 
-/// One letter to put back: where its event is, and whose.
+/// One dead letter to put back: where its event is, and whose.
 struct Named {
     id: LetterId,
     handler: String,
@@ -129,7 +131,7 @@ impl From<Letter> for Named {
     }
 }
 
-/// The letters of `store` that `which` names, by id.
+/// The dead letters of `store` that `which` names, by id.
 async fn all_named(
     store: &impl DeadLetterStore,
     which: Option<&Which>,
@@ -153,13 +155,13 @@ async fn all_named(
     }
 }
 
-/// No letter is `id`.
+/// No dead letter is `id`.
 fn not_found(id: impl ToString) -> CodedError {
     let id = (args::ID.to_string(), id.to_string());
     spec_coded(AngzarrReason::DeadLetterNotFound, [id])
 }
 
-/// The letter `id`.
+/// The dead letter `id`.
 async fn one_named(store: &impl DeadLetterStore, id: i64) -> Result<Named, CodedError> {
     let missing = || not_found(id);
     let before = u64::try_from(id).ok().and_then(|id| id.checked_sub(1));
@@ -187,7 +189,7 @@ impl Kernel {
     /// # Errors
     ///
     /// `ANGZARR_REASON_DEAD_LETTER_QUERY_INVALID` where nothing is named,
-    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` for an id that no letter has,
+    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` for an id that no dead letter has,
     /// else the store's.
     pub async fn put_back<P>(
         &self,
@@ -226,8 +228,8 @@ pub fn put_back_unopened(which: Option<&Which>, cause: StoreError) -> CodedError
 }
 
 /// Dead letters being put back ([`Kernel::put_back`]), one by one. No task runs
-/// it: a letter is put back while [`PutBack::next`] is polled. Dropped, no
-/// further letter is; the event in hand is finished.
+/// it: a dead letter is put back while [`PutBack::next`] is polled. Dropped, no
+/// further dead letter is; the event in hand is finished.
 #[must_use = "a dead letter is put back only while `next` is polled"]
 pub struct PutBack<P> {
     kernel: Kernel,
@@ -242,7 +244,7 @@ where
     P: Deref,
     P::Target: Store + DeadLetterStore + Sized,
 {
-    /// What became of the next letter, once its event has ended; none, once each
+    /// What became of the next dead letter, once its event has ended; none, once each
     /// has. An error is the call's, and ends it: what the handler needs is away, or
     /// its process stops or has stopped.
     pub async fn next(&mut self) -> Option<Result<ReplayedDeadLetter, CodedError>> {
@@ -297,7 +299,7 @@ where
                 turned => break turned,
             }
         };
-        // A letter that is gone by the write that moved the position finds it
+        // A dead letter that is gone by the write that moved the position finds it
         // moved.
         let kept = self.kept(letter, &stream).await?;
         let mut port = self.kernel.port(&*self.store);
@@ -353,7 +355,7 @@ where
         Ok(!read.map_err(unavailable)?.pages.is_empty())
     }
 
-    /// The store has no such letter as `letter` any more, and its event was
+    /// The store has no such dead letter as `letter` any more, and its event was
     /// not handled.
     fn gone(&self, letter: &Named) -> Outcome {
         self.failed(&not_found(letter.id.0))

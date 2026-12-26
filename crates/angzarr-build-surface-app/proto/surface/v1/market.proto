@@ -17,6 +17,7 @@ message Market {
     Restock restock = 1;
     RecordSale record_sale = 2;
     Cmp cmp = 3;
+    HTTPGet http_get = 4;
   }
 }
 
@@ -66,6 +67,29 @@ message Cmp {
   int64 hash = 20;
   int64 index = 21;
   int64 into_iter = 22;
+}
+
+// What protobuf allows and prost cases its own way: a type in capitals, with one of
+// its own within, and fields and a choice in none of Rust's cases, one of them
+// a keyword of Rust's edition 2024.
+message HTTPGet {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Restocked restocked = 1;
+  }
+  message X509Name {
+    string gen = 1;
+  }
+
+  string gen = 1;
+  string fooBar = 2;
+  string __left = 3;
+  repeated string UPPER = 4;
+  X509Name Subject = 5;
+  oneof PickOne {
+    string aB = 6;
+    int64 C__d = 7;
+  }
 }
 
 message Restocked {

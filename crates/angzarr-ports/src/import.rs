@@ -53,7 +53,7 @@ impl ImportPlan {
 ///   of the pages;
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
 /// - a stream has one snapshot, a handler one position on it, a reactor
-///   one state, a handler one dead letter on it, a letter's id one letter, a suspension one
+///   one state, a handler one dead letter on it, an id one dead letter, a suspension one
 ///   row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
 ///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]).
@@ -124,7 +124,7 @@ struct Gathered {
 
 impl Gathered {
     /// `rows` gathered, refused [`StoreError::ImportDuplicateRow`] at the
-    /// second row of a snapshot, position, reactor's state or letter.
+    /// second row of a snapshot, position, reactor's state or dead letter.
     fn of(rows: &[ImportRow]) -> Result<Gathered, StoreError> {
         let mut gathered = Gathered {
             pages: BTreeMap::new(),

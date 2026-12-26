@@ -1,4 +1,4 @@
-//! How often the kernel stores the snapshot an aggregate's state offers: the
+//! How often the kernel stores the [snapshot] an aggregate's state offers: the
 //! framework's storage policy, configured per aggregate
 //! (docs/design/snapshots.md §1). Snapshots are never business data, so
 //! business code never decides when one is taken: a state offers itself
@@ -20,6 +20,8 @@
 //! load cannot use (its state type or rules version not the registered ones:
 //! [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)) counts as
 //! none, so the next write that is due replaces it.
+//!
+//! [snapshot]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#snapshot
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;

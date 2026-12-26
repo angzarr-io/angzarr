@@ -122,7 +122,7 @@ mod purge {
 }
 
 /// Without the `purge` feature the store refuses every purge and keeps the
-/// stream (the owner's rule, 2026-12-12: the port is visible, no code that
+/// stream (the owner's rule: the port is visible, no code that
 /// removes history ships).
 #[cfg(not(feature = "purge"))]
 mod purge_not_enabled {
@@ -574,7 +574,7 @@ async fn a_closed_store_has_checkpointed_its_wal_when_close_returns() {
 }
 
 /// Why: a host hands an application an `Arc` of its store and keeps one
-/// (the owner's ruling, 2026-12-16: the host closes what it opened). Its
+/// (the owner's ruling: the host closes what it opened). Its
 /// close works through its shared handle, whoever else still holds one,
 /// and checkpoints the WAL as a close of the only handle does.
 #[tokio::test]
@@ -1625,30 +1625,11 @@ fn every_migration_runs_inside_the_open_transaction() {
 
 // ----------------------------------------- an existing database, migrated
 //
-// The plan for a database the released adapter (annals-store-sql) made,
-// taskloom's above all:
-//
-// - 0001 and 0002 are kept byte for byte: sqlx records each applied
-//   migration's checksum, and refuses a database whose applied migrations
-//   differ from the build's (`the_released_migrations_are_unchanged`).
-// - A new 0003 adds what the ports need: the positions table (handler,
-//   stream, next), the outbox table (id, origin, message, in commit then
-//   put order), and nullable `correlation_id` and `recorded_at` columns on
-//   `events`, with their indexes (by correlation; by stream and
-//   `recorded_at`).
-// - Every open migrates, to read or to write (the owner, 2026-10-31),
-//   backing the store up beside it first: a released database read is
-//   migrated by the read.
-// - A new 0004 drops 0002's store-wide commit position (decision 14.35:
-//   ordering is per stream, there is no global position): the
-//   `commit_position` table and `events.position` (SQLite's DROP COLUMN,
-//   3.35 and later). 0002 itself stays, byte for byte.
-// - A new 0005 rekeys 0003's outbox per stream (owner ruling 2026-10-31:
-//   no outbox sequence), carrying what is pending; 0003 stays as released.
-//   0022 drops the table (ruling 424).
-// - A new 0006 adds the `dead_letters` table (owner ruling 2026-10-31, Q5:
-//   dead letters are durable); 0001 to 0005 stay as released. 0023 makes it
-//   again: a letter is the event its handler stands at (ruling 423).
+// Every open migrates, to read or to write (the owner's ruling), and backs the
+// store up beside it first. What each migration does is in
+// migrations/sqlite/README.md. sqlx refuses a database whose applied migrations
+// differ from the build's, so a shipped one stays byte for byte
+// (`the_released_migrations_are_unchanged`).
 
 /// The tables of the database at `path`, and the columns of its `events`,
 /// each sorted.
@@ -1819,8 +1800,8 @@ async fn a_database_of_an_earlier_release_opens_migrated_and_reads_its_events_by
     drop(store);
 }
 
-/// A database of an earlier release, read, is migrated by the read (the owner,
-/// 2026-10-31: every open migrates), backed up first at its level.
+/// A database of an earlier release, read, is migrated by the read (the
+/// owner: every open migrates), backed up first at its level.
 #[tokio::test]
 async fn a_database_of_an_earlier_release_is_migrated_by_a_read_backed_up_first() {
     let path = database();
@@ -2079,7 +2060,7 @@ async fn a_file_that_is_no_database_is_damaged_however_it_is_opened() {
     .await;
     // SQLite's numeric code travels as the cause's `errno` (SQLITE_NOTADB),
     // and its text verbatim as `ext_err_txt`: a third party's error, kept
-    // as it said it (the owner's ruling, 2026-10-29).
+    // as it said it (the owner's ruling).
     for (code, args) in found {
         assert_eq!(code, Some(code!("damaged-file")));
         assert_eq!(args, sqlite_said(26, "file is not a database"));
@@ -2205,7 +2186,7 @@ async fn every_problem_the_check_finds_is_reported() {
     assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
-/// Why (owner ruling, 2026-12-22): a snapshot that cannot be written fails
+/// Why (owner ruling): a snapshot that cannot be written fails
 /// the whole step. The snapshot's row, refused by the database after the
 /// events' were inserted, takes the events and the position with it: one transaction, not a snapshot written after the commit.
 #[tokio::test]

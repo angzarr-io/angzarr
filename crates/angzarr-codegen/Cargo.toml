@@ -19,6 +19,9 @@ angzarr-proto.workspace = true
 prettyplease = "0.3.0"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 prost-reflect = "0.16"
+# How prost-build cases a field and a type: the generated code names prost's own
+# items, so it cases them by the same crate.
+heck = "0.5"
 quote = "1.0.47"
 # The host config's schema (angzarr.yaml), the one angzarr-embedded-host
 # runs, to lint it, seed it and derive an application from it.

@@ -103,14 +103,14 @@ impl RuntimeMemory {
         self.of_call(component, stream, |_| ()).is_some()
     }
 
-    /// The letter of `stream`'s event at `sequence` was kept: until a call of
+    /// The dead letter of `stream`'s event at `sequence` was kept: until a call of
     /// `component` that still runs about it has ended, that says it all
     /// ([`RuntimeMemory::has_letter`]).
     pub(crate) fn letter_kept(&self, component: &str, stream: &Cover, sequence: u64) {
         self.of_call(component, stream, |call| call.letter = Some(sequence));
     }
 
-    /// Whether `stream`'s event at `sequence` has its letter, and waits for a call
+    /// Whether `stream`'s event at `sequence` has its dead letter, and waits for a call
     /// of `component` that still runs.
     pub(crate) fn has_letter(&self, component: &str, stream: &Cover, sequence: u64) -> bool {
         let letter = self.of_call(component, stream, |call| call.letter);

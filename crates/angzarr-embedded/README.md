@@ -1,14 +1,12 @@
 # angzarr-embedded
 
 A small, deterministic event-sourcing engine on angzarr's wire types:
-angzarr's **in-app runtime**, run inside your application's process (embedded
-in your application, not on a microcontroller). For the distributed system,
-see angzarr core, <https://github.com/angzarr-io/angzarr>. No clock and nothing specific to any application.
-Its dependencies are rust-support's coded-diagnostic (for its errors, re-exported
+angzarr inside your application's process. It has no clock, and nothing specific
+to any application. Its dependencies are rust-support's coded-diagnostic (for its errors, re-exported
 as `angzarr_embedded::coded_diagnostic`), angzarr's wire
 types (angzarr-proto, with prost and prost-types), which the kernel,
 `angzarr_embedded`, operates on directly, angzarr-ports, angzarr-router,
-angzarr-bus and `tracing`; angzarr-proto's build reads the spec from the
+angzarr-coordinator-base, angzarr-bus and `tracing`; angzarr-proto's build reads the spec from the
 `angzarr-project` git package and runs `protoc`.
 Each is re-exported at the root (`angzarr_embedded::angzarr_proto`,
 `angzarr_ports`, `coded_diagnostic`, `angzarr_router`, `angzarr_bus`), and the shared
@@ -18,7 +16,8 @@ itself.
 
 The registry's projectors, policies and reactors run on
 tasks of their own (`EventHandlers`), each on angzarr-bus's hub, told of a
-stream by every commit and reading it from the store.
+stream by every commit, its events with it. The store is read only where events
+are missing between.
 
 ## Starting an application
 
@@ -39,12 +38,10 @@ something else uses too is given as a clone or an `Arc`.
 
 ## The model
 
-- A **aggregate** declares its state, commands, facts, events, rejections and
+- An **aggregate** declares its state, commands, facts, events, rejections and
   rules: **decide** turns a command into events (or a rejection, a
-  `Diagnostic` with a stable code and named args), **ingest** turns a fact
-  into events, and **apply** folds an event into the state. No state is
-  ever stored: every state is a fold of a stream, resumed from a snapshot
-  at most.
+  `Diagnostic` with a stable code and named args) or a fact into events, and **apply** folds an event into the state. A state
+  is always a fold of a stream, resumed from a snapshot at most.
 - A stream is angzarr's: a `Cover` (aggregate, edition, root), its events
   `EventPage`s with angzarr's `EventMeta`, which the kernel stamps.
 - A **policy** carries one aggregate's events into commands and facts for
@@ -64,7 +61,7 @@ the stream's events), judge a client's expected sequence by its
 command's conflict mode (STRICT: anything but the head is ABORTED
 `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, a status, never a refusal;
 AGGREGATE_HANDLES and COMMUTATIVE: decided at the head with the window,
-up to the window cap), decode (upcast by type URL) and decide or ingest.
+up to the window cap), decode (upcast by type URL) and decide.
 A command is answered accepted or refused with one of its declared
 refusals; a fact is answered accepted, or its failure, and is never
 dead-lettered.

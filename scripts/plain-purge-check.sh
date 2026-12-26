@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The default build keeps all history: without the `purge` feature, the purge
-# API is in it and refuses (owner's ruling 2026-12-12: a history-destroying
+# API is in it and refuses (owner's ruling: a history-destroying
 # operation is visible in every build, and where it is not enabled it says
 # so). angzarr-embedded's `Purge` re-export and `Kernel::purge`, and
 # angzarr-embedded-host's `App::purge` and `App::purge_in`, each answer

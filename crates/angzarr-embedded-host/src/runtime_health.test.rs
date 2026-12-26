@@ -295,7 +295,7 @@ fn refusals() -> Vec<StoreError> {
     ]
 }
 
-/// C-1194, the owner's ruling of 2026-12-16 (decision 14.164; `health.md`
+/// C-1194, the owner's ruling (decision 14.164; `health.md`
 /// §5, refused at open): a store that refuses its open fails the start,
 /// the refusal carried whole, and the runtime never reports ready. A
 /// store whose open is refused (permission denied among them) is no

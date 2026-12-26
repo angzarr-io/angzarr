@@ -41,6 +41,8 @@ pub(crate) const COVER: &str = "io.angzarr.v1.Cover";
 /// what a component that names another's event holds.
 pub(crate) const SEQUENCE: &str = "io.angzarr.v1.Sequence";
 const WELL_KNOWN: &str = "google.protobuf";
+/// What holds any message, one with a list or a map among them.
+pub(crate) const ANY: &str = "google.protobuf.Any";
 
 /// A component's kind.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

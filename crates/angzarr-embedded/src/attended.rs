@@ -306,7 +306,7 @@ struct Holding {
 }
 
 impl Holds {
-    /// `told`, `holds` hearing of every hold and every letter first.
+    /// `told`, `holds` hearing of every hold and every dead letter first.
     fn heard(holds: &Arc<Holds>, told: Telling) -> Telling {
         let holds = Arc::clone(holds);
         Arc::new(move |report| {

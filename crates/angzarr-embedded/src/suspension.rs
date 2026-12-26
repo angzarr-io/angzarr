@@ -4,7 +4,7 @@
 //!   [`Settings::suspend_after`](crate::Settings::suspend_after) says stand
 //!   stopped by it for good, or by a crash of it, it is taken to be broken, and
 //!   is suspended whole. The store counts, and suspends in the write of the
-//!   letter that is one too many
+//!   dead letter that is one too many
 //!   ([`FailedEvent::counts`](crate::FailedEvent::counts)), so that of two
 //!   copies of the handler one suspends it, and one alert is raised.
 //! - **What does not count**: a failure that may pass, whatever it was tried,
