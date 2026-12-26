@@ -114,6 +114,22 @@ impl Expected {
             Expected::Any => "any",
         }
     }
+
+    /// The token of an unsigned number that begins at 1, when `text`, which the
+    /// type refused, is a 0: that is a number of its width.
+    fn begins_at_one(self, text: &str) -> Option<&'static str> {
+        if text.parse::<u128>() != Ok(0) {
+            return None;
+        }
+        match self {
+            Expected::U8 => Some("u8-from-1"),
+            Expected::U16 => Some("u16-from-1"),
+            Expected::U32 => Some("u32-from-1"),
+            Expected::U64 => Some("u64-from-1"),
+            Expected::U128 => Some("u128-from-1"),
+            _ => None,
+        }
+    }
 }
 
 /// What kind of node was found.
@@ -223,7 +239,8 @@ impl Diagnostic for DecodeError {
                 (expected.token().into(), found.token().into())
             }
             DecodeProblem::Scalar { expected, text } => {
-                (expected.token().into(), text.as_str().into())
+                let expected = expected.begins_at_one(text).unwrap_or(expected.token());
+                (expected.into(), text.as_str().into())
             }
             DecodeProblem::UnknownKey { key, known } => {
                 (known.join(",").into(), key.as_str().into())
@@ -947,6 +964,10 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
         DecodeProblem::Scalar {
             expected: Expected::U16,
             text: "8o".into(),
+        },
+        DecodeProblem::Scalar {
+            expected: Expected::U32,
+            text: "0".into(),
         },
         DecodeProblem::UnknownKey {
             key: "colour".into(),

@@ -260,12 +260,6 @@ const UNBOUND_HANDED: Tag = Tag {
     why: "nothing here watches what a process opens, starts, listens on or reads of its environment; each crate's own tests count what it does with what it was handed",
 };
 
-/// What a platform is told of a setting that is too small.
-const PENDING_LEAST_SETTING: Tag = Tag {
-    name: "pending_least_setting",
-    why: "not as worded: a setting that may not be 0 is refused by its name, but as one that is no u32 (angzarr-yaml), not as one that is at least 1",
-};
-
 /// An application with no store.
 const UNBOUND_STORE_GIVEN: Tag = Tag {
     name: "unbound_store_given",
@@ -369,7 +363,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2306#5", PARKED),
     ("C-2308#3", PENDING_COMMAND_BUS),
     ("C-2308#4", PENDING_COMMAND_BUS),
-    ("C-2106#3", PENDING_LEAST_SETTING),
     ("C-2106#4", UNBOUND_STORE_GIVEN),
     ("C-2107", PENDING_STORE_ALERTS),
     ("C-2108", PENDING_STORE_REASONS),
