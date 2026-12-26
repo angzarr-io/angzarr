@@ -430,7 +430,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1228", UNBUILT_ADMIN_APPLICATION),
     ("C-1229", UNBUILT_ADMIN_APPLICATION),
     // answer_declarations.feature
-    ("C-1089#2", PENDING_SCHEDULER),
     ("C-1089#8", UNBOUND),
     // application.feature
     ("C-2100", UNBOUND_APPLICATION),
