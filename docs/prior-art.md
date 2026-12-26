@@ -22,19 +22,22 @@ No single part of angzarr is new. Two things that might seem so are not:
 - angzarr is a **library with its store in a file**, inside one program with no server beside it, and is also to run **distributed** *(planned)*. The same contract, the same rules and the same bus code serve both.
 - In one program, logic in the same process is called directly, and between Rust components a message is **handed over as the object it is**, without bytes. Logic elsewhere is sent bytes. Both kinds can be mixed in one application, and neither can tell.
 
-The nearest others, and what each lacks of that:
+**And it brings no runtime of its own along.** angzarr is native code. A Rust application is one program with nothing beside it, and a component in another language brings its own language's runtime and no second one. That is a purpose, not a detail: nobody who writes in Python or Go should have to carry .NET, the JVM or Erlang because their framework does.
 
-| | Logic in any language | Inside the application's program | Distributed | What differs from angzarr |
-|---|---|---|---|---|
-| [Chronicle](#chronicle) | yes, by a client library for each | a [.NET package](https://www.nuget.org/packages/Cratis.Chronicle.InProcess) that hosts the kernel in the application's process exists; its [present guide](https://www.cratis.io/chronicle/get-started/choose-hosting-model.md) describes the kernel as a server of its own | yes | The nearest we found. In process, it was for .NET applications |
-| [Chief of State](#chief-of-state) | yes, over gRPC | no: a server, with PostgreSQL | yes | One command handler and its read sides; no other kinds of component |
-| [Cloudstate](#cloudstate) | yes, over gRPC | no: a proxy beside the logic | yes | No longer developed |
-| [Orisun](#orisun) | yes, over gRPC | yes, in Go programs | yes | A store and its subscriptions. It does not drive business logic |
-| [Dapr](#dapr) | yes | no: a process beside the logic | yes | Actors, workflows and messaging; no event sourcing of its own |
-| [DBOS](#dbos) | a library for each language | yes, on a database | yes | Workflows, not aggregates and events. A library for each language rather than one contract |
-| [Service Weaver](#service-weaver) | no, Go only | yes | yes | No event sourcing. No longer developed |
+The nearest others. The first three are event-sourced and run logic in any language, and Chronicle is the nearest:
 
-**How sure.** We looked for one that does all three, and found none. That is a search, not a proof, and Chronicle came close. "The first" would be more than we can say.
+| | Event-sourced | Logic in any language | Inside the application's program | Distributed | Brings along | What else differs |
+|---|---|---|---|---|---|---|
+| [Chronicle](#chronicle) | **yes**: an event-sourcing database and runtime | yes, by a client library for each | for .NET applications only: a [package](https://www.nuget.org/packages/Cratis.Chronicle.InProcess) hosts the kernel in the process; its [present guide](https://www.cratis.io/chronicle/get-started/choose-hosting-model.md) describes a server | yes | [**.NET and Orleans**](https://github.com/Cratis/Chronicle#readme), whatever the application's language, and a storage provider | The client connects to the kernel; our coordinator calls the logic |
+| [Chief of State](#chief-of-state) | **yes** | yes, over gRPC | no: a server | yes | the JVM ([its build](https://github.com/chief-of-state/chief-of-state/blob/master/build.sbt)) and PostgreSQL | One command handler and its read sides; no other kinds of component |
+| [Cloudstate](#cloudstate) | **yes**, as one of its kinds of state | yes, over gRPC | no: a proxy beside the logic | yes | a proxy built on Akka, on the JVM or [compiled to native code](https://github.com/cloudstateio/cloudstate/blob/master/build.sbt) | No longer developed |
+| [Orisun](#orisun) | an event store | yes, over gRPC | yes, in Go programs | yes | nothing in Go; a server otherwise | It keeps events, and does not drive business logic |
+| [Spawn](#spawn) | no: it saves an actor's state | yes | no: a proxy beside the logic | yes | the Erlang machine | Actors |
+| [Dapr](#dapr) | no | yes | no: a process beside the logic | yes | its sidecar, native code | Actors, workflows and messaging |
+| [DBOS](#dbos) | no: it saves a workflow's steps | a library for each language | yes, on a database | yes | nothing but the database | Workflows, not aggregates |
+| [Service Weaver](#service-weaver) | no | no, Go only | yes | yes | nothing | No longer developed |
+
+**How sure.** We looked for one that is event-sourced, takes logic in any language, runs inside the application as well as distributed, and brings no runtime along, and found none. That is a search, not a proof, and Chronicle came close. "The first" would be more than we can say.
 
 **There is a known argument against it.** [*A Note on Distributed Computing*](#waldo) holds that near and far calls should not look the same, since the far one is slow, can fail in part, and shares no memory. Our answer: the contract is always the far one. Logic always answers with messages, may always be asked twice, and is never handed anything it may change. The near call is only cheaper.
 
@@ -126,7 +129,7 @@ The nearest others, and what each lacks of that:
 | <a id="cloudstate"></a>**Cloudstate** ([repository](https://github.com/cloudstateio/cloudstate)) | A gRPC protocol by which a proxy drives stateful logic in many languages | Alike, the nearest relative of the contract: a proxy [sends events and commands](https://github.com/cloudstateio/cloudstate/blob/master/protocols/protocol/cloudstate/event_sourced.proto) and gets events back; it first asks the logic what it is | It keeps a stream open and sends state once; we send state with each call, so logic remembers nothing. We need no cluster, and it cannot be embedded |
 | <a id="kalix"></a>**Kalix** ([docs](https://docs.kalix.io/)) | The commercial service that followed Cloudstate, now replaced by the Akka SDK | Alike: a protocol with [SDKs in several languages](https://web.archive.org/web/20221205105702/https://docs.kalix.io/reference/supported-languages.html) | Its successor serves [one language family](https://github.com/akka/akka-sdk/releases/tag/v3.1.0), and dropped the step in which the logic describes itself. We keep that step because we keep the languages |
 | <a id="chief-of-state"></a>**Chief of State** ([repository](https://github.com/chief-of-state/chief-of-state)) | An event-sourcing server that calls a [write-side handler](https://github.com/chief-of-state/chief-of-state-protos) over gRPC | Alike: state goes along with each command and event, as `Any` | We found it only when we looked for what is ours. It is a server with PostgreSQL; we have more kinds of component, and an embedded form |
-| <a id="chronicle"></a>**Chronicle** ([repository](https://github.com/Cratis/Chronicle), [clients](https://www.cratis.io/chronicle-clients.md)) | An event-sourcing server with Protobuf contracts and clients in several languages | Alike: values encrypted for a subject; several languages; a file store among others | The client library connects to the server; ours answers calls. See *What is ours* |
+| <a id="chronicle"></a>**Chronicle** ([repository](https://github.com/Cratis/Chronicle), [clients](https://www.cratis.io/chronicle-clients.md)) | An event-sourcing server with Protobuf contracts and clients in several languages | Alike: values encrypted for a subject; several languages; SQLite among its stores | Its kernel runs on .NET and Orleans, whatever the application is written in; ours is native code. The client library connects to the server; ours answers calls. See *What is ours* |
 | <a id="spawn"></a>**Spawn** ([repository](https://github.com/eigr/spawn)) | Actors in many languages, beside a proxy on the Erlang machine | Alike: a protocol instead of a library | It keeps an actor's state, not its events as the record |
 | <a id="orisun"></a>**Orisun** ([repository](https://github.com/OrisunLabs/Orisun)) | An event store, embedded in Go or as a server, with one API | Alike: SQLite for one machine, larger stores beyond, behind one interface | It holds events, and drives no logic. New to us |
 | <a id="commanded"></a>**Commanded** ([docs](https://commanded.hexdocs.pm/Commanded.html)) | CQRS and event sourcing for Elixir | Alike: a command may [wait for named handlers](https://commanded.hexdocs.pm/commands.html) | Its [process managers](https://commanded.hexdocs.pm/process-managers.html) send commands themselves |
