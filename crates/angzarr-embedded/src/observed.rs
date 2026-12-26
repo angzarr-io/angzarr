@@ -5,11 +5,11 @@
 //!
 //! | Outcome | Condition |
 //! |---|---|
-//! | a write fails in the unwritable class | UNWRITABLE set |
+//! | a write fails in the unwritable class | UNWRITABLE set, and alerted |
 //! | a write of work lands, or a test write does ([`EventStore::probe`]) | UNWRITABLE cleared, for its store |
 //! | a read fails in the unwritable class | STORE_UNREADABLE set |
 //! | a read is answered | STORE_UNREADABLE cleared |
-//! | any call meets the store lost ([`StoreError::Lost`]), or changed by a newer release ([`StoreError::FormatChanged`]) | STORE_LOST set (liveness) |
+//! | any call meets the store lost ([`StoreError::Lost`]), or changed by a newer release ([`StoreError::FormatChanged`]) | STORE_LOST set (liveness), and alerted |
 //! | any call meets damage ([`StoreError::Damaged`]) | STORE_DAMAGED set, and alerted ([`crate::log::store_damaged`]) |
 //! | watched writes answer contention past the wedge bound, none of this process's holding the lock | STORE_LOCKED set ([`WriteWatch`]) |
 //! | a watched write commits | STORE_LOCKED cleared |
@@ -59,6 +59,7 @@ use angzarr_ports::{
 };
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
+use crate::log::{store_in_trouble, InTrouble};
 use crate::medium::Landed;
 use crate::WriteWatch;
 use angzarr_coordinator_base::DiagnosticToWire;
@@ -135,7 +136,8 @@ impl<S> Observed<S> {
     /// `error` seen, every error it holds ([`StoreError::errors`]): the
     /// medium refusing sets `unwritable` (UNWRITABLE on a write,
     /// STORE_UNREADABLE on a read), a lost store STORE_LOST, damage
-    /// STORE_DAMAGED and an alert; anything else nothing. Each condition
+    /// STORE_DAMAGED; anything else nothing. Each but STORE_UNREADABLE is
+    /// alerted. Each condition
     /// set carries the whole error, a cascade reported whole.
     fn failed(&self, error: &StoreError, unwritable: RuntimeCondition) {
         let mut set = Vec::new();
@@ -159,6 +161,10 @@ impl<S> Observed<S> {
         match condition {
             RuntimeCondition::Unwritable => return self.watch.refused(error),
             RuntimeCondition::StoreDamaged => crate::log::store_damaged(error),
+            RuntimeCondition::StoreLost => {
+                let store = self.watch.store();
+                store_in_trouble(store, InTrouble::Lost, error.code(), error);
+            }
             _ => {}
         }
         if condition != RuntimeCondition::StoreUnreadable {

@@ -21,7 +21,7 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{
-    Answer, Failure, Input, OnRetryable, Registry, Sampled, Spawn, Time, Timestamp,
+    Answer, Failure, Input, OnRetryable, Registry, Sampled, Spawn, Time, Timestamp, UnixTime,
 };
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
@@ -47,23 +47,27 @@ use tokio::task::JoinHandle;
 
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
+use crate::tests::policy::locked;
 use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
     "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
     "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965", "C-1120", "C-1124#1",
-    "C-1125", "C-1185", "C-1188", "C-1189", "C-1190", "C-1199", "C-1210", "C-1276", "C-1435",
-    "C-1475#1", "C-1485", "C-1494#2", "C-1504", "C-1538", "C-1530", "C-1541#1", "C-1727",
-    "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805", "C-1806", "C-1807", "C-1810",
-    "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106", "C-2109",
-    "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251", "C-2264", "C-2269",
-    "C-2294", "C-2306", "C-2307", "C-2308",
+    "C-1125", "C-1185", "C-1188", "C-1189", "C-1190", "C-1191", "C-1193", "C-1199", "C-1210",
+    "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1503", "C-1504", "C-1538", "C-1530",
+    "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805", "C-1806",
+    "C-1807", "C-1810", "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105",
+    "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251",
+    "C-2264", "C-2268", "C-2269", "C-2294", "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
 /// that never does what it is waited for, never the way a scenario passes.
 pub(crate) const SAFETY_NET: Duration = Duration::from_secs(20);
+
+/// The name of the comparison that a write hangs at.
+const HANGS: &str = "hangs";
 
 /// What the clock reads as a scenario begins, since the epoch.
 const NOW: Duration = Duration::from_secs(1_700_000_000);
@@ -82,12 +86,17 @@ pub(crate) struct Hosted {
     /// Another reader's connection, its read begun and not ended.
     reader: Option<SqliteConnection>,
     pub(crate) clock: Arc<ManualClock>,
+    /// Every wait that the App asks of it.
+    pub(crate) slept: Arc<Mutex<Vec<Duration>>>,
     /// Whether a call is followed by a wait until the handlers have done all
     /// that it led to: not where a Given has one hang or a store refuse.
     pub(crate) settles: bool,
     /// Whether the App's store refuses a write at once while another writer
     /// has the file, in place of waiting for its turn.
     pub(crate) refuses_busy: bool,
+    /// Where a write of the App's hangs with the store in its hands, if a Given
+    /// has it do so ([`Hosted::hangs_midway`]).
+    pub(crate) write_hangs: Option<Arc<Hold>>,
     /// Whether a step has the App's store refuse every write.
     pub(crate) refuses_writes: bool,
     /// How many calls the App lets into an aggregate at once, if a Given says.
@@ -128,6 +137,31 @@ struct Tasks {
     logged: Logged,
     halted: Arc<AtomicBool>,
     living: Arc<AtomicUsize>,
+}
+
+/// The scenario's time, handed to the App, and what it is asked to wait.
+struct Slept {
+    clock: Arc<ManualClock>,
+    asked: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Time for Slept {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        locked(&self.asked).push(after);
+        Time::sleep(&*self.clock, after)
+    }
+
+    fn now(&self) -> UnixTime {
+        Time::now(&*self.clock)
+    }
+
+    fn steady(&self) -> Duration {
+        Time::steady(&*self.clock)
+    }
+
+    fn draw(&self) -> f64 {
+        Time::draw(&*self.clock)
+    }
 }
 
 /// A task that has not ended.
@@ -184,8 +218,13 @@ async fn schedule(registry: &mut Registry, file: &std::path::Path) {
 /// The store on `file`, over connections of its own. If it `refuses_busy`, its
 /// connections say so to SQLite alone: `Settings::busy_timeout` is also how long
 /// an open and a call wait for a connection, which has nothing to do with
-/// another writer.
-async fn store_on(file: &std::path::Path, refuses_busy: bool) -> SqliteStore {
+/// another writer. A comparison that a write makes by [`HANGS`] is where it
+/// `hangs`.
+async fn store_on(
+    file: &std::path::Path,
+    refuses_busy: bool,
+    hangs: Option<Arc<Hold>>,
+) -> SqliteStore {
     let mut settings = connect::Settings {
         connections: 2,
         readers: 1,
@@ -193,6 +232,13 @@ async fn store_on(file: &std::path::Path, refuses_busy: bool) -> SqliteStore {
     };
     if refuses_busy {
         settings.options = settings.options.pragma("busy_timeout", "0");
+    }
+    if let Some(hold) = hangs {
+        let compared = move |_: &str, _: &str| {
+            hold.block();
+            std::cmp::Ordering::Equal
+        };
+        settings.options = settings.options.collation(HANGS, compared);
     }
     let connections = connect::to_write(file, &settings).await;
     SqliteStore::over(connections.expect("the store's file opens"))
@@ -233,7 +279,7 @@ impl Beside {
     /// One on `file`.
     pub(crate) fn on(file: &Path) -> Beside {
         let runtime = runtime(1, None);
-        let store = runtime.block_on(store_on(file, false));
+        let store = runtime.block_on(store_on(file, false, None));
         Beside { store, runtime }
     }
 
@@ -248,7 +294,7 @@ impl Hosted {
         let dir = TestDir::new("angzarr-conformance-app");
         let file = dir.path().join("store.db");
         let outside = runtime(1, None);
-        let seen = outside.block_on(store_on(&file, false));
+        let seen = outside.block_on(store_on(&file, false, None));
         let clock = ManualClock::new();
         clock.set_ahead(NOW);
         // Something always sleeps on the clock, so a step moves it whether or
@@ -262,8 +308,10 @@ impl Hosted {
             busy: None,
             reader: None,
             clock,
+            slept: Arc::default(),
             settles: true,
             refuses_busy: false,
+            write_hangs: None,
             refuses_writes: false,
             retry_on: None,
             room: None,
@@ -295,7 +343,7 @@ impl Hosted {
         assert!(self.running.is_none(), "it has not started");
         self.outside.block_on(async {
             self.seen.close().await.expect("closed");
-            self.seen = store_on(&file, false).await;
+            self.seen = store_on(&file, false, None).await;
         });
         self.file = file;
     }
@@ -352,6 +400,16 @@ impl Hosted {
     pub(crate) fn fails_midway(&self, moment: &str) {
         self.runs(format!(
             "CREATE TRIGGER fails_midway {moment} BEGIN SELECT RAISE(FAIL, 'midway'); END"
+        ));
+    }
+
+    /// The App's next write of an event hangs with the store in its hands
+    /// ([`Hosted::write_hangs`]).
+    pub(crate) fn hangs_midway(&self) {
+        self.runs(format!(
+            "CREATE TRIGGER hangs_midway BEFORE INSERT ON events \
+             WHEN CAST(NEW.sequence AS TEXT) = 'none' COLLATE {HANGS} \
+             BEGIN SELECT 1; END"
         ));
     }
 
@@ -623,12 +681,17 @@ impl Coordinator {
         let logged = self.logged.clone();
         let snapshots = self.snapshots.clone();
         let hosted = self.hosted();
-        let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy));
+        let hangs = hosted.write_hangs.clone();
+        let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy, hangs));
         let store = Arc::new(FaultyStore::new(opened));
         if hosted.scheduled {
             runtime.block_on(schedule(&mut registry, &hosted.file));
         }
-        let builder = App::builder(Arc::clone(&store), registry, Arc::clone(&hosted.clock))
+        let time = Slept {
+            clock: Arc::clone(&hosted.clock),
+            asked: Arc::clone(&hosted.slept),
+        };
+        let builder = App::builder(Arc::clone(&store), registry, time)
             .on_retryable(retry)
             .exposed(exposure)
             .spawn_on(Arc::new(Tasks {

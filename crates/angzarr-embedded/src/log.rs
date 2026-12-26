@@ -87,6 +87,14 @@
 //!   ([`REASON`]) and its code and args ([`ERROR`]). The runtime's
 //!   readiness reports STORE_DAMAGED beside it (`crate::Observed`).
 //!
+//! - a store that cannot be written, at each write that its medium refuses, a
+//!   test write too (STORE-FAIL-001); one that is lost, at each call that finds
+//!   it so (STORE-FAIL-002); and a write that hangs past the wedge bound, once
+//!   as it is found out (C-2268): the alert, at error under [`STORE`], naming the
+//!   store, by the host's name for it ([`STORE_NAME`]), and its failure: its code
+//!   ([`REASON`]) and its code and args ([`ERROR`]). It says who holds a store
+//!   whose write hangs, and whether a restart is needed.
+//!
 //! - a snapshot too large for the store, left out of the write of its events
 //!   (ruling 271): at warn under [`STORE`], naming the stream ([`STREAM`]) and
 //!   the store's refusal: its code ([`REASON`]) and its code and args
@@ -888,6 +896,54 @@ impl Drop for Act {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+/// What an operator is alerted of a store, beside damage ([`store_damaged`]).
+#[derive(Clone, Copy)]
+pub(crate) enum InTrouble {
+    /// Its medium refuses writes.
+    Unwritable,
+    /// It is lost until a restart.
+    Lost,
+    /// Another process holds its write lock past the wedge bound.
+    Locked,
+    /// A write of this process holds its write lock past the wedge bound.
+    Wedged,
+}
+
+impl InTrouble {
+    fn text(self) -> &'static str {
+        match self {
+            InTrouble::Unwritable => "the store cannot be written",
+            InTrouble::Lost => "the store is lost: a restart is needed",
+            InTrouble::Locked => {
+                "a write to the store hangs, which another process holds: \
+                 no restart of this one helps"
+            }
+            InTrouble::Wedged => {
+                "a write to the store hangs, which another write of this application holds: \
+                 a restart is needed"
+            }
+        }
+    }
+}
+
+/// The alert for the store that the host names `store`, in `trouble`:
+/// `failure`, its last, of the code `reason`, at error under [`STORE`].
+pub(crate) fn store_in_trouble(
+    store: &str,
+    trouble: InTrouble,
+    reason: &str,
+    failure: &dyn std::fmt::Display,
+) {
+    tracing::error!(
+        target: STORE,
+        store = %store,
+        reason = %reason,
+        error = %failure,
+        "{}",
+        trouble.text(),
+    );
 }
 
 /// The alert for damage found in the store while running (decision

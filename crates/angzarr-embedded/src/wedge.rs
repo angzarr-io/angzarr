@@ -32,6 +32,9 @@
 //! ([`Medium`]), told by the same store: `UNWRITABLE` holds while any
 //! store's refuses them (decision 14.200).
 //!
+//! An operator is alerted of each ([`crate::log`]): of a write that hangs once,
+//! as it is found out, and of a medium at each write that it refuses.
+//!
 //! Every store has a watch of its own, its writes' alone, made of the
 //! runtime's [`WriteWatches`] by the store's name (the owner's ruling of
 //! 2026-12-16): WRITER_WEDGED holds while a write of any store is wedged,
@@ -51,8 +54,10 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{StoreError, Time, WriteLockHook};
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 
+use crate::log::{store_in_trouble, InTrouble};
 use crate::medium::{Landed, Medium};
 use angzarr_coordinator_base::DiagnosticToWire;
+use coded_diagnostic::Diagnostic as _;
 
 /// The default `wedged_write_factor`: three lock waits.
 pub const DEFAULT_WEDGED_WRITE_FACTOR: u32 = 3;
@@ -203,10 +208,11 @@ impl WriteWatches {
     }
 
     /// `store` wedged (or no longer): `WRITER_WEDGED` set naming the
-    /// first store wedged, by name, or cleared once none is.
-    fn wedged(&self, store: &str, wedged: bool) {
+    /// first store wedged, by name, or cleared once none is. Whether that is
+    /// new of it.
+    fn wedged(&self, store: &str, wedged: bool) -> bool {
         let mut judged = self.judged();
-        match wedged {
+        let new = match wedged {
             true => judged.wedged.insert(store.to_string()),
             false => judged.wedged.remove(store),
         };
@@ -219,15 +225,19 @@ impl WriteWatches {
             }
             None => self.conditions.clear(RuntimeCondition::WriterWedged),
         }
+        new
     }
 
     /// `store` locked by another process, `last` its last contention, or
     /// no longer (`None`): `STORE_LOCKED` set with the contention just
-    /// seen, or a store still locked, or cleared once none is.
-    fn locked(&self, store: &str, last: Option<Diagnostic>) {
+    /// seen, or a store still locked, or cleared once none is. Whether it was
+    /// locked before.
+    fn locked(&self, store: &str, last: Option<Diagnostic>) -> bool {
         let mut judged = self.judged();
+        let before = judged.locked.contains_key(store);
         let failure = failing(&mut judged.locked, store, last);
         self.holds(RuntimeCondition::StoreLocked, failure);
+        before
     }
 
     /// `store`'s medium refusing writes, `last` its last refusal, or taking
@@ -277,10 +287,12 @@ impl WriteWatch {
         &self.medium
     }
 
-    /// Its store's medium refused a write, `error`: `UNWRITABLE` set.
+    /// Its store's medium refused a write, `error`: `UNWRITABLE` set, and
+    /// alerted.
     pub(crate) fn refused(&self, error: &StoreError) {
         let refusal = error.to_wire();
         (self.medium).refused(|| self.watches.unwritable(&self.store, Some(refusal)));
+        store_in_trouble(&self.store, InTrouble::Unwritable, error.code(), error);
     }
 
     /// A write of its store's was answered well, saying `landed` of the
@@ -297,18 +309,24 @@ impl WriteWatch {
     /// tick before this one as well has held the lock past the bound, and
     /// sets `WRITER_WEDGED`, naming its store; contention lasting since the tick before this
     /// one as well, with no write of this process holding the lock, sets
-    /// `STORE_LOCKED`, the last contention its failure.
+    /// `STORE_LOCKED`, the last contention its failure. Each is alerted as it
+    /// begins.
     pub fn tick(&self) {
         let (wedged, locked) = {
             let mut held = self.held();
             held.ticks += 1;
             (held.wedged(), held.locked().cloned())
         };
-        if wedged {
-            self.watches.wedged(&self.store, true);
+        if wedged && self.watches.wedged(&self.store, true) {
+            let failure = WriterWedged {
+                store: self.store.clone(),
+            };
+            store_in_trouble(&self.store, InTrouble::Wedged, failure.code(), &failure);
         }
         if let Some(last) = locked {
-            self.watches.locked(&self.store, Some(last));
+            if !self.watches.locked(&self.store, Some(last.clone())) {
+                store_in_trouble(&self.store, InTrouble::Locked, &last.code, &last);
+            }
         }
     }
 

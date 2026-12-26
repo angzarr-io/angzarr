@@ -17,6 +17,7 @@ use crate::tests::apps::records_each;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::hold::Hold;
 use crate::tests::hosted::{until, until_passing, Stopping, UnderWay};
+use crate::tests::policy::locked;
 use crate::tests::projecting::{run_inline, Pace};
 use crate::tests::stops::{health_of, Health};
 use crate::tests::world::Coordinator;
@@ -34,7 +35,7 @@ pub(crate) struct Trouble {
 }
 
 /// The projector of these scenarios.
-const NAME: &str = "OrderSummary";
+pub(crate) const NAME: &str = "OrderSummary";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -223,13 +224,15 @@ fn held(
 
 /// `order`'s first event, whose handling by the projector could not be saved,
 /// for the disk was full by then.
-async fn waits_for_the_disk(w: &mut Coordinator, order: &str) {
+pub(crate) async fn waits_for_the_disk(w: &mut Coordinator, order: &str) {
     w.business("order").sent("RecordItemAdded");
     let hold = Arc::<Hold>::default();
     run_inline(w, NAME, "order").paced(None, Pace::Blocks(Arc::clone(&hold)));
     w.hosted().settles = false;
     records_each(w, &[(order, "RecordOrderPlaced")]).await;
     hold.blocks(1);
+    // What is waited for from here on is the disk.
+    locked(&w.hosted().slept).clear();
     w.started().store.refuse_writes(Some(trouble("is full")));
     hold.let_go();
     let conditions = w.hosted().running().conditions();

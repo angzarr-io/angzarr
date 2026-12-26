@@ -88,7 +88,7 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
 /// (STORE-FAIL-001, STORE-FAIL-002).
 const PENDING_STORE_ALERTS: Tag = Tag {
     name: "pending_store_alerts",
-    why: "not as worded: the alert of a damaged store names its failure, not which store it is nor that a repair is needed; a lost, locked or wedged store, and a full disk found still full, set a condition and log no alert, and the condition of a full disk does not say which store it is",
+    why: "not as worded: the alert of a damaged store names its failure, not which store it is nor that a repair is needed (angzarr_embedded::log::store_damaged is told neither); a condition is not told which store it is of (RuntimeConditions::set in angzarr-ports takes no store, so RuntimeFailure.store is empty); C-2107 waits for a runner of an application with a store for each aggregate",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -592,11 +592,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // state_building.feature
     // store_failure.feature
     ("C-1187", PENDING_STORE_ALERTS),
-    ("C-2268", PENDING_STORE_ALERTS),
-    ("C-1503", PENDING_STORE_ALERTS),
-    ("C-1191", PENDING_STORE_ALERTS),
+    ("C-1191#1", PENDING_STORE_ALERTS),
     ("C-1192", PENDING_STORE_ALERTS),
-    ("C-1193", PENDING_STORE_ALERTS),
     // store_keeping.feature
     ("C-1800#2", UNBOUND_POWER_LOSS),
     ("C-1800#3", UNBOUND_POWER_LOSS),

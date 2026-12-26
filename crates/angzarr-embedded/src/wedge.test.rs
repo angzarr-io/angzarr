@@ -320,6 +320,49 @@ fn the_runtime_stays_wedged_while_any_store_is() {
     assert!(!conditions.holds(RuntimeCondition::WriterWedged));
 }
 
+/// What `logged` holds of a store in trouble, at error: its name and what is said.
+fn alerts(logged: &crate::testing::Logged) -> Vec<(String, String)> {
+    let told = logged.of(crate::log::STORE).into_iter();
+    told.filter(|line| line.level == tracing::Level::ERROR)
+        .map(|line| {
+            let named = |name| line.field(name).unwrap_or_default().to_string();
+            (named(crate::log::STORE_NAME), named("message"))
+        })
+        .collect()
+}
+
+/// Why (C-2268): a write that hangs answers nobody, so an operator is told as it
+/// is found out: which store, who holds it, and whether a restart helps, which
+/// it does only where this application holds it. Once for each time that it is
+/// so: the ticks go on for as long, and each would raise another.
+#[test]
+fn a_store_found_wedged_or_locked_is_alerted_once_until_it_is_so_again() {
+    let logged = crate::testing::Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let watches = WriteWatches::new(RuntimeConditions::new());
+    let (a, b) = (watches.watch_of("a"), watches.watch_of("b"));
+    let ours = "a write to the store hangs, which another write of this application holds: \
+                a restart is needed";
+    let theirs = "a write to the store hangs, which another process holds: \
+                  no restart of this one helps";
+    let told = |store: &str, said: &str| (store.to_string(), said.to_string());
+
+    for _ in 0..2 {
+        let held = a.taken();
+        (0..4).for_each(|_| a.tick());
+        a.released(held);
+    }
+    assert_eq!(alerts(&logged), [told("a", ours), told("a", ours)]);
+
+    b.contended(&busy());
+    (0..4).for_each(|_| b.tick());
+    assert_eq!(alerts(&logged)[2..], [told("b", theirs)]);
+    b.committed();
+    b.contended(&busy());
+    (0..4).for_each(|_| b.tick());
+    assert_eq!(alerts(&logged).len(), 4);
+}
+
 /// Why: STORE_LOCKED is judged per store too: one store's commit says
 /// nothing of another store's lock, so it clears only the committing
 /// store's.

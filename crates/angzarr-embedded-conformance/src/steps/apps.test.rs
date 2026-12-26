@@ -61,6 +61,8 @@ pub(crate) struct Apps {
     pub(crate) earlier: crate::tests::earlier_release::Earlier,
     /// The store's trouble, and what became of it.
     pub(crate) trouble: crate::tests::health::Trouble,
+    /// What an operator is alerted of it.
+    pub(crate) alerted: crate::tests::store_alerts::Alerted,
     /// Handlers that go on running between the steps.
     pub(crate) on_tasks: crate::tests::on_tasks::OnTasks,
     /// The handler that is to be told of a message, by name.
