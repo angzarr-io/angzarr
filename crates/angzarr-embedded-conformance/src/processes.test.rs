@@ -6,7 +6,7 @@
 //! ([`Reached`]). All of them run in this one program: what crosses a
 //! connection is all that they share.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,24 +17,28 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     DeleteStreamResponse, EndStreamRequest, EndStreamResponse, HandleSyncRequest,
     RecordSyncRequest, StreamAdminService,
 };
-use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, ReferenceBook, Uuid};
+use angzarr_embedded::v1::{
+    CommandBook, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
+};
 use angzarr_embedded::Registry;
 use angzarr_embedded::Remote;
 use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn};
 use angzarr_embedded_serve::{edge, reads, serve, ServedApp};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
-use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, AggregateFrom, SubscribeRequest, SubscribeResponse,
-};
+use angzarr_proto_transport_distributed::v1::subscribe_request::Target;
+use angzarr_proto_transport_distributed::v1::subscribe_response::What;
+use angzarr_proto_transport_distributed::v1::{SubscribeRequest, SubscribeResponse};
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::transport::{Channel, Endpoint, Uri};
+use tonic::Streaming;
 
+use crate::tests::hosted::SAFETY_NET;
 use crate::tests::policy::locked;
 use crate::tests::queries::Allowed;
 use crate::tests::world::Coordinator;
@@ -66,6 +70,8 @@ pub(crate) struct Process {
 pub(crate) struct Reached {
     aggregate: String,
     by: Arc<Vec<(Uuid, RemoteCoordinator<Channel>)>>,
+    /// Whether the platform has no connection for it now.
+    away: Arc<AtomicBool>,
 }
 
 /// A connection within this machine: the end of who connected, and that of who
@@ -148,6 +154,23 @@ impl Reached {
         Reached {
             aggregate: aggregate.to_string(),
             by: Arc::new(by.collect()),
+            away: Arc::default(),
+        }
+    }
+
+    /// From here on there is a connection, or none.
+    pub(crate) fn is_away(&self, away: bool) {
+        self.away.store(away, Ordering::SeqCst);
+    }
+
+    /// Nothing, or that there is no connection now.
+    fn connects(&self) -> Result<(), CodedError> {
+        match self.away.load(Ordering::SeqCst) {
+            false => Ok(()),
+            true => Err(CodedError {
+                code: Code::Unavailable,
+                ..CodedError::bug("NO_CONNECTION", [])
+            }),
         }
     }
 
@@ -177,7 +200,10 @@ impl CommandHandlerCoordinatorService for Reached {
         book: &'a CommandBook,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
-        self.to(book.cover.as_ref()).handle(book, deadline)
+        Box::pin(async move {
+            self.connects()?;
+            self.to(book.cover.as_ref()).handle(book, deadline).await
+        })
     }
 
     fn record<'a>(
@@ -185,7 +211,10 @@ impl CommandHandlerCoordinatorService for Reached {
         book: &'a ReferenceBook,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
-        self.to(book.cover.as_ref()).record(book, deadline)
+        Box::pin(async move {
+            self.connects()?;
+            self.to(book.cover.as_ref()).record(book, deadline).await
+        })
     }
 
     fn handle_sync<'a>(
@@ -245,53 +274,85 @@ impl Client {
     }
 }
 
-/// A client that is subscribed to an aggregate of the scenario's App, over a
-/// connection to it.
-pub(crate) struct Subscriber {
+/// A subscription open at the scenario's App, over a connection to it.
+pub(crate) struct Subscription {
     served: Running,
-    books: tonic::Streaming<SubscribeResponse>,
+    told: Streaming<SubscribeResponse>,
 }
 
-impl Subscriber {
+/// The sequences of the events in what a subscriber is told.
+fn sequences(told: SubscribeResponse) -> Vec<u64> {
+    match told.what {
+        Some(What::Events(book)) => book.pages.iter().map(EventPage::plain_sequence).collect(),
+        _ => Vec::new(),
+    }
+}
+
+impl Subscription {
+    /// What it is told next.
+    async fn next(&mut self) -> SubscribeResponse {
+        let next = tokio::time::timeout(SAFETY_NET, self.told.next()).await;
+        let next = next.expect("it is told in time").expect("it goes on");
+        next.expect("no error")
+    }
+
+    /// The sequence of every event that it was sent: those up to `last`, and
+    /// what still came until the App, asked then to serve it no more, was done.
+    pub(crate) fn sent(mut self, w: &mut Coordinator, last: u64) -> Vec<u64> {
+        let mut sent = Vec::new();
+        let hosted = w.hosted();
+        while !sent.contains(&last) {
+            sent.extend(sequences(hosted.block_outside(self.next())));
+        }
+        drop(self.served);
+        hosted.block_outside(async {
+            while let Some(Ok(told)) = self.told.next().await {
+                sent.extend(sequences(told));
+            }
+        });
+        sent
+    }
+
     /// The App's server stops, and the client reads on to the end: what it is told
     /// last. `runs` is what the server runs on.
     pub(crate) fn stopped(self, runs: &crate::tests::hosted::Running) -> tonic::Status {
-        let Subscriber { served, mut books } = self;
+        let Subscription { served, mut told } = self;
         let stopping = runs.begin(served.shutdown());
-        let told = runs.block_on("the subscription", async {
+        let last = runs.block_on("the subscription", async {
             loop {
-                match books.message().await {
+                match told.message().await {
                     Ok(Some(_)) => {}
                     Ok(None) => panic!("the client is told nothing"),
-                    Err(told) => return told,
+                    Err(last) => return last,
                 }
             }
         });
         let stopped = runs.block_on("the server's stop", stopping);
         stopped.expect("it does not panic").expect("it stops");
-        told
+        last
     }
 }
 
 impl Coordinator {
-    /// A client that is subscribed to `aggregate`.
-    pub(crate) fn subscribes(&mut self, aggregate: &str) -> Subscriber {
+    /// A client subscribed to `target` at the App: a stream, or an aggregate's.
+    pub(crate) fn subscribes(&mut self, target: Target) -> Subscription {
+        let allowed = Allowlist::none().read(ReadOp::Subscribe);
         let (ours, theirs) = self.hosted().block_outside(connected());
-        let served = self.served_over(theirs, Allowlist::none().read(ReadOp::Subscribe));
-        let channel = channel_over(ours, Arc::default());
-        let channel = self.hosted().block_outside(channel);
-        let mut client = EventStreamServiceClient::new(channel);
-        let from = AggregateFrom {
-            aggregate: aggregate.to_string(),
-        };
+        let served = self.served_over(theirs, allowed);
+        let hosted = self.hosted();
+        let channel = hosted.block_outside(channel_over(ours, Arc::default()));
         let request = SubscribeRequest {
-            target: Some(subscribe_request::Target::Aggregate(from)),
+            target: Some(target),
         };
-        let books = self.hosted().block_outside(client.subscribe(request));
-        Subscriber {
+        let mut client = EventStreamServiceClient::new(channel);
+        let opened = hosted.block_outside(client.subscribe(request));
+        let mut subscription = Subscription {
             served,
-            books: books.expect("subscribed").into_inner(),
-        }
+            told: opened.expect("subscribed").into_inner(),
+        };
+        let first = hosted.block_outside(subscription.next());
+        assert!(matches!(first.what, Some(What::Connected(_))), "{first:?}");
+        subscription
     }
 
     /// A client of the App that may send `aggregate` the command `command`.

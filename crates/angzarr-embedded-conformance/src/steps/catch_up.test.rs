@@ -9,14 +9,15 @@
 //! The operator's catch-up is the kernel's in-process call (`Kernel::catch_up`), as a host makes it.
 
 use std::future::Future as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
-    CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey, PositionStore,
-    Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore, Uuid, Write, WriteLockHook,
-    Written,
+    CommitNotify, CommitSignal, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey,
+    PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore, Uuid, Write,
+    WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -329,6 +330,12 @@ pub(crate) struct Yielding {
     /// Told when a purge is asked for, which is then never made: the process
     /// ends there.
     pub(crate) ends: Option<Arc<tokio::sync::Notify>>,
+    /// Every event read of a stream by itself, in order.
+    pub(crate) read: Arc<Mutex<Vec<(Cover, u64)>>>,
+    /// How often its streams were listed.
+    pub(crate) listed: Arc<AtomicUsize>,
+    /// What tells its followers, in place of its commits.
+    pub(crate) told: Option<CommitSignal>,
 }
 
 impl Yielding {
@@ -350,6 +357,9 @@ impl Yielding {
             away: false,
             written: Arc::default(),
             ends: None,
+            read: Arc::default(),
+            listed: Arc::default(),
+            told: None,
         }
     }
 }
@@ -402,7 +412,10 @@ impl EventStore for Yielding {
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         tokio::task::yield_now().await;
-        self.store.read(stream, from, to).await
+        let slice = self.store.read(stream, from, to).await?;
+        let read = (slice.pages.iter()).map(|page| (stream.to_cover(), page.plain_sequence()));
+        self.read.lock().unwrap().extend(read);
+        Ok(slice)
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
@@ -425,6 +438,7 @@ impl EventStore for Yielding {
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         tokio::task::yield_now().await;
+        self.listed.fetch_add(1, Ordering::SeqCst);
         self.store.covers(aggregate).await
     }
 
@@ -466,6 +480,7 @@ impl PositionStore for Yielding {
 impl ListStreams for Yielding {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         tokio::task::yield_now().await;
+        self.listed.fetch_add(1, Ordering::SeqCst);
         self.store.list_streams(aggregate).await
     }
 }
@@ -473,6 +488,7 @@ impl ListStreams for Yielding {
 impl Processed for Yielding {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         tokio::task::yield_now().await;
+        self.listed.fetch_add(1, Ordering::SeqCst);
         self.store.processed(handler).await
     }
 }
@@ -483,7 +499,10 @@ impl CommitNotify for Yielding {
     }
 
     fn follow(&self) -> Follower {
-        self.store.follow()
+        match &self.told {
+            Some(told) => told.follow(),
+            None => self.store.follow(),
+        }
     }
 }
 
@@ -528,7 +547,7 @@ fn futures_ready<T>(future: impl std::future::Future<Output = Result<T, StoreErr
     angzarr_embedded::testing::block_on_ready(future).expect("the in-memory store")
 }
 
-fn mark(w: &Coordinator, name: &str, order: &str, at: u64) {
+pub(crate) fn mark(w: &Coordinator, name: &str, order: &str, at: u64) {
     let cover = stream(w, "order", order);
     let stream = StreamRef::try_from(&cover).expect("a stream");
     futures_ready(angzarr_embedded::testing::mark(&w.store, name, stream, at));

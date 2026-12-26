@@ -729,7 +729,11 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for OrderRefused {
 /// Calls to `orders`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
 #[derive(Clone)]
 pub struct OrderClient(::angzarr_embedded::markup::Client);
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl OrderClient {
     /// The client over `calls`: tonic's client, or the application itself.
     pub fn new(
@@ -770,7 +774,11 @@ pub struct PlaceOrderCall {
     payment: Option<PlaceOrderPayment>,
     pace: Option<PlaceOrderSpeed>,
 }
-#[allow(clippy::wrong_self_convention)]
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
 impl PlaceOrderCall {
     pub fn items(mut self, value: Vec<crate::domain::catalog::Item>) -> Self {
         self.items = value;

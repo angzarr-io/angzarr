@@ -65,14 +65,6 @@ const UNBOUND_ROUTER: Tag = Tag {
           this runner stands in for the router and the business logic at once",
 };
 
-/// The host's component discovery (a child described once serving, its
-/// descriptor validated), a component's serving status and a stop's end of it drive a child
-/// process: no binding runs one here yet. The host's own tests pin them.
-const UNBOUND_HOST: Tag = Tag {
-    name: "unbound_host",
-    why: "the host's: a child's discovery, its serving status and its end at a stop; no binding runs a child process yet",
-};
-
 /// The embedded runtime takes a component's shape (its name, kind and
 /// routing) only when it starts: its kernel routes by it for good. A
 /// restarted child describing another component than its first child did
@@ -86,57 +78,17 @@ const SHAPE_AT_START: Tag = Tag {
     why: "embedded takes a component's shape only at start (decision 14.157)",
 };
 
-/// The fold is business code's: angzarr-router's `Rebuilder` folds the
-/// book the kernel assembles, and this tier's business code is scripted, with
-/// no typed state to fold but the count of its events
-/// (`built_here.test.rs`).
-const UNBOUND_FOLD: Tag = Tag {
-    name: "unbound_router_fold",
-    why: "the fold is business code's (angzarr-router's Rebuilder), and this tier's scripted business code folds no state but the count of its events",
+/// A message sent to the root that its `(root)` field gives.
+const UNBOUND_ROOT_FIELD: Tag = Tag {
+    name: "unbound_root_field",
+    why: "the root is worked out from the field by the code generated for the message's type, and this runner's policies answer with messages that have none; held by angzarr-embedded's outputs.test.rs",
 };
 
-const UNBOUND: Tag = Tag {
-    name: "unbound",
-    why: "no step binding drives it yet",
-};
-
-/// Wire versioning (decision 14.113) is a persistent store's and the spec's:
-/// angzarr-store-sqlite stamps a store with its package and refuses one it
-/// cannot read (under its own tests), and the frozen-package and breaking gates
-/// are angzarr-project's (`proto-frozen`, `proto-breaking`).
-const UNBOUND_WIRE_VERSIONING: Tag = Tag {
-    name: "unbound_wire_versioning",
-    why: "the stamp, the update at an open and its refusals are angzarr-store-sqlite's, under its own tests; no binding here makes the store of an earlier release",
-};
-
-/// A runtime's own liveness and readiness (decision 14.164) asked of its
-/// host's health service and readiness admin: the runtime's conditions are
-/// the App's (`App::runtime_conditions`, set by its start, its shutdown and
-/// its calls' store outcomes) and the statuses angzarr-coordinator-grpc's
-/// `Server::runtime` serves from them, each proved by those crates' own
-/// tests (`tests/it/runtime_health.rs`, `runtime_health.test.rs`). C-1185
-/// and C-1189 are bound, on an App; no step drives these on one yet.
-const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
-    name: "unbound_runtime_health",
-    why: "a runtime's health statuses and runtime readiness (decision 14.164) are an App's served by a bound listener, proved by angzarr-coordinator-grpc's and angzarr-embedded-host's own tests; no step here drives it on this runner's App yet",
-};
-
-/// What decision 14.164 asks of an App beyond reporting its conditions
-/// that is built: the test write that finds a refused write's store takes
-/// writes again (C-1188: `Observed::recover`, a task of the App's), which
-/// leaves nothing in the store (angzarr-store-sqlite's
-/// `probe_write.test.rs`) and backs off until work lands (C-1503), a stuck
-/// handler that never drains the runtime (C-1195), and a store damaged alerted and conditioned
-/// by the App's store (`Observed`) and never dead-lettered for, its step
-/// held to be run again (C-1192:
-/// `handle_retries.test.rs`, `served.test.rs`), each proved by
-/// angzarr-embedded's and angzarr-embedded-host's own tests
-/// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`,
-/// `handlers.test.rs`). C-1190, no new delivery while unwritable, is bound, on
-/// an App; no step drives these on one yet.
-const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
-    name: "unbound_app_runtime_health",
-    why: "decision 14.164's test write after a refused one, undrained runtime beside a stuck handler and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; no step here drives it on this runner's App yet",
+/// What an operator is alerted of when the store itself is in trouble
+/// (STORE-FAIL-001, STORE-FAIL-002).
+const PENDING_STORE_ALERTS: Tag = Tag {
+    name: "pending_store_alerts",
+    why: "not as worded: the alert of a damaged store names its failure, not which store it is nor that a repair is needed (angzarr_embedded::log::store_damaged is told neither); a condition is not told which store it is of (RuntimeConditions::set in angzarr-ports takes no store, so RuntimeFailure.store is empty); C-2107: a full disk is met by the first write to it, and a start writes nothing, so nobody is alerted until something is sent",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -148,19 +100,12 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
 };
 
-/// An operator's suspending of a handler, at one stream or a whole aggregate
-/// (decision 14.163).
-const UNBOUND_SUSPENSION: Tag = Tag {
-    name: "unbound_suspension",
-    why: "the spec parks an operator's suspending of a handler (@parked): only angzarr suspends one, and an operator resumes it",
-};
-
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. No call answers how a handler
 /// stands.
 const UNBOUND_READINESS_ADMIN: Tag = Tag {
     name: "unbound_readiness_admin_service",
-    why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; no call answers how a handler stands",
+    why: "ListComponentReadiness and GetComponentReadiness answer UNIMPLEMENTED (angzarr-coordinator-grpc), and no other call answers how a handler stands",
 };
 
 /// Decision 14.167's admin application: a component's registration with
@@ -183,13 +128,17 @@ const UNBOUND_RECEIVER: Tag = Tag {
     why: "event_receiver.feature's Background and steps (an order policy, a fulfillment aggregate and an order projector over an inventory aggregate) are not bound by this runner yet; angzarr-embedded's own tests hold decision 14.168's receiver rules",
 };
 
-/// Event handlers on their own tasks, fed by one hub: one stream waiting while
-/// the others go on; its start time; and HandleSync through the same entry. An
-/// App runs them so, and this runner's App too (`hosted.test.rs`); over the
-/// kernel it starts them beside one call and stops them after it.
-const UNBOUND_HANDLERS_ON_TASKS: Tag = Tag {
-    name: "unbound_handlers_on_tasks",
-    why: "it needs event handlers that keep running across a wait, a restart or a stop, as this runner's App has them; no step drives it there yet; tested in angzarr-embedded and angzarr-embedded-host",
+/// The time from which a handler that its platform gives one handles events
+/// (catch_up.feature).
+const PENDING_START_TIME: Tag = Tag {
+    name: "pending_start_time",
+    why: "not built: no handler is given a start time, so each has every event of a stream",
+};
+
+/// A store that a handler finds away between an event's commit and its handing.
+const UNBOUND_STORE_AWAY: Tag = Tag {
+    name: "unbound_store_away",
+    why: "nothing here takes the App's SQLite store away from its handlers and gives it back; held by angzarr-embedded's tries.test.rs over a store in memory",
 };
 
 /// A broker as a feed (NATS): an event settled once handled or given up, read
@@ -251,6 +200,12 @@ const PENDING_FROM_TIME: Tag = Tag {
     why: "not built: a query from a time is answered UNIMPLEMENTED",
 };
 
+/// Which stored event its upcaster could not bring up to date.
+const PENDING_UPCAST_NAMES_EVENT: Tag = Tag {
+    name: "pending_upcast_names_event",
+    why: "not built: an upcaster's failure names the stream and the types, not the sequence of the event it failed at",
+};
+
 /// What becomes of a handler that goes on failing: its letter's event put back
 /// by itself once it is old enough; a handler
 /// suspended everywhere once too many of its streams have stopped; and events
@@ -265,6 +220,12 @@ const PENDING_HOLDS: Tag = Tag {
 const PENDING_ENTRIES: Tag = Tag {
     name: "pending_projector_entries",
     why: "not built: the kernel keeps no projector's entry, so there is no lookup, no entry to make again and no alias",
+};
+
+/// A handler that handles one stream at a time.
+const UNBOUND_ONE_STREAM: Tag = Tag {
+    name: "unbound_one_stream",
+    why: "no host says how many streams a handler handles at once: each handles eight (angzarr-embedded's event_handlers.rs)",
 };
 
 /// A synchronous call's wait for a handler that is not a projector.
@@ -285,23 +246,41 @@ const UNBOUND_SUBSCRIPTION: Tag = Tag {
     why: "no step keeps a subscription open while the store commits; held by angzarr-coordinator-grpc's subscribe tests",
 };
 
-/// A store that takes no write, met by a client's message.
-const NO_REFUSED_WRITE: Tag = Tag {
-    name: "unbound_refused_write",
-    why: "this runner's fact and command go to an in-memory store that refuses no write; held by angzarr-embedded's observed.test.rs and handle.test.rs",
+/// What an application does beyond what its host hands it (C-2100).
+const UNBOUND_HANDED: Tag = Tag {
+    name: "unbound_handed",
+    why: "nothing here watches what a process opens, starts, listens on or reads of its environment; each crate's own tests count what it does with what it was handed",
 };
 
-/// What a platform hands an application, how its parts reach each other, and
-/// what keeps it from starting: an App's.
-const UNBOUND_APPLICATION: Tag = Tag {
-    name: "unbound_application",
-    why: "an App's: what its host hands it and what refuses its start; no step drives it on this runner's App yet",
+/// An application with no store.
+const UNBOUND_STORE_GIVEN: Tag = Tag {
+    name: "unbound_store_given",
+    why: "an App cannot be made without the store of its aggregates: it is an argument of App::builder, so nothing answers ANGZARR_REASON_AGGREGATE_NO_STORE",
 };
 
-/// What a store on disk keeps, through a crash, another process, an export.
-const UNBOUND_STORE_KEEPING: Tag = Tag {
-    name: "unbound_store_keeping",
-    why: "a store on disk's: held by angzarr-ports' conformance suite and by angzarr-store-sqlite's and angzarr-store-transfer's tests; this runner's store is in memory",
+/// A policy's answer to an event whose stream another process deleted
+/// meanwhile.
+const CONTRADICTED: Tag = Tag {
+    name: "unbound_contradicted",
+    why: "it says that nothing of the answer is sent, and C-1464, which the code meets, that its command is sent all the same: the owner's to decide",
+};
+
+/// A machine that loses its power.
+const UNBOUND_POWER_LOSS: Tag = Tag {
+    name: "unbound_power_loss",
+    why: "a step ends the application's process, never the machine's power, and what the system had not written yet then stays; held by SQLite, which the store leaves at synchronous=FULL",
+};
+
+/// An export with a write in the middle of it.
+const UNBOUND_EXPORT_MOMENT: Tag = Tag {
+    name: "unbound_export_moment",
+    why: "an export is read whole, in one read of the store, before a line of it is written, so no step can write in the middle of it; held by angzarr-store-sqlite's sqlite.test.rs",
+};
+
+/// What an export leaves out, told to whoever asked for it.
+const PENDING_EXPORT_SAYS: Tag = Tag {
+    name: "pending_export_says",
+    why: "not built: an export says nothing of the tables that a projector keeps for itself in the store's file, which it does not hold",
 };
 
 /// A store keeps the snapshot that was written last. The kernel writes one with
@@ -322,13 +301,6 @@ const PENDING_STORE_REASONS: Tag = Tag {
 const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     name: "pending_current_types_go_on",
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
-};
-
-/// Several processes that take one aggregate's messages from a broker.
-const PENDING_COMMAND_BUS: Tag = Tag {
-    name: "pending_command_bus",
-    why:
-        "not built (task-nats.md): no command bus carries a message to a target in another process",
 };
 
 /// A command whose refusal was compensated, when its event is handled again.
@@ -355,17 +327,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1227", UNBUILT_ADMIN_APPLICATION),
     ("C-1228", UNBUILT_ADMIN_APPLICATION),
     ("C-1229", UNBUILT_ADMIN_APPLICATION),
-    // answer_declarations.feature
-    ("C-1089#8", UNBOUND),
     // application.feature
-    ("C-2100", UNBOUND_APPLICATION),
-    ("C-2101#4", PENDING_COMMAND_BUS),
-    ("C-2101#5", PENDING_COMMAND_BUS),
-    ("C-2300", PENDING_COMMAND_BUS),
-    ("C-2301", PENDING_COMMAND_BUS),
-    ("C-2302", PENDING_COMMAND_BUS),
-    ("C-2303", PENDING_COMMAND_BUS),
-    ("C-2304", PENDING_COMMAND_BUS),
+    ("C-2100", UNBOUND_HANDED),
     ("C-2103#2", PARKED),
     ("C-2103#3", PARKED),
     ("C-2103#4", PARKED),
@@ -375,60 +338,52 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2104#5", PARKED),
     ("C-2306#4", PARKED),
     ("C-2306#5", PARKED),
-    ("C-2308#3", PENDING_COMMAND_BUS),
-    ("C-2308#4", PENDING_COMMAND_BUS),
-    ("C-2106#3", UNBOUND_APPLICATION),
-    ("C-2106#4", UNBOUND_APPLICATION),
-    ("C-2107", UNBOUND_APPLICATION),
+    ("C-2106#4", UNBOUND_STORE_GIVEN),
+    ("C-2107#1", PENDING_STORE_ALERTS),
+    ("C-2107#2", PARKED),
+    ("C-2107#3", PARKED),
+    ("C-2107#4", PARKED),
+    ("C-2107#5", PARKED),
     ("C-2108", PENDING_STORE_REASONS),
     // catch_up.feature
     ("C-1215#2", UNBOUND_HANDLER_KIND),
     ("C-1215#3", UNBOUND_HANDLER_KIND),
     ("C-1217#2", UNBOUND_HANDLER_KIND),
     ("C-1217#3", UNBOUND_HANDLER_KIND),
-    ("C-0994", UNBOUND),
-    ("C-2295", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-2296", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-2297", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1450", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1449", PENDING_START_TIME),
+    ("C-1450", PENDING_START_TIME),
     ("C-1476", PENDING_BROKER_FEED),
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
-    ("C-0958", UNBOUND),
+    ("C-0958", UNBOUND_READINESS_ADMIN),
     ("C-1218#4", PARKED),
-    ("C-1478", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1479", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
     // component_admission.feature
-    ("C-1199", UNBOUND_RUNTIME_HEALTH),
-    ("C-2114", UNBOUND_HOST),
+    ("C-2114", PARKED),
     // component_discovery.feature
-    ("C-0561", UNBOUND_HOST),
-    ("C-0562", UNBOUND_HOST),
-    ("C-0563", UNBOUND_HOST),
+    ("C-0561", PARKED),
+    ("C-0562", PARKED),
+    ("C-0563", PARKED),
     ("C-1127", SHAPE_AT_START),
-    ("C-0564", UNBOUND_HOST),
-    ("C-0687", UNBOUND_HOST),
-    ("C-0836", UNBOUND_HOST),
-    ("C-0566", UNBOUND_HOST),
+    ("C-0564", PARKED),
+    ("C-0687", PARKED),
+    ("C-0836", PARKED),
+    ("C-0566", PARKED),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
-    ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
     ("C-1155#3", UNBOUND_HANDLER_KIND),
-    ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
     ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
     ("C-1265#2", PENDING_BROKER_FEED),
-    ("C-1265#3", UNBOUND),
+    ("C-1265#3", PENDING_REMOTE_FEED),
     ("C-1265#4", PARKED),
     ("C-1266#1", PENDING_BROKER_FEED),
     ("C-1266#2", PENDING_BROKER_FEED),
-    ("C-1266#3", UNBOUND),
+    ("C-1266#3", PENDING_REMOTE_FEED),
     ("C-1475#2", PENDING_REMOTE_FEED),
     ("C-1475#3", PENDING_BROKER_FEED),
     ("C-1483", PENDING_BROKER_FEED),
@@ -440,17 +395,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1722#4", PENDING_END),
     // event_receiver.feature
     ("C-1238", UNBOUND_RECEIVER),
-    ("C-0838", UNBOUND),
     // fact_flow.feature
-    ("C-1069#4", UNBOUND),
     ("C-0682", UNBOUND_ROUTER),
-    ("C-0965", UNBOUND),
-    ("C-0786#2", UNBOUND),
-    ("C-0786#7", NO_REFUSED_WRITE),
-    ("C-0786#8", UNBOUND),
-    ("C-0786#9", UNBOUND),
-    ("C-1530", UNBOUND),
-    ("C-0518", UNBOUND),
+    ("C-0786#8", PARKED),
+    ("C-0786#9", PARKED),
     ("C-2280#1", PENDING_END),
     ("C-2280#3", PENDING_END),
     ("C-2281#1", PENDING_END),
@@ -480,15 +428,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1160#2", UNBOUND_HANDLER_KIND),
     ("C-1160#3", UNBOUND_HANDLER_KIND),
     ("C-1519", PENDING_REMOTE_FEED),
-    ("C-1485#1", UNBOUND),
-    ("C-1485#2", UNBOUND),
     ("C-1485#3", PARKED),
     ("C-1485#4", PARKED),
-    ("C-1485#5", UNBOUND),
-    ("C-1485#6", UNBOUND),
     ("C-2256#3", UNBOUND_HANDLER_KIND),
     ("C-2256#4", UNBOUND_HANDLER_KIND),
-    ("C-1715", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1717#5", PARKED),
     ("C-1717#6", PARKED),
     ("C-1717#7", PARKED),
@@ -496,10 +439,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1166#4", PARKED),
     ("C-1166#5", PARKED),
     ("C-1166#6", PARKED),
-    ("C-1165#1", UNBOUND),
     ("C-1165#4", UNBOUND_HANDLER_KIND),
-    ("C-1526#4", UNBOUND),
-    ("C-2288", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-2288", UNBOUND_STORE_AWAY),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
     ("C-1506", PENDING_PUBLISH_OUTBOX),
@@ -507,41 +448,28 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1547", PENDING_HOLDS),
     ("C-1725", PENDING_HOLDS),
     // handler_sources.feature
-    ("C-1452", UNBOUND),
-    ("C-1727", UNBOUND),
-    ("C-1729", UNBOUND),
+    ("C-1452", PENDING_REMOTE_FEED),
     // handler_suspension.feature
-    ("C-1176", UNBOUND_SUSPENSION),
-    ("C-1177", UNBOUND_SUSPENSION),
-    ("C-1179", UNBOUND_SUSPENSION),
-    ("C-1180", UNBOUND_SUSPENSION),
-    ("C-1183", UNBOUND_SUSPENSION),
-    ("C-1178", UNBOUND_SUSPENSION),
+    ("C-1176", PARKED),
+    ("C-1177", PARKED),
+    ("C-1179", PARKED),
+    ("C-1180", PARKED),
+    ("C-1183", PARKED),
+    ("C-1178", PARKED),
     ("C-1905#5", UNBOUND_HANDLER_KIND),
     ("C-1905#6", UNBOUND_HANDLER_KIND),
     ("C-2287#2", UNBOUND_HANDLER_KIND),
     ("C-2287#3", UNBOUND_HANDLER_KIND),
-    ("C-2282", UNBOUND_SUSPENSION),
+    ("C-2282", PARKED),
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
-    ("C-1317#2", UNBOUND),
-    ("C-1317#3", UNBOUND),
-    ("C-1464#2", UNBOUND_HANDLER_KIND),
-    ("C-1464#3", UNBOUND),
-    ("C-1464#4", UNBOUND_HANDLER_KIND),
     ("C-1466", PENDING_ENTRIES),
     ("C-1053", PENDING_END),
     // policy_addressing.feature
-    ("C-0656#3", UNBOUND),
-    ("C-0656#6", UNBOUND),
-    ("C-0656#7", UNBOUND),
-    ("C-0656#8", UNBOUND),
-    ("C-0656#9", UNBOUND),
+    ("C-0656#3", UNBOUND_ROOT_FIELD),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
-    ("C-1494#2", UNBOUND),
-    ("C-1494#3", PENDING_COMMAND_BUS),
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
     // policy_refusal.feature
@@ -549,8 +477,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2299", PENDING_COMPENSATED_ONCE),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
-    ("C-1811", UNBOUND_STORE_KEEPING),
-    ("C-1812", UNBOUND_STORE_KEEPING),
+    ("C-1811", PENDING_ENTRIES),
     ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
     ("C-0841", NO_CLOUDEVENTS),
@@ -563,13 +490,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2278", PENDING_ENTRIES),
     ("C-2279", PENDING_ENTRIES),
     // reactor_delivery.feature
-    ("C-1709", UNBOUND),
-    ("C-1291#1", UNBOUND),
-    ("C-1291#2", UNBOUND),
-    ("C-1291#3", UNBOUND),
-    ("C-1291#4", UNBOUND),
     ("C-1291#5", PARKED),
-    ("C-2262", UNBOUND),
     ("C-1463", PARKED),
     ("C-1410#1", PENDING_ENTRIES),
     ("C-1410#2", PENDING_ENTRIES),
@@ -604,8 +525,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138#6", UNBOUND_READINESS_ADMIN),
     ("C-1138#7", UNBOUND_READINESS_ADMIN),
     ("C-2290", UNBOUND_READINESS_ADMIN),
-    ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1501#1", UNBOUND),
+    ("C-1184", PARKED),
     ("C-1501#2", UNBOUND_READINESS_ADMIN),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
@@ -614,106 +534,78 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1529", UNBOUND_READINESS_ADMIN),
     ("C-1152", UNBOUND_READINESS_ADMIN),
     // rules_version.feature
-    ("C-0519", UNBOUND),
     ("C-1435#1", STATE_ALWAYS_BYTES),
     // runtime_health.feature
-    ("C-1186", UNBOUND_RUNTIME_HEALTH),
-    ("C-2294", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
+    ("C-1186", PARKED),
+    ("C-1195", PARKED),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1541#2", PARKED),
     ("C-1541#3", PARKED),
     ("C-1548#2", PENDING_END),
-    // state_building.feature
-    ("C-0283", UNBOUND_FOLD),
-    ("C-1003", UNBOUND),
-    ("C-0293#2", UNBOUND_FOLD),
-    ("C-0293#3", UNBOUND_FOLD),
-    ("C-0288#1", UNBOUND_FOLD),
-    ("C-2122", UNBOUND),
     // store_failure.feature
-    ("C-1187", UNBOUND_RUNTIME_HEALTH),
-    ("C-2268", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1188", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-2269", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1503", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1191", UNBOUND_RUNTIME_HEALTH),
-    ("C-1192", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1193", UNBOUND_APP_RUNTIME_HEALTH),
+    ("C-1187#1", PENDING_STORE_ALERTS),
+    ("C-1187#2", PARKED),
+    ("C-1191#1", PENDING_STORE_ALERTS),
+    ("C-1192", PENDING_STORE_ALERTS),
     // store_keeping.feature
-    ("C-1800", UNBOUND_STORE_KEEPING),
-    ("C-1801", UNBOUND_STORE_KEEPING),
-    ("C-1802#1", UNBOUND_STORE_KEEPING),
-    ("C-1802#2", UNBOUND_STORE_KEEPING),
+    ("C-1800#2", UNBOUND_POWER_LOSS),
+    ("C-1800#3", UNBOUND_POWER_LOSS),
+    ("C-1801#2", PENDING_END),
     ("C-1802#3", PARKED),
-    ("C-1803#1", UNBOUND_STORE_KEEPING),
-    ("C-1803#2", UNBOUND_STORE_KEEPING),
-    ("C-1803#3", UNBOUND_STORE_KEEPING),
-    ("C-1803#4", UNBOUND_STORE_KEEPING),
+    ("C-1803#2", PENDING_ENTRIES),
+    ("C-1803#3", CONTRADICTED),
+    ("C-1803#4", PENDING_ENTRIES),
     ("C-1803#5", PARKED),
-    ("C-1520", UNBOUND),
+    ("C-1520", PENDING_REMOTE_FEED),
     ("C-0569#2", PENDING_OLDER_SNAPSHOT),
-    ("C-1804", UNBOUND_STORE_KEEPING),
-    ("C-1805", UNBOUND_STORE_KEEPING),
-    ("C-1806", UNBOUND_STORE_KEEPING),
     // store_transfer.feature
-    ("C-1210", UNBOUND),
-    ("C-1814", UNBOUND_STORE_KEEPING),
-    ("C-2267", UNBOUND_STORE_KEEPING),
+    ("C-1210#3", PENDING_ENTRIES),
+    ("C-1210#7", PENDING_ENTRIES),
+    ("C-1814", UNBOUND_EXPORT_MOMENT),
+    ("C-2267", PENDING_EXPORT_SAYS),
     // subscriptions.feature
     ("C-1516", UNBOUND_SUBSCRIPTION),
     ("C-0956", UNBOUND_SUBSCRIPTION),
-    ("C-1517", UNBOUND),
+    ("C-1517", PARKED),
     ("C-0822", UNBOUND_SUBSCRIPTION),
     ("C-0953", UNBOUND_SUBSCRIPTION),
     ("C-0824", UNBOUND_SUBSCRIPTION),
     ("C-0825", UNBOUND_SUBSCRIPTION),
-    ("C-2120", UNBOUND),
     ("C-1220", PENDING_END),
     // sync_modes.feature
-    ("C-0985#2", UNBOUND),
-    ("C-0985#5", UNBOUND),
-    ("C-0204", UNBOUND),
-    ("C-1474#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1474#2", PENDING_BROKER_FEED),
-    ("C-1522", PENDING_SYNC_HANDLERS),
-    ("C-1457", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-0808", PENDING_SYNC_HANDLERS),
+    ("C-1522#1", UNBOUND_ONE_STREAM),
+    ("C-1522#2", PARKED),
     ("C-0811#3", PENDING_SYNC_HANDLERS),
     ("C-0811#4", PENDING_SYNC_HANDLERS),
-    ("C-1534", PENDING_SYNC_HANDLERS),
+    ("C-1534#1", PENDING_SYNC_HANDLERS),
+    ("C-1534#2", PENDING_SYNC_HANDLERS),
+    ("C-1534#3", PENDING_SYNC_HANDLERS),
+    ("C-1534#4", PENDING_SYNC_HANDLERS),
+    ("C-1534#5", PENDING_SYNC_HANDLERS),
+    ("C-1534#6", PENDING_ENTRIES),
     ("C-1535", PENDING_SYNC_HANDLERS),
     ("C-0677", PENDING_SYNC_HANDLERS),
-    ("C-1458#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1458#2", PARKED),
     ("C-1536", PENDING_SYNC_HANDLERS),
     ("C-1537", PENDING_END),
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature
-    ("C-2121#1", UNBOUND),
-    ("C-2121#2", UNBOUND),
-    ("C-2121#3", UNBOUND),
-    ("C-2121#4", UNBOUND),
-    ("C-2121#5", UNBOUND),
     ("C-2121#6", PENDING_FROM_TIME),
-    ("C-2121#7", UNBOUND),
-    ("C-2121#8", UNBOUND),
-    ("C-2254", UNBOUND),
-    ("C-2273", UNBOUND),
+    ("C-2254", PENDING_UPCAST_NAMES_EVENT),
     ("C-0402", NO_QUERY_SNAPSHOT),
     ("C-0404", NO_QUERY_SNAPSHOT),
     ("C-0405", NO_QUERY_SNAPSHOT),
     // upcasting.feature
-    ("C-0586", UNBOUND),
+    ("C-0586#3", PENDING_ENTRIES),
+    ("C-0586#4", PARKED),
+    ("C-0586#5", PARKED),
+    ("C-0586#6", PARKED),
     ("C-0681", PARKED),
     ("C-1114", PENDING_CURRENT_TYPES_GO_ON),
     // wire_versioning.feature
-    ("C-0883", UNBOUND_WIRE_VERSIONING),
-    ("C-0884", UNBOUND_WIRE_VERSIONING),
-    ("C-0886", UNBOUND_WIRE_VERSIONING),
-    ("C-0887", UNBOUND_WIRE_VERSIONING),
-    ("C-1807", UNBOUND_WIRE_VERSIONING),
+    ("C-1807#3", PARKED),
     ("C-1194", PENDING_STORE_REASONS),
     ("C-1808", PENDING_STORE_REASONS),
     ("C-1809", PENDING_STORE_REASONS),

@@ -25,6 +25,7 @@ use coded_diagnostic::Report;
 
 use super::answer::{undeclared, Answer};
 use super::book::{CommandBookExt as _, ReferenceBookExt as _};
+use super::check::Malformed;
 use super::error::{KernelError, PayloadError};
 use super::markup::{decode_message, pack_message, DomainMessage, Unrefusable};
 use super::outputs::{AggregateRoot, Rooted};
@@ -178,7 +179,8 @@ impl Call {
     }
 
     /// The fact `message` sent as the one that its sender knows as `id`, answered
-    /// within `limit`; `None` for one that is known by the parts its type marks.
+    /// within `limit`; `None` for one that is known by the parts its type marks. An
+    /// empty `id` is no name: it is refused, and nothing is sent.
     pub async fn fact<M, E>(
         self,
         message: M,
@@ -188,6 +190,9 @@ impl Call {
     where
         M: DomainMessage,
     {
+        if id == Some("") {
+            return Err(unsent(&Malformed::EmptyExternalId.to_wire()));
+        }
         let origin = FactOrigin {
             external_id: id.unwrap_or_default().to_string(),
             ..FactOrigin::default()
@@ -248,13 +253,13 @@ pub fn required<T>(
     field: &'static str,
     value: Option<T>,
 ) -> Result<T, KernelError> {
-    value.ok_or_else(|| {
-        let missing = WireError::Missing { message, field };
-        KernelError::Router(CodedError::from_diagnostic(
-            Code::InvalidArgument,
-            &missing.to_wire(),
-        ))
-    })
+    value.ok_or_else(|| unsent(&WireError::Missing { message, field }.to_wire()))
+}
+
+/// `why` a call was not sent, its caller's mistake, as the coordinator says what
+/// it refuses.
+fn unsent(why: &angzarr_proto::v1::Diagnostic) -> KernelError {
+    KernelError::Router(CodedError::from_diagnostic(Code::InvalidArgument, why))
 }
 
 /// What a command may be refused with: one type, or the generated choice of

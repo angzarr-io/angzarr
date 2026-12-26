@@ -12,10 +12,13 @@ use cucumber::codegen::Regex;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Answer, Delivered};
+use crate::tests::command_buses::joins;
 use crate::tests::failed_messages::from_orders;
 use crate::tests::outcomes::reason_of;
 use crate::tests::policies::{arm_of, of_its_rows_kind, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
+use crate::tests::processes::{OpenedBy, Process, Reached};
+use crate::tests::server::NatsServer;
 use crate::tests::streams::sequence_of;
 use crate::tests::world::{placed, root, Coordinator, Remote};
 
@@ -47,9 +50,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^"inventory" "[\w-]+", which its messages reach over <command path>, cannot be reached when order "([\w-]+)" records (\w+) and then (\w+)$"#,
         |w, c| {
-            w.holds_for("command path", "in process");
+            match &*w.row["command path"] {
+                "NATS" => nobody_listens(w),
+                "gRPC" => elsewhere(w, "inv-7"),
+                _ => w.holds_for("command path", "in process"),
+            }
             Box::pin(async move {
-                reached(w, "inventory", false);
+                if w.apps.bus.is_none() {
+                    connected(w, false);
+                }
                 for event in [c.text(1), c.text(2)] {
                     records(w, c.text(0), event).await;
                 }
@@ -57,11 +66,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^"inventory" "[\w-]+" can be reached again, and order "([\w-]+)" records (\w+)$"#,
+        r#"^"inventory" "([\w-]+)" can be reached again, and order "([\w-]+)" records (\w+)$"#,
         |w, c| {
             Box::pin(async move {
-                reached(w, "inventory", true);
-                records(w, c.text(0), c.text(1)).await;
+                let stream = w.cover("inventory", c.text(0));
+                match w.apps.bus {
+                    Some(_) => w.other(0).listens(&stream),
+                    None => connected(w, true),
+                }
+                records(w, c.text(1), c.text(2)).await;
             })
         },
     ),
@@ -70,7 +83,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let of = |event| sequence_of(w, "order-1", event);
             let events = [of(c.text(1)), of(c.text(2)), of(c.text(3))];
-            let held = w.pages(&w.cover("inventory", c.text(0)));
+            let inventory = w.cover("inventory", c.text(0));
+            let held = match (&w.apps.bus, w.apps.processes.first()) {
+                (Some(_), _) => w.elsewhere(0).pages(&inventory),
+                (None, Some(process)) => process.world.pages(&inventory),
+                (None, None) => w.pages(&inventory),
+            };
             let causes: Vec<u64> = held.iter().map(caused_at).collect();
             assert_eq!(causes, events);
             done()
@@ -305,6 +323,27 @@ async fn records(w: &mut Coordinator, order: &str, event: &str) {
     w.record(&cover, event, None).await;
 }
 
+/// The inventory's stream `root` held by another process, reached over gRPC.
+fn elsewhere(w: &mut Coordinator, root: &str) {
+    let stream = w.cover("inventory", root);
+    let process = Process::holding(w, &stream, (&[], &[HOLD]), OpenedBy::This);
+    w.apps.processes.push(process);
+    w.apps.reached = Some(Reached::over("inventory", &w.apps.processes));
+    w.absent.insert("inventory".to_string());
+    // The App knows its registry from its first call.
+    for event in ["OrderPlaced", "OrderConfirmed", "OrderShipped"] {
+        w.business("order").sent(&format!("Record{event}"));
+    }
+}
+
+/// Whether the inventory can be reached, wherever it is.
+fn connected(w: &mut Coordinator, connected: bool) {
+    match &w.apps.reached {
+        Some(elsewhere) => elsewhere.is_away(!connected),
+        None => reached(w, "inventory", connected),
+    }
+}
+
 /// Whether `aggregate`'s business process can be reached.
 pub(crate) fn reached(w: &mut Coordinator, aggregate: &str, reached: bool) {
     let away = CodedError {
@@ -315,6 +354,15 @@ pub(crate) fn reached(w: &mut Coordinator, aggregate: &str, reached: bool) {
     };
     let refuse = (!reached).then(|| away.into());
     w.business(aggregate).every(|answer| answer.refuse = refuse);
+}
+
+/// The inventory is another process's, which does not listen on its command bus.
+fn nobody_listens(w: &mut Coordinator) {
+    for event in ["OrderPlaced", "OrderConfirmed", "OrderShipped"] {
+        w.business("order").sent(&format!("Record{event}"));
+    }
+    w.joins_a_bus(NatsServer::start(), "inventory");
+    joins(w);
 }
 
 /// The sequence of the event that caused `page`'s input.

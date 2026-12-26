@@ -6,6 +6,7 @@ use angzarr_embedded::v1::{Cover, EventPage};
 
 use crate::tests::bind::{done, then, Binding, Captures as _};
 use crate::tests::business::{recorded, Delivered};
+use crate::tests::messages::keyed;
 use crate::tests::outcomes::reason_of;
 use crate::tests::policy::bare;
 use crate::tests::world::{root, Coordinator};
@@ -130,9 +131,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"([\w-]+)" "([\w-]+)" is given that message once, and what it records for it carries that correlation$"#,
+        r#"^"([\w-]+)" (?:"([\w-]+)"|root compute_root\("inventory", "([^"]+)"\)) is given that message once, and what it records for it carries that correlation$"#,
         |w, c| {
-            given_once(w, c.text(0), c.text(1));
+            let target = match c.text(2) {
+                "" => w.cover(c.text(0), c.text(1)),
+                sku => keyed(sku),
+            };
+            given_once(w, &target);
             done()
         },
     ),
@@ -337,11 +342,10 @@ fn the_message(w: &mut Coordinator, aggregate: &str) -> Delivered {
     one.clone()
 }
 
-/// `aggregate`'s stream `name` was handed the one message, in the trigger's
+/// The stream `cover` was handed the one message, in the trigger's
 /// correlation, and recorded one event for it in that correlation.
-fn given_once(w: &mut Coordinator, aggregate: &str, name: &str) {
-    let message = the_message(w, aggregate);
-    let cover = w.cover(aggregate, name);
+fn given_once(w: &mut Coordinator, cover: &Cover) {
+    let message = the_message(w, &cover.aggregate);
     assert_eq!(message.cover(), Some(cover.clone()));
     let trigger = w.persisted(&w.order());
     let correlated = trigger[0]
@@ -350,7 +354,7 @@ fn given_once(w: &mut Coordinator, aggregate: &str, name: &str) {
         .map(|meta| meta.correlation_id.clone());
     assert_eq!(correlation(&message), correlated.clone().flatten());
     let event = recorded(&input(&message)).to_string();
-    let of_message: Vec<EventPage> = (w.persisted(&cover).into_iter())
+    let of_message: Vec<EventPage> = (w.persisted(cover).into_iter())
         .filter(|page| {
             angzarr_embedded::angzarr_router::page_event(page).is_some_and(|any| bare(any) == event)
         })

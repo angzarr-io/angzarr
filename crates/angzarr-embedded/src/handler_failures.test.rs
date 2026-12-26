@@ -863,6 +863,26 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
     }
 }
 
+/// Why (AGG-FAIL-001, C-1069): a client's message that does not decode is its
+/// sender's mistake, and the sender is told. An alert would call a person for
+/// each one that any client gets wrong. A stored event that does not decode is
+/// damage, and nobody but a person mends it.
+#[test]
+fn a_message_that_does_not_decode_raises_no_alert_and_a_stored_event_does() {
+    use crate::angzarr_router::error::PayloadKind;
+    for (kind, alerted_of) in [
+        (PayloadKind::Command, 0),
+        (PayloadKind::Fact, 0),
+        (PayloadKind::Event, 1),
+    ] {
+        let unread = CodedError::undecodable(kind, "/toy.v1.Any", "toy.v1.Any", "bad varint");
+        let kernel = Kernel::new(Settings::new(failing_with(unread.clone()).0));
+        let (failed, alerts) = alerted(&kernel, &MemoryStore::new(), record_to_ledger(3));
+        assert_eq!(coded(&failed), &unread, "the caller is told");
+        assert_eq!(alerts.len(), alerted_of, "{}: {alerts:?}", kind.as_str());
+    }
+}
+
 /// [`failing_with`] a code the router does not know, `TOY_LEDGER_BROKE`,
 /// under status `grpc`, with a `seat` arg.
 fn faulty(grpc: Code) -> Arc<Registry> {

@@ -35,20 +35,46 @@ pub(crate) struct Apps {
     /// The other processes, and how the App reaches the streams they hold.
     pub(crate) processes: Vec<crate::tests::processes::Process>,
     pub(crate) reached: Option<crate::tests::processes::Reached>,
+    /// The command bus and who joined it, where a scenario has one, and what
+    /// reaches the aggregate that this process sends to over it.
+    pub(crate) bus: Option<crate::tests::buses::Bus>,
+    pub(crate) sends_over: Option<crate::tests::buses::SentOver>,
+    /// Commands on their way over it.
+    pub(crate) sent: Vec<crate::tests::buses::Sent>,
     /// Why its platform is told that it does not start.
     pub(crate) refused: Option<Report>,
     /// The alarms of a scenario of the scheduler.
     pub(crate) alarms: crate::tests::scheduler::Schedule,
-    /// A client that is subscribed.
-    pub(crate) subscriber: Option<crate::tests::processes::Subscriber>,
     /// Where business logic hangs, if it does.
     pub(crate) hangs: Option<std::sync::Arc<crate::tests::hold::Hold>>,
+    /// The versions of the two copies that the order's business logic runs as.
+    pub(crate) copies: Option<[String; 2]>,
     /// A stop under way.
     pub(crate) stopping: Option<tokio::task::JoinHandle<()>>,
     /// A call under way, of a first caller.
     pub(crate) first: Option<crate::tests::hosted::UnderWay>,
     /// Calls under way at once, each by its stream.
     pub(crate) calls: Vec<crate::tests::application::Call>,
+    /// The handler that names some events, whose table is the router's.
+    pub(crate) listed: Option<crate::tests::listed_events::Listed>,
+    /// What reading a stream must leave as it was.
+    pub(crate) before: Option<crate::tests::reads::Before>,
+    /// What a store held that was then exported.
+    pub(crate) moved: crate::tests::moved_store::Moved,
+    /// What the store_keeping scenarios hold between their steps.
+    pub(crate) kept: crate::tests::kept_store::Kept,
+    /// A client's subscription at the App.
+    pub(crate) subscription: Option<crate::tests::processes::Subscription>,
+    /// A store of an earlier release, or a new one.
+    pub(crate) earlier: crate::tests::earlier_release::Earlier,
+    /// The store's trouble, and what became of it.
+    pub(crate) trouble: crate::tests::health::Trouble,
+    /// What an operator is alerted of it.
+    pub(crate) alerted: crate::tests::store_alerts::Alerted,
+    /// Handlers that go on running between the steps.
+    pub(crate) on_tasks: crate::tests::on_tasks::OnTasks,
+    /// The handler that is to be told of a message, by name.
+    pub(crate) told: Option<String>,
 }
 
 /// How many streams one handler handles at once (angzarr-embedded's

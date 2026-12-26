@@ -183,14 +183,15 @@ pub fn external_fact_id(external_id: &str) -> v1::Uuid {
 }
 
 /// The id of an external fact without an external id, from the fields `parts`
-/// (their numbers, ascending) that its type `type_name` marks as the parts of
-/// one, read from the bytes of its `payload` (identity-and-streams.md §3.3):
+/// (their numbers) that its type `type_name` marks as the parts of one, read from
+/// the bytes of its `payload` (identity-and-streams.md §3.3):
 /// UUIDv5([`FACT_CORRELATION_NAMESPACE`], name), where name is the netstrings of
 /// the stream's `aggregate`, its `root` (canonical lowercase text) and the type,
-/// then of the number and the value of each part that is set. A number is its
-/// unsigned value in decimal, anything else its bytes, those of a repeated field
-/// one after the other. `None` when no part is set: nothing says which fact it
-/// is.
+/// then of the number and the value of each part that is set, by ascending number.
+/// A number is its unsigned value in decimal, anything else its bytes. `None` when
+/// no part is set: nothing says which fact it is. `None` too when one is there more
+/// than once, a list or a map: its bytes do not say where an element ends, nor is
+/// their order fixed, so two facts could share the id, or one have two.
 pub fn marked_fact_id(
     aggregate: &str,
     root: &v1::Uuid,
@@ -198,47 +199,47 @@ pub fn marked_fact_id(
     payload: &[u8],
     parts: &[u32],
 ) -> Option<v1::Uuid> {
-    let set = set_fields(payload);
-    let mut set = (parts.iter())
-        .filter_map(|part| set.get(&u64::from(*part)).map(|value| (part, value)))
-        .peekable();
-    set.peek()?;
+    let set = set_parts(payload, parts)?;
+    if set.is_empty() {
+        return None;
+    }
     let mut name = Vec::new();
     netstring(&mut name, aggregate.as_bytes());
     netstring(&mut name, root.to_string().as_bytes());
     netstring(&mut name, type_name.as_bytes());
     for (part, value) in set {
         netstring(&mut name, part.to_string().as_bytes());
-        netstring(&mut name, value);
+        netstring(&mut name, &value);
     }
     Some(uuid::Uuid::new_v5(&FACT_CORRELATION_NAMESPACE, &name).into())
 }
 
-/// Each field of the message `bytes` by its number, its value as
-/// [`marked_fact_id`] names it. What follows a field that cannot be read is not
-/// there: no decoder takes such a message.
-fn set_fields(mut bytes: &[u8]) -> BTreeMap<u64, Vec<u8>> {
-    let mut fields = BTreeMap::<u64, Vec<u8>>::new();
+/// Each of `parts` that the message `bytes` holds, by its number, its value as
+/// [`marked_fact_id`] names it; `None` when it holds one more than once. What
+/// follows a field that cannot be read is not there: no decoder takes such a
+/// message.
+fn set_parts(mut bytes: &[u8], parts: &[u32]) -> Option<BTreeMap<u64, Vec<u8>>> {
+    let mut set = BTreeMap::new();
     while let Some((number, wire, body, varint)) = wire_fields::field(&mut bytes) {
-        let value = fields.entry(number).or_default();
-        match (wire, body) {
-            (LENGTH_DELIMITED, Some(body)) => value.extend_from_slice(body),
-            // A fixed-width number, its least byte first.
-            (_, Some(body)) => {
-                let number = body
-                    .iter()
-                    .rev()
-                    .fold(0, |n, byte| n << 8 | u64::from(*byte));
-                value.extend_from_slice(number.to_string().as_bytes());
+        if !parts.iter().any(|part| u64::from(*part) == number) {
+            continue;
+        }
+        let value = match (wire, body) {
+            (wire_fields::FIXED64 | wire_fields::FIXED32, Some(body)) => {
+                // Its least byte first.
+                let least_last = body.iter().rev();
+                let number = least_last.fold(0, |n, byte| n << 8 | u64::from(*byte));
+                number.to_string().into_bytes()
             }
-            (_, None) => value.extend_from_slice(varint.to_string().as_bytes()),
+            (_, Some(body)) => body.to_vec(),
+            (_, None) => varint.to_string().into_bytes(),
+        };
+        if set.insert(number, value).is_some() {
+            return None;
         }
     }
-    fields
+    Some(set)
 }
-
-/// The wire type of a string, bytes, a message or a packed repeated field.
-const LENGTH_DELIMITED: u8 = 2;
 
 /// Appends `s` as a netstring: its byte length in decimal, `':'`, the bytes,
 /// `','`.

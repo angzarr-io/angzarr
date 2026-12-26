@@ -16,7 +16,7 @@ angzarr-coordinator = { path = "../angzarr-coordinator" }
 # EventQueryService, EventStreamService): `commands` for Handle and Record, `reads` for GetEvents and
 # ListStreams, `subscribe` for Subscribe.
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
-# The kernel's vocabulary: KernelError, Failure, Malformed, Sampled, and
+# The kernel's vocabulary: KernelError, Failure, Malformed, and
 # the storage ports it re-exports.
 angzarr-embedded = { path = "../angzarr-embedded" }
 # The application served: App (its handle and record, under its

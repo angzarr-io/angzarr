@@ -266,6 +266,91 @@ fn an_id_part_marks_a_fact_alone() {
     );
 }
 
+/// Why (identity-and-streams.md section 3.3): the bytes of a list do not say
+/// where one element ends, so two facts would share an id and the second be lost;
+/// a map has no order, so one fact would be recorded twice. Neither is a part, nor
+/// is a message that holds one, however deep; a message that holds itself is
+/// looked at once. The author is told which field.
+#[test]
+fn a_list_or_a_map_is_no_part_of_an_id_nor_is_a_message_that_holds_one() {
+    let field = |name: &str, number: u32, ty: &str| Field {
+        number,
+        name: name.to_string(),
+        ty: ty.to_string(),
+        ..Default::default()
+    };
+    let list = |name: &str, number: u32, ty: &str| Field {
+        repeated: true,
+        ..field(name, number, ty)
+    };
+    for (ty, repeated, fits) in [
+        ("string", false, true),
+        ("bytes", false, true),
+        ("string", true, false),
+        ("order.Shop", true, false),
+        ("map<string, int64>", false, false),
+        ("order.Shop", false, true),
+        ("order.Shelves", false, false),
+        ("order.Counts", false, false),
+        ("order.Street", false, false),
+        ("order.Itself", false, true),
+        ("order.ItselfAndList", false, false),
+    ] {
+        let mut p = orders();
+        p.message("order.Shop").fields = vec![field("name", 1, "string")];
+        p.message("order.Shelves").fields = vec![list("names", 1, "string")];
+        p.message("order.Counts").fields = vec![field("by_name", 1, "map<string, int64>")];
+        p.message("order.Street").fields = vec![
+            field("shop", 1, "order.Shop"),
+            field("shelves", 2, "order.Shelves"),
+        ];
+        p.message("order.Itself").fields =
+            vec![field("name", 1, "string"), field("next", 2, "order.Itself")];
+        p.message("order.ItselfAndList").fields = vec![
+            field("next", 1, "order.ItselfAndList"),
+            list("names", 2, "string"),
+        ];
+        p.message("order.Record").fields = vec![Field {
+            id_part: true,
+            repeated,
+            ..field("place", 1, ty)
+        }];
+        let refused = || {
+            CodegenError::Markup(MarkupError::IdPartFieldType {
+                message: "order.Record".to_string(),
+                field: "place".to_string(),
+            })
+        };
+        let answer = |count| if fits { Ok(count) } else { Err(refused()) };
+        assert_eq!(describe(&p), answer(1), "{ty}, repeated {repeated}");
+        assert_eq!(lint(&p).err(), answer(0).err(), "{ty}, repeated {repeated}");
+    }
+}
+
+/// Why: a fact that no aggregate here takes is another build's to take, by the
+/// descriptor that this one writes, so its marks are judged where it is declared.
+#[test]
+fn a_list_is_no_part_of_the_id_of_a_fact_that_nobody_here_takes() {
+    let mut p = orders();
+    p.message("feed.Seen").input = Some(Input {
+        fact: true,
+        ..Default::default()
+    });
+    p.message("feed.Seen").fields = vec![Field {
+        number: 1,
+        name: "shelves".to_string(),
+        ty: "string".to_string(),
+        repeated: true,
+        id_part: true,
+        ..Default::default()
+    }];
+    let refused = MarkupError::IdPartFieldType {
+        message: "feed.Seen".to_string(),
+        field: "shelves".to_string(),
+    };
+    assert_eq!(lint(&p), Err(CodegenError::Markup(refused)));
+}
+
 /// An aggregate's name is an address's first part: one that is no identifier
 /// (a `:` parts an address) is refused, naming its declaration (C-2270).
 #[test]

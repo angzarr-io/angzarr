@@ -49,7 +49,10 @@ async fn list_streams_asks_the_writer_for_an_aggregates_streams() {
 
 /// Why: the remote store's reads are the bus's recovery: a range is asked
 /// as the query's `SequenceRange` of `Sequence`s, and the answer is the
-/// pages in it at the stream's head.
+/// pages in it at the stream's head. The writer's answer ends at its last event
+/// (C-2121), so one that fills its range does not say where the stream ends: a
+/// handler that took it for the end would stop there. The end is then asked for,
+/// as the range past it that holds nothing.
 #[tokio::test]
 async fn a_read_asks_its_range_and_answers_the_pages_at_the_head() {
     let writer = Writer::default();
@@ -60,16 +63,30 @@ async fn a_read_asks_its_range_and_answers_the_pages_at_the_head() {
     let slice = store.read(s, 1, Some(2)).await.unwrap();
     assert_eq!(slice.pages, pages[1..2]);
     assert_eq!(slice.next_sequence, 3);
-    assert_eq!(
-        writer.asked(),
-        [Asked::GetEvents(
-            Some(s.to_cover()),
-            Some(SequenceRange {
-                lower: Some(Sequence::at(1)),
-                upper: Some(Sequence::at(2)),
-            })
-        )]
-    );
+    let range = |from, to| {
+        let range = SequenceRange {
+            lower: Some(Sequence::at(from)),
+            upper: Some(Sequence::at(to)),
+        };
+        Asked::GetEvents(Some(s.to_cover()), Some(range))
+    };
+    assert_eq!(writer.asked(), [range(1, 2), range(2, 2)]);
+}
+
+/// Why: a read that ends before its range does has met the stream's end, and one
+/// of nothing is answered it: neither asks the writer twice, a handler's every
+/// read past its last event being one of them.
+#[tokio::test]
+async fn a_read_that_met_the_end_asks_for_it_no_more() {
+    let writer = Writer::default();
+    let s = main_stream("a", 1);
+    writer.holds(s.to_cover(), vec![page(0, 1), page(1, 2)]);
+    let store = writer.serve().await;
+    for (from, to) in [(1, Some(9)), (2, Some(9)), (0, None), (1, Some(1))] {
+        let slice = store.read(s, from, to).await.unwrap();
+        assert_eq!(slice.next_sequence, 2, "from {from}, to {to:?}");
+    }
+    assert_eq!(writer.asked().len(), 4);
 }
 
 /// Why: a read says when the stream's last event was recorded only when it

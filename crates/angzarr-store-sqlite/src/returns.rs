@@ -343,31 +343,29 @@ impl Drop for Taken {
     /// The emptied `PoolConnection`, dropped after, spawns only sqlx's
     /// upkeep of the pool's size, which a full pool skips.
     fn drop(&mut self) {
-        #[cfg(feature = "purge")]
-        if let Some(own) = self.patience {
-            if let Some(conn) = self.conn.take() {
-                self.home
-                    .push(patient_again(conn, own), self.hand_over.take());
-            }
-            return;
-        }
         if let Some(conn) = self.conn.as_mut() {
+            #[cfg(feature = "purge")]
+            if let Some(own) = self.patience {
+                patient_again(conn, own);
+            }
             self.home.push(conn.return_to_pool(), self.hand_over.take());
         }
     }
 }
 
-/// The way back of `conn`, its busy timeout `own` milliseconds again first.
+/// The busy timeout of `conn` set to `own` milliseconds again by its thread,
+/// before anything it is sent from here on, its way back included: the first
+/// poll sends the statement, and nobody waits for its answer (sqlx-sqlite 0.9.1,
+/// `src/connection/worker.rs`, `Command::Execute`: the statement runs before its
+/// answer is sent). So no way back holds a `PoolConnection`, which only a
+/// runtime can drop, and a store goes wherever it is dropped.
 #[cfg(feature = "purge")]
-async fn patient_again(mut conn: PoolConnection<Sqlite>, own: i64) {
+fn patient_again(conn: &mut SqliteConnection, own: i64) {
     let again = sqlx::AssertSqlSafe(format!("PRAGMA busy_timeout = {own}"));
-    // Setting it fails only on a connection whose thread is gone, which
-    // the return's own ping then closes.
-    let _ = sqlx::query(again)
-        .persistent(false)
-        .execute(&mut *conn)
-        .await;
-    conn.return_to_pool().await;
+    let mut again = std::pin::pin!(sqlx::query(again).persistent(false).execute(conn));
+    // Sending it fails only to a thread that is gone, which the return's own
+    // ping then finds, and closes the connection.
+    let _ = again.as_mut().poll(&mut Context::from_waker(Waker::noop()));
 }
 
 /// A future that is pending once, so whatever holds a connection runs

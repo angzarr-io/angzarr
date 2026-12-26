@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::Settings;
+use super::{NatsError, Settings, EN_US};
 
 /// Why: the stream is a live feed, not the log (a handler reads what
 /// it missed from the store, angzarr-project's A23), so by default it is bounded: an hour
@@ -24,4 +24,58 @@ fn a_consumer_has_a_window_of_a_thousand_and_lives_as_long_as_a_message() {
     assert_eq!(settings.window, 1000);
     assert_eq!(settings.ack_wait, Duration::from_secs(30));
     assert_eq!(settings.idle, settings.max_age);
+}
+
+/// Why: an error reaches an operator as a message of the catalog, and one
+/// without a message, or with an arg that its message does not know, reaches him
+/// as a code alone.
+#[test]
+fn every_error_has_its_message() {
+    let text = || "text".to_string();
+    let errors = [
+        NatsError::Stream {
+            stream: text(),
+            ext_err_txt: text(),
+        },
+        NatsError::Consumer {
+            subscription: text(),
+            ext_err_txt: text(),
+        },
+        NatsError::Pull {
+            subscription: text(),
+            ext_err_txt: text(),
+        },
+        NatsError::Settle {
+            subscription: text(),
+            ext_err_txt: text(),
+        },
+        NatsError::Close {
+            subscription: text(),
+            ext_err_txt: text(),
+        },
+        NatsError::Publish {
+            subject: text(),
+            sequence: 1,
+            ext_err_txt: text(),
+        },
+        NatsError::Listen {
+            subject: text(),
+            ext_err_txt: text(),
+        },
+        NatsError::TooLarge {
+            subject: text(),
+            size: 2,
+            limit: 1,
+        },
+        NatsError::Misaddressed { subject: text() },
+        NatsError::Stranger { subject: text() },
+    ];
+    let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> = (errors.into_iter())
+        .map(|error| Box::new(error) as Box<dyn coded_diagnostic::Diagnostic>)
+        .collect();
+    let (name, catalog) = EN_US;
+    assert_eq!(
+        coded_diagnostic::catalog::check(name, catalog, &samples),
+        []
+    );
 }

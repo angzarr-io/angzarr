@@ -11,14 +11,16 @@ mod wire_fields;
 /// Each wire field: its number, its bytes if length-delimited, and its
 /// value if a varint, split by the library's own reader
 /// (`src/wire_fields.rs`). A compiled descriptor holds no fixed-width field
-/// (an uninterpreted option's double never survives compilation), so one is
-/// refused rather than skipped unread, and bytes that are no field fail the
+/// (an uninterpreted option's double never survives compilation) and no group, so
+/// one is refused rather than skipped unread, and bytes that are no field fail the
 /// build.
 pub fn fields(mut buf: &[u8]) -> Vec<(u64, Option<&[u8]>, u64)> {
     let mut out = Vec::new();
     while !buf.is_empty() {
         let Some((number, wire, body, value)) = wire_fields::field(&mut buf) else {
-            panic!("a malformed field in the descriptor set: cut short, past 64 bits or a group");
+            panic!(
+                "a malformed field in the descriptor set: cut short, past 64 bits or of no wire type"
+            );
         };
         match wire {
             0 | 2 => out.push((number, body, value)),

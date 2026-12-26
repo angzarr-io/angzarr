@@ -128,8 +128,11 @@ impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
     }
 }
 
-impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
-    async fn read(
+impl<I: Interceptor + Clone + Send + Sync> RemoteStore<I> {
+    /// What the writer answers of `stream`'s events from `from` on, before `to`:
+    /// its next sequence is the one after the last of them, and with none, the
+    /// stream's end.
+    async fn part(
         &self,
         stream: StreamRef<'_>,
         from: u64,
@@ -148,14 +151,31 @@ impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
             .await
             .map_err(|status| unavailable(&status))?
             .into_inner();
-        let mut slice = Slice::default();
+        let mut part = Slice::default();
         while let Some(book) = books
             .message()
             .await
             .map_err(|status| unavailable(&status))?
         {
-            slice.next_sequence = book.next_sequence.map_or(0, |head| head.sequence);
-            slice.pages.extend(book.pages);
+            part.next_sequence = book.next_sequence.map_or(0, |next| next.sequence);
+            part.pages.extend(book.pages);
+        }
+        Ok(part)
+    }
+}
+
+impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        let mut slice = self.part(stream, from, to).await?;
+        if let Some(to) = to.filter(|to| !slice.pages.is_empty() && slice.next_sequence == *to) {
+            // Filled up to where it was to stop: a read of nothing from there
+            // says where the stream ends.
+            slice.next_sequence = self.part(stream, to, Some(to)).await?.next_sequence;
         }
         // The last event's time is known only when the read reached it.
         slice.last_recorded_at = slice

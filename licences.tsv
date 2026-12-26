@@ -39,4 +39,4 @@ angzarr-build-reactors-payments-app	test-only: the reactors fixture's payments a
 angzarr-build-reactors-app	test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of three crates, run
 archlint	module-level architecture rules for a workspace
 angzarr-store-remote	the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams
-angzarr-bus-nats	the NATS JetStream adapter: the publish side and an event hub's feed (native only)
+angzarr-bus-nats	the NATS adapter: the command bus, and over JetStream the publish side and an event hub's feed (native only)

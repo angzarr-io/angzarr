@@ -2,10 +2,11 @@
 //! a source event with, and the source events recorded for them to react
 //! to.
 
-use angzarr_embedded::v1::Sequence;
+use angzarr_embedded::v1::{RootKind, Sequence};
 
 use crate::tests::bind::{done, given, when, Binding, Captures as _};
 use crate::tests::handler_deletes::delete_on;
+use crate::tests::messages::field;
 use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::world::{Coordinator, Remote};
 
@@ -132,12 +133,33 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the policy "(\w+)" answers the (\w+) event with an? (\w+) (command|fact) for "([\w-]+)" "([\w-]+)"$"#,
+        r#"^the (policy|reactor) "(\w+)"(, which finds the effect already done and says so,)? answers the (\w+) event with an? (\w+) (command|fact) for "([\w-]+)" "([\w-]+)"$"#,
+        |w, c| {
+            let header = order_policy(c.arg(1), c.text(6));
+            let mut reaction = reaction(c.text(3), c.text(6), c.text(4), Root::Named(c.arg(7)));
+            reaction.arm = arm_of(c.text(5));
+            if reaction.arm == Arm::Fact {
+                w.business(c.text(6)).declare_fact(c.text(4));
+            }
+            reacts(w, &header, reaction);
+            let def = w.policies.last_mut().expect("just added");
+            def.reactor = c.text(0) == "reactor";
+            locked(&def.script).done = !c.text(2).is_empty();
+            done()
+        },
+    ),
+    given(
+        r#"^the policy "(\w+)" answers the (\w+) event with a (\w+) command whose \(root\) field sku holds "([^"]+)" for "([\w-]+)" root compute_root\("[\w-]+", "[^"]+"\)$"#,
         |w, c| {
             let header = order_policy(c.arg(0), c.text(4));
-            let mut reaction = reaction(c.text(1), c.text(4), c.text(2), Root::Named(c.arg(5)));
-            reaction.arm = arm_of(c.text(3));
-            reacts(w, &header, reaction);
+            // It names no root: the field does.
+            let command = Reaction {
+                holding: field(c.text(3).as_bytes()),
+                ..reaction(c.text(1), c.text(4), c.text(2), Root::Unnamed)
+            };
+            let kind = RootKind::NaturalKey;
+            w.business(c.text(4)).declare_root(c.text(2), 1, kind);
+            reacts(w, &header, command);
             done()
         },
     ),

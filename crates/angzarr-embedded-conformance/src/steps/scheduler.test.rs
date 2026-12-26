@@ -16,6 +16,8 @@ use angzarr_embedded::markup::AggregateRoot as _;
 use angzarr_embedded::v1::{fact_page, Cover, Uuid};
 use angzarr_embedded::{Done, Input, KernelError, Time as _, Timestamp};
 use angzarr_proto_status::from_status;
+use angzarr_proto_transport_distributed::v1::subscribe_request::Target;
+use angzarr_proto_transport_distributed::v1::AggregateFrom;
 use angzarr_scheduler::domain::{SchedulerAggregateClient, SchedulerAggregateEvent};
 use angzarr_scheduler::scheduler_of;
 use angzarr_scheduler::wire::{ArmAlarm, CancelAlarm, RecordAlarm};
@@ -622,7 +624,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             w.absent.insert(SCHEDULER.to_string());
             w.hosted().scheduled = true;
             w.business(c.text(0)).declare_fact(RECORD_ALARM);
-            w.apps.subscriber = Some(w.subscribes(c.text(0)));
+            w.apps.subscription = Some(w.subscribes(Target::Aggregate(AggregateFrom {
+                aggregate: c.arg(0),
+            })));
             done()
         },
     ),
@@ -638,11 +642,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r"^the platform stops the application within ten seconds$",
         |w, _| {
-            let subscriber = w.apps.subscriber.take().expect("a subscriber");
+            let subscription = w.apps.subscription.take().expect("subscribed");
             let hosted = w.hosted();
             hosted.stops_its_clock();
             hosted.clock.advance(FIVE_SECONDS);
-            let last_word = subscriber.stopped(hosted.running());
+            let last_word = subscription.stopped(hosted.running());
             hosted.stops();
             w.apps.alarms.last_word = Some(last_word);
             done()

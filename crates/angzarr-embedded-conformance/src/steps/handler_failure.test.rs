@@ -257,12 +257,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             Box::pin(async move {
                 let (order, event) = w.trigger.clone().expect("its event");
-                records(w, &order, &event).await;
+                let stream = w.cover("order", &order);
+                if w.pages(&stream).is_empty() {
+                    return records(w, &order, &event).await;
+                }
+                w.hears_of(&[stream]).await;
             })
         },
     ),
     then(
-        r"^exactly one dead letter holds the (\w+) event, its reason (\w+), counting one failure, and an alert is raised once$",
+        r#"^exactly one dead letter holds the (\w+) event, its reason (\w+)(?: with arg kind "(\w+)")?, counting one failure, and an alert is raised once$"#,
         |w, c| {
             let letters = w.letters();
             let [letter] = &letters[..] else {
@@ -270,6 +274,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             };
             assert_eq!((event_of(letter).as_str(), letter.failures), (c.text(0), 1));
             assert!(gives(letter, c.text(1)), "{letter:?}");
+            if !c.text(2).is_empty() {
+                let reason = crate::tests::outcomes::reason_of(letter).expect("a reason");
+                let kind = ("kind".to_string(), c.arg(2));
+                assert!(reason.flat_args().contains(&kind), "{reason:?}");
+            }
             assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
             done()
         },
@@ -367,14 +376,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 /// Whether `letter` gives `code` as its reason: the business logic's own code
 /// is the cause of an error that it did not declare.
-fn gives(letter: &angzarr_embedded::Letter, code: &str) -> bool {
+pub(crate) fn gives(letter: &angzarr_embedded::Letter, code: &str) -> bool {
     let reason = crate::tests::outcomes::reason_of(letter).expect("a reason");
     let own = ("cause".to_string(), code.to_string());
     reason.code == code || reason.flat_args().contains(&own)
 }
 
 /// The bare type name of the event `letter` holds.
-fn event_of(letter: &angzarr_embedded::Letter) -> String {
+pub(crate) fn event_of(letter: &angzarr_embedded::Letter) -> String {
     let event = angzarr_embedded::angzarr_router::page_event(&letter.event);
     crate::tests::policy::bare(event.expect("an event"))
 }

@@ -48,8 +48,9 @@ staged_tree := "target/staged-tree"
 purge_flavour := "purge angzarr-coordinator-grpc/tls"
 
 # What every test gate runs before it builds a test (gates.just's
-# `_test-setup`): the pinned nats-server angzarr-bus-nats's tests spawn,
-# fetched when they are among those tested and it is not there yet.
+# `_test-setup`): the pinned nats-server that the tests of angzarr-bus-nats
+# and angzarr-embedded-conformance spawn, fetched when either is among those
+# tested and it is not there yet.
 test_setup := "scripts/nats-server.sh --for"
 
 # List the recipes.
@@ -147,10 +148,11 @@ bench *filter:
     cargo bench -p angzarr-embedded-host --bench embedded -- {{filter}} 2>&1 | tee target/logs/bench.log
 
 # Fetch the pinned nats-server (crates/angzarr-bus-nats/nats-server.pin) into
-# target/nats-server/<version>/, checked against its pinned SHA-256: the NATS
-# adapter's tests spawn it. Repo-local, never a system install. Every test gate
-# fetches it itself before testing angzarr-bus-nats (`test_setup`), so this is
-# for a run outside the gates (a bare `cargo test`, the mutation pass).
+# target/nats-server/<version>/, checked against its pinned SHA-256: the tests
+# of angzarr-bus-nats and angzarr-embedded-conformance spawn it. Repo-local,
+# never a system install. Every test gate fetches it itself before testing
+# either (`test_setup`), so this is for a run outside the gates (a bare `cargo
+# test`, the mutation pass).
 nats-server:
     @scripts/nats-server.sh
 
@@ -167,7 +169,7 @@ wasm:
 # workspace member's place in the mutation pass (a group, a threshold, its
 # sources), and the pre-push gate's shared mutation lock, and the gates'
 # joining of the machine jobserver (gates/jobserver.sh), and the test gates'
-# fetch of the nats-server before they test angzarr-bus-nats (`test_setup`).
+# fetch of the nats-server before they test a crate that spawns it (`test_setup`).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh

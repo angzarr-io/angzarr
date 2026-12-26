@@ -8,3 +8,7 @@ pull = the messages of subscription { $subscription } could not be pulled, so it
 settle = a delivery of subscription { $subscription } could not be settled: { $ext_err_txt }
 close = the consumer of subscription { $subscription } could not be removed: { $ext_err_txt }
 publish = sequence { $sequence } could not be published to { $subject }: { $ext_err_txt }
+listen = the command bus could not be listened to on { $subject }: { $ext_err_txt }
+too-large = a message of { $size } bytes for { $subject } is larger than the { $limit } that the server takes
+misaddressed = a message on { $subject } names another stream than its subject
+stranger = what answered on { $subject } is no receiver of the command bus: a JetStream stream that covers the subject, or another program

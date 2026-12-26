@@ -942,7 +942,7 @@ pub(crate) enum Forwarded {
 /// their delivery; its refusal, as a local handler's; or its failure. An
 /// answer naming no stream is for the command's. The command is encoded as it
 /// leaves: a panic of that is a crash of this call. It is given up where `limit`,
-/// if any, ends first ([`Settings::logic_within`](crate::Settings::logic_within)).
+/// if any, ends first ([`Remote::limit`](crate::Remote::limit)).
 pub(crate) async fn forward(
     elsewhere: &dyn CommandHandlerCoordinatorService,
     command: &Identified,

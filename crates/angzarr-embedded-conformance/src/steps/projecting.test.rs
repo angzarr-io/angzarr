@@ -32,8 +32,8 @@ pub(crate) struct Projecting {
     pub(crate) fails_on: Arc<Mutex<Option<(Cover, String)>>>,
     /// Its failure on every book, when a Given makes it fail so.
     pub(crate) every: Arc<Mutex<Option<CodedError>>>,
-    /// The streams it fails on, whatever they hold, each with its failure.
-    pub(crate) stuck: Arc<Mutex<Vec<(Cover, CodedError)>>>,
+    /// The streams it fails on, whatever they hold, and how.
+    pub(crate) stuck: Arc<Mutex<Vec<(Cover, Broken)>>>,
     /// The type of event it breaks on, on whatever stream, and how.
     pub(crate) broken: Arc<Mutex<Option<(String, Broken)>>>,
     /// The streams whose events it takes time over, or every other one's
@@ -124,8 +124,11 @@ impl Projecting {
     fn failure(&self, book: &angzarr_embedded::v1::EventBook) -> Option<CodedError> {
         use angzarr_embedded::angzarr_router::error::PayloadKind;
         let stream = book.cover.clone().unwrap_or_default();
-        if let Some((_, why)) = (self.stuck.lock().unwrap().iter()).find(|(at, _)| *at == stream) {
-            return Some(why.clone());
+        let stuck = self.stuck.lock().unwrap().clone();
+        match stuck.into_iter().find(|(at, _)| *at == stream) {
+            Some((_, Broken::Fails(why))) => return Some(why),
+            Some((_, Broken::Crashes)) => panic!("{} crashes", self.name),
+            None => {}
         }
         if let Some(every) = self.every.lock().unwrap().clone() {
             return Some(every);
@@ -192,7 +195,15 @@ impl Projecting {
     pub(crate) fn sticks_on(&self, stream: &Cover, why: Option<CodedError>) {
         let mut stuck = self.stuck.lock().unwrap();
         stuck.retain(|(at, _)| at != stream);
-        stuck.extend(why.map(|why| (stream.clone(), why)));
+        stuck.extend(why.map(|why| (stream.clone(), Broken::Fails(why))));
+    }
+
+    /// It crashes on every event of `stream`, until it is made to stop
+    /// ([`Projecting::sticks_on`]).
+    pub(crate) fn crashes_on(&self, stream: &Cover) {
+        self.sticks_on(stream, None);
+        let crashes = (stream.clone(), Broken::Crashes);
+        self.stuck.lock().unwrap().push(crashes);
     }
 }
 

@@ -28,8 +28,9 @@ const ORDER: &str = "0192a6b0-0000-7000-8000-000000000070";
 const LAST: u64 = 4;
 
 /// The projector, its database and what interrupts it.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct OwnDatabase {
+    name: String,
     saved: Arc<Mutex<Saved>>,
     interrupted: Arc<Mutex<Option<Interruption>>>,
     /// The sequences it answered handled, in order.
@@ -55,9 +56,19 @@ enum Interruption {
 }
 
 impl OwnDatabase {
+    /// The projector `name` of "order", its database empty.
+    pub(crate) fn of(name: &str) -> OwnDatabase {
+        OwnDatabase {
+            name: name.to_string(),
+            saved: Arc::default(),
+            interrupted: Arc::default(),
+            handled: Arc::default(),
+        }
+    }
+
     pub(crate) fn register(&self, registry: &mut Registry) {
         let descriptor = ComponentDescriptor {
-            name: NAME.to_string(),
+            name: self.name.clone(),
             rules_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: vec!["order".to_string()],
@@ -65,7 +76,7 @@ impl OwnDatabase {
             })),
         };
         let registered = registry.described_projector(descriptor, self.clone());
-        registered.unwrap_or_else(|e| panic!("{NAME} registers: {e}"));
+        registered.unwrap_or_else(|e| panic!("{} registers: {e}", self.name));
     }
 
     /// The event at `sequence` of `stream` and its place, in one commit;
@@ -99,7 +110,7 @@ impl OwnDatabase {
         Ok(())
     }
 
-    fn rows(&self) -> Vec<u64> {
+    pub(crate) fn rows(&self) -> Vec<u64> {
         locked(&self.saved).rows.clone()
     }
 }
@@ -154,7 +165,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^"OrderSummary" keeps its read model in a database of its own, and with it, in one commit, the sequence of each order's last event$"#,
         |w, _| {
-            w.apps.own_database = Some(OwnDatabase::default());
+            w.apps.own_database = Some(OwnDatabase::of(NAME));
             done()
         },
     ),

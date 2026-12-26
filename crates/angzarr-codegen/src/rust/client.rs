@@ -77,6 +77,7 @@ pub(super) fn items(component: &Component, at: &Layer) -> TokenStream {
     let name = format_ident!("{}", client_name(component));
     let functions = component.inputs.iter().map(|i| function(component, i, at));
     let calls = component.inputs.iter().map(|i| call(component, i, at));
+    let allowed = allowed();
     let doc = format!(
         " Calls to `{}`: the coordinator of another program that has it, or of this one. \
          It opens no connection and never sends again by itself.",
@@ -87,8 +88,7 @@ pub(super) fn items(component: &Component, at: &Layer) -> TokenStream {
         #[derive(Clone)]
         pub struct #name(#root::markup::Client);
 
-        // Its functions are named by the author's messages.
-        #[allow(clippy::wrong_self_convention)]
+        #allowed
         impl #name {
             /// The client over `calls`: tonic's client, or the application itself.
             pub fn new(calls: impl #root::CommandHandlerCoordinatorService + 'static) -> Self {
@@ -99,6 +99,19 @@ pub(super) fn items(component: &Component, at: &Layer) -> TokenStream {
         }
 
         #(#calls)*
+    }
+}
+
+/// The lints that a client's functions are let off: they are named by the author's
+/// messages and fields, `add` and `clone` among them, and are as long as a message
+/// has fields.
+fn allowed() -> TokenStream {
+    quote! {
+        #[allow(
+            clippy::should_implement_trait,
+            clippy::too_many_lines,
+            clippy::wrong_self_convention
+        )]
     }
 }
 
@@ -166,6 +179,7 @@ fn call(component: &Component, input: &Input, at: &Layer) -> TokenStream {
     });
     let send = send(component, input, &fields);
     let answer = answer(component, input);
+    let allowed = allowed();
     let doc = format!(" A call of `{message}`: a step for each field, then `send`.");
     quote! {
         #answer
@@ -177,8 +191,7 @@ fn call(component: &Component, input: &Input, at: &Layer) -> TokenStream {
             #(#held,)*
         }
 
-        // Its steps are named by the author's fields.
-        #[allow(clippy::wrong_self_convention)]
+        #allowed
         impl #name {
             #(#steps)*
 

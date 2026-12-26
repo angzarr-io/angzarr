@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
 use angzarr_bus::Outcome;
+use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{Backoff, BoxFuture, CommitNotify};
+use angzarr_ports::{Backoff, BoxFuture, Cause, CommitNotify, StoreError};
 
 use super::EventHandler;
 use crate::angzarr_router::cpb;
@@ -25,7 +26,7 @@ use crate::toys::{
     at, cover, ledger, ledger_root, letters, no_retries, nth, registry, Account, Named,
 };
 use crate::v1::{Cover, EventBook, EventPage, RuntimeCondition};
-use crate::{Kernel, OnRetryable, Registry, Settings};
+use crate::{Kernel, Observed, OnRetryable, Registry, Settings};
 
 pub(crate) const POLICY: &str = "scripted-policy";
 pub(crate) const PROJECTOR: &str = "scripted-view";
@@ -374,6 +375,49 @@ async fn no_step_begins_while_the_store_takes_no_writes() {
 
     world.unwritable.clear(RuntimeCondition::Unwritable);
     assert_eq!(told.await, Turned::To { next: 1 });
+}
+
+/// Why (C-2269): what a full disk kept from being saved would otherwise be tried
+/// at its next delay, a minute or two after a client found that the disk has
+/// room again. The first write that lands sets it going, whoever makes it.
+#[tokio::test(start_paused = true)]
+async fn what_met_a_full_disk_goes_on_with_the_first_write_that_lands() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let faulty = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let store = Arc::new(Observed::new(Arc::clone(&faulty), world.unwritable.clone()));
+    let handler = EventHandler::all(&world.kernel, &store).remove(0);
+    let handler = handler.paused_by(world.unwritable.clone());
+    let minute = Duration::from_secs(60);
+    let parts = Parts {
+        positions: handler.positions(),
+        handler: Arc::new(handler),
+        events: Arc::new(Events::new(Arc::clone(&store))),
+        commits: store.follow(),
+        instances: NonZeroUsize::MIN,
+        retry: Backoff {
+            initial: minute,
+            max: minute,
+            ..RETRY
+        },
+    };
+    let hub = start(PROJECTOR, parts, &Tasks, Arc::new(Clock));
+    let full = StoreError::unwritable(Cause::new("x-disk-full", []));
+    faulty.refuse_writes(Some(full));
+    world.commit(1).await;
+    while !world.unwritable.holds(RuntimeCondition::Unwritable) {
+        tokio::task::yield_now().await;
+    }
+
+    faulty.refuse_writes(None);
+    let began = tokio::time::Instant::now();
+    let when = at(2);
+    let another = (world.kernel).handle::<Account, _>(&*store, nth(2), when);
+    crate::toys::accepted(another.await.expect("handled"));
+    hub.quiet().await;
+    assert_eq!(world.position(PROJECTOR), 2);
+    assert!(began.elapsed() < minute, "{:?}", began.elapsed());
+    assert_eq!(view.handed(), [0, 0, 1]);
 }
 
 // --------------------------------------------------------------- a caller

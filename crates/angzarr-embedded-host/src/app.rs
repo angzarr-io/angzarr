@@ -77,7 +77,10 @@
 //! An App is the coordinator of its aggregates
 //! ([`CommandHandlerCoordinatorService`](angzarr_embedded::CommandHandlerCoordinatorService)):
 //! what a generated client in the same program is made with, and what an edge
-//! serves to another.
+//! serves to another. As that it stands behind no exposure and no gate: who has
+//! it may call every aggregate, as who has the App may. The edge that serves it
+//! to another program (angzarr-embedded-serve) puts both before it; a host that
+//! hands it to a server of its own puts nothing.
 //! [`App::shutdown`] closes the door, serves what is under way, stops the
 //! handlers, stops the children, then closes the
 //! stores its [`Stores`] opened itself, each awaited, and never a store the

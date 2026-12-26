@@ -176,15 +176,19 @@ name = "angzarr-bus-nats"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus",
+ "angzarr-coordinator-base",
  "angzarr-embedded",
  "angzarr-ports",
  "angzarr-proto",
+ "angzarr-proto-status",
+ "angzarr-proto-transport-distributed",
  "async-nats",
  "coded-diagnostic",
  "futures-util",
  "prost",
  "test-dir",
  "tokio",
+ "tonic",
  "tracing",
 ]
 
@@ -307,6 +311,7 @@ dependencies = [
 name = "angzarr-embedded-conformance"
 version = "0.1.0"
 dependencies = [
+ "angzarr-bus-nats",
  "angzarr-coordinator",
  "angzarr-coordinator-grpc",
  "angzarr-embedded",
@@ -320,17 +325,20 @@ dependencies = [
  "angzarr-scheduler",
  "angzarr-store-sqlite",
  "angzarr-store-transfer",
+ "async-nats",
  "cucumber",
  "file-system",
  "hyper-util",
  "os",
  "prost",
+ "prost-types",
  "sqlx",
  "test-dir",
  "tokio",
  "tonic",
  "tonic-health",
  "tower",
+ "tracing",
 ]
 
 [[package]]

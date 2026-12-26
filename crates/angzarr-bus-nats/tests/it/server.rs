@@ -1,7 +1,8 @@
-//! The tests' nats-server: the pinned binary (`nats-server.pin`, fetched
-//! into the workspace's `target/nats-server/<version>/` by every test gate
-//! before it tests this crate, or by `just nats-server`), spawned for the harness that holds it, on a random port
-//! of 127.0.0.1, its JetStream directory a fresh `TestDir`, and killed when
+//! The tests' nats-server, this crate's and angzarr-embedded-conformance's: the
+//! pinned binary (`nats-server.pin`, fetched into the workspace's
+//! `target/nats-server/<version>/` by every test gate before it tests either, or
+//! by `just nats-server`), spawned for the harness that holds it, on a random
+//! port of 127.0.0.1, its JetStream directory a fresh `TestDir`, and killed when
 //! it drops. The binary is looked for under each directory above the
 //! crate's, so a copy of the tree under `target/` (the hooks' staged tree)
 //! finds the workspace's.
@@ -25,6 +26,9 @@ const PIN: &str = include_str!("../../nats-server.pin");
 /// The line nats-server logs its client address on.
 const LISTENING: &str = "Listening for client connections on ";
 
+/// Its configuration file, in its directory: there only if a test wrote one.
+const SETTINGS: &str = "nats.conf";
+
 /// How long the server may take to say where it listens.
 const STARTING: Duration = Duration::from_secs(20);
 
@@ -40,6 +44,14 @@ impl NatsServer {
     /// fetched.
     pub fn start() -> NatsServer {
         NatsServer::on(TestDir::new("nats"))
+    }
+
+    /// Start one that reads `settings`, lines of its configuration file.
+    pub fn set_to(settings: &str) -> NatsServer {
+        let store = TestDir::new("nats");
+        let written = std::fs::write(store.path().join(SETTINGS), settings);
+        written.expect("its settings are written");
+        NatsServer::on(store)
     }
 
     /// Kill it, as a crash does.
@@ -109,8 +121,13 @@ fn spawned(store: &TestDir) -> Child {
             .join(version)
             .join("nats-server")
     });
+    let settings = store.path().join(SETTINGS);
     for binary in binaries {
-        let spawned = Command::new(&binary)
+        let mut command = Command::new(&binary);
+        if settings.exists() {
+            command.arg("-c").arg(&settings);
+        }
+        let spawned = command
             .args(["-a", "127.0.0.1", "-p", "-1", "-js", "-sd"])
             .arg(store.path())
             .stdin(Stdio::null())

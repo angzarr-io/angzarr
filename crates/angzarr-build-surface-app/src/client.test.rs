@@ -29,6 +29,7 @@ use angzarr_embedded::{
     KernelError, Recovery, Registry, Remote, Time, UnixTime,
 };
 use angzarr_embedded_host::{App, Exposure, Reach, RemoteCoordinator, TokioSpawn, TokioTime};
+use angzarr_proto::v1::AngzarrReason::HandlerUnavailable;
 use angzarr_embedded_serve::{ServedApp, edge, reads, serve};
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
@@ -629,6 +630,99 @@ async fn a_program_that_is_away_is_told_of_once() {
         assert_eq!(error.recovery(), Recovery::Retry);
     }
     assert_eq!(calls.asked(), 2);
+}
+
+/// The coordinator of another program whose first answer is lost on its way: what
+/// it was asked was done.
+struct Losing {
+    there: Arc<Application>,
+    asked: Mutex<Vec<ReferenceBook>>,
+}
+
+impl CommandHandlerCoordinatorService for Losing {
+    fn record<'a>(
+        &'a self,
+        book: &'a ReferenceBook,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(book.clone());
+        let lost = asked.len() == 1;
+        Box::pin(async move {
+            let there = &*self.there;
+            let answer = CommandHandlerCoordinatorService::record(there, book, deadline).await;
+            match lost {
+                true => Err(CodedError::spec(HandlerUnavailable, [])),
+                false => answer,
+            }
+        })
+    }
+
+    fn handle<'a>(
+        &'a self,
+        _: &'a CommandBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        unreachable!("a sale is a fact")
+    }
+
+    fn handle_sync<'a>(
+        &'a self,
+        _: &'a HandleSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandSyncResult, CodedError>> {
+        unreachable!("a sale is a fact")
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        _: &'a RecordSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
+        unreachable!("nobody is waited for")
+    }
+}
+
+/// Why (tests 4 and 12): a fact that is known by its marked parts is sent to its
+/// aggregate the same way wherever that is, through the application of this program
+/// too. Which parts they are is known there, and the same bytes make the same id
+/// there: sent again by the application, whose answer was lost, or by its caller,
+/// it is recorded once.
+#[tokio::test(start_paused = true)]
+async fn a_fact_known_by_its_parts_goes_through_an_application_to_another() {
+    let time: Arc<dyn Time> = Arc::new(TokioTime::new());
+    let there = application(shop(), time.clone()).await;
+    let losing = Arc::new(Losing {
+        there: Arc::clone(&there),
+        asked: Mutex::default(),
+    });
+    let mut registry = Registry::new();
+    registry
+        .remote("market", Remote::new(Arc::clone(&losing)))
+        .unwrap();
+    let here = application(registry, time).await;
+    let market = MarketClient::new(here);
+    let sale = |till: u32, cents| {
+        let sale = market.record_sale().market("north").day("monday");
+        sale.till(till).cents(cents).send(None, LIMIT)
+    };
+    for (till, cents, recorded) in [(7, 5, 5), (7, 6, 5), (8, 6, 6)] {
+        let done = sale(till, cents).await.expect("recorded there");
+        assert_eq!(
+            done.events().unwrap(),
+            [MarketEvent::SaleRecorded(SaleRecorded { cents: recorded })]
+        );
+    }
+    let asked = losing.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 4, "the first was sent again");
+    assert_eq!(asked[0], asked[1]);
+    for book in &asked {
+        let page = book.page.as_ref().expect("a page");
+        assert_eq!(page.fact_id, None, "it is made there");
+    }
+    let stream = asked[0].cover.as_ref().expect("a cover");
+    let events = there.events(stream).await.expect("read");
+    assert_eq!(events.len(), 2, "one for each till");
 }
 
 // ------------------------------------------------ the generated policies

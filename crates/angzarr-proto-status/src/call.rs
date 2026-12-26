@@ -41,6 +41,10 @@ const GRPC_TIMEOUT: &str = "grpc-timeout";
 /// The most digits a `grpc-timeout` has.
 const MOST_DIGITS: usize = 8;
 
+/// The longest that a `grpc-timeout` says, its most hours: tonic panics on a
+/// longer one.
+const LONGEST: Duration = Duration::from_secs(99_999_999 * 3600);
+
 /// What tonic says of a call its own `grpc-timeout` timer cut, under
 /// CANCELLED (tonic's `TimeoutExpired`).
 const CUT_BY_TONIC: &str = "Timeout expired";
@@ -80,7 +84,7 @@ where
         let answer = rpc(request);
         return Box::pin(async move { read(call, answer.await) });
     };
-    request.set_timeout(span);
+    request.set_timeout(span.min(LONGEST));
     let mut timer = time.sleep(span);
     let mut answer = Box::pin(rpc(request));
     Box::pin(std::future::poll_fn(move |cx| {

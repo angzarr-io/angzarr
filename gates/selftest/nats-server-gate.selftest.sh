@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Self-test of the test gates' setup (`_test-setup`, the justfile's
 # `test_setup`): before any test gate builds a test, the pinned nats-server
-# angzarr-bus-nats's tests spawn is fetched (scripts/nats-server.sh --for),
+# that the tests of angzarr-bus-nats and angzarr-embedded-conformance spawn is
+# fetched (scripts/nats-server.sh --for),
 # so a fresh clone or worktree runs them without a manual step. Why: without
 # it, every NATS test panics on its own and the gate's one line says
 # "113 failed", naming no cause. Checks, in a fixture checkout (the real
-# justfile, gates/ and scripts/ over a two-crate workspace, a stub cargo
+# justfile, gates/ and scripts/ over a three-crate workspace, a stub cargo
 # recording its calls and a stub curl serving a fake release: nothing leaves
 # the machine):
-#   - a test gate over angzarr-bus-nats, or the whole workspace (`test`,
+#   - a test gate over either of the two, or the whole workspace (`test`,
 #     `test-pkg`, `test-ignored`), in a tree with no nats-server fetches it,
 #     then runs the tests; once it is there, it fetches nothing and says
 #     nothing of it;
@@ -67,8 +68,8 @@ export CURL_LOG=$tmp/curl.log CARGO_LOG=$tmp/cargo.log
 checkout() { # $1: dir, $2: the pinned sha
   mkdir -p "$1"
   cp -R "$top/justfile" "$top/gates" "$top/just" "$top/scripts" "$1/"
-  printf '[workspace]\nresolver = "2"\nmembers = ["crates/angzarr-bus-nats", "crates/other"]\n' > "$1/Cargo.toml"
-  for crate in angzarr-bus-nats other; do
+  printf '[workspace]\nresolver = "2"\nmembers = ["crates/angzarr-bus-nats", "crates/angzarr-embedded-conformance", "crates/other"]\n' > "$1/Cargo.toml"
+  for crate in angzarr-bus-nats angzarr-embedded-conformance other; do
     mkdir -p "$1/crates/$crate/src"
     printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2021"\n' "$crate" > "$1/crates/$crate/Cargo.toml"
     : > "$1/crates/$crate/src/lib.rs"
@@ -109,6 +110,14 @@ gate "$co" test-pkg angzarr-bus-nats
 ran_tests || fail "test-pkg angzarr-bus-nats did not run the tests: $(cat "$CARGO_LOG")"
 if grep -q nats-server "$co/target/logs/test-pkg.log"; then fail "the no-op setup said something: $(cat "$co/target/logs/test-pkg.log")"; fi
 
+# The conformance runner spawns it too: fetched, then run.
+co=$tmp/conformance
+checkout "$co" "$good_sha"
+gate "$co" test-pkg angzarr-embedded-conformance
+[ "$rc" = 0 ] || fail "test-pkg angzarr-embedded-conformance with no nats-server exited $rc: $(said)"
+installed "$co" || fail "test-pkg angzarr-embedded-conformance did not fetch the nats-server"
+ran_tests || fail "test-pkg angzarr-embedded-conformance did not run the tests once fetched: $(cat "$CARGO_LOG")"
+
 # A test gate over another crate only: nothing fetched.
 co=$tmp/other
 checkout "$co" "$good_sha"
@@ -137,7 +146,7 @@ for recipe in test "test-pkg angzarr-bus-nats" test-ignored; do
   [ "$rc" != 0 ] || fail "$recipe passed with the nats-server unfetchable"
   built_tests && fail "$recipe built the tests with the nats-server unfetchable: $(cat "$CARGO_LOG")"
   ran_tests && fail "$recipe ran the tests with the nats-server unfetchable: $(cat "$CARGO_LOG")"
-  want="FAIL $gate_name: nats-server $version could not be fetched: curl: (6) Could not resolve host: github.com (angzarr-bus-nats's tests spawn it; see scripts/nats-server.sh) (full log: target/logs/$gate_name.log)"
+  want="FAIL $gate_name: nats-server $version could not be fetched: curl: (6) Could not resolve host: github.com (the tests spawn it; see scripts/nats-server.sh) (full log: target/logs/$gate_name.log)"
   [ "$(cat "$tmp/err")" = "$want" ] && [ ! -s "$tmp/out" ] \
     || fail "$recipe offline: not the one named FAIL line. got: $(said)"
 done
@@ -149,7 +158,7 @@ checkout "$co" 0000000000000000000000000000000000000000000000000000000000000000
 gate "$co" test-pkg angzarr-bus-nats
 [ "$rc" != 0 ] || fail "test-pkg passed with an archive off the pin"
 ran_tests && fail "test-pkg ran the tests with an archive off the pin"
-grep -qx "FAIL test-pkg: nats-server $version could not be fetched: $name.tar.gz is $good_sha, the pin says 0\{64\} (angzarr-bus-nats's tests spawn it; see scripts/nats-server.sh) (full log: target/logs/test-pkg.log)" "$tmp/err" \
+grep -qx "FAIL test-pkg: nats-server $version could not be fetched: $name.tar.gz is $good_sha, the pin says 0\{64\} (the tests spawn it; see scripts/nats-server.sh) (full log: target/logs/test-pkg.log)" "$tmp/err" \
   && [ "$(wc -l < "$tmp/err")" = 1 ] || fail "an archive off the pin: not the one named FAIL line. got: $(said)"
 installed "$co" && fail "an archive off the pin was installed"
 
