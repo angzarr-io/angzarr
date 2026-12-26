@@ -200,7 +200,8 @@ impl<R: Stores> AppBuilder<R> {
     /// the application was down is put back as its store opens, and those due
     /// together one after the other: after a long outage they are many. One kept
     /// by a build that did not say yet whether its failure can pass counts as
-    /// permanent.
+    /// permanent. Setting the computer's clock loses none: it may have one put back
+    /// early, or, set back, at most one age late.
     pub fn put_back_after(mut self, age: Duration) -> AppBuilder<R>
     where
         R::Store: DeadLetterStore,
