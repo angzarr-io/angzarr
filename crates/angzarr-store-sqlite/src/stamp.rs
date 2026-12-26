@@ -117,12 +117,37 @@ pub(crate) async fn read(conn: &mut SqliteConnection) -> Result<Option<WireStamp
         .map_err(unavailable)?;
     let Some(row) = row else { return Ok(None) };
     let oldest: i64 = row.try_get(0).map_err(unavailable)?;
-    let newest: i64 = row.try_get(1).map_err(unavailable)?;
+    let newest: Option<i64> = row.try_get(1).map_err(unavailable)?;
+    let newest = match newest {
+        Some(newest) => newest,
+        None => newest_of_rows(conn).await?,
+    };
     let version = |n: i64| WireVersion(u8::try_from(n).unwrap_or(WireVersion::UNSTAMPED));
     Ok(Some(WireStamp {
         oldest: version(oldest),
         newest: version(newest),
     }))
+}
+
+/// The newest wire package that the store's rows say, for a stamp that a
+/// damaged row left with none: the only time that an open reads them. Where no
+/// row says one, the build's.
+async fn newest_of_rows(conn: &mut SqliteConnection) -> Result<i64, StoreError> {
+    let mut newest = i64::from(WireVersion::CURRENT.0);
+    let rows = [
+        statements::newest_wire(schema::Events::Table, schema::Events::Wire),
+        statements::newest_wire(Snapshots::Table, Snapshots::Wire),
+        statements::newest_wire(ReactorStates::Table, ReactorStates::Wire),
+    ];
+    for of_table in rows {
+        let (sql, values) = statements::sqlite(&of_table);
+        let found: Option<i64> = sqlx::query_scalar_with(sql, values)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(unavailable)?;
+        newest = newest.max(found.unwrap_or(newest));
+    }
+    Ok(newest)
 }
 
 /// Refuse a store whose tables are not those that the build's migrations

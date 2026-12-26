@@ -21,7 +21,7 @@ use angzarr_ports::{
 use prost::{Message, Name};
 use prost_types::Timestamp;
 use sea_query::{
-    Alias, Asterisk, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, Iden,
+    Alias, Asterisk, CaseStatement, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, Iden,
     InsertStatement, IntoTableRef, OnConflict, Order, Query, SelectStatement, SimpleExpr,
     SqliteQueryBuilder, TableRef, UnionType, UpdateStatement, Value,
 };
@@ -857,16 +857,36 @@ pub(crate) fn insert_stamp(current: i64) -> Result<InsertStatement, StoreError> 
         .to_owned())
 }
 
-/// Row `(oldest, newest)`: the store's stamp.
+/// Row `(oldest, newest)`: the store's stamp; its newest NULL where the stamp
+/// took it from a damaged row.
 pub(crate) fn wire_stamp() -> SelectStatement {
     Query::select()
-        .columns([WireStamp::Oldest, WireStamp::Newest])
+        .column(WireStamp::Oldest)
+        .expr(numbered(Expr::col(WireStamp::Newest)))
         .from(WireStamp::Table)
         .to_owned()
 }
 
+/// Row `(newest)`: the newest wire package that a row of `table` was written by,
+/// NULL where none says so.
+pub(crate) fn newest_wire(table: impl Iden + 'static, wire: impl Iden) -> SelectStatement {
+    Query::select()
+        .expr(Func::max(numbered(Expr::col(wire))))
+        .from(table)
+        .to_owned()
+}
+
+/// `column` where it is an integer, else NULL.
+fn numbered(column: SimpleExpr) -> SimpleExpr {
+    let kind = Func::cust(Alias::new("typeof")).arg(column.clone());
+    CaseStatement::new()
+        .case(Expr::expr(kind).eq(literal("integer")), column)
+        .into()
+}
+
 /// Row `(version, newest)`: the store's highest migration, and the newest wire
-/// package its rows were written by; each NULL where there is none.
+/// package its rows were written by; each NULL where there is none, or where
+/// the stamp took it from a damaged row.
 pub(crate) fn format() -> SelectStatement {
     let highest = |column: SimpleExpr, table: TableRef| {
         let select = Query::select()
@@ -881,7 +901,7 @@ pub(crate) fn format() -> SelectStatement {
             SqlxMigrations::Table.into_table_ref(),
         ))
         .expr(highest(
-            Expr::col(WireStamp::Newest),
+            numbered(Expr::col(WireStamp::Newest)),
             WireStamp::Table.into_table_ref(),
         ))
         .to_owned()
