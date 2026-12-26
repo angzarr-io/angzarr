@@ -991,19 +991,38 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
              angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"{SOCKET_FALLBACK}\".into())\n\
          }}\n\
          \n\
+         /// The filesystem the application's files are on: the operating system's, a\n\
+         /// relative path the working directory's.\n\
+         fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {{\n    \
+             use angzarr_embedded_host::{{file_system::Os, os}};\n    \
+             let cwd = std::env::current_dir().expect(\"a working directory\");\n    \
+             std::sync::Arc::new(Os::new(os::host(), &cwd).expect(\"an absolute working directory\"))\n\
+         }}\n\
+         \n\
+         /// How long the stop waits for work in hand before it is cut short.\n\
+         const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);\n\
+         \n\
          /// Runs the application, then its driver, on tokio's runtime (the App is\n\
          /// async, on the caller's). That runtime is the host's executor: angzarr\n\
          /// hands the tasks it starts to its spawner and starts no runtime of its\n\
-         /// own. Once the driver returns, however it ends, the application is shut\n\
+         /// own. The files, the spawner and the time are the host's too, each given\n\
+         /// here. Once the driver returns, however it ends, the application is shut\n\
          /// down and awaited: its bus drained, its children stopped, its store\n\
          /// closed (its write-ahead log checkpointed). The driver's failure comes\n\
          /// first, then the store's.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
-             let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());\n    \
-             let app = angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register).await?;\n    \
+             let app = angzarr_embedded_host::run(\n        \
+                 \"angzarr.yaml\",\n        \
+                 socket_dir(),\n        \
+                 files(),\n        \
+                 std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),\n        \
+                 angzarr_embedded_host::TokioTime::new(),\n        \
+                 register,\n    \
+             )\n    \
+             .await?;\n    \
              let driven = driver::drive(&app).await;\n    \
-             let stopped = app.shutdown().await;\n    \
+             let stopped = app.shutdown(STOP_WITHIN).await;\n    \
              driven?;\n    \
              stopped.stores?;\n    \
              Ok(())\n\
