@@ -50,8 +50,6 @@ pub(crate) enum ComponentKind {
     Aggregate,
     Policy,
     Projector,
-    /// Held to every rule, and given its descriptor: no code is generated for
-    /// one ([`crate::scaffold::application`]).
     Reactor,
 }
 
@@ -232,6 +230,13 @@ impl Component {
                 verdict.into_iter().chain([(act, message)])
             })
             .collect()
+    }
+
+    /// Whether a wiring crate generates it: a policy or a reactor, which may follow
+    /// and send to aggregates of several crates (decision 14.153,
+    /// [`crate::policies`]).
+    pub fn is_wired(&self) -> bool {
+        matches!(self.kind, ComponentKind::Policy | ComponentKind::Reactor)
     }
 
     /// A component an application of `components` runs: a policy or a reactor each of

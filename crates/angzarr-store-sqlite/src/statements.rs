@@ -222,14 +222,14 @@ pub(crate) fn until(stream: StreamRef<'_>, until: &Timestamp) -> SelectStatement
 }
 
 /// Row `(domain, edition, root, next_sequence, before_last)` of the first
-/// stream after `after` (from the first when `None`), of `aggregate` when there
-/// is one, in the key's order: by aggregate, then main first (`''` sorts
-/// first), then edition and root. `before_last` counts the row just before its
-/// last: none where the last is its first, or a tombstone, whose events went.
-/// One seek of the key for the stream and one for each of the two (SQLite's
-/// min/max optimization over the key's prefix), so listing every
-/// stream with its head, one such row at a time, costs per stream and never
-/// per event (decision 14.166).
+/// stream after `after` (from the first when `None`), in the key's order: by
+/// aggregate, then main first (`''` sorts first), then edition and root. Where
+/// there is an `aggregate`, of that one, as `after` is then. `before_last` counts
+/// the row just before its last: none where the last is its first, or a
+/// tombstone, whose events went. One seek of the key for the stream and one for
+/// each of the two (SQLite's min/max optimization over the key's prefix), so
+/// listing every stream with its head, one such row at a time, costs per stream
+/// and never per event (decision 14.166).
 pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -> SelectStatement {
     let listed = Alias::new("s");
     let at = |column: Events| Expr::col((listed.clone(), column));
@@ -257,13 +257,15 @@ pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -
         select.and_where(at(Events::Domain).eq(aggregate));
     }
     if let Some((domain, edition, root)) = after {
-        let key = Expr::tuple([at(Events::Domain), at(Events::Edition), at(Events::Root)]);
-        let past = Expr::tuple([
-            Expr::val(domain.clone()),
-            Expr::val(edition.clone()),
-            Expr::val(root.clone()),
-        ]);
-        select.and_where(key.gt(past));
+        let mut key = vec![at(Events::Edition), at(Events::Root)];
+        let mut past = vec![Expr::val(edition.clone()), Expr::val(root.clone())];
+        // Of one aggregate the domain is the search's already: SQLite would take
+        // that and leave the whole key's comparison to each row.
+        if aggregate.is_none() {
+            key.insert(0, at(Events::Domain));
+            past.insert(0, Expr::val(domain.clone()));
+        }
+        select.and_where(Expr::tuple(key).gt(Expr::tuple(past)));
     }
     select
         .order_by((listed.clone(), Events::Domain), Order::Asc)

@@ -340,6 +340,12 @@ impl<R: Stores> App<R> {
     /// told of as it ends ([`Kernel::catch_up`], [`CatchUp::next`]). Only when
     /// asked. What it answers borrows nothing of the App, and ends with
     /// [`App::shutdown`].
+    ///
+    /// `scope` is one stream ([`Scope::Stream`]) or every stream that it is
+    /// behind on ([`Scope::Behind`]); the type is at
+    /// `angzarr_embedded::angzarr_proto_transport_distributed::v1::catch_up_request::Scope`.
+    /// `None`, which a request without one brings, is refused
+    /// ([`CatchUpError::RequestInvalid`]).
     pub async fn catch_up(
         &self,
         key: &R::Key,
@@ -512,6 +518,7 @@ impl<R: Stores> App<R> {
         let unanswered = KernelError::HandlerUnavailable {
             stream: Box::new(stream.clone()),
             cause: stopped.key.clone(),
+            ext_err_txt: None,
         };
         unanswered.as_coded().unwrap_or(stopped)
     }

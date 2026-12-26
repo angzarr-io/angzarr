@@ -1,6 +1,7 @@
 # The wiring app's config: both aggregates and the two policies between
 # them in process, each listed by its component name, the store in memory.
-# Each crate contributes its own register(); the host composes them.
+# Each crate contributes its own register(); the host composes them. The
+# wiring crate's registers a reactor too, which a config lists none of.
 schema_version: 7
 component:
   - name: approvals

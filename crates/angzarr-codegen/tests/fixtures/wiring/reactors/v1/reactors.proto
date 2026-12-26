@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+// A reactor between approvals and the scheduler, whose crates neither depend on
+// the other: generated in the wiring crate, as the policies between them are
+// (decision 14.153).
+package wiring.reactors.v1;
+
+import "io/angzarr/v1/options.proto";
+import "wiring/approvals/v1/approvals.proto";
+import "wiring/scheduler/v1/scheduler.proto";
+
+// An approval that fired is renewed at a slot of the scheduler's; a refused
+// Schedule is recorded back on the approval.
+message SlotRenewer {
+  option (io.angzarr.v1.component) = {
+    component_name: "slot-renewer"
+    reactor: {}
+  };
+  message Follows {
+    wiring.approvals.v1.FireRecorded fire_recorded = 1;
+  }
+  message Sends {
+    wiring.scheduler.v1.Schedule schedule = 1;
+    wiring.approvals.v1.RecordScheduleRefused record_schedule_refused = 2;
+  }
+}

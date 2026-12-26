@@ -1,5 +1,5 @@
 # A test-only member: the wiring fixture's policies, the two each way
-# between approvals and the scheduler, generated alone in a wiring crate
+# between approvals and the scheduler, and a reactor between them, generated alone in a wiring crate
 # (decision 14.153) by `angzarr_build::policies`, reading each aggregate's
 # crate (angzarr-build-wiring-approvals-app, -scheduler-app) through its
 # public domain layer; and the application they make, run. Neither

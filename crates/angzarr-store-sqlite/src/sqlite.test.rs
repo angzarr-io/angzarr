@@ -1105,6 +1105,35 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
     }
 }
 
+/// Why: whoever lists the streams, of one aggregate or of all, as a catch-up of
+/// each stream behind does, asks for the one after the last, once per stream. That
+/// is found by the last one's whole key: were it searched by its aggregate alone,
+/// each would walk past every stream before it, and the listing would grow with
+/// the square of their number.
+#[tokio::test]
+async fn the_next_stream_is_found_by_the_key_of_the_last() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let last = crate::statements::stream_key(edition_stream("tasks", 1, "what-if"));
+    let listings = [
+        (Some("tasks"), "(domain=? AND (edition,root)>(?,?))"),
+        (None, "((domain,edition,root)>(?,?,?))"),
+    ];
+    for (aggregate, by) in listings {
+        let next = crate::statements::stream_after(aggregate, Some(&last));
+        let plan = plan_of(&database, &next).await;
+        let listed: Vec<&String> = plan.iter().filter(|step| step.contains(" s ")).collect();
+        assert!(
+            matches!(listed[..], [step] if step.starts_with("SEARCH s USING ") && step.ends_with(by)),
+            "{aggregate:?}: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+            "{aggregate:?}, sorted by the key itself: {plan:?}"
+        );
+    }
+}
+
 /// Why: a person lists one handler's letters: it reads those by an index,
 /// already in the order it answers in.
 #[tokio::test]

@@ -779,6 +779,7 @@ fn an_unreachable_handler_carries_its_cause_as_a_key() {
     let unreachable = KernelError::HandlerUnavailable {
         stream: Box::new(cover("account", 1)),
         cause: "not-running".to_string(),
+        ext_err_txt: None,
     };
     assert_eq!(unreachable.code(), "ANGZARR_REASON_HANDLER_UNAVAILABLE");
     assert!(unreachable

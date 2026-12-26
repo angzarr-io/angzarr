@@ -381,6 +381,7 @@ async fn a_command_whose_logic_hangs_is_answered_at_the_limit_and_recorded_once_
         Err(Failure::Kernel(KernelError::HandlerUnavailable {
             stream: of,
             cause: met,
+            ..
         })) => {
             assert_eq!((*of, &*met), (cover("account", 1), cause));
         }

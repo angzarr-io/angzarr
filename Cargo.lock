@@ -111,6 +111,9 @@ name = "angzarr-build-surface-app"
 version = "0.0.0"
 dependencies = [
  "angzarr-build",
+ "angzarr-build-wiring-app",
+ "angzarr-build-wiring-approvals-app",
+ "angzarr-build-wiring-scheduler-app",
  "angzarr-coordinator",
  "angzarr-coordinator-grpc",
  "angzarr-embedded",

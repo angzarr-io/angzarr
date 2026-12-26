@@ -1,5 +1,5 @@
-//! An application's own code, compiled against this crate with rustc and the
-//! libraries that cargo built for these tests.
+//! An application's own code, compiled against this crate, or a wiring crate and
+//! its aggregates', with rustc and the libraries that cargo built for these tests.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,8 +13,16 @@ pub fn real(dir: &Path) -> file_system::Os {
     file_system::Os::new(os::host(), dir).expect("an absolute directory")
 }
 
-/// The newest `lib<name>-*.rlib` in `deps`: this crate's library, as
-/// cargo built it for this test.
+/// The libraries that a source may name.
+const LIBRARIES: [&str; 4] = [
+    "angzarr_build_surface_app",
+    "angzarr_build_wiring_app",
+    "angzarr_build_wiring_approvals_app",
+    "angzarr_build_wiring_scheduler_app",
+];
+
+/// The newest `lib<name>-*.rlib` in `deps`: the library `name`, as cargo built
+/// it for this test.
 fn rlib(deps: &Path, name: &str) -> PathBuf {
     let prefix = format!("lib{name}-");
     let fs = real(deps);
@@ -33,11 +41,11 @@ fn rlib(deps: &Path, name: &str) -> PathBuf {
         .filter_map(|path| Some((fs.metadata(&path).ok()?.modified, path)))
         .collect();
     found.sort();
-    found.pop().expect("the crate's library is built").1
+    found.pop().expect("the library is built").1
 }
 
-/// rustc on `source`, a library naming this crate: its diagnostics, or
-/// `None` if it compiled.
+/// rustc on `source`, a library naming [`LIBRARIES`]: its diagnostics, or `None`
+/// if it compiled.
 pub fn compile(source: &str) -> Option<String> {
     let exe = std::env::current_exe().expect("the test's path");
     let deps = exe.parent().expect("the test is in deps");
@@ -50,7 +58,11 @@ pub fn compile(source: &str) -> Option<String> {
         )
         .unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    let lib = rlib(deps, "angzarr_build_surface_app");
+    let externs = LIBRARIES.into_iter().flat_map(|name| {
+        let library = rlib(deps, name);
+        let library = format!("{name}={}", library.display());
+        ["--extern".to_string(), library]
+    });
     let out = Command::new(rustc)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
@@ -62,8 +74,7 @@ pub fn compile(source: &str) -> Option<String> {
         .arg(dir.path())
         .arg("-L")
         .arg(format!("dependency={}", deps.display()))
-        .arg("--extern")
-        .arg(format!("angzarr_build_surface_app={}", lib.display()))
+        .args(externs)
         .arg(dir.join("reaction.rs"))
         .output()
         .expect("rustc runs");

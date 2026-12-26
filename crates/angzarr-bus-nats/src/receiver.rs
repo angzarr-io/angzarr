@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{reason_args, AngzarrReason, CommandBook, Cover, ReferenceBook};
@@ -16,7 +17,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use async_nats::client::PublishErrorKind;
 use async_nats::connection::State;
-use async_nats::{HeaderMap, Message, Subscriber};
+use async_nats::{HeaderMap, Message, Request, Subscriber};
 use futures_util::future::{select, Either};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt as _;
@@ -39,6 +40,17 @@ const QUEUE: &str = "angzarr";
 /// it would stop when [`CommandReceiver::stop`] unsubscribes, and what was on its
 /// way then would be lost.
 const NO_MORE: u64 = u64::MAX;
+
+/// How long a stop waits, each time, for something of its own to go to the server
+/// and back: what the server is sent is lost with the connection, a server that
+/// hangs takes nothing, and one whose permissions forbid it says nothing here. As
+/// long as Akka gives a phase of its coordinated shutdown, and Dapr the requests
+/// under way when it stops: well inside what a program is commonly given to stop,
+/// 10 seconds or more.
+///
+/// The client times it, on the runtime's clock: a safeguard on a real connection,
+/// as archlint-time.toml has them.
+const ROUND_TRIP: Duration = Duration::from_secs(5);
 
 /// The service whose calls the command bus carries.
 const SERVICE: &str = "io.angzarr.transport.distributed.v1.CommandHandlerCoordinatorService";
@@ -270,17 +282,30 @@ impl CommandReceiver {
     }
 
     /// Asks the server for no more of `messages`, and waits until all that it had
-    /// sent by then has come: until something that this client sent after that
-    /// has gone to the server and back.
+    /// sent by then has come: for one [`round_trip`](Self::round_trip).
     async fn last(&self, messages: &mut Subscriber) {
-        let inbox = self.client.new_inbox();
-        let Ok(mut echo) = self.client.subscribe(inbox.clone()).await else {
-            return;
-        };
         let _asked = messages.unsubscribe_after(NO_MORE).await;
-        let _sent = self.client.publish(inbox, "".into()).await;
-        while let Either::Right((Some(message), _)) = select(echo.next(), messages.next()).await {
+        let mut back = pin!(self.round_trip());
+        while let Either::Right((Some(message), _)) = select(&mut back, messages.next()).await {
             self.turn_away(message).await;
+        }
+    }
+
+    /// Something that this client sends has gone to the server and back, or
+    /// [`ROUND_TRIP`] is over.
+    async fn round_trip(&self) {
+        let inbox = self.client.new_inbox();
+        let echo = Request::new()
+            .inbox(inbox.clone())
+            .timeout(Some(ROUND_TRIP));
+        let _back = self.client.send_request(inbox, echo).await;
+    }
+
+    /// The answers have left the process, as far as that can be had within a
+    /// [`round_trip`](Self::round_trip).
+    async fn flush(&self) {
+        if self.is_up() {
+            select(pin!(self.client.flush()), pin!(self.round_trip())).await;
         }
     }
 
@@ -332,12 +357,15 @@ impl Commands {
     /// it is polled. It ends before `stop` only where the client is closed for
     /// good.
     ///
-    /// It has no limit of its own: a host whose stop has one drops it. After
-    /// `stop` it waits for the calls under way, and for one message of its own to
-    /// go to the server and back, behind which nothing more can come. That one
-    /// does not come back where the server's permissions forbid it ([the
-    /// receiver's](crate#the-command-bus)) or the connection is lost at that
-    /// moment. While the server is away it is not waited for.
+    /// **How long a stop takes**: as long as the calls under way, for which it has
+    /// no limit of its own (a host whose stop has one drops it), and what the
+    /// server takes. That is a moment: a message of its own goes to the server and
+    /// back, behind which nothing more can come, and then its answers leave.
+    /// Neither is waited for longer than 5 seconds, so 10 at most: the connection
+    /// may be lost at that moment, the server hang, or its permissions forbid that
+    /// message ([the receiver's](crate#the-command-bus)). Whoever's message was on
+    /// its way then waits out its own limit. While the server is known to be away
+    /// neither is waited for.
     ///
     /// Stop it before the application: a call that comes after `App::shutdown`
     /// is only told so.
@@ -366,9 +394,6 @@ impl Commands {
             }
         }
         futures_util::future::join(calls.collect::<()>(), receiver.stop(messages)).await;
-        if receiver.is_up() {
-            // The answers leave the process before it ends.
-            let _flushed = receiver.client.flush().await;
-        }
+        receiver.flush().await;
     }
 }

@@ -156,10 +156,12 @@ pub enum KernelError {
     /// and nothing was written:
     /// run it again, as a catch-up
     /// ([`Kernel::catch_up`](super::Kernel::catch_up)) does for a policy's
-    /// step.
+    /// step. `ext_err_txt` is the transport's own text, verbatim, where one
+    /// failed.
     HandlerUnavailable {
         stream: Box<Cover>,
         cause: String,
+        ext_err_txt: Option<String>,
     },
     /// A SIMPLE call ([`Kernel::handle_sync`](super::Kernel::handle_sync))
     /// named no projector to wait for: refused before anything ran.
@@ -587,10 +589,19 @@ impl KernelError {
                 .iter()
                 .map(|(name, value)| (name.as_str(), Arg::Str(value.clone())))
                 .collect(),
-            KernelError::HandlerUnavailable { stream: s, cause } => vec![
-                (args::AGGREGATE, s.aggregate.as_str().into()),
-                (args::CAUSE, cause.as_str().into()),
-            ],
+            KernelError::HandlerUnavailable {
+                stream: s,
+                cause,
+                ext_err_txt,
+            } => {
+                let mut args = vec![
+                    (args::AGGREGATE, s.aggregate.as_str().into()),
+                    (args::CAUSE, cause.as_str().into()),
+                ];
+                let text = ext_err_txt.as_deref();
+                args.extend(text.map(|text| (args::EXT_ERR_TXT, text.into())));
+                args
+            }
             KernelError::SyncNoProjectors => Vec::new(),
             KernelError::SyncProjectorNotSubscribed {
                 aggregate,

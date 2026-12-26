@@ -420,6 +420,7 @@ fn a_failure_is_tried_again_only_where_it_may_pass() {
     let not_running = KernelError::HandlerUnavailable {
         stream: stream(),
         cause: "not-running".to_string(),
+        ext_err_txt: None,
     };
     for (error, passes) in [
         (not_running, true),

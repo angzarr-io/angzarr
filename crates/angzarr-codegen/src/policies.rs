@@ -1,13 +1,14 @@
-//! A generation of policies alone (decision 14.153): the policies of an
-//! application split into one crate per aggregate, generated in a wiring crate
-//! of their own, which depends on every aggregate's crate while none of those
-//! depends on another. Each policy's two ends are references, read from their
+//! A generation of policies alone (decision 14.153): the policies, and the
+//! reactors, of an application split into one crate per aggregate, generated in a
+//! wiring crate of their own, which depends on every aggregate's crate while none
+//! of those depends on another. A reactor is generated as a policy is, and is one
+//! wherever this says so. Each policy's two ends are references, read from their
 //! own crates' public domain layers at the paths the generation names; nothing
 //! of an aggregate or projector is generated here, and nothing is skipped: an
 //! end the descriptor set does not hold fails the generation.
 
 use crate::error::{CodegenError, MarkupError};
-use crate::model::{self, Component, ComponentKind};
+use crate::model::{self, Component};
 
 /// A wiring crate's whole generated layer, each file as source.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -29,8 +30,8 @@ pub struct PolicyLayer {
     pub register: String,
 }
 
-/// The policies declared in `files`, and nothing else (decision 14.153):
-/// [`PolicyLayer`]. Every aggregate the descriptor set declares (in `files` or
+/// The policies and the reactors declared in `files`, and nothing else (decision
+/// 14.153): [`PolicyLayer`]. Every aggregate the descriptor set declares (in `files` or
 /// what they import) is a reference: its types are read at its package's layer,
 /// which `domain` names (a package to the Rust path of its public domain layer,
 /// `::approvals::domain`). Aggregates and projectors in `files` are not
@@ -49,9 +50,7 @@ pub fn policies(
 ) -> Result<PolicyLayer, CodegenError> {
     let declared = model::components(descriptor_set, files)?;
     let pool = model::pool_components(descriptor_set)?;
-    let policies: Vec<&Component> = (declared.iter())
-        .filter(|c| c.kind == ComponentKind::Policy)
-        .collect();
+    let policies: Vec<&Component> = declared.iter().filter(|c| c.is_wired()).collect();
     crate::scaffold::one_component_of_each_name(&policies)?;
     for policy in &policies {
         owned_ends(policy)?;

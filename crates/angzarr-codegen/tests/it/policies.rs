@@ -77,6 +77,36 @@ fn test_a_policy_only_generation_emits_both_policies_of_a_two_way_pair_and_no_ag
     ));
 }
 
+/// Why: a reactor whose aggregates are generated in crates of their own can be
+/// generated in the wiring crate alone. Left out there, it is generated nowhere,
+/// and nothing said so: its author would wait for acts that nobody does.
+#[test]
+fn test_a_wiring_crate_generates_its_reactors_as_it_does_its_policies() {
+    let mut files = WIRING.to_vec();
+    files.push("wiring/reactors/v1/reactors.proto");
+    let layer = policies(&descriptors(&files), &files, DOMAIN, "1.0.0").expect("generated");
+    for (generated, named) in [
+        (&layer.domain, "pubtraitSlotRenewer:"),
+        (
+            &layer.domain,
+            "Sends<::ws::domain::Schedule>forSlotRenewerSends",
+        ),
+        (&layer.adapters, "pubstructSlotRenewer<"),
+        (
+            &layer.register,
+            "fnregister_slot_renewer<I:crate::domain::SlotRenewer>",
+        ),
+        (
+            &layer.register,
+            "register_slot_renewer::<crate::default_slot_renewer::DefaultSlotRenewer>(registry",
+        ),
+        (&layer.domain, "pubtraitApprovalsSchedulerPolicy:"),
+    ] {
+        let generated = squash(generated);
+        assert!(generated.contains(named), "{named} in {generated}");
+    }
+}
+
 /// Every type of the wiring layer is another crate's: each event, sent
 /// input, refused command and refusal at its package's domain layer, a
 /// compensation back to the source at the source's, never bare.

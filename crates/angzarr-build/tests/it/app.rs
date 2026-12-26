@@ -530,11 +530,18 @@ fn an_application_of_a_host_config_names_each_reactor_that_it_leaves_out() {
     let warnings = told
         .iter()
         .filter(|line| line.starts_with("cargo:warning="));
+    let left_out = |reactor: &str| {
+        format!(
+            "cargo:warning=the reactor {reactor} was left out, and nothing will run it: a host \
+             config lists no reactor; run it in an application that registers its components \
+             itself"
+        )
+    };
     assert_eq!(
         warnings.collect::<Vec<_>>(),
         [
-            "cargo:warning=angzarr-build-reactor-left-out reactor=booking.v1.ShipmentBooker",
-            "cargo:warning=angzarr-build-reactor-left-out reactor=booking.v1.ParcelLabeller",
+            &left_out("booking.v1.ShipmentBooker"),
+            &left_out("booking.v1.ParcelLabeller"),
         ]
     );
 }

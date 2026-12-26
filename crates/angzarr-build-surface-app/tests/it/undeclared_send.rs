@@ -172,31 +172,80 @@ fn an_idempotent_reactor_that_nobody_refuses_compiles_with_its_act_alone() {
     assert_eq!(compile(&reactor("LabelPrinter", &[act])), None);
 }
 
-/// Why (test 8 of ruling 477): the scaffold is what an author starts from. One
-/// that does not build would have them mend code that they did not write.
-#[test]
-fn a_reactors_scaffold_compiles() {
+/// What `angzarr scaffold rust` writes of `protos`, found under `own` with
+/// angzarr's of the spec, its layers at `domain`: each file's name and source.
+fn scaffolded(own: &Path, protos: &[&str], domain: &[(&str, &str)]) -> Vec<(String, String)> {
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold"));
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let protos = crate_dir.join("proto").display().to_string();
+    let own = own.display().to_string();
     let spec = angzarr_project::proto_dir().display().to_string();
     let fs = real(&scratch);
-    let written = angzarr_build::scaffold_into(
+    let src = scratch.join("src");
+    let written = angzarr_build::scaffold_with_into(
         &fs,
-        &scratch.join("src"),
-        &["surface/v1/shipping.proto"],
+        &src,
+        protos,
         &angzarr_build::Protoc {
-            includes: angzarr_build::Includes::vendored(&[&protos], &spec),
+            includes: angzarr_build::Includes::vendored(&[&own], &spec),
             scratch: &scratch.join("protoc"),
             program: Path::new("protoc"),
         },
         angzarr_build::Existing::Keep,
+        &angzarr_build::LayerPaths { wire: &[], domain },
     );
     written.expect("it is scaffolded");
+    let files = fs.read_dir(&src).expect("it is written").into_iter();
+    let mut files: Vec<(String, String)> = files
+        .map(|entry| {
+            let source = fs.read(&src.join(&entry.name)).expect("a file");
+            let source = String::from_utf8(source).expect("a text");
+            (entry.name.to_string_lossy().into_owned(), source)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Why (test 8 of ruling 477): the scaffold is what an author starts from. One
+/// that does not build would have them mend code that they did not write.
+#[test]
+fn a_reactors_scaffold_compiles() {
+    let protos = Path::new(env!("CARGO_MANIFEST_DIR")).join("proto");
+    let files = scaffolded(&protos, &["surface/v1/shipping.proto"], &[]);
     for file in ["default_shipment_booker.rs", "default_label_printer.rs"] {
-        let source = fs.read(&scratch.join("src").join(file)).expect(file);
-        let source = String::from_utf8(source).expect(file);
+        let (_, source) = files.iter().find(|(name, _)| name == file).expect(file);
         let source = source.replace("crate::domain", "angzarr_build_surface_app::domain");
+        assert_eq!(compile(&source), None, "{file}");
+    }
+}
+
+/// Why: the same, of a wiring crate (decision 14.153). There the interfaces, the
+/// outputs and the choices of refusals are the wiring crate's, whatever aggregates
+/// its policies and reactors send to, and every message is another crate's.
+#[test]
+fn a_wiring_crates_scaffold_compiles() {
+    let protos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
+    let wired = [
+        "wiring/policies/v1/policies.proto",
+        "wiring/reactors/v1/reactors.proto",
+    ];
+    let approvals = "::angzarr_build_wiring_approvals_app::domain";
+    let scheduler = "::angzarr_build_wiring_scheduler_app::domain";
+    let aggregates = [
+        ("wiring.approvals.v1", approvals),
+        ("wiring.scheduler.v1", scheduler),
+    ];
+    let files = scaffolded(&protos, &wired, &aggregates);
+    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "default_approvals_scheduler_policy.rs",
+            "default_scheduler_approvals_policy.rs",
+            "default_slot_renewer.rs",
+        ]
+    );
+    for (file, source) in &files {
+        let source = source.replace("crate::domain", "angzarr_build_wiring_app::domain");
         assert_eq!(compile(&source), None, "{file}");
     }
 }

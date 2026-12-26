@@ -64,6 +64,38 @@ fn a_policy_missing_the_source_of_its_generation_is_skipped_and_not_registered()
     );
 }
 
+/// Why: a projector may stand in a crate of its own, over aggregates that other
+/// crates generate: with those in the set nothing is wrong, and nothing is said.
+/// Events that no aggregate of the set emits may be a mistake: that is one note,
+/// which names them all.
+#[test]
+fn a_projector_of_another_crates_events_is_named_once_and_only_where_nothing_emits_them() {
+    const LEDGER: &str = "reactors/ledger/v1/ledger.proto";
+    assert_eq!(skipped(&[LEDGER]), Vec::<Warning>::new());
+
+    const VIEW: &str = "view/v1/view.proto";
+    let view = r#"syntax = "proto3";
+        package view.v1;
+        import "io/angzarr/v1/options.proto";
+        import "gone/v1/gone.proto";
+        message GoneView {
+          option (io.angzarr.v1.component) = {component_name: "gone-view" projector: {}};
+          message Follows { gone.v1.Left left = 1; gone.v1.Lost lost = 2; }
+        }"#;
+    let gone = r#"syntax = "proto3";
+        package gone.v1;
+        message Left {}
+        message Lost {}"#;
+    let set = common::descriptors_of(&[(VIEW, view), ("gone/v1/gone.proto", gone)], &[VIEW]);
+    assert_eq!(
+        angzarr_codegen::skipped(&set, &[VIEW]).unwrap(),
+        [Warning::EventElsewhere {
+            handler: "view.v1.GoneView".to_string(),
+            event: "gone.v1.Left, gone.v1.Lost".to_string(),
+        }]
+    );
+}
+
 /// An application listing a policy and not its source is told of it.
 #[test]
 fn an_application_lacking_the_source_of_a_policy_it_lists_is_told() {

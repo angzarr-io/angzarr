@@ -128,7 +128,9 @@ pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFil
 /// [`scaffold`], each component's implementation importing its package's
 /// domain layer at the Rust path `aggregate` names for it, and holding a wire
 /// state at the path `wire` names (`crate::domain` and `crate::wire` for a
-/// package neither names), as [`markup_domain_with`] places them.
+/// package neither names), as [`markup_domain_with`] places them. A policy or a
+/// reactor whose layer would be another crate's is a wiring crate's
+/// ([`crate::policies`]), and imports `crate::domain`, that crate's one layer.
 pub fn scaffold_with(
     descriptor_set: &[u8],
     files: &[&str],
@@ -144,7 +146,7 @@ pub fn scaffold_with(
     one_component_of_each_name(&scaffolded)?;
     let mut out = Vec::new();
     for component in scaffolded {
-        let home = home(component, &pool, Generation::Ordinary);
+        let home = implemented_in(component, &pool, &paths);
         let methods = interface_methods(component, &pool, home, &paths)?;
         let stubs: Vec<&Method> = methods.iter().filter(|m| m.default.is_none()).collect();
         out.push(ScaffoldFile::new(
@@ -1322,8 +1324,8 @@ fn adapters_module(mut markup: Vec<&str>, layers: TokenStream, files: &[&str]) -
     )
 }
 
-/// The wiring layer of `policies`, a generation of policies alone (decision
-/// 14.153): each policy's choices and markers and its interface, every type
+/// The wiring layer of `policies`, reactors among them, a generation of policies
+/// alone (decision 14.153): each policy's choices and markers and its interface, every type
 /// of its ends, in `pool`, named at its package's layer in `paths`; and the
 /// layer's own handler context. The interfaces are `crate::domain`'s.
 pub(crate) fn wiring_layer(
@@ -1338,7 +1340,10 @@ pub(crate) fn wiring_layer(
         items.push(choices);
         items.push(interface_source(policy, &methods));
     }
-    Ok(crate::headed(".rs", crate::rust::wiring_layer(&items)))
+    Ok(crate::headed(
+        ".rs",
+        crate::rust::wiring_layer(policies, &items),
+    ))
 }
 
 /// The adapters of `policies` over the wiring layer (`crate::domain`), each
@@ -1350,9 +1355,10 @@ pub(crate) fn wiring_adapters(
     paths: &crate::Paths,
     files: &[&str],
 ) -> Result<String, CodegenError> {
-    let mut markup = vec!["PolicyContext"];
+    let mut markup = Vec::new();
     let mut adapters = TokenStream::new();
     for policy in policies {
+        markup.push(contexts(policy).0);
         let methods = policy_methods(policy, pool, Home::Wiring, paths)?;
         let refused = methods.iter().any(|m| m.refused);
         if refused {
@@ -1436,8 +1442,8 @@ impl<'a> Home<'a> {
 }
 
 /// The layer that declares `component`'s interface, what every emitter
-/// asks: in a generation of policies alone, a policy's is the wiring
-/// layer; else a policy's is the package of the aggregate the first of its
+/// asks: in a generation of policies alone, a policy's and a reactor's is the
+/// wiring layer; else a policy's is the package of the aggregate the first of its
 /// `sends` goes to (beside the outputs it names, whatever package declares
 /// the policy; its own when it sends nothing), and any other component's
 /// its own.
@@ -1447,7 +1453,7 @@ pub(crate) fn home<'a>(
     generation: Generation,
 ) -> Home<'a> {
     match (component.kind, generation) {
-        (ComponentKind::Policy, Generation::PoliciesAlone) => Home::Wiring,
+        (ComponentKind::Policy | ComponentKind::Reactor, Generation::PoliciesAlone) => Home::Wiring,
         (ComponentKind::Policy, Generation::Ordinary) => {
             let first = crate::common::sent(component, components).next();
             Home::Package(
@@ -1458,6 +1464,23 @@ pub(crate) fn home<'a>(
             )
         }
         _ => Home::Package(component.marker.package_name()),
+    }
+}
+
+/// The layer that an implementation of `component` in this crate imports: its
+/// [`home`], or the wiring layer where that is a layer of another crate, by its
+/// path in `paths`.
+fn implemented_in<'a>(
+    component: &'a Component,
+    pool: &'a [Component],
+    paths: &crate::Paths,
+) -> Home<'a> {
+    let ordinary = home(component, pool, Generation::Ordinary);
+    let layer = (ordinary.package()).and_then(|package| paths.domain.get(package));
+    let own = |layer: &syn::Path| layer.segments.first().is_some_and(|s| s.ident == "crate");
+    match layer.is_none_or(own) {
+        true => ordinary,
+        false => home(component, pool, Generation::PoliciesAlone),
     }
 }
 

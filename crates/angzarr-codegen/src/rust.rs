@@ -27,7 +27,7 @@ use crate::common::{
     screaming, wire_name,
 };
 use crate::error::ProtoError;
-use crate::model::{COVER, DURATION, Package, SEQUENCE, TIMESTAMP, UUID};
+use crate::model::{COVER, Component, DURATION, Package, SEQUENCE, TIMESTAMP, UUID};
 use crate::scaffold::Home;
 
 mod client;
@@ -122,7 +122,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     }
     items.extend(handler_context(!package.components.is_empty()));
     items.extend(window_reexports(package));
-    items.extend(reactor_reexports(package));
+    items.extend(reactor_reexports(package.components.iter()));
     for fact in &package.shared_facts {
         items.extend(crate::decided::shared_fact(fact));
     }
@@ -295,7 +295,7 @@ pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError>
         let source = syn::parse_str(source).expect("the emitter writes valid Rust");
         items.extend(declared(source).map(|name| (component.clone(), name)));
     }
-    let read: Vec<String> = declared_in(reactor_reexports(package)).collect();
+    let read: Vec<String> = declared_in(reactor_reexports(package.components.iter())).collect();
     let runtime = [handler_context(true), window_reexports(package)];
     let runtime: Vec<String> = runtime.into_iter().flat_map(declared_in).collect();
     let mut named = (messages.iter().filter(|(_, name)| runtime.contains(name)))
@@ -354,11 +354,13 @@ fn imported(tree: syn::UseTree) -> Vec<syn::Ident> {
     }
 }
 
-/// The wiring layer (decision 14.153): its handler context and `Bug`, then
-/// `items`, each policy's choices and interface, as source.
-pub(crate) fn wiring_layer(items: &[String]) -> String {
+/// The wiring layer of `policies` (decision 14.153): its handler context and
+/// `Bug`, then `items`, each policy's choices and interface, as source.
+pub(crate) fn wiring_layer(policies: &[&Component], items: &[String]) -> String {
+    let context = handler_context(true);
+    let reactor = reactor_reexports(policies.iter().copied());
     let file: syn::File =
-        syn::parse2(handler_context(true)).expect("the emitter writes valid Rust");
+        syn::parse2(quote!(#context #reactor)).expect("the emitter writes valid Rust");
     let mut out = prettyplease::unparse(&file);
     for item in items.iter().filter(|i| !i.is_empty()) {
         out.push('\n');
@@ -668,11 +670,11 @@ fn window_reexports(package: &Package) -> TokenStream {
     }
 }
 
-/// What a reactor's functions read, and its verdict, re-exported where `package`
-/// has a reactor; nothing otherwise.
-fn reactor_reexports(package: &Package) -> TokenStream {
+/// What a reactor's functions read, and its verdict, re-exported where one of a
+/// layer's `components` is a reactor; nothing otherwise.
+fn reactor_reexports<'a>(mut components: impl Iterator<Item = &'a Component>) -> TokenStream {
     let reactor = crate::model::ComponentKind::Reactor;
-    if package.components.iter().all(|c| c.kind != reactor) {
+    if components.all(|c| c.kind != reactor) {
         return quote!();
     }
     let root = root();

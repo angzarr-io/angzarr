@@ -40,7 +40,8 @@ angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 test-dir = { workspace = true }
 # `net`: tests/it/world.rs keeps one address for a server that is started again.
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "time"] }
+# `test-util`: tests/it/commands.rs lets a stop's limit pass at once.
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "test-util", "time"] }
 
 [lints]
 workspace = true
