@@ -160,8 +160,8 @@ pub(crate) mod toys;
 #[path = "hand_written.test.rs"]
 mod hand_written;
 
-// An event handed from its commit to the handlers in process as the value
-// made, and what the store gives back decoded once.
+// A command handed to its handler as the object made, and what the store gives
+// back decoded once.
 #[cfg(test)]
 #[path = "typed_delivery.test.rs"]
 mod typed_delivery;
@@ -296,8 +296,8 @@ pub use angzarr_proto::ids;
 /// messages.
 pub use angzarr_proto::v1;
 /// The well-known types the kernel's pages carry: payloads are
-/// [`Any`] (angzarr-proto's, its value a `Bytes`, so a page handed to
-/// several consumers shares its payload), instants [`Timestamp`]; and
+/// [`Any`] (angzarr-proto's, shared by every consumer of a page: the object it
+/// was made from, or its bytes), instants [`Timestamp`]; and
 /// [`Duration`], for an application's own messages that carry a span of
 /// time.
 pub use angzarr_proto::Any;
