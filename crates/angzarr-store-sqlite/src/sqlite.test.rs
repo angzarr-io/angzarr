@@ -3084,27 +3084,25 @@ async fn a_dead_letter_whose_streams_name_is_damaged_is_damage() {
 /// "mailer", once their rows are `damaged` ("<table> SET <column> = ..").
 async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
     let path = database();
-    {
-        let store = open(&path).await.unwrap();
-        let state = snapshot(0, "v1");
-        put_snapshot(&store, stream(1), &state).await.unwrap();
-        let write = angzarr_ports::Write {
-            reactor_state: Some(angzarr_ports::StateWrite {
-                stream: stream(1),
-                expected: 0,
-                state: &state,
-            }),
-            ..angzarr_ports::Write::by("mailer")
-        };
-        store.write(write).await.unwrap();
-    }
+    let store = open(&path).await.unwrap();
+    let state = snapshot(0, "v1");
+    put_snapshot(&store, stream(1), &state).await.unwrap();
+    let write = angzarr_ports::Write {
+        reactor_state: Some(angzarr_ports::StateWrite {
+            stream: stream(1),
+            expected: 0,
+            state: &state,
+        }),
+        ..angzarr_ports::Write::by("mailer")
+    };
+    store.write(write).await.unwrap();
+    // Beside the open store, whose open itself reads the `wire` columns.
     let mut conn = raw(&path).await;
     let damage = format!("UPDATE {damaged}");
     let damage = sqlx::query(sqlx::AssertSqlSafe(damage));
     let done = damage.execute(&mut conn).await.unwrap();
     assert_eq!(done.rows_affected(), 1, "{damaged}");
     conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
     (path, store)
 }
 
