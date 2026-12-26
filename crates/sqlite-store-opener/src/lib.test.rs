@@ -867,7 +867,7 @@ fn sqlite_unavailable() -> &'static str {
 
 // ------------------------------------------------------------ private to its owner
 //
-// A store is its owner's alone (owner ruling, 2026-11-12): its directory
+// A store is its owner's alone (owner ruling): its directory
 // 0700, the file and the `-wal` and `-shm` SQLite keeps beside it 0600,
 // whatever the umask; an existing store open to others is made so on its
 // next open, to write or to read. On Windows no mode is set: the profile's

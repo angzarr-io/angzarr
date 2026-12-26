@@ -5,8 +5,8 @@
 //! |---|---|---|---|
 //! | [`Metrics::refused`] | counter [`REFUSALS`] | [`COMMAND_TYPE`], [`REFUSAL_TYPE`] | a refusal is an OK answer (rule A13, decision 14.124), so status metrics no longer show it |
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | no chain is capped (rule A21): a runaway shows in the depth of the inputs it sets off, alertable |
-//! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (with its stream's next event), so only this count shows a broker refusing (the owner's ruling, 2026-12-13) |
-//! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`REASON`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling, 2026-12-16) |
+//! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (with its stream's next event), so only this count shows a broker refusing (the owner's ruling) |
+//! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`REASON`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling) |
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
 //!

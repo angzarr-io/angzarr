@@ -30,7 +30,7 @@
 //!   - an aggregate's handler that failed for good or crashed, the call's tries
 //!     over (C-1714), or a rule of its upcaster that failed (C-1003): the line is under [`HANDLER`] then, and names the
 //!     aggregate ([`COMPONENT`]). Not one that a component sent: its sender's
-//!     letter is the alert. Nor a message that does not decode: its sender is
+//!     dead letter is the alert. Nor a message that does not decode: its sender is
 //!     told, whose mistake it is.
 //!   - an event handler's command to a stream that ended or was deleted
 //!     (BUS-ORDER-003): nobody will take it, and its event is handled all the
@@ -72,8 +72,8 @@
 //!   on what the store holds now; `given_up`: at the race re-run cap): at
 //!   warn, `given_up` at error.
 //!
-//! - a publish of a step's committed events given up (the owner's ruling,
-//!   2026-12-13): tried again as the kernel retries a step, it failed at
+//! - a publish of a step's committed events given up (the owner's
+//!   ruling): tried again as the kernel retries a step, it failed at
 //!   its last attempt too ([`crate::Publishes`]). The commit stands and
 //!   nothing is dead-lettered, so it is logged at error under [`PUBLISH`],
 //!   once, naming the stream, the first and last sequence not published
@@ -112,7 +112,7 @@
 //!   code ([`REASON`]) and its code and args ([`ERROR`]), the stream
 //!   ([`STREAM`]), the sequence ([`SEQUENCE`], when it has one) and what
 //!   became of it ([`OUTCOME`]: `tried`, one try of it failed, at warn;
-//!   `dead_lettered`, its tries over and its letter kept, at error; `held`,
+//!   `dead_lettered`, its tries over and its dead letter kept, at error; `held`,
 //!   what the handler needs is away and it is handed again after its retry
 //!   delay, at warn for the few quick tries and at error from then on).
 //!

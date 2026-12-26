@@ -202,7 +202,7 @@ fn letter(id: u64) -> ImportRow {
 
 /// WHY: an import is one file into an empty store, so a second row of one
 /// snapshot, position or letter is a bad file; taking either silently
-/// would hide it. Refused, naming the row (owner ruling 2026-12-11, the
+/// would hide it. Refused, naming the row (owner ruling, the
 /// design's 4c items 6 and 7).
 #[test]
 fn a_second_snapshot_position_or_letter_of_one_key_is_refused() {

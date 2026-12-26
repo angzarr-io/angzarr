@@ -592,7 +592,7 @@ fn a_handlers_code_says_how_to_recover_by_its_status() {
             KernelError::Router(CodedError::bug("PLAYER_BROKE", [])),
         ),
         // A handler's own code: under a business status the caller's to
-        // fix, under a bug's status a bug (the owner's ruling, 2026-10-29).
+        // fix, under a bug's status a bug (the owner's ruling).
         // Every status of the business set arrives as itself
         // (angzarr-router's Code has each).
         (
@@ -620,7 +620,7 @@ fn a_handlers_code_says_how_to_recover_by_its_status() {
         (Recovery::Bug, KernelError::Router(own(Code::Unknown))),
         (Recovery::Bug, KernelError::Router(own(Code::DataLoss))),
         // Under a retryable status, neither a refusal nor a bug: retried
-        // (the owner's ruling, 2026-10-29).
+        // (the owner's ruling).
         (
             Recovery::Retry,
             KernelError::Router(own(Code::Unimplemented)),
@@ -635,7 +635,7 @@ fn a_handlers_code_says_how_to_recover_by_its_status() {
 fn the_routers_codes_say_how_to_recover() {
     assert_recovers([
         // The router's own errors on malformed input are bugs, INTERNAL,
-        // never the sender's to fix (the owner's ruling, 2026-10-29).
+        // never the sender's to fix (the owner's ruling).
         (
             Recovery::Bug,
             KernelError::Router(router_own(AngzarrReason::NoRefusalHandler.as_str_name())),
@@ -670,7 +670,7 @@ fn a_failure_says_how_to_recover_as_its_error() {
 /// An error's `Display` is its code, then its args, ` name=value` each,
 /// a wrapped cause flattened as on the wire (`name=code`, then
 /// `name.arg=value`): never English (decision 14.37, the owner's
-/// clarification of 2026-10-29). English comes only from a catalog keyed
+/// clarification). English comes only from a catalog keyed
 /// by the code, where the error is shown.
 #[test]
 fn a_store_error_displays_as_its_angzarr_ports_code_and_args() {

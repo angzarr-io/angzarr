@@ -5,7 +5,7 @@
 //! written to it any more.
 //!
 //! Nothing is tried again on such a store, and nothing is dead-lettered for
-//! it (no letter could be written). An implementation's errors say which of
+//! it (no dead letter could be written). An implementation's errors say which of
 //! them is a lost store, so that a host can tell it from one that passes.
 
 use angzarr_ports::StoreError;

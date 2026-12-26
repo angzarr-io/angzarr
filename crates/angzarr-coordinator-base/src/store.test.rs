@@ -184,7 +184,7 @@ fn stream_rows() -> Vec<Row> {
 }
 
 /// A purge in a build without the `purge` feature: the capability is
-/// visible and not enabled there (the owner's ruling, 2026-12-12), which a
+/// visible and not enabled there (the owner's ruling), which a
 /// client is told as gRPC's "not enabled in this service", UNIMPLEMENTED,
 /// under the ports' own code: retrying the call never purges.
 fn purge_rows() -> Vec<Row> {

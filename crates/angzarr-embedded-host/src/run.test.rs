@@ -324,7 +324,7 @@ async fn a_config_in_hand_runs_as_its_file_does() {
 
 /// A component in a language the application did not load is refused
 /// before anything starts, with its key path and the languages loaded; the
-/// application that loads the language runs (owner ruling, 2026-10-31:
+/// application that loads the language runs (owner ruling:
 /// `language` is a closed set, populated by the languages loaded).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
@@ -370,7 +370,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
     assert!(app.is_ok(), "{:?}", app.err());
 }
 
-/// Why: the owner's ruling (2026-12-12): `run` is the generated main's one
+/// Why: the owner's ruling: `run` is the generated main's one
 /// call, and every task it runs is the host's. The config's read, which
 /// blocks, is handed to the host's spawner, counted, never to a blocking
 /// pool or a thread of angzarr's; so are the watch of its store's write lock
@@ -613,7 +613,7 @@ mod exposure {
     }
 }
 
-/// Every component is listed (owner ruling, 2026-10-31): an in-process
+/// Every component is listed (owner ruling): an in-process
 /// component's entry names what the application's `register`
 /// registers, and `run` holds the two to each other, by name and kind. A
 /// listed one nobody registered is refused, and so is one registered and
@@ -974,7 +974,7 @@ mod hosted {
         assert_eq!(kernel(&app).retryable().max_retries, 5);
     }
 
-    /// Decision 14.164 (the owner's ruling of 2026-12-16): readiness names
+    /// Decision 14.164 (the owner's ruling): readiness names
     /// a wedged store, so `run`'s one store is named by the file the
     /// config gives it, which an operator can find.
     #[tokio::test(flavor = "multi_thread")]

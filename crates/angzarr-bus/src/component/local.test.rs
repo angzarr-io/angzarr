@@ -35,7 +35,7 @@ fn assert_names_the_component(refused: &CodedError, reason: AngzarrReason) {
     );
 }
 
-/// Why: the owner ruled shed, not block (2026-12-10): a caller of a busy
+/// Why: the owner ruled shed, not block: a caller of a busy
 /// component is answered at once, retryable, so one slow component never
 /// holds its callers' tasks. The answer is the spec's key naming the
 /// component, so the gRPC client, whose server sheds under the same key,

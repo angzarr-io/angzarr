@@ -66,7 +66,7 @@ pub(crate) struct Open<S> {
 
 impl Opening {
     /// `store`, named `name`, open: watched (decision 14.164; the owner's
-    /// ruling of 2026-12-16) and its kernel `kernel`. Begun with it, on the
+    /// ruling) and its kernel `kernel`. Begun with it, on the
     /// host's spawner and time, until [`Open::stopped`]:
     ///
     /// - its watch, ticking every `wedged_write_factor` of its lock waits; a

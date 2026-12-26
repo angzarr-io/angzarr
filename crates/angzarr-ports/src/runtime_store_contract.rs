@@ -363,7 +363,7 @@ pub async fn a_suspension_through_one_handle_holds_on_another<S: RuntimeStore>((
 }
 
 /// Decision 14.165: an export carries the suspensions with the positions
-/// and the letters, each since when it is: after every stream's rows, each once,
+/// and the dead letters, each since when it is: after every stream's rows, each once,
 /// in their order.
 pub async fn an_export_carries_every_suspension_after_the_streams_in_order<S>(store: S)
 where
@@ -546,7 +546,7 @@ where
     assert!(suspends(&store, "summary", &stops(3, 3)).await, "3 of 3");
 }
 
-/// Why: the letter, the count and the suspension are one write: whole, or
+/// Why: the dead letter, the count and the suspension are one write: whole, or
 /// nothing of it. A write refused because another copy handled the event first
 /// stopped nothing, and a handler suspended by it would be stopped by an event
 /// it handled.
@@ -569,9 +569,9 @@ where
 }
 
 /// Why (ruling 429, C-1718): a handler resumed after a repair still has a
-/// letter on each stream that stopped it. Were they to count, its first
+/// dead letter on each stream that stopped it. Were they to count, its first
 /// failure would suspend it again; after a resume only the streams stopped
-/// since count, and the letters stay, each trying again as its stream is next
+/// since count, and the dead letters stay, each trying again as its stream is next
 /// read. Lifting an operator's suspension of one stream repairs nothing, and
 /// clears no count.
 pub async fn after_a_handlers_resume_only_newly_stopped_streams_count<S>(store: S)
@@ -616,7 +616,7 @@ where
     assert_eq!(every_letter(&a).await.len(), 3, "each letter kept");
 }
 
-/// Why: a store moved goes on where it was: a letter that counted counts, one
+/// Why: a store moved goes on where it was: a dead letter that counted counts, one
 /// that did not does not, and an import by itself suspends nobody.
 pub async fn an_imported_letter_counts_as_it_did<S>(store: S)
 where

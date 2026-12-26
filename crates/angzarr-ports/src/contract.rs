@@ -1,7 +1,6 @@
 //! The conformance suite: what every backend must do, as checks a backend's
-//! own tests run, one test per check. annals' store contract moved here and
-//! reshaped to the shared ports, joined by core's cases and the opt-in
-//! capabilities' sections.
+//! own tests run, one test per check: the base ports' sections, and one for each
+//! opt-in capability.
 //!
 //! **Shape.**
 //! - Each check is a `pub async fn` taking a fresh, EMPTY store (or, in a
@@ -87,7 +86,7 @@
 //! The capability is a choice of section at the call site, not a runtime
 //! flag.
 //!
-//! Every open migrates (the owner, 2026-10-31): reading and writing both
+//! Every open migrates (the owner's ruling): reading and writing both
 //! run what is pending before they serve, and refuse a store newer than
 //! the build, dirty, or changed, untouched. Opening is the adapter's, and
 //! a store at another build's level is one only the adapter can make, so
@@ -470,7 +469,7 @@ impl Fails {
         }
     }
 
-    /// The letter it leaves of `handler`'s, where none was, under `id`.
+    /// The dead letter it leaves of `handler`'s, where none was, under `id`.
     pub fn letter(&self, handler: &str, id: u64) -> Letter {
         Letter {
             id: LetterId(id),
@@ -499,7 +498,7 @@ pub async fn put_failure<S: EventStore>(
     store.write(write).await
 }
 
-/// Every letter the store keeps.
+/// Every dead letter the store keeps.
 pub async fn every_letter<S: DeadLetterStore>(store: &S) -> Vec<Letter> {
     let listed = store.letters(None, None, None, usize::MAX).await;
     listed.expect("the letters are listed")
@@ -1596,7 +1595,7 @@ fn wrong_appends() -> Vec<Wrong> {
 
 /// Everything that can be wrong with a write to
 /// [`store_to_be_wrong_about`] in a store keeping no
-/// letters, in the order a store judges: the events, its positions, its
+/// dead letters, in the order a store judges: the events, its positions, its
 /// state's version.
 fn wrongs() -> Vec<Wrong> {
     let main = main_stream("order", 1);
@@ -2867,7 +2866,7 @@ where
 }
 
 /// Why (ruling 423, C-1477): nothing tries a failed event by itself. Were its
-/// letter handed over as a commit of the stream, the handler would be handed
+/// dead letter handed over as a commit of the stream, the handler would be handed
 /// the event again by its own failure, for ever.
 pub async fn a_failure_is_handed_to_nobody<S>(store: S)
 where
@@ -3174,9 +3173,9 @@ where
     assert_eq!(every_letter(&store).await.len(), 2);
 }
 
-/// Why (C-1155, C-1158): an operator reads from the one letter how often its
+/// Why (C-1155, C-1158): an operator reads from the one dead letter how often its
 /// event was tried, since when and why it fails now. The same event failing
-/// again is that letter, under the id the operator holds.
+/// again is that dead letter, under the id the operator holds.
 pub async fn a_failure_again_counts_on_the_letter_and_says_why_it_failed_latest<S>(store: S)
 where
     S: Store + DeadLetterStore,
@@ -3194,9 +3193,9 @@ where
     assert_eq!(every_letter(&store).await, [counted]);
 }
 
-/// Why (C-1159, C-1477): a letter is there exactly as long as its event is
-/// unhandled. The step that handles it takes the letter in the write that
-/// says so, and so does a reset; a letter of another handler's, or of
+/// Why (C-1159, C-1477): a dead letter is there exactly as long as its event is
+/// unhandled. The step that handles it takes the dead letter in the write that
+/// says so, and so does a reset; a dead letter of another handler's, or of
 /// another stream's, is of an event still unhandled. A mark that moves
 /// nothing has handled nothing.
 pub async fn a_position_moved_takes_its_letter_and_no_other<S>(store: S)
@@ -3226,7 +3225,7 @@ where
 }
 
 /// Why: of two copies of a handler one may handle the event the other is
-/// failing on. Kept, the slower one's failure would be the letter of an event
+/// failing on. Kept, the slower one's failure would be the dead letter of an event
 /// that was handled, which nothing ever removes. It is refused, and nothing
 /// lands with it.
 pub async fn a_failure_where_its_handler_no_longer_stands_is_refused<S>(store: S)
@@ -3284,7 +3283,7 @@ where
 
 /// Why: a step may move past pages its handler is not handed and then fail.
 /// The two are one write, so the failure is judged where the write's own mark
-/// leaves the handler, and the mark does not take the letter that comes with
+/// leaves the handler, and the mark does not take the dead letter that comes with
 /// it.
 pub async fn a_failure_is_judged_where_its_writes_own_mark_leaves_its_handler<S>(store: S)
 where
@@ -3303,9 +3302,9 @@ where
     assert_eq!(letters, [failure.letter(k.handler, letters[0].id.0)]);
 }
 
-/// Why: a person looks through the letters of the whole store, of one handler
+/// Why: a person looks through the dead letters of the whole store, of one handler
 /// or of one stream, a page at a time, and names one by its id. An id given
-/// once is never another letter's, or a person's word on one would fall on
+/// once is never another dead letter's, or a person's word on one would fall on
 /// another.
 pub async fn letters_are_listed_by_id_of_a_handler_and_of_a_stream<S>(store: S)
 where
@@ -3366,7 +3365,7 @@ pub async fn a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_ev
 }
 
 #[cfg(feature = "purge")]
-/// Why (C-1811, C-1347): a purge deletes what a stream held, and a letter
+/// Why (C-1811, C-1347): a purge deletes what a stream held, and a dead letter
 /// holds an event of it whole. A refused purge deletes nothing.
 pub async fn a_purge_takes_the_letters_on_its_stream<S>(store: S)
 where
@@ -3389,8 +3388,8 @@ where
 
 #[cfg(feature = "purge")]
 /// Why (C-0881): a handler that failed on the delete itself has not erased its
-/// copies, and the letter that says so is the only trace of it: a deleted stream
-/// has no next event. A stream deleted again changes nothing, that letter among
+/// copies, and the dead letter that says so is the only trace of it: a deleted stream
+/// has no next event. A stream deleted again changes nothing, that dead letter among
 /// it, nor what was kept beside it.
 pub async fn a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete<S>(store: S)
 where
@@ -3425,7 +3424,7 @@ where
 #[cfg(feature = "purge")]
 /// Why (C-1811, C-1347): a purge may come while a handler is trying the event
 /// it deletes. The failure written after it would bring the event's bytes
-/// back, in a letter no later purge has a reason to look for. The handler is
+/// back, in a dead letter no later purge has a reason to look for. The handler is
 /// told that the stream moved, and finds the tombstone. A tombstone it fails
 /// on is itself no deleted event, whatever a later purge deleted.
 pub async fn a_failure_on_an_event_purged_meanwhile_is_refused<S>(store: S)
@@ -3857,7 +3856,7 @@ pub async fn a_store_with_a_changed_migration_is_refused_at_open_untouched<F: Op
 }
 
 /// What a backend with [`Backup`] adds for the `migrate_on_open_backup`
-/// section (the owner, 2026-10-31: M7): the backups taken of the store at
+/// section (ruling M7): the backups taken of the store at
 /// a place, before its schema was changed.
 pub trait OpenBackupFixture: OpenFixture {
     /// The backups taken of the store at `at`, oldest first.
@@ -4090,7 +4089,7 @@ async fn futures_join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output
 
 /// An exported row, its stored bytes decoded: what the export checks
 /// compare. A page's decoded sequence must be the one the store keeps it
-/// at, and a letter's event the one the letter holds.
+/// at, and a dead letter's event the one the dead letter holds.
 #[derive(Clone, PartialEq, Debug)]
 enum Exported {
     Page(Cover, Box<EventPage>),
@@ -4291,7 +4290,7 @@ where
 }
 
 /// Why: a carried state must land under its own reactor and stream. Each is
-/// a row of its own, after its stream's positions and before its letters,
+/// a row of its own, after its stream's positions and before its dead letters,
 /// by reactor, a stream holding a state alone included, and none is given
 /// as the stream's snapshot.
 pub async fn export_gives_each_reactors_state_after_its_streams_positions<S>(store: S)
@@ -4336,7 +4335,7 @@ where
 }
 
 /// P5: a dead letter on a stream holding no event, in an aggregate holding
-/// none, is exported; a stream's letters by handler.
+/// none, is exported; a stream's dead letters by handler.
 pub async fn export_includes_dead_letters_on_a_stream_with_no_events<S>(store: S)
 where
     S: Store + Export + DeadLetterStore,
@@ -4493,7 +4492,7 @@ where
 }
 
 /// I1f: an import is one file into an empty store: a second snapshot of
-/// a stream, position or letter of a handler on it is a bad
+/// a stream, position or dead letter of a handler on it is a bad
 /// file, refused naming the row, and nothing lands.
 pub async fn an_import_refuses_a_second_row_of_one_key<S>(store: S)
 where
@@ -4787,8 +4786,8 @@ where
     assert_eq!(export_of(&store, "the imported store").await, want);
 }
 
-/// Why: a store moved keeps its letters and their ids, by which an operator
-/// holds them: an imported letter reads back and is exported as it was, and
+/// Why: a store moved keeps its dead letters and their ids, by which an operator
+/// holds them: an imported dead letter reads back and is exported as it was, and
 /// one kept after the import is given an id above every imported one. The
 /// imported one counts on where its event fails again.
 pub async fn an_import_keeps_each_letters_id_and_new_ids_are_above_them<S>(store: S)

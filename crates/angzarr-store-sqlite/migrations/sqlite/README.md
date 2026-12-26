@@ -27,8 +27,7 @@ applied migrations differ from its own (`ANGZARR_REASON_STORE_BEFORE_FIRST_RELEA
 `every_shipped_migration_is_pinned_at_its_bytes` in `src/migrations.test.rs`
 pins every file at the checksum it shipped with (`PINNED`): an edit fails
 it, naming the file, and a new file is pinned as it is added. No build
-migrates a store across a migration rewritten in place (0008 and 0010 were,
-after 82f01b8), and nothing brings its data over: only a fresh store helps,
+migrates a store across a migration rewritten in place, and nothing brings its data over: only a fresh store helps,
 as the refusal's message says.
 
 | Migration | What it does |
@@ -48,27 +47,27 @@ as the refusal's message says.
 | 0013 | The runtime's operational state (`runtime_state`): suspensions. |
 | 0014 | A dead letter's id and its replays (`dead_letter_replays`). |
 | 0015 | Each follower's place in the change feed (`feed_cursors`). |
-| 0016 | The park marks (`park_marks`): the letters that park a receiver's stream, beside its position. |
+| 0016 | The park marks (`park_marks`): the dead letters that park a receiver's stream, beside its position. |
 | 0017 | The store's identity (`store_identity`), made again by an import. |
-| 0018 | The feed park marks (`feed_park_marks`): the letters that park an ingester's feed, with where it holds the feed and the position past the failing record. Neither written nor read. |
+| 0018 | The feed park marks (`feed_park_marks`): the dead letters that park an ingester's feed, with where it holds the feed and the position past the failing record. Neither written nor read. |
 | 0019 | Each reactor's state on each stream it reacts to (`reactor_states`), with the version its next write expects, stamped with its wire version as `snapshots` rows are. |
-| 0020 | What a handler waits on beside its position (`positions.waiting`, and `positions.target`, the aggregate whose failure it is), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
+| 0020 | What a handler waits on beside its position (`positions.waiting`, and `positions.target`, the aggregate whose failure it is), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking dead letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
 | 0021 | No change feed: its table, its identity and its followers' places. |
 | 0022 | No outbox: its table with its index, and any entry still pending. |
-| 0023 | A handler stays at the event it fails on: `dead_letters` made again, one letter of a handler and a stream, with the triggers that take it as its handler's position moves; no park marks, no feed park marks, no replays, and nothing waited on beside a position. |
-| 0024 | Whether a letter counts towards suspending its whole handler (`dead_letters.counts`), with the index that counts them; and since when a suspension is in place (`runtime_state.since`). |
+| 0023 | A handler stays at the event it fails on: `dead_letters` made again, one dead letter of a handler and a stream, with the triggers that take it as its handler's position moves; no park marks, no feed park marks, no replays, and nothing waited on beside a position. |
+| 0024 | Whether a dead letter counts towards suspending its whole handler (`dead_letters.counts`), with the index that counts them; and since when a suspension is in place (`runtime_state.since`). |
 
 A dead letter (0023; angzarr-ports' `Letter`) is the event its handler's
-position is at. A failure there again counts on the letter it finds
+position is at. A failure there again counts on the dead letter it finds
 (`put_letter` in `src/statements.rs`), under the `id` it has: an
 `AUTOINCREMENT` row number, never given twice. Two triggers delete it in the
-write that moves the position, whichever statement moves it, so a letter is
+write that moves the position, whichever statement moves it, so a dead letter is
 there exactly as long as its event is unhandled. 0023 carries over none of the
-letters 0006 and 0014 kept, whose key and bytes are of another kind, and
+dead letters 0006 and 0014 kept, whose key and bytes are of another kind, and
 deletes the positions at 0, which 0020 wrote only to say that a handler waited
 there.
 
-A letter `counts` (0024) while its latest failure was for good or a crash, on
+A dead letter `counts` (0024) while its latest failure was for good or a crash, on
 an event other than its stream's delete, and its handler has not been resumed
 since. The write of a failure that counts reads as many of its handler's as the
 limit it was given and, if there are that many, puts the whole handler's

@@ -154,7 +154,7 @@ async fn a_malformed_authorization_is_unauthenticated_before_the_gate() {
 /// Why: the allowlist is closed. A body kind a principal may not send (a
 /// reader's command or fact) and a type it may not send (a writer's
 /// command or fact of an unlisted type) are each refused PERMISSION_DENIED
-/// naming the operation (decision 14.143; the owner's ruling 2026-12-10,
+/// naming the operation (decision 14.143; the owner's ruling,
 /// everywhere), the real reasons going to the audit sink, and nothing is
 /// written.
 #[tokio::test]
@@ -277,8 +277,8 @@ async fn a_duplicate_fact_is_a_duplicate_and_writes_no_page() {
 }
 
 /// Why: a read of a stream the gate does not give the principal is
-/// refused PERMISSION_DENIED (decision 14.143; the owner's ruling
-/// 2026-12-10, accepting that a caller can learn by probing which streams
+/// refused PERMISSION_DENIED (decision 14.143; the owner's
+/// ruling, accepting that a caller can learn by probing which streams
 /// exist), never answered as an absent stream it could take for "no
 /// events". An unauthenticated read is refused like a write.
 #[tokio::test]

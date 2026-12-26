@@ -7,7 +7,7 @@
 //! crate's, so a copy of the tree under `target/` (the hooks' staged tree)
 //! finds the workspace's.
 //!
-//! **Not the long-term approach** (owner ruling, 2026-12-09): a fixture
+//! **Not the long-term approach** (owner ruling): a fixture
 //! that spawns a binary fetched beside the build is what the tests use for
 //! now, until the project settles how a broker is provided to its tests,
 //! hooks and CI.

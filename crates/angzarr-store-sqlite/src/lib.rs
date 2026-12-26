@@ -1,5 +1,4 @@
-//! angzarr-ports on SQLite: the one SQLite adapter angzarr-embedded and angzarr both
-//! use (plan ruling 10). A leaf: it depends on angzarr-ports and SQL, and
+//! angzarr-ports on SQLite: angzarr's one SQLite adapter. A leaf: it depends on angzarr-ports and SQL, and
 //! on nothing of angzarr-embedded; and on rust-support's `file-system` and
 //! `os`, the host's filesystem a backup before a migration is made on
 //! ([`connect::Backer`]). Its tests also take rust-support's

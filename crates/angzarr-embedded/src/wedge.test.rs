@@ -266,7 +266,7 @@ fn wedged_failure(conditions: &RuntimeConditions) -> Option<(String, Vec<String>
     Some((cause.code.clone(), named))
 }
 
-/// Why: the owner's ruling of 2026-12-16 (decision 14.164): every store
+/// Why: the owner's ruling (decision 14.164): every store
 /// has its own wedge watch, and readiness names the store whose write is
 /// wedged. Two stores' watches over one runtime's conditions: a write
 /// wedged in one sets WRITER_WEDGED naming that store; the other's writes

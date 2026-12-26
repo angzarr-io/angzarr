@@ -9,7 +9,7 @@
 # deletes the record of each whose directory it cannot see. In a container
 # that mounts only this checkout (the dev container), that is every other
 # worktree on the host, their sessions' uncommitted work cut off from the
-# repository (2026-11-12: three worktrees' records lost that way).
+# repository (three worktrees' records were lost that way).
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: drop-worktree.sh <top> <path>" >&2; exit 2; }
 # Under a git hook, git exports variables naming the real repository.

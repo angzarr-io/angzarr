@@ -1,5 +1,5 @@
 //! Errors carry a key and typed args, never rendered English (decision
-//! 14.37, amended 2026-11-24): `Diagnostic { code, typed_args }`, with its
+//! 14.37): `Diagnostic { code, typed_args }`, with its
 //! numbers. A dead letter's why (a typed refusal, a reason or a
 //! transport's why) is tested in `roundtrip.rs`; `PayloadRetrievalFailed`
 //! is the distributed transport's (decision 14.64), tested in

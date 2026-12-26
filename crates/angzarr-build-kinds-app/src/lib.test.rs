@@ -12,7 +12,7 @@ const RESULT_LARGE_ERR: usize = 128;
 /// choice as large as its largest refusal message would trip clippy's
 /// `result_large_err` in the application's own code once one refusal grew.
 /// Every variant of the generated choice boxes its refusal (the owner's
-/// ruling, 2026-12-14), so the choice, and a `Failed` of it, stays small.
+/// ruling), so the choice, and a `Failed` of it, stays small.
 #[test]
 fn a_choice_of_refusals_and_its_failure_stay_under_clippys_bound() {
     use std::mem::size_of;
@@ -40,7 +40,7 @@ fn a_choice_of_refusals_and_its_failure_stay_under_clippys_bound() {
 /// large refusal message (`PostRefused`, every scalar kind and more) made
 /// the handler's `Err` as large as the message and tripped clippy's
 /// `result_large_err` in the application. `Failed::Rejected` boxes its
-/// refusal (the owner's ruling, 2026-12-14: the handler's error for a
+/// refusal (the owner's ruling: the handler's error for a
 /// single refusal must be small), so it stays under the bound.
 #[test]
 fn a_single_refusals_failure_stays_under_clippys_bound() {

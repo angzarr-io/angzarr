@@ -3,7 +3,7 @@
 //! any aggregate's stream (decisions 14.163, 14.164 and 14.165). No
 //! aggregate decided it, no handler folds it, and an operator's act on a
 //! handler is no business fact. An export carries it with the positions
-//! and the letters, and an import restores it
+//! and the dead letters, and an import restores it
 //! ([`ExportRow::Suspension`](crate::ExportRow::Suspension),
 //! [`ImportRow::Suspension`](crate::ImportRow::Suspension)).
 //!

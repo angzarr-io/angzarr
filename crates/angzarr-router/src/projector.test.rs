@@ -240,7 +240,7 @@ fn accessors_report_name_and_registered_types() {
     assert_eq!(types, [cover_full_name(), deleted].into());
 }
 
-// Owner ruling 2026-10-19: any fold of accepted events that fails is a
+// Owner ruling: any fold of accepted events that fails is a
 // handler bug, named by its page and the projection type. Decision 14.37:
 // it is ANGZARR_REASON_FOLD_FAILED, the fold's own failure its cause as a
 // key and args (none for an unclassified error, whose text stays in the

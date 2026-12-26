@@ -39,7 +39,7 @@ fn a_recorder_keeps_every_measure_and_counts_per_type_pair() {
 
 /// Why: a publish given up is never dead-lettered, and what it carried
 /// reaches a subscriber late, so its count is what shows a broker
-/// refusing (the owner's ruling, 2026-12-13): a test reads it back per
+/// refusing (the owner's ruling): a test reads it back per
 /// aggregate and reason, and another pair's count is not it.
 #[test]
 fn a_recorder_counts_each_publish_given_up_per_aggregate_and_reason() {

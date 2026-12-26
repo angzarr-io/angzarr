@@ -148,7 +148,7 @@ fn a_fold_failures_own_failure_is_its_cause_not_text() {
     assert_eq!(extra("cause.offset"), Some("3"), "{:?}", err.args);
 }
 
-// Owner ruling 2026-10-19: a fold failing on an accepted event is a
+// Owner ruling: a fold failing on an accepted event is a
 // handler bug, named by the event and the state it folded into; decision
 // 14.37 gives it its own key.
 #[test]
@@ -215,7 +215,7 @@ const RETRYABLE_STATUSES: [(RetryableStatus, Code); 3] = [
     (RetryableStatus::ResourceExhausted, Code::ResourceExhausted),
 ];
 
-// Decision 14.37 (owner's rulings, 2026-10-29, latest): a bug the handler
+// Decision 14.37 (owner's rulings): a bug the handler
 // marks retryable (its ledger service is down) goes out under the status
 // the handler PICKS, under ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with its own code and
 // args as the cause. Never OnRefused.
@@ -238,7 +238,7 @@ fn a_retryable_bug_goes_out_under_the_status_the_handler_picks() {
 }
 
 // A value that would not parse back is quoted (decision 14.37's display
-// rule, owner ruling 2026-10-29): one empty, or holding whitespace, `=`,
+// rule, owner ruling): one empty, or holding whitespace, `=`,
 // `"` or `\`, is written double-quoted, its `"` and `\` escaped with a
 // backslash; any other value stays bare.
 #[test]

@@ -111,7 +111,7 @@ fn an_arg_with_no_value_is_dropped() {
     assert_eq!(names, ["name", "count", "cause", "bare", "errors"]);
 }
 
-/// The owner's ruling (2026-12-17): a list of errors is the wire's list
+/// The owner's ruling: a list of errors is the wire's list
 /// arm, a `DiagnosticList` of every error in order, always, even of one
 /// error; never its length as text and each error nested by index. Read
 /// back, it is the same list: the same errors, the same `Display`.

@@ -1,47 +1,39 @@
 # angzarr-embedded
 
-angzarr-embedded is angzarr's **in-app runtime**: angzarr run inside your
-application's own process, single-process and in memory or on SQLite, with
-no servers to deploy. "Embedded" means embedded in your application, not
-microcontroller firmware. For the distributed system (separate services,
-brokers, mTLS between them), see angzarr core,
-<https://github.com/angzarr-io/angzarr>; both share angzarr's wire contract.
+angzarr inside your application's own process: one program, its events in memory
+or in SQLite, and no server to deploy. "Embedded" means embedded in your
+application, not firmware. What it promises is in the
+[high-level design](../high-level-design.md) and
+[Platform](../intent/platform/platform-design.md); this page is a map of the
+crates.
 
-It is a deterministic application engine on CQRS/ES: small Rust
-crates, knowing nothing of the applications that use them. angzarr-embedded
-depends on angzarr's wire types (angzarr-proto, prost, prost-types), which
-its kernel operates on directly, on angzarr's shared store contract
-(angzarr-ports), its router and its bus (angzarr-router, angzarr-bus), and on
-rust-support's localizable errors (coded-diagnostic); angzarr-store-sqlite
-depends on angzarr-ports, sea-query and sqlx. Every error is localizable: a
-stable code and named args (rust-support's `coded-diagnostic`, re-exported as
-`angzarr_embedded::coded_diagnostic`), with an en-US Fluent catalog per
-crate under `crates/<crate>/locales/`. The host config, `angzarr.yaml`, is read
-through angzarr core's strict YAML reader with versioned documents
-(`angzarr-yaml`), in angzarr-embedded-host-config.
+An application uses `App` (angzarr-embedded-host). `App` runs the kernel
+(angzarr-embedded), which takes commands and facts, and one task group for each
+event handler, on a hub of angzarr-bus, handed each stream's events by the
+store's commits.
 
-An application pins none of the crates beneath angzarr-embedded: only this
-repository's crates it uses (angzarr-embedded, angzarr-embedded-host and
-angzarr-proto, and angzarr-build for its build script). angzarr-embedded re-exports, at its root, the crates the
-kernel is built on, `angzarr_embedded::angzarr_proto`, `angzarr_ports`,
-`coded_diagnostic`, `angzarr_router` and `angzarr_bus`, and, with its `sqlite` feature
-(off by default: it brings sqlx and SQLite), `angzarr_store_sqlite`. An
-application calls its `App` (angzarr-embedded-host); the kernel the App runs is
-the runtime's own.
+The crates know nothing of the applications that use them. An application names
+only the crates it uses (angzarr-embedded, angzarr-embedded-host and
+angzarr-proto, and angzarr-build for its build script). angzarr-embedded
+re-exports at its root the crates that it is built on: `angzarr_proto`,
+`angzarr_ports`, `coded_diagnostic`, `angzarr_router` and `angzarr_bus`, and with
+its `sqlite` feature (off by default, as it brings sqlx and SQLite)
+`angzarr_store_sqlite`.
 
-The registry's event handlers run on tasks of their own (`EventHandlers`), each
-on a hub of angzarr core's (`angzarr-bus`), told of a stream by the store's
-commits.
+Every error is a stable code with named arguments (rust-support's
+`coded-diagnostic`), and each crate with errors has an en-US Fluent catalog under
+`crates/<crate>/locales/`.
 
 | Crate | What it is |
 |---|---|
 | [`angzarr-embedded`](../../crates/angzarr-embedded) | event-sourcing kernel on angzarr's proto types (`angzarr_embedded`): decide, emit, apply, replay; angzarr's local runtime |
-| [`angzarr-embedded-host`](../../crates/angzarr-embedded-host) | remote components as child processes (the go-plugin model): launched from the `component` entries of its config (`angzarr.yaml`, angzarr-embedded-host-config's schema), which list every component, in-process ones too (`kind`, required, = `aggregate`, `policy`, `projector` or `upcaster`; read strictly: unknown keys and values refused, at their key path), ready once its health reports SERVING on its Unix socket, reached by gRPC there, supervised (restarted when it exits, or when its health, watched and checked every interval, stays unhealthy past a grace, up to a restart limit that clears after a healthy window), and handed back to the kernel by kind (an aggregate as a `CommandHandlerService`, a policy as a `PolicyService`, a projector as a `ProjectorService`) |
-| [`angzarr-embedded-host-config`](../../crates/angzarr-embedded-host-config) | the host config's schema, `angzarr.yaml` stamped `schema_version` (version 5; 4, 3, 2, 1 and an unstamped file still read): its types, its versioned loader and its fixtures, with no runtime (serde and angzarr-yaml only), shared by angzarr-embedded-host and angzarr-codegen (`app`, `lint_app`) |
-| [`angzarr-store-sqlite`](../../crates/angzarr-store-sqlite) | angzarr-ports on SQLite, the one SQLite adapter angzarr-embedded and angzarr share: a leaf (nothing of angzarr-embedded), sea-query statements on sqlx, with its migrations; held to the ports' conformance suite |
+| [`angzarr-embedded-host`](../../crates/angzarr-embedded-host) | the application (`App`), and components as child processes (the go-plugin model): launched from the `component` entries of its config (`angzarr.yaml`, angzarr-embedded-host-config's schema), which list every component, in-process ones too (`kind`, required, = `aggregate`, `policy`, `projector` or `upcaster`; read strictly: unknown keys and values refused, at their key path), ready once its health reports SERVING on its Unix socket, reached by gRPC there, supervised (restarted when it exits, or when its health, watched and checked every interval, stays unhealthy past a grace, up to a restart limit that clears after a healthy window), and handed back to the kernel by kind (an aggregate as a `CommandHandlerService`, a policy as a `PolicyService`, a projector as a `ProjectorService`). Reactors run in the program only |
+| [`angzarr-embedded-host-config`](../../crates/angzarr-embedded-host-config) | the host config's schema, `angzarr.yaml` stamped `schema_version` (version 7, the only one read; a file with no stamp is taken for it): its types and its versioned loader, with no runtime (serde and angzarr-yaml only), shared by angzarr-embedded-host and angzarr-codegen (`app`, `lint_app`) |
+| [`angzarr-store-sqlite`](../../crates/angzarr-store-sqlite) | angzarr-ports on SQLite: a leaf (nothing of angzarr-embedded), sea-query statements on sqlx, with its migrations; held to the ports' conformance suite |
 | [`angzarr-embedded-serve`](../../crates/angzarr-embedded-serve) | serves an embedded kernel over the coordinator edges |
 | [`sqlite-store-opener`](../../crates/sqlite-store-opener) | places a project's SQLite store and makes its connections |
 | [`angzarr-store-remote`](../../crates/angzarr-store-remote) | the broker-free Subscribe client: a feed of the event hub over `Subscribe`, `EventRead` over `GetEvents` |
+| [`angzarr-scheduler`](../../crates/angzarr-scheduler) | alarms, for an application that wants them: an aggregate, its list, its clock and its delivery |
 | [`angzarr-embedded-catalog-check`](../../crates/angzarr-embedded-catalog-check) | test-only: every error code has a message, with exactly its args, in every shipped Fluent catalog |
 | [`angzarr-embedded-conformance`](../../crates/angzarr-embedded-conformance) | test-only: the spec's coordinator-contract tier (its `.feature` files read through the `angzarr-project` package) run against the kernel by cucumber; each scenario it does not run is tagged with why, the one record of where angzarr-embedded and the contract part |
 
@@ -69,11 +61,10 @@ Cherenkov, are for the owner's own use.
 
 ## Design
 
-- [The audited kernel](design/audit.md): the kernel on angzarr's proto
-  types, as it runs.
-- [Components as isolated tasks](design/components-as-tasks.md): the target
-  design that moves each component onto its own tasks behind the generated
-  service traits, and the slices that reach it.
+- [The kernel](design/audit.md): how one message is handled, and why in that
+  order.
+- [Components on tasks of their own](design/components-as-tasks.md): how the
+  parts run beside each other, and why.
 
 ## Licence
 

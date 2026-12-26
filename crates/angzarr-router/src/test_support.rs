@@ -182,7 +182,7 @@ impl prost::Name for LedgerState {
     const PACKAGE: &'static str = "test.ledger";
 }
 
-/// Asserts `err` is a bug (owner ruling on decision 14.37, 2026-10-29):
+/// Asserts `err` is a bug (owner ruling on decision 14.37):
 /// the router's own error on malformed input is INTERNAL, which the
 /// coordinator classifies a fatal bug (decision 14.42).
 pub fn assert_bug(err: &crate::error::CodedError) {

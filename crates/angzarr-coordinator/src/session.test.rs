@@ -1,7 +1,7 @@
 //! The command path through the gate: identify, operation allowed, reach,
 //! owns, stamp, handle. A caller not allowed the request (its body, its
 //! type, a stream it names) is answered PERMISSION_DENIED naming the
-//! operation (decision 14.143, owner 2026-12-10: everywhere); an aggregate
+//! operation (decision 14.143, everywhere); an aggregate
 //! not served as far as the request arrived from is answered as a missing
 //! aggregate is.
 

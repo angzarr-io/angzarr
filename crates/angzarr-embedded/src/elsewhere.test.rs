@@ -1,4 +1,4 @@
-//! The routing seam, red (design-by-test, 2026-10-30): an aggregate the
+//! The routing seam: an aggregate the
 //! registry routes to a coordinator elsewhere ([`Registry::remote`]) is
 //! handled there, for the application's own command and for a policy's
 //! step alike, and its answer comes back as a local aggregate's would.

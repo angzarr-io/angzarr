@@ -12,11 +12,11 @@
 //!   looked at again, and then the same event first; every other stream goes
 //!   on.
 //! - **A handler stopped so on too many streams** is suspended by the write of
-//!   that letter, and is handed nothing of any stream ([`super::suspension`]).
+//!   that dead letter, and is handed nothing of any stream ([`super::suspension`]).
 //!   The host is told of it apart, once.
 //! - **What the handler needs being away** (the store, an upcaster) is no
 //!   failure of the event: the hub holds the stream and goes on by itself, for
-//!   as long as it takes. No letter is written, and the host is told each time.
+//!   as long as it takes. No dead letter is written, and the host is told each time.
 //! - **An event whose handling runs past its limit** is the dead letter at once.
 //!   While the call that was given up still runs, the handler is handed nothing of
 //!   the stream, and whoever has it looked at again is told so. A caller's own
@@ -195,7 +195,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
     }
 
     /// The step on `page` of `book`'s stream, the handler's next, and its one
-    /// write: its position past the event, or the event's letter.
+    /// write: its position past the event, or the event's dead letter.
     async fn stepped(&self, book: &Book, page: &EventPage) -> Handled<Answered> {
         let attempts = Attempts {
             kernel: &self.kernel,
@@ -238,7 +238,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         }
     }
 
-    /// What `book` comes to while the call that left its event `page` a letter
+    /// What `book` comes to while the call that left its event `page` a dead letter
     /// still runs: nothing is tried, and nothing is written.
     fn held_by_a_call(&self, book: &Book, page: &EventPage) -> Option<Handled<Answered>> {
         let watch = self.kernel.watch(self.name())?;
@@ -276,7 +276,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         true
     }
 
-    /// The event `stored`, `book`'s, its tries `tried` over: its letter, the
+    /// The event `stored`, `book`'s, its tries `tried` over: its dead letter, the
     /// position staying at it, the handler suspended if that is one too many,
     /// and the host told of each once.
     async fn given_up(
@@ -285,7 +285,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         stored: &EventPage,
         (attempts, tried): (&Attempts<'_>, Tried),
     ) -> Handled<Answered> {
-        // The hub was told that the event is deleted: the store refuses its letter,
+        // The hub was told that the event is deleted: the store refuses its dead letter,
         // which is logged as any write refused is.
         let mark = book.mark(book.next());
         let position = mark.map_or(attempts.sequence, |mark| mark.expected);

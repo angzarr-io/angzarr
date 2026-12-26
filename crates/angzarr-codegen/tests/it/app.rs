@@ -422,7 +422,7 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
     }
 }
 
-/// The owner's ruling (2026-12-12): the library reads no environment and
+/// The owner's ruling: the library reads no environment and
 /// knows no default socket directory, so the generated main, the host
 /// binary, chooses one and hands it to `run`: the runtime directory when
 /// it fits a socket's path, else `/tmp`. Never `$TMPDIR` or
@@ -444,7 +444,7 @@ fn the_generated_main_gives_the_host_a_short_socket_directory() {
     }
 }
 
-/// The owner's ruling (2026-12-12): angzarr is a library and starts no
+/// The owner's ruling: angzarr is a library and starts no
 /// runtime, thread or task of its own; every task it starts is handed to
 /// the spawner the host gives it. The generated main is the host binary:
 /// its `#[tokio::main]` runtime is the host's executor, and it hands `run`

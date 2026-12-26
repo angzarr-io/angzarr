@@ -4,7 +4,7 @@
 //! tests/it/meta.rs proves each check can fail.
 //!
 //!
-//! # Rulings (the human, 2026-10-28)
+//! # Rulings (the owner)
 //!
 //! - **RULED(1) The stream key** is `StreamRef { aggregate, edition, root }`.
 //! - **RULED(2) Append** takes an explicit `expected`; core passes
@@ -22,7 +22,7 @@
 //!   events it is taken after, landing with them or not at all.
 //! - **RULED(6) Positions** are the next sequence, `u64`, 0 when never
 //!   written.
-//! - **RULED(7, 8, 18, A, U1) NO UNIT OF WORK** (the owner, 2026-10-28:
+//! - **RULED(7, 8, 18, A, U1) NO UNIT OF WORK** (the owner's ruling:
 //!   there is no cross-stream unit, and a step-scoped unit is "just
 //!   write"). There is no unit type. A step makes ONE atomic
 //!   `EventStore::write`: optionally one stream's pages at an expected
@@ -61,7 +61,7 @@
 //!   An error is a code and args, never English (14.37): a `Cause` is an
 //!   adapter's code and args, and the display is the code then its args
 //!   (`no_store_error_carries_rendered_text`).
-//! - **RULED(15) dyn** (the owner, 2026-12-13): a dyn twin only where a
+//! - **RULED(15) dyn** (the owner's ruling): a dyn twin only where a
 //!   caller needs one: `DynReadUntilTime`
 //!   (tests/it/dyn_adapter.rs).
 //! - **RULED(16) All now:** read units, watch and core's three reads,
@@ -101,7 +101,7 @@
 //!   stream type (no dependency beyond prost): a store too large for that
 //!   needs a paged form.
 //!
-//! # Migrations and backups (the owner's review, 2026-10-31)
+//! # Migrations and backups (the owner's review)
 //!
 //! Opt-in [`Migrations`](angzarr_ports::Migrations) and
 //! [`Backup`](angzarr_ports::Backup) (`src/migrate.rs`), store-agnostic and
@@ -114,8 +114,8 @@
 //! what is pending, and refuses a store newer than the build, dirty or
 //! changed, untouched.
 //!
-//! - **RULED(M1) Undo and run to a target are in** (the owner,
-//!   2026-10-31): a migration may have a down; `run_to` and `undo_to` run
+//! - **RULED(M1) Undo and run to a target are in** (the
+//!   owner): a migration may have a down; `run_to` and `undo_to` run
 //!   under the same lock and validation, an undo in reverse order and
 //!   refused, nothing changed, past a migration with no down
 //!   (`MigrationIrreversible`); a target neither 0 nor in the build is
@@ -143,7 +143,7 @@
 //!   and `run`. The ledger's `installed_on` and `execution_time` are data,
 //!   never compared.
 //! - **RULED(M7) An open with migrations pending backs the store up
-//!   first** (the owner, 2026-10-31), through `Backup`, beside it: for a
+//!   first** (the owner's ruling), through `Backup`, beside it: for a
 //!   file `state.db`, `state.db.pre-<applied level>-<UTC time>`; so does an
 //!   undo that reverts anything. An open with nothing pending, or refused,
 //!   takes none.

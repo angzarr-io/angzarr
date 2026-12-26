@@ -744,14 +744,11 @@ fn a_spec_keyed_error_is_held_to_its_keys_args() {
     assert!(stray.is_empty(), "UNSPECIFIED is no live key: {stray:?}");
 }
 
-/// The kernel's codes were `angzarr-embedded-next-*` and are
-/// `angzarr-embedded-*`, the one rule being "strip `next-`"
-/// (docs/design/audit.md, *The renames of the kernel's codes*). The rule
-/// collides with nothing: no kernel code is left under the old
-/// prefix, in its source or any catalog; none lands under another checked
-/// crate's name (`angzarr-embedded-host-…`), where it would read as that
-/// crate's; and no two codes, the kernel's or another crate's, are the
-/// same, so no old code maps onto one that already meant something else.
+/// Why: a code names one error, and its prefix the crate that owns it. The
+/// kernel's name is the start of other crates' names
+/// (`angzarr-embedded-host-..`), so a code of its own could read as another
+/// crate's. None does, no code stands under `angzarr-embedded-next-`, which is
+/// no crate, and no two codes, the kernel's or another crate's, are the same.
 #[test]
 fn the_kernels_codes_lost_next_and_collide_with_nothing() {
     let kernel_name = angzarr_embedded::EN_US.0;

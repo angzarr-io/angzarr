@@ -5,7 +5,7 @@
 //! `async fn`. Stores take `&self`, so one handle is shared (`Arc`) and a
 //! store does its own locking.
 //!
-//! **There is no unit of work** (the owner's ruling, 2026-10-28: there is
+//! **There is no unit of work** (the owner's ruling: there is
 //! no cross-stream unit, and a step-scoped one is "just write").
 //! A handling step makes ONE atomic [`EventStore::write`]: optionally one
 //! stream's events at an expected length, with the step's positions,
@@ -119,7 +119,7 @@ pub struct ReactorState {
 
 /// A write's owner failed on the event at `position` of `stream`, where it
 /// stands and stays: the event is its dead letter there from now on, or, one
-/// being kept already, that letter counts these tries and says why it failed
+/// being kept already, that dead letter counts these tries and says why it failed
 /// latest ([`Letter`]).
 ///
 /// Landed only while the owner stands at `position`, the write's own marks
@@ -139,17 +139,17 @@ pub struct FailedEvent<'a> {
     pub event: &'a EventPage,
     /// How often it was tried in this step.
     pub tries: NonZeroU32,
-    /// Why the first of these tries failed; kept only by a new letter.
+    /// Why the first of these tries failed; kept only by a new dead letter.
     pub first: &'a LetterFailure,
     /// Why the last of them did.
     pub latest: &'a LetterFailure,
     /// The stream counts towards suspending the whole handler
     /// ([`Letter::counts`]), which happens at this many: a store that keeps the
     /// runtime's operational state ([`RuntimeStore`](crate::RuntimeStore))
-    /// counts the owner's letters that count, this one among them, and at that
+    /// counts the owner's dead letters that count, this one among them, and at that
     /// number or above puts [`Suspension::of_handler`] in place, since
     /// `latest`, in this same write ([`Written::suspended`]). None: this
-    /// failure does not count. A letter that counts already goes on counting.
+    /// failure does not count. A dead letter that counts already goes on counting.
     ///
     /// [`Suspension::of_handler`]: crate::Suspension::of_handler
     pub counts: Option<NonZeroU32>,
@@ -177,7 +177,7 @@ pub struct Append<'a> {
 /// after.
 ///
 /// A mark that moves the position takes the owner's dead letter on the stream
-/// with it ([`Letter`]), in the same write: the letter is there exactly as
+/// with it ([`Letter`]), in the same write: the dead letter is there exactly as
 /// long as its event is not handled.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Mark<'a> {
@@ -565,8 +565,7 @@ impl<T: Purge + ?Sized> Purge for Arc<T> {
 
 // ========================================================== one-moment reads
 
-/// Opt-in: read-only units whose reads all see one moment (annals'
-/// `ReadStore`).
+/// Opt-in: read-only units whose reads all see one moment.
 pub trait ReadStore: MaybeSend + MaybeSync {
     type Reads<'s>: ReadUnit + 's
     where
@@ -677,9 +676,9 @@ pub trait Processed: MaybeSend + MaybeSync {
 
 // ============================================================ dead letters
 
-/// A kept letter's id, given by the store when it first keeps the letter
+/// A kept dead letter's id, given by the store when it first keeps the dead letter
 /// and never given to another, one that is gone included. Ids grow in the
-/// order letters are first kept.
+/// order dead letters are first kept.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct LetterId(pub u64);
 
@@ -746,12 +745,12 @@ impl From<LetterFailure> for DeadLetterFailure {
     }
 }
 
-/// The letter as the wire has it.
+/// The dead letter as the wire has it.
 impl From<Letter> for AngzarrDeadLetter {
     fn from(letter: Letter) -> Self {
         let next_sequence = Some(Sequence::at(letter.event.plain_sequence() + 1));
         AngzarrDeadLetter {
-            // A store numbers its letters from 1, in an int64.
+            // A store numbers its dead letters from 1, in an int64.
             id: i64::try_from(letter.id.0).unwrap_or(i64::MAX),
             handler: letter.handler,
             handler_kind: letter.handler_kind.into(),
@@ -772,7 +771,7 @@ impl From<Letter> for AngzarrDeadLetter {
 /// only by a step that failed ([`Write::failure`]), and removed only by what
 /// ends them ([`Letter`]).
 pub trait DeadLetterStore: MaybeSend + MaybeSync {
-    /// The letters of `handler` (of every one, with none) on `stream` (on
+    /// The dead letters of `handler` (of every one, with none) on `stream` (on
     /// every one, with none), by id, ascending: those after `after` (from the
     /// first with none), at most `limit`.
     fn letters(
@@ -876,7 +875,7 @@ pub enum ImportRow {
         reactor: String,
         state: Snapshot,
     },
-    /// A dead letter, under its own id: a letter kept after the import is
+    /// A dead letter, under its own id: a dead letter kept after the import is
     /// given an id above every imported one.
     DeadLetter(Box<Letter>),
     /// A suspension, put in place as it was.
@@ -917,7 +916,7 @@ pub struct Imported {
 ///   order its rows come in. A second row of
 ///   one snapshot, position, reactor's state or dead letter is a bad
 ///   file, refused
-///   [`StoreError::ImportDuplicateRow`], as is a second letter of one id
+///   [`StoreError::ImportDuplicateRow`], as is a second dead letter of one id
 ///   or a second of one suspension; a snapshot at or past its stream's head,
 ///   [`StoreError::ImportSnapshotPastHead`].
 pub trait Import: MaybeSend + MaybeSync {

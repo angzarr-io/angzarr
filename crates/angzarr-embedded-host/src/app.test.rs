@@ -354,7 +354,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
     app.shutdown(std::time::Duration::ZERO).await;
 }
 
-/// Why: the owner's ruling (2026-12-12): the host supplies the spawner and
+/// Why: the owner's ruling: the host supplies the spawner and
 /// angzarr starts no runtime, thread or task of its own, so there is no
 /// default to fall back on. An application built without one is refused
 /// at start, keyed, never left to run on an executor it was not given;
@@ -591,7 +591,7 @@ pub(crate) mod fixtures {
     }
 }
 
-/// The App's async API, shared (red, design-by-test, 2026-10-30): commands
+/// The App's async API, shared: commands
 /// for different streams run at once, forced by handlers that can only
 /// finish together. One stream's commands race optimistically, as the
 /// kernel's tests show (`src/concurrency.test.rs` in angzarr-embedded).
@@ -1927,7 +1927,7 @@ mod wedge {
         }
     }
 
-    /// The owner's ruling of 2026-12-16 (decision 14.164): every store has
+    /// The owner's ruling (decision 14.164): every store has
     /// its own wedge watch from the moment it opens, a store opened lazily
     /// on its first call included, and readiness names the store wedged.
     /// No store is open at start here, so a watch begun only at start would

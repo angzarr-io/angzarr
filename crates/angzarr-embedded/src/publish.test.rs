@@ -2,7 +2,7 @@
 //! commit order; a broker that will not take a publish never undoes or
 //! fails the commit, since the store holds what it did not take. A publish
 //! that fails is retried as the kernel retries, then reported (the owner's
-//! ruling, 2026-12-13).
+//! ruling).
 
 use crate::toys::Declares as _;
 use crate::Settings;

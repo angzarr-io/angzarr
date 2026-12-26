@@ -398,7 +398,7 @@ fn stdout_ending_is_not_the_child_ending() {
     );
 }
 
-/// The owner's ruling (2026-12-12): the library reads no environment and
+/// The owner's ruling: the library reads no environment and
 /// knows no well-known path for its sockets. They go where the host is
 /// told: the directory its config names, the operator's word for the
 /// deployment, else the one its host gives, the application's choice.
@@ -970,8 +970,8 @@ fn threads() -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Why: the library principle (CLAUDE.md, IoC; the owner's ruling,
-/// 2026-12-12): angzarr starts no task of its own. Each child's
+/// Why: the library principle (CLAUDE.md, IoC; the owner's
+/// ruling): angzarr starts no task of its own. Each child's
 /// supervisor, the copy of each of its streams the host routes into a
 /// writer, and each task its gRPC channel keeps are handed to the spawner
 /// the host gives, so the host decides where they run, and counts them.

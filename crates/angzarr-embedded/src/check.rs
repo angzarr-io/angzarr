@@ -708,7 +708,7 @@ impl Identified {
     /// The input handed to a remote aggregate's coordinator: as
     /// [`Identified::to_input`], its id fixed here, but a client's correlation
     /// the sender left unset is unset still, so the remote coordinator applies
-    /// its own default (decision 14.31; owner ruling, 2026-10-30): remote
+    /// its own default (decision 14.31; owner ruling): remote
     /// defaults are the remote's. So is the id of a fact that is the remote's to
     /// make: sent again, its bytes are the same, and so is its id.
     pub fn to_remote_input(&self) -> Input {

@@ -55,7 +55,7 @@ fn absent_book_normalizes_to_fresh_state() {
     );
 }
 
-// Owner ruling 2026-10-19: the events were accepted by the same apply
+// Owner ruling: the events were accepted by the same apply
 // logic, so an applier failing on one is a handler bug (INTERNAL), named by
 // the failing page, the state type and the applier's own text.
 #[test]

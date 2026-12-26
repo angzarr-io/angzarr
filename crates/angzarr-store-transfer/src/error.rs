@@ -8,7 +8,7 @@ use angzarr_ports::StoreError;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 /// Which stored row a refusal is about: its kind, its stream and where on
-/// the stream (a page's sequence, a position's handler, a letter's
+/// the stream (a page's sequence, a position's handler, a dead letter's
 /// place), each as data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowAt {
@@ -16,7 +16,7 @@ pub struct RowAt {
     pub kind: &'static str,
     /// The stream: `aggregate:edition:root`, the edition empty for main.
     pub stream: String,
-    /// Where on the stream: a page's sequence, a position's or a letter's
+    /// Where on the stream: a page's sequence, a position's or a dead letter's
     /// handler; empty for a snapshot.
     pub place: String,
 }

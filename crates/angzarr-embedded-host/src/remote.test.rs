@@ -151,8 +151,8 @@ fn unavailability_is_the_specs_key() {
 
 /// Another coded failure keeps its code and its gRPC code, and is not
 /// retried: it would fail the same way again. The router's own error on
-/// malformed input arrives INTERNAL, a bug (the owner's ruling,
-/// 2026-10-29).
+/// malformed input arrives INTERNAL, a bug (the owner's
+/// ruling).
 #[test]
 fn another_status_keeps_its_code() {
     let status = status_with_details(

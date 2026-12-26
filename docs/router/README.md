@@ -8,7 +8,8 @@ the same contract, angzarr-project's handler-contract tier
 
 The router keeps dispatch, and only dispatch, on the component contract's
 messages (`io.angzarr.component.v1`, decisions 14.78 and 14.118). For one
-component (an aggregate, a policy, a reactor or a projector) it:
+component (an aggregate, a policy or a projector; reactors and ingesters are
+handed to the runtime that runs them) it:
 
 - routes a command (`Handle`) or a fact (`Record`, decision 14.121) by its
   type URL to the business code registered for it, failing a type nothing
@@ -39,18 +40,16 @@ angzarr-embedded kernel): upcasting on every read path, through the
 component's upcaster sidecar (14.39); loading snapshots and dropping the
 pages they cover, and deciding when to write one (14.40); admission
 (deduplication) and the expected-sequence
-check (14.94); validating the descriptor angzarr-cli generates; the reason
+check (14.94), judged by the command's conflict mode; validating the descriptor
+that angzarr-codegen generates; the reason
 catalog and classifying a status; addressing, stamping and checking a
-policy's outputs; delivering refusal facts; envelope guards (14.42); and
+policy's outputs; delivering a compensation; envelope guards (14.42); and
 the client verbs (`HandleSync`, `RecordSync`), `Subscribe`
 and `ListStreams`, which a client calls on the coordinator, never on a
 component.
-The coordinator has no conflict concept (14.92).
 
 The router has no transport: the host serves the coordinator's gRPC
-services and hands the framework messages to it. There is no C ABI; the
-router-ffi crate and the hand-written Go, Java, C#, C++ and TypeScript
-bindings are retired (git history keeps them).
+services and hands the framework messages to it. There is no C ABI.
 
 See [architecture.md](architecture.md) for the API and the
 semantics it guarantees.
@@ -63,7 +62,7 @@ crates/
 │                                # PolicyDispatch, ProjectorDispatch, UpcasterDispatch, Router,
 │                                # Refusal, HandlerError
 └── angzarr-router-conformance/  # cucumber-rs harness: the handler-contract tier against the router
-tools/archlint/    # the architecture linter (archlint.toml)
+tools/archlint/                  # the architecture linter (archlint.toml)
 ```
 
 ## Protos
@@ -85,7 +84,7 @@ says are raised by the router, each answered as its full value name
 ## Development
 
 ```bash
-just build                        # the workspace, every target, release
+just build                        # the workspace, every target
 just test-pkg angzarr-router angzarr-router-conformance  # the unit bank and the handler-contract tier
 just wasm-router                  # the router for wasm32
 just wasm-router-test             # tests/it/wasm.rs under node (wasm-bindgen-test-runner)

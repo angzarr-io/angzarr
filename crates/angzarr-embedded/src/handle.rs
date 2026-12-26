@@ -97,7 +97,7 @@ pub use angzarr_coordinator_base::rules::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP}
 /// them, UNIMPLEMENTED, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED and the like):
 /// make the call again after a backoff, up to `max_retries` times. Then it is
 /// given up: a command or a fact its caller waits for is answered as it last
-/// failed (owner ruling, 2026-10-31; decision 14.120), and the event of a
+/// failed (owner ruling; decision 14.120), and the event of a
 /// handler whose own call it was, or whose message, is its dead letter, tried
 /// again when something has its stream looked at. The `n`th retry (from 0)
 /// waits its `backoff` curve's delay `n` ([`Backoff::delay`]: `initial` times
@@ -1009,7 +1009,7 @@ impl<'k> Run<'k> {
     /// a lost race: its tries here and there would multiply.
     ///
     /// Nothing is dead-lettered: a caller who waits is answered, and holds the
-    /// command (owner ruling, 2026-10-31; decision 14.85), a fact's sender too
+    /// command (owner ruling; decision 14.85), a fact's sender too
     /// (decision 14.120).
     async fn again(
         &mut self,
@@ -1291,7 +1291,7 @@ impl<'k> Run<'k> {
     /// refusal path) for `delivered`, sent for its event and refused with
     /// `refusal`, tried a few times: its compensation, one fact or none, checked,
     /// addressed and stamped ([`compensation`]). Its failure is the event's, as
-    /// React's is, and so is an answer its checks refuse: the letter holds the
+    /// React's is, and so is an answer its checks refuse: the dead letter holds the
     /// trigger, never the refusal (C-1521).
     async fn handle_refusal(
         &self,
@@ -1477,7 +1477,7 @@ mod projectors_tests;
 #[path = "projector_positions.test.rs"]
 mod projector_positions_tests;
 
-// A projector's own failure: its event's letter.
+// A projector's own failure: its event's dead letter.
 #[cfg(test)]
 #[path = "projector_failures.test.rs"]
 mod projector_failures_tests;

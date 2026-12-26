@@ -18,7 +18,7 @@
 //!   that has nothing left but to wait. A write in hand, and the publish after it,
 //!   go to the host's executor; the publish keeps no other caller out.
 //!
-//! What a policy, a reactor or a process manager sends does not pass the door: it
+//! What a policy or a reactor sends does not pass the door: it
 //! is never turned away for want of room, and is taken while the application
 //! stops, so what is inside never waits for itself.
 

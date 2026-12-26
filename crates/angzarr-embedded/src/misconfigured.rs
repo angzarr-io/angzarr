@@ -1,6 +1,5 @@
 //! Why a component could not be registered, and the one validator that
-//! decides it (decision 14.65, the owner's ruling on decision 21 of the
-//! 2026-10-31 run): an aggregate, policy or projector registered in Rust and a
+//! decides it (decision 14.65, the owner's ruling): an aggregate, policy or projector registered in Rust and a
 //! child's descriptor are held to the same rules, each refusal under a spec
 //! key, verbatim, with that key's args (decision 14.60), but for what is not
 //! built here ([`Misconfigured::ReactorStateNotKept`]).

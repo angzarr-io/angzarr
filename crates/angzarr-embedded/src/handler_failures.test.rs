@@ -518,7 +518,7 @@ fn retrying_is_on_by_default() {
 /// not 90), each wait moved by its jitter (a draw of 0.25 at a jitter of
 /// 0.5 takes a quarter off), as many times as the cap allows, then handed back
 /// to its caller as last answered. The caller is waiting, so nothing is
-/// dead-lettered (owner ruling, 2026-10-31: only work with no caller left
+/// dead-lettered (owner ruling: only work with no caller left
 /// is; a policy's step is, below).
 #[test]
 fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
@@ -1003,7 +1003,7 @@ fn decode_error() -> prost::DecodeError {
     <Cover as prost::Message>::decode(&[0xff_u8][..]).expect_err("not a Cover")
 }
 
-/// Bad parsing never retries (the owner's ruling, 2026-12-14), and stops its
+/// Bad parsing never retries (the owner's ruling), and stops its
 /// stream as the handler's every other failure does: a policy's React that
 /// cannot parse its input, one that answers its own INTERNAL error, and one
 /// that answers a bug each leave the trigger unhandled, its letter's reason as
@@ -1454,7 +1454,7 @@ fn an_aggregates_unknown_command_is_the_routers_unknown_command_type() {
     );
     assert!(pages(&store, &cover("account", 1)).is_empty());
     // The router's own error on malformed input is a bug (INTERNAL; the
-    // owner's ruling, 2026-10-29): alerted under the router's key, with its
+    // owner's ruling): alerted under the router's key, with its
     // args, never a refusal (decision 14.48).
     assert_eq!(failed.recovery(), Recovery::Bug);
     let [(_, error)] = &alerts[..] else {

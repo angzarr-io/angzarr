@@ -1,4 +1,4 @@
-//! Kernel-facing dispatch is async (owner ruling 2026-10-30); business code
+//! Kernel-facing dispatch is async (owner ruling); business code
 //! stays sync.
 //!
 //! The coordinator awaits [`CommandHandlerService::handle`] and

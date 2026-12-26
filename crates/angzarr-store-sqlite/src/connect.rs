@@ -130,7 +130,7 @@ pub enum Migrate {
 /// level>-<UTC time>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backup {
-    /// Beside the store's file (the owner's ruling, 2026-10-31).
+    /// Beside the store's file (the owner's ruling).
     Beside,
     /// In this directory: the host's own place for backups.
     Into(PathBuf),
@@ -201,7 +201,7 @@ pub struct BackupTarget {
 /// A store holding anything, with migrations pending, is first backed
 /// up as `settings` say (beside it by default), under the lock and
 /// before anything is applied: for `state.db`, to `state.db.pre-<applied
-/// level>-<UTC time>` (the owner's ruling, 2026-10-31). A store with
+/// level>-<UTC time>` (the owner's ruling). A store with
 /// nothing pending, and a new one, take no backup. Settings that refuse
 /// migrations ([`Migrate::Refuse`]) refuse a store with any pending
 /// ([`StoreError::MigrationsPending`]), untouched.
@@ -224,7 +224,7 @@ pub async fn to_write(path: &Path, settings: &Settings) -> Result<SqliteConnecti
 /// places it ([`placed`]), and a backup is named beside it there, on the
 /// backer's own filesystem ([`Settings::backer`]).
 ///
-/// Reading migrates too (the owner, 2026-10-31): a store with
+/// Reading migrates too (the owner's ruling): a store with
 /// migrations pending is backed up and migrated first, as
 /// [`to_write`] does, on connections of its own, and refused,
 /// untouched, as `to_write` refuses. A store a writer is still making is

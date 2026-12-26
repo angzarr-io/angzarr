@@ -1022,7 +1022,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
 
     /// The write's positions moved, its reactor's state on a stream and the
     /// event its owner failed on, all admitted ([`Landing::moves`]): a
-    /// position moved has taken the owner's letter there with it (migration
+    /// position moved has taken the owner's dead letter there with it (migration
     /// 0023's triggers), one forgotten takes its state too, and the state and
     /// the failure the write carries land after. Whether the failure suspended
     /// the owner.
@@ -1061,7 +1061,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         }
     }
 
-    /// `owner`'s letter of `failed` kept, and the whole handler suspended if
+    /// `owner`'s dead letter of `failed` kept, and the whole handler suspended if
     /// that is one too many ([`FailedEvent::counts`]); whether it was.
     async fn put_failure(
         &mut self,
@@ -1346,7 +1346,7 @@ impl angzarr_ports::Purge for SqliteStore {
                     .await?;
                 // The positions on it stay: they are its drivers' record of what
                 // their handlers processed, which a purge never touches (14.68).
-                // The letters on it go: each holds one of its events whole.
+                // The dead letters on it go: each holds one of its events whole.
                 ex.execute(statements::delete_letters_on(stream)).await?;
                 if deleted > 0 {
                     ex.touch(stream, &closed);
@@ -1424,7 +1424,7 @@ impl RuntimeStore for SqliteStore {
 
     /// One delete of exactly its row, none deleted being
     /// [`StoreError::SuspensionNotFound`], and for a whole handler's its
-    /// letters counting no more, in one transaction.
+    /// dead letters counting no more, in one transaction.
     async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
         self.conn
             .written(async |ex| {
@@ -1706,7 +1706,7 @@ fn exported_snapshot(stream: &Cover, row: &SqliteRow) -> Result<Vec<u8>, StoreEr
 
 /// Each stream's export rows, gathered table by table: a stream's pages
 /// first, then its snapshot, its positions, its reactors' states and its
-/// letters, as the tables are read in that order.
+/// dead letters, as the tables are read in that order.
 #[derive(Default)]
 struct Gathered(BTreeMap<StoredKey, Vec<ExportRow>>);
 
@@ -1816,7 +1816,7 @@ impl Export for SqliteStore {
     /// writer), so on a store opened by
     /// [`to_read`](crate::connect::to_read) too; gathered by
     /// stream in the key's order, then the suspensions in their order. Pages,
-    /// snapshots, reactors' states and letters are given as their columns hold them.
+    /// snapshots, reactors' states and dead letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
         self.conn
             .moment(async |moment| {

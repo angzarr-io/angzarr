@@ -230,8 +230,8 @@ fn a_projector_failing_retryably_to_its_cap_leaves_one_letter() {
     assert_eq!(failures, [3]);
 }
 
-/// Retrying off is a retry budget of zero (the owner's ruling,
-/// 2026-12-17): the projector is run once, and its event dead-lettered.
+/// Retrying off is a retry budget of zero (the owner's
+/// ruling): the projector is run once, and its event dead-lettered.
 #[test]
 fn a_projector_failing_retryably_with_retrying_off_is_run_once() {
     let (reported, calls, _, letters) = through_projector(usize::MAX, crate::toys::no_retries());

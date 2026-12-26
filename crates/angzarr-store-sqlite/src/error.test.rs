@@ -112,7 +112,7 @@ fn damage_shows_the_first_problem_and_counts_the_rest() {
 /// A failure reaches the ports as angzarr-ports' `StoreError`, this crate's
 /// code its `Cause`; SQLite's primary result code is its `errno` and its
 /// text, verbatim, its `ext_err_txt`, never wrapped in English of
-/// angzarr's (the owner's ruling, 2026-10-29).
+/// angzarr's (the owner's ruling).
 #[test]
 fn a_failure_reaches_the_ports_with_the_drivers_code_and_text() {
     let locked = SqlError::Unavailable {

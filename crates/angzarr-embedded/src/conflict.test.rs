@@ -1,7 +1,7 @@
 //! A client's expected sequence, judged by its command's conflict mode
 //! (angzarr-project `docs/design/pipeline.md` §5;
-//! `features/coordinator-contract/concurrency.feature`; the conflict-modes
-//! review, 2026-12-09), on an `order` stream holding OrderCreated,
+//! `features/coordinator-contract/concurrency.feature`),
+//! on an `order` stream holding OrderCreated,
 //! ItemAdded and OrderNoteAdded at 0 to 2 (its head at 3).
 //!
 //! - **STRICT** (unset): anything but the head is ABORTED

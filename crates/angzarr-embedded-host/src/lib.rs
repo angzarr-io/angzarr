@@ -64,7 +64,7 @@
 //! none. SQLite's database and a child's socket are opened by SQLite, and
 //! by the child and tokio, at the path that filesystem places them at.
 //!
-//! **Event handlers.** An [`App`]'s projectors and policies run beside its
+//! **Event handlers.** An [`App`]'s policies, reactors and projectors run beside its
 //! store, on tasks handed to the host's spawner, fed by its commits; [`report`]
 //! is what the host is told of them.
 //!

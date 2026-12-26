@@ -1,5 +1,5 @@
 //! Same-stream concurrency is optimistic (design-by-test; the owner's
-//! ruling of 2026-10-30): two commands to one stream at once both load and
+//! ruling): two commands to one stream at once both load and
 //! both decide; the store takes the first write and refuses the second
 //! (`StoreError::Conflict`). The loser is run again on the new head, under
 //! the race re-run cap (decision 14.84), and what that run comes to

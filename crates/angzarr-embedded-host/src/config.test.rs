@@ -20,7 +20,7 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
 }
 
 /// `language` is a closed set, the languages loaded: the built-in ones and
-/// those the application loads before it starts (owner ruling, 2026-10-31).
+/// those the application loads before it starts (owner ruling).
 /// One outside it is refused with its key path and the languages loaded,
 /// in name order; loading it admits it.
 #[test]

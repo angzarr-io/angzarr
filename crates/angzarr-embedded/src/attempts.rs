@@ -12,7 +12,7 @@
 //!   that cannot be reached. The hub holds the stream and goes on by itself.
 //!   What a message's target meets is so only where it is the store's for every
 //!   stream: damage is the target's failure ([`Attempts::sending`]).
-//! - **Any other failure** is the event's ([`Tried`]): its letter says how
+//! - **Any other failure** is the event's ([`Tried`]): its dead letter says how
 //!   often, and why the first time and the last. One for good, and a crash,
 //!   counts towards suspending the handler ([`super::suspension`]).
 //!
@@ -224,7 +224,7 @@ fn away_at_target(error: &KernelError) -> bool {
     }
 }
 
-/// `error` as a letter says why: the key the spec spells and its args, as a
+/// `error` as a dead letter says why: the key the spec spells and its args, as a
 /// caller would be answered (decision 14.48), else its own code; never text.
 pub(crate) fn reason(error: &KernelError) -> Diagnostic {
     match error {

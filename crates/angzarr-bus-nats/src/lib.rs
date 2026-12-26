@@ -80,7 +80,7 @@
 //! **Positions are angzarr's, never the broker's.** Where a handler is in a
 //! stream is its own position, kept with it. A durable consumer remembers only
 //! which messages the server has yet to bring: a message is answered once the
-//! handler's position past its event is saved, or the letter of an event before
+//! handler's position past its event is saved, or the dead letter of an event before
 //! it, and one that comes again is dropped by the position.
 //!
 //! **What JetStream adds, kept here and out of the port:**
@@ -110,7 +110,7 @@
 //!
 //! The stream keeps a message for [`Settings::max_age`], an hour by default,
 //! whether or not every consumer has had it. One that goes first is never told
-//! of, and nothing says so: no error, no letter, no log. Its event is in the
+//! of, and nothing says so: no error, no dead letter, no log. Its event is in the
 //! store, and its handler is given it with the next event of its stream; a
 //! stream that never has another stays behind. So the retention is
 //! - **how long a handler may be away.** One that returns later is brought what
@@ -130,7 +130,7 @@
 //!   `angzarr-coordinator-base`: this crate's errors as coded ones.
 //! - `tonic` (its codegen alone, no transport): the status in which
 //!   `angzarr-proto-status` has an error.
-//! - `async-nats`, NATS's official Rust client (owner ruling 2026-12-09:
+//! - `async-nats`, NATS's official Rust client (owner ruling:
 //!   JetStream is embedded's bus), on its `jetstream` feature, TLS by
 //!   `ring`.
 //! - `tokio` (`sync`): the feed's lock over the consumer's messages;

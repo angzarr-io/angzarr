@@ -31,8 +31,8 @@
 //!   reactors' states by reactor, its dead letters by handler; then the suspensions, in their order. The order
 //!   across streams orders nothing.
 //! - **A dead letter keeps its id** (decision 14.162): its `id` is the
-//!   one its store gave it; a store landing the file keeps it and gives a letter kept
-//!   later an id above it, and a file whose letters repeat an id is
+//!   one its store gave it; a store landing the file keeps it and gives a dead letter kept
+//!   later an id above it, and a file whose dead letters repeat an id is
 //!   refused. One that counts towards suspending its handler goes on counting
 //!   where it lands.
 //! - **A reactor's state crosses with its position** (spec 14.181): what

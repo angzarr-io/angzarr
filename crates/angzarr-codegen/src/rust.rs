@@ -805,7 +805,7 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
 /// What a command naming several `refuses` types refuses with: one of
 /// them, each `From` its type, its diagnostic the chosen one's, and
 /// `Into<TypedRefusal>`, the chosen one packed, as the kernel answers it.
-/// Each variant boxes its refusal (owner's ruling, 2026-12-14), so the
+/// Each variant boxes its refusal (owner's ruling), so the
 /// choice, and a `Failed` of it, is the same small size however large a
 /// refusal message grows, and a handler's `Result` stays under clippy's
 /// `result_large_err` bound.

@@ -8,7 +8,7 @@
 //! (sqlx's `list_applied_migrations` gives a version and a checksum alone),
 //! and the backup, `VACUUM INTO`.
 //!
-//! Every open migrates (the owner, 2026-10-31): to write or to read, a
+//! Every open migrates (the owner's ruling): to write or to read, a
 //! store with migrations pending is backed up as its connections say
 //! (`Backups`; beside it, as `connect` makes them), then migrated,
 //! under `BEGIN IMMEDIATE`, so migrators take turns and each after the

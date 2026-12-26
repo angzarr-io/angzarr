@@ -119,7 +119,7 @@ impl Probing {
 pub enum Backups {
     /// At `<path>.pre-<applied level>-<UTC time>`: for a database
     /// `state.db`, `path` is that file's to back up beside it (the owner's
-    /// ruling, 2026-10-31), or one in the host's own backup directory;
+    /// ruling), or one in the host's own backup directory;
     /// named by the host's time and made on the host's filesystem, its
     /// [`Backer`]'s. Without one, none is taken, and the migration or
     /// undo goes on.

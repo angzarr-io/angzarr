@@ -1,6 +1,6 @@
-//! angzarr's shared storage contract: ONE set of store ports, used by both
-//! angzarr core and annals, ONE conformance suite every backend runs, and
-//! an in-memory backend that passes it.
+//! angzarr's shared storage contract: ONE set of store ports, ONE
+//! conformance suite every backend runs, and an in-memory backend that passes
+//! it.
 //!
 //! The tests under `tests/` pin every trait and method, and record each
 //! design choice as RULED or OPEN (`tests/it/contract.rs`).
@@ -59,8 +59,8 @@
 //!   `metrics::OpenTelemetry` and `metrics::GlobalOpenTelemetry`, through
 //!   the `opentelemetry` crate (its metrics API only, no SDK and no
 //!   exporter: the application installs its own provider). The one
-//!   dependency it adds, taken because the owner chose OpenTelemetry as
-//!   the metrics API (ruling 2026-12-10), off by default so a crate that
+//!   dependency it adds, the metrics API that applications
+//!   export through, off by default so a crate that
 //!   measures nothing (the router) does not link it.
 //!
 //! # Metrics

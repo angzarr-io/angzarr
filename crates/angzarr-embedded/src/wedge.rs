@@ -36,8 +36,8 @@
 //! as it is found out, and of a medium at each write that it refuses.
 //!
 //! Every store has a watch of its own, its writes' alone, made of the
-//! runtime's [`WriteWatches`] by the store's name (the owner's ruling of
-//! 2026-12-16): WRITER_WEDGED holds while a write of any store is wedged,
+//! runtime's [`WriteWatches`] by the store's name (the owner's
+//! ruling): WRITER_WEDGED holds while a write of any store is wedged,
 //! its failure [`WriterWedged`] naming the store, and STORE_LOCKED while
 //! any store is locked by another process; one store's writes never clear
 //! another's.

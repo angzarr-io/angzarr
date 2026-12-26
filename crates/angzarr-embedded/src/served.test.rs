@@ -752,8 +752,8 @@ fn store_away(stepped: &Result<(), Ended>) -> bool {
 }
 
 /// Of a served policy's outputs, a store failure is the step's answer
-/// whatever failed before it (owner's ruling "store wins everywhere",
-/// 2026-12-12): here the first output fails on its own (its
+/// whatever failed before it (owner's ruling "store wins
+/// everywhere"): here the first output fails on its own (its
 /// ledger down, retries off) and the second's write meets the store's
 /// failure. Guards the store's failure lost behind the first output's.
 #[tokio::test]
