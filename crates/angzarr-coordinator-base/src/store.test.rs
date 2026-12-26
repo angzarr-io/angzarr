@@ -69,6 +69,12 @@ fn failure_rows() -> Vec<Row> {
             [("cause", "angzarr-store-sqlite-io"), ("cause.errno", "5")],
         ),
         row(
+            StoreError::FormatChanged,
+            "ANGZARR_REASON_STORE_FORMAT_CHANGED",
+            Code::Unavailable,
+            [],
+        ),
+        row(
             StoreError::MigrationsPending { pending: 2 },
             "angzarr-ports-store-migrations-pending",
             Code::FailedPrecondition,

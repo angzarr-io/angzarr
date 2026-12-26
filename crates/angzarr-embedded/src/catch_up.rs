@@ -115,6 +115,7 @@ impl Diagnostic for CatchUpError {
             CatchUpError::StoreUnavailable { cause } => match cause.first() {
                 StoreError::Lost { .. } => AngzarrReason::StoreLost,
                 StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
+                StoreError::FormatChanged => AngzarrReason::StoreFormatChanged,
                 _ => AngzarrReason::StoreUnavailable,
             },
             CatchUpError::Away(error) => return &error.key,
@@ -142,6 +143,9 @@ impl Diagnostic for CatchUpError {
                 (args::AGGREGATE, aggregate.as_str().into()),
             ],
             CatchUpError::RequestInvalid { field } => vec![(args::FIELD, (*field).into())],
+            CatchUpError::StoreUnavailable {
+                cause: StoreError::FormatChanged,
+            } => Vec::new(),
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
             CatchUpError::Away(error) => (error.args.iter())
                 .map(|(name, value)| (name.as_str(), value.as_str().into()))

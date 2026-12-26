@@ -120,6 +120,22 @@ async fn a_probe_sets_and_clears_unwritable_as_a_write_does() {
     assert!(conditions.holds(RuntimeCondition::StoreLost));
 }
 
+/// Why (STORE-FORMAT-001, C-1810): a store that a newer release changed is
+/// written no more, whatever is sent, and only a restart mends that: liveness
+/// goes down, and the platform reads why by the specification's own key.
+#[tokio::test]
+async fn a_store_that_a_newer_release_changed_asks_for_a_restart() {
+    let (store, conditions) = observed();
+    let changed = StoreError::FormatChanged;
+    store.inner().refuse_writes(Some(changed));
+    assert!(append(&store).await.is_err());
+    assert!(!conditions.statuses().liveness);
+    let told = conditions.readiness().failures.remove(0);
+    assert_eq!(told.condition(), RuntimeCondition::StoreLost);
+    let why = told.cause.expect("why");
+    assert_eq!(why.code, "ANGZARR_REASON_STORE_FORMAT_CHANGED");
+}
+
 /// Why: a write that changes nothing asks nothing of the disk, and a store
 /// answers it well on a full one: an append of no page. Read as a
 /// landed write, it would report a full disk writable.

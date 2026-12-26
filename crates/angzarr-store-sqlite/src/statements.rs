@@ -22,8 +22,8 @@ use prost::{Message, Name};
 use prost_types::Timestamp;
 use sea_query::{
     Alias, Asterisk, Cond, Condition, DeleteStatement, Expr, ExprTrait, Func, Iden,
-    InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder,
-    UnionType, UpdateStatement, Value,
+    InsertStatement, IntoTableRef, OnConflict, Order, Query, SelectStatement, SimpleExpr,
+    SqliteQueryBuilder, TableRef, UnionType, UpdateStatement, Value,
 };
 use sea_query_sqlx::{SqlxBinder, SqlxValues};
 use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
@@ -917,6 +917,28 @@ pub(crate) fn wire_stamp() -> SelectStatement {
     Query::select()
         .columns([WireStamp::Oldest, WireStamp::Newest])
         .from(WireStamp::Table)
+        .to_owned()
+}
+
+/// Row `(version, newest)`: the store's highest migration, and the newest wire
+/// package its rows were written by; each NULL where there is none.
+pub(crate) fn format() -> SelectStatement {
+    let highest = |column: SimpleExpr, table: TableRef| {
+        let select = Query::select()
+            .expr(Func::max(column))
+            .from(table)
+            .to_owned();
+        SimpleExpr::SubQuery(None, Box::new(select.into()))
+    };
+    Query::select()
+        .expr(highest(
+            Expr::col(SqlxMigrations::Version),
+            SqlxMigrations::Table.into_table_ref(),
+        ))
+        .expr(highest(
+            Expr::col(WireStamp::Newest),
+            WireStamp::Table.into_table_ref(),
+        ))
         .to_owned()
 }
 

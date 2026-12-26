@@ -21,7 +21,7 @@
 use std::fmt;
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{AngzarrReason, Cover};
 use coded_diagnostic::code;
 
 /// Why a store refused or failed. A refusal it is sure of and a failure to
@@ -96,6 +96,12 @@ pub enum StoreError {
     /// could not be trusted, so only a restart of the runtime mends it,
     /// which the caller's resend then reaches (decision 14.164).
     Lost { cause: Cause },
+    /// A newer release has brought the store to its own format since this one
+    /// opened it (`ANGZARR_REASON_STORE_FORMAT_CHANGED`, STORE-FORMAT-001):
+    /// nothing was written, nor is by any later write. Only a restart of the
+    /// runtime mends it, with a release that knows the format, as one mends a
+    /// store that is [`Lost`](StoreError::Lost).
+    FormatChanged,
     /// The store has `pending` migrations its open does not run: refused
     /// at open, the operator's to migrate.
     MigrationsPending { pending: u64 },
@@ -366,6 +372,7 @@ impl StoreError {
             StoreError::Unavailable { .. }
             | StoreError::Damaged { .. }
             | StoreError::Lost { .. }
+            | StoreError::FormatChanged
             | StoreError::MigrationsPending { .. }
             | StoreError::BackupUncreatable { .. }
             | StoreError::TooLarge { .. }
@@ -497,7 +504,8 @@ fn stream_arg(stream: &Cover) -> Arg {
 
 impl StoreError {
     /// The message id: kebab-case, starting `angzarr-ports-`, stable, never
-    /// reused.
+    /// reused; or, for what the specification has a key of its own for, that
+    /// key, whose message is the specification's.
     pub fn code(&self) -> &'static str {
         match self {
             StoreError::Conflict { .. } => code!("store-conflict"),
@@ -509,6 +517,7 @@ impl StoreError {
             StoreError::Unavailable { .. } => code!("store-unavailable"),
             StoreError::Damaged { .. } => code!("store-damaged"),
             StoreError::Lost { .. } => code!("store-lost"),
+            StoreError::FormatChanged => AngzarrReason::StoreFormatChanged.as_str_name(),
             StoreError::MigrationsPending { .. } => code!("store-migrations-pending"),
             StoreError::BackupUncreatable { .. } => code!("store-backup-uncreatable"),
             StoreError::Unreadable { .. } => code!("store-unreadable"),
@@ -579,7 +588,9 @@ impl StoreError {
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. } => self.migration_args(),
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
-            StoreError::ImportTargetNotEmpty | StoreError::PurgeNotEnabled => Vec::new(),
+            StoreError::ImportTargetNotEmpty
+            | StoreError::PurgeNotEnabled
+            | StoreError::FormatChanged => Vec::new(),
             StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
                 self.import_args()
             }
@@ -734,7 +745,8 @@ impl StoreError {
             | StoreError::PositionMoved { .. }
             | StoreError::ReactorStateMoved { .. }
             | StoreError::Unavailable { .. }
-            | StoreError::Lost { .. } => Recovery::Retry,
+            | StoreError::Lost { .. }
+            | StoreError::FormatChanged => Recovery::Retry,
             StoreError::MigrationsPending { .. } | StoreError::BackupUncreatable { .. } => {
                 Recovery::Invalid
             }
@@ -846,6 +858,7 @@ pub fn store_error_samples() -> Vec<StoreError> {
         StoreError::transient(io()),
         StoreError::Damaged { cause: io() },
         StoreError::Lost { cause: io() },
+        StoreError::FormatChanged,
         StoreError::MigrationsPending { pending: 2 },
         StoreError::BackupUncreatable {
             target: "state.db.pre-3-20261031T000000Z".to_string(),

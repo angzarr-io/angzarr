@@ -275,6 +275,7 @@ impl<'w> Waited<'w> {
             AngzarrReason::StoreUnavailable,
             AngzarrReason::StoreLost,
             AngzarrReason::StoreDamaged,
+            AngzarrReason::StoreFormatChanged,
         ];
         let stored = stored.iter().any(|key| key.as_str_name() == error.key);
         let cause = Report::of(&KernelError::Router(error));

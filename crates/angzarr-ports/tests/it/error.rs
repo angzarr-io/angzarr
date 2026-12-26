@@ -169,6 +169,11 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
         ),
         (StoreError::Lost { cause: io() }, code!("store-lost"), Retry),
         (
+            StoreError::FormatChanged,
+            "ANGZARR_REASON_STORE_FORMAT_CHANGED",
+            Retry,
+        ),
+        (
             StoreError::MigrationsPending { pending: 2 },
             code!("store-migrations-pending"),
             Invalid,
@@ -298,12 +303,17 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
 }
 
 /// A code is stable: these exact suffixes, kebab-case, under the crate's
-/// package name, each used once. A code whose meaning changes gets a new one.
+/// package name, or a live key of the specification's, each used once. A code
+/// whose meaning changes gets a new one.
 #[test]
 fn every_error_has_its_stable_code() {
     let mut seen = BTreeSet::new();
     for (error, code, _) in every() {
         assert_eq!(error.code(), code, "{error:?}");
+        assert!(seen.insert(code), "{code} used twice");
+        if angzarr_proto::reason_key_args(code).is_some() {
+            continue;
+        }
         assert!(
             code.starts_with(concat!(env!("CARGO_PKG_NAME"), "-")),
             "{code}"
@@ -312,7 +322,6 @@ fn every_error_has_its_stable_code() {
             code.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
             "{code} is kebab-case"
         );
-        assert!(seen.insert(code), "{code} used twice");
     }
 }
 
@@ -607,7 +616,8 @@ fn its_locales_are_every_catalog_under_locales_en_us_alone() {
 /// The crate ships its own en-US catalog, exported as `EN_US` under the
 /// crate's package name: a message for every code, using exactly its args,
 /// and no message without an error. The samples are one of every variant,
-/// a store's and a codec's.
+/// a store's and a codec's. One under a key of the specification's has its
+/// message there, and exactly the key's args.
 #[test]
 fn the_catalog_has_a_message_for_every_code_with_exactly_its_args() {
     let (name, text) = angzarr_ports::EN_US;
@@ -624,10 +634,18 @@ fn the_catalog_has_a_message_for_every_code_with_exactly_its_args() {
         .chain(codecs.iter().map(ToString::to_string))
         .collect();
     assert_eq!(sampled, every);
+    let (keyed, samples): (Vec<_>, Vec<_>) = samples
+        .into_iter()
+        .partition(|d| angzarr_proto::reason_key_args(d.code()).is_some());
     assert_eq!(
         angzarr_ports::coded_diagnostic::catalog::check(name, text, &samples),
         []
     );
+    for error in keyed {
+        let given: Vec<_> = error.args().into_iter().map(|(name, _)| name).collect();
+        let declared = angzarr_proto::reason_key_args(error.code());
+        assert_eq!(Some(&*given), declared, "{}", error.code());
+    }
 }
 
 /// A mark refused because another instance moved the position to its next

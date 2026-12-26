@@ -32,6 +32,7 @@ use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
 use angzarr_ports::import::ImportPlan;
+use angzarr_ports::migrate::latest;
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
@@ -107,6 +108,8 @@ pub struct SqliteStore {
 pub(crate) struct Conn {
     held: SqliteConnections,
     sent: AtomicU64,
+    /// The highest migration of the build's.
+    latest: u64,
     /// How a failed transaction's connection is taken out of it: the
     /// store's own [`Statement`], unless a test fails it.
     pub(crate) rollback: Arc<dyn Rollback>,
@@ -174,6 +177,10 @@ impl Conn {
                 signal: signal.clone(),
                 touched,
             });
+        };
+        let body = async |ex: &mut Exec<'_, Transaction<'_, Sqlite>>| {
+            self.known(ex).await?;
+            body(ex).await
         };
         let done = self.committed(tx, body, ending).await;
         let hand_over = conn.committing().1.take();
@@ -290,6 +297,7 @@ impl Conn {
             .await
             .map_err(unavailable)?;
         let body = async |ex: &mut Exec<'_, Transaction<'_, Sqlite>>| {
+            self.known(ex).await?;
             let identity = ex.identity().await?;
             if opened && identity != self.own_identity().await? {
                 return Err(another_store());
@@ -301,6 +309,27 @@ impl Conn {
         };
         let done = self.committed(tx, body, |_| {}).await;
         self.ended(conn, done).await.map(drop)
+    }
+
+    /// Refused where a newer release has brought the store to its own format:
+    /// asked under the write lock, so none does between this and the commit.
+    /// One statement, of the newest row of the ledger and the one row of the
+    /// stamp; none in memory, where nothing else reaches the store.
+    // @spec STORE-FORMAT-001
+    async fn known(&self, ex: &mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<(), StoreError> {
+        if self.held.held().in_memory {
+            return Ok(());
+        }
+        let rows = ex.rows(statements::format()).await?;
+        let row = rows.first().ok_or_else(no_data_version)?;
+        let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
+        let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;
+        let newer =
+            |found: Option<i64>, known: u64| found.is_some_and(|n| n.unsigned_abs() > known);
+        match newer(applied, self.latest) || newer(wire, u64::from(WireVersion::CURRENT.0)) {
+            true => Err(StoreError::FormatChanged),
+            false => Ok(()),
+        }
     }
 
     /// The identity of the file the store's own connections reach, read on
@@ -421,6 +450,7 @@ impl SqliteStore {
             conn: Conn {
                 held: connections,
                 sent: AtomicU64::new(0),
+                latest: latest(&crate::migrations::build(migrator)),
                 rollback: Arc::new(Statement),
             },
             migrator,
