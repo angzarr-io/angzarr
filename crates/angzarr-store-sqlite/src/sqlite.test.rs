@@ -3145,7 +3145,6 @@ async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
         ..angzarr_ports::Write::by("mailer")
     };
     store.write(write).await.unwrap();
-    // Beside the open store, whose open itself reads the `wire` columns.
     let mut conn = raw(&path).await;
     let damage = format!("UPDATE {damaged}");
     let damage = sqlx::query(sqlx::AssertSqlSafe(damage));
@@ -3159,7 +3158,8 @@ async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
 /// on the next try. Answered as a store that is away, it would hold up every
 /// command to its stream, and never be logged and passed over as a snapshot
 /// that cannot be read is (C-1603). A reactor's state is a record nothing makes
-/// again, so there it is the error, naming the column.
+/// again, so there it is the error, naming the column. The store that holds it
+/// is no worse for it: it is written, and opened again.
 #[tokio::test]
 async fn a_snapshot_or_a_reactors_state_of_another_type_is_unreadable() {
     let key = PositionKey {
@@ -3178,21 +3178,42 @@ async fn a_snapshot_or_a_reactors_state_of_another_type_is_unreadable() {
             _ => "x'ff'",
         };
         let damaged = format!("{table} SET {column} = {value}");
-        let (_path, store) = holding_damaged(&damaged).await;
-        let read = store.read_snapshot(stream(1)).await.map(drop);
-        let state = store.read_reactor_state(key).await.map(drop);
-        let (hurt, whole) = match table {
-            "snapshots" => (read, state),
-            _ => (state, read),
-        };
-        assert_eq!(whole, Ok(()), "{damaged}");
-        let refused = hurt.expect_err(&damaged);
-        assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
-        let StoreError::Unreadable { reason, .. } = &refused else {
-            panic!("{damaged}: {refused:?}");
-        };
-        assert_eq!(damaged_column(reason), column, "{damaged}");
+        let (path, store) = holding_damaged(&damaged).await;
+        let written = append(&store, stream(2), 0, &[page(0, 1)]).await;
+        assert_eq!(written, Ok(1), "{damaged}");
+        let again = open(&path).await.expect(&damaged);
+        for store in [store, again] {
+            let read = store.read_snapshot(stream(1)).await.map(drop);
+            let state = store.read_reactor_state(key).await.map(drop);
+            let (hurt, whole) = match table {
+                "snapshots" => (read, state),
+                _ => (state, read),
+            };
+            assert_eq!(whole, Ok(()), "{damaged}");
+            let refused = hurt.expect_err(&damaged);
+            assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
+            let StoreError::Unreadable { reason, .. } = &refused else {
+                panic!("{damaged}: {refused:?}");
+            };
+            assert_eq!(damaged_column(reason), column, "{damaged}");
+        }
     }
+}
+
+/// Why: a row of another type leaves the stamp's newest unreadable, for the
+/// stamp takes it from the row. What the other rows say still holds: the store
+/// of a newer release is refused, as before.
+#[tokio::test]
+async fn a_newer_store_with_a_damaged_row_is_still_refused() {
+    let (path, store) = holding_damaged("snapshots SET wire = x'ff'").await;
+    store.close().await.unwrap();
+    tamper(&path, "UPDATE reactor_states SET wire = 2").await;
+    let refused = open(&path).await.map(drop);
+    let newer = StoreError::WireNewerThanBuild {
+        stamped: 2,
+        build: 1,
+    };
+    assert_eq!(refused, Err(newer));
 }
 
 // --------------------------------- migrations and backups, through the ports
