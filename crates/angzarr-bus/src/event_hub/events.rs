@@ -41,13 +41,18 @@ pub(super) struct Pages {
     pub(super) pages: Vec<EventPage>,
     /// One past the last of them; none, where they were to begin.
     pub(super) next: u64,
+    /// The first of them was read from the store.
+    pub(super) read: bool,
 }
 
 impl Pages {
     /// None yet, from `next` on.
     pub(super) fn from(next: u64) -> Pages {
-        let pages = Vec::new();
-        Pages { pages, next }
+        Pages {
+            pages: Vec::new(),
+            next,
+            read: false,
+        }
     }
 
     /// The events `came`, which run on from these, added to them.
@@ -89,6 +94,7 @@ impl<S: EventRead> Events<S> {
                 let run = run.take_while(|page| page.plain_sequence() < cut);
                 let mut book = Pages::from(from);
                 book.add(run.map(payload::shared));
+                book.read = true;
                 return Ok(match book.pages.is_empty() {
                     true => Read::Missing(from),
                     false => Read::Book(book, end),

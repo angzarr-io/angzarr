@@ -105,6 +105,8 @@ fn is_a_note(page: &EventPage) -> bool {
 pub struct Seen {
     /// The books the handler was given: each its root and its sequences.
     pub books: Vec<(u8, Vec<u64>)>,
+    /// Whether each of them may have been given to it before.
+    pub again: Vec<bool>,
     /// The deliveries the feed brought: each a root and the head it tells of.
     pub came: Vec<(u8, u64)>,
     /// Whether each of them carried its event.
@@ -559,7 +561,10 @@ impl Handler for Noted {
         Box::pin(async move {
             let root = root_of(book.stream.cover());
             let sequences = book.pages.iter().map(EventPage::plain_sequence).collect();
-            (self.seen).send_modify(|seen| seen.books.push((root, sequences)));
+            (self.seen).send_modify(|seen| {
+                seen.books.push((root, sequences));
+                seen.again.push(book.may_be_again());
+            });
             match self.next(root) {
                 Some(Does::GivesUp) => return self.given_up(&book, "target-away").await,
                 Some(Does::Waits(gate)) => drop(gate.await),

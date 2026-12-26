@@ -139,6 +139,11 @@ impl<T> Roots<T> {
     pub(crate) fn holds(&self) -> (usize, usize) {
         (self.roots.len(), self.kept)
     }
+
+    /// Of how many streams it remembers what was handed.
+    pub(crate) fn handed_on(&self) -> usize {
+        self.handed.len()
+    }
 }
 
 /// The events at `sequences` of the ledger of `root`, as a commit tells of

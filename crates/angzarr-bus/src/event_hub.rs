@@ -259,9 +259,23 @@ pub struct Book {
     writing: Cancellation,
     /// How far the hub was told that the stream is deleted, by now.
     deleted: Arc<AtomicU64>,
+    /// As of [`Book::may_be_again`].
+    again: bool,
 }
 
 impl Book {
+    /// Whether its first event may have been handed to the handler before: it
+    /// was read from the store, as what a crash cut off is, or this hub has
+    /// handed it already. An event that came with its message and was never
+    /// handed here says no, and so has nothing to be looked up for.
+    ///
+    /// It is what the hub remembers, and nothing is written for it. So an event
+    /// that nobody has seen may say yes, a stream's old one that is new to its
+    /// handler among them.
+    pub fn may_be_again(&self) -> bool {
+        self.again
+    }
+
     /// The step is begun: a caller that leaves from here on ([`Hub::call`]) does
     /// not cut it short. His time is his own and says nothing of how long the
     /// handler may take.

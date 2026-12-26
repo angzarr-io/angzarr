@@ -9,7 +9,8 @@
 //! passes them, at the latest when the turn that handled them ends
 //! ([`Roots::end`]), and let go when nobody is going to need them soon: behind
 //! an event that is a dead letter, and of a stream its handler is paused on
-//! ([`Roots::let_go`]). A stream at rest leaves nothing.
+//! ([`Roots::let_go`]). A stream at rest leaves nothing, but for one number where
+//! its handler stands at an event it was handed ([`Roots::handing`]).
 //!
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
 //! event is saved, or the dead letter of an event before it is. So while an instance has a
@@ -78,6 +79,9 @@ pub(super) struct Roots<T> {
     roots: HashMap<StreamKey, Root<T>>,
     /// The bytes of the pages kept.
     kept: usize,
+    /// One past the last event that the handler was handed of a stream, for as
+    /// long as its position is not known to be past it ([`Roots::handing`]).
+    handed: HashMap<StreamKey, u64>,
 }
 
 impl<T> Roots<T> {
@@ -85,6 +89,7 @@ impl<T> Roots<T> {
         Roots {
             roots: HashMap::new(),
             kept: 0,
+            handed: HashMap::new(),
         }
     }
 
@@ -135,6 +140,7 @@ impl<T> Roots<T> {
     /// purge deleted is not missing: its tombstone stands for it.
     pub(super) fn waiting(&mut self, stream: &StreamKey, position: u64) -> (Option<u64>, bool) {
         self.passed(stream, position);
+        self.stands(stream, position);
         let root = self.root(stream);
         let first = root.pages.first_key_value();
         let first = first.map(|(sequence, page)| match tombstone::is(page) {
@@ -142,6 +148,30 @@ impl<T> Roots<T> {
             false => *sequence,
         });
         (first, root.tickets.contains_key(&UNNUMBERED))
+    }
+
+    /// The handler is about to be handed `events` of `stream`: whether it has been
+    /// handed the first of them before. That is remembered for as long as it is
+    /// not past them, though nothing else is kept of the stream: they may come
+    /// again from anywhere. So it is one number for each stream that holds it
+    /// up, a dead letter's among them.
+    pub(super) fn handing(&mut self, stream: &StreamKey, events: Range<u64>) -> bool {
+        let handed = self.handed.entry(stream.clone()).or_default();
+        let before = events.start < *handed;
+        *handed = events.end.max(*handed);
+        before
+    }
+
+    /// The handler stands at `position` of `stream`: nothing that it was handed
+    /// before it is given again.
+    fn stands(&mut self, stream: &StreamKey, position: u64) {
+        if self
+            .handed
+            .get(stream)
+            .is_some_and(|handed| *handed <= position)
+        {
+            self.handed.remove(stream);
+        }
     }
 
     /// The events of `stream` that wait from `next` on, each following the one
@@ -206,6 +236,7 @@ impl<T> Roots<T> {
     pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
         if let Ended::At { next, .. } = how {
             self.passed(stream, *next);
+            self.stands(stream, *next);
         }
         let root = self.root(stream);
         let waiting = match how {
