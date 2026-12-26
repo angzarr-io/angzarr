@@ -17,7 +17,42 @@
 //!   table on a pool that the host hands in;
 //! - Delivery, a policy: an alarm that fired becomes the target's fact.
 //!
-//! It opens no connection, starts no task and reads no clock.
+//! What it returns, [`Alarms`], makes the [`Clock`], which tells the scheduler
+//! what is due. No alarm fires until the host runs it. This crate opens no
+//! connection, starts no task and reads no time but the host's:
+//!
+//! ```no_run
+//! # use std::{sync::Arc, time::Duration};
+//! # use angzarr_embedded::Registry;
+//! # use angzarr_store_sqlite::{SqliteStore, sqlx::SqlitePool};
+//! # async fn run(
+//! #     mut registry: Registry, store: Arc<SqliteStore>, pool: SqlitePool,
+//! #     asked_to_stop: impl Future<Output = ()>,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! use angzarr_embedded::angzarr_bus::stop;
+//! use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
+//! use angzarr_scheduler::domain::SchedulerAggregateClient;
+//!
+//! let alarms = angzarr_scheduler::register(&mut registry, pool).await?;
+//! let time = TokioTime::new();
+//! let app = App::builder(store, registry, time.clone())
+//!     .spawn_on(Arc::new(TokioSpawn::current()))
+//!     .start()
+//!     .await?;
+//! let app = Arc::new(app);
+//!
+//! let (stop, stopped) = stop();
+//! let clock = alarms.clock(SchedulerAggregateClient::new(app.clone()), time);
+//! let clock = tokio::spawn(clock.run(stopped, |error| eprintln!("{error}")));
+//!
+//! asked_to_stop.await;
+//! // The clock first, then the application.
+//! stop.fire();
+//! clock.await?;
+//! app.shutdown(Duration::from_secs(10)).await;
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! # Never delete a scheduler's stream whose target lives on
 //!
@@ -40,7 +75,8 @@
 //!
 //! Beside the kernel: angzarr-store-sqlite, for the sqlx that it re-exports, so
 //! that a host has one; angzarr-proto, prost and prost-types, which the generated
-//! wire types name.
+//! wire types name; and tokio's `select!` and its watch channel, for the clock's
+//! wait for whichever comes first, with none of its runtime.
 
 /// The scheduler's wire types, generated from its proto.
 pub mod wire {

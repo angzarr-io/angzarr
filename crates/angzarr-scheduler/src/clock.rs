@@ -89,7 +89,7 @@ impl Clock {
     pub async fn run(mut self, stopped: Stop, mut report: impl FnMut(&SchedulerError) + Send) {
         tokio::select! {
             biased;
-            () = std::future::pending() => drop(stopped),
+            () = stopped.fired() => {}
             never = self.looking(&mut report) => match never {},
         }
     }
@@ -144,11 +144,7 @@ impl Clock {
         }
         let until = self.time.steady().saturating_add(self.pause);
         self.told.insert(setting, until);
-        // Not built yet: nothing is told.
-        match self.pause.is_zero() {
-            true => self.confirmed(alarm).await,
-            false => Ok(()),
-        }
+        self.confirmed(alarm).await
     }
 
     async fn confirmed(&self, alarm: DueAlarm) -> Result<(), SchedulerError> {
