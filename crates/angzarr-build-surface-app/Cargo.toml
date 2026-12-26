@@ -28,10 +28,14 @@ prost-types.workspace = true
 # (`Stream::execute`), the in-memory store and `block_on_ready`; and `purge`,
 # for the delete a handler of a stream is told of.
 [dev-dependencies]
-# What `angzarr scaffold rust` writes for a reactor, compiled by a test, and
+# What `angzarr scaffold rust` writes of a reactor, compiled by a test, and
 # the spec's protos that it reads.
 angzarr-build.workspace = true
 angzarr-project.workspace = true
+# The same of a wiring crate, compiled against the workspace's.
+angzarr-build-wiring-app = { path = "../angzarr-build-wiring-app" }
+angzarr-build-wiring-approvals-app = { path = "../angzarr-build-wiring-approvals-app" }
+angzarr-build-wiring-scheduler-app = { path = "../angzarr-build-wiring-scheduler-app" }
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support", "purge"] }
 # The generated client's tests: an application of this program, and one of another
 # served over loopback gRPC as an embedded application is, called by both

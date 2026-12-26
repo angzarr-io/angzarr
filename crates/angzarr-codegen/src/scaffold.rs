@@ -128,7 +128,9 @@ pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFil
 /// [`scaffold`], each component's implementation importing its package's
 /// domain layer at the Rust path `aggregate` names for it, and holding a wire
 /// state at the path `wire` names (`crate::domain` and `crate::wire` for a
-/// package neither names), as [`markup_domain_with`] places them.
+/// package neither names), as [`markup_domain_with`] places them. A policy or a
+/// reactor whose layer would be another crate's is a wiring crate's
+/// ([`crate::policies`]), and imports `crate::domain`, that crate's one layer.
 pub fn scaffold_with(
     descriptor_set: &[u8],
     files: &[&str],
@@ -144,7 +146,7 @@ pub fn scaffold_with(
     one_component_of_each_name(&scaffolded)?;
     let mut out = Vec::new();
     for component in scaffolded {
-        let home = home(component, &pool, Generation::Ordinary);
+        let home = implemented_in(component, &pool, &paths);
         let methods = interface_methods(component, &pool, home, &paths)?;
         let stubs: Vec<&Method> = methods.iter().filter(|m| m.default.is_none()).collect();
         out.push(ScaffoldFile::new(
@@ -1462,6 +1464,23 @@ pub(crate) fn home<'a>(
             )
         }
         _ => Home::Package(component.marker.package_name()),
+    }
+}
+
+/// The layer that an implementation of `component` in this crate imports: its
+/// [`home`], or the wiring layer where that is a layer of another crate, by its
+/// path in `paths`.
+fn implemented_in<'a>(
+    component: &'a Component,
+    pool: &'a [Component],
+    paths: &crate::Paths,
+) -> Home<'a> {
+    let ordinary = home(component, pool, Generation::Ordinary);
+    let layer = (ordinary.package()).and_then(|package| paths.domain.get(package));
+    let own = |layer: &syn::Path| layer.segments.first().is_some_and(|s| s.ident == "crate");
+    match layer.is_none_or(own) {
+        true => ordinary,
+        false => home(component, pool, Generation::PoliciesAlone),
     }
 }
 
