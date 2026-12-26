@@ -377,17 +377,91 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
         .is_err());
 }
 
-/// An aggregate's name as a component of an application is decision 14.50's
-/// default: its aggregate; an aggregate not registered here has none.
+/// An aggregate's name as a component of an application is its descriptor's
+/// (decision 14.87), which need not be the aggregate it owns; an aggregate not
+/// registered here has none.
 #[test]
 fn an_aggregate_is_named_as_a_component_by_its_name() {
     let mut registry = crate::Registry::new();
     registry
-        .command_handler("hello", Hello, hello(Some(base_state())))
+        .command_handler("hello", Hello, greeter_of("hello"))
         .unwrap();
     let catalog = registry.catalog();
-    assert_eq!(catalog.component_name("hello"), Some("hello".to_string()));
+    assert_eq!(catalog.component_name("hello"), Some(GREETER.to_string()));
+    assert_eq!(catalog.component_name(GREETER), None, "no aggregate");
     assert_eq!(catalog.component_name("nowhere"), None);
+}
+
+/// The component of [`greeter_of`]: a name that is no aggregate's.
+const GREETER: &str = "agg-hello";
+
+/// The descriptor of the component [`GREETER`], which owns `aggregate`.
+fn greeter_of(aggregate: &str) -> angzarr_proto::v1::ComponentDescriptor {
+    named(GREETER, aggregate_of(aggregate, Some(base_state())))
+}
+
+/// Why (decision 14.87, C-2106): a component has one name, and its platform
+/// knows it by that. The aggregate it owns is what it is about: a policy may
+/// have that for its name, and none may have the component's, whichever of the
+/// two came first; nor may another aggregate's component.
+#[test]
+fn a_component_is_told_from_the_aggregate_it_owns() {
+    let taken = || {
+        Some(Misconfigured::DuplicateComponent {
+            component: GREETER.to_string(),
+        })
+    };
+    let mut registry = Registry::new();
+    registry
+        .command_handler("hello", Hello, greeter_of("hello"))
+        .unwrap();
+    registry
+        .dispatch_policy(policy_named("hello"))
+        .expect("the name of no component");
+    let second = registry.dispatch_policy(policy_named(GREETER)).err();
+    assert_eq!(second, taken(), "a policy after it");
+    let second = registry.command_handler("goodbye", Hello, greeter_of("goodbye"));
+    assert_eq!(second.err(), taken(), "another aggregate's after it");
+    let aggregates: Vec<_> = registry.catalog().aggregates().collect();
+    assert_eq!(aggregates, ["hello"], "nothing kept of a refused one");
+
+    let mut registry = Registry::new();
+    registry.dispatch_policy(policy_named(GREETER)).unwrap();
+    let second = registry.command_handler("hello", Hello, greeter_of("hello"));
+    assert_eq!(second.err(), taken(), "after a policy");
+}
+
+/// Why: an operator names a component by its one name (the readiness, a
+/// catch-up), and the name of its aggregate is no component's.
+#[test]
+fn an_aggregates_component_is_known_by_its_own_name() {
+    use angzarr_proto::v1::ComponentKind;
+    let mut registry = Registry::new();
+    registry
+        .command_handler("hello", Hello, greeter_of("hello"))
+        .unwrap();
+    assert_eq!(registry.kind_of(GREETER), Some(ComponentKind::Aggregate));
+    assert_eq!(registry.kind_of("hello"), None);
+}
+
+/// Why: described again, a component is the one it was registered as. One that
+/// took another name could take one that a component here has.
+#[test]
+fn a_component_described_again_keeps_its_name() {
+    let mut registry = Registry::new();
+    let description = registry
+        .described_handler("hello", Hello, greeter_of("hello"))
+        .unwrap();
+    registry.dispatch_policy(policy_named("hello")).unwrap();
+    let refused = description.replace(hello(Some(base_state())));
+    assert_eq!(
+        refused,
+        Err(Misconfigured::DescriptorNotItsComponent {
+            component: GREETER.to_string(),
+            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+        })
+    );
+    description.replace(greeter_of("hello")).unwrap();
 }
 
 /// Why: a component's readiness is judged by its kind (an aggregate
