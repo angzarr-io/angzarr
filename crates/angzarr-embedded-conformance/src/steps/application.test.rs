@@ -3,7 +3,10 @@
 //! and a component in trouble beside others (C-2104), on an App. The
 //! other processes are Apps beside it ([`crate::tests::processes`]).
 
+use angzarr_embedded::angzarr_ports::ListStreams as _;
+use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic as _, Report};
 use angzarr_embedded::{Answer, Failure, Input};
+use angzarr_embedded_host::HostError;
 use tokio::task::JoinHandle;
 
 use crate::tests::answer::Answered;
@@ -13,7 +16,7 @@ use crate::tests::business::{recorded, rejection, Delivered, Rule};
 use crate::tests::hosted::{called, until};
 use crate::tests::policy::{bare, internal, locked, Arm, Reaction};
 use crate::tests::processes::{OpenedBy, Process, Reached};
-use crate::tests::projecting::{inline_named, run_inline, Pace};
+use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
 use crate::tests::refusals::events_of;
 use crate::tests::world::{package, Coordinator, Waits};
 
@@ -25,6 +28,68 @@ pub(crate) struct Call {
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an application whose parts are an aggregate and a projector, both named "(\w+)"$"#,
+        |w, c| {
+            w.aggregate(c.text(0));
+            let mut registry = w.registry();
+            let second = Projecting::new(c.text(0), &[c.text(0)]).register(&mut registry);
+            w.apps.refused = second.err().map(|refused| Report::of(&refused));
+            done()
+        },
+    ),
+    given(
+        r#"^an application whose parts are a policy "(\w+)" that follows "(\w+)", which is neither here nor reached by a connection it was handed$"#,
+        |w, c| {
+            w.policy(c.text(0), c.text(1), "order");
+            w.absent.insert(c.arg(1));
+            done()
+        },
+    ),
+    when(r"^its platform starts it$", |w, _| {
+        if w.apps.refused.is_none() {
+            let HostError::Register { cause } = w.refused_start() else {
+                panic!("refused for its parts");
+            };
+            w.apps.refused = Some(cause);
+        }
+        done()
+    }),
+    then(
+        r#"^the start fails, and the platform is told (\w+), naming "(\w+)"(?: and the aggregate "(\w+)")?$"#,
+        |w, c| {
+            let refused = w.apps.refused.as_ref().expect("the start fails");
+            assert_eq!(refused.code(), c.text(0));
+            let args = refused.args();
+            let named = |name| {
+                (args.iter()).find_map(|(arg, value)| match value {
+                    Arg::Str(value) if *arg == name => Some(value.as_str()),
+                    _ => None,
+                })
+            };
+            match c.text(2) {
+                "" => assert_eq!(named("refused"), Some(c.text(1))),
+                aggregate => {
+                    assert_eq!(named("component"), Some(c.text(1)));
+                    assert_eq!(named("aggregate"), Some(aggregate));
+                }
+            }
+            done()
+        },
+    ),
+    then(
+        r"^no call is answered, no event is handed to a handler, and nothing is written to a store$",
+        |w, _| {
+            assert_eq!(w.handled.len(), 0);
+            assert!(w
+                .policies
+                .iter()
+                .all(|def| locked(&def.script).sources.is_empty()));
+            let streams = w.hosted().outside(|store| store.list_streams(None));
+            assert_eq!(streams.expect("read").len(), 0);
+            done()
+        },
+    ),
     given(
         r#"^a policy "(\w+)" of this process, answering (\w+) with a (\w+) (command|fact) for "([\w-]+)" "([\w-]+)"$"#,
         |w, c| {

@@ -925,7 +925,7 @@ impl Coordinator {
             crate::tests::upcasting::register(&mut registry, aggregate, sidecar);
         }
         for projector in &self.projecting {
-            projector.register(&mut registry);
+            (projector.register(&mut registry)).expect("the projector registers");
         }
         if self.caught.inline || self.configured.registered {
             self.register_projectors(&mut registry);

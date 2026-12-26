@@ -4,6 +4,7 @@
 
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
+use angzarr_embedded::coded_diagnostic::Report;
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::StoreError;
 
@@ -30,6 +31,8 @@ pub(crate) struct Apps {
     /// The other processes, and how the App reaches the streams they hold.
     pub(crate) processes: Vec<crate::tests::processes::Process>,
     pub(crate) reached: Option<crate::tests::processes::Reached>,
+    /// Why its platform is told that it does not start.
+    pub(crate) refused: Option<Report>,
     /// Calls under way at once, each by its stream.
     pub(crate) calls: Vec<crate::tests::application::Call>,
 }
