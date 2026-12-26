@@ -1521,7 +1521,9 @@ async fn reading_a_file_created_but_not_yet_migrated_migrates_it() {
 }
 
 /// A read meeting a file its writer is migrating waits on the writer's
-/// lock, then finds nothing to apply, and opens it current.
+/// lock, then finds nothing to apply, and opens it current. One that will not
+/// wait is told that the store is in use, and one that comes after the commit has
+/// nothing to wait for: none is told that the file is not the store's.
 #[tokio::test]
 async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
     let path = database();
@@ -1530,15 +1532,32 @@ async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
         .await
         .unwrap();
     let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    MIGRATOR.run_direct(None, &mut *tx, false).await.unwrap();
+    let all = build_versions();
+    let latest = *all.last().unwrap();
+    let migrated = crate::migrations::brought_up(&mut tx, &MIGRATOR, &all, latest);
+    migrated.await.unwrap();
+
+    let impatient = crate::connect::Settings {
+        busy_timeout: Duration::ZERO,
+        ..crate::test_database::settings()
+    };
+    let refused = crate::connect::to_read(&real(), &path, &impatient).await;
+    let refused = refused.map(drop).unwrap_err();
+    assert!(
+        matches!(refused, StoreError::Unavailable { .. }),
+        "at the lock: {refused:?}"
+    );
     let (read, ()) = tokio::join!(open_existing(&path), async {
+        // Whichever of the two is first, the read opens it.
         pause(Duration::from_millis(50)).await;
         tx.commit().await.unwrap();
     });
-    let store = read.unwrap().expect("the database its writer made");
-    assert_eq!(store.covers("tasks").await, Ok(vec![]));
-    assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
-    drop((store, writer));
+    for read in [read, open_existing(&path).await] {
+        let store = read.unwrap().expect("the database its writer made");
+        assert_eq!(store.covers("tasks").await, Ok(vec![]));
+        assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
+    }
+    drop(writer);
 }
 
 /// Each way a database's applied migrations can disagree with this build's
