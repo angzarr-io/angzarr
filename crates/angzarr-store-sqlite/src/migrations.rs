@@ -35,7 +35,8 @@ use sqlx::Connection;
 use crate::connect::{Backer, BackupTarget, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::{
-    backup_uncreatable, migrations_pending, unavailable, Driven as _, SqlError, SQLITE_ERROR,
+    backup_uncreatable, migrations_pending, unasked, unavailable, Driven as _, SqlError,
+    SQLITE_ERROR,
 };
 use crate::returns::Returns;
 use crate::schema::SqlxMigrations;
@@ -99,7 +100,7 @@ pub(crate) async fn ledger(
     let rows: Vec<LedgerRow> = sqlx::query_as_with(sql, values)
         .fetch_all(&mut *conn)
         .await
-        .map_err(opening)?;
+        .map_err(|error| unasked(error, opening))?;
     rows.into_iter()
         .map(
             |(version, description, installed, success, checksum, nanos)| {
@@ -258,11 +259,14 @@ pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
 /// unit's connection: the caller holds the write lock on another, with
 /// nothing written yet, so this reads the store as it was. Named by the
 /// backer's time, made on its filesystem; with no backer, none is
-/// taken and the migration goes on (the owner's ruling).
-async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(), StoreError> {
+/// taken and the migration goes on (the owner's ruling). Answers where it is.
+async fn back_up<'b>(
+    backing: Backing<'b>,
+    applied: &[AppliedMigration],
+) -> Result<Option<(&'b dyn Fs, PathBuf)>, StoreError> {
     let level = applied.iter().map(|r| r.version).max().unwrap_or(0);
     let Some(backer) = backing.backer else {
-        return Ok(());
+        return Ok(None);
     };
     let dest = backup_path(backing.at, level, backer.time.now());
     let mut conn = backing
@@ -270,7 +274,37 @@ async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(
         .acquire(backing.reads)
         .await
         .map_err(unavailable)?;
-    vacuum_into(&mut conn, &*backer.fs, &dest).await
+    vacuum_into(&mut conn, &*backer.fs, &dest).await?;
+    Ok(Some((&*backer.fs, dest)))
+}
+
+/// The backup at `dest` removed, if the store that `conn` reads is still at the
+/// level that its ledger said `before`: the migrations it was made for were not
+/// committed, and it holds nothing that the store does not. It stays where the
+/// store has moved on, or cannot say.
+async fn unneeded(
+    conn: &mut SqliteConnection,
+    (fs, dest): (&dyn Fs, &Path),
+    before: &[AppliedMigration],
+) {
+    if ledger(conn).await.is_ok_and(|now| now == before) {
+        // One that cannot be removed is left: what failed is told already.
+        let _ = fs.remove_file(dest);
+    }
+}
+
+/// `migrated`, on `conn`; where it failed, without the needless `backup`
+/// ([`unneeded`]).
+async fn backed_up<T>(
+    conn: &mut SqliteConnection,
+    backup: Option<(&dyn Fs, PathBuf)>,
+    before: &[AppliedMigration],
+    migrated: Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    if let (Err(_), Some((fs, dest))) = (&migrated, &backup) {
+        unneeded(conn, (*fs, dest), before).await;
+    }
+    migrated
 }
 
 /// Refuse a store that [`run_to`] would refuse once its migrations have run,
@@ -299,7 +333,8 @@ async fn tried(
 /// planned by the port's `plan_run` (a refusal changes nothing), the store
 /// at `path` (none for one in memory) backed up first if anything is to be
 /// applied to what it holds (as `backing` says), and brought up
-/// ([`brought_up`]). Answers the rows added.
+/// ([`brought_up`]). A run that fails leaves no backup of a store that is as it
+/// was ([`unneeded`]). Answers the rows added.
 pub(crate) async fn run_to(
     conn: &mut SqliteConnection,
     backing: Option<Backing<'_>>,
@@ -317,14 +352,20 @@ pub(crate) async fn run_to(
         tx.commit().await.map_err(unavailable)?;
         return Ok(Vec::new());
     }
+    let mut backup = None;
     if let Some(backing) = backing {
         // A new store has nothing to back up.
         if !empty(&mut tx).await? {
-            back_up(backing, &before).await?;
+            backup = back_up(backing, &before).await?;
         }
     }
-    let after = brought_up(&mut tx, migrator, &planned, target).await?;
-    tx.commit().await.map_err(unavailable)?;
+    let migrated = async {
+        let after = brought_up(&mut tx, migrator, &planned, target).await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(after)
+    };
+    let migrated = migrated.await;
+    let after = backed_up(conn, backup, &before, migrated).await?;
     Ok(after
         .into_iter()
         .filter(|r| planned.contains(&r.version))
@@ -374,7 +415,8 @@ fn unapplied(error: MigrateError) -> StoreError {
 
 /// Undo `migrator`'s applied migrations above `target` on `conn`, highest
 /// first, under `BEGIN IMMEDIATE`, as the port's `plan_undo` plans them (a
-/// refusal changes nothing), the store at `path` backed up first; each
+/// refusal changes nothing), the store at `path` backed up first, as
+/// [`run_to`] does; each
 /// reverted by sqlx's `Migrate::revert`, which drops its row. Answers the
 /// rows dropped, highest first.
 pub(crate) async fn undo_to(
@@ -394,16 +436,21 @@ pub(crate) async fn undo_to(
         tx.commit().await.map_err(unavailable)?;
         return Ok(Vec::new());
     }
-    if let Some(backing) = backing {
-        back_up(backing, &before).await?;
-    }
-    for version in &planned {
-        let migration = down(migrator, *version).expect("a planned version has its down");
-        tx.revert(&ledger_table(), migration)
-            .await
-            .map_err(unavailable)?;
-    }
-    tx.commit().await.map_err(unavailable)?;
+    let backup = match backing {
+        Some(backing) => back_up(backing, &before).await?,
+        None => None,
+    };
+    let undone = async {
+        for version in &planned {
+            let migration = down(migrator, *version).expect("a planned version has its down");
+            tx.revert(&ledger_table(), migration)
+                .await
+                .map_err(unavailable)?;
+        }
+        tx.commit().await.map_err(unavailable)
+    };
+    let undone = undone.await;
+    backed_up(conn, backup, &before, undone).await?;
     Ok(planned
         .iter()
         .filter_map(|v| before.iter().find(|r| r.version == *v).cloned())

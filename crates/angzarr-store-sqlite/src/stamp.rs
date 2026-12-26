@@ -18,7 +18,7 @@ use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::Row;
 
-use crate::error::unavailable;
+use crate::error::{unasked, unavailable};
 use crate::schema::{KeepsSnapshots, ReactorStates, Snapshots};
 use crate::sqlite::{SqliteDialect, MIGRATOR};
 use crate::statements::{SnapshotKey, StoredKey};
@@ -114,7 +114,7 @@ pub(crate) async fn read(conn: &mut SqliteConnection) -> Result<Option<WireStamp
     let row = sqlx::query_with(sql, values)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(unavailable)?;
+        .map_err(|error| unasked(error, unavailable))?;
     let Some(row) = row else { return Ok(None) };
     let oldest: i64 = row.try_get(0).map_err(unavailable)?;
     let newest: Option<i64> = row.try_get(1).map_err(unavailable)?;
