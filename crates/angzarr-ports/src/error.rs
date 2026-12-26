@@ -175,15 +175,11 @@ pub enum StoreError {
     /// newest version, `stamped`, is beyond the newest this build decodes,
     /// `build`. Refused at open, untouched: run a build at least as new.
     WireNewerThanBuild { stamped: u8, build: u8 },
-    /// A stored row in the `table` that fits no wire version this build
-    /// knows (its bytes are neither shape, or an older version follows a
-    /// newer in one stream): the store is refused, untouched, rather than
-    /// stamped on a guess. `sequence` is 0 for a snapshot.
-    WireUnrecognised {
-        table: String,
-        stream: Box<Cover>,
-        sequence: u64,
-    },
+    /// A store that holds something and notes no format: refused at open,
+    /// untouched, for a guess would write over what it misread. An earlier
+    /// release that can still tell such a store's format notes it by opening
+    /// the store.
+    WireUnrecognised,
     /// A row marked with a wire version this build has no decoder for.
     WireUnknownVersion { wire: u8 },
     /// A purge ([`Purge`](crate::Purge)) in a build without the `purge`
@@ -388,8 +384,8 @@ impl StoreError {
             | StoreError::WireUnknownVersion { .. }
             | StoreError::PurgeNotEnabled
             | StoreError::SuspensionNotFound { .. }
+            | StoreError::WireUnrecognised
             | StoreError::Cascade { .. } => None,
-            StoreError::WireUnrecognised { stream, .. } => Some(stream),
         }
     }
 }
@@ -535,7 +531,7 @@ impl StoreError {
             StoreError::ImportDuplicateRow { .. } => code!("store-import-duplicate-row"),
             StoreError::ImportSnapshotPastHead { .. } => code!("store-import-snapshot-past-head"),
             StoreError::WireNewerThanBuild { .. } => code!("store-wire-newer-than-build"),
-            StoreError::WireUnrecognised { .. } => code!("store-wire-unrecognised"),
+            StoreError::WireUnrecognised => code!("store-wire-unrecognised"),
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
             StoreError::PurgeNotEnabled => code!("store-purge-not-enabled"),
             StoreError::SuspensionNotFound { .. } => code!("store-suspension-not-found"),
@@ -592,6 +588,7 @@ impl StoreError {
             }
             StoreError::MigrationsPending { .. }
             | StoreError::PurgeNotEnabled
+            | StoreError::WireUnrecognised
             | StoreError::FormatChanged => Vec::new(),
             StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
                 self.import_args()
@@ -600,15 +597,6 @@ impl StoreError {
             StoreError::WireNewerThanBuild { stamped, build } => vec![
                 ("stamped", Arg::Uint(u64::from(*stamped))),
                 ("build", Arg::Uint(u64::from(*build))),
-            ],
-            StoreError::WireUnrecognised {
-                table,
-                stream,
-                sequence,
-            } => vec![
-                ("table", Arg::Str(table.clone())),
-                ("stream", stream_arg(stream)),
-                ("sequence", Arg::Uint(*sequence)),
             ],
             StoreError::WireUnknownVersion { wire } => {
                 vec![("wire", Arg::Uint(u64::from(*wire)))]
@@ -767,9 +755,7 @@ impl StoreError {
             | StoreError::MigrationIrreversible { .. }
             | StoreError::WireNewerThanBuild { .. }
             | StoreError::PurgeNotEnabled => Recovery::Invalid,
-            StoreError::WireUnrecognised { .. } | StoreError::WireUnknownVersion { .. } => {
-                Recovery::Bug
-            }
+            StoreError::WireUnrecognised | StoreError::WireUnknownVersion { .. } => Recovery::Bug,
             StoreError::MigrationFailed { .. }
             | StoreError::MigrationChanged { .. }
             | StoreError::MigrationMissing { .. } => Recovery::Bug,
@@ -893,11 +879,7 @@ pub fn store_error_samples() -> Vec<StoreError> {
             stamped: 2,
             build: 1,
         },
-        StoreError::WireUnrecognised {
-            table: "events".to_string(),
-            stream: Box::new(stream()),
-            sequence: 4,
-        },
+        StoreError::WireUnrecognised,
         StoreError::WireUnknownVersion { wire: 9 },
         StoreError::PurgeNotEnabled,
         crate::runtime_store::Suspension::of_stream(

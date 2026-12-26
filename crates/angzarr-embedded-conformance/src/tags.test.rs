@@ -100,17 +100,13 @@ const UNBOUND: Tag = Tag {
     why: "no step binding drives it yet",
 };
 
-/// Wire versioning (decision 14.113) is a persistent store's and the
-/// spec's: angzarr-store-sqlite stamps a store with its package, tells a
-/// legacy one by the shape of its rows and refuses one it cannot read
-/// (`stamp`, `probe::detect_wire`, under its own tests), and the
-/// frozen-package and breaking gates are angzarr-project's (`proto-frozen`,
-/// `proto-breaking`). This runner runs the kernel over angzarr-ports'
-/// MemoryStore, which keeps no rows to stamp or open, and no binding drives
-/// a SQLite store or a proto gate.
+/// Wire versioning (decision 14.113) is a persistent store's and the spec's:
+/// angzarr-store-sqlite stamps a store with its package and refuses one it
+/// cannot read (under its own tests), and the frozen-package and breaking gates
+/// are angzarr-project's (`proto-frozen`, `proto-breaking`).
 const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     name: "unbound_wire_versioning",
-    why: "the stamp, legacy detection and refusals are angzarr-store-sqlite's and the frozen and breaking gates angzarr-project's; this runner's in-memory store keeps no rows to stamp, and no binding drives a SQLite store or a proto gate",
+    why: "the stamp, the update at an open and its refusals are angzarr-store-sqlite's, under its own tests; no binding here makes the store of an earlier release",
 };
 
 /// A component's admission (decision 14.156): its bounded inbox, shedding

@@ -44,7 +44,7 @@ fn status(error: &StoreError) -> Code {
         | StoreError::ImportSnapshotPastHead { .. } => Code::InvalidArgument,
         StoreError::Unreadable { .. }
         | StoreError::DeadLetterUnreadable { .. }
-        | StoreError::WireUnrecognised { .. }
+        | StoreError::WireUnrecognised
         | StoreError::WireUnknownVersion { .. } => Code::DataLoss,
         StoreError::NewerThanBuild { .. }
         | StoreError::BackupExists { .. }

@@ -27,7 +27,7 @@ use sqlx_core::transaction::TransactionManager;
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::unavailable;
 use crate::sqlite::{opening, BUSY_TIMEOUT, MIGRATOR};
-use crate::{Integrity, WireDetected};
+use crate::Integrity;
 
 /// How many connections a store on a file holds for its calls, unless the
 /// host says ([`Settings::connections`]): they run side by side on them
@@ -369,16 +369,6 @@ pub async fn wire_stamp_at(
     let stamp = crate::probe::wire_stamp(&mut conn).await;
     conn.close().await.map_err(unavailable)?;
     stamp
-}
-
-/// What opening the store at `path` would stamp or refuse
-/// ([`crate::probe::detect_wire`]), read as [`ledger_at`] reads and
-/// written nowhere, so it can be run over many stores first.
-pub async fn detect_wire_at(path: &Path, settings: &Settings) -> Result<WireDetected, StoreError> {
-    let mut conn = reading(path, settings).await?;
-    let detected = crate::probe::detect_wire(&mut conn).await;
-    conn.close().await.map_err(unavailable)?;
-    detected
 }
 
 /// Every connection to the file `options` opens, made now: the calls'

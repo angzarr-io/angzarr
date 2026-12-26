@@ -35,12 +35,8 @@ use crate::connections::{Backups, SqliteConnections};
 use crate::error::{backup_uncreatable, migrations_pending, unavailable, SqlError};
 use crate::returns::Returns;
 use crate::schema::SqlxMigrations;
-use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
+use crate::sqlite::{empty, into_wal, opening, SqliteStore};
 use crate::statements;
-
-/// The migration that adds what the backfill fills: once it is applied,
-/// a migration runs the backfill (which runs once).
-const BACKFILLED_FROM: u64 = 3;
 
 /// `migrator`'s set, as the port has it: its up migrations, each
 /// reversible when the migrator has its down.
@@ -278,7 +274,8 @@ async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(
 /// planned by the port's `plan_run` (a refusal changes nothing), the store
 /// at `path` (none for one in memory) backed up first if anything is to be
 /// applied to what it holds (as `backing` says), each migration applied by sqlx's
-/// `Migrate::apply`, the backfill run once its columns exist. Answers the
+/// `Migrate::apply`, and a new store stamped ([`crate::stamp::backfill`]).
+/// Answers the
 /// rows added.
 pub(crate) async fn run_to(
     conn: &mut SqliteConnection,
@@ -318,9 +315,6 @@ pub(crate) async fn run_to(
         .any(|r| r.version == crate::stamp::STAMPED_FROM)
     {
         crate::stamp::backfill(&mut tx).await?;
-    }
-    if after.iter().any(|r| r.version == BACKFILLED_FROM) {
-        backfill(&mut tx).await?;
     }
     tx.commit().await.map_err(unavailable)?;
     Ok(after

@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
-use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
+use angzarr_ports::angzarr_proto::wire::WireVersion;
 use angzarr_ports::import::ImportPlan;
 use angzarr_ports::migrate::latest;
 use angzarr_ports::tombstone;
@@ -639,55 +639,6 @@ pub(crate) async fn empty(conn: &mut SqliteConnection) -> Result<bool, StoreErro
         .await
         .map_err(opening)?;
     Ok(entries == 0)
-}
-
-/// An event row as stored: aggregate, edition, root, sequence, page.
-type StoredRow = (String, String, Vec<u8>, i64, Vec<u8>);
-
-/// Fill the events' correlation and time columns from their pages, once:
-/// what migration 0003 added, which SQL cannot fill (it decodes a page).
-/// Run under the migration's lock, the first time a store migrates the
-/// file past 0003, and marked done, so a reopen scans nothing again.
-pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreError> {
-    let (sql, values) =
-        statements::sqlite(&statements::backfill_done(statements::EVENTS_META_BACKFILL));
-    let done: i64 = sqlx::query_scalar_with(sql, values)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    if done != 0 {
-        return Ok(());
-    }
-    let (sql, values) = statements::sqlite(&statements::unfilled());
-    let unfilled: Vec<StoredRow> = sqlx::query_as_with(sql, values)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    for (aggregate, edition, root, sequence, bytes) in unfilled {
-        let cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-        // The wire column may not be stamped yet: the page's own shape says
-        // how to read it.
-        let wire = i64::from(
-            wire::shape_of_page(&bytes)
-                .version()
-                .unwrap_or(WireVersion::CURRENT)
-                .0,
-        );
-        let page = rows::page(&cover, sequence, wire, &bytes)?;
-        let fill = statements::fill((aggregate, edition, root), sequence, &page);
-        let (sql, values) = statements::sqlite(&fill);
-        sqlx::query_with(sql, values)
-            .execute(&mut *conn)
-            .await
-            .map_err(unavailable)?;
-    }
-    let ran = statements::backfill_ran(statements::EVENTS_META_BACKFILL);
-    let (sql, values) = statements::sqlite(&ran);
-    sqlx::query_with(sql, values)
-        .execute(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    Ok(())
 }
 
 /// Move a file into WAL mode. WAL is the file's own, kept across

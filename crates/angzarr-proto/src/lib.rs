@@ -196,6 +196,7 @@ pub mod protos;
 mod send;
 mod sequence;
 pub mod wire;
+#[cfg(test)]
 mod wire_fields;
 
 pub use uuid;

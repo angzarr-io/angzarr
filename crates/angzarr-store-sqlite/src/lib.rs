@@ -73,8 +73,7 @@
 //!
 //! Every page, snapshot and reactor's state row records the wire package that wrote it
 //! (`wire`, decision 14.113) and the store a stamp of the oldest and newest
-//! ([`connect::wire_stamp_at`], [`connect::detect_wire_at`],
-//! [`SqliteStore::rewrite_to_current`]): a row is decoded as its own version
+//! ([`connect::wire_stamp_at`], [`SqliteStore::rewrite_to_current`]): a row is decoded as its own version
 //! and mapped to the current types, and every write is current (migrations
 //! 0009 and 0019, `stamp.rs`). A reactor's state is a row of its own table,
 //! `reactor_states`, never of `snapshots`: `SqliteStore::purge_snapshots`
@@ -84,8 +83,7 @@
 //! identifiers (`schema`, `statements`); the reads of a stream share one
 //! condition, its key. Stored rows decode in
 //! `rows`. Pages are stored as written and never decoded except to read
-//! them back (and, once, to fill the columns migration 0003 added:
-//! `migrations/sqlite/`).
+//! them back.
 
 // clippy::result_large_err: angzarr-ports' StoreError is over clippy's
 // 128-byte default, and the ports fix it, unboxed, as every method's error;
@@ -105,7 +103,7 @@ mod statements;
 
 pub mod sqlite;
 
-pub use stamp::{ShapeCounts, WireDetected, WireRewritten};
+pub use stamp::WireRewritten;
 
 use angzarr_ports::angzarr_proto::v1::Cover;
 

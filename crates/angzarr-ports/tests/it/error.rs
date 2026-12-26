@@ -286,11 +286,7 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
         (
-            StoreError::WireUnrecognised {
-                table: "events".to_string(),
-                stream: Box::new(stream()),
-                sequence: 4,
-            },
+            StoreError::WireUnrecognised,
             code!("store-wire-unrecognised"),
             Bug,
         ),

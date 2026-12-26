@@ -148,10 +148,10 @@ async fn a_backup_is_its_owners_alone() {
     assert_eq!(mode & 0o077, 0, "its owner's alone: {mode:o}");
 }
 
-/// A run to a version below the backfill's migration runs no backfill,
-/// whose table is not there yet.
+/// A run to a version below the stamp's migration stamps nothing: its table is
+/// not there yet.
 #[tokio::test]
-async fn a_run_below_the_backfills_migration_runs_no_backfill() {
+async fn a_run_below_the_stamps_migration_stamps_nothing() {
     use sqlx::ConnectOptions;
     use std::str::FromStr;
     let mut conn = sqlx::sqlite::SqliteConnectOptions::from_str("sqlite::memory:")
@@ -772,30 +772,4 @@ async fn an_upgrade_reads_the_edition_streams_once_whatever_is_suspended() {
 fn pinned(name: &str) -> &'static str {
     let found = PINNED.iter().find(|(pinned, _)| *pinned == name);
     found.map(|(_, checksum)| *checksum).unwrap()
-}
-
-/// Why: a database from before the edition tables (at 0007), holding an
-/// edition's stream, opens migrated: the stream is listed.
-#[tokio::test]
-async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_streams() {
-    use angzarr_ports::contract::{edition_stream, page};
-    use angzarr_ports::EventStore;
-    use prost::Message;
-    use sqlx::Connection;
-    let path = database();
-    let mut conn = shipped_to(&path, 7).await;
-    let root = vec![1u8; 16];
-    sqlx::query(
-        "INSERT INTO events (domain, edition, root, sequence, command_id, page) \
-         VALUES ('tasks', 'x', ?, 0, NULL, ?)",
-    )
-    .bind(&root)
-    .bind(page(0, 1).encode_to_vec())
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
-    let store = crate::test_database::open(&path).await.unwrap();
-    let listed = [edition_stream("tasks", 1, "x").to_cover()];
-    assert_eq!(store.covers("tasks").await.unwrap(), listed);
 }

@@ -8,7 +8,6 @@
 //! stream, and a migrated database keeps no trace of the released
 //! adapter's commit position.
 
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1636,10 +1635,6 @@ fn every_migration_runs_inside_the_open_transaction() {
 //   put order), and nullable `correlation_id` and `recorded_at` columns on
 //   `events`, with their indexes (by correlation; by stream and
 //   `recorded_at`).
-// - A Rust backfill step, run under the same `BEGIN IMMEDIATE` as the
-//   migration, decodes each stored page once to fill those two columns
-//   (SQL cannot read protobuf), and records that it ran, so a reopen scans
-//   nothing again.
 // - Every open migrates, to read or to write (the owner, 2026-10-31),
 //   backing the store up beside it first: a released database read is
 //   migrated by the read.
@@ -1710,21 +1705,13 @@ async fn a_migrated_database_keeps_no_store_wide_position() {
     );
 }
 
-/// The released schema: migrations 0001 and 0002, as the released adapter
-/// applied them.
-fn released() -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(MIGRATOR.iter().take(2).cloned().collect()),
-        ..Migrator::DEFAULT
-    }
-}
+/// The oldest schema a store can be opened from: the one whose stamp first
+/// notes the store's format.
+const NOTED: u64 = crate::stamp::STAMPED_FROM;
 
-/// A database at `path` exactly as the released adapter left it: migrated
-/// to 0002, in WAL, holding `tasks` stream 1 with two events of correlation
-/// `0xC1`, committed in one append at commit position 1 (so the position's
-/// one row says 2, the next). The position is populated as the released
-/// adapter left it, so the migration dropping it drops real data.
-async fn released_database(path: &Path) -> Vec<EventPage> {
+/// A connection to a new database at `path` as an earlier release left it, at
+/// [`NOTED`], in WAL, with nothing in it.
+async fn earlier_release(path: &Path) -> SqliteConnection {
     let mut conn = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
@@ -1735,25 +1722,33 @@ async fn released_database(path: &Path) -> Vec<EventPage> {
         .execute(&mut conn)
         .await
         .unwrap();
-    released().run(&mut conn).await.unwrap();
+    crate::migrations::run_to(&mut conn, None, &MIGRATOR, NOTED)
+        .await
+        .unwrap();
+    conn
+}
+
+/// A database at `path` as an earlier release left it, holding `tasks` stream
+/// 1 with two events of correlation `0xC1`.
+async fn released_database(path: &Path) -> Vec<EventPage> {
+    let mut conn = earlier_release(path).await;
     let written = vec![correlated(0, 1, 0xC1), correlated(1, 2, 0xC1)];
     for (n, page) in [1u8, 2].into_iter().zip(&written) {
+        let (correlation_id, recorded_at) = crate::statements::meta_columns(page);
         sqlx::query(
-            "INSERT INTO events (domain, edition, root, sequence, command_id, page, position) \
-             VALUES ('tasks', '', ?, ?, ?, ?, 1)",
+            "INSERT INTO events (domain, edition, root, sequence, command_id, page, \
+             correlation_id, recorded_at, wire) VALUES ('tasks', '', ?, ?, ?, ?, ?, ?, 1)",
         )
         .bind(vec![1u8; 16])
         .bind(i64::try_from(page.plain_sequence()).unwrap())
         .bind(command(n).as_bytes().to_vec())
         .bind(page.encode_to_vec())
+        .bind(correlation_id)
+        .bind(recorded_at)
         .execute(&mut conn)
         .await
         .unwrap();
     }
-    sqlx::query("UPDATE commit_position SET next = 2")
-        .execute(&mut conn)
-        .await
-        .unwrap();
     conn.close().await.unwrap();
     written
 }
@@ -1787,13 +1782,12 @@ fn the_released_migrations_are_unchanged() {
     );
 }
 
-/// A database the released adapter made opens migrated, its events served
+/// A database that an earlier release left opens migrated, its events served
 /// by every port as if this adapter had written them: the pages back as
-/// written, found by time (the backfilled column), no
-/// handler positioned, the stream continuing at its own
-/// next sequence; and the released commit position gone, table and column.
+/// written, found by time, no handler positioned, the stream continuing at its
+/// own next sequence.
 #[tokio::test]
-async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_by_time() {
+async fn a_database_of_an_earlier_release_opens_migrated_and_reads_its_events_by_time() {
     let path = database();
     let written = released_database(&path).await;
     let s = stream(1);
@@ -1814,8 +1808,7 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
         "the stream continues at its own next sequence"
     );
     drop(store);
-    assert_no_store_wide_position(&schema(&path).await);
-    // Reopened, nothing is migrated or filled again, and all of it holds.
+    // Reopened, nothing is migrated again, and all of it holds.
     let store = open(&path).await.unwrap();
     assert_eq!(
         pages(&store, s).await,
@@ -1825,10 +1818,10 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
     drop(store);
 }
 
-/// A released database read is migrated by the read (the owner,
+/// A database of an earlier release, read, is migrated by the read (the owner,
 /// 2026-10-31: every open migrates), backed up first at its level.
 #[tokio::test]
-async fn a_database_read_at_the_released_schema_is_migrated_backed_up_first() {
+async fn a_database_of_an_earlier_release_is_migrated_by_a_read_backed_up_first() {
     let path = database();
     let written = released_database(&path).await;
     let store = open_existing(&path).await.unwrap().unwrap();
@@ -1842,8 +1835,12 @@ async fn a_database_read_at_the_released_schema_is_migrated_backed_up_first() {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    assert!(name.starts_with("state.db.pre-2-"), "{name}");
-    assert_eq!(versions(&raw_ledger(&backups[0]).await), [1, 2]);
+    assert!(
+        name.starts_with(&format!("state.db.pre-{NOTED}-")),
+        "{name}"
+    );
+    let kept = versions(&raw_ledger(&backups[0]).await);
+    assert_eq!(kept, (1..=NOTED).collect::<Vec<_>>());
 }
 
 // --------------------------------------------------------------- integrity
@@ -3346,24 +3343,14 @@ impl angzarr_ports::contract::OpenFixture for Opens {
         crate::migrations::build(self.migrator)
     }
 
-    /// At the released schema, 0001 and 0002, holding the content.
+    /// As an earlier release left it, holding the content.
     async fn older(&self) -> PathBuf {
         let path = self.places.next();
-        let mut conn = SqliteConnectOptions::new()
-            .filename(&path)
-            .create_if_missing(true)
-            .connect()
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA journal_mode = WAL")
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        released().run(&mut conn).await.unwrap();
+        let mut conn = earlier_release(&path).await;
         let (stream, pages) = angzarr_ports::contract::migration_content();
         for (n, page) in (1u8..).zip(&pages) {
             sqlx::query(
-                "INSERT INTO events (domain, edition, root, sequence, command_id, page, position) \
+                "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
                  VALUES (?, '', ?, ?, ?, ?, 1)",
             )
             .bind(stream.aggregate)
@@ -3782,7 +3769,7 @@ async fn a_ledger_is_read_at_a_path_migrating_nothing() {
             .await
             .unwrap()
             .unwrap();
-    assert_eq!(versions(&ledger), [1, 2]);
+    assert_eq!(versions(&ledger), (1..=NOTED).collect::<Vec<_>>());
     assert_eq!(raw_ledger(&path).await, ledger, "migrated by nothing");
     assert_eq!(
         backups_of(&path),
@@ -3858,7 +3845,7 @@ async fn every_file_the_store_touches_is_on_the_filesystem_the_host_gives() {
         ..Settings::default()
     };
     let ledger = ledger_at(&*fs, at, &plain).await.unwrap().unwrap();
-    assert_eq!(versions(&ledger), [1, 2]);
+    assert_eq!(versions(&ledger), (1..=NOTED).collect::<Vec<_>>());
     let store = SqliteStore::over(to_read(&*fs, at, &settings).await.unwrap().unwrap());
     let backups = backups_of(&on_disk);
     assert_eq!(backups.len(), 1, "one backup, beside the store");

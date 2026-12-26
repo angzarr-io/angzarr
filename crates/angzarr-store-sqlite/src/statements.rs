@@ -816,29 +816,6 @@ pub(crate) fn backfill_done(name: &str) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, sequence, page)` with no meta columns.
-pub(crate) fn unfilled() -> SelectStatement {
-    Query::select()
-        .columns(Events::KEY)
-        .columns([Events::Sequence, Events::Page])
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::RecordedAt).is_null())
-        .to_owned()
-}
-
-/// Fill the meta columns of the event at `sequence` of stream `key` from
-/// its `page`.
-pub(crate) fn fill(key: StoredKey, sequence: i64, page: &EventPage) -> UpdateStatement {
-    let (correlation_id, recorded_at) = meta_columns(page);
-    Query::update()
-        .table(Events::Table)
-        .value(Events::CorrelationId, correlation_id)
-        .value(Events::RecordedAt, recorded_at)
-        .cond_where(keyed::<Events>(key))
-        .cond_where(Expr::col(Events::Sequence).eq(sequence))
-        .to_owned()
-}
-
 /// Mark the backfill `name` done.
 pub(crate) fn backfill_ran(name: &str) -> UpdateStatement {
     Query::update()
@@ -848,66 +825,12 @@ pub(crate) fn backfill_ran(name: &str) -> UpdateStatement {
         .to_owned()
 }
 
-/// The backfill of the events' correlation and time columns.
-pub(crate) const EVENTS_META_BACKFILL: &str = "events-meta-columns";
-
-/// Rows `(domain, edition, root, sequence, page)`: every page, by stream
-/// and sequence.
-pub(crate) fn stored_pages() -> SelectStatement {
-    Query::select()
-        .columns(Events::KEY)
-        .columns([Events::Sequence, Events::Page])
-        .from(Events::Table)
-        .order_by_columns(ascending(Events::KEY))
-        .order_by(Events::Sequence, Order::Asc)
-        .to_owned()
-}
-
-/// Rows `(domain, edition, root, reactor, snapshot)`: every snapshot of
-/// `T`, by stream; no wire version, which a store being surveyed may have
-/// no column for.
-pub(crate) fn stored_snapshots<T: KeepsSnapshots>() -> SelectStatement {
-    snapshot_columns::<T>()
-}
-
-/// Mark every page as written by the wire package `wire`.
-pub(crate) fn stamp_pages(wire: i64) -> UpdateStatement {
-    Query::update()
-        .table(Events::Table)
-        .value(Events::Wire, wire)
-        .to_owned()
-}
-
-/// Mark every snapshot as written by the wire package `wire`.
-pub(crate) fn stamp_snapshots(wire: i64) -> UpdateStatement {
-    Query::update()
-        .table(Snapshots::Table)
-        .value(Snapshots::Wire, wire)
-        .to_owned()
-}
-
-/// Mark the page at `sequence` of the stream `key` as `wire`'s.
-pub(crate) fn stamp_page(wire: i64, key: StoredKey, sequence: i64) -> UpdateStatement {
-    stamp_pages(wire)
-        .cond_where(keyed::<Events>(key))
-        .cond_where(Expr::col(Events::Sequence).eq(sequence))
-        .to_owned()
-}
-
-/// Mark the snapshot of the stream `key` as `wire`'s.
-pub(crate) fn stamp_snapshot(wire: i64, key: StoredKey) -> UpdateStatement {
-    stamp_snapshots(wire)
-        .cond_where(keyed::<Snapshots>(key))
-        .to_owned()
-}
-
-/// The store's stamp: the oldest and newest wire packages its rows were
-/// written by.
-pub(crate) fn insert_stamp(oldest: i64, newest: i64) -> Result<InsertStatement, StoreError> {
+/// The stamp of a store that holds nothing: the wire package `current`.
+pub(crate) fn insert_stamp(current: i64) -> Result<InsertStatement, StoreError> {
     Ok(Query::insert()
         .into_table(WireStamp::Table)
         .columns([WireStamp::Id, WireStamp::Oldest, WireStamp::Newest])
-        .values([literal(1), oldest.into(), newest.into()])
+        .values([literal(1), current.into(), current.into()])
         .map_err(unavailable)?
         .to_owned())
 }
@@ -1033,7 +956,7 @@ pub(crate) fn ledger() -> SelectStatement {
 }
 
 /// The columns a page's metadata fills: its correlation id and instant.
-fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
+pub(crate) fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
     let meta = page.meta.as_ref();
     (
         meta.and_then(|m| m.correlation_id.as_ref())

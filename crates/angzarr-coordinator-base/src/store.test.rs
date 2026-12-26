@@ -243,7 +243,6 @@ fn import_rows() -> Vec<Row> {
 
 /// The migrations' and the wire's rows.
 fn migration_rows() -> Vec<Row> {
-    let stream = format!("account/{ROOT}");
     vec![
         row(
             StoreError::NewerThanBuild {
@@ -305,14 +304,10 @@ fn migration_rows() -> Vec<Row> {
             [("stamped", "2"), ("build", "1")],
         ),
         row(
-            StoreError::WireUnrecognised {
-                table: "events".to_string(),
-                stream: Box::new(cover()),
-                sequence: 4,
-            },
+            StoreError::WireUnrecognised,
             "angzarr-ports-store-wire-unrecognised",
             Code::DataLoss,
-            [("table", "events"), ("stream", &stream), ("sequence", "4")],
+            [],
         ),
         row(
             StoreError::WireUnknownVersion { wire: 9 },

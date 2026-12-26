@@ -141,7 +141,7 @@ pub use store::{
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};
-pub use wire::{Shape, WireStamp, WireVersion};
+pub use wire::{WireStamp, WireVersion};
 pub use write_lock::{LockHeld, WriteLockHook};
 
 /// The diagnostic crate every error here implements, as the ports use it.
