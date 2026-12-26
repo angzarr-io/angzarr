@@ -7,19 +7,27 @@ use std::sync::Arc;
 use angzarr_proto_transport_distributed::v1 as wire;
 
 use super::direct_tests::{
-    aggregate, message, notes, rings, Desk, OfDesk, Rule, World, POLICY, SHARED,
+    aggregate, message, notes, rings, Desk, Does, OfDesk, Rule, World, POLICY, SHARED,
 };
 use crate::angzarr_router::cpb;
-use crate::angzarr_router::error::{AngzarrReason, CodedError};
+use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use crate::angzarr_router::Deadline;
 use crate::toys::{cover, root, Elsewhere};
 use crate::v1::{CommandBook, Cover, ReferenceBook};
 use crate::Registry;
 
-/// The process that has the bank's streams: it fails each fact so.
+/// The process that has the bank's streams: it fails each message so.
 struct Failing(CodedError);
 
 impl wire::CommandHandlerCoordinatorService for Failing {
+    fn handle<'a>(
+        &'a self,
+        _: &'a CommandBook,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<wire::CommandResult, CodedError>> {
+        Box::pin(std::future::ready(Err(self.0.clone())))
+    }
+
     fn record<'a>(
         &'a self,
         _: &'a ReferenceBook,
@@ -29,7 +37,6 @@ impl wire::CommandHandlerCoordinatorService for Failing {
     }
 
     crate::toys::never_called! {
-        handle(CommandBook) -> wire::CommandResult,
         handle_sync(wire::HandleSyncRequest) -> wire::CommandSyncResult,
         record_sync(wire::RecordSyncRequest) -> wire::AcceptedSync,
     }
@@ -40,7 +47,7 @@ fn not_taken() -> CodedError {
 }
 
 /// Beside the order and the stock, which take the shared fact: "shelf", here,
-/// which does not; and "bank", elsewhere, which fails each fact with `bank`.
+/// which does not; and "bank", elsewhere, which fails each message with `bank`.
 fn registry(bank: CodedError) -> Registry {
     let mut registry = Registry::new();
     let shelf = OfDesk(Arc::<Desk>::default());
@@ -143,7 +150,7 @@ fn output(to: &str, payload: crate::Any, fact: bool) -> cpb::Output {
 #[tokio::test(start_paused = true)]
 async fn any_other_wrong_message_is_still_the_handlers_error() {
     let another = AngzarrReason::UnhandledHandlerError;
-    let rows: [Row; 5] = [
+    let rows: [Row; 6] = [
         (
             "a shared fact that names no aggregate",
             || vec![output("", message("any", "Ring", 1), true)],
@@ -152,9 +159,15 @@ async fn any_other_wrong_message_is_still_the_handlers_error() {
         ),
         (
             "a shared fact sent as a command",
-            || vec![output("shelf", message("any", "Ring", 1), false)],
+            || vec![output("bank", message("any", "Ring", 1), false)],
             not_taken(),
-            AngzarrReason::UnknownCommandType,
+            AngzarrReason::NoFactHandler,
+        ),
+        (
+            "a shared fact that its target lists and has no handler for",
+            || vec![output("stock", message("any", "Ring", 1), true)],
+            not_taken(),
+            AngzarrReason::NoFactHandler,
         ),
         (
             "a fact of another aggregate's, to one that has it nowhere",
@@ -185,6 +198,9 @@ async fn any_other_wrong_message_is_still_the_handlers_error() {
     for (what, answer, bank, reason) in rows {
         let rule = answering(false, answer).sending("test.bank.v1.Note");
         let world = World::over(registry(bank), 0, [rule]);
+        let missing = AngzarrReason::NoFactHandler.as_str_name();
+        let missing = Does::Fails(Code::Internal, missing);
+        world.desk.answers(&cover("stock", 5), [missing]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
         live.quiet().await;

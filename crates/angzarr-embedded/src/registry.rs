@@ -106,6 +106,8 @@ pub(crate) struct PolicyEntry {
     sources: Vec<String>,
     /// The full names of the commands and facts it may send.
     sends: Vec<String>,
+    /// Those of them that any aggregate may take.
+    shared_facts: Vec<String>,
     service: Arc<dyn PolicyService>,
     /// `COMPONENT_KIND_POLICY` or `COMPONENT_KIND_REACTOR`: what its dead
     /// letters name it.
@@ -146,11 +148,13 @@ impl PolicyEntry {
         })
     }
 
-    /// What its outputs are held to: its name, its `sends`.
+    /// What its outputs are held to: its name, its `sends`, and which of them
+    /// any aggregate may take.
     pub(crate) fn declared(&self) -> super::policy::Declared<'_> {
         super::policy::Declared {
             name: &self.name,
             sends: &self.sends,
+            shared_facts: &self.shared_facts,
         }
     }
 }
@@ -464,6 +468,7 @@ impl Registry {
             name: descriptor.name,
             sources: declared.input_aggregates,
             sends: declared.sends,
+            shared_facts: declared.shared_facts,
             service: Arc::new(policy),
             kind: ComponentKind::Policy,
         })
@@ -533,6 +538,7 @@ impl Registry {
             name,
             sources: declared.input_aggregates,
             sends: declared.sends,
+            shared_facts: declared.shared_facts,
             service: Arc::new(reacting),
             kind: ComponentKind::Reactor,
         })

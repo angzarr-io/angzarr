@@ -38,6 +38,7 @@ fn to_ledger_declared() -> Declared<'static> {
     Declared {
         name: "account-ledger",
         sends: crate::toys::sends!(ledger::Record),
+        shared_facts: &[],
     }
 }
 
@@ -358,6 +359,7 @@ fn a_compensation_is_named_apart_from_its_events_outputs() {
     let declared = super::Declared {
         name: "bookkeeping",
         sends: &sends,
+        shared_facts: &[],
     };
     let refused = sent.command_id();
     let registry = crate::toys::registry();
