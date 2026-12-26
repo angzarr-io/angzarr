@@ -4,7 +4,7 @@
 
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
-use angzarr_embedded::v1::Cover;
+use angzarr_embedded::v1::{Cover, RuntimeCondition};
 use angzarr_embedded::StoreError;
 
 use crate::tests::answer::{status, Answered};
@@ -191,7 +191,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             w.aggregate("order");
             w.business("order").sent("CreateOrder");
-            w.hosted().busy_timeout = std::time::Duration::from_millis(1);
+            w.hosted().refuses_busy = true;
             w.started();
             w.hosted().keep_busy();
             done()
@@ -337,13 +337,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 /// The projector `name` of `source` is about an event of order-1, and one of
 /// each of as many other orders as it handles at once, when the disk fills: so
 /// the event of order-2, recorded while there was room, has not been handed
-/// when it finds that it cannot save that it handled order-1's.
+/// when it finds that it cannot save that it handled order-1's. That is the
+/// first event it ends, and the others only once the condition is there.
 async fn handled_not_saved(w: &mut Coordinator, name: &str, source: &str) {
     // Declared before the App starts.
     w.business("order").sent("RecordOrderPlaced");
-    let open = Pace::hangs();
+    let order_1 = w.cover("order", "order-1");
+    let (first_ends, others_end) = (Pace::hangs(), Pace::hangs());
     let projector = run_inline(w, name, source);
-    projector.paced(None, open.clone());
+    projector.paced(Some(order_1.clone()), first_ends.clone());
+    projector.paced(None, others_end.clone());
     let projector = projector.clone();
     w.hosted().settles = false;
     let others = (1..INSTANCES).map(|n| format!("order-busy-{n}"));
@@ -361,18 +364,20 @@ async fn handled_not_saved(w: &mut Coordinator, name: &str, source: &str) {
     records_each(w, &[("order-2", "RecordOrderPlaced")]).await;
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
     w.started().store.refuse_writes(Some(full));
-    open.open();
+    first_ends.open();
     let conditions = w.started().conditions();
     until("the event cannot be saved as handled", || {
-        !conditions.readiness().conditions.is_empty()
+        conditions.holds(RuntimeCondition::Unwritable)
     });
-    assert_eq!(of_order(w, "order-1", &projector.projected).len(), 1);
-    assert_eq!(w.position(name, &w.cover("order", "order-1")), 0);
+    let projected = locked(&projector.projected).clone();
+    assert_eq!(projected, [(order_1.clone(), "OrderPlaced".to_string())]);
+    assert_eq!(w.position(name, &order_1), 0);
+    others_end.open();
 }
 
 /// The buy-in records `event`, its hold is refused and the callback's fact
-/// recorded; the process ends before the write that would save the event as
-/// handled lands: the third, after the event's and the fact's.
+/// recorded; the process ends at the write that would save the event as
+/// handled, which does not land: the third, after the event's and the fact's.
 async fn crashed_once_told(w: &mut Coordinator, event: &str) {
     let buy_in = w.cover("buy-in", BUY_IN);
     let book = w.command(&buy_in, &format!("Record{event}"));
@@ -380,7 +385,10 @@ async fn crashed_once_told(w: &mut Coordinator, event: &str) {
     w.hosted().halts_before_write(3);
     w.handle(book).await;
     until("the process ends", || w.hosted().halted());
+    let writes = w.started().store.writes();
     w.hosted().crash();
+    let handled = ("BuyInToWallet".to_string(), buy_in.clone(), 1);
+    assert_eq!(writes[2].positions, [handled]);
     assert_eq!(
         w.pages(&buy_in).len(),
         2,

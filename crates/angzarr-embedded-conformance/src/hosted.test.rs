@@ -27,10 +27,11 @@ use std::time::Duration;
 use angzarr_coordinator::{Exposure, Reach};
 use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::Backoff;
-use angzarr_embedded::{Answer, Input, OnRetryable, Sampled, Spawn, Time, Timestamp};
+use angzarr_embedded::{Answer, Input, OnRetryable, Sampled, Spawn, StoreError, Time, Timestamp};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -73,8 +74,9 @@ pub(crate) struct Hosted {
     /// Whether a call is followed by a wait until the handlers have done all
     /// that it led to: not where a Given has one hang or a store refuse.
     pub(crate) settles: bool,
-    /// How long the App's store waits for another writer's lock.
-    pub(crate) busy_timeout: Duration,
+    /// Whether the App's store refuses a write at once while another writer
+    /// has the file, in place of waiting for its turn.
+    pub(crate) refuses_busy: bool,
     file: PathBuf,
     _dir: TestDir,
 }
@@ -120,15 +122,19 @@ fn runtime(workers: usize) -> Runtime {
         .expect("a runtime")
 }
 
-/// The store on `file`, over connections of its own that wait `busy_timeout`
-/// for another writer.
-async fn store_on(file: &std::path::Path, busy_timeout: Duration) -> SqliteStore {
-    let settings = connect::Settings {
+/// The store on `file`, over connections of its own. If it `refuses_busy`, its
+/// connections say so to SQLite alone: `Settings::busy_timeout` is also how long
+/// an open and a call wait for a connection, which has nothing to do with
+/// another writer.
+async fn store_on(file: &std::path::Path, refuses_busy: bool) -> SqliteStore {
+    let mut settings = connect::Settings {
         connections: 2,
         readers: 1,
-        busy_timeout,
         ..connect::Settings::default()
     };
+    if refuses_busy {
+        settings.options = settings.options.pragma("busy_timeout", "0");
+    }
     let connections = connect::to_write(file, &settings).await;
     SqliteStore::over(connections.expect("the store's file opens"))
 }
@@ -157,8 +163,7 @@ impl Hosted {
         let dir = TestDir::new("angzarr-conformance-app");
         let file = dir.path().join("store.db");
         let outside = runtime(1);
-        let busy_timeout = connect::Settings::default().busy_timeout;
-        let seen = outside.block_on(store_on(&file, busy_timeout));
+        let seen = outside.block_on(store_on(&file, false));
         let clock = ManualClock::new();
         clock.set_ahead(NOW);
         // Something always sleeps on the clock, so a step moves it whether or
@@ -172,7 +177,7 @@ impl Hosted {
             busy: None,
             clock,
             settles: true,
-            busy_timeout,
+            refuses_busy: false,
             file,
             _dir: dir,
         }
@@ -219,12 +224,18 @@ impl Hosted {
         self.running().halted.load(Ordering::SeqCst)
     }
 
-    /// The App is stopped so just before the `nth` write from now lands.
+    /// The App is stopped so at the `nth` write from now, which does not land:
+    /// the task that makes it goes on until it next waits, so the store refuses
+    /// that write, and each one after it.
     pub(crate) fn halts_before_write(&mut self, nth: u32) {
         self.settles = false;
         let running = self.running();
         let halted = Arc::clone(&running.halted);
-        let halts = move |_: &SqliteStore| halted.store(true, Ordering::SeqCst);
+        let store = Arc::clone(&running.store);
+        let halts = move |_: &SqliteStore| {
+            halted.store(true, Ordering::SeqCst);
+            store.refuse_writes(Some(StoreError::unwritable(Cause::new("x-ended", []))));
+        };
         running.store.before_nth(At::Write, nth, halts);
     }
 
@@ -251,13 +262,25 @@ impl Hosted {
     /// The process ends with no stop: every task is dropped where it is, and
     /// every connection with it.
     pub(crate) fn crash(&mut self) {
-        let Some(running) = self.running.take() else {
-            return;
-        };
-        running.halted.store(true, Ordering::SeqCst);
-        running.runtime.shutdown_timeout(SAFETY_NET);
-        self.settles = true;
+        assert!(self.ends(), "the crash ends");
     }
+
+    /// Whether the run, if there is one, ended as at a [`Hosted::crash`].
+    fn ends(&mut self) -> bool {
+        self.settles = true;
+        self.running.take().is_none_or(|running| {
+            running.halted.store(true, Ordering::SeqCst);
+            ends(running.runtime)
+        })
+    }
+}
+
+/// Whether `runtime` ended, each thread of it: one that something blocks is
+/// left behind after [`SAFETY_NET`].
+fn ends(runtime: Runtime) -> bool {
+    let begun = std::time::Instant::now();
+    runtime.shutdown_timeout(SAFETY_NET);
+    begun.elapsed() < SAFETY_NET
 }
 
 /// A stop under way.
@@ -267,18 +290,23 @@ pub(crate) struct Stopping {
 }
 
 impl Stopping {
-    /// It has ended, and the process with it.
-    pub(crate) fn ended(self) {
+    /// Whether it ends with no more time passing on the clock, and what `then`
+    /// answers at that moment, before the process ends too, which would end
+    /// whatever the stop left running.
+    pub(crate) fn ended<T>(self, then: impl FnOnce() -> T) -> (bool, T) {
         let ended = async { tokio::time::timeout(SAFETY_NET, self.shutdown).await };
-        let ended = self.runtime.block_on(ended).expect("the stop ends");
-        ended.expect("the stop does not panic");
-        self.runtime.shutdown_timeout(SAFETY_NET);
+        let ended = self.runtime.block_on(ended);
+        let left = then();
+        assert!(ends(self.runtime), "the process ends");
+        let ended = ended.map(|ended| ended.expect("the stop does not panic"));
+        (ended.is_ok(), left)
     }
 }
 
 impl Drop for Hosted {
     fn drop(&mut self) {
-        self.crash();
+        // Its scenario is over: nothing is left to fail.
+        let _ended = self.ends();
     }
 }
 
@@ -379,7 +407,7 @@ impl Coordinator {
         let logged = self.logged.clone();
         let snapshots = self.snapshots.clone();
         let hosted = self.hosted();
-        let opened = runtime.block_on(store_on(&hosted.file, hosted.busy_timeout));
+        let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy));
         let store = Arc::new(FaultyStore::new(opened));
         let builder = App::builder(Arc::clone(&store), registry, Arc::clone(&hosted.clock))
             .on_retryable(retry)
