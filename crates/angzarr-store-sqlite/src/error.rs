@@ -317,6 +317,10 @@ impl Driven for sea_query::error::Error {}
 
 impl Driven for &str {}
 
+/// SQLite's result code for a statement that its schema does not allow: no such
+/// table or column, or one too many.
+pub(crate) const SQLITE_ERROR: u64 = 1;
+
 /// The class of SQLite's failure, by its extended result code (decision
 /// 14.164; angzarr-project's `health.md` §5, the reference adapter's
 /// table, after [rescode](https://www.sqlite.org/rescode.html)).

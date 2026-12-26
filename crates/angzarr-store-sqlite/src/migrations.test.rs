@@ -836,19 +836,25 @@ async fn a_refused_store_and_its_directory_stay_as_they_were() {
             }
             conn.close().await.unwrap();
             let before = directory_of(&path);
-            for refused in [
-                crate::test_database::open(&path).await.map(drop),
-                crate::test_database::open_existing(&path).await.map(drop),
-            ] {
-                let code = refused.as_ref().map_err(angzarr_ports::StoreError::code);
-                assert_eq!(code, Err(why), "{unfit}, {journal}, from {level}");
-                let after = directory_of(&path);
-                let names: Vec<_> = after.keys().collect();
-                assert!(
-                    after == before,
-                    "{unfit}, {journal}, from {level}: {names:?}"
-                );
-            }
+            let refused = crate::test_database::open(&path).await.map(drop);
+            let code = refused.as_ref().map_err(angzarr_ports::StoreError::code);
+            assert_eq!(code, Err(why), "{unfit}, {journal}, from {level}");
+            assert_eq!(names(&before), names(&directory_of(&path)), "{unfit}");
+            assert!(before == directory_of(&path), "{unfit}, {journal}, {level}");
+            let read = crate::test_database::open_existing(&path).await.map(drop);
+            assert_eq!(read, refused, "{unfit}, {journal}, from {level}");
+            // SQLite keeps an empty log beside a file in WAL that a connection
+            // which may not write it was the last to close.
+            let mut after = directory_of(&path);
+            after.retain(|name, _| !name.ends_with("-shm"));
+            after.retain(|name, log| !(name.ends_with("-wal") && log.is_empty()));
+            assert_eq!(names(&before), names(&after), "{unfit}, read");
+            assert!(before == after, "{unfit}, {journal}, {level}, read");
         }
     }
+}
+
+/// The names in a directory's `files`.
+fn names(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<&String> {
+    files.keys().collect()
 }

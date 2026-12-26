@@ -387,8 +387,8 @@ async fn a_store_whose_tables_were_changed_is_refused_and_left_as_it_was() {
         "DROP TABLE positions",
         "DROP INDEX events_by_time",
         "DROP TRIGGER events_wire_newest",
-        "DROP TRIGGER events_run_on; \
-         CREATE TRIGGER events_run_on BEFORE INSERT ON events BEGIN SELECT 1; END",
+        "DROP TRIGGER events_wire_newest; \
+         CREATE TRIGGER events_wire_newest AFTER INSERT ON events BEGIN SELECT 1; END",
         "DROP INDEX events_by_time; CREATE INDEX events_by_time ON events (recorded_at)",
     ];
     for change in changes {
