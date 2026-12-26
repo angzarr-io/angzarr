@@ -17,7 +17,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::{page_event, Deadline};
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest};
 use angzarr_embedded::{Answer, Failure, Handled, KernelError, Registry, Spawn};
-use angzarr_embedded::{PositionKey, PositionStore as _, StreamRef};
+use angzarr_embedded::{PositionKey, PositionStore as _, ReadStore as _, StreamRef};
 use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_store_sqlite::SqliteStore;
 
@@ -408,9 +408,13 @@ async fn writing(
 async fn a_write_that_has_begun_is_finished_though_its_caller_leaves() {
     let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
     let (app, call) = writing(&clock, &gate, crate::counted::current()).await;
+    // It has the one connection of a store in memory, so the write is not made
+    // before the caller has left.
+    let reads = app.store().begin_read().await.expect("a unit");
     call.abort();
     gate.let_go(usize::MAX);
     assert!(call.await.expect_err("dropped").is_cancelled());
+    drop(reads);
     // Once its place is free it has ended.
     app.door.until(|inside| inside.calls.is_empty()).await;
     assert_eq!(events(&app, &cover("order", 1)).await, 1);

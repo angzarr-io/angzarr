@@ -261,6 +261,30 @@ async fn a_call_whose_destructor_panics_is_a_crash_and_reaches_nobody() {
         assert!(now(left.as_mut()).await.is_none());
         assert_eq!(tasks.turn().await, 1, "it waits");
     }
+    assert_eq!(tasks.turn().await, 0, "ended");
+
+    // Left while its thread is in the logic, which the host's executor then drops.
+    let [entered, gone] = [(); 2].map(|()| Arc::new(std::sync::Barrier::new(2)));
+    let inside = [&entered, &gone].map(Arc::clone);
+    let blocks = move || async move {
+        let _panics = Panics;
+        std::future::poll_fn(|_| {
+            for met in &inside {
+                met.wait();
+            }
+            std::task::Poll::<Result<(), CodedError>>::Pending
+        })
+        .await
+    };
+    let mut left = Box::pin(watched(watch(), &stream, blocks));
+    assert!(now(left.as_mut()).await.is_none());
+    std::thread::scope(|threads| {
+        threads.spawn(|| crate::testing::block_on_ready(tasks.turn()));
+        entered.wait();
+        drop(left);
+        gone.wait();
+    });
+    assert_eq!(tasks.turn().await, 0, "ended, and its panic with it");
 }
 
 /// Why (ctxloom's StillHeld): an application that is answered may close what its

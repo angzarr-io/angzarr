@@ -102,18 +102,19 @@ async fn a_component_is_given_up_after_its_own_limit_or_the_applications() {
         (seconds(10), Some(seconds(5)), "given up", seconds(5)),
         (seconds(600), None, "accepted", seconds(600)),
     ] {
-        let clock = ManualClock::new();
-        let app = slow(&clock, &[("order", takes), ("payment", takes)])
-            .logic_within(Some(seconds(2)))
-            .component_within("payment", own);
-        let app = Arc::new(app.start().await.expect("the app starts"));
-        let order = sent(&app, &clock, "order");
-        clock.advance_ending(seconds(2));
-        assert_eq!(order.await, (seconds(2), "given up"));
-        let began = clock.elapsed();
-        let payment = sent(&app, &clock, "payment");
-        clock.advance_ending(passed);
-        assert_eq!(payment.await, (began + passed, how));
+        let cases = [("order", "given up", seconds(2)), ("payment", how, passed)];
+        // On a clock each: what one's call still sleeps would else be taken for
+        // the other's.
+        for (component, how, passed) in cases {
+            let clock = ManualClock::new();
+            let app = slow(&clock, &[("order", takes), ("payment", takes)])
+                .logic_within(Some(seconds(2)))
+                .component_within("payment", own);
+            let app = Arc::new(app.start().await.expect("the app starts"));
+            let answered = sent(&app, &clock, component);
+            clock.advance_ending(passed);
+            assert_eq!(answered.await, (passed, how), "{component}");
+        }
     }
 }
 

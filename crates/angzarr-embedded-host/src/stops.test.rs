@@ -2,6 +2,7 @@
 //! to, and how a stop ends whatever it meets: a projector at its work, a store
 //! being opened, an earlier stop that was given up half way.
 
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,6 +23,7 @@ use angzarr_embedded::{
 };
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_proto_transport_distributed::v1 as wire;
+use tokio::sync::{Notify, Semaphore};
 
 use super::door_tests::{
     applied, events, gated, goes_on, open, order, over, seconds, sent, turned, turned_away, Gate,
@@ -75,14 +77,26 @@ fn viewed(views: &[(&'static str, &Arc<Gate>)]) -> Registry {
 
 type AnsweredSync = Result<Answer<HandledSync>, Failure<std::convert::Infallible>>;
 
-/// `order`'s command `n` sent on a task of its own, naming `views` to wait for.
-fn waits<R>(app: &Arc<App<R>>, n: u8, views: &[&str]) -> tokio::task::JoinHandle<AnsweredSync>
+/// `order`'s command `n` sent, naming `views` to wait for.
+fn waiting<R>(
+    app: &Arc<App<R>>,
+    n: u8,
+    views: &[&str],
+) -> impl Future<Output = AnsweredSync> + Send + 'static
 where
     R: Stores<Key = ()> + 'static,
 {
     let app = Arc::clone(app);
     let views: Vec<String> = views.iter().map(|view| view.to_string()).collect();
-    tokio::spawn(async move { app.handle_sync(order(n), &views, &sampled(1)).await })
+    async move { app.handle_sync(order(n), &views, &sampled(1)).await }
+}
+
+/// [`waiting`], on a task of its own.
+fn waits<R>(app: &Arc<App<R>>, n: u8, views: &[&str]) -> tokio::task::JoinHandle<AnsweredSync>
+where
+    R: Stores<Key = ()> + 'static,
+{
+    tokio::spawn(waiting(app, n, views))
 }
 
 /// What `call` is answered, within the safety net.
@@ -138,9 +152,16 @@ async fn a_caller_whose_command_is_recorded_is_told_so_by_a_stop() {
             if again {
                 applied(app.handle(order(1), &sampled(1)).await);
             }
-            let call = waits(&app, 1, &["view", "audit"]);
+            let mut call = Box::pin(waiting(&app, 1, &["view", "audit"]));
+            if again {
+                // The store in memory answers at once, and no logic is asked: one
+                // turn has the call find its command recorded, and wait.
+                assert!(goes_on(&mut call).await);
+            }
+            let call = tokio::spawn(call);
             gate.came(1);
-            until_handled(app.store(), "audit").await;
+            // Answered once that projector's turn with the event is over.
+            accepted(told(waits(&app, 1, &["audit"])).await);
             let mut stop = Box::pin(app.shutdown(seconds(10)));
             assert!(goes_on(&mut stop).await);
             clock.advance(seconds(10));
@@ -303,9 +324,8 @@ async fn a_stop_ends_a_publish_and_the_caller_is_told_that_its_command_is_record
 }
 
 /// A broker that takes nothing until the test lets it.
-#[derive(Default)]
 struct Held {
-    open: tokio::sync::Notify,
+    open: Semaphore,
     taken: Mutex<Vec<u64>>,
 }
 
@@ -316,7 +336,7 @@ impl Publishes for Held {
         pages: &'a [EventPage],
     ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
         Box::pin(async {
-            self.open.notified().await;
+            self.open.acquire().await.expect("open").forget();
             let sequences = pages.iter().map(|page| page.plain_sequence());
             self.taken.lock().unwrap().extend(sequences);
             Ok(())
@@ -329,7 +349,11 @@ impl Publishes for Held {
 /// serves it as any call under way.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_caller_that_left_recorded_is_published_and_takes_nobodys_place() {
-    let (clock, broker) = (ManualClock::new(), Arc::<Held>::default());
+    let clock = ManualClock::new();
+    let broker = Arc::new(Held {
+        open: Semaphore::new(0),
+        taken: Mutex::default(),
+    });
     let registry = gated(&[("order", &open())]);
     let app = over(Arc::new(MemoryStore::new()), registry, &clock);
     let app = app
@@ -349,10 +373,8 @@ async fn what_a_caller_that_left_recorded_is_published_and_takes_nobodys_place()
     }
     let mut stop = Box::pin(app.shutdown(seconds(10)));
     assert!(goes_on(&mut stop).await);
-    broker.open.notify_one();
-    broker.open.notify_waiters();
+    broker.open.add_permits(2);
     applied(told(second).await);
-    broker.open.notify_one();
     stop.await;
     assert_eq!(*broker.taken.lock().unwrap(), [0, 0], "both");
     assert_eq!(clock.elapsed(), Duration::ZERO);
@@ -423,7 +445,7 @@ struct Opens(Arc<Opened>);
 
 #[derive(Default)]
 struct Opened {
-    may_open: tokio::sync::Notify,
+    may_open: Notify,
     asked: Mutex<usize>,
     store: Mutex<Option<std::sync::Weak<MemoryStore>>>,
 }
@@ -476,8 +498,9 @@ async fn a_stop_waits_for_no_store_that_is_being_opened() {
     assert!(late.is_none_or(|store| store.upgrade().is_none()), "let go");
 }
 
-/// A projector that waits for ever on something whose destructor panics.
-struct Bomb(Arc<Gate>);
+/// A projector that says it is asked, and waits for ever on something whose
+/// destructor panics.
+struct Bomb(Arc<Notify>);
 
 struct Panics;
 
@@ -501,7 +524,7 @@ impl ProjectorService for Bomb {
         _: &'a cpb::ProjectRequest,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        self.0.pass();
+        self.0.notify_one();
         Box::pin(async {
             let _panics = Panics;
             std::future::pending().await
@@ -511,14 +534,15 @@ impl ProjectorService for Bomb {
 
 /// Why: given up at its limit, such a call would take the handler's task with
 /// it: no letter, and nothing more handed. It is a crash of that call, tried
-/// again as any, and then its event's letter.
-#[tokio::test(flavor = "multi_thread")]
+/// again as any, and then its event's letter. On one thread: the test goes on
+/// only where the call waits, and is not being polled.
+#[tokio::test]
 async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
     let clock = ManualClock::new();
     let store = Arc::new(MemoryStore::new());
     let mut registry = gated(&[("order", &open())]);
-    let gate = open();
-    let bomb = Bomb(Arc::clone(&gate));
+    let asked = Arc::<Notify>::default();
+    let bomb = Bomb(Arc::clone(&asked));
     registry.handler_projector(&["order"], bomb).unwrap();
     let retry = OnRetryable {
         max_retries: 0,
@@ -527,7 +551,8 @@ async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
     let app = over(Arc::clone(&store), registry, &clock).on_retryable(retry);
     let app = Arc::new(app.start().await.expect("the app starts"));
     applied(app.handle(order(1), &sampled(1)).await);
-    gate.came(1);
+    let waits = tokio::time::timeout(SAFETY_NET, asked.notified()).await;
+    waits.expect("it is asked");
     clock.advance_ending(seconds(30));
     let quiet = tokio::time::timeout(SAFETY_NET, app.quiet()).await;
     quiet.expect("the event is given up");

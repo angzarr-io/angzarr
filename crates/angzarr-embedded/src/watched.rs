@@ -228,7 +228,9 @@ async fn ran<T>(
         polled.map(Some)
     })
     .await;
-    drop(work);
+    // Its last handle, where the caller left as it was polled: whoever left is
+    // told of nothing.
+    let _crashed = crashes(work);
     if let Some(answered) = answered {
         // Refused only when nobody waits.
         let _ = answer.send(answered);
