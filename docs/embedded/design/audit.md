@@ -1204,9 +1204,9 @@ arrival. The line is an alert, at error, for a bug or crash of an aggregate's
 handler (then under `angzarr_embedded::handler`), and for a handler's command,
 or a compensation, to a stream that is over. A fact that any aggregate may take
 and that its target does not is told of once, when its event is handled, by an
-alert in place of its line (C-2146). No line holds anything out of a payload, nor
-a name that a client chose and nothing here has; what is left out, and which
-arrivals leave no line, is in the module's header. A
+alert in place of its line (C-2146). An error stands in it with its code and its
+args as they are (ruling 93), but for a value out of the payload; which two args
+those are, and which arrivals leave no line, is in the module. A
 store write refused for contention (`StoreError::Conflict` on an append,
 `StoreError::PositionMoved` on a reader's mark,
 `StoreError::ReactorStateMoved` on a reactor's state: another process or call

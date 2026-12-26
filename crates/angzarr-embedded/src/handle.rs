@@ -788,7 +788,7 @@ impl Kernel {
         let sent = input.clone();
         let checked = check(input, self.registry().catalog()).map_err(KernelError::Malformed);
         checked.and_then(called).map_err(|error| {
-            log::not_admitted(&sent, &error, self.registry().catalog());
+            log::not_admitted(&sent, &error);
             Failure::Kernel(error)
         })
     }

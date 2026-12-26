@@ -667,16 +667,6 @@ impl Catalog {
         (self.aggregates.values()).any(|listed| listed.described().commands.contains_key(input))
     }
 
-    /// Whether `name`, a full name, is one of `aggregate`'s current types, or an
-    /// old one that its upcaster takes.
-    pub(crate) fn knows(&self, aggregate: &str, name: &str) -> bool {
-        let Some(listed) = self.aggregates.get(aggregate) else {
-            return false;
-        };
-        let old = || listed.shared.routes(aggregate).ok().flatten();
-        listed.described().current.contains(name) || old().is_some_and(|old| old.takes(name))
-    }
-
     /// The `(root)` field `aggregate`'s input type `input` (a full name)
     /// marks, as its descriptor lists it (decision 14.150): `None` when it
     /// marks none, or is no input the descriptor lists.

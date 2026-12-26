@@ -182,107 +182,99 @@ async fn an_outside_fact_that_is_refused_is_told_of_by_its_id() {
     assert_eq!(line.field(log::FACT_ID), Some(&*id));
 }
 
-/// What a client that puts something of its own where a name goes puts there.
-const CHOSEN: &str = "ann@example.com";
-
-/// Why (AGG-RECORD-002): a name that nothing here is called is whatever its
-/// sender wrote, and may be what a log must not hold. The reason says which name
-/// it was, and the sender has it.
+/// Why (ruling 93, AGG-RECORD-002): a name that nothing here has is what is wrong
+/// with the message. An operator who is not told it cannot tell a misspelt sender
+/// from a release that is missing.
 #[tokio::test]
-async fn a_name_that_nothing_here_is_called_is_not_logged() {
+async fn a_name_that_nothing_here_is_called_is_logged_as_it_came() {
     let world = World::of([]);
     let order = || cover("order", 1);
     let to = |cover: Cover| CommandBook::command(cover, message("order", "Do", 10));
     let mut edition = order();
-    edition.edition = Some(CHOSEN.to_string());
+    edition.edition = Some("draft".to_string());
     let mut aggregate = order();
-    aggregate.aggregate = CHOSEN.to_string();
+    aggregate.aggregate = "ordre".to_string();
     let mut typed = to(order());
     let payload = typed.page.as_mut().and_then(|page| page.payload.as_mut());
-    payload.unwrap().type_url = format!("type.googleapis.com/{CHOSEN}");
+    payload.unwrap().type_url = "type.googleapis.com/test.order.v9.Do".to_string();
     let logged = Logged::new();
     let _here = tracing::dispatcher::set_default(&logged.dispatch());
-    for book in [to(edition), to(aggregate), typed] {
+    let stream = crate::error::cover_text;
+    let sent = [
+        (to(edition.clone()), log::STREAM, stream(&edition)),
+        (to(aggregate.clone()), log::STREAM, stream(&aggregate)),
+        (typed, log::COMMAND_TYPE, "test.order.v9.Do".to_string()),
+    ];
+    for (book, field, name) in sent {
         world.sent(book).await.expect_err("refused");
+        let line = arrivals(&logged).pop().expect("a line");
+        assert_eq!(line.field(field), Some(&*name));
     }
-    let (names, when) = ([CHOSEN.to_string()], at(1));
+    let (names, when) = (["Nobody".to_string()], at(1));
     let waited = (world.kernel).handle_sync(&*world.store, to(order()), &names, &when);
     waited.await.expect_err("refused");
-    let lines = arrivals(&logged);
-    assert_eq!(lines.len(), 4, "{lines:?}");
-    for line in lines {
-        let held = line.fields.values().any(|value| value.contains("example"));
-        assert!(!held, "{line:?}");
-        assert!(line.field(log::REASON).is_some(), "says what is wrong");
-    }
+    let line = logged.of(log::COMMAND).pop().expect("a line");
+    let error = line.field(log::ERROR).expect("the error");
+    assert!(error.contains("handler=Nobody"), "{error}");
 }
 
-/// Why (AGG-RECORD-002): business logic names what it likes in its own error, a
-/// field of its message as readily as a count. angzarr's own are known by name.
+/// Why (ruling 93; diagnostics.md, sections 1 and 6): the log is where an operator
+/// reads another party's text word for word, and business logic's own args, for the
+/// answer to the caller may be shortened. Only a value out of the message's payload
+/// is not a log's to keep, by whatever way the error came.
 #[test]
-fn an_error_is_logged_with_what_angzarr_itself_says_in_it() {
+fn an_error_is_logged_as_it_is_but_for_a_payloads_value() {
     use coded_diagnostic::{Arg, Report};
     let nested = |report: Report| Arg::Nested(Box::new(report));
-    let own = || Report::new("LEDGER_MISMATCH").arg("stream", CHOSEN);
-    let undecoded = Report::new("angzarr-embedded-wire-unknown-enum")
-        .arg("message", "test.v1.Do")
-        .arg("field", "colour")
-        .arg("value", 7_i64);
-    let rows = [
-        (own(), "LEDGER_MISMATCH"),
+    let text = "disk I/O error: \"state.db\", line 1\nno space left on device";
+    let whole = [
+        Report::new("ANGZARR_REASON_STORE_UNAVAILABLE")
+            .arg("cause", "angzarr-store-sqlite-io")
+            .arg("cause.errno", "5")
+            .arg("cause.ext_err_txt", text),
+        // Its own args are business logic's to name, whatever they are called.
+        Report::new("LEDGER_MISMATCH")
+            .arg("key", "till-3")
+            .arg("value", 7_i64),
+        Report::new("angzarr-embedded-upcast").arg(
+            "error",
+            nested(Report::new("LEDGER_MISMATCH").arg("ext_err_txt", text)),
+        ),
+    ];
+    for error in whole {
+        assert_eq!(log::without_payload(&error).to_string(), error.to_string());
+    }
+    let wire = || crate::WireError::UnknownEnum {
+        message: "test.v1.Do",
+        field: "colour",
+        value: 7,
+    };
+    let undefined = "angzarr-embedded-wire-unknown-enum";
+    let left = [
         (
-            undecoded,
-            "angzarr-embedded-wire-unknown-enum message=test.v1.Do field=colour",
+            Report::of(&wire()),
+            format!("{undefined} message=test.v1.Do field=colour"),
         ),
         (
             Report::new("angzarr-embedded-invalid-payload")
-                .arg("stream", "order/1")
-                .arg("reason", nested(own())),
-            "angzarr-embedded-invalid-payload stream=order/1 reason=LEDGER_MISMATCH",
+                .arg("reason", nested(Report::of(&wire()))),
+            format!(
+                "angzarr-embedded-invalid-payload reason={undefined} \
+                 reason.message=test.v1.Do reason.field=colour"
+            ),
         ),
-        // As it comes from another process, flattened: the status is what
-        // angzarr says of the logic's error, but the logic may say one too.
+        // As it comes from another process, flattened.
         (
             Report::new("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR")
-                .arg("cause", "LEDGER_MISMATCH")
-                .arg("cause.status", CHOSEN),
-            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=LEDGER_MISMATCH",
-        ),
-        (
-            Report::new("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR")
-                .arg("cause", "LEDGER_MISMATCH")
-                .arg("cause.stream", CHOSEN)
-                .arg("cause.status", "ABORTED"),
-            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=LEDGER_MISMATCH cause.status=ABORTED",
-        ),
-        (
-            Report::new("ANGZARR_REASON_STORE_UNAVAILABLE")
-                .arg("cause", "angzarr-store-sqlite-io")
-                .arg("cause.errno", "5")
-                .arg("cause.ext_err_txt", CHOSEN),
-            "ANGZARR_REASON_STORE_UNAVAILABLE cause=angzarr-store-sqlite-io cause.errno=5",
+                .arg("cause", undefined)
+                .arg("cause.field", "colour")
+                .arg("cause.value", "7"),
+            format!("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause={undefined} cause.field=colour"),
         ),
     ];
-    for (error, logged) in rows {
-        assert_eq!(log::readable(&error).to_string(), logged);
+    for (error, logged) in left {
+        assert_eq!(log::without_payload(&error).to_string(), logged);
     }
-}
-
-/// Why (AGG-RECORD-002): what a key of the specification says in a log is decided
-/// arg by arg. One that is new shows up here before it does in a log.
-#[test]
-fn each_arg_of_the_specifications_keys_is_logged_or_is_known_to_be_left_out() {
-    let keys = (1..999).filter_map(|number| AngzarrReason::try_from(number).ok());
-    let args = keys.flat_map(|key| key.args().iter().copied());
-    let args: std::collections::BTreeSet<&str> = args.collect();
-    assert!(args.contains("stream"), "read");
-    let left: Vec<&str> = args.into_iter().filter(|arg| !log::is_told(arg)).collect();
-    // `ext_err_txt`, `handler` and `key` may hold a client's text; the others are
-    // of a descriptor, a configuration or an operator's call, never an arrival's.
-    let known = "address aggregate_package check component_name enum_name ext_err_txt \
-                 handler handler_kind id input_kind key name other_type package path \
-                 refused second suggested_name tables type_name value";
-    assert_eq!(left.join(" "), known);
 }
 
 /// What is wrong with a message, the edit that makes it so, why it is refused,
