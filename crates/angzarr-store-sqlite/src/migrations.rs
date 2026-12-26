@@ -19,6 +19,7 @@
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,8 +30,8 @@ use os::Mode;
 use prost_types::Timestamp;
 use sea_query::Iden;
 use sqlx::migrate::{Migrate, MigrateError, Migrator};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
-use sqlx::Connection;
+use sqlx::sqlite::{Sqlite, SqliteConnectOptions, SqliteConnection, SqlitePool};
+use sqlx::{Connection, Transaction};
 
 use crate::connect::{Backer, BackupTarget, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
@@ -158,6 +159,30 @@ pub(crate) fn backup_path(path: &Path, applied: u64, at: UnixTime) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// A backup's file, made by this process: removed as it is let go of, unless it
+/// is kept. So a call that is dropped on the way leaves none.
+pub(crate) struct Made {
+    fs: Arc<dyn Fs>,
+    dest: PathBuf,
+    kept: AtomicBool,
+}
+
+impl Made {
+    /// Whether it stays.
+    pub(crate) fn keep(&self, keep: bool) {
+        self.kept.store(keep, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        if !*self.kept.get_mut() {
+            // One that cannot be removed is left: what failed is told already.
+            let _ = self.fs.remove_file(&self.dest);
+        }
+    }
+}
+
 /// Copy the database `conn` reads to `dest`, as one moment of it, by
 /// `VACUUM INTO`, which runs on a read-only connection, the file made on
 /// `fs`, the host's filesystem ([`Backer::fs`] before a migration,
@@ -166,13 +191,17 @@ pub(crate) fn backup_path(path: &Path, applied: u64, at: UnixTime) -> PathBuf {
 /// backup at once and nothing is overwritten (`VACUUM INTO` writes into an
 /// empty file as into a new one); its owner's alone (0600, where the
 /// filesystem sets modes), since it holds every event of the store; then
-/// written where `fs` says it is on disk. A copy that fails removes the
-/// file it made.
+/// written where `fs` says it is on disk. A copy that fails, or whose caller
+/// does not keep it, removes the file it made ([`Made`]).
+///
+/// SQLite's thread ends a copy whose caller has left. The connection holds the
+/// file until then, in a hook that does nothing, so that it is removed only once
+/// nobody writes it: as the connection closes.
 pub(crate) async fn vacuum_into(
     conn: &mut SqliteConnection,
-    fs: &dyn Fs,
+    fs: &Arc<dyn Fs>,
     dest: &Path,
-) -> Result<(), StoreError> {
+) -> Result<Arc<Made>, StoreError> {
     match fs.open(dest, Open::CreateNew(Mode::from_bits(0o600))) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -182,25 +211,35 @@ pub(crate) async fn vacuum_into(
         }
         Err(error) => return Err(backup_uncreatable(dest, &error)),
     }
+    let made = Arc::new(Made {
+        fs: Arc::clone(fs),
+        dest: dest.to_path_buf(),
+        kept: AtomicBool::new(false),
+    });
     let real = fs.real_path(dest);
     let into = match real.as_ref().map(|real| real.to_str()) {
         Ok(Some(into)) => into,
         Ok(None) => {
-            let _ = fs.remove_file(dest);
             let error = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
             return Err(backup_uncreatable(dest, &error));
         }
-        Err(error) => {
-            let _ = fs.remove_file(dest);
-            return Err(backup_uncreatable(dest, error));
-        }
+        Err(error) => return Err(backup_uncreatable(dest, error)),
     };
-    if let Err(error) = sqlx::query("VACUUM INTO ?").bind(into).execute(conn).await {
-        // The file is this call's own, made above: nothing else is removed.
-        let _ = fs.remove_file(dest);
-        return Err(opening(error));
-    }
-    Ok(())
+    let held = Arc::clone(&made);
+    let mut handle = conn.lock_handle().await.map_err(opening)?;
+    handle.set_rollback_hook(move || {
+        let _held = &held;
+    });
+    drop(handle);
+    let copied = sqlx::query("VACUUM INTO ?")
+        .bind(into)
+        .execute(&mut *conn)
+        .await;
+    let mut handle = conn.lock_handle().await.map_err(opening)?;
+    handle.remove_rollback_hook();
+    drop(handle);
+    copied.map_err(opening)?;
+    Ok(made)
 }
 
 /// How a read-only connection to the database at `path` is made, from
@@ -259,11 +298,12 @@ pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
 /// unit's connection: the caller holds the write lock on another, with
 /// nothing written yet, so this reads the store as it was. Named by the
 /// backer's time, made on its filesystem; with no backer, none is
-/// taken and the migration goes on (the owner's ruling). Answers where it is.
-async fn back_up<'b>(
-    backing: Backing<'b>,
+/// taken and the migration goes on (the owner's ruling). Answers it, to be kept
+/// once the migration is to be committed.
+async fn back_up(
+    backing: Backing<'_>,
     applied: &[AppliedMigration],
-) -> Result<Option<(&'b dyn Fs, PathBuf)>, StoreError> {
+) -> Result<Option<Arc<Made>>, StoreError> {
     let level = applied.iter().map(|r| r.version).max().unwrap_or(0);
     let Some(backer) = backing.backer else {
         return Ok(None);
@@ -274,35 +314,41 @@ async fn back_up<'b>(
         .acquire(backing.reads)
         .await
         .map_err(unavailable)?;
-    vacuum_into(&mut conn, &*backer.fs, &dest).await?;
-    Ok(Some((&*backer.fs, dest)))
+    let made = vacuum_into(&mut conn, &backer.fs, &dest).await?;
+    Ok(Some(made))
 }
 
-/// The backup at `dest` removed, if the store that `conn` reads is still at the
+/// `backup` not kept, if the store that `conn` reads is still at the
 /// level that its ledger said `before`: the migrations it was made for were not
 /// committed, and it holds nothing that the store does not. It stays where the
 /// store has moved on, or cannot say.
-async fn unneeded(
-    conn: &mut SqliteConnection,
-    (fs, dest): (&dyn Fs, &Path),
-    before: &[AppliedMigration],
-) {
-    if ledger(conn).await.is_ok_and(|now| now == before) {
-        // One that cannot be removed is left: what failed is told already.
-        let _ = fs.remove_file(dest);
+async fn unneeded(conn: &mut SqliteConnection, backup: &Made, before: &[AppliedMigration]) {
+    let as_it_was = ledger(conn).await.is_ok_and(|now| now == before);
+    backup.keep(!as_it_was);
+}
+
+/// `tx` committed, and the `backup` before it kept from here: SQLite's thread
+/// ends a commit that was sent, whoever has left.
+async fn committed(
+    tx: Transaction<'_, Sqlite>,
+    backup: Option<&Arc<Made>>,
+) -> Result<(), StoreError> {
+    if let Some(backup) = backup {
+        backup.keep(true);
     }
+    tx.commit().await.map_err(unavailable)
 }
 
 /// `migrated`, on `conn`; where it failed, without the needless `backup`
 /// ([`unneeded`]).
 async fn backed_up<T>(
     conn: &mut SqliteConnection,
-    backup: Option<(&dyn Fs, PathBuf)>,
+    backup: Option<Arc<Made>>,
     before: &[AppliedMigration],
     migrated: Result<T, StoreError>,
 ) -> Result<T, StoreError> {
-    if let (Err(_), Some((fs, dest))) = (&migrated, &backup) {
-        unneeded(conn, (*fs, dest), before).await;
+    if let (Err(_), Some(backup)) = (&migrated, &backup) {
+        unneeded(conn, backup, before).await;
     }
     migrated
 }
@@ -333,8 +379,8 @@ async fn tried(
 /// planned by the port's `plan_run` (a refusal changes nothing), the store
 /// at `path` (none for one in memory) backed up first if anything is to be
 /// applied to what it holds (as `backing` says), and brought up
-/// ([`brought_up`]). A run that fails leaves no backup of a store that is as it
-/// was ([`unneeded`]). Answers the rows added.
+/// ([`brought_up`]). A run that fails, or is dropped before its commit, leaves no
+/// backup of a store that is as it was ([`unneeded`], [`Made`]). Answers the rows added.
 pub(crate) async fn run_to(
     conn: &mut SqliteConnection,
     backing: Option<Backing<'_>>,
@@ -361,7 +407,7 @@ pub(crate) async fn run_to(
     }
     let migrated = async {
         let after = brought_up(&mut tx, migrator, &planned, target).await?;
-        tx.commit().await.map_err(unavailable)?;
+        committed(tx, backup.as_ref()).await?;
         Ok(after)
     };
     let migrated = migrated.await;
@@ -447,7 +493,7 @@ pub(crate) async fn undo_to(
                 .await
                 .map_err(unavailable)?;
         }
-        tx.commit().await.map_err(unavailable)
+        committed(tx, backup.as_ref()).await
     };
     let undone = undone.await;
     backed_up(conn, backup, &before, undone).await?;
@@ -692,7 +738,9 @@ impl Backup for SqliteStore {
     type Target = BackupTarget;
 
     async fn backup(&self, target: &BackupTarget) -> Result<(), StoreError> {
-        vacuum_into(&mut *self.connection().await?, &*target.fs, &target.path).await
+        let made = vacuum_into(&mut *self.connection().await?, &target.fs, &target.path).await?;
+        made.keep(true);
+        Ok(())
     }
 }
 

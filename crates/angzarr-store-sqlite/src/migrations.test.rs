@@ -1,11 +1,18 @@
 //! The adapter's own parts of migrating: sqlx's ledger's time read back,
 //! a backup's name, and a backup that fails leaving nothing.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::{backup_path, installed_on, utc_stamp, vacuum_into};
+use super::{backup_path, installed_on, utc_stamp, vacuum_into, Made};
 use crate::test_database::{database, exists, write};
 use angzarr_ports::{StoreError, UnixTime};
+use file_system::Fs;
+
+/// A backup that was made, kept.
+fn kept(made: Arc<Made>) {
+    made.keep(true);
+}
 
 /// Why: the ledger's `installed_on` is SQLite's `CURRENT_TIMESTAMP`, UTC
 /// with a space for the `T`; it reads as that second, before the epoch
@@ -78,8 +85,9 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
         .connect()
         .await
         .unwrap();
-    let fs = Recording::over(std::sync::Arc::new(crate::test_database::real()));
-    let copied = vacuum_into(&mut conn, &fs, &dest).await;
+    let fs = Arc::new(Recording::over(Arc::new(crate::test_database::real())));
+    let on: Arc<dyn Fs> = fs.clone();
+    let copied = vacuum_into(&mut conn, &on, &dest).await.map(kept);
     conn.close().await.unwrap();
     assert!(copied.is_err(), "{copied:?}");
     assert!(!exists(&dest), "nothing left at the destination");
@@ -95,7 +103,7 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
 #[tokio::test]
 async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
     use sqlx::{ConnectOptions, Connection};
-    let rooted = file_system::Rooted::temp().unwrap();
+    let rooted: Arc<dyn Fs> = Arc::new(file_system::Rooted::temp().unwrap());
     let source = database();
     drop(crate::test_database::open(&source).await.unwrap());
     let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
@@ -105,10 +113,10 @@ async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
         .await
         .unwrap();
     let dest = std::path::Path::new("/backups-are-here.db");
-    let copied = vacuum_into(&mut conn, &rooted, dest).await;
+    let copied = vacuum_into(&mut conn, &rooted, dest).await.map(kept);
     conn.close().await.unwrap();
     assert_eq!(copied, Ok(()));
-    let real = file_system::Fs::real_path(&rooted, dest).unwrap();
+    let real = rooted.real_path(dest).unwrap();
     assert!(exists(&real), "made where the filesystem says: {real:?}");
     assert!(!exists(dest), "not at the caller's path on the real disk");
     assert_eq!(
@@ -122,7 +130,8 @@ async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
             &rooted,
             dest
         )
-        .await,
+        .await
+        .map(kept),
         Err(StoreError::BackupExists {
             target: dest.display().to_string()
         }),
@@ -931,15 +940,19 @@ async fn a_backup_of_a_store_that_has_moved_on_stays() {
     let mut conn = shipped_to(&path, 12).await;
     let before = super::ledger(&mut conn).await.unwrap();
     let dest = path.with_file_name("kept");
-    let fs = crate::test_database::real();
-    super::vacuum_into(&mut conn, &fs, &dest).await.unwrap();
+    let fs: Arc<dyn Fs> = Arc::new(crate::test_database::real());
+    let made = vacuum_into(&mut conn, &fs, &dest).await.unwrap();
     super::run_to(&mut conn, None, &crate::sqlite::MIGRATOR, 13)
         .await
         .unwrap();
-    super::unneeded(&mut conn, (&fs, &dest), &before).await;
+    super::unneeded(&mut conn, &made, &before).await;
+    drop(made);
     assert!(exists(&dest), "the only copy of level 12");
     let now = super::ledger(&mut conn).await.unwrap();
-    super::unneeded(&mut conn, (&fs, &dest), &now).await;
+    let dest = path.with_file_name("needless");
+    let made = vacuum_into(&mut conn, &fs, &dest).await.unwrap();
+    super::unneeded(&mut conn, &made, &now).await;
+    drop(made);
     assert!(!exists(&dest), "a copy of what the store still is");
     conn.close().await.unwrap();
 }
@@ -985,4 +998,87 @@ fn read_of(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>
 /// The names in a directory's `files`.
 fn names(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<&String> {
     files.keys().collect()
+}
+
+/// What an open that was dropped after `polls` polls of it left beside the store
+/// at `path`: the level that the store is at, and how many backups. `None` once it opened.
+async fn left_by_an_open_dropped_after(
+    path: &std::path::Path,
+    polls: usize,
+) -> Option<(u64, usize)> {
+    use sqlx::Connection;
+    use std::future::Future as _;
+    use std::task::Poll;
+    let settings = crate::test_database::settings();
+    let fs = Arc::downgrade(&settings.backer.as_ref().unwrap().fs);
+    let mut open = Box::pin(crate::connect::to_write(path, &settings));
+    let mut polled = 0;
+    let opened = std::future::poll_fn(|cx| {
+        polled += 1;
+        match open.as_mut().poll(cx) {
+            Poll::Ready(opened) => Poll::Ready(Some(opened)),
+            Poll::Pending if polled == polls => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    });
+    if let Some(opened) = opened.await {
+        opened.unwrap().close().await;
+        return None;
+    }
+    drop(open);
+    drop(settings);
+    // SQLite's threads end what they were sent, and hold the filesystem while
+    // a backup is theirs to remove.
+    let ended = async {
+        while fs.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    ended.expect("the copy is let go of");
+    // Under the lock: a commit that was sent has ended.
+    let mut conn = connected(path).await;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let ledger = super::ledger(&mut tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    conn.close().await.unwrap();
+    let left = directory_of(path);
+    let backups = left.keys().filter(|name| name.contains(".pre-12-"));
+    Some((ledger.last().unwrap().version, backups.count()))
+}
+
+/// A connection to the database at `path`.
+async fn connected(path: &std::path::Path) -> sqlx::SqliteConnection {
+    use sqlx::ConnectOptions;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    options.connect().await.unwrap()
+}
+
+/// Why (STORE-OPEN-002): a host that stops drops the open that is under way, and
+/// a platform that starts it again and again would fill the disk with a whole
+/// copy at each start. Dropped at each of its waits in turn, SQLite's thread in
+/// the middle of what it was sent: a store that is as it was has no copy beside
+/// it, and one whose migrations were committed has its one.
+#[tokio::test]
+async fn an_open_that_is_dropped_leaves_no_backup_that_nothing_needs() {
+    use sqlx::Connection;
+    let mut path = database();
+    shipped_to(&path, 12).await.close().await.unwrap();
+    let (mut as_it_was, mut migrated) = (0, 0);
+    for polls in 1.. {
+        match left_by_an_open_dropped_after(&path, polls).await {
+            None => break,
+            Some((12, backups)) => {
+                assert_eq!(backups, 0, "dropped after {polls} polls");
+                as_it_was += 1;
+            }
+            Some((level, backups)) => {
+                assert_eq!(backups, 1, "at {level}, dropped after {polls} polls");
+                migrated += 1;
+                path = database();
+                shipped_to(&path, 12).await.close().await.unwrap();
+            }
+        }
+    }
+    assert!(as_it_was > 0 && migrated > 0, "{as_it_was}, {migrated}");
 }
