@@ -407,6 +407,49 @@ fn a_rule_that_fails_is_named_with_its_event() {
     }
 }
 
+/// An upcaster that refuses a request of more than `most` events, as a transport
+/// does one over its size.
+struct TakesAtMost(usize);
+
+impl UpcasterService for TakesAtMost {
+    fn upcast<'a>(
+        &'a self,
+        request: &'a UpcastRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<UpcastResponse, CodedError>> {
+        let Some(upcast_request::Input::Pages(sent)) = &request.input else {
+            panic!("a stream's pages: {request:?}");
+        };
+        let sequences = sent.events.iter().map(EventPage::plain_sequence);
+        let answer = match sent.events.len() > self.0 {
+            true => Err(CodedError::new(Code::OutOfRange, "too-large", [])),
+            false => Ok(UpcastResponse {
+                pages: sequences.map(|at| upcasted(at, "A2")).collect(),
+            }),
+        };
+        Box::pin(std::future::ready(answer))
+    }
+}
+
+/// Why: a request refused for its size, or a rule that failed once, fails on no event
+/// that is asked about alone. To name one would send a person to an event that has
+/// nothing wrong with it.
+#[test]
+fn a_failure_that_comes_with_no_event_alone_names_none() {
+    let pages: Vec<EventPage> = (3..11).map(|sequence| page(sequence, "A1")).collect();
+    for most in [1, 3, 7] {
+        let port = TakesAtMost(most);
+        let routes = routes();
+        let upcast = upcast_pages(&port, &routes, "player", Cow::Borrowed(&pages));
+        let refused = Err(UpcastError::Failed {
+            at: None,
+            source: "test.A1".to_string(),
+            error: CodedError::new(Code::OutOfRange, "too-large", []),
+        });
+        assert_eq!(block_on(upcast), refused, "at most {most}");
+    }
+}
+
 /// The failure's own code and args: what a log shows and the catalog
 /// renders.
 #[test]
