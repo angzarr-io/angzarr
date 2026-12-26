@@ -2,9 +2,10 @@
 //! names, and to no other; one that does not take it is told of, and holds
 //! nothing up (C-2146; rulings 355c and 496).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use angzarr_proto_transport_distributed::v1 as wire;
+use angzarr_proto_transport_distributed::v1::{self as wire, CatchUpOutcome};
 
 use super::direct_tests::{
     aggregate, message, notes, rings, Desk, Does, OfDesk, Rule, World, POLICY, SHARED,
@@ -13,8 +14,11 @@ use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use crate::angzarr_router::Deadline;
 use crate::toys::{cover, root, Elsewhere};
-use crate::v1::{CommandBook, Cover, ReferenceBook};
-use crate::Registry;
+use crate::v1::{
+    component_descriptor, CommandBook, ComponentDescriptor, Cover, ReferenceBook,
+    UpcasterDescriptor,
+};
+use crate::{Any, Registry, Upcaster, UpcasterDescription};
 
 /// The process that has the bank's streams: it fails each message so.
 struct Failing(CodedError);
@@ -139,7 +143,7 @@ type Row = (
 );
 
 /// An output as a hand-written handler may answer it.
-fn output(to: &str, payload: crate::Any, fact: bool) -> cpb::Output {
+fn output(to: &str, payload: Any, fact: bool) -> cpb::Output {
     crate::outputs::output(to, root(5), payload, fact)
 }
 
@@ -228,4 +232,223 @@ async fn a_message_of_one_aggregate_goes_there_whatever_its_handler_names() {
     live.quiet().await;
     assert_eq!(world.recorded("stock", 7), [1]);
     assert_eq!(world.letters(), []);
+}
+
+// ------------------------------------------------------------ the upcaster
+
+/// The shelf's upcaster: the shared fact, which the shelf does not take itself,
+/// is its `kind` now.
+fn upcaster(kind: &'static str) -> Upcaster {
+    let to = message("shelf", kind, 0).type_url;
+    let made = move |old: &Any| {
+        Ok(Any {
+            type_url: to.clone(),
+            value: old.value.clone(),
+        })
+    };
+    let now = format!("test.shelf.v1.{kind}");
+    Upcaster::new("shelf", "shelf").on_event(SHARED, &now, made)
+}
+
+/// The shelf's upcaster in a process of its own, away while it is said to be.
+struct Sidecar {
+    away: Arc<AtomicBool>,
+    upcaster: Upcaster,
+}
+
+impl cpb::UpcasterService for Sidecar {
+    fn upcast<'a>(
+        &'a self,
+        request: &'a cpb::UpcastRequest,
+        within: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::UpcastResponse, CodedError>> {
+        if self.away.load(Ordering::SeqCst) {
+            let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
+            let away = CodedError::retryable_bug(unavailable, "test-away", []);
+            return Box::pin(std::future::ready(Err(away)));
+        }
+        self.upcaster.upcast(request, within)
+    }
+}
+
+/// [`registry`], the shelf's upcaster a sidecar that makes `kind` of the shared
+/// fact: with what describes it, and whether it is away.
+fn beside_a_sidecar(kind: &'static str) -> (Registry, UpcasterDescription, Arc<AtomicBool>) {
+    let away = Arc::<AtomicBool>::default();
+    let sidecar = Sidecar {
+        away: Arc::clone(&away),
+        upcaster: upcaster(kind),
+    };
+    let mut registry = registry(not_taken());
+    let described = registry.upcast_sidecar("shelf", "shelf-upcaster", sidecar);
+    (registry, described.expect("registered"), away)
+}
+
+/// What the sidecar of `kind` answers when it is asked to describe itself.
+fn description(kind: &'static str) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: "shelf".to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::Upcaster(UpcasterDescriptor {
+            component: "shelf".to_string(),
+            rules: upcaster(kind).rules(),
+        })),
+    }
+}
+
+/// The lines that tell of facts.
+fn told(logged: &crate::testing::Logged, level: tracing::Level) -> usize {
+    let lines = logged.of(crate::log::FACT).into_iter();
+    lines.filter(|line| line.level == level).count()
+}
+
+/// A shared fact for the shelf, and one for the stock.
+fn shelf_and_stock() -> Vec<cpb::Output> {
+    vec![rings("shelf", 5, 1), rings("stock", 7, 2)]
+}
+
+/// Why (C-2146; upcasting.md, section 3): a sender that still sends the old
+/// version of a fact is served by the aggregate's upcaster, as a client that does
+/// is. Passed over, its facts would be lost for good. A type that is no fact of
+/// the aggregate's after upcasting either is one that it does not take.
+#[tokio::test(start_paused = true)]
+async fn a_shared_fact_that_its_aggregate_takes_upcast_is_recorded() {
+    // `Do` is a command of the shelf's.
+    for (kind, recorded, alerts) in [("Note", vec![1], 0), ("Do", vec![], 1)] {
+        for reactor in [false, true] {
+            let mut registry = registry(not_taken());
+            let added = registry.upcast_with("shelf", upcaster(kind));
+            added.expect("registered");
+            let world = World::over(registry, 0, [answering(reactor, shelf_and_stock)]);
+            let live = world.started().await;
+            let logged = crate::testing::Logged::new();
+            let _here = tracing::dispatcher::set_default(&logged.dispatch());
+            world.records("order", 1, 10).await;
+            live.quiet().await;
+            assert_eq!(world.recorded("shelf", 5), recorded, "{kind}");
+            assert_eq!(world.recorded("stock", 7), [2], "{kind}");
+            assert_eq!(told(&logged, tracing::Level::ERROR), alerts, "{kind}");
+            assert_eq!(world.letters(), [], "{kind}");
+            assert_eq!(world.stands_at(1), 1, "{kind}");
+        }
+    }
+}
+
+/// Why (C-2146, C-1112): an upcaster that has not described itself yet, or that
+/// cannot be reached, does not say what its aggregate takes. A fact that is
+/// passed over meanwhile is lost for good, so it is waited for, with no letter
+/// and no alert that says it is lost; the rest of the answer is sent.
+#[tokio::test(start_paused = true)]
+async fn a_shared_fact_waits_for_the_upcaster_of_its_aggregate() {
+    for (kind, recorded, alerts) in [("Note", vec![1], 0), ("Do", vec![], 1)] {
+        // Only its rules, once known, say that an undescribed one's aggregate
+        // does not take the fact; one that is away and known is not asked.
+        let (registry, described, _) = beside_a_sidecar(kind);
+        let world = World::over(registry, 0, [answering(false, shelf_and_stock)]);
+        let live = world.started().await;
+        let logged = crate::testing::Logged::new();
+        let _here = tracing::dispatcher::set_default(&logged.dispatch());
+        world.records("order", 1, 10).await;
+        waits(&world, &logged).await;
+        described.replace(description(kind)).expect("described");
+        live.quiet().await;
+        assert_eq!(world.recorded("shelf", 5), recorded, "{kind}");
+        assert_eq!(told(&logged, tracing::Level::ERROR), alerts, "{kind}");
+        assert_eq!(world.stands_at(1), 1, "{kind}");
+    }
+
+    let (registry, described, away) = beside_a_sidecar("Note");
+    described.replace(description("Note")).expect("described");
+    away.store(true, Ordering::SeqCst);
+    let world = World::over(registry, 0, [answering(false, shelf_and_stock)]);
+    let live = world.started().await;
+    let logged = crate::testing::Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    world.records("order", 1, 10).await;
+    waits(&world, &logged).await;
+    away.store(false, Ordering::SeqCst);
+    live.quiet().await;
+    assert_eq!(world.recorded("shelf", 5), [1]);
+    assert_eq!(told(&logged, tracing::Level::ERROR), 0);
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// The first order's event is held for the shelf's upcaster: the stock has its
+/// fact, and nobody is told that the shelf's is lost.
+async fn waits(world: &World, logged: &crate::testing::Logged) {
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
+    assert_eq!(world.recorded("shelf", 5), []);
+    assert_eq!(world.recorded("stock", 7), [2]);
+    assert_eq!(told(logged, tracing::Level::ERROR), 0);
+    assert_eq!(world.letters(), []);
+    assert_eq!(world.stands_at(1), 0);
+}
+
+// --------------------------------------------------------------- the alert
+
+/// Why (C-2146, ruling 496): nothing else is kept of a fact that nobody took, so
+/// a person needs from this one line who sent it, for which event, and its id. It
+/// comes once for one fact: while another message of the answer keeps the event
+/// from being handled, the event is handed again and again, and a line each time
+/// would read as many facts lost.
+#[tokio::test(start_paused = true)]
+async fn a_fact_that_nobody_took_is_told_of_once_with_who_sent_it_and_why() {
+    for (reactor, to) in [false, true]
+        .into_iter()
+        .flat_map(|reactor| ["shelf", "bank", "nowhere"].map(|to| (reactor, to)))
+    {
+        let answer: fn() -> Vec<cpb::Output> = match to {
+            "shelf" => || vec![rings("shelf", 5, 1), rings("stock", 7, 2)],
+            "bank" => || vec![rings("bank", 5, 1), rings("stock", 7, 2)],
+            _ => || vec![rings("nowhere", 5, 1), rings("stock", 7, 2)],
+        };
+        let world = World::over(registry(not_taken()), 0, [answering(reactor, answer)]);
+        world.desk.answers(&cover("stock", 7), [Does::Away; 99]);
+        let live = world.started().await;
+        let logged = crate::testing::Logged::new();
+        let _here = tracing::dispatcher::set_default(&logged.dispatch());
+        world.records("order", 1, 10).await;
+        for value in [11, 12, 13] {
+            world.records("order", 1, value).await;
+            world.caught_up(1).await;
+        }
+        let handed = world.asked(POLICY).iter().filter(|at| **at == 10).count();
+        assert!(handed > 1, "{to}: handed again: {handed}");
+        world.desk.answers(&cover("stock", 7), []);
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp, "{to}");
+        live.quiet().await;
+
+        assert_eq!(world.recorded("stock", 7), [2], "{to}");
+        assert_eq!(world.stands_at(1), 4, "{to}");
+        // The stock's fact is told of too, each time it fails.
+        let stream = crate::error::cover_text(&cover(to, 5));
+        let mut lines = logged.of(crate::log::FACT);
+        lines.retain(|line| line.field(crate::log::STREAM) == Some(&*stream));
+        let [alert] = &lines[..] else {
+            panic!("{to}: one line for the one fact: {lines:?}");
+        };
+        assert_eq!(alert.level, tracing::Level::ERROR, "{to}");
+        assert_eq!(alert.field(crate::log::SUBSCRIPTION), Some(POLICY), "{to}");
+        let event = format!("{}#0", crate::error::cover_text(&cover("order", 1)));
+        assert_eq!(alert.field("event"), Some(&*event), "{to}");
+        let id = id_of(to);
+        assert_eq!(alert.field(crate::log::FACT_ID), Some(&*id), "{to}");
+    }
+}
+
+/// The id of the shared fact that [`POLICY`] sends for the first event of order
+/// 1 to the stream 5 of `to`.
+fn id_of(to: &str) -> String {
+    let cause = crate::v1::EventRef {
+        stream: Some(cover("order", 1)),
+        sequence: Some(crate::v1::Sequence::at(0)),
+    };
+    let placed = angzarr_proto::ids::Placed {
+        aggregate: to,
+        root: &root(5),
+        type_name: SHARED,
+        place: 0,
+    };
+    let id = angzarr_proto::ids::reaction_id(&cause, POLICY, placed);
+    id.expect("an id").to_string()
 }
