@@ -20,7 +20,7 @@
 //!   on from its position with its next event, or when an operator asks for it.
 //!   [`Kernel::resume_suspension`] is it as an operator's request names it.
 
-use angzarr_ports::{Store, StoreError, StreamRef, Suspension};
+use angzarr_ports::{RuntimeStore as _, Store, StoreError, StreamRef, Suspension};
 
 use angzarr_coordinator_base::{DiagnosticToWire as _, Refusal as _};
 use angzarr_proto::v1::{reason_args as args, AngzarrReason, Cover};

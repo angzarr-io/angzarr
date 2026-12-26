@@ -64,7 +64,7 @@ impl SnapshotStore for RcStore {
 }
 
 impl angzarr_ports::Store for RcStore {
-    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
         self.0.runtime_store()
     }
 }

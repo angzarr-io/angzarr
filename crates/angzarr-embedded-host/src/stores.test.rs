@@ -204,7 +204,7 @@ impl SnapshotStore for Closable {
 }
 
 impl angzarr_ports::Store for Closable {
-    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
         self.store.runtime_store()
     }
 }

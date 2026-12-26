@@ -120,6 +120,8 @@ struct Kept {
     /// [`Bug::CountsFailures`] counts.
     failures: Arc<Mutex<Vec<String>>>,
     signal: CommitSignal,
+    /// The store whose suspensions [`Bug::OffersAnothers`] offers.
+    another: Option<Arc<Kept>>,
     bug: Bug,
 }
 
@@ -129,6 +131,7 @@ fn kept(bug: Bug) -> Kept {
         suspensions: Arc::new(Mutex::new(Vec::new())),
         failures: Arc::new(Mutex::new(Vec::new())),
         signal: CommitSignal::new(),
+        another: (bug == Bug::OffersAnothers).then(|| Arc::new(kept(Bug::Honest))),
         bug,
     }
 }
@@ -403,11 +406,8 @@ impl EventStore for Kept {
 }
 
 impl angzarr_ports::Store for Kept {
-    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
-        match self.is(Bug::OffersAnothers) {
-            true => &self.events,
-            false => self,
-        }
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
+        self.another.as_deref().unwrap_or(self)
     }
 }
 

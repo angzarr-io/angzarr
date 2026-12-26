@@ -471,7 +471,7 @@ impl<S: EventStore> FaultyStore<S> {
 
 /// The runtime state is the store's underneath, never faulted.
 impl<S: crate::Store> crate::Store for FaultyStore<S> {
-    fn runtime_store(&self) -> &dyn crate::DynRuntimeStore {
+    fn runtime_store(&self) -> &impl crate::RuntimeStore {
         self.inner.runtime_store()
     }
 }

@@ -479,11 +479,11 @@ pub trait PositionStore: MaybeSend + MaybeSync {
 pub trait Store: EventStore + SnapshotStore + PositionStore {
     /// The operational state it keeps: its own, or for a store over another
     /// that of the one underneath (`runtime_store_contract!` holds it to).
-    fn runtime_store(&self) -> &dyn crate::DynRuntimeStore;
+    fn runtime_store(&self) -> &impl crate::RuntimeStore;
 }
 
 impl<T: Store + ?Sized> Store for Arc<T> {
-    fn runtime_store(&self) -> &dyn crate::DynRuntimeStore {
+    fn runtime_store(&self) -> &impl crate::RuntimeStore {
         (**self).runtime_store()
     }
 }

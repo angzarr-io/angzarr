@@ -334,7 +334,7 @@ impl SnapshotStore for Faulted {
 }
 
 impl angzarr_ports::Store for Faulted {
-    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
         self.inner.runtime_store()
     }
 }

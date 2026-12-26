@@ -34,8 +34,7 @@
 //!   `wasm32`, where a browser backend's futures need not be. **A native
 //!   backend whose futures are not `Send` is not supported.**
 //! - **dyn.** [`dyn_store`] boxes a port only where a caller holds it as a
-//!   trait object: [`DynReadUntilTime`], [`DynLetterReads`]
-//!   and [`DynRuntimeStore`].
+//!   trait object: [`DynReadUntilTime`].
 //! - **Shared handles.** `Arc<T>` forwards each port a coordinator or a
 //!   host sharing one store holds through one (the base ports,
 //!   [`ListStreams`], [`Processed`], [`ReadUntilTime`], [`Watch`], [`CommitNotify`],
@@ -123,7 +122,7 @@ pub mod faulty;
 #[cfg(feature = "memory")]
 pub mod memory;
 
-pub use dyn_store::{BoxFuture, DynReadUntilTime, DynRuntimeStore};
+pub use dyn_store::{BoxFuture, DynReadUntilTime};
 pub use error::{store_error_samples, Arg, Cause, Recovery, StoreError, Unavailability};
 pub use message::{Codec, CodecError, Message, Typed};
 pub use migrate::{

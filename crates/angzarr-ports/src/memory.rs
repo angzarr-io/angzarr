@@ -708,7 +708,7 @@ impl EventStore for MemoryStore {
 }
 
 impl crate::Store for MemoryStore {
-    fn runtime_store(&self) -> &dyn crate::DynRuntimeStore {
+    fn runtime_store(&self) -> &impl crate::RuntimeStore {
         self
     }
 }

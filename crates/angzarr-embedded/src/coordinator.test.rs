@@ -242,7 +242,7 @@ mod dedup {
     }
 
     impl angzarr_ports::Store for CommitLandsAfterFirstRead {
-        fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
             self.store.runtime_store()
         }
     }
@@ -2126,7 +2126,7 @@ mod rules_version {
     }
 
     impl angzarr_ports::Store for CountsSnapshotReads {
-        fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
             self.store.runtime_store()
         }
     }

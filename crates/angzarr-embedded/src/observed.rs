@@ -226,7 +226,7 @@ impl<S: angzarr_ports::Purge> angzarr_ports::Purge for Observed<S> {
 }
 
 impl<S: angzarr_ports::Store> angzarr_ports::Store for Observed<S> {
-    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
         self.store.runtime_store()
     }
 }

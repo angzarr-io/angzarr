@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
-    CommitNotify, CommitWait, DynRuntimeStore, EventStore, Follower, Head, ListStreams,
-    PositionKey, PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore,
-    Uuid, Write, WriteLockHook, Written,
+    CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey, PositionStore,
+    Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore, Uuid, Write, WriteLockHook,
+    Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -432,7 +432,7 @@ impl EventStore for Yielding {
 }
 
 impl angzarr_embedded::Store for Yielding {
-    fn runtime_store(&self) -> &dyn DynRuntimeStore {
+    fn runtime_store(&self) -> &impl angzarr_embedded::angzarr_ports::RuntimeStore {
         self.store.runtime_store()
     }
 }

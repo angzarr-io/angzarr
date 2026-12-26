@@ -1199,7 +1199,7 @@ impl SnapshotStore for Broken {
 }
 
 impl angzarr_ports::Store for Broken {
-    fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
         self.inner.runtime_store()
     }
 }
@@ -3241,7 +3241,7 @@ mod migrations {
     }
 
     impl angzarr_ports::Store for SimStore {
-        fn runtime_store(&self) -> &dyn angzarr_ports::DynRuntimeStore {
+        fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
             self.data.runtime_store()
         }
     }
