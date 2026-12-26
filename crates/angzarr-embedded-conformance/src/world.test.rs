@@ -1158,6 +1158,9 @@ impl Coordinator {
     /// apart.
     pub(crate) async fn handle_sync(&mut self, input: impl Into<Input>, projectors: &[String]) {
         let input = input.into();
+        if self.hosted.is_some() {
+            return self.synced_on_app(input, projectors);
+        }
         let mut registry = self.registry();
         if !self.configured.registered && !self.caught.inline {
             self.register_projectors(&mut registry);

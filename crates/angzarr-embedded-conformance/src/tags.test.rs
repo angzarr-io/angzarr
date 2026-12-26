@@ -222,6 +222,12 @@ const PENDING_ENTRIES: Tag = Tag {
     why: "not built: the kernel keeps no projector's entry, so there is no lookup, no entry to make again and no alias",
 };
 
+/// A handler that handles one stream at a time.
+const UNBOUND_ONE_STREAM: Tag = Tag {
+    name: "unbound_one_stream",
+    why: "no host says how many streams a handler handles at once: each handles eight (angzarr-embedded's event_handlers.rs)",
+};
+
 /// A synchronous call's wait for a handler that is not a projector.
 const PENDING_SYNC_HANDLERS: Tag = Tag {
     name: "pending_sync_handlers",
@@ -609,14 +615,18 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1220", PENDING_END),
     // sync_modes.feature
     ("C-1474#2", PENDING_BROKER_FEED),
-    ("C-1522", PENDING_SYNC_HANDLERS),
-    ("C-0808", PENDING_SYNC_HANDLERS),
+    ("C-1522#1", UNBOUND_ONE_STREAM),
+    ("C-1522#2", PARKED),
     ("C-0811#3", PENDING_SYNC_HANDLERS),
     ("C-0811#4", PENDING_SYNC_HANDLERS),
-    ("C-1534", PENDING_SYNC_HANDLERS),
+    ("C-1534#1", PENDING_SYNC_HANDLERS),
+    ("C-1534#2", PENDING_SYNC_HANDLERS),
+    ("C-1534#3", PENDING_SYNC_HANDLERS),
+    ("C-1534#4", PENDING_SYNC_HANDLERS),
+    ("C-1534#5", PENDING_SYNC_HANDLERS),
+    ("C-1534#6", PENDING_ENTRIES),
     ("C-1535", PENDING_SYNC_HANDLERS),
     ("C-0677", PENDING_SYNC_HANDLERS),
-    ("C-1458#1", PENDING_SYNC_HANDLERS),
     ("C-1458#2", PARKED),
     ("C-1536", PENDING_SYNC_HANDLERS),
     ("C-1537", PENDING_END),

@@ -56,13 +56,13 @@ use crate::tests::world::Coordinator;
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
     "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
-    "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965", "C-1120", "C-1124",
-    "C-1125", "C-1185", "C-1188", "C-1189", "C-1190", "C-1191", "C-1193", "C-1199", "C-1210",
-    "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1503", "C-1504", "C-1530", "C-1531",
-    "C-1538", "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805",
-    "C-1806", "C-1807", "C-1810", "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104",
-    "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123",
-    "C-2251", "C-2264", "C-2268", "C-2269", "C-2294", "C-2306", "C-2307", "C-2308",
+    "C-0808", "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965", "C-1120",
+    "C-1124", "C-1125", "C-1185", "C-1188", "C-1189", "C-1190", "C-1191", "C-1193", "C-1199",
+    "C-1210", "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1503", "C-1504", "C-1530",
+    "C-1531", "C-1538", "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804",
+    "C-1805", "C-1806", "C-1807", "C-1810", "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1",
+    "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120",
+    "C-2123", "C-2251", "C-2264", "C-2268", "C-2269", "C-2294", "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -857,6 +857,31 @@ impl Coordinator {
         let answer = running.block_on("the call", logged.during(call));
         self.handled.push((input, answer));
         self.settled();
+    }
+
+    /// `input` sent to the App through HandleSync or RecordSync naming
+    /// `projectors`, and kept with its answer, its results apart.
+    pub(crate) fn synced_on_app(&mut self, input: Input, projectors: &[String]) {
+        let logged = self.logged.clone();
+        let running = self.started();
+        let app = &running.app;
+        let call = async {
+            match input.clone() {
+                Input::Command(book) => app.handle_sync(book, projectors).await,
+                Input::Fact(book) => {
+                    (app.record_sync(book, projectors).await).map(Answer::Accepted)
+                }
+            }
+        };
+        let answer = match running.block_on("the call", logged.during(call)) {
+            Ok(Answer::Accepted(synced)) => {
+                self.results = synced.results;
+                Ok(Answer::Accepted(synced.handled))
+            }
+            Ok(Answer::Refused(refused)) => Ok(Answer::Refused(refused)),
+            Err(failure) => Err(failure),
+        };
+        self.handled.push((input, answer));
     }
 
     /// Every handler has done what it was told of, unless one hangs or is

@@ -19,6 +19,7 @@ use angzarr_embedded::{type_name, Answer, Input};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Refusal, Rule};
 use crate::tests::messages::{marked, since_sent};
+use crate::tests::own_database::OwnDatabase;
 use crate::tests::policies::quoted;
 use crate::tests::policy::{locked, Root};
 use crate::tests::processed::{Midway, Projected};
@@ -84,6 +85,123 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r#"^a (\w+) command(?: with command_id "([^"]+)")? is sent through HandleSync naming (no projectors|the projectors? .+)$"#,
         |w, c| Box::pin(async move { command_naming(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    // C-0808
+    given(
+        r#"^a projector "(\w+)" subscribed to "([\w-]+)" that never answers$"#,
+        |w, c| {
+            projector_subscribed(w, c.arg(0), c.arg(1), String::new());
+            let never = Arc::<Midway>::default();
+            *locked(&w.projectors[c.text(0)].pauses) = Some(never);
+            w.hosted().settles = false;
+            w.caught.inline = true;
+            done()
+        },
+    ),
+    when(
+        r#"^a (\w+) fact is sent through RecordSync naming the projectors (.+)$"#,
+        |w, c| {
+            let cover = w.order();
+            let book = w.fact(&cover, c.text(0), "payment-P1");
+            let named = quoted(c.text(1));
+            Box::pin(async move { w.handle_sync(book, &named).await })
+        },
+    ),
+    then(
+        r#"^its results are exactly one for "(\w+)" and one for "(\w+)", each for that event$"#,
+        |w, c| {
+            let results: Vec<_> = (w.results.iter())
+                .map(|one| (one.handler.as_str(), one.outcome.as_ref()))
+                .collect();
+            let answered = answered();
+            let expected = [c.text(0), c.text(1)].map(|name| (name, Some(&answered)));
+            assert_eq!(results, expected);
+            for name in [c.text(0), c.text(1)] {
+                assert_eq!(times_handed(w, name), 1, "{name}");
+            }
+            done()
+        },
+    ),
+    then(
+        r"^the answer carries nothing of the (\w+) policy$",
+        |w, c| {
+            assert!(w.policies.iter().any(|policy| policy.name == c.text(0)));
+            assert!(w.results.iter().all(|one| one.handler != c.text(0)));
+            let Some((_, Ok(Answer::Accepted(handled)))) = w.handled.last() else {
+                panic!("accepted");
+            };
+            let order = w.order();
+            let of = |book: &angzarr_embedded::v1::EventBook| book.cover.as_ref() == Some(&order);
+            assert!(handled.books().iter().all(of));
+            done()
+        },
+    ),
+    // C-1534
+    given(
+        r#"^the projector "(\w+)" following "order", which on OrderCreated writes the order's row in a database of its own$"#,
+        |w, c| {
+            w.apps.own_database = Some(OwnDatabase::of(c.text(0)));
+            done()
+        },
+    ),
+    then(
+        r#"^the answer is accepted, holding the (\w+) event, and for the projector "(\w+)" that it is done, and nothing else$"#,
+        |w, c| {
+            accepted_holding(w, c.arg(0), "APPLIED".to_string());
+            assert_eq!(result(w, c.text(1)), &answered());
+            let kept = w.apps.own_database.as_ref().expect("its database");
+            assert_eq!(kept.rows(), [0], "the row was there by then");
+            done()
+        },
+    ),
+    // C-1458
+    given(r#"^angzarr has suspended "(\w+)"$"#, |w, c| {
+        crate::tests::suspension::suspended(w, c.text(0));
+        done()
+    }),
+    when(
+        r#"^a command to order "([\w-]+)" is sent through HandleSync naming the projector "(\w+)" and "(\w+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                w.speak_of(c.text(0));
+                w.begin();
+                let named = [c.arg(1), c.arg(2)];
+                command_through_handle_sync(w, "CreateOrder", None, &named).await;
+            })
+        },
+    ),
+    then(
+        r#"^the answer is accepted, holding the command's events, with the result of "(\w+)"$"#,
+        |w, c| {
+            accepted_holding(w, "OrderCreated".to_string(), "APPLIED".to_string());
+            assert_eq!(result_of(w, c.text(0)), &answered());
+            done()
+        },
+    ),
+    // The kernel's call has no deadline here: one that waited would never end.
+    then(
+        r#"^for the projector "(\w+)" it holds at once the error UNAVAILABLE with reason (\w+) and an arg handler that names it$"#,
+        |w, c| {
+            let Outcome::Failed(error) = result_of(w, c.text(0)) else {
+                panic!("an error: {:?}", w.results);
+            };
+            // A Diagnostic says no status: its reason is of one alone.
+            assert_eq!(error.code, c.text(1));
+            let named = ("handler".to_string(), c.arg(0));
+            assert!(error.flat_args().contains(&named), "{error}");
+            done()
+        },
+    ),
+    then(r"^the command's events stay persisted$", |w, _| {
+        assert_eq!(w.pages(&w.order()).len(), 1);
+        done()
+    }),
+    then(
+        r#"^the projector "(\w+)" is handed none of the command's events$"#,
+        |w, c| {
+            assert_eq!(*locked(&w.projectors[c.text(0)].books), []);
+            done()
+        },
     ),
     // C-1457
     given(
@@ -360,6 +478,15 @@ fn result<'w>(w: &'w Coordinator, projector: &str) -> &'w Outcome {
     one.outcome.as_ref().expect("an outcome")
 }
 
+/// The one result of the last call that is `projector`'s.
+fn result_of<'w>(w: &'w Coordinator, projector: &str) -> &'w Outcome {
+    let mut its = (w.results.iter()).filter(|one| one.handler == projector);
+    let (Some(one), None) = (its.next(), its.next()) else {
+        panic!("one result of {projector}: {:?}", w.results);
+    };
+    one.outcome.as_ref().expect("an outcome")
+}
+
 /// How many runs handed `projector` the last event of the last command's stream.
 fn times_handed(w: &Coordinator, projector: &str) -> usize {
     let last = w.pages(&w.order()).len() as u64 - 1;
@@ -393,18 +520,7 @@ fn goes_straight_on(w: &mut Coordinator, projector: String) {
     let Some(Input::Command(sent)) = w.said.message.clone() else {
         panic!("the command said");
     };
-    let running = w.hosted().running();
-    let named = [projector];
-    let call = running.app.handle_sync(sent.clone(), &named);
-    let answer = match running.block_on("the call", call) {
-        Ok(Answer::Accepted(synced)) => {
-            w.results = synced.results;
-            Ok(Answer::Accepted(synced.handled))
-        }
-        Ok(Answer::Refused(refused)) => Ok(Answer::Refused(refused)),
-        Err(failure) => Err(failure),
-    };
-    w.handled.push((sent.into(), answer));
+    w.synced_on_app(sent.into(), &[projector]);
 }
 
 /// CreateOrder sent through HandleSync naming `projector`, which fails it if the
