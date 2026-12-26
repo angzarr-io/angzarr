@@ -543,8 +543,9 @@ pub fn component_names_in(
 /// adapters, the components' descriptors and `register()`, which registers
 /// the in-process components the config lists; an aggregate the config serves
 /// from a child process is its command and event sets
-/// (`CommandTarget`, `EventSource`). Cargo reruns it when the config
-/// changes.
+/// (`CommandTarget`, `EventSource`). A host config lists no reactor: each that
+/// the protos declare is left out, with a warning on every build. Cargo reruns
+/// it when the config changes.
 pub fn app(config: &str, protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
     let config = manifest_dir().join(config);
     in_build_script(|out| app_into(out, &config, protos, includes, &rules_version()))
@@ -639,10 +640,12 @@ fn app_layer_into(
     }
     // A host config lists no reactor, so its adapter would name a first
     // implementation that the application has no module for.
-    let reactors = (names.iter()).filter(|c| c.kind == angzarr_codegen::NameKind::Reactor);
-    let left_out: Vec<&str> = (remote.iter().copied())
-        .chain(reactors.map(|c| c.name.as_str()))
-        .collect();
+    let mut left_out = remote.clone();
+    for reactor in (names.iter()).filter(|c| c.kind == angzarr_codegen::NameKind::Reactor) {
+        left_out.push(&reactor.name);
+        let named = reactor_left_out(&reactor.component);
+        told.push(format!("cargo:warning={named}"));
+    }
     tell(&mut told, adapters_into(out, protos, includes, &left_out)?);
     tell(
         &mut told,
@@ -663,6 +666,12 @@ fn app_layer_into(
     let layer = angzarr_codegen::app_layer(&own, crate_domain.as_ref());
     write(fs, &out.dir.join("angzarr-app.rs"), layer)?;
     Ok(told)
+}
+
+/// What a build says of `reactor`, which an application of a host config leaves
+/// out.
+fn reactor_left_out(reactor: &str) -> coded_diagnostic::Report {
+    coded_diagnostic::Report::new(code!("reactor-left-out")).arg("reactor", reactor)
 }
 
 /// The proto packages of `names`' components, each once, sorted.
@@ -1567,7 +1576,8 @@ impl BuildError {
     }
 }
 
-/// One value of every error this crate defines, for the catalog test: a
+/// One value of every error and warning this crate defines, for the catalog
+/// test: a
 /// generator's refusal is the generator's (`angzarr_codegen`'s samples).
 pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     let mut samples: Vec<Box<dyn Diagnostic>> = error_samples()
@@ -1580,6 +1590,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
             .filter_map(BuildError::remedy)
             .map(|r| Box::new(r) as Box<dyn Diagnostic>),
     );
+    samples.push(Box::new(reactor_left_out("x")));
     samples
 }
 

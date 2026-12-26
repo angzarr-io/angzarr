@@ -513,6 +513,35 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
 #[test]
 fn an_application_of_a_host_config_has_no_adapter_of_a_reactor() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-reactor"));
+    booking_app(&root);
+    let adapters = crate::disk::read_to_string(root.join("out/angzarr-adapters.rs")).unwrap();
+    assert!(adapters.contains("crate::default_order::"), "{adapters}");
+    for reactor in ["shipment_booker", "parcel_labeller"] {
+        assert!(!adapters.contains(reactor), "{reactor}: {adapters}");
+    }
+}
+
+/// Why: a reactor that nothing runs acts on nothing, and its author would wait
+/// for it. So the build names each that it leaves out, and no other component.
+#[test]
+fn an_application_of_a_host_config_names_each_reactor_that_it_leaves_out() {
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-reactor-named"));
+    let told = booking_app(&root);
+    let warnings = told
+        .iter()
+        .filter(|line| line.starts_with("cargo:warning="));
+    assert_eq!(
+        warnings.collect::<Vec<_>>(),
+        [
+            "cargo:warning=angzarr-build-reactor-left-out reactor=booking.v1.ShipmentBooker",
+            "cargo:warning=angzarr-build-reactor-left-out reactor=booking.v1.ParcelLabeller",
+        ]
+    );
+}
+
+/// The booking application's layer, of a host config, into `root`'s `out`: what
+/// it tells Cargo.
+fn booking_app(root: &TestDir) -> angzarr_build::Told {
     let config = root.join("angzarr.yaml");
     crate::disk::write(
         &config,
@@ -524,18 +553,12 @@ fn an_application_of_a_host_config_has_no_adapter_of_a_reactor() {
          \n",
     )
     .unwrap();
-    let out = root.join("out");
     app_into(
-        &into(&real_fs(), &out),
+        &into(&real_fs(), &root.join("out")),
         &config,
         &["booking/v1/booking.proto"],
         &Includes::embedded(&[&fixtures()]),
         "1.0.0",
     )
-    .unwrap();
-    let adapters = crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
-    assert!(adapters.contains("crate::default_order::"), "{adapters}");
-    for reactor in ["shipment_booker", "parcel_labeller"] {
-        assert!(!adapters.contains(reactor), "{reactor}: {adapters}");
-    }
+    .unwrap()
 }
