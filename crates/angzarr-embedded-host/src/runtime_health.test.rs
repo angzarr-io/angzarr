@@ -195,6 +195,8 @@ async fn started() -> App<Faulty> {
         registry(),
         Instant,
     )
+    // Every wait on its time is over at once, a limit's too.
+    .logic_within(None)
     .spawn_on(crate::counted::current())
     .start()
     .await

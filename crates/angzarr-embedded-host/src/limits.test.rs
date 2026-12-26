@@ -116,6 +116,35 @@ async fn a_component_is_given_up_after_its_own_limit_or_the_applications() {
     }
 }
 
+/// Why (C-2307): a host that says nothing of a limit must not have a component
+/// that hangs hold its callers for good, nor one that is merely slow given up.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_word_of_a_limit_a_call_is_given_up_after_thirty_seconds() {
+    for (takes, how, passed) in [
+        (seconds(29), "accepted", seconds(29)),
+        (seconds(31), "given up", seconds(30)),
+    ] {
+        let clock = ManualClock::new();
+        let app = slow(&clock, &[("order", takes)]).start().await;
+        let app = Arc::new(app.expect("the app starts"));
+        let order = sent(&app, &clock, "order");
+        clock.advance_ending(passed);
+        assert_eq!(order.await, (passed, how));
+    }
+}
+
+/// Why (C-2306): a host that wants no limit has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_application_told_to_have_no_limit_waits_as_long_as_a_call_takes() {
+    let clock = ManualClock::new();
+    let takes = seconds(600);
+    let app = slow(&clock, &[("order", takes)]).logic_within(None);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let order = sent(&app, &clock, "order");
+    clock.advance_ending(takes);
+    assert_eq!(order.await, (takes, "accepted"));
+}
+
 /// Why: a limit set under a name that is misspelt would hold nothing, and nobody
 /// would know until a component hangs.
 #[tokio::test]

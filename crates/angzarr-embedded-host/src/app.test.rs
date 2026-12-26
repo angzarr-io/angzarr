@@ -1168,6 +1168,8 @@ mod parts {
         meeting(&mut registry, "left");
         let spawner = crate::counted::Counting::on(tokio::runtime::Handle::current());
         let app = App::builder(RefusedOnce::default(), registry, crate::TokioTime::new())
+            // A call with a limit is a task of its own.
+            .logic_within(None)
             .spawn_on(spawner.clone())
             .start()
             .await
@@ -1852,6 +1854,8 @@ mod wedge {
         parts_meeting(&mut registry);
         let app = Arc::new(
             App::builder(Arc::new(store.clone()), registry, held.clone())
+                // The waits counted are the store's alone.
+                .logic_within(None)
                 .spawn_on(crate::counted::current())
                 .wedged_write_factor(4)
                 .start()
@@ -1948,6 +1952,8 @@ mod wedge {
         parts_meeting(&mut registry);
         let app = Arc::new(
             App::builder(LockedTenants::default(), registry, held.clone())
+                // The waits counted are the store's alone.
+                .logic_within(None)
                 .spawn_on(crate::counted::current())
                 .wedged_write_factor(4)
                 .start()
@@ -2001,6 +2007,8 @@ mod wedge {
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
         let app = App::builder(Arc::clone(&store), registry, held.clone())
+            // The waits counted are the store's alone.
+            .logic_within(None)
             .spawn_on(crate::counted::current())
             .on_retryable(angzarr_embedded::OnRetryable {
                 max_retries: 0,

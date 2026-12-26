@@ -50,7 +50,9 @@ runtime is retired and to be brought back (README, "Retired").
   starts a runtime or threads, installs global state (subscriber, panic hook,
   signal handler), or binds a socket. It takes them from the host (a NATS client,
   a tonic channel or listener, held-open DB connections, a `Wait`, a meter), and
-  every default is overridable and inert (no waiting, measuring or I/O); anything
+  every default is overridable and inert (no waiting, measuring or I/O), but for
+  the App's limit on a call of business logic (`AppBuilder::logic_within`, on at
+  30 seconds, timed on the host's `Time`: without it a hang is silent); anything
   active (threads, clocks, connections, randomness) is the host's. A host-given
   capability (time, randomness, files, credentials, connections) has one trait,
   in angzarr-ports or rust-support, never a crate's own. Opt-in launching (the

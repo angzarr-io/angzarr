@@ -144,7 +144,8 @@ few tries. So it is when a target cannot fetch the message's sensitive values.
 was one try, as for any transient. If both share a process, both are gone: there is no letter and no alert, and the next
 start tries again, from the saved list.
 
-**A call given up** at its deadline may still be running.
+**A call given up** at the platform's limit (Platform) may still be running. Whether it did anything outside is not known,
+so its event is given again, as after a crash.
 - *In the application's own process*, no other call for that stream begins until it ends. So there is no second try,
   and the letter comes at once.
 - *In another process*, the bus cannot see whether it has ended. The next try may run beside it, so logic must stop

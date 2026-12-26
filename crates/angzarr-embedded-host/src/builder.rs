@@ -23,6 +23,9 @@ use crate::open::Opening;
 use crate::spawn::OffWorker;
 use crate::stores::Stores;
 
+/// How long a call of business logic may take, until the host says otherwise.
+pub(crate) const LOGIC_WITHIN: Duration = Duration::from_secs(30);
+
 /// An [`App`] being built from its parts: its registry, its [`Stores`],
 /// the host's time ([`App::builder`]) and the kernel's settings, each the
 /// kernel's default until set, as [`Kernel`](angzarr_embedded::Kernel)'s are.
@@ -130,7 +133,8 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// How long a call of business logic may take before it is given up
-    /// ([`Settings::logic_within`]; `None`, as long as it takes). It is timed on
+    /// ([`Settings::logic_within`]; `None`, as long as it takes): 30 seconds
+    /// until given. It is timed on
     /// the host's time and runs on the host's spawner, so a call that blocks
     /// can be given up where the spawner has another thread. It is not the limit
     /// of a component that the application's [`Host`] launched, whose calls end

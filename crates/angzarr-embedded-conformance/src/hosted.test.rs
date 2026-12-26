@@ -25,6 +25,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_coordinator::{Exposure, Reach};
+use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
@@ -224,11 +225,13 @@ impl Hosted {
         });
     }
 
-    /// From here on nothing of the App goes on by itself, as at a crash: a
-    /// call still answers, for its caller runs it.
-    pub(crate) fn halt(&mut self) {
+    /// From the App's next write on, nothing of it goes on by itself, as at a
+    /// crash: a call still answers, for its caller runs it.
+    pub(crate) fn halts_once_recorded(&mut self) {
         self.settles = false;
-        self.running().halted.store(true, Ordering::SeqCst);
+        let halted = Arc::clone(&self.running().halted);
+        let halt = move |_: &SqliteStore| halted.store(true, Ordering::SeqCst);
+        self.running().store.before(At::Write, halt);
     }
 
     /// The App asked to stop, `within` of the clock: its stop under way, to be

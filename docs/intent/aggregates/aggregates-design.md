@@ -142,8 +142,10 @@ behalf.
 - **If the write broke off**, the events may have been recorded all the same. Only the same id makes sending it again
   safe.
 - **Cut short**, a call records nothing if its write had not begun; a write that has begun is finished.
-- **Logic that crashes or hangs** is a transient. While a hanging call still runs in the application's own process, no
-  second call is started for its stream, and the sender is told to try again `[proposed]`.
+- **Too many callers.** An aggregate has 256 calls from outside under way at most, unless the platform sets another
+  number. The next one is told at once that the component is busy, and to send the same again.
+- **Logic that crashes, or hangs** past the platform's limit (Platform), is a transient. While a hanging call still runs in the
+  application's own process, no second call is started for its stream, and the sender is told to try again `[proposed]`.
 - **A shredded subject.** A command whose events need a new value encrypted for one, or a fact that does, gets
   angzarr's own error: it is final, and says why. A handler that sent the command hears it as a refusal `[proposed]`.
   Such a fact is kept as a letter, a client's too (Sealing).

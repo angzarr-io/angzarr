@@ -438,7 +438,7 @@ async fn crashed_once_recorded(w: &mut Coordinator, order: &str, event: &str) {
     let cover = w.cover("order", order);
     let book = w.command(&cover, &format!("Record{event}"));
     w.started();
-    w.hosted().halt();
+    w.hosted().halts_once_recorded();
     w.handle(book).await;
     let answer = w.answer();
     assert!(matches!(answer, Answered::Ok(_)), "{answer:?}");

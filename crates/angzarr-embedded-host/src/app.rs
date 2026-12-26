@@ -146,7 +146,8 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
 
 impl<R: Stores> App<R> {
     /// An application from its parts: `registry`, `stores` and `time`, the
-    /// kernel's settings its defaults, no remote components, until the builder
+    /// kernel's settings its defaults but for the limit on a call of business
+    /// logic, 30 seconds ([`AppBuilder::logic_within`]), no remote components, until the builder
     /// is told otherwise; and no spawner, which it must be given
     /// ([`AppBuilder::spawn_on`]).
     ///
@@ -174,7 +175,9 @@ impl<R: Stores> App<R> {
     pub fn builder(stores: R, registry: Registry, time: impl Time + 'static) -> AppBuilder<R> {
         AppBuilder {
             host: Host::none(),
-            settings: Settings::new(registry).time_with(Arc::new(time)),
+            settings: Settings::new(registry)
+                .time_with(Arc::new(time))
+                .logic_within(Some(crate::builder::LOGIC_WITHIN)),
             stores,
             may_block: true,
             retry: crate::report::RETRY,

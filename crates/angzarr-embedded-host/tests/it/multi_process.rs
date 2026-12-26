@@ -392,6 +392,8 @@ async fn process(dir: &Path, registry: Registry) -> App<Arc<SqliteStore>> {
         .await
         .expect("the process opens the shared file");
     App::builder(Arc::new(SqliteStore::over(connections)), registry, AtOnce)
+        // Every wait on its time is over at once, a limit's too.
+        .logic_within(None)
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
         .start()
         .await

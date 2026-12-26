@@ -62,7 +62,7 @@ So the act is handed a key, the same for every try of one event, by which the ou
 **A reactor does one act for each event.** Two acts are two reactors, each with a key, tries and letters of its own, so that
 one can fail without the other. If the second must follow the first, it follows an event that the first one's message led to.
 
-**An act that takes long is only started.** While a reactor acts, its stream waits, and at the platform's deadline the call is
+**An act that takes long is only started.** While a reactor acts, its stream waits, and at the platform's limit the call is
 given up though the outside may still be working. So the reactor starts the work, says so in a message, and answers. When the
 work ends, its result comes in as a fact, sent by whatever part of the application the outside reports to. An alarm
 (Scheduler) covers the case that nothing ever comes.
@@ -140,6 +140,8 @@ reason, "deleted", or "older than this projector's start time".
 projector answers its own readers and has no entry. A caller who waits for it is told only that it is done `[proposed]`. The
 position is saved after its answer, so an event can come twice, but never go missing. The projector saves each event's
 sequence with its rows, and so an event given twice changes nothing.
+A projector that keeps state in one Rust object works on one event at a time, so while a call to it blocks, all its streams
+wait.
 
 **Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
 publisher that the platform supplies. A projector keeps a model or publishes, not both, so that loading a model never sends out
