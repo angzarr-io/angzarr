@@ -202,6 +202,16 @@ mod list_streams {
     );
 }
 
+#[cfg(feature = "purge")]
+mod list_streams_purge {
+    use super::*;
+    angzarr_ports::store_contract!(
+        list_streams_purge,
+        #[tokio::test],
+        open_in_memory().await.unwrap()
+    );
+}
+
 mod processed {
     use super::*;
     angzarr_ports::store_contract!(

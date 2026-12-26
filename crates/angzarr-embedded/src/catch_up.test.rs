@@ -199,6 +199,25 @@ fn what_cannot_be_answered_is_refused_under_its_key() {
     assert_eq!(position(&store, "bookkeeping", &cover("account", 1)), 0);
 }
 
+/// Why (ruling 421): a handler owes the mark that a delete left as it owes any
+/// event, one that never read the stream too, and no later event brings it:
+/// "every stream it is behind on" names a deleted one, though a listing of
+/// streams leaves it out (C-1220).
+#[cfg(feature = "purge")]
+#[test]
+fn a_deleted_stream_is_among_those_a_handler_is_behind_on() {
+    use angzarr_ports::Purge as _;
+    let (registry, store) = behind_on_two();
+    let deleted = cover("account", 1);
+    store
+        .purge(crate::toys::sref(&deleted), 2, &Default::default())
+        .ready()
+        .unwrap();
+    let kernel = Kernel::new(Settings::new(registry.clone()));
+    let behind = kernel.behind(&store, "bookkeeping", None).ready().unwrap();
+    assert_eq!(behind, [deleted, cover("account", 2)]);
+}
+
 /// Why (ruling 421): a delete is an event of its stream, and a policy whose
 /// author wrote nothing for one fails on it, on a catch-up as on a commit.
 /// Passed over in silence, what the deleted stream led to would stay, and
