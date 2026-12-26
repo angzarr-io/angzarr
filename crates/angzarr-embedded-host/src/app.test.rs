@@ -35,6 +35,7 @@ pub(crate) async fn run_config(
         Languages::builtin(),
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         register,
     )
     .await
@@ -369,7 +370,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_without_a_spawner_is_refused_when_built() {
     let stores = crate::stores::tests::Opening::default();
-    let refused = App::builder(stores.clone(), Registry::new())
+    let refused = App::builder(stores.clone(), Registry::new(), crate::TokioTime::new())
         .start()
         .await
         .err();
@@ -648,6 +649,7 @@ mod concurrency {
             SOCKETS,
             crate::disk::given(),
             crate::counted::current(),
+            crate::TokioTime::new(),
             move |registry: &mut Registry| {
                 for aggregate in ["left", "right"] {
                     registry.command_handler(
@@ -698,6 +700,7 @@ mod concurrency {
             SOCKETS,
             crate::disk::given(),
             crate::counted::current(),
+            crate::TokioTime::new(),
             move |registry: &mut Registry| {
                 registry.command_handler("left", Meeting(meeting), descriptor("left"))?;
                 Ok(())
@@ -937,9 +940,8 @@ mod parts {
     /// own draws.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_app_samples_its_hosts_time() {
-        let app = App::builder(Arc::new(MemoryStore::new()), Registry::new())
+        let app = App::builder(Arc::new(MemoryStore::new()), Registry::new(), Standing)
             .spawn_on(crate::counted::current())
-            .time_with(Arc::new(Standing))
             .start()
             .await
             .expect("the app starts");
@@ -959,11 +961,15 @@ mod parts {
     async fn an_app_from_parts_runs_on_the_store_it_is_given() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
         let handled = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(
             matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
@@ -1019,12 +1025,16 @@ mod parts {
             .command_handler("stated", Stated, descriptor("stated"))
             .unwrap();
         let every_second = std::num::NonZeroU64::new(2).unwrap();
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(every_second))
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(every_second))
+        .start()
+        .await
+        .expect("the app starts");
         let stream = cover("stated", 1);
         let mut stored = Vec::new();
         for n in 1..=3 {
@@ -1052,7 +1062,7 @@ mod parts {
             .command_handler("stated", Stated, descriptor("stated"))
             .unwrap();
         let rarely = std::num::NonZeroU64::new(1000).unwrap();
-        let app = App::builder(Projects::default(), registry)
+        let app = App::builder(Projects::default(), registry, crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(rarely))
             .state_cache(64 * 1024)
@@ -1097,7 +1107,7 @@ mod parts {
     async fn an_app_keyed_by_project_handles_each_call_in_its_projects_store() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        let app = App::builder(Projects::default(), registry)
+        let app = App::builder(Projects::default(), registry, crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -1157,7 +1167,7 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         let spawner = crate::counted::Counting::on(tokio::runtime::Handle::current());
-        let app = App::builder(RefusedOnce::default(), registry)
+        let app = App::builder(RefusedOnce::default(), registry, crate::TokioTime::new())
             .spawn_on(spawner.clone())
             .start()
             .await
@@ -1195,11 +1205,15 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
         let answer = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
         app.quiet().await;
@@ -1220,11 +1234,15 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
         let answer = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(answer.is_ok(), "the policy's bug is not the caller's");
         app.quiet().await;
@@ -1275,11 +1293,15 @@ mod parts {
         registry
             .handler_projector(&["left"], counted.clone())
             .unwrap();
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
         for n in 1..=2 {
             app.handle(meet("left", n), &sampled(n)).await.unwrap();
         }
@@ -1300,11 +1322,15 @@ mod parts {
         registry
             .handler_projector(&["left"], counted.clone())
             .unwrap();
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
         app.handle(meet("left", 1), &sampled(1)).await.unwrap();
         app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 1, "the call's event");
@@ -1327,11 +1353,15 @@ mod parts {
         registry
             .handler_projector(&["left"], counted.clone())
             .unwrap();
-        let app = App::builder(Arc::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
         let named = ["counted".to_string(), "counted".to_string()];
         let answer = app.handle_sync(meet("left", 1), &named, &sampled(1)).await;
         let synced = match answer.expect("handled") {
@@ -1400,7 +1430,7 @@ mod parts {
                     }),
             )
             .unwrap();
-        let app = App::builder(projects, registry)
+        let app = App::builder(projects, registry, crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -1478,15 +1508,20 @@ mod hosted {
     #[tokio::test(flavor = "multi_thread")]
     async fn every_kernel_seam_reaches_the_apps_kernel() {
         let config = player_config();
-        let host = Host::start(config.clone(), SOCKETS, crate::disk::given())
-            .await
-            .unwrap();
+        let host = Host::start(
+            config.clone(),
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        )
+        .await
+        .unwrap();
         let published = Arc::new(Published::default());
         let metrics = Arc::new(Recorder::new());
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
             .await
             .unwrap()
-            .stores(Arc::new(MemoryStore::new()))
+            .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .publish_to(published.clone())
             .metrics(metrics.clone())
@@ -1528,15 +1563,20 @@ mod hosted {
             .unwrap();
         let config = player_config();
         let app = runtime.block_on(async {
-            let host = Host::launcher(config.clone(), SOCKETS, crate::disk::given())
-                .output(Arc::new(Silent))
-                .start()
-                .await
-                .unwrap();
+            let host = Host::launcher(
+                config.clone(),
+                SOCKETS,
+                crate::disk::given(),
+                crate::TokioTime::new(),
+            )
+            .output(Arc::new(Silent))
+            .start()
+            .await
+            .unwrap();
             App::from_config(&config, &Languages::builtin(), host, nothing)
                 .await
                 .unwrap()
-                .stores(Arc::new(MemoryStore::new()))
+                .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
                 .spawn_on(crate::counted::current())
                 .business_may_block(may_block)
                 .start()
@@ -1577,9 +1617,14 @@ mod hosted {
             mark.display().to_string(),
         );
         let config = config(vec![player]);
-        let host = Host::start(config.clone(), SOCKETS, crate::disk::given())
-            .await
-            .unwrap();
+        let host = Host::start(
+            config.clone(),
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        )
+        .await
+        .unwrap();
         let child_gone_first = Arc::new(AtomicBool::new(false));
         let (gone, eof) = (child_gone_first.clone(), mark.to_path_buf());
         let stores = crate::stores::tests::Opening::on_close(move || {
@@ -1588,7 +1633,7 @@ mod hosted {
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
             .await
             .unwrap()
-            .stores(stores.clone())
+            .stores(stores.clone(), crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -1806,9 +1851,8 @@ mod wedge {
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
         let app = Arc::new(
-            App::builder(Arc::new(store.clone()), registry)
+            App::builder(Arc::new(store.clone()), registry, held.clone())
                 .spawn_on(crate::counted::current())
-                .time_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
                 .start()
                 .await
@@ -1903,9 +1947,8 @@ mod wedge {
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
         let app = Arc::new(
-            App::builder(LockedTenants::default(), registry)
+            App::builder(LockedTenants::default(), registry, held.clone())
                 .spawn_on(crate::counted::current())
-                .time_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
                 .start()
                 .await
@@ -1957,9 +2000,8 @@ mod wedge {
         let held = Held::default();
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
-        let app = App::builder(Arc::clone(&store), registry)
+        let app = App::builder(Arc::clone(&store), registry, held.clone())
             .spawn_on(crate::counted::current())
-            .time_with(Arc::new(held.clone()))
             .on_retryable(angzarr_embedded::OnRetryable {
                 max_retries: 0,
                 ..angzarr_embedded::OnRetryable::default()

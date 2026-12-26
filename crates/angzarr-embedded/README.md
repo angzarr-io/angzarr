@@ -20,6 +20,23 @@ The registry's projectors, policies and reactors run on
 tasks of their own (`EventHandlers`), each on angzarr-bus's hub, told of a
 stream by every commit and reading it from the store.
 
+## Starting an application
+
+An `App` (angzarr-embedded-host) is given its store, its components and its
+time. angzarr has no clock and no timer of its own, so there is no default; on
+tokio and the system's clock the time is `TokioTime::new()`:
+
+```rust
+let app = App::builder(store, registry, TokioTime::new())
+    .spawn_on(Arc::new(TokioSpawn::current()))
+    .start()
+    .await?;
+```
+
+A host on another runtime, or with a clock of its own, implements `Time`
+(angzarr-ports), four short methods, as its documentation shows. A time that
+something else uses too is given as a clone or an `Arc`.
+
 ## The model
 
 - A **aggregate** declares its state, commands, facts, events, rejections and

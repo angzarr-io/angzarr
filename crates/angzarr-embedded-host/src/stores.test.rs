@@ -259,7 +259,7 @@ async fn a_host_closes_its_store_itself_after_the_app_shut_down() {
         .await
         .unwrap();
     let store = Arc::new(SqliteStore::over(connections));
-    let app = App::builder(Arc::clone(&store), Registry::new())
+    let app = App::builder(Arc::clone(&store), Registry::new(), crate::TokioTime::new())
         .spawn_on(crate::counted::current())
         .start()
         .await
@@ -286,7 +286,7 @@ async fn a_host_closes_its_store_itself_after_the_app_shut_down() {
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_in_the_app_closes_a_hosts_store() {
     let store = Arc::new(Closable::default());
-    let app = App::builder(Arc::clone(&store), Registry::new())
+    let app = App::builder(Arc::clone(&store), Registry::new(), crate::TokioTime::new())
         .spawn_on(crate::counted::current())
         .start()
         .await
@@ -320,7 +320,7 @@ fn one_store_is_named_by_its_own_name() {
 async fn the_set_says_which_stores_a_start_opens() {
     for named in [vec!["a", "b"], vec!["b"], vec![]] {
         let stores = Opening::starting_with(&named);
-        let app = App::builder(stores.clone(), Registry::new())
+        let app = App::builder(stores.clone(), Registry::new(), crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -336,7 +336,7 @@ async fn the_set_says_which_stores_a_start_opens() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_set_closes_the_stores_it_opened() {
     let stores = Opening::starting_with(&["a"]);
-    let app = App::builder(stores.clone(), Registry::new())
+    let app = App::builder(stores.clone(), Registry::new(), crate::TokioTime::new())
         .spawn_on(crate::counted::current())
         .start()
         .await

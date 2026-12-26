@@ -151,14 +151,18 @@ impl Entry {
             .expect("the store opens");
         match via {
             Via::App => Entry::App(Box::new(
-                App::builder(Arc::new(store), aggregate::registry())
-                    .spawn_on(std::sync::Arc::new(
-                        angzarr_embedded_host::TokioSpawn::current(),
-                    ))
-                    .snapshot_policy(snapshots)
-                    .start()
-                    .await
-                    .expect("the app starts"),
+                App::builder(
+                    Arc::new(store),
+                    aggregate::registry(),
+                    angzarr_embedded_host::TokioTime::new(),
+                )
+                .spawn_on(std::sync::Arc::new(
+                    angzarr_embedded_host::TokioSpawn::current(),
+                ))
+                .snapshot_policy(snapshots)
+                .start()
+                .await
+                .expect("the app starts"),
             )),
             Via::Kernel => Entry::Kernel(Box::new(Direct {
                 store,

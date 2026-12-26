@@ -9,7 +9,7 @@ use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
     Backoff, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings, SnapshotPolicy, Spawn,
-    StateCache, Time, WriteWatches,
+    StateCache, WriteWatches,
 };
 use angzarr_proto::v1::RuntimeCondition;
 use coded_diagnostic::Report;
@@ -21,8 +21,8 @@ use crate::open::Opening;
 use crate::stores::Stores;
 
 /// An [`App`] being built from its parts: its registry, its [`Stores`],
-/// and the kernel's settings, each the kernel's default until set, as
-/// [`Kernel`](angzarr_embedded::Kernel)'s are, but its time: [`TokioTime`](crate::TokioTime), the host runtime's.
+/// the host's time ([`App::builder`]) and the kernel's settings, each the
+/// kernel's default until set, as [`Kernel`](angzarr_embedded::Kernel)'s are.
 /// [`AppBuilder::start`] starts it.
 pub struct AppBuilder<R: Stores> {
     pub(crate) host: Host,
@@ -56,25 +56,12 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// The host's time ([`Time`]): what the kernel waits out a backoff
-    /// and times a SIMPLE call on ([`Settings::time_with`]), what its event
-    /// handlers wait on and stamp a step with, and what its wedge watch
-    /// ticks on. Until given, [`TokioTime`](crate::TokioTime), on the timer of the host's
-    /// tokio runtime, with no thread of its own. Its draw is the host's
-    /// randomness for every backoff of the App's: the kernel's retries,
-    /// its handlers' held streams and its test writes
-    /// ([`TokioTime::drawing`](crate::TokioTime::drawing) gives the host's own).
-    pub fn time_with(mut self, time: Arc<dyn Time>) -> AppBuilder<R> {
-        self.settings = self.settings.time_with(time);
-        self
-    }
-
     /// The backoff an event handler tries a held stream again on, for as long
     /// as its failure lasts (decision 14.195), and a store whose medium
     /// refused a write is tested on until it takes them again (decision
     /// 14.200; `health.md` §4), back to the first once work lands: each wait
     /// the curve's delay for the attempt ([`Backoff::delay`]), its jitter
-    /// drawn from [`AppBuilder::time_with`]'s time and waited out on it.
+    /// drawn from the host's time and waited out on it.
     /// Until given, gRPC's connection backoff (`crate::report::RETRY`).
     pub fn retry_on(mut self, backoff: Backoff) -> AppBuilder<R> {
         self.retry = backoff;

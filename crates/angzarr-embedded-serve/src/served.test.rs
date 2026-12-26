@@ -201,12 +201,16 @@ pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
 /// The application of `registry` on `store`, the table exposed to
 /// loopback.
 pub(crate) async fn app_on(store: MemoryStore, registry: Registry) -> Arc<TableApp> {
-    let app = App::builder(Arc::new(store), registry)
-        .spawn_on(Arc::new(TokioSpawn::current()))
-        .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
-        .start()
-        .await
-        .expect("the app starts");
+    let app = App::builder(
+        Arc::new(store),
+        registry,
+        angzarr_embedded_host::TokioTime::new(),
+    )
+    .spawn_on(Arc::new(TokioSpawn::current()))
+    .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
+    .start()
+    .await
+    .expect("the app starts");
     Arc::new(app)
 }
 

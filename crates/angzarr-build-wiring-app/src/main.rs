@@ -75,6 +75,7 @@ async fn main() {
         socket_dir(),
         files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
+        angzarr_embedded_host::TokioTime::new(),
         |registry| {
             angzarr_build_wiring_approvals_app::register(registry)?;
             angzarr_build_wiring_scheduler_app::register(registry)?;

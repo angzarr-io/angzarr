@@ -100,6 +100,7 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
         sockets,
         given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         nothing,
     )
     .await
@@ -115,10 +116,13 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
     let removed = Call::RemoveFile(socket);
     assert_eq!(fs.calls(), [removed.clone(), removed]);
 
-    // The backup of an older store: on that filesystem, beside the store.
-    let settings = store_settings(&store, given());
+    // The backup of an older store: on that filesystem, beside the store, and
+    // named by the time that the application runs on.
+    let time: Arc<dyn Time> = Arc::new(crate::TokioTime::new());
+    let settings = store_settings(&store, given(), Arc::clone(&time));
     let backer = settings.backer.expect("a store is backed up");
     assert!(Arc::ptr_eq(&backer.fs, &given()), "the given one");
+    assert!(Arc::ptr_eq(&backer.time, &time), "the given one");
     assert_eq!(settings.backups, Backup::Into(dir.to_path_buf()));
 
     for path in [dir, sockets] {
@@ -140,6 +144,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
         SOCKETS,
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         nothing,
     )
     .await
@@ -158,6 +163,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
         SOCKETS,
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         nothing,
     )
     .await
@@ -192,6 +198,7 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
         SOCKETS,
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         nothing,
     )
     .await
@@ -208,6 +215,7 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
         SOCKETS,
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         nothing,
     )
     .await
@@ -230,6 +238,7 @@ async fn a_missing_config_is_unreadable() {
             SOCKETS,
             crate::disk::given(),
             crate::counted::current(),
+            crate::TokioTime::new(),
             nothing
         )
         .await
@@ -254,6 +263,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         SOCKETS,
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         nothing,
     )
     .await
@@ -277,6 +287,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
                     SOCKETS,
                     crate::disk::given(),
                     crate::counted::current(),
+                    crate::TokioTime::new(),
                     nothing
                 )
                 .await
@@ -301,6 +312,7 @@ async fn a_config_in_hand_runs_as_its_file_does() {
         SOCKETS,
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         nothing,
     )
     .await
@@ -328,6 +340,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
         SOCKETS,
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         nothing,
     )
     .await
@@ -347,6 +360,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
         languages,
         crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         |registry: &mut Registry| {
             registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
             Ok(())
@@ -379,6 +393,7 @@ async fn run_hands_its_config_read_to_the_hosts_spawner() {
         SOCKETS,
         crate::disk::given(),
         counting.clone(),
+        crate::TokioTime::new(),
         |registry: &mut Registry| {
             registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
             Ok(())
@@ -823,9 +838,14 @@ mod hosted {
     async fn a_host_bringing_its_own_store_keeps_the_configs_checks() {
         let listed =
             configured("component:\n  - name: table\n    kind: aggregate\n    language: rust\n");
-        let host = Host::start(listed.clone(), SOCKETS, crate::disk::given())
-            .await
-            .unwrap();
+        let host = Host::start(
+            listed.clone(),
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        )
+        .await
+        .unwrap();
         let refused = App::from_config(&listed, &Languages::builtin(), host, nothing).await;
         assert_eq!(
             refused.err().map(|e| e.to_string()),
@@ -838,13 +858,18 @@ mod hosted {
             )
         );
         let retrying = configured("retry:\n  max_retries: 5\n");
-        let host = Host::start(retrying.clone(), SOCKETS, crate::disk::given())
-            .await
-            .unwrap();
+        let host = Host::start(
+            retrying.clone(),
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        )
+        .await
+        .unwrap();
         let app = App::from_config(&retrying, &Languages::builtin(), host, nothing)
             .await
             .expect("the config holds")
-            .stores(Arc::new(MemoryStore::new()))
+            .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .start()
             .await

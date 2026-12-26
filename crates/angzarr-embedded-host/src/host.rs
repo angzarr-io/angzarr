@@ -11,7 +11,7 @@
 //! same backoff, growing with each restart for liveness its component has
 //! counted (decision 14.164, C-1205; [`crate::vitals::restart_delay`]: 1 s,
 //! times 1.6 each, at most 120 s, each the config's to set, jittered up to
-//! a fifth either side from the host's randomness, [`Launcher::time_with`]),
+//! a fifth either side from the host's randomness, [`Host::launcher`]),
 //! up to its limit;
 //! while it is down its handler's dispatch is retryable
 //! ([`crate::is_retryable`]). A restarted child is described again, and its
@@ -112,7 +112,6 @@ use crate::remote::{
 #[cfg(unix)]
 use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
-use crate::time::TokioTime;
 pub use crate::vitals::Verdict;
 use crate::vitals::{asked, restart_delay, Answer, Clock, Vitals};
 #[cfg(not(unix))]
@@ -168,11 +167,10 @@ pub struct Host {
 }
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
-/// directory its host gave for the children's sockets and the filesystem
-/// it gave for their files, the languages it knows, the spawner its tasks
-/// are handed to, the host's time its
-/// restart backoff waits on and draws its jitter from, and what its
-/// supervisors measure through, each the default until set.
+/// directory its host gave for the children's sockets, the filesystem it
+/// gave for their files and its time; and the languages it knows, the
+/// spawner its tasks are handed to, and what its supervisors measure
+/// through, each the default until set.
 pub struct Launcher {
     config: HostConfig,
     socket_dir: PathBuf,
@@ -208,17 +206,6 @@ impl Launcher {
     /// [`ToStderr`] until given.
     pub fn output(mut self, output: Arc<dyn ChildOutput>) -> Launcher {
         self.output = output;
-        self
-    }
-
-    /// The host's time ([`Time`]), which its supervisors run on: their
-    /// health checks' intervals, deadlines and graces, a child's start
-    /// limit, its stop's graces, and the restart backoff, which waits on
-    /// it and draws its jitter from it (C-1205): a draw uniform in
-    /// `[0, 1)`, 0 the least delay, 0.5 the backoff's own, near 1 the
-    /// most. Until given, a [`TokioTime`].
-    pub fn time_with(mut self, time: Arc<dyn Time>) -> Launcher {
-        self.time = time;
         self
     }
 
@@ -365,16 +352,17 @@ impl Host {
     /// when any aggregate's config is refused or any child fails to come up
     /// the first time. Its children's sockets go in `config`'s
     /// `supervision.socket_dir` when it names one, else in `socket_dir`,
-    /// the directory its host gives, on `fs`, the host's filesystem
-    /// ([`Host::launcher`]). Its supervisors
+    /// the directory its host gives, on `fs`, the host's filesystem, and its
+    /// supervisors run on `time`, the host's ([`Host::launcher`]). Its supervisors
     /// run on a [`TokioSpawn`] of the runtime it is awaited on, its
     /// languages the built-in ones: [`Host::launcher`] sets either.
     pub async fn start(
         config: HostConfig,
         socket_dir: impl Into<PathBuf>,
         fs: Arc<dyn Fs>,
+        time: impl Time + 'static,
     ) -> Result<Host, HostError> {
-        Host::launcher(config, socket_dir, fs).start().await
+        Host::launcher(config, socket_dir, fs, time).start().await
     }
 
     /// A host of `config` to start ([`Launcher::start`]), its languages,
@@ -386,12 +374,18 @@ impl Host {
     /// no well-known path. `fs` is the host's filesystem, which its
     /// children's socket files are on: each child is told to serve, and is
     /// reached, where `fs` places its socket, and its file is removed
-    /// there. Either directory is refused at start when too long to
+    /// there. `time` is the host's ([`Time`]), which its supervisors run on:
+    /// their health checks' intervals, deadlines and graces, a child's start
+    /// limit, a call's timeout, its stop's graces, and the restart backoff,
+    /// which waits on it and draws its jitter from it (C-1205): a draw uniform
+    /// in `[0, 1)`, 0 the least delay, 0.5 the backoff's own, near 1 the most.
+    /// Either directory is refused at start when too long to
     /// hold the socket names ([`HostError::SocketDirTooLong`]).
     pub fn launcher(
         config: HostConfig,
         socket_dir: impl Into<PathBuf>,
         fs: Arc<dyn Fs>,
+        time: impl Time + 'static,
     ) -> Launcher {
         Launcher {
             config,
@@ -400,7 +394,7 @@ impl Host {
             languages: Languages::builtin(),
             spawn: None,
             output: Arc::new(ToStderr),
-            time: Arc::new(TokioTime::new()),
+            time: Arc::new(time),
             observer: unobserved(),
             metrics: None,
         }
@@ -1100,7 +1094,7 @@ pub(crate) struct Supervisor {
     /// The host's spawner, which runs the copies of the child's output.
     pub(crate) spawn: Arc<dyn Spawn>,
     /// The host's time, its checks', start limit's, restart backoff's and
-    /// stop graces' ([`Launcher::time_with`]).
+    /// stop graces' ([`Host::launcher`]).
     pub(crate) time: Arc<dyn Time>,
     /// The host's observer ([`Launcher::observed_by`]).
     pub(crate) observer: Observer,

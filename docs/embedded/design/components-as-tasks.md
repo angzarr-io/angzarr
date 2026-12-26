@@ -247,7 +247,8 @@ remove.
   timed on the `Time` it is started with (`component::start`),
   and there is no default: `Inert` completes every sleep at once, so a
   deadline timed on it would pass at once. The tokio-timer `Time` is
-  angzarr-embedded-host's `TokioTime` (`time.rs`).
+  angzarr-embedded-host's `TokioTime` (`time.rs`), which the host gives:
+  `App::builder`, `Host::launcher` and `run` take a `Time`, with no default.
 - **Q8. Catch-up.** Each task goes on from its own
   marks at start. An operator's catch-up (`Kernel::catch_up`) asks the
   running handler for a turn.

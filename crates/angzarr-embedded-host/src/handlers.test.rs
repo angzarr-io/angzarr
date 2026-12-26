@@ -178,7 +178,7 @@ async fn running(
     registry: Registry,
     spawn: Arc<dyn Spawn>,
 ) -> App<Arc<MemoryStore>> {
-    App::builder(Arc::new(store.clone()), registry)
+    App::builder(Arc::new(store.clone()), registry, crate::TokioTime::new())
         .spawn_on(spawn)
         .retry_on(SOON)
         .on_retryable(no_burst())
@@ -258,7 +258,7 @@ async fn a_failed_event_is_told_to_the_host_and_handled_with_the_streams_next() 
     (registry.described_policy(seating_descriptor(), flaky)).unwrap();
     let told = Told::default();
     let hears = told.clone();
-    let app = App::builder(Arc::new(store.clone()), registry)
+    let app = App::builder(Arc::new(store.clone()), registry, crate::TokioTime::new())
         .spawn_on(current())
         .retry_on(SOON)
         .on_retryable(no_burst())
@@ -315,7 +315,7 @@ async fn what_failed_before_a_stop_is_handed_with_the_streams_next_event() {
 async fn an_app_shut_down_lets_its_store_go() {
     let store = Arc::new(MemoryStore::new());
     let held = Arc::downgrade(&store);
-    let app = App::builder(store, registered(&View::default()))
+    let app = App::builder(store, registered(&View::default()), crate::TokioTime::new())
         .spawn_on(current())
         .start()
         .await
@@ -369,12 +369,16 @@ async fn a_store_lost_at_a_handlers_work_has_its_event_handed_again_after_a_rest
         busy: Some(Arc::clone(&busy)),
         ..View::default()
     };
-    let app = App::builder(Arc::new(faulty.clone()), viewed(&view))
-        .spawn_on(current())
-        .retry_on(SOON)
-        .start()
-        .await
-        .expect("it starts");
+    let app = App::builder(
+        Arc::new(faulty.clone()),
+        viewed(&view),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(current())
+    .retry_on(SOON)
+    .start()
+    .await
+    .expect("it starts");
     let at = sampled(1);
     let first = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
     first.await.expect("recorded");
@@ -441,12 +445,16 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     let store = MemoryStore::new();
     let faulty = FaultyStore::new(store.clone());
     let view = View::default();
-    let app = App::builder(Arc::new(faulty.clone()), viewed(&view))
-        .spawn_on(current())
-        .retry_on(SOON)
-        .start()
-        .await
-        .expect("it starts");
+    let app = App::builder(
+        Arc::new(faulty.clone()),
+        viewed(&view),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(current())
+    .retry_on(SOON)
+    .start()
+    .await
+    .expect("it starts");
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
     faulty.refuse_writes(Some(full));
     let writer = running(&store, registry(), current()).await;
@@ -478,9 +486,8 @@ async fn a_clock_set_forward_and_back_moves_no_held_event() {
     let clock = crate::clock::ManualClock::new();
     let view = View::default();
     view.failing.store(true, Ordering::SeqCst);
-    let app = App::builder(Arc::new(MemoryStore::new()), viewed(&view))
+    let app = App::builder(Arc::new(MemoryStore::new()), viewed(&view), clock.clone())
         .spawn_on(current())
-        .time_with(clock.clone())
         .start()
         .await
         .expect("it starts");

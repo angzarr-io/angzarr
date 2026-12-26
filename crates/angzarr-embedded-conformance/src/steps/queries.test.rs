@@ -70,10 +70,14 @@ pub(crate) fn runtime() -> Runtime {
 pub(crate) fn app_of(runtime: &Runtime, store: &MemoryStore, registry: Registry) -> Arc<Served> {
     let spawn = Arc::new(TokioSpawn::new(runtime.handle().clone()));
     let started = runtime.block_on(async {
-        App::builder(Arc::new(store.clone()), registry)
-            .spawn_on(spawn)
-            .start()
-            .await
+        App::builder(
+            Arc::new(store.clone()),
+            registry,
+            angzarr_embedded_host::TokioTime::new(),
+        )
+        .spawn_on(spawn)
+        .start()
+        .await
     });
     Arc::new(started.expect("the app starts"))
 }

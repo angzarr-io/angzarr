@@ -390,9 +390,8 @@ async fn process(dir: &Path, registry: Registry) -> App<Arc<SqliteStore>> {
     let connections = connect::to_write(&path, &Default::default())
         .await
         .expect("the process opens the shared file");
-    App::builder(Arc::new(SqliteStore::over(connections)), registry)
+    App::builder(Arc::new(SqliteStore::over(connections)), registry, AtOnce)
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
-        .time_with(Arc::new(AtOnce))
         .start()
         .await
         .expect("the process's app starts")

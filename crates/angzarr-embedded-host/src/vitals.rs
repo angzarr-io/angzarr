@@ -17,7 +17,7 @@
 //! a name NOT_FOUND, or UNIMPLEMENTED, breaks the protocol ([`Answer::Unserved`]).
 //!
 //! The checks run on a [`Clock`]: the host's time
-//! ([`Launcher::time_with`](crate::Launcher::time_with)), in a test one
+//! ([`Host::launcher`](crate::Host::launcher)), in a test one
 //! the test moves itself.
 
 use std::sync::Arc;

@@ -13,11 +13,15 @@ use crate::App;
 /// An App of the tally over a new store, `adds` made to it: each a root, a
 /// command id and how many ones.
 async fn counting(adds: &[(u128, u128, u32)]) -> App<Arc<MemoryStore>> {
-    let app = App::builder(Arc::new(MemoryStore::new()), registry())
-        .spawn_on(crate::counted::current())
-        .start()
-        .await
-        .expect("it starts");
+    let app = App::builder(
+        Arc::new(MemoryStore::new()),
+        registry(),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(crate::counted::current())
+    .start()
+    .await
+    .expect("it starts");
     for (root, id, times) in adds {
         let added = app.handle(add(*root, *id, *times), &sampled()).await;
         added.expect("handled");

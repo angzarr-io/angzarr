@@ -23,6 +23,40 @@ use crate::{BoxFuture, MaybeSend, MaybeSync};
 /// sleep's future `Send`, on every target but wasm32 ([`MaybeSend`],
 /// [`MaybeSync`], [`BoxFuture`]), where a browser's timer (a promise, a
 /// `setTimeout` callback) is neither.
+///
+/// A host on tokio gives angzarr-embedded-host's `TokioTime`. One on another
+/// runtime writes its own, of the system's clock and that runtime's timer:
+///
+/// ```
+/// use std::time::{Duration, Instant, SystemTime};
+/// use angzarr_ports::{time::hasher_draw, BoxFuture, Time, UnixTime};
+/// # mod runtime {
+/// #     pub fn timer(_: std::time::Duration) -> std::future::Ready<()> { std::future::ready(()) }
+/// # }
+///
+/// struct HostTime {
+///     started: Instant,
+/// }
+///
+/// impl Time for HostTime {
+///     fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+///         Box::pin(runtime::timer(after)) // the runtime's, counting from this call
+///     }
+///     fn now(&self) -> UnixTime {
+///         SystemTime::now().into()
+///     }
+///     fn steady(&self) -> Duration {
+///         self.started.elapsed()
+///     }
+///     fn draw(&self) -> f64 {
+///         hasher_draw()
+///     }
+/// }
+///
+/// let time = HostTime { started: Instant::now() };
+/// assert!(time.now() > UnixTime::EPOCH);
+/// assert!(time.steady() <= time.steady());
+/// ```
 pub trait Time: MaybeSend + MaybeSync {
     /// A future that completes once `after` has passed since it was MADE,
     /// not since it was first polled: the bus makes a held sequence's
@@ -97,7 +131,8 @@ impl<T: Time + ?Sized> Time for std::sync::Arc<T> {
 }
 
 /// The time of a part given none: every sleep ends at once, the clock
-/// stands at the Unix epoch, no time passes, and every draw is 0.5, which moves no jitter.
+/// stands at the Unix epoch, no time passes, and every draw is 0.5, which
+/// moves no jitter.
 /// What the embedded kernel runs on until its host gives its own
 /// (`Settings::time_with`): it waits for nothing, so a retry runs at once
 /// and no call is timed out, and it never starts a thread, reads the wall

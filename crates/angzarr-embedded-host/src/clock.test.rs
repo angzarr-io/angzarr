@@ -1,5 +1,5 @@
 //! A clock a test moves itself: the host's time a supervisor runs on in a
-//! test ([`Launcher::time_with`](crate::Launcher::time_with), through
+//! test ([`Host::launcher`](crate::Host::launcher), through
 //! [`Hooks::clock`](crate::hooks::Hooks)), so a check interval, a check's
 //! deadline, an unhealthy child's grace and a restart delay pass when the
 //! test says, never by waiting for them.

@@ -480,6 +480,7 @@ fn start_refuses_a_socket_dir_too_long() {
         config(vec![player(mode::SERVE)]),
         &long,
         crate::disk::given(),
+        crate::TokioTime::new(),
     )
     .start();
     assert_eq!(fake_child::runtime().block_on(given).err(), too_long);
@@ -494,7 +495,12 @@ fn start_refuses_a_socket_dir_too_long() {
 #[test]
 fn a_socket_dir_is_judged_where_the_hosts_filesystem_places_it() {
     let start = |fs: file_system::Os| {
-        let launcher = Host::launcher(config(vec![player(mode::SERVE)]), "run", Arc::new(fs));
+        let launcher = Host::launcher(
+            config(vec![player(mode::SERVE)]),
+            "run",
+            Arc::new(fs),
+            crate::TokioTime::new(),
+        );
         fake_child::runtime().block_on(launcher.start()).err()
     };
     let deep = PathBuf::from(format!("/{}", "d".repeat(MAX_SOCKET_DIR)));
@@ -522,6 +528,7 @@ fn a_childs_socket_is_in_the_directory_the_host_was_given() {
         config(vec![player(mode::SERVE)]),
         &*given,
         crate::disk::given(),
+        crate::TokioTime::new(),
     )
     .start();
     let host = fake_child::runtime()
@@ -538,7 +545,13 @@ fn a_configured_socket_dir_overrides_the_given_one() {
     let (configured, given) = (for_sockets("angzarr-conf"), for_sockets("angzarr-given"));
     let mut config = config(vec![player(mode::SERVE)]);
     config.supervision.socket_dir = Some(configured.to_path_buf());
-    let started = Host::launcher(config, &*given, crate::disk::given()).start();
+    let started = Host::launcher(
+        config,
+        &*given,
+        crate::disk::given(),
+        crate::TokioTime::new(),
+    )
+    .start();
     let host = fake_child::runtime()
         .block_on(started)
         .expect("the host starts");
@@ -805,7 +818,12 @@ fn dropping_the_host_does_not_wait_for_its_children() {
         .build()
         .unwrap();
     let host = runtime
-        .block_on(Host::start(config, SOCKETS, crate::disk::given()))
+        .block_on(Host::start(
+            config,
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        ))
         .expect("the host starts");
     let pid = pid_of(&host.handler("player").unwrap());
     let dropping = Instant::now();
@@ -854,6 +872,7 @@ fn host_on_the_callers_runtime() {
             config(vec![player(mode::SERVE)]),
             SOCKETS,
             crate::disk::given(),
+            crate::TokioTime::new(),
         )
         .spawn_on(Arc::new(crate::TokioSpawn::current()))
         .start()
@@ -886,6 +905,7 @@ fn a_host_with_no_runtime_is_refused() {
         config(vec![player(mode::SERVE)]),
         SOCKETS,
         crate::disk::given(),
+        crate::TokioTime::new(),
     ));
     assert_eq!(refused.err(), Some(HostError::NoRuntime));
 }
@@ -951,6 +971,7 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
                 config(vec![player(mode::NOISY)]),
                 SOCKETS,
                 crate::disk::given(),
+                crate::TokioTime::new(),
             )
             .spawn_on(counting.clone())
             .output(Arc::new(output.clone()))
@@ -985,6 +1006,7 @@ fn a_childs_output_goes_where_the_host_routes_it() {
                 config(vec![player(mode::NOISY)]),
                 SOCKETS,
                 crate::disk::given(),
+                crate::TokioTime::new(),
             )
             .output(Arc::new(output.clone()))
             .start(),
@@ -1397,7 +1419,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
                 "order".to_string(),
                 first.clone(),
                 order.link.clone(),
-                (Duration::from_millis(1), Arc::new(TokioTime::new())),
+                (Duration::from_millis(1), Arc::new(crate::TokioTime::new())),
             ),
             first.clone(),
         )
@@ -1922,7 +1944,7 @@ fn each_restart_for_liveness_waits_longer_than_the_one_before() {
 }
 
 /// C-1205: the restart backoff's jitter is drawn from the randomness the
-/// host gives its launcher (its time, [`crate::Launcher::time_with`]), not one only a
+/// host gives its launcher (its time, [`Host::launcher`]), not one only a
 /// test can replace, and moves each delay either side of the backoff's by
 /// up to a fifth by default: the host's fixed draw gives exact delays, the
 /// least at 0, the most near 1.

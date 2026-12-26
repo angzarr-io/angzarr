@@ -190,12 +190,15 @@ impl Time for Gated {
 type Faulty = Arc<FaultyStore<MemoryStore>>;
 
 async fn started() -> App<Faulty> {
-    App::builder(Arc::new(FaultyStore::new(MemoryStore::new())), registry())
-        .spawn_on(crate::counted::current())
-        .time_with(Arc::new(Instant))
-        .start()
-        .await
-        .unwrap()
+    App::builder(
+        Arc::new(FaultyStore::new(MemoryStore::new())),
+        registry(),
+        Instant,
+    )
+    .spawn_on(crate::counted::current())
+    .start()
+    .await
+    .unwrap()
 }
 
 fn conditions_of(app: &App<Faulty>) -> Vec<i32> {
@@ -209,8 +212,12 @@ fn conditions_of(app: &App<Faulty>) -> Vec<i32> {
 /// begins.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_is_starting_until_started_and_stopping_from_its_shutdown() {
-    let builder =
-        App::builder(Arc::new(MemoryStore::new()), registry()).spawn_on(crate::counted::current());
+    let builder = App::builder(
+        Arc::new(MemoryStore::new()),
+        registry(),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(crate::counted::current());
     let conditions = builder.runtime_conditions();
     assert_eq!(
         conditions.readiness().conditions,
@@ -242,7 +249,11 @@ async fn an_app_is_starting_until_started_and_stopping_from_its_shutdown() {
 /// never reports ready: it stays STARTING.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_refused_at_start_never_reports_ready() {
-    let builder = App::builder(Arc::new(MemoryStore::new()), registry());
+    let builder = App::builder(
+        Arc::new(MemoryStore::new()),
+        registry(),
+        crate::TokioTime::new(),
+    );
     let conditions = builder.runtime_conditions();
     assert_eq!(
         builder.start().await.err(),
@@ -304,9 +315,8 @@ fn refusals() -> Vec<StoreError> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_that_refuses_its_open_fails_the_start() {
     for refusal in refusals() {
-        let builder = App::builder(Refusing(refusal.clone()), registry())
-            .spawn_on(crate::counted::current())
-            .time_with(Arc::new(Instant));
+        let builder = App::builder(Refusing(refusal.clone()), registry(), Instant)
+            .spawn_on(crate::counted::current());
         let conditions = builder.runtime_conditions();
         let refused = builder.start().await.err();
         let store_error = crate::HostError::Store {
@@ -340,13 +350,16 @@ async fn a_command_the_medium_refuses_is_reported_until_a_write_commits() {
         max_retries: 0,
         ..OnRetryable::default()
     };
-    let app = App::builder(Arc::new(FaultyStore::new(MemoryStore::new())), registry())
-        .spawn_on(crate::counted::current())
-        .time_with(Arc::new(timer.clone()))
-        .on_retryable(once)
-        .start()
-        .await
-        .unwrap();
+    let app = App::builder(
+        Arc::new(FaultyStore::new(MemoryStore::new())),
+        registry(),
+        timer.clone(),
+    )
+    .spawn_on(crate::counted::current())
+    .on_retryable(once)
+    .start()
+    .await
+    .unwrap();
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
     app.store()
         .fail(std::iter::repeat_n(Fault::Error(full), 16));

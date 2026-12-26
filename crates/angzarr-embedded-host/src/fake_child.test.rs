@@ -333,6 +333,7 @@ impl crate::host::Host {
             config,
             SOCKETS,
             crate::disk::given(),
+            crate::TokioTime::new(),
         ))
     }
 
@@ -343,7 +344,8 @@ impl crate::host::Host {
         sockets: &std::path::Path,
         hooks: crate::hooks::Hooks,
     ) -> Result<crate::host::Host, crate::error::HostError> {
-        let launcher = crate::host::Host::launcher(config, sockets, crate::disk::given());
+        let time = hooks.time();
+        let launcher = crate::host::Host::launcher(config, sockets, crate::disk::given(), time);
         runtime().block_on(hooks.on(launcher).start())
     }
 

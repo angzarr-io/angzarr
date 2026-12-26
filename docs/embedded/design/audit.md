@@ -1242,8 +1242,8 @@ runs); `max_retries = 0` turns retrying off, and the race re-run cap is at
 least one run. `Settings::time_with(Arc<dyn Time>)` sets the timer and the
 jitter's draw: without it the kernel runs on `Inert`, which waits not at
 all (a retry runs at once, no SIMPLE call is timed out), starting no
-thread and reading no clock, on every target; a host gives its own (the
-App, `TokioTime`), and a test its own. The host reads `angzarr.yaml`'s `retry` (`max_retries`,
+thread and reading no clock, on every target; an App is given its host's
+(`App::builder`, with no default), and a test gives its own. The host reads `angzarr.yaml`'s `retry` (`max_retries`,
 `max_race_runs`, `initial_backoff_ms`, `multiplier`, `max_backoff_ms`,
 `jitter`).
 

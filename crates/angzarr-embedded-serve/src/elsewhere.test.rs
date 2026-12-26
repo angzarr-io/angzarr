@@ -94,9 +94,13 @@ async fn a_policys_command_is_tried_by_its_sender_alone() {
     sending.described_policy(descriptor, ushers).unwrap();
 
     let here = MemoryStore::new();
-    let app = App::builder(Arc::new(here.clone()), sending)
-        .spawn_on(Arc::new(TokioSpawn::current()))
-        .start();
+    let app = App::builder(
+        Arc::new(here.clone()),
+        sending,
+        angzarr_embedded_host::TokioTime::new(),
+    )
+    .spawn_on(Arc::new(TokioSpawn::current()))
+    .start();
     let app = app.await.expect("the app starts");
     let mut arrival = fact(1);
     arrival.cover.as_mut().unwrap().aggregate = DOOR.to_string();

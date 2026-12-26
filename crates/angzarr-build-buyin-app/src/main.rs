@@ -91,6 +91,7 @@ async fn main() {
         socket_dir(),
         files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
+        angzarr_embedded_host::TokioTime::new(),
         register,
     )
     .await

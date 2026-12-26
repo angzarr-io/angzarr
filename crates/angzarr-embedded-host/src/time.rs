@@ -1,5 +1,6 @@
-//! [`TokioTime`]: the host's [`Time`] on its tokio runtime, the
-//! [`App`](crate::App)'s and a [`Launcher`](crate::Launcher)'s default.
+//! [`TokioTime`]: a host's [`Time`] on its tokio runtime and the system's
+//! clock, which it hands to its [`App`](crate::App) and its
+//! [`Host`](crate::Host).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -26,6 +27,15 @@ type Draw = dyn Fn() -> f64 + Send + Sync;
 /// clones count from the same moment. Its
 /// jitter is drawn by [`hasher_draw`] unless the host hands its own
 /// randomness ([`TokioTime::drawing`]).
+///
+/// It is given by value, and as a clone where a second part of the program is
+/// to have the same one:
+///
+/// ```ignore
+/// let time = TokioTime::new();
+/// let host = Host::start(config, sockets, fs, time.clone()).await?;
+/// let app = App::builder(store, registry, time);
+/// ```
 #[derive(Clone)]
 pub struct TokioTime {
     draw: Option<Arc<Draw>>,

@@ -32,7 +32,7 @@ async fn an_event_a_handler_failed_is_logged_with_no_report_callback() {
     let logged = Logged::new();
     let projector = Broken;
     let registered = projecting(projector);
-    let app = App::builder(Arc::new(store.clone()), registered)
+    let app = App::builder(Arc::new(store.clone()), registered, crate::TokioTime::new())
         .spawn_on(Arc::new(Logging(logged.clone())))
         .start()
         .await
@@ -64,18 +64,22 @@ async fn a_suspended_handler_is_told_and_logged_once_and_resumed_through_the_app
     let logged = Logged::new();
     let told = Arc::new(Mutex::new(Vec::new()));
     let hears = Arc::clone(&told);
-    let app = App::builder(Arc::new(MemoryStore::new()), projecting(Broken))
-        .spawn_on(Arc::new(Logging(logged.clone())))
-        .suspend_after(NonZeroU32::MIN)
-        .on_serve_report(move |report| {
-            let Report::Served { report, .. } = report;
-            if let angzarr_bus::Report::Suspended { subscription } = report {
-                hears.lock().unwrap().push(subscription.to_string());
-            }
-        })
-        .start()
-        .await
-        .expect("the App starts");
+    let app = App::builder(
+        Arc::new(MemoryStore::new()),
+        projecting(Broken),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(Arc::new(Logging(logged.clone())))
+    .suspend_after(NonZeroU32::MIN)
+    .on_serve_report(move |report| {
+        let Report::Served { report, .. } = report;
+        if let angzarr_bus::Report::Suspended { subscription } = report {
+            hears.lock().unwrap().push(subscription.to_string());
+        }
+    })
+    .start()
+    .await
+    .expect("the App starts");
     for n in [1, 2] {
         let at = sampled(n);
         let call = app.handle(send("table", n, "test.table.v1.Seat"), &at);
@@ -105,19 +109,23 @@ async fn the_alert_of_a_suspended_handler_names_the_store_it_is_suspended_in() {
     let logged = Logged::new();
     let told = Arc::new(Mutex::new(Vec::new()));
     let hears = Arc::clone(&told);
-    let app = App::builder(Opening::default(), projecting(Broken))
-        .spawn_on(Arc::new(Logging(logged.clone())))
-        .suspend_after(NonZeroU32::MIN)
-        .on_serve_report(move |report| {
-            let Report::Served { store, report } = report;
-            if let angzarr_bus::Report::Suspended { subscription } = report {
-                let said = (store.to_string(), subscription.to_string());
-                hears.lock().unwrap().push(said);
-            }
-        })
-        .start()
-        .await
-        .expect("the App starts");
+    let app = App::builder(
+        Opening::default(),
+        projecting(Broken),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(Arc::new(Logging(logged.clone())))
+    .suspend_after(NonZeroU32::MIN)
+    .on_serve_report(move |report| {
+        let Report::Served { store, report } = report;
+        if let angzarr_bus::Report::Suspended { subscription } = report {
+            let said = (store.to_string(), subscription.to_string());
+            hears.lock().unwrap().push(said);
+        }
+    })
+    .start()
+    .await
+    .expect("the App starts");
     let of = |tenant: &str| (format!("tenant {tenant}"), BROKEN.to_string());
     for tenant in ["a", "b"] {
         let (key, at) = (tenant.to_string(), sampled(1));

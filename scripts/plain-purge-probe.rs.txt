@@ -380,7 +380,7 @@ async fn probe() -> Result<Vec<String>, String> {
     }
     let erased = stream(DELETED_BY_POLICY);
     let erased = written(&store, erased).await.map_err(text)?;
-    let app = App::builder(Arc::new(store), registry()?)
+    let app = App::builder(Arc::new(store), registry()?, angzarr_embedded_host::TokioTime::new())
         .spawn_on(Arc::new(TokioSpawn::current()))
         .start()
         .await

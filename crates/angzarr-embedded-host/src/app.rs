@@ -15,7 +15,10 @@
 //!     let fs = std::sync::Arc::new(file_system::Os::new(os::host(), &cwd).expect("absolute"));
 //!     // The host's executor: every task angzarr starts is handed to it.
 //!     let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());
-//!     let app = angzarr_embedded_host::run("angzarr.yaml", sockets, fs, spawn, register).await?;
+//!     // The host's time: here the system's clock, and tokio's timer.
+//!     let time = angzarr_embedded_host::TokioTime::new();
+//!     let app =
+//!         angzarr_embedded_host::run("angzarr.yaml", sockets, fs, spawn, time, register).await?;
 //!     // app.handle(book, &sampled).await from any task, concurrently;
 //!     // app.events(&cover).await, app.load::<D>(&cover).await, ...
 //!     // Ten seconds for what its handlers have pending.
@@ -24,8 +27,11 @@
 //! }
 //!
 //! // A host that owns its executor, store, bus and output: the config's
-//! // checks and settings, everything else its own.
-//! let host = Host::launcher(config.clone(), sockets, fs) // its socket directory, its filesystem
+//! // checks and settings, everything else its own. One time for the children
+//! // and the application: a clone goes on counting from the same moment.
+//! let time = TokioTime::new();
+//! // Its socket directory, its filesystem and its time.
+//! let host = Host::launcher(config.clone(), sockets, fs, time.clone())
 //!     .spawn_on(spawn.clone())                  // its executor
 //!     .output(Arc::new(MyLog))                  // its children's output
 //!     .start()
@@ -33,11 +39,10 @@
 //! let store = Arc::new(SqliteStore::over(connections)); // the host's, and its to close
 //! let app = App::from_config(&config, &languages, host, register)
 //!     .await?                                   // listed, exposable
-//!     .stores(Arc::clone(&store))
+//!     .stores(Arc::clone(&store), time)
 //!     .spawn_on(spawn)                          // required: its executor
 //!     .publish_to(bus)
 //!     .metrics(meter)
-//!     .time_with(timer)
 //!     .start()
 //!     .await?;                                  // the store open; a handler refused fails it
 //! app.handle(book, &sampled).await;
@@ -88,7 +93,7 @@ use angzarr_embedded::{
     catch_up_unopened, delete_unopened, known_edition, list_dead_letters, put_back_unopened,
     resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore, Failure, Handled, Kernel,
     KernelError, Observed, PutBack, Registry, Sampled, Settings, StateCache, StoreError, StreamRef,
-    Suspension,
+    Suspension, Time,
 };
 use angzarr_embedded::{Answer, HandledSync};
 use angzarr_proto::v1::{RuntimeCondition, RuntimeReadiness};
@@ -105,7 +110,6 @@ use crate::host::{ChildExit, Host};
 use crate::open::{Open, Opening, Slot};
 use crate::spawn::off_worker;
 use crate::stores::Stores;
-use crate::time::TokioTime;
 
 /// An application's stores by key, each from the first call that names it.
 type Opened<R> = Mutex<Vec<(<R as Stores>::Key, Arc<Slot<<R as Stores>::Store>>)>>;
@@ -130,14 +134,36 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
 }
 
 impl<R: Stores> App<R> {
-    /// An application from its parts: `registry` and `stores`, the kernel's
-    /// settings its defaults (its time [`TokioTime`]), no remote components, until the builder is
-    /// told otherwise; and no spawner, which it must be given
+    /// An application from its parts: `registry`, `stores` and `time`, the
+    /// kernel's settings its defaults, no remote components, until the builder
+    /// is told otherwise; and no spawner, which it must be given
     /// ([`AppBuilder::spawn_on`]).
-    pub fn builder(stores: R, registry: Registry) -> AppBuilder<R> {
+    ///
+    /// `time` is the host's ([`Time`]), and there is no default: what every
+    /// step is recorded at, what a backoff and a held event wait on, and what
+    /// each limit and the wedge watch are measured on. Its draw is the
+    /// randomness of every backoff. The system's clock, on tokio's timer, is
+    /// [`TokioTime::new`](crate::TokioTime::new). A time that something else
+    /// uses too is given as a clone, or as the `Arc` that shares it.
+    ///
+    /// ```no_run
+    /// # async fn started(registry: angzarr_embedded::Registry) -> Result<(), angzarr_embedded_host::HostError> {
+    /// use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
+    /// # let store = angzarr_store_sqlite::connect::in_memory(&Default::default()).await.unwrap();
+    /// # let store = std::sync::Arc::new(angzarr_store_sqlite::SqliteStore::over(store));
+    ///
+    /// let app = App::builder(store, registry, TokioTime::new())
+    ///     .spawn_on(std::sync::Arc::new(TokioSpawn::current()))
+    ///     .start()
+    ///     .await?;
+    /// # drop(app);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn builder(stores: R, registry: Registry, time: impl Time + 'static) -> AppBuilder<R> {
         AppBuilder {
             host: Host::none(),
-            settings: Settings::new(registry).time_with(Arc::new(TokioTime::new())),
+            settings: Settings::new(registry).time_with(Arc::new(time)),
             stores,
             may_block: true,
             retry: crate::report::RETRY,
@@ -158,7 +184,7 @@ impl<R: Stores> App<R> {
 }
 
 impl<R: Stores> App<R> {
-    /// A sample of the host's time ([`AppBuilder::time_with`]) for one
+    /// A sample of the host's time ([`App::builder`]) for one
     /// input and its chain: its now, and a UUIDv7 of it from its draws
     /// ([`Sampled::at`]): what a caller samples a call with when it holds
     /// no sample of its own.

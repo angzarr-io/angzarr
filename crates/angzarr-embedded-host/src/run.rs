@@ -11,6 +11,7 @@ use std::time::Duration;
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
     Catalog, KernelError, Misconfigured, OnRetryable, Registry, SnapshotPolicy, Spawn, StoreError,
+    Time,
 };
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
@@ -21,7 +22,6 @@ use crate::config::{exposure, on_retryable, snapshot_policy, HostConfig, Languag
 use crate::error::HostError;
 use crate::host::{ChildExit, Host};
 use crate::stores::Stores;
-use crate::time::TokioTime;
 
 /// Runs the application the config at `config` describes: reads it
 /// (`angzarr.yaml`, strictly: [`crate::config::parse`]), starts its remote
@@ -44,7 +44,10 @@ use crate::time::TokioTime;
 /// resuming the policy work the store still owes) before it returns. Every task
 /// it starts (the config's read, its children's supervisors and their output's
 /// copies) is handed to `spawn`, the host's spawner ([`crate::TokioSpawn`] on a
-/// `#[tokio::main]`'s runtime): the host's executor, never one of its own. The
+/// `#[tokio::main]`'s runtime): the host's executor, never one of its own.
+/// Everything waits on `time`, the host's, and is recorded at its instant
+/// ([`crate::TokioTime`] for the system's clock): its children's supervision,
+/// the name of the store's backup, the [`App`]. The
 /// SQLite store's connections are sqlx's, each with its own worker thread. The
 /// [`App`] is how the application sends commands and reads its streams;
 /// dropping it tells the children to stop. Its kernel's settings are the
@@ -57,6 +60,7 @@ pub async fn run(
     socket_dir: impl Into<PathBuf>,
     fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
+    time: impl Time + 'static,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<RunApp, HostError> {
     run_with_languages(
@@ -65,6 +69,7 @@ pub async fn run(
         Languages::builtin(),
         fs,
         spawn,
+        time,
         register,
     )
     .await
@@ -82,12 +87,13 @@ pub async fn run_with_languages(
     languages: Languages,
     fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
+    time: impl Time + 'static,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<RunApp, HostError> {
     let path = config.as_ref().to_path_buf();
     let reading = Arc::clone(&fs);
     let config = blocking(&*spawn, move || crate::config::read(&*reading, &path)).await??;
-    run_with(config, socket_dir, languages, fs, spawn, register).await
+    run_with(config, socket_dir, languages, fs, spawn, time, register).await
 }
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
@@ -95,7 +101,7 @@ pub async fn run_with_languages(
 /// ([`crate::config::parse`]). Its children's sockets go in the directory
 /// `config` names (`supervision.socket_dir`), else in `socket_dir`
 /// ([`Host::launcher`]). Its host and the App are given `spawn`, the
-/// host's spawner, its host's other settings its defaults, and its store
+/// host's spawner, and `time`, the host's time, its host's other settings its defaults, and its store
 /// is opened after the config's checks pass ([`App::from_config`]): a host
 /// that brings its own store or children's output calls those itself.
 /// `run` is the host of the store it opens, so the [`RunApp`]'s shutdown
@@ -107,17 +113,24 @@ pub async fn run_with(
     languages: Languages,
     fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
+    time: impl Time + 'static,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<RunApp, HostError> {
-    let host = Host::launcher(config.clone(), socket_dir, Arc::clone(&fs))
-        .languages(languages.clone())
-        .spawn_on(spawn.clone())
-        .start()
-        .await?;
+    let time: Arc<dyn Time> = Arc::new(time);
+    let host = Host::launcher(
+        config.clone(),
+        socket_dir,
+        Arc::clone(&fs),
+        Arc::clone(&time),
+    )
+    .languages(languages.clone())
+    .spawn_on(spawn.clone())
+    .start()
+    .await?;
     let configured = App::from_config(&config, &languages, host, register).await?;
     let opened = match config.store.in_memory {
         true => angzarr_store_sqlite::connect::in_memory(&Default::default()).await,
-        false => open_store(&config.store.path, fs).await,
+        false => open_store(&config.store.path, fs, Arc::clone(&time)).await,
     }
     .map(SqliteStore::over);
     let store = match opened {
@@ -133,7 +146,7 @@ pub async fn run_with(
     // Named in its readiness by the file it is (decision 14.164): the
     // store's own name.
     let store = Arc::new(store);
-    let builder = configured.stores(Arc::clone(&store)).spawn_on(spawn);
+    let builder = configured.stores(Arc::clone(&store), time).spawn_on(spawn);
     match builder.start().await {
         Ok(app) => Ok(RunApp { app, store }),
         Err(e) => {
@@ -188,11 +201,11 @@ pub struct Configured {
 }
 
 impl Configured {
-    /// The application of these parts, its streams kept in `stores`,
-    /// every other setting the builder's default until set, and the host's
+    /// The application of these parts, its streams kept in `stores`, on
+    /// `time`, the host's ([`App::builder`]), every other setting the builder's default until set, and the host's
     /// spawner still to be given ([`AppBuilder::spawn_on`]).
-    pub fn stores<R: Stores>(self, stores: R) -> AppBuilder<R> {
-        App::builder(stores, self.registry)
+    pub fn stores<R: Stores>(self, stores: R, time: impl Time + 'static) -> AppBuilder<R> {
+        App::builder(stores, self.registry, time)
             .host(self.host)
             .exposed(self.exposure)
             .on_retryable(self.retry)
@@ -210,28 +223,33 @@ impl Configured {
 }
 
 /// The settings `run` opens its store at `path` with: the store's
-/// defaults, its backup before a migration named by the host's time
-/// (tokio's, [`TokioTime`]) and made on `fs`, the host's filesystem, beside
+/// defaults, its backup before a migration named by `time`, the host's, and
+/// made on `fs`, the host's filesystem, beside
 /// the store there. Its directory is named, not `Backup::Beside`, which is
 /// beside the file SQLite opens: where `fs` places it, a path of the disk's
 /// and not one of `fs`'s.
-fn store_settings(path: &Path, fs: Arc<dyn Fs>) -> angzarr_store_sqlite::connect::Settings {
+fn store_settings(
+    path: &Path,
+    fs: Arc<dyn Fs>,
+    time: Arc<dyn Time>,
+) -> angzarr_store_sqlite::connect::Settings {
     use angzarr_store_sqlite::connect::{Backer, Backup, Settings};
     Settings {
         backups: Backup::Into(path.parent().unwrap_or(path).to_path_buf()),
-        backer: Some(Backer {
-            time: Arc::new(TokioTime::new()),
-            fs,
-        }),
+        backer: Some(Backer { time, fs }),
         ..Settings::default()
     }
 }
 
 /// The connections to the SQLite store at `path` on `fs`, the host's
-/// filesystem, which SQLite opens where `fs` places it.
-async fn open_store(path: &Path, fs: Arc<dyn Fs>) -> Result<SqliteConnections, StoreError> {
+/// filesystem, which SQLite opens where `fs` places it, on the host's `time`.
+async fn open_store(
+    path: &Path,
+    fs: Arc<dyn Fs>,
+    time: Arc<dyn Time>,
+) -> Result<SqliteConnections, StoreError> {
     let real = angzarr_store_sqlite::connect::placed(&*fs, path)?;
-    angzarr_store_sqlite::connect::to_write(&real, &store_settings(path, fs)).await
+    angzarr_store_sqlite::connect::to_write(&real, &store_settings(path, fs, time)).await
 }
 
 /// What a registry holds by name: its aggregates (by component name,

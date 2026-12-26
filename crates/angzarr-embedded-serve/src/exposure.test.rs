@@ -208,12 +208,16 @@ fn everything() -> Allowlist {
 /// `allowlist`: each registered aggregate holds one event in stream 1.
 async fn subject(allowlist: Allowlist) -> Subject {
     let store = MemoryStore::new();
-    let app = App::builder(Arc::new(store.clone()), tables(&[PUBLIC, INSIDE, HIDDEN]))
-        .spawn_on(Arc::new(TokioSpawn::current()))
-        .exposed(exposure())
-        .start()
-        .await
-        .expect("the app starts");
+    let app = App::builder(
+        Arc::new(store.clone()),
+        tables(&[PUBLIC, INSIDE, HIDDEN]),
+        angzarr_embedded_host::TokioTime::new(),
+    )
+    .spawn_on(Arc::new(TokioSpawn::current()))
+    .exposed(exposure())
+    .start()
+    .await
+    .expect("the app starts");
     let app = Arc::new(app);
     let mut samples = Samples::starting_at(1_600_000_000);
     for aggregate in [PUBLIC, INSIDE, HIDDEN] {

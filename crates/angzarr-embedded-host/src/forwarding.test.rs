@@ -36,20 +36,24 @@ async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     let client = StreamAdminServiceClient::with_interceptor(channel, bearer);
     let streams = RemoteStreams::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
     (registry.remote(AGGREGATE, port, streams)).expect("routes");
-    App::builder(Arc::new(MemoryStore::new()), registry)
-        .spawn_on(crate::counted::current())
-        .on_retryable(OnRetryable {
-            max_retries: 1,
-            backoff: angzarr_embedded::Backoff {
-                initial: Duration::ZERO,
-                max: Duration::ZERO,
-                ..OnRetryable::default().backoff
-            },
-            ..OnRetryable::default()
-        })
-        .start()
-        .await
-        .expect("the app starts")
+    App::builder(
+        Arc::new(MemoryStore::new()),
+        registry,
+        crate::TokioTime::new(),
+    )
+    .spawn_on(crate::counted::current())
+    .on_retryable(OnRetryable {
+        max_retries: 1,
+        backoff: angzarr_embedded::Backoff {
+            initial: Duration::ZERO,
+            max: Duration::ZERO,
+            ..OnRetryable::default().backoff
+        },
+        ..OnRetryable::default()
+    })
+    .start()
+    .await
+    .expect("the app starts")
 }
 
 fn sampled(n: u8) -> Sampled {
@@ -204,11 +208,15 @@ async fn a_command_the_owner_could_not_be_reached_for_is_its_callers_and_leaves_
 async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike() {
     let served = serve().await;
     let remote = runner(served.channel().await).await;
-    let local = App::builder(Arc::new(MemoryStore::new()), table_registry())
-        .spawn_on(crate::counted::current())
-        .start()
-        .await
-        .expect("the app starts");
+    let local = App::builder(
+        Arc::new(MemoryStore::new()),
+        table_registry(),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(crate::counted::current())
+    .start()
+    .await
+    .expect("the app starts");
     let payloads = |pages: Vec<angzarr_embedded::v1::EventPage>| -> Vec<(String, Vec<u8>)> {
         (pages.iter())
             .filter_map(angzarr_embedded::angzarr_router::page_event)

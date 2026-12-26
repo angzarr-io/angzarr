@@ -223,12 +223,16 @@ pub fn table_registry() -> Registry {
 pub async fn serve() -> Coordinated {
     use served_host::App;
     let store = MemoryStore::new();
-    let app = App::builder(Arc::new(store.clone()), table_registry())
-        .spawn_on(crate::counted::current())
-        .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
-        .start()
-        .await
-        .expect("the app starts");
+    let app = App::builder(
+        Arc::new(store.clone()),
+        table_registry(),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(crate::counted::current())
+    .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
+    .start()
+    .await
+    .expect("the app starts");
     let app = Arc::new(app);
     let minted = AtomicU64::new(0);
     let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app), move || {

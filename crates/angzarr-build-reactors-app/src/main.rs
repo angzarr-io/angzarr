@@ -74,6 +74,7 @@ async fn main() {
         socket_dir(),
         files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
+        angzarr_embedded_host::TokioTime::new(),
         |registry| {
             angzarr_build_reactors_orders_app::register(registry)?;
             angzarr_build_reactors_payments_app::register(registry)?;
