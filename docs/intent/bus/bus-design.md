@@ -287,7 +287,7 @@ message to another target is new, and both stand. What makes a message the same 
   the store fails* (STORE-FAIL-001).
 - **Aggregates:** *Repeats and conflicts* (AGG-REPEAT-001); *Failures* (AGG-FAIL-001); *Ended and deleted streams*
   (AGG-OVER-001).
-- **Handlers:** *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001); *The entry*
+- **Handlers:** *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001, -002); *The entry*
   (HANDLER-ENTRY-002); *Deletes, ends and shreds* (HANDLER-DELETE-001, -002).
 - **Sealing:** *The shred* (SEAL-SHRED-005); *The claim check* (SEAL-FETCH-001).
 - **Management:** *Looking* and *Acting* (MANAGE-SEE-001, MANAGE-MEASURE-001, MANAGE-REPLAY-001,
