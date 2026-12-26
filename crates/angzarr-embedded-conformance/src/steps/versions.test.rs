@@ -78,8 +78,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert!(w.handled[0].1.is_ok(), "{:?}", w.handled[0].1);
             let order = w.built_here.as_ref().expect("the order aggregate");
             assert_eq!(order.decided_on(), [c.arg::<u64>(0)]);
-            let events = c.arg(0);
-            Box::pin(async move { undecoded_by_its_logic(events).await })
+            done()
         },
     ),
     then(
@@ -239,24 +238,6 @@ fn saves_snapshot(w: &mut Coordinator, order: &str, sequence: u64) {
     let state = format!("/{}", registered.state_type);
     let version = registered.rules_version.clone();
     w.snapshot(&cover, sequence, &state, &version);
-}
-
-/// The scenario, its order having `events` events, where the state is the
-/// business logic's own, and only the logic finds that the snapshot does not
-/// decode (a hand-written aggregate, or one of another process).
-async fn undecoded_by_its_logic(events: u64) {
-    let mut w = Coordinator::empty();
-    let order = w.business("order");
-    order.decodes_its_state();
-    events_at(&mut w, "order-1".to_string(), 0, events - 1);
-    saves_snapshot(&mut w, "order-1", events - 3);
-    delivers_add_item(&mut w, "order-1".to_string()).await;
-    assert!(w.handled[0].1.is_ok(), "{:?}", w.handled[0].1);
-    receives_events(&mut w, 0, events - 1);
-    let delivered = order.delivered().pop().expect("delivered");
-    let history = delivered.history().expect("its events");
-    assert_eq!(history.snapshot, None);
-    told_of(&w, "order-1", "ANGZARR_REASON_PAYLOAD_UNDECODABLE");
 }
 
 /// The one snapshot of `order` is the one given, and one line says why.

@@ -143,20 +143,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    // The other rows are other platforms, which are not built. The kernel
-    // over a store in memory, the tier's other way to run a scenario, stands
-    // for them.
+    // Every row is held to one reference, and so to every other row: what the
+    // kernel over a store in memory, the tier's other way to run a scenario,
+    // gives the same logic for the same messages. One row is to be run so far:
+    // the others are parked.
     then(
         r"^each piece of business logic was given the same requests as in every other row$",
         |w, _| {
             Box::pin(async move {
-                let mut elsewhere = Coordinator::new();
+                let mut reference = Coordinator::new();
                 let now = w.sampled_now().now;
-                elsewhere.clock = Some(now);
-                elsewhere.waits = std::sync::Arc::new(Waits::at(now.into()));
-                the_same_logic(&mut elsewhere);
-                the_same_messages(&mut elsewhere).await;
-                assert_eq!(given_to_each(w), given_to_each(&mut elsewhere));
+                reference.clock = Some(now);
+                reference.waits = std::sync::Arc::new(Waits::at(now.into()));
+                the_same_logic(&mut reference);
+                the_same_messages(&mut reference).await;
+                assert_eq!(given_to_each(w), given_to_each(&mut reference));
             })
         },
     ),
