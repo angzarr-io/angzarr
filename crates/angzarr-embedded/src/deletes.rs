@@ -519,6 +519,7 @@ fn not_answered(stream: &Cover) -> KernelError {
     KernelError::HandlerUnavailable {
         stream: Box::new(stream.clone()),
         cause: "no-outcome".to_string(),
+        ext_err_txt: None,
     }
 }
 

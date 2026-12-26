@@ -278,6 +278,7 @@ pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure
         return Failure::Kernel(KernelError::HandlerUnavailable {
             stream: Box::new(command.cover().clone()),
             cause: error.args.get(args::CAUSE).cloned().unwrap_or_default(),
+            ext_err_txt: error.args.get(args::EXT_ERR_TXT).cloned(),
         });
     }
     Failure::Kernel(KernelError::Router(error))

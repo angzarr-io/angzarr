@@ -879,3 +879,69 @@ async fn a_coordinator_elsewhere_that_does_not_answer_is_given_up_and_asked_agai
         assert_eq!(host.threads.spawned(), 0, "it is waited for in place");
     }
 }
+
+/// What a client of the bank's coordinator answers for one it cannot reach, the
+/// transport's own text with it.
+fn out_of_reach() -> CodedError {
+    let args = [
+        ("aggregate", "bank"),
+        ("cause", "transport"),
+        ("ext_err_txt", "connection refused"),
+    ];
+    let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
+    CodedError::spec(crate::v1::AngzarrReason::HandlerUnavailable, args)
+}
+
+/// Why (diagnostics.md section 6): `transport` alone tells an operator that the
+/// coordinator is away, and not whether its address is wrong, it refuses, or the
+/// network is down. The transport's own text says it, and is carried word for
+/// word to who called and into the log.
+#[test]
+fn a_command_that_did_not_arrive_says_in_the_transports_words_why() {
+    let coordinator = FakeCoordinator::answering(Reply::Failed(out_of_reach()));
+    let settings = Settings::new(registry_with(&coordinator));
+    let kernel = Kernel::new(settings.on_retryable(crate::toys::no_retries()));
+    let logged = crate::testing::Logged::new();
+    let failed = logged
+        .during(kernel.handle_any(&MemoryStore::new(), deposit(1), at(1)))
+        .ready()
+        .expect_err("its coordinator is away");
+    let Failure::Kernel(error) = &failed else {
+        panic!("no refusal")
+    };
+    let error = error.as_coded().expect("a spec key");
+    let arg = |name: &str| error.args.get(name).map(String::as_str);
+    assert_eq!(arg("cause"), Some("transport"));
+    assert_eq!(arg("ext_err_txt"), Some("connection refused"));
+    let [line] = &logged.of(crate::log::COMMAND)[..] else {
+        panic!("one line")
+    };
+    let told = line.field(crate::log::ERROR).unwrap_or_default();
+    assert!(told.contains("connection refused"), "{told}");
+}
+
+/// Why: the same, where nobody waits for the answer: the dead letter is all that
+/// an operator has of a policy's command that did not arrive.
+#[test]
+fn a_dead_letter_for_a_target_that_is_away_keeps_the_transports_words() {
+    let coordinator = FakeCoordinator::answering(Reply::Failed(out_of_reach()));
+    let mut registry = registry_with(&coordinator);
+    registry.dispatch_policy(till_to_bank()).unwrap();
+    let settings = Settings::new(registry).on_retryable(crate::toys::no_retries());
+    let store = MemoryStore::new();
+    let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
+    crate::testing::Attended::new(Kernel::new(settings))
+        .handle_any(&store, ring, at(1))
+        .ready()
+        .expect("the till's command is taken");
+    let letter = crate::toys::one_letter(&store);
+    let crate::Why::Reason(reason) = &letter.latest.why else {
+        panic!("a reason: {letter:?}")
+    };
+    assert_eq!(reason.code, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
+    let text = ("ext_err_txt".to_string(), "connection refused".to_string());
+    assert!(
+        reason.flat_args().into_iter().any(|arg| arg == text),
+        "{reason:?}"
+    );
+}

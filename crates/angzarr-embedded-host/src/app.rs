@@ -512,6 +512,7 @@ impl<R: Stores> App<R> {
         let unanswered = KernelError::HandlerUnavailable {
             stream: Box::new(stream.clone()),
             cause: stopped.key.clone(),
+            ext_err_txt: None,
         };
         unanswered.as_coded().unwrap_or(stopped)
     }

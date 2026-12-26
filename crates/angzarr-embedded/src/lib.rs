@@ -514,6 +514,7 @@ fn kernel_samples() -> Vec<KernelError> {
         KernelError::HandlerUnavailable {
             stream: Box::new(sample_stream()),
             cause: "not-running".to_string(),
+            ext_err_txt: None,
         },
         KernelError::SyncNoProjectors,
         KernelError::SyncProjectorNotSubscribed {
@@ -700,6 +701,7 @@ fn upcast_samples() -> Vec<UpcastError> {
             cause: coded_diagnostic::Report::of(&KernelError::HandlerUnavailable {
                 stream: Box::new(sample_stream()),
                 cause: "not-running".to_string(),
+                ext_err_txt: None,
             }),
         },
         UpcastError::Rule {

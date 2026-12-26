@@ -80,7 +80,7 @@ impl Kernel {
     /// in another process may be another by then.
     pub(crate) fn hangs(&self, error: &KernelError) -> bool {
         let (component, cause) = match error {
-            KernelError::HandlerUnavailable { stream, cause } => {
+            KernelError::HandlerUnavailable { stream, cause, .. } => {
                 let catalog = self.registry().catalog();
                 (catalog.component_name(&stream.aggregate), Some(cause))
             }

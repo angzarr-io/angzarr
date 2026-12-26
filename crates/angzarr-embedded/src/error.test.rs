@@ -59,7 +59,8 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
     assert_eq!(
         coded(KernelError::HandlerUnavailable {
             stream: Box::new(stream()),
-            cause: "timeout".to_string()
+            cause: "timeout".to_string(),
+            ext_err_txt: None,
         }),
         (
             AngzarrReason::HandlerUnavailable.as_str_name().to_string(),
@@ -239,6 +240,7 @@ fn spec_keyed(
             KernelError::HandlerUnavailable {
                 stream: Box::new(stream()),
                 cause: "not-running".to_string(),
+                ext_err_txt: None,
             },
             Code::Unavailable,
         ),
