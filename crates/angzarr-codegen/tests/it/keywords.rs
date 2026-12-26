@@ -156,3 +156,77 @@ fn fields_and_messages_that_prost_gives_one_name_are_refused() {
         );
     }
 }
+
+/// The domain layer of an aggregate that takes `input`, a command or a fact by
+/// `kind`, recording `event`, and that keeps a state if `keeps`.
+fn beside(
+    kind: &str,
+    input: &str,
+    event: &str,
+    keeps: bool,
+) -> Result<Vec<Generated>, CodegenError> {
+    const FILE: &str = "beside/v1/beside.proto";
+    let state = match keeps {
+        true => "message Keeps { Kept kept = 1; }",
+        false => "",
+    };
+    let source = format!(
+        r#"syntax = "proto3";
+        package beside.v1;
+        import "io/angzarr/v1/options.proto";
+        message Thing {{
+          option (io.angzarr.v1.component) = {{
+            component_name: "thing"
+            aggregate: {{aggregate: "thing"}}
+          }};
+          message Takes {{ {input} taken = 1; }}
+          {state}
+        }}
+        message Kept {{}}
+        message {input} {{
+          option (io.angzarr.v1.{kind}) = {{}};
+          message Emits {{ {event} recorded = 1; }}
+        }}
+        message {event} {{}}"#
+    );
+    let set = descriptors_of(&[(FILE, &source)], &[FILE]);
+    markup_domain(&set, &[FILE], &[("beside.v1", "crate::wire")])
+}
+
+/// Why: what an input may record is a choice of its events, and of several of them
+/// or a step more. An event named as one of those is a second arm of that name,
+/// which does not compile. The author is told which event to rename, and only
+/// where there is such an arm.
+#[test]
+fn an_event_named_as_a_part_of_what_is_recorded_is_refused() {
+    for (kind, event) in [("command", "Each"), ("command", "Then"), ("fact", "Each")] {
+        let refused = ProtoError::MemberTaken {
+            declared: format!("beside.v1.{event}"),
+            name: event.to_string(),
+            item: "MakeEmits".to_string(),
+        };
+        let layer = beside(kind, "Make", event, false);
+        assert_eq!(layer, Err(CodegenError::Proto(refused)), "{kind}");
+    }
+    beside("fact", "Make", "Then", false).expect("a fact has no step more");
+}
+
+/// Why: an aggregate that keeps a state has a function that gives its snapshot and
+/// one that takes it back. A message whose function is of that name would be a
+/// second one, which does not compile. One that keeps none has neither.
+#[test]
+fn a_message_named_as_a_function_of_the_snapshots_is_refused() {
+    for (kind, input, name) in [
+        ("command", "Snapshot", "snapshot"),
+        ("fact", "Restore", "restore"),
+    ] {
+        let refused = ProtoError::MemberTaken {
+            declared: format!("beside.v1.{input}"),
+            name: name.to_string(),
+            item: "Thing".to_string(),
+        };
+        let layer = beside(kind, input, "Made", true);
+        assert_eq!(layer, Err(CodegenError::Proto(refused)), "{input}");
+        beside(kind, input, "Made", false).expect("it keeps no state");
+    }
+}

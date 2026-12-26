@@ -1,33 +1,26 @@
 //! The client of each aggregate (`<Aggregate>Client`), over angzarr-embedded's
 //! `markup::Client`: a function for each message that the aggregate takes, whose
-//! call (`<Message>Call`) has a step for each field and then `send`, and what a
-//! command that declares refusals answers (`<Command>Answer`). What is the same
-//! for every message is the library's.
+//! call (`<Message>Call`) has a step for each field and then its sending, and what
+//! a command that declares refusals answers (`<Command>Answer`). What is the same
+//! for every message is the library's: a call holds the message's fields alone,
+//! and what is said about its sending is a `SendOptions`.
 //!
-//! A call has functions of its own ([`OF_THE_CALL`]), and a client one, `new`. A
-//! field, or a message, of such a name has the name with `_` after it: protoc
-//! takes no message that has a field of that name too.
+//! A call has functions of its own ([`OF_THE_CALL`]), and so has a client
+//! ([`OF_THE_CLIENT`]). A field, or a message, of such a name is refused
+//! ([`members`]).
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use super::{Field, Layer, Shape, fields_of, ident, root};
+use super::{Field, Layer, Member, Shape, fields_of, ident, named_in, prost_field, root};
 use crate::common::{message_name, root_type_name, snake};
 use crate::model::{Component, Input};
 
 /// The functions of a call that are no step of a field.
-const OF_THE_CALL: [&str; 4] = ["send", "expected_sequence", "correlation_id", "wait_for"];
+const OF_THE_CALL: &[&str] = &["send", "send_with"];
 
 /// The functions of a client that are of no message.
-const OF_THE_CLIENT: [&str; 1] = ["new"];
-
-/// `name` as a function beside `own`.
-fn beside(name: &syn::Ident, own: &[&str]) -> syn::Ident {
-    match own.iter().any(|own| name == own) {
-        true => format_ident!("{name}_"),
-        false => name.clone(),
-    }
-}
+const OF_THE_CLIENT: &[&str] = &["new"];
 
 /// `<Aggregate>Client`.
 fn client_name(component: &Component) -> String {
@@ -66,6 +59,31 @@ pub(super) fn names(component: &Component) -> Vec<String> {
     };
     let messages = component.inputs.iter().flat_map(of);
     messages.chain([client_name(component)]).collect()
+}
+
+/// Each function that `component`'s client, or a call of it, has by a name of the
+/// author's.
+pub(super) fn members(component: &Component) -> impl Iterator<Item = Member> {
+    component.inputs.iter().flat_map(|input| {
+        let call = call_name(component, input);
+        let steps = named_in(&input.message).map(move |(declared, name)| Member {
+            declared,
+            name: prost_field(&name).to_string(),
+            item: call.clone(),
+            own: OF_THE_CALL,
+        });
+        steps.chain([Member {
+            declared: input.message.full_name().to_string(),
+            name: function_name(input).to_string(),
+            item: client_name(component),
+            own: OF_THE_CLIENT,
+        }])
+    })
+}
+
+/// The function of a client that starts a call of `input`.
+fn function_name(input: &Input) -> syn::Ident {
+    ident(&snake(&message_name(&input.message)))
 }
 
 /// The client of `component`; nothing where it takes no message.
@@ -119,7 +137,7 @@ fn allowed() -> TokenStream {
 /// message marks no field that names its stream.
 fn function(component: &Component, input: &Input, at: &Layer) -> TokenStream {
     let message = message_name(&input.message);
-    let function = beside(&ident(&snake(&message)), &OF_THE_CLIENT);
+    let function = function_name(input);
     let call = format_ident!("{}", call_name(component, input));
     let fields = fields_of(&input.message, at).0;
     let holder = holder(&fields);
@@ -167,20 +185,10 @@ fn call(component: &Component, input: &Input, at: &Layer) -> TokenStream {
         }
     });
     let steps = fields.iter().map(|f| step(f, input, at));
-    let expects = (!input.fact).then(|| {
-        quote! {
-            /// The command is decided on the stream at `head`: on one that has
-            /// moved past it, as the command declares.
-            pub fn expected_sequence(mut self, head: u64) -> Self {
-                self.#holder = self.#holder.expected_sequence(head);
-                self
-            }
-        }
-    });
     let send = send(component, input, &fields);
     let answer = answer(component, input);
     let allowed = allowed();
-    let doc = format!(" A call of `{message}`: a step for each field, then `send`.");
+    let doc = format!(" A call of `{message}`: a step for each field, then `send` or `send_with`.");
     quote! {
         #answer
 
@@ -194,20 +202,6 @@ fn call(component: &Component, input: &Input, at: &Layer) -> TokenStream {
         #allowed
         impl #name {
             #(#steps)*
-
-            #expects
-
-            /// What the call belongs to.
-            pub fn correlation_id(mut self, id: impl Into<#root::v1::Uuid>) -> Self {
-                self.#holder = self.#holder.correlation_id(id);
-                self
-            }
-
-            /// The handlers that the answer waits for, by name.
-            pub fn wait_for(mut self, handlers: impl IntoIterator<Item = impl Into<String>>) -> Self {
-                self.#holder = self.#holder.wait_for(handlers);
-                self
-            }
 
             #send
         }
@@ -228,7 +222,6 @@ fn given(field: &Field, input: &Input, at: &Layer) -> TokenStream {
 /// left out as itself or as an `Option`.
 fn step(field: &Field, input: &Input, at: &Layer) -> TokenStream {
     let name = &field.name;
-    let function = beside(name, &OF_THE_CALL);
     let ty = given(field, input, at);
     let (param, value) = match field.shape {
         Shape::Single(_) if ty.to_string() == "String" => {
@@ -239,7 +232,7 @@ fn step(field: &Field, input: &Input, at: &Layer) -> TokenStream {
         Shape::Repeated(_) | Shape::Map(..) => (ty, quote!(value)),
     };
     quote! {
-        pub fn #function(mut self, value: #param) -> Self {
+        pub fn #name(mut self, value: #param) -> Self {
             self.#name = #value;
             self
         }
@@ -262,7 +255,8 @@ fn answer(component: &Component, input: &Input) -> Option<TokenStream> {
     })
 }
 
-/// `send`: the message made of `fields`, handed to the library's call.
+/// `send` and `send_with`: the message made of `fields`, handed to the library's
+/// call.
 fn send(component: &Component, input: &Input, fields: &[Field]) -> TokenStream {
     let root = root();
     let holder = holder(fields);
@@ -286,19 +280,15 @@ fn send(component: &Component, input: &Input, fields: &[Field]) -> TokenStream {
         None => quote!(#root::Accepted<#events>),
     };
     let naming = input.root.as_ref().map(|_| quote!(.naming(&message)?));
-    let (known, id, sent) = match (input.fact, input.id_parts.is_empty()) {
-        (true, true) => (quote!(&str), quote!(Some(id)), quote!(fact)),
-        (true, false) => (
-            quote!(impl Into<Option<&str>>),
-            quote!(id.into()),
-            quote!(fact),
-        ),
+    let (id, sent) = match (input.fact, input.id_parts.is_empty()) {
+        (true, true) => (quote!(&str), quote!(fact)),
+        (true, false) => (quote!(impl Into<Option<&str>>), quote!(fact)),
         (false, _) => {
             let sent = match input.refuses.is_empty() {
                 true => quote!(unrefusable),
                 false => quote!(command),
             };
-            (quote!(impl Into<#root::v1::Uuid>), quote!(id.into()), sent)
+            (quote!(impl Into<#root::v1::Uuid>), sent)
         }
     };
     let doc = match (input.fact, input.id_parts.is_empty()) {
@@ -316,11 +306,19 @@ fn send(component: &Component, input: &Input, fields: &[Field]) -> TokenStream {
         /// that says so: sending again under the same id is safe.
         pub async fn send(
             self,
-            id: #known,
+            id: #id,
             limit: ::std::time::Duration,
         ) -> Result<#answer, #root::KernelError> {
+            self.send_with(#root::SendOptions::new(id, limit)).await
+        }
+
+        /// As `send`, with what else `options` says about the sending.
+        pub async fn send_with(
+            self,
+            options: #root::SendOptions<#id>,
+        ) -> Result<#answer, #root::KernelError> {
             let message = #message { #(#values),* };
-            self.#holder #naming .#sent(message, #id, limit).await
+            self.#holder #naming .#sent(message, options).await
         }
     }
 }

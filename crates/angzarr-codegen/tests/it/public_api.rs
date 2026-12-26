@@ -35,6 +35,8 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::PayloadError",
     "angzarr_embedded::PayloadError::UnknownType",
     "angzarr_embedded::Registry",
+    "angzarr_embedded::SendOptions",
+    "angzarr_embedded::SendOptions::new",
     "angzarr_embedded::State",
     "angzarr_embedded::Timestamp",
     "angzarr_embedded::WireError",

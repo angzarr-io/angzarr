@@ -1634,7 +1634,7 @@ pub type DepositAnswer = ::angzarr_embedded::Answer<
     ::angzarr_embedded::Accepted<WalletEvent>,
     DepositRefused,
 >;
-/// A call of `Deposit`: a step for each field, then `send`.
+/// A call of `Deposit`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct DepositCall {
     call: ::angzarr_embedded::markup::Call,
@@ -1650,28 +1650,6 @@ impl DepositCall {
         self.cents = Some(value);
         self
     }
-    /// The command is decided on the stream at `head`: on one that has
-    /// moved past it, as the command declares.
-    pub fn expected_sequence(mut self, head: u64) -> Self {
-        self.call = self.call.expected_sequence(head);
-        self
-    }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -1681,6 +1659,13 @@ impl DepositCall {
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
     ) -> Result<DepositAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<DepositAnswer, ::angzarr_embedded::KernelError> {
         let message = Deposit {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.Deposit",
@@ -1688,7 +1673,7 @@ impl DepositCall {
                 self.cents,
             )?,
         };
-        self.call.command(message, id.into(), limit).await
+        self.call.command(message, options).await
     }
 }
 /// What `Hold` answers: accepted, or one of its refusals.
@@ -1696,7 +1681,7 @@ pub type HoldAnswer = ::angzarr_embedded::Answer<
     ::angzarr_embedded::Accepted<WalletEvent>,
     InsufficientFunds,
 >;
-/// A call of `Hold`: a step for each field, then `send`.
+/// A call of `Hold`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct HoldCall {
     call: ::angzarr_embedded::markup::Call,
@@ -1717,28 +1702,6 @@ impl HoldCall {
         self.buy_in = Some(value);
         self
     }
-    /// The command is decided on the stream at `head`: on one that has
-    /// moved past it, as the command declares.
-    pub fn expected_sequence(mut self, head: u64) -> Self {
-        self.call = self.call.expected_sequence(head);
-        self
-    }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -1747,6 +1710,13 @@ impl HoldCall {
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
+    ) -> Result<HoldAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
     ) -> Result<HoldAnswer, ::angzarr_embedded::KernelError> {
         let message = Hold {
             cents: ::angzarr_embedded::markup::required(
@@ -1760,10 +1730,10 @@ impl HoldCall {
                 self.buy_in,
             )?,
         };
-        self.call.command(message, id.into(), limit).await
+        self.call.command(message, options).await
     }
 }
-/// A call of `CaptureHeld`: a step for each field, then `send`.
+/// A call of `CaptureHeld`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct CaptureHeldCall {
     call: ::angzarr_embedded::markup::Call,
@@ -1784,22 +1754,6 @@ impl CaptureHeldCall {
         self.table = Some(value);
         self
     }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -1808,6 +1762,16 @@ impl CaptureHeldCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<WalletEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
     ) -> Result<
         ::angzarr_embedded::Accepted<WalletEvent>,
         ::angzarr_embedded::KernelError,
@@ -1824,10 +1788,10 @@ impl CaptureHeldCall {
                 self.table,
             )?,
         };
-        self.call.fact(message, Some(id), limit).await
+        self.call.fact(message, options).await
     }
 }
-/// A call of `RefundCaptured`: a step for each field, then `send`.
+/// A call of `RefundCaptured`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct RefundCapturedCall {
     call: ::angzarr_embedded::markup::Call,
@@ -1843,22 +1807,6 @@ impl RefundCapturedCall {
         self.cents = Some(value);
         self
     }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -1871,6 +1819,16 @@ impl RefundCapturedCall {
         ::angzarr_embedded::Accepted<WalletEvent>,
         ::angzarr_embedded::KernelError,
     > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<WalletEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = RefundCaptured {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.RefundCaptured",
@@ -1878,7 +1836,7 @@ impl RefundCapturedCall {
                 self.cents,
             )?,
         };
-        self.call.fact(message, Some(id), limit).await
+        self.call.fact(message, options).await
     }
 }
 /// Calls to `buyin`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
@@ -1920,7 +1878,7 @@ impl BuyInClient {
         }
     }
 }
-/// A call of `RecordSeatRequested`: a step for each field, then `send`.
+/// A call of `RecordSeatRequested`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct RecordSeatRequestedCall {
     call: ::angzarr_embedded::markup::Call,
@@ -1946,22 +1904,6 @@ impl RecordSeatRequestedCall {
         self.table = Some(value);
         self
     }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -1970,6 +1912,16 @@ impl RecordSeatRequestedCall {
         self,
         id: &str,
         limit: ::std::time::Duration,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<BuyInEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
     ) -> Result<
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
@@ -1991,10 +1943,10 @@ impl RecordSeatRequestedCall {
                 self.table,
             )?,
         };
-        self.call.fact(message, Some(id), limit).await
+        self.call.fact(message, options).await
     }
 }
-/// A call of `RecordHeld`: a step for each field, then `send`.
+/// A call of `RecordHeld`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct RecordHeldCall {
     call: ::angzarr_embedded::markup::Call,
@@ -2010,22 +1962,6 @@ impl RecordHeldCall {
         self.cents = Some(value);
         self
     }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -2038,6 +1974,16 @@ impl RecordHeldCall {
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<BuyInEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = RecordHeld {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.RecordHeld",
@@ -2045,10 +1991,10 @@ impl RecordHeldCall {
                 self.cents,
             )?,
         };
-        self.call.fact(message, Some(id), limit).await
+        self.call.fact(message, options).await
     }
 }
-/// A call of `RecordHoldRefused`: a step for each field, then `send`.
+/// A call of `RecordHoldRefused`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct RecordHoldRefusedCall {
     call: ::angzarr_embedded::markup::Call,
@@ -2064,22 +2010,6 @@ impl RecordHoldRefusedCall {
         self.short = Some(value);
         self
     }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -2092,6 +2022,16 @@ impl RecordHoldRefusedCall {
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<BuyInEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
         let message = RecordHoldRefused {
             short: ::angzarr_embedded::markup::required(
                 "buyin.v1.RecordHoldRefused",
@@ -2099,7 +2039,7 @@ impl RecordHoldRefusedCall {
                 self.short,
             )?,
         };
-        self.call.fact(message, Some(id), limit).await
+        self.call.fact(message, options).await
     }
 }
 /// Calls to `table`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
@@ -2139,7 +2079,7 @@ pub type JoinTableAnswer = ::angzarr_embedded::Answer<
     ::angzarr_embedded::Accepted<TableEvent>,
     TableFull,
 >;
-/// A call of `JoinTable`: a step for each field, then `send`.
+/// A call of `JoinTable`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct JoinTableCall {
     call: ::angzarr_embedded::markup::Call,
@@ -2165,28 +2105,6 @@ impl JoinTableCall {
         self.buy_in = Some(value);
         self
     }
-    /// The command is decided on the stream at `head`: on one that has
-    /// moved past it, as the command declares.
-    pub fn expected_sequence(mut self, head: u64) -> Self {
-        self.call = self.call.expected_sequence(head);
-        self
-    }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -2195,6 +2113,13 @@ impl JoinTableCall {
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
+    ) -> Result<JoinTableAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
     ) -> Result<JoinTableAnswer, ::angzarr_embedded::KernelError> {
         let message = JoinTable {
             wallet: ::angzarr_embedded::markup::required(
@@ -2213,7 +2138,7 @@ impl JoinTableCall {
                 self.buy_in,
             )?,
         };
-        self.call.command(message, id.into(), limit).await
+        self.call.command(message, options).await
     }
 }
 /// What `SeatPlayer` answers: accepted, or one of its refusals.
@@ -2221,7 +2146,7 @@ pub type SeatPlayerAnswer = ::angzarr_embedded::Answer<
     ::angzarr_embedded::Accepted<TableEvent>,
     TableFull,
 >;
-/// A call of `SeatPlayer`: a step for each field, then `send`.
+/// A call of `SeatPlayer`: a step for each field, then `send` or `send_with`.
 #[must_use = "a call does nothing until it is sent"]
 pub struct SeatPlayerCall {
     call: ::angzarr_embedded::markup::Call,
@@ -2237,28 +2162,6 @@ impl SeatPlayerCall {
         self.cents = Some(value);
         self
     }
-    /// The command is decided on the stream at `head`: on one that has
-    /// moved past it, as the command declares.
-    pub fn expected_sequence(mut self, head: u64) -> Self {
-        self.call = self.call.expected_sequence(head);
-        self
-    }
-    /// What the call belongs to.
-    pub fn correlation_id(
-        mut self,
-        id: impl Into<::angzarr_embedded::v1::Uuid>,
-    ) -> Self {
-        self.call = self.call.correlation_id(id);
-        self
-    }
-    /// The handlers that the answer waits for, by name.
-    pub fn wait_for(
-        mut self,
-        handlers: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.call = self.call.wait_for(handlers);
-        self
-    }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
     /// nothing is sent. An answer that has not come within `limit` is a failure
@@ -2268,6 +2171,13 @@ impl SeatPlayerCall {
         id: impl Into<::angzarr_embedded::v1::Uuid>,
         limit: ::std::time::Duration,
     ) -> Result<SeatPlayerAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<SeatPlayerAnswer, ::angzarr_embedded::KernelError> {
         let message = SeatPlayer {
             cents: ::angzarr_embedded::markup::required(
                 "buyin.v1.SeatPlayer",
@@ -2275,7 +2185,7 @@ impl SeatPlayerCall {
                 self.cents,
             )?,
         };
-        self.call.command(message, id.into(), limit).await
+        self.call.command(message, options).await
     }
 }
 /// The prost settings this layer is generated for, checked against

@@ -245,7 +245,7 @@ pub use catalog::{Catalog, Description};
 pub use check::{
     check, known_edition, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed,
 };
-pub use client::Accepted;
+pub use client::{Accepted, SendOptions};
 /// coded-diagnostic, the crate every error here implements
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.

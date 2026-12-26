@@ -239,11 +239,7 @@ pub(crate) fn names_that_compile(package: &Package) -> Result<(), ProtoError> {
         return Err(ProtoError::ReservedName { message, name });
     }
     for message in &package.messages {
-        let fields = message.fields().filter(|f| !in_a_choice(f));
-        let fields = fields.map(|f| (f.full_name().to_string(), f.name().to_string()));
-        let oneofs = message.oneofs().filter(|o| !o.is_synthetic());
-        let oneofs = oneofs.map(|o| (o.full_name().to_string(), o.name().to_string()));
-        cased_apart(fields.chain(oneofs), prost_field)?;
+        cased_apart(named_in(message), prost_field)?;
         for oneof in message.oneofs() {
             let arms = oneof.fields();
             let arms = arms.map(|f| (f.full_name().to_string(), f.name().to_string()));
@@ -259,6 +255,15 @@ pub(crate) fn names_that_compile(package: &Package) -> Result<(), ProtoError> {
     }
     let mut places = places.into_values();
     places.try_for_each(|there| cased_apart(there, prost_type))
+}
+
+/// The full name and the name of each field of `message`, a oneof being one.
+fn named_in(message: &MessageDescriptor) -> impl Iterator<Item = (String, String)> {
+    let fields = message.fields().filter(|f| !in_a_choice(f));
+    let fields = fields.map(|f| (f.full_name().to_string(), f.name().to_string()));
+    let oneofs = message.oneofs().filter(|o| !o.is_synthetic());
+    let oneofs = oneofs.map(|o| (o.full_name().to_string(), o.name().to_string()));
+    fields.chain(oneofs)
 }
 
 /// `named`, each a full name and its last part, with a name of its own each as
@@ -279,6 +284,38 @@ fn cased_apart(
 /// Whether `field` is an arm of a oneof, which prost has in the choice.
 fn in_a_choice(field: &FieldDescriptor) -> bool {
     field.containing_oneof().is_some_and(|o| !o.is_synthetic())
+}
+
+/// A function or an arm that a generated item has by a name of the author's.
+pub(crate) struct Member {
+    /// The author's field, message or event, by its full name.
+    pub(crate) declared: String,
+    pub(crate) name: String,
+    pub(crate) item: String,
+    /// The names of those that the item has itself.
+    pub(crate) own: &'static [&'static str],
+}
+
+/// `package`'s layer with each function and arm of one name: a field, a message or
+/// an event that takes one that the generated item has itself, refused.
+pub(crate) fn members_apart(package: &Package) -> Result<(), ProtoError> {
+    let mut members = package.components.iter().flat_map(|c| {
+        let members = client::members(c).chain(crate::decided::members(c));
+        members.chain(crate::scaffold::members(c))
+    });
+    match members.find(|member| member.own.contains(&member.name.as_str())) {
+        Some(Member {
+            declared,
+            name,
+            item,
+            ..
+        }) => Err(ProtoError::MemberTaken {
+            declared,
+            name,
+            item,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// `package`'s layer with each item of one name: a component of it, or a message,

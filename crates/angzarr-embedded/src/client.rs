@@ -1,7 +1,7 @@
 //! What a generated client of an aggregate is made of (angzarr-codegen's
-//! `<Aggregate>Client`): whom it calls ([`Client`]), one call of it ([`Call`])
-//! and what the call came to ([`Accepted`], in an [`Answer`] where the command
-//! declares refusals). Only what differs between messages is generated: a
+//! `<Aggregate>Client`): whom it calls ([`Client`]), one call of it ([`Call`]),
+//! what is said about its sending ([`SendOptions`]) and what it came to
+//! ([`Accepted`], in an [`Answer`] where the command declares refusals). Only what differs between messages is generated: a
 //! function for each, a step for each field, and the types.
 //!
 //! It calls whatever its application gives it: the coordinator of another
@@ -47,26 +47,77 @@ impl Client {
         }
     }
 
-    /// A call of it, which nothing has been said about.
+    /// A call of it, to no stream yet.
     pub fn call(&self) -> Call {
         Call {
             calls: Arc::clone(&self.calls),
             stream: Cover::default(),
+        }
+    }
+}
+
+/// What a caller says about the sending of one message, beside what the message
+/// says: the id that it is sent under and how long its answer may take, and, each
+/// only if it is wanted, what it belongs to, the handlers to wait for and the
+/// sequence that a command expects. A command's id is a [`Uuid`]; a fact's is its
+/// sender's name for it, or `None` for one that is known by the parts its type
+/// marks.
+#[derive(Clone, Debug)]
+#[must_use = "options do nothing until something is sent with them"]
+pub struct SendOptions<I> {
+    id: I,
+    limit: Duration,
+    expected_sequence: Option<u64>,
+    correlation_id: Option<Uuid>,
+    handlers: Vec<String>,
+}
+
+impl<I> SendOptions<I> {
+    /// Sent under `id`, and answered within `limit`.
+    pub fn new(id: I, limit: Duration) -> SendOptions<I> {
+        SendOptions {
+            id,
+            limit,
             expected_sequence: None,
             correlation_id: None,
             handlers: Vec::new(),
         }
     }
+
+    /// The message belongs to what `id` names.
+    pub fn correlation_id(self, id: impl Into<Uuid>) -> SendOptions<I> {
+        let correlation_id = Some(id.into());
+        SendOptions {
+            correlation_id,
+            ..self
+        }
+    }
+
+    /// It is answered once each of `handlers`, by name, has handled its events.
+    pub fn wait_for(self, handlers: impl IntoIterator<Item = impl Into<String>>) -> SendOptions<I> {
+        let handlers = handlers.into_iter().map(Into::into).collect();
+        SendOptions { handlers, ..self }
+    }
 }
 
-/// One call: its stream, and what its caller said besides the message's fields.
+impl<I: Into<Uuid>> SendOptions<I> {
+    /// The command was decided on its stream at `head`: on one that has moved past
+    /// it, it is answered as it declares. A fact has happened, whatever its stream
+    /// is at.
+    pub fn expected_sequence(self, head: u64) -> SendOptions<I> {
+        let expected_sequence = Some(head);
+        SendOptions {
+            expected_sequence,
+            ..self
+        }
+    }
+}
+
+/// One call: whom, and to which stream.
 #[must_use = "a call does nothing until it is sent"]
 pub struct Call {
     calls: Arc<dyn CommandHandlerCoordinatorService>,
     stream: Cover,
-    expected_sequence: Option<u64>,
-    correlation_id: Option<Uuid>,
-    handlers: Vec<String>,
 }
 
 impl Call {
@@ -91,58 +142,34 @@ impl Call {
         Call { stream, ..self }
     }
 
-    /// This call, of a command decided on the stream at `head`.
-    pub fn expected_sequence(self, head: u64) -> Call {
-        let expected_sequence = Some(head);
-        Call {
-            expected_sequence,
-            ..self
-        }
-    }
-
-    /// This call, correlated by `id`.
-    pub fn correlation_id(self, id: impl Into<Uuid>) -> Call {
-        let correlation_id = Some(id.into());
-        Call {
-            correlation_id,
-            ..self
-        }
-    }
-
-    /// This call, answered once each of `handlers` has handled its events.
-    pub fn wait_for(self, handlers: impl IntoIterator<Item = impl Into<String>>) -> Call {
-        let handlers = handlers.into_iter().map(Into::into).collect();
-        Call { handlers, ..self }
-    }
-
-    /// The command `message` sent under `id`, answered within `limit`: accepted,
-    /// its events of type `E`, or refused with one of `R`. A refusal of no type
-    /// that it declares is `ANGZARR_REASON_UNDECLARED_REFUSAL`, naming it.
+    /// The command `message` sent with `options`: accepted, its events of type
+    /// `E`, or refused with one of `R`. A refusal of no type that it declares is
+    /// `ANGZARR_REASON_UNDECLARED_REFUSAL`, naming it.
     pub async fn command<M, E, R>(
         self,
         message: M,
-        id: Uuid,
-        limit: Duration,
+        options: SendOptions<impl Into<Uuid>>,
     ) -> Result<Answer<Accepted<E>, R>, KernelError>
     where
         M: DomainMessage,
         R: Refusals,
     {
-        let mut book = CommandBook::command(self.stream, pack_message(message)).with_id(id);
-        if let Some(head) = self.expected_sequence {
+        let mut book = CommandBook::command(self.stream, pack_message(message));
+        book = book.with_id(options.id.into());
+        if let Some(head) = options.expected_sequence {
             book = book.at(head);
         }
         if let Some(page) = &mut book.page {
-            page.correlation_id = self.correlation_id;
+            page.correlation_id = options.correlation_id;
         }
-        let deadline = Deadline::within(limit);
-        let answer = if self.handlers.is_empty() {
+        let deadline = Deadline::within(options.limit);
+        let answer = if options.handlers.is_empty() {
             let answered = self.calls.handle(&book, deadline).await;
             answered.map_err(KernelError::Router)?.answer.map(waited)
         } else {
             let request = HandleSyncRequest {
                 command: Some(book),
-                handlers: self.handlers,
+                handlers: options.handlers,
             };
             let answered = self.calls.handle_sync(&request, deadline).await;
             answered.map_err(KernelError::Router)?.answer
@@ -163,33 +190,28 @@ impl Call {
     pub async fn unrefusable<M, E>(
         self,
         message: M,
-        id: Uuid,
-        limit: Duration,
+        options: SendOptions<impl Into<Uuid>>,
     ) -> Result<Accepted<E>, KernelError>
     where
         M: DomainMessage,
     {
-        match self
-            .command::<M, E, Unrefusable>(message, id, limit)
-            .await?
-        {
+        match self.command::<M, E, Unrefusable>(message, options).await? {
             Answer::Accepted(accepted) => Ok(accepted),
             Answer::Refused(never) => match never {},
         }
     }
 
-    /// The fact `message` sent as the one that its sender knows as `id`, answered
-    /// within `limit`; `None` for one that is known by the parts its type marks. An
-    /// empty `id` is no name: it is refused, and nothing is sent.
+    /// The fact `message` sent with `options`. An empty id is no name: it is
+    /// refused, and nothing is sent.
     pub async fn fact<M, E>(
         self,
         message: M,
-        id: Option<&str>,
-        limit: Duration,
+        options: SendOptions<impl Into<Option<&str>>>,
     ) -> Result<Accepted<E>, KernelError>
     where
         M: DomainMessage,
     {
+        let id = options.id.into();
         if id == Some("") {
             return Err(unsent(&Malformed::EmptyExternalId.to_wire()));
         }
@@ -199,15 +221,15 @@ impl Call {
         };
         let mut book = ReferenceBook::fact(self.stream, pack_message(message), origin);
         if let Some(page) = &mut book.page {
-            page.correlation_id = self.correlation_id;
+            page.correlation_id = options.correlation_id;
         }
-        let deadline = Deadline::within(limit);
-        let accepted = if self.handlers.is_empty() {
+        let deadline = Deadline::within(options.limit);
+        let accepted = if options.handlers.is_empty() {
             self.calls.record(&book, deadline).await.map(unwaited)
         } else {
             let request = RecordSyncRequest {
                 fact: Some(book),
-                handlers: self.handlers,
+                handlers: options.handlers,
             };
             self.calls.record_sync(&request, deadline).await
         };
