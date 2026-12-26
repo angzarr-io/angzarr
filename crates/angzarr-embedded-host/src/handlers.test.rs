@@ -466,3 +466,37 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     app.shutdown(Duration::ZERO).await;
     writer.shutdown(Duration::ZERO).await;
 }
+
+/// Why: a failed event is held for a while before it is tried again, and the
+/// computer's clock may be set meanwhile. Read as time that passed, an hour
+/// more would try it at once and an hour less would hold it for an hour. What
+/// is recorded follows the clock all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clock_set_forward_and_back_moves_no_held_event() {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    const TICK: Duration = Duration::from_millis(1);
+    let clock = crate::clock::ManualClock::new();
+    let view = View::default();
+    view.failing.store(true, Ordering::SeqCst);
+    let app = App::builder(Arc::new(MemoryStore::new()), viewed(&view))
+        .spawn_on(current())
+        .time_with(clock.clone())
+        .start()
+        .await
+        .expect("it starts");
+    seat(&app, 1).await;
+    // Something waits on the clock: the event has failed, and is held.
+    clock.advance(TICK);
+    view.failing.store(false, Ordering::SeqCst);
+
+    clock.set_ahead(HOUR);
+    assert_eq!(app.sample().now.seconds, 3_600, "it follows the clock");
+    clock.advance(OnRetryable::default().backoff.initial - 2 * TICK);
+    tokio::task::yield_now().await;
+    assert_eq!(view.seen(), [SEATED], "not early");
+    clock.set_ahead(Duration::ZERO);
+    assert_eq!(app.sample().now.seconds, 0, "and back");
+    clock.advance(TICK);
+    begun(&view, 2).await;
+    app.shutdown(Duration::ZERO).await;
+}

@@ -493,7 +493,7 @@ impl PolicyService for Toy {
 }
 
 /// `routes` served over loopback, a remote component's connected link to it.
-async fn child(routes: tonic::service::Routes) -> Arc<Link> {
+pub(crate) async fn child(routes: tonic::service::Routes) -> Arc<Link> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(
@@ -569,6 +569,27 @@ async fn a_child_past_the_call_timeout_is_unavailable() {
     }
     let given = [Deadline::NONE, Deadline::within(LONG)];
     assert_eq!(*toy.given.lock().unwrap(), given);
+}
+
+/// Why: a library waits only on its host's time. The call timeout is an hour
+/// of the host's, which the test lets pass; one kept on tokio's timer would
+/// hold the call for a real one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_calls_timeout_passes_on_the_hosts_time() {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    let clock = crate::clock::ManualClock::new();
+    let (_, mut handler) = remote_toy(LONG).await;
+    let remote = Arc::get_mut(&mut handler.inner).expect("no call is out");
+    (remote.call_timeout, remote.time) = (HOUR, clock.clone());
+    let passes = tokio::task::spawn_blocking(move || clock.advance(HOUR));
+    let book = book_of("stalls");
+    let call = tokio::time::timeout(LONG, handler.react(&book, Deadline::NONE));
+    let error = call
+        .await
+        .expect("held on tokio's time")
+        .expect_err("never");
+    assert_eq!(error, unavailable("player", causes::TIMEOUT));
+    passes.await.unwrap();
 }
 
 /// Why: a component answers alike in this process and as a child: its

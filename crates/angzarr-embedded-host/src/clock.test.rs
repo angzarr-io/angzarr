@@ -5,7 +5,9 @@
 //! test says, never by waiting for them.
 //!
 //! Time starts at the epoch and stands still. A sleep ends once the clock
-//! has reached its end, counted from when the sleep was made;
+//! has reached its end, counted from when the sleep was made; what the clock
+//! reads can be set besides ([`ManualClock::set_ahead`]), as an operator or
+//! NTP sets a computer's, which ends no sleep.
 //! [`ManualClock::advance`] moves the clock on, but only once something
 //! sleeps past now, so a test that advances is never ahead of the
 //! supervisor it drives. Its draw is the one it was made with.
@@ -20,6 +22,8 @@ const SAFETY_NET: Duration = Duration::from_secs(20);
 
 pub(crate) struct ManualClock {
     now: tokio::sync::watch::Sender<Duration>,
+    /// What the clock reads more than what has passed on it.
+    ahead: Mutex<Duration>,
     /// What every draw is.
     draw: f64,
     /// The end of every sleep not yet over, by its id.
@@ -39,6 +43,7 @@ impl ManualClock {
     pub(crate) fn drawing(draw: f64) -> Arc<ManualClock> {
         Arc::new(ManualClock {
             now: tokio::sync::watch::channel(Duration::ZERO).0,
+            ahead: Mutex::default(),
             draw,
             sleepers: Mutex::new(Vec::new()),
             slept: Condvar::new(),
@@ -49,6 +54,12 @@ impl ManualClock {
     /// The time since the clock started.
     pub(crate) fn elapsed(&self) -> Duration {
         *self.now.borrow()
+    }
+
+    /// Sets what the clock reads to `ahead` of what has passed on it: forward,
+    /// or, less than before, back.
+    pub(crate) fn set_ahead(&self, ahead: Duration) {
+        *self.ahead.lock().unwrap() = ahead;
     }
 
     /// Ends once the clock has reached `end`.
@@ -100,7 +111,7 @@ impl angzarr_embedded::Time for ManualClock {
     }
 
     fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::from_since_epoch(self.elapsed())
+        angzarr_embedded::UnixTime::from_since_epoch(self.elapsed() + *self.ahead.lock().unwrap())
     }
 
     fn draw(&self) -> f64 {

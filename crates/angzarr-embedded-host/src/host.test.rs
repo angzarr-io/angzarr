@@ -1733,6 +1733,35 @@ impl OnTheClock {
     }
 }
 
+/// Why: a computer's clock is set, by an operator, NTP or a sleep. Read as
+/// time that passed, an hour more would end a child's grace at once, and an
+/// hour less would never. Here the grace runs through both: at 1100 and
+/// 2200 ms of checks the child is down, and at 3300 ms it is restarted.
+#[test]
+fn a_clock_set_forward_and_back_moves_no_childs_grace() {
+    use crate::vitals::Verdict;
+    let wedge = scratch("wedge-set");
+    let supervised = OnTheClock::start(
+        with(
+            player(mode::SERVE),
+            &[(fake_child::CHECK_HANG_ENV, wedge.to_str().unwrap())],
+        ),
+        3,
+    );
+    supervised.clock.set_ahead(Duration::from_secs(3_600));
+    assert_eq!(supervised.check(true), Verdict::Up, "a healthy child");
+    crate::disk::write(&wedge, "").unwrap();
+    assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
+    supervised.clock.set_ahead(Duration::from_secs(7_200));
+    assert_eq!(supervised.check(false), Verdict::Down, "2200 ms");
+    supervised.clock.set_ahead(Duration::ZERO);
+    assert_eq!(supervised.check(false), Verdict::Restart, "3300 ms");
+    crate::disk::remove_file(&wedge).unwrap();
+    supervised.restarted();
+    supervised.came_up(2);
+    supervised.host.shutdown_blocking();
+}
+
 /// A path for a test's file, `tag`, in a directory of its own, removed
 /// with it when the guard drops.
 fn scratch(tag: &str) -> TestFile {
@@ -2316,6 +2345,87 @@ fn start_seeing(
         .recv_timeout(Duration::from_secs(20))
         .expect("start answers");
     (started, sockets)
+}
+
+/// Why: a library waits only on its host's time. A child that has started and
+/// is not ready is looked at again once `start_poll_ms` has passed, here an
+/// hour of the host's, which the test lets pass; on tokio's timer it would be
+/// a real one. Nothing else of the start's comes due before.
+#[test]
+fn a_starting_child_is_looked_at_again_on_the_hosts_time() {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    const NEVER_MS: u64 = 1 << 60;
+    let sockets = for_sockets("angzarr-start-poll");
+    let child = with(
+        player(mode::SERVE),
+        &[(fake_child::HEALTH_ENV, fake_child::health::NOT_SERVING)],
+    );
+    let mut config = config(vec![child]);
+    config.supervision.start_poll_ms = millis(HOUR);
+    config.supervision.handshake_timeout_ms = NEVER_MS;
+    config.supervision.health_check_interval_ms = NEVER_MS.try_into().unwrap();
+    config.supervision.health_check_deadline_ms = NEVER_MS.try_into().unwrap();
+    let clock = crate::clock::ManualClock::new();
+    let (saw, looked) = mpsc::channel();
+    let hooks = Hooks {
+        clock: Some(clock.clone()),
+        starting: Some(saw),
+        ..Hooks::default()
+    };
+    let dir = sockets.to_path_buf();
+    let starting = std::thread::spawn(move || Host::start_with(config, &dir, hooks));
+    let (began, mut looks) = (Instant::now(), 0);
+    while looks < 3 {
+        assert!(began.elapsed() < Duration::from_secs(20), "{looks} looks");
+        clock.advance(HOUR);
+        looks += looked
+            .recv_timeout(Duration::from_millis(10))
+            .iter()
+            .count();
+    }
+    clock.advance(Duration::from_millis(NEVER_MS));
+    let refused = starting.join().unwrap().err();
+    assert!(
+        matches!(refused, Some(HostError::NotServing { .. })),
+        "{refused:?}"
+    );
+}
+
+/// A component that never says what it is.
+struct Undescribed;
+
+#[tonic::async_trait]
+impl angzarr_proto_component::v1::component_service_server::ComponentService for Undescribed {
+    async fn describe(
+        &self,
+        _: tonic::Request<angzarr_proto_component::v1::DescribeRequest>,
+    ) -> Result<tonic::Response<pb::ComponentDescriptor>, tonic::Status> {
+        std::future::pending().await
+    }
+}
+
+/// Why: a library waits only on its host's time. A child that does not answer
+/// `Describe` is given up on once the call timeout, here an hour, has passed
+/// on the host's time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_describe_is_given_up_on_the_hosts_time() {
+    use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
+    const HOUR: Duration = Duration::from_secs(3_600);
+    let served = tonic::service::Routes::new(ComponentServiceServer::new(Undescribed));
+    let link = crate::remote::tests::child(served).await;
+    let channel = link.channel.read().unwrap().clone().expect("connected");
+    let sockets = for_sockets("angzarr-describe");
+    let clock = crate::clock::ManualClock::new();
+    let mut supervisor = fake_supervisor(&sockets);
+    supervisor.kind = ComponentKindConfig::Upcaster;
+    supervisor.supervision.call_timeout_ms = HOUR.as_millis() as u64;
+    supervisor.time = clock.clone();
+    let passes = tokio::task::spawn_blocking(move || clock.advance(HOUR));
+    let asking = supervisor.describe_sidecar(&channel);
+    let given_up = tokio::time::timeout(Duration::from_secs(30), asking).await;
+    assert!(given_up.is_ok(), "held on tokio's time");
+    assert!(supervisor.undescribed());
+    passes.await.unwrap();
 }
 
 /// The check intervals the start limit holds: the clock moved on by each,

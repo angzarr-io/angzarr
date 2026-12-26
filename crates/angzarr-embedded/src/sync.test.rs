@@ -921,3 +921,82 @@ fn a_projector_past_a_deleted_streams_events_has_not_handled_them() {
         assert_eq!(results, [result("view", told)], "past {next}, {gone:?}");
     }
 }
+
+/// The host's time standing still, its clock set an hour forward each time a
+/// projector of it is asked.
+#[derive(Default)]
+struct SetForward(std::sync::atomic::AtomicU64);
+
+impl crate::Time for SetForward {
+    fn sleep(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
+    }
+
+    fn now(&self) -> crate::UnixTime {
+        let hours = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        crate::UnixTime::from_since_epoch(Duration::from_secs(3_600 * hours))
+    }
+}
+
+/// A projector that sets the clock forward and notes the time it was given.
+#[derive(Clone)]
+struct Setting {
+    name: &'static str,
+    time: Arc<SetForward>,
+    given: Arc<Mutex<Vec<Deadline>>>,
+}
+
+impl angzarr_router::cpb::ProjectorService for Setting {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        self.given.lock().unwrap().push(deadline);
+        (self.time.0).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(cpb::ProjectResponse::default())))
+    }
+}
+
+impl crate::toys::Named for Setting {
+    fn name(&self) -> &str {
+        self.name
+    }
+}
+
+/// Why: the projectors that a call names share its deadline, each given what
+/// is left. The computer's clock set forward while the first is asked is no
+/// time that passed: read so, the second would have none left, and the call
+/// would fail.
+#[test]
+fn a_clock_set_forward_takes_no_time_from_the_next_named_projector() {
+    let time = Arc::new(SetForward::default());
+    let given: Arc<Mutex<Vec<Deadline>>> = Arc::default();
+    let mut registry = registry();
+    for name in ["balances", "audit"] {
+        let (time, given) = (Arc::clone(&time), Arc::clone(&given));
+        let setting = Setting { name, time, given };
+        registry.handler_projector(&["account"], setting).unwrap();
+    }
+    let registry = Arc::new(registry);
+    let store = store();
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
+    let settings = Settings::new(registry).time_with(time);
+    let kernel = crate::testing::Attended::new(Kernel::new(settings));
+    given.lock().unwrap().clear();
+    kernel
+        .handle_sync(
+            &store,
+            deposit(3, 25),
+            &names(&["balances", "audit"]),
+            &at(30),
+        )
+        .ready()
+        .expect("answered in time");
+    let whole = Deadline::within(DEFAULT_SYNC_DEADLINE);
+    assert_eq!(*given.lock().unwrap(), [whole, whole]);
+}

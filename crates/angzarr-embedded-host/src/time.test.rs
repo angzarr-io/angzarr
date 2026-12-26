@@ -18,7 +18,7 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Time, Timestamp};
+use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Time, Timestamp, UnixTime};
 
 use super::TokioTime;
 use crate::described::Described as _;
@@ -119,6 +119,26 @@ fn the_clock_moves_on_with_the_runtimes() {
         let before = time.now();
         tokio::time::advance(Duration::from_secs(7)).await;
         assert_eq!(time.now().duration_since(before), Duration::from_secs(7));
+    });
+}
+
+/// Why: what is recorded, and what an alarm is due by, is compared with the
+/// computer's clock, which is set, and runs on while the computer sleeps and
+/// tokio's count stands still. The runtime's clock here is an hour ahead of
+/// the computer's; the instant read is the computer's.
+#[test]
+fn the_instant_read_is_the_computers_whatever_the_runtime_has_counted() {
+    let runtime = paused();
+    runtime.block_on(async {
+        let time = TokioTime::new();
+        tokio::time::advance(Duration::from_secs(3_600)).await;
+        let before = UnixTime::from(std::time::SystemTime::now());
+        let read = time.now();
+        let after = UnixTime::from(std::time::SystemTime::now());
+        assert!(
+            before <= read && read <= after,
+            "{before:?} {read:?} {after:?}"
+        );
     });
 }
 

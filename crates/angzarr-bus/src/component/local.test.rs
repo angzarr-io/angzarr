@@ -500,6 +500,24 @@ fn a_call_is_told_its_deadline_and_what_holds_its_stream() {
     assert_eq!(rig.gated.last_asked(), (Some(hold), None));
 }
 
+/// Why: a step gives a service it asks the time its caller has left. The
+/// computer's clock set back an hour meanwhile gave that service an hour more
+/// than anybody waits for it.
+#[test]
+fn a_clock_set_back_does_not_lengthen_the_time_a_step_has_left() {
+    let (_running, mut rig) = Rig::new(4, 1);
+    let second = Duration::from_secs(1);
+    let call = rig.client.call(ledger(1), 1, Deadline::within(second));
+    let _answer = rig.pool.spawn_watched(call);
+    rig.run();
+    rig.time.pass(second / 4);
+    rig.time.set_back(3600 * second);
+
+    let (_, ends) = rig.gated.last_asked();
+    let left = super::super::left(ends, rig.time.now());
+    assert_eq!(left, Deadline::within(second * 3 / 4));
+}
+
 /// Why: a cancelled step is dropped where it stands, and what it holds may
 /// panic as it goes. That is this step's failure as any panic is: were the
 /// instance lost with it, callers that leave would use the component up.

@@ -181,6 +181,41 @@ async fn a_calls_deadline_is_kept_on_the_hosts_time() {
     assert_eq!(passed_at(&response), arrived + LONG);
 }
 
+/// The host's time whose clock is set an hour forward after each reading,
+/// while none passes; each sleep is noted, and over at once.
+#[derive(Default)]
+struct Leaps {
+    read: std::sync::atomic::AtomicU32,
+    slept: std::sync::Mutex<Vec<Duration>>,
+}
+
+impl angzarr_ports::Time for Leaps {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        self.slept.lock().unwrap().push(after);
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> angzarr_ports::UnixTime {
+        let read = self.read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        angzarr_ports::UnixTime::from_since_epoch(LONG * read)
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// Why: a call has the time its caller gave it. The computer's clock set
+/// forward between the call's arrival and its first poll is no time that
+/// passed: read so, the call would be cut at once.
+#[tokio::test]
+async fn a_clock_set_forward_takes_no_time_from_a_call() {
+    let time = std::sync::Arc::new(Leaps::default());
+    let service = Deadline::new(Hung, Some(LONG), time.clone());
+    passed_at(&answer(service, call(None)).await);
+    assert_eq!(*time.slept.lock().unwrap(), [LONG]);
+}
+
 /// Why: a deadline only ever answers a call its handler has not; an answer
 /// given in time is the caller's, whatever deadline it had, or none.
 #[tokio::test]

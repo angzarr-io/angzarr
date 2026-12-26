@@ -513,4 +513,4 @@ impl ProjectorService for RemoteProjectorHandler {
 
 #[cfg(test)]
 #[path = "remote.test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -281,6 +281,21 @@ fn paths_inside_macro_arguments_are_references() {
     assert!(has(&m, "app", "app::a", Scope::Lib));
 }
 
+/// Why: `tokio::select!` holds arms, not expressions, and a wait on tokio's own
+/// timer stood in one unseen.
+#[test]
+fn paths_inside_a_macro_of_another_syntax_are_references() {
+    let (m, _) = scan_lib(
+        &[(
+            "src/lib.rs",
+            "use std::thread as t; async fn f() { m! { _ = g() => {} _ = tokio::time::sleep(s) => { t::sleep(s) } } }",
+        )],
+        &["std", "tokio"],
+    );
+    assert!(has(&m, "app", "tokio::time::sleep", Scope::Lib));
+    assert!(has(&m, "app", "std::thread::sleep", Scope::Lib));
+}
+
 #[test]
 fn cross_crate_paths_walk_into_workspace_crates() {
     let mut s = Scanner::in_memory(
