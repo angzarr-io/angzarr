@@ -67,8 +67,8 @@
 //! lowercase hex digits), `_` for no edition, `~` before the root's lowercase
 //! hex, and `Handle`, `HandleSync`, `Record` or `RecordSync`. A connection needs:
 //! - **to send**: to publish on `angzarr-commands.~seat.>`, or on
-//!   `angzarr-commands.~seat._.~<root>.*` for one stream; and to subscribe to its
-//!   inbox, `_INBOX.>`. Give each connection an inbox prefix of its own
+//!   `angzarr-commands.~seat._.~<root>.*` for one stream, which [`command_subject`]
+//!   writes; and to subscribe to its inbox, `_INBOX.>`. Give each connection an inbox prefix of its own
 //!   (`ConnectOptions::custom_inbox_prefix`), or one reads another's answers;
 //! - **to receive**: to subscribe to the same subjects, in the queue `angzarr`;
 //!   to publish and subscribe on its own inbox, where a stop hears that nothing
@@ -193,6 +193,7 @@ pub use durable::{DurableFeed, Ticket};
 pub use error::NatsError;
 pub use receiver::{CommandReceiver, Commands};
 pub use sender::CommandSender;
+pub use subject::command_subject;
 
 /// This crate's en-US messages, its name first: what an edge's catalog
 /// embeds to render its diagnostics.

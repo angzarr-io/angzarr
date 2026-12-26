@@ -43,8 +43,51 @@ pub(crate) fn of_call(prefix: &str, stream: &Cover, path: &str) -> String {
     format!("{}.{}", of(prefix, stream), call(path))
 }
 
-/// The subjects of every call for `stream` under `prefix`.
-pub(crate) fn of_calls(prefix: &str, stream: &Cover) -> String {
+/// The subject on which the commands and facts of `stream` are asked under `prefix`
+/// (`angzarr-commands`, unless [`CommandReceiver::prefix`] and
+/// [`CommandSender::prefix`] say another): `*` stands for the call, so it covers all
+/// four. It is what [`CommandReceiver::stream`] listens on, and what a host writes
+/// into its server's permissions.
+///
+/// These let the program `runner` receive the messages of one stream, and `daemon`
+/// send them, and no more. Each has an inbox prefix of its own
+/// (`ConnectOptions::custom_inbox_prefix`): the sender hears its answers there, so
+/// the receiver may publish on the sender's, and on its own, where a stop hears that
+/// nothing more can come.
+///
+/// ```
+/// use angzarr_bus_nats::command_subject;
+/// use angzarr_embedded::v1::{Cover, Uuid};
+///
+/// let run = Cover {
+///     aggregate: "run".to_string(),
+///     root: Some(Uuid::from_bytes([7; 16])),
+///     edition: None,
+/// };
+/// let subject = command_subject("angzarr-commands", &run);
+/// assert_eq!(subject, "angzarr-commands.~run._.~07070707070707070707070707070707.*");
+/// let configuration = format!(
+///     r#"authorization {{ users: [
+///       {{ user: runner, password: $RUNNER, permissions: {{
+///         subscribe: ["{subject} angzarr", "_INBOX_runner.>"]
+///         publish: ["_INBOX_daemon.>", "_INBOX_runner.>"] }} }}
+///       {{ user: daemon, password: $DAEMON, permissions: {{
+///         publish: ["{subject}"]
+///         subscribe: ["_INBOX_daemon.>"] }} }}
+///     ] }}"#
+/// );
+/// # assert!(configuration.contains("_INBOX_daemon"));
+/// ```
+///
+/// `angzarr` after the subject is the queue that receivers listen in. A receiver
+/// whose senders' inboxes are not known has `allow_responses` in place of them; what
+/// that opens, and the permissions for a whole aggregate, [the crate's docs
+/// say](crate#the-command-bus).
+///
+/// [`CommandReceiver::prefix`]: crate::CommandReceiver::prefix
+/// [`CommandReceiver::stream`]: crate::CommandReceiver::stream
+/// [`CommandSender::prefix`]: crate::CommandSender::prefix
+pub fn command_subject(prefix: &str, stream: &Cover) -> String {
     format!("{}.*", of(prefix, stream))
 }
 
