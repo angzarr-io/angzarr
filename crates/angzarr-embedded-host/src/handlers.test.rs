@@ -199,6 +199,14 @@ async fn seat(app: &App<Arc<MemoryStore>>, n: u8) {
     answer.await.expect("the caller's answer is its decision");
 }
 
+/// Once every task that can go on has gone as far as it can: on a test's one
+/// thread, each yield runs every other task that is ready.
+async fn settled() {
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Once `view` has begun `n` books.
 async fn begun(view: &View, n: usize) {
     let begun = async {
@@ -479,7 +487,7 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
 /// computer's clock may be set meanwhile. Read as time that passed, an hour
 /// more would try it at once and an hour less would hold it for an hour. What
 /// is recorded follows the clock all the same.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_clock_set_forward_and_back_moves_no_held_event() {
     const HOUR: Duration = Duration::from_secs(3_600);
     const TICK: Duration = Duration::from_millis(1);
@@ -492,14 +500,16 @@ async fn a_clock_set_forward_and_back_moves_no_held_event() {
         .await
         .expect("it starts");
     seat(&app, 1).await;
-    // Something waits on the clock: the event has failed, and is held.
+    begun(&view, 1).await;
+    settled().await;
+    // The event has failed, and is held.
     clock.advance(TICK);
     view.failing.store(false, Ordering::SeqCst);
 
     clock.set_ahead(HOUR);
     assert_eq!(app.sample().now.seconds, 3_600, "it follows the clock");
     clock.advance(OnRetryable::default().backoff.initial - 2 * TICK);
-    tokio::task::yield_now().await;
+    settled().await;
     assert_eq!(view.seen(), [SEATED], "not early");
     clock.set_ahead(Duration::ZERO);
     assert_eq!(app.sample().now.seconds, 0, "and back");
