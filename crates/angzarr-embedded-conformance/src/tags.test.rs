@@ -368,7 +368,7 @@ const PENDING_OLDER_SNAPSHOT: Tag = Tag {
 /// An unfit store or export, told by the reasons that the spec gives it.
 const PENDING_STORE_REASONS: Tag = Tag {
     name: "pending_store_reasons",
-    why: "not built: no store or import answers the reasons the spec has for an update that is needed or was done by another release, for content that has no place or for an import refused, and a store that was away is not judged when it is back",
+    why: "not built: no store answers the reasons the spec has for content that has no place or for a store from before the first release, nor judges every store before it updates one, and one that was away is not judged when it is back",
 };
 
 /// While no description of an upcaster sidecar is held, only an old payload is
@@ -737,7 +737,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0884", UNBOUND_WIRE_VERSIONING),
     ("C-0886", UNBOUND_WIRE_VERSIONING),
     ("C-0887", UNBOUND_WIRE_VERSIONING),
-    ("C-1807", PENDING_STORE_REASONS),
+    ("C-1807", UNBOUND_WIRE_VERSIONING),
     ("C-1194", PENDING_STORE_REASONS),
     ("C-1808", PENDING_STORE_REASONS),
     ("C-1809", PENDING_STORE_REASONS),

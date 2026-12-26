@@ -370,7 +370,7 @@ pub(crate) async fn undo_to(
 /// Whether the ledger has anything `migrator` would apply, after the
 /// port's `validate`: read without a lock, so an open of a current store
 /// takes none. Settings that refuse migrations refuse a store with any
-/// pending (`migrations-pending`), its level and the build's.
+/// pending ([`StoreError::MigrationsPending`]).
 fn pending(
     migrator: &Migrator,
     ledger: &[AppliedMigration],

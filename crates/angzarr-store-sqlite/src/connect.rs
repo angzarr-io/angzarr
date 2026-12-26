@@ -120,8 +120,7 @@ pub enum Migrate {
     /// default).
     Apply,
     /// Refused: a store with any pending is not opened
-    /// (`angzarr-store-sqlite-migrations-pending`, its level and the
-    /// build's), and is left as it was; the host migrates it when it
+    /// ([`StoreError::MigrationsPending`]), and is left as it was; the host migrates it when it
     /// chooses, opening it with [`Migrate::Apply`].
     Refuse,
 }
@@ -205,7 +204,7 @@ pub struct BackupTarget {
 /// level>-<UTC time>` (the owner's ruling, 2026-10-31). A store with
 /// nothing pending, and a new one, take no backup. Settings that refuse
 /// migrations ([`Migrate::Refuse`]) refuse a store with any pending
-/// (`angzarr-store-sqlite-migrations-pending`), untouched.
+/// ([`StoreError::MigrationsPending`]), untouched.
 ///
 /// Refused, and left as it was: a store a newer build migrated
 /// (`angzarr-ports-store-newer-than-build`), one a migration failed in

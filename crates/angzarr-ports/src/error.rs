@@ -518,7 +518,7 @@ impl StoreError {
             StoreError::Damaged { .. } => code!("store-damaged"),
             StoreError::Lost { .. } => code!("store-lost"),
             StoreError::FormatChanged => AngzarrReason::StoreFormatChanged.as_str_name(),
-            StoreError::MigrationsPending { .. } => code!("store-migrations-pending"),
+            StoreError::MigrationsPending { .. } => AngzarrReason::StoreUpdateNeeded.as_str_name(),
             StoreError::BackupUncreatable { .. } => code!("store-backup-uncreatable"),
             StoreError::Unreadable { .. } => code!("store-unreadable"),
             StoreError::DeadLetterUnreadable { .. } => code!("store-dead-letter-unreadable"),
@@ -531,7 +531,7 @@ impl StoreError {
                 code!("store-migration-irreversible")
             }
             StoreError::BackupExists { .. } => code!("store-backup-exists"),
-            StoreError::ImportTargetNotEmpty => code!("store-import-target-not-empty"),
+            StoreError::ImportTargetNotEmpty => AngzarrReason::ImportRefused.as_str_name(),
             StoreError::ImportDuplicateRow { .. } => code!("store-import-duplicate-row"),
             StoreError::ImportSnapshotPastHead { .. } => code!("store-import-snapshot-past-head"),
             StoreError::WireNewerThanBuild { .. } => code!("store-wire-newer-than-build"),
@@ -566,7 +566,6 @@ impl StoreError {
             | StoreError::TooLarge { .. }
             | StoreError::Damaged { .. }
             | StoreError::Lost { .. }
-            | StoreError::MigrationsPending { .. }
             | StoreError::BackupUncreatable { .. } => self.failure_args(),
             StoreError::Unreadable {
                 stream,
@@ -588,7 +587,10 @@ impl StoreError {
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. } => self.migration_args(),
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
-            StoreError::ImportTargetNotEmpty
+            StoreError::ImportTargetNotEmpty => {
+                vec![("check", Arg::Str("store-not-empty".to_string()))]
+            }
+            StoreError::MigrationsPending { .. }
             | StoreError::PurgeNotEnabled
             | StoreError::FormatChanged => Vec::new(),
             StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
@@ -664,7 +666,6 @@ impl StoreError {
             StoreError::TooLarge { cause: of }
             | StoreError::Damaged { cause: of }
             | StoreError::Lost { cause: of } => vec![cause(of)],
-            StoreError::MigrationsPending { pending } => vec![("pending", Arg::Uint(*pending))],
             StoreError::BackupUncreatable { target, cause: of } => {
                 vec![("target", Arg::Str(target.clone())), cause(of)]
             }
