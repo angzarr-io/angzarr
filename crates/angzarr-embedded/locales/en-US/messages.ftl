@@ -37,8 +37,8 @@ malformed-bad-cause = the produced input's cause cannot name an id: { $reason ->
        *[other] { $reason }
     }
 malformed-produced-without-id = the produced input has no id: its sender's coordinator derives it
-malformed-empty-external-id = the fact's external id is empty: it is the fact's identity
-malformed-fact-id-not-derived = the fact's id is not the one derived from its external id
+malformed-empty-external-id = the fact has no id: its external id is empty, and it holds none of the fields that its type marks as the parts of one
+malformed-fact-id-not-derived = the fact's id is not the one derived from its external id or, without one, from the fields that its type marks as the parts of its id
 
 sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
 compensation-no-fact-of = a refusal is compensated with { $payload_type }, which is no fact of { $aggregate }, the aggregate whose event caused the refused command

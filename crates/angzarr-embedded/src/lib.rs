@@ -294,7 +294,7 @@ pub use wire::WireError;
 /// angzarr's id helpers: `Display`/`FromStr` for [`v1::Uuid`] (text only at
 /// display and input), and the UUIDv5 derivations ([`ids::compute_root`],
 /// [`ids::reaction_id`], [`ids::external_fact_id`],
-/// [`ids::external_fact_correlation`]).
+/// [`ids::marked_fact_id`]).
 pub use angzarr_proto::ids;
 /// angzarr's wire contract, as the kernel uses it: the `io.angzarr.v1`
 /// messages.

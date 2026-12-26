@@ -31,6 +31,7 @@
 
 use std::fmt;
 
+use super::payload::type_name;
 use angzarr_proto::ids::{self, UuidError};
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventRef,
@@ -126,11 +127,12 @@ pub enum Malformed {
     /// A produced input without its id: derived by the sending handler's
     /// coordinator, never minted by the receiver.
     ProducedWithoutId,
-    /// An external fact whose `external_id` is empty: it is the fact's
-    /// identity.
+    /// An external fact that nothing identifies: its `external_id` is empty, and
+    /// its type marks no field that is set as a part of its id.
     EmptyExternalId,
     /// An external fact whose `fact_id` is set to anything but its
-    /// derivation, [`ids::external_fact_id`] of its external id.
+    /// derivation, [`ids::external_fact_id`] of its external id or, without
+    /// one, [`ids::marked_fact_id`].
     FactIdNotDerived,
 }
 
@@ -326,7 +328,16 @@ pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malf
     well_formed(correlation_id.as_ref(), |len| Malformed::BadCorrelationId {
         len,
     })?;
-    let command_id = identity_checked(&body, command_id)?;
+    let command_id = identity_checked(&body, command_id, || {
+        let payload = body.payload();
+        let name = type_name(&payload.type_url);
+        let parts = catalog.id_parts(&cover.aggregate, name);
+        // Its bytes are read, so made, only for a type that marks some.
+        if parts.is_empty() {
+            return None;
+        }
+        ids::marked_fact_id(&cover.aggregate, &root, name, &payload.value, &parts)
+    })?;
     // A set correlation is kept, whatever it is (decision 14.36).
     Ok(Checked {
         cover,
@@ -379,15 +390,19 @@ fn fact_body(page: FactPage) -> Result<(Body, Option<Uuid>, Option<Uuid>), Malfo
 
 /// The identity rules of docs/design/identity-and-streams.md §6.5: an
 /// client's command carries its id; an
-/// external fact's external id is set and its id, when sent, its
-/// derivation; a produced input names a cause that can derive an id, and
+/// external fact's id is the derivation of its external id or, without one, of
+/// the parts that its type marks (`marked`), and equal to it when sent; a produced input names a cause that can derive an id, and
 /// carries the id its sender's coordinator derived. The input's id.
-fn identity_checked(body: &Body, id: Option<Uuid>) -> Result<Uuid, Malformed> {
+fn identity_checked(
+    body: &Body,
+    id: Option<Uuid>,
+    marked: impl FnOnce() -> Option<Uuid>,
+) -> Result<Uuid, Malformed> {
     if let Some(origin) = body.source() {
-        if origin.external_id.is_empty() {
-            return Err(Malformed::EmptyExternalId);
-        }
-        let derived = ids::external_fact_id(&origin.external_id);
+        let derived = match origin.external_id.as_str() {
+            "" => marked().ok_or(Malformed::EmptyExternalId)?,
+            external_id => ids::external_fact_id(external_id),
+        };
         return match id.is_none_or(|id| id == derived) {
             true => Ok(derived),
             false => Err(Malformed::FactIdNotDerived),
@@ -475,8 +490,9 @@ impl Checked {
     }
 
     /// The input's id, 16 bytes: a command's as its client sent it, an external
-    /// fact's [`ids::external_fact_id`] of its external id, a produced input's as
-    /// its sender's coordinator derived it.
+    /// fact's [`ids::external_fact_id`] of its external id or, without one,
+    /// [`ids::marked_fact_id`], a produced input's as its sender's coordinator
+    /// derived it.
     pub fn command_id(&self) -> &Uuid {
         &self.command_id
     }
@@ -499,8 +515,7 @@ impl Checked {
     }
 
     /// Step 2: its correlation assigned (angzarr's `command_identity` region):
-    /// as sent, else an external fact's [`ids::external_fact_correlation`], and
-    /// any other input's own id.
+    /// as sent, else the input's own id.
     pub fn identify(self) -> Identified {
         let Checked {
             cover,
@@ -510,11 +525,7 @@ impl Checked {
             correlation_id,
         } = self;
         let correlation_sent = correlation_id.is_some();
-        let correlation_id = match (correlation_id, body.source()) {
-            (Some(correlation), _) => correlation,
-            (None, Some(origin)) => ids::external_fact_correlation(&origin.external_id),
-            (None, None) => command_id.clone(),
-        };
+        let correlation_id = correlation_id.unwrap_or_else(|| command_id.clone());
         Identified {
             cover,
             root,

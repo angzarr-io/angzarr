@@ -53,7 +53,7 @@
 //! through `Display`/`FromStr`, conversions to and from `[u8; 16]` and
 //! [`uuid::Uuid`] (re-exported), and the UUIDv5 derivations
 //! [`ids::compute_root`], [`ids::reaction_id`],
-//! [`ids::external_fact_id`] and [`ids::external_fact_correlation`].
+//! [`ids::external_fact_id`] and [`ids::marked_fact_id`].
 //!
 //! [`CodedError`] is the one coded form of an error: a status, a key, its
 //! args and the errors it lists (decision 14.37). It is here, in the leaf
@@ -198,7 +198,6 @@ pub mod protos;
 mod send;
 mod sequence;
 pub mod wire;
-#[cfg(test)]
 mod wire_fields;
 
 pub use uuid;

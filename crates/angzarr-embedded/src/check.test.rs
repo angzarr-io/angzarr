@@ -308,11 +308,7 @@ fn an_external_fact_is_identified_by_its_external_id() {
         .expect("types.proto's worked example");
     assert_eq!(id.command_id(), &derived, "UUIDv5 of the external id");
     assert_eq!(id.command_id(), &ids::external_fact_id("pi_1234"));
-    assert_eq!(
-        id.correlation_id(),
-        &ids::external_fact_correlation("pi_1234"),
-        "and, unsupplied, its correlation"
-    );
+    assert_eq!(id.correlation_id(), &derived, "and, unsupplied, its own");
     assert_eq!(id.depth(), 0, "an outside system's fact starts a chain");
 
     let id = identified(fact(cover("account", 1), payment(70), "pi_1234").correlated(3));

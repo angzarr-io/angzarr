@@ -4,9 +4,8 @@
 //! examples documented in the proto.
 
 use angzarr_proto::ids::{
-    callback_key, callback_output_id, compute_root, external_fact_correlation, external_fact_id,
-    reaction_id, trigger_key, Placed, UuidError, COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE,
-    ROOT_NAMESPACE,
+    callback_key, callback_output_id, compute_root, external_fact_id, marked_fact_id, reaction_id,
+    trigger_key, Placed, UuidError, COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE, ROOT_NAMESPACE,
 };
 use angzarr_proto::uuid::Uuid as RustUuid;
 use angzarr_proto::v1::{Cover, EventRef, Sequence, Uuid};
@@ -113,13 +112,14 @@ fn compute_root_is_uuidv5_of_aggregate_colon_key() {
 }
 
 #[test]
-fn an_external_fact_correlation_is_uuidv5_of_external_id_in_its_own_namespace() {
-    let corr = external_fact_correlation("pi_1234");
-    assert_eq!(corr.to_string(), "917f26ae-ea2e-58af-86de-77013a69617e");
-    assert_eq!(corr.value[6] >> 4, 5);
+fn an_external_facts_id_is_uuidv5_of_external_id_in_its_own_namespace() {
+    let id = external_fact_id("pi_1234");
+    assert_eq!(id.to_string(), "917f26ae-ea2e-58af-86de-77013a69617e");
+    assert_eq!(id.value[6] >> 4, 5);
+    assert_ne!(id, external_fact_id("pi_1235"));
 
     // The same name never yields a root: the namespaces differ.
-    let name_also_a_root = external_fact_correlation("player:alice@example.com");
+    let name_also_a_root = external_fact_id("player:alice@example.com");
     assert_eq!(
         name_also_a_root.to_string(),
         "2ec2813e-ec7f-5921-8931-a86b44493ffc"
@@ -130,12 +130,33 @@ fn an_external_fact_correlation_is_uuidv5_of_external_id_in_its_own_namespace() 
     );
 }
 
+/// Why (C-1720, identity-and-streams.md §3.3): every coordinator, whatever it is
+/// written in, must derive one id from the same fact, or a repeat that reaches
+/// another release is recorded twice. The values are the encoding's own, worked
+/// out apart from this code. A field of each wire type; a repeated field's
+/// values; an unmarked field and one that is not set count for nothing.
 #[test]
-fn a_external_fact_id_is_its_default_correlation() {
-    let id = external_fact_id("pi_1234");
-    assert_eq!(id.to_string(), "917f26ae-ea2e-58af-86de-77013a69617e");
-    assert_eq!(id, external_fact_correlation("pi_1234"));
-    assert_ne!(id, external_fact_id("pi_1235"));
+fn a_fact_without_an_external_id_has_the_id_its_marked_fields_make() {
+    let root: Uuid = "01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f".parse().unwrap();
+    let id = |payload: &[u8], parts: &[u32]| {
+        let id = marked_fact_id("shop", &root, "prices.v1.RecordPriceSeen", payload, parts);
+        id.map(|id| id.to_string())
+    };
+    // Its shop, "north"; its day, 3; when it was sent, 12.
+    let seen = [&[0x0a, 5][..], b"north", &[0x10, 3, 0x18, 12]].concat();
+    let north_3 = Some("530e377f-0870-5340-a5d0-827948dba81a".to_string());
+    assert_eq!(id(&seen, &[1, 2]), north_3);
+    assert_eq!(id(&seen, &[1, 2, 7]), north_3, "a field that is not set");
+    let north = Some("2f0536ad-d8db-54f8-b025-916ee83b683d".to_string());
+    assert_eq!(id(&seen, &[1]), north);
+    // A fixed64 of 1, a fixed32 of 2, and the strings "ab" and "c".
+    let mut fixed = vec![0x21, 1, 0, 0, 0, 0, 0, 0, 0, 0x2d, 2, 0, 0, 0];
+    fixed.extend([0x32, 2, b'a', b'b', 0x32, 1, b'c']);
+    let of_each = Some("f7d347dd-23cc-5f0c-b861-5f462b669afe".to_string());
+    assert_eq!(id(&fixed, &[4, 5, 6]), of_each);
+    assert_eq!(id(&seen, &[]), None, "its type marks none");
+    assert_eq!(id(&seen, &[7]), None, "none is set");
+    assert_eq!(id(&[], &[1, 2]), None);
 }
 
 const SCHEDULE: &str = "reminders.v1.ScheduleReminder";

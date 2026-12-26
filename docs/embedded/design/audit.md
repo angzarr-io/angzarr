@@ -210,7 +210,8 @@ is INVALID_ARGUMENT); no payload; a set id or correlation that is not 16
 bytes; a produced input whose cause cannot derive an id (`BadCause`: no
 cause, no stream or sequence, an empty edition or component); a client's
 command without an id (`NoCommandId`); a produced input without its id
-(`ProducedWithoutId`); an empty `external_id`; an
+(`ProducedWithoutId`); a fact with an empty `external_id` and none of the parts of an id that its
+type marks (`EmptyExternalId`); an
 external fact whose `fact_id` is set to anything but its derivation
 (`FactIdNotDerived`). **An empty `Handling` is unset**: the same as none.
 
@@ -241,7 +242,7 @@ impl Identified {
 | Kind | id | `correlation_id` | provenance |
 |---|---|---|---|
 | a client's command | as sent; one without is refused | as sent, else the command id | client, its `Handling` |
-| an outside system's fact | `ids::external_fact_id(external_id)` (UUIDv5; a sent one must equal it) | as sent, else `ids::external_fact_correlation` | external, its `FactOrigin` |
+| an outside system's fact | `ids::external_fact_id(external_id)`, or without one `ids::marked_fact_id` of the fields that its type marks as the parts of its id (UUIDv5; a sent one must equal it) | as sent, else the fact's id | external, its `FactOrigin` |
 | a reaction (command or fact) | `ids::reaction_id(trigger, component, index)` (UUIDv5), stamped by the chain | the trigger's | produced: the trigger's `EventRef`, the component, the trigger's depth + 1 |
 
 `component` is the policy's component name, its descriptor's; `index` is the output's place among those
@@ -1311,7 +1312,7 @@ type itself:
 | an event, stored | `v1::EventPage { sequence, meta: EventMeta, body: event: Any \| meta_event: MetaEvent }` |
 | an event's metadata | `v1::EventMeta { oneof causation { command: CommandCause, fact: FactCause }, correlation_id, recorded_at, rules_version }` |
 | every id | `v1::Uuid` (16 bytes); text through `ids` at the boundary |
-| derived ids | `ids::{compute_root, reaction_id, external_fact_id, external_fact_correlation}` |
+| derived ids | `ids::{compute_root, reaction_id, external_fact_id, marked_fact_id}` |
 | a snapshot | `v1::Snapshot { sequence, state: Any, rules_version }` |
 | the answer | `Answer::Accepted(Handled)` or `Answer::Refused(Rejected)`; `Handled::delivery() -> v1::DeliveryOutcome { APPLIED \| DUPLICATE }`; `Handled::books() -> Vec<EventBook>` |
 | a payload's version | its type URL (`pkg.v1.Foo` then `pkg.v2.Foo`) |
