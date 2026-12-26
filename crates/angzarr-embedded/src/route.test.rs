@@ -3,29 +3,23 @@ use angzarr_proto::Any;
 use crate::v1::EventPage;
 use coded_diagnostic::code;
 
-/// A fold that fails on a persisted event says why as its cause, a key and
-/// args (decision 14.37: `FoldFailure.cause`, flattened as `cause` and
-/// `cause.<arg>`), never as text: here the kernel's own payload error for
-/// bytes that do not decode as the event's type.
-#[test]
-fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
+/// What the account aggregate's handler answers a deposit, `event` being its
+/// stream's one event: it fails.
+#[track_caller]
+fn decided_on(event: Any) -> angzarr_router::error::CodedError {
     use crate::toys::{account, command, cover, registry, Ready};
-    use angzarr_proto::v1::AngzarrReason;
     use angzarr_router::cpb::CommandHandlerService;
     use angzarr_router::cpb::HandleRequest;
     use angzarr_router::Deadline;
 
     let registry = registry();
     let stream = cover("account", 1);
-    let mut corrupt = crate::pack(&account::Deposited { cents: 1 });
-    corrupt.value = vec![0xff, 0xff, 0xff].into();
-    let type_url = corrupt.type_url.clone();
     let request = HandleRequest {
         history: Some(crate::v1::EventBook {
             cover: Some(stream.clone()),
             pages: vec![EventPage {
                 sequence: Some(crate::v1::Sequence::at(0)),
-                body: Some(crate::v1::event_page::Body::Event(corrupt)),
+                body: Some(crate::v1::event_page::Body::Event(event)),
                 meta: None,
             }],
             snapshot: None,
@@ -38,17 +32,46 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
         ..HandleRequest::default()
     };
     let handler = registry.handler("account").expect("registered");
-    let error = CommandHandlerService::handle(handler, &request, Deadline::NONE)
+    CommandHandlerService::handle(handler, &request, Deadline::NONE)
         .ready()
-        .expect_err("the persisted event does not fold");
-    assert_eq!(error.key, AngzarrReason::FoldFailed.as_str_name());
-    let extra = |key: &str| error.args.get(key).map(String::as_str);
-    assert_eq!(extra("cause"), Some(code!("payload-decode")), "{error:?}");
-    assert_eq!(
-        extra("cause.type_url"),
-        Some(type_url.as_str()),
-        "{error:?}"
-    );
+        .expect_err("the stored event is not read")
+}
+
+/// Why (AGG-STATE-001, C-0293): bytes that are not what their type says are
+/// damage that no resend mends, and no bug of the business logic: answered as
+/// one, an operator would look for a mistake in the code.
+#[test]
+fn a_stored_event_that_does_not_decode_is_lost_data() {
+    let mut damaged = crate::pack(&crate::toys::account::Deposited { cents: 1 });
+    damaged.value = vec![0xff, 0xff, 0xff].into();
+    let type_url = damaged.type_url.clone();
+    let error = decided_on(damaged);
+    assert_eq!(error.key, "ANGZARR_REASON_PAYLOAD_UNDECODABLE");
+    assert_eq!(error.code, angzarr_router::error::Code::DataLoss);
+    let named: Vec<_> = error.args.keys().map(String::as_str).collect();
+    assert_eq!(named, ["ext_err_txt", "kind", "message_type", "type_url"]);
+    assert_eq!(error.args["kind"], "event");
+    assert_eq!(error.args["type_url"], type_url);
+    assert_eq!(error.args["message_type"], crate::type_name(&type_url));
+    assert_ne!(error.args["ext_err_txt"], "", "the decoder's own text");
+}
+
+/// Why (AGG-STATE-001, C-0288): a newer release may have recorded an event
+/// whose type this one does not know. The event is sound, and the same command
+/// is decided once that release runs, so its sender is told that sending it
+/// again may help.
+#[test]
+fn a_stored_event_of_an_unknown_type_may_pass() {
+    let unknown = Any {
+        type_url: "/toy.account.v1.Frozen".to_string(),
+        value: Default::default(),
+    };
+    let error = decided_on(unknown);
+    assert_eq!(error.code, angzarr_router::error::Code::Unavailable);
+    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(error.args["cause"], code!("payload-unknown-type"));
+    assert_eq!(error.args["cause.type_url"], "/toy.account.v1.Frozen");
+    assert_eq!(error.args.len(), 2, "{error:?}");
 }
 
 /// A handler's typed refusal goes out as the router's refused answer, its

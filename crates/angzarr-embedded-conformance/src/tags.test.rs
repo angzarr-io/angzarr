@@ -87,21 +87,12 @@ const SHAPE_AT_START: Tag = Tag {
 };
 
 /// The fold is business code's: angzarr-router's `Rebuilder` folds the
-/// book the kernel assembles. The kernel's part, the book (its usable
-/// snapshot, only the pages after it, its next_sequence), is bound:
-/// C-0287 and C-0295 to C-0298 (`steps/state_building.test.rs`). No runner
-/// runs these: angzarr-router-conformance runs the handler-contract tier
-/// only, whose fold scenarios are its own (handling.feature's C-0688 and
-/// C-0670's fold rows, counter_dispatch.feature's C-0698), and this tier's
-/// business code is scripted, with no typed state to fold. Two would not
-/// pass against the router as written: C-0293 asks
-/// ANGZARR_REASON_PAYLOAD_UNDECODABLE, kind `event`, for an event whose
-/// bytes do not decode, where the handler-contract tier (C-0698) and the
-/// router answer ANGZARR_REASON_FOLD_FAILED; and C-0294's missing required field has no
-/// proto3 meaning.
+/// book the kernel assembles, and this tier's business code is scripted, with
+/// no typed state to fold but the count of its events
+/// (`built_here.test.rs`).
 const UNBOUND_FOLD: Tag = Tag {
     name: "unbound_router_fold",
-    why: "the fold is business code's (angzarr-router's Rebuilder), and no runner runs these: the router's runs the handler-contract tier only, and this tier's scripted business code folds no typed state",
+    why: "the fold is business code's (angzarr-router's Rebuilder), and this tier's scripted business code folds no state but the count of its events",
 };
 
 const UNBOUND: Tag = Tag {
@@ -665,8 +656,10 @@ const TAGGED: &[(&str, Tag)] = &[
     // state_building.feature
     ("C-0283", UNBOUND_FOLD),
     ("C-1003", UNBOUND),
-    ("C-0293", UNBOUND_FOLD),
-    ("C-0288", UNBOUND_FOLD),
+    ("C-0293#2", UNBOUND_FOLD),
+    ("C-0293#3", UNBOUND_FOLD),
+    ("C-0288#1", UNBOUND_FOLD),
+    ("C-0288#2", PENDING_ARRIVAL_LOG),
     ("C-2122", UNBOUND),
     // store_failure.feature
     ("C-1187", UNBOUND_RUNTIME_HEALTH),

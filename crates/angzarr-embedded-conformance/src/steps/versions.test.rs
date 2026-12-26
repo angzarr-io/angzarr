@@ -3,8 +3,10 @@
 //! stored snapshot is offered with a delivery.
 
 use angzarr_embedded::angzarr_ports::Cause;
+use angzarr_embedded::v1::event_page;
 use angzarr_embedded::{log, SnapshotPolicy, StoreError};
 
+use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::built_here::BuiltHere;
 use crate::tests::world::{root, Coordinator};
@@ -69,6 +71,43 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             events_at(w, c.arg(0), 0, c.arg(1));
             // What `Coordinator::snapshot` writes is no message.
             saves_snapshot(w, c.text(0), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" holds an ItemAdded event whose content does not decode$"#,
+        |w, c| {
+            w.built_here = Some(BuiltHere::default());
+            w.aggregate("order").state_type = BuiltHere::state_type();
+            let cover = order_named(w, c.text(0));
+            events_up_to(w, &cover, 0);
+            let mut damaged = w.pages(&cover);
+            damaged[0].sequence = Some(angzarr_embedded::v1::Sequence::at(1));
+            if let Some(event_page::Body::Event(event)) = damaged[0].body.as_mut() {
+                event.value = b"\xff".as_slice().into();
+            }
+            w.append_pages(&cover, &damaged);
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends an AddItem command to order "([\w-]+)"$"#,
+        |w, c| {
+            let order = c.arg(0);
+            Box::pin(async move { delivers_add_item(w, order).await })
+        },
+    ),
+    then(
+        r#"^the call fails (\w+) with reason (\w+), kind "(\w+)" and its type, an alert is raised, and nothing is recorded$"#,
+        |w, c| {
+            let answer = w.answer();
+            assert_eq!(answer.status(), Some(status(c.text(0))), "{answer:?}");
+            assert_eq!(answer.reason(), Some(c.text(1)), "{answer:?}");
+            assert_eq!(answer.arg("kind"), Some(c.text(2)), "{answer:?}");
+            let item_added = w.type_url("order", "ItemAdded");
+            assert_eq!(answer.arg("type_url"), Some(item_added.as_str()));
+            assert_eq!(w.alerts(), [c.text(1)]);
+            assert_eq!(w.pages(&w.order()).len(), 2, "what it held before");
             done()
         },
     ),
