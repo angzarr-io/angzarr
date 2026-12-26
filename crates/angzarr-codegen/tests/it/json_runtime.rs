@@ -67,6 +67,30 @@ fn test_a_timestamp_reads_an_offset_and_refuses_what_is_not_one() {
     assert!(timestamp(&ts(0, -1), "t").is_err());
 }
 
+/// Why: the parser below this takes much that is no RFC 3339, and what one
+/// language's JSON takes another's refuses.
+#[test]
+fn test_a_timestamp_is_read_in_rfc_3339s_one_form_alone() {
+    let read = |text: &str| read_timestamp(&Json::String(text.to_string()), "t");
+    for good in ["1970-01-01t00:00:00z", "1970-01-01T00:00:00.0+00:00"] {
+        assert_eq!(read(good), Ok(ts(0, 0)), "{good}");
+    }
+    for bad in [
+        "1970-01-01",
+        "1970-01-01T00:00Z",
+        "1970-01-01T00:00:60Z",
+        "1970-01-01T00:00:00.Z",
+        "1970-01-01T00:00:00.1.2Z",
+        "1970-01-01T00:00:00+0130",
+        "1970-01-01T00:00:00+01",
+        "1970-01-01T00:00:00 Z",
+        "+970-01-01T00:00:00Z",
+        "1970-01-01T00:00:0\u{e9}Z",
+    ] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn test_a_duration_is_its_seconds_and_reads_back() {
     for (seconds, nanos, expected) in [
