@@ -227,6 +227,7 @@ fn registry() -> Result<Registry, String> {
     let sends = component_descriptor::Kind::Policy(PolicyDescriptor {
         input_aggregates: vec![AGGREGATE.to_string()],
         sends: vec![deletes.to_string()],
+        ..PolicyDescriptor::default()
     });
     let eraser = PolicyDispatch::new(POLICY).sending([deletes]).on_event(
         AGGREGATE,
