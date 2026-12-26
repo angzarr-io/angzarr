@@ -119,6 +119,12 @@ is computed alike everywhere, and for good: another result would start a second 
 key must not be sensitive data: a root made from an email address points to its owner in every event, for ever, and no
 shred reaches it.
 
+**Times and durations.** A field that holds an instant or a duration has the type that the language's best library for time gives
+it: in Rust [jiff](../../prior-art.md#jiff)'s `Timestamp` and `SignedDuration`, which can be compared and calculated with. A
+message with an instant that does not exist, or that this type cannot hold, is refused as one that cannot be read. The cost: in
+Rust the last day or so of the year 9999, which Protobuf allows, cannot be used to say "never". Wherever the Rust library takes a
+duration, it takes either jiff's or Rust's own; a negative one counts as zero.
+
 **The parts of an id.** An author may mark the fields of a fact that say which one it is, as the field that names its
 stream is marked. A fact sent without an id is then known by those fields (Aggregates). A command's fields
 cannot be marked so: its caller gives the id. A sensitive field cannot be a part, since its value could be guessed from
@@ -240,6 +246,7 @@ or the start, says is missing.
 | Declarations stand in the message definitions | A language's own annotations; a separate file | One place, read alike in every language. |
 | A declaration refers to a type by a field | By its name, as text | `protoc` finds a wrong one. The cost: fixed words, and a small unused type for each list. |
 | The handler names its events | The event names its handlers | A new reaction must not edit the aggregate. The cost: an event's definition does not show who follows it. |
+| A library's types for time are shown to authors | Protobuf's own; a type of angzarr's | Protobuf's have no order and no arithmetic, and one of our own would be a small copy of the library. The cost: a new major version of the library is one of ours |
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
 | A sensitive field keeps its own type, and is marked *(planned)* | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |

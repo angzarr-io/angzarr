@@ -33,8 +33,9 @@ a git dependency pinned by full commit in the root `Cargo.toml`.
 
 `tools/archlint` checks architecture rules (`just archlint`): the layers of the
 router's crates (`archlint.toml`), that nothing depends on the scheduler
-(`archlint-scheduler.toml`), and that no crate reads a clock or starts a timer of
-its own (`archlint-time.toml`). The specification (protos and features) is the
+(`archlint-scheduler.toml`) or on the NATS adapter (`archlint-bus-nats.toml`), the
+test-only crates that run them aside, and that no crate reads a clock or starts a
+timer of its own (`archlint-time.toml`). The specification (protos and features) is the
 `angzarr-project` cargo package, a git dependency pinned by full commit. `docs/`
 holds the design: the pages of [docs/intent](docs/intent), and the notes on
 [the embedded crates](docs/embedded/README.md) and [the router](docs/router/README.md).

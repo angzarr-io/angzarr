@@ -197,3 +197,38 @@ async fn a_limit_for_a_component_that_has_none_is_refused_at_start() {
         assert_eq!(cause.to_string(), named.to_string());
     }
 }
+
+/// Why (ruling 538): a limit of zero gives every call up almost at once, which
+/// nobody wants: whoever wants no limit says `None`. Taken, it would look like a
+/// component that never answers. The refusal names the limit that is to be changed.
+#[tokio::test]
+async fn a_limit_of_zero_is_refused_at_start() {
+    type Set = fn(AppBuilder<Arc<MemoryStore>>) -> AppBuilder<Arc<MemoryStore>>;
+    let zero = Some(Duration::ZERO);
+    let cases: [(Set, &str); 3] = [
+        (|app| app.logic_within(Some(Duration::ZERO)), "logic_within"),
+        (|app| app.sync_within(Some(Duration::ZERO)), "sync_within"),
+        (
+            |app| app.component_within("order", Some(Duration::ZERO)),
+            "component_within(order)",
+        ),
+    ];
+    for (set, limit) in cases {
+        let clock = ManualClock::new();
+        let refused = set(slow(&clock, &[("order", seconds(0))])).start().await;
+        let cause = match refused.err().expect("refused") {
+            crate::HostError::Register { cause } => cause,
+            other => panic!("{other:?}"),
+        };
+        let expected = format!("angzarr-embedded-zero-limit limit={limit}");
+        assert_eq!(cause.to_string(), expected);
+    }
+    // What is said last counts, and `None` is no limit.
+    let clock = ManualClock::new();
+    let app = slow(&clock, &[("order", seconds(0))]);
+    let app = app.logic_within(zero).sync_within(zero);
+    let app = app.component_within("order", zero);
+    let app = app.logic_within(None).sync_within(None);
+    let app = app.component_within("order", None).start().await;
+    assert!(app.is_ok(), "{:?}", app.err());
+}

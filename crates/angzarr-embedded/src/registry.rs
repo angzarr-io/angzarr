@@ -721,6 +721,10 @@ impl Registry {
     /// ([`Misconfigured::RemoteSource`]), whichever registered first: a
     /// remote aggregate stays remote, its events never here.
     pub fn remote(&mut self, aggregate: &str, remote: Remote) -> Result<&mut Self, Misconfigured> {
+        if remote.limit.is_zero() {
+            let limit = format!("Remote::limit({aggregate})");
+            return Err(Misconfigured::ZeroLimit { limit });
+        }
         self.catalog.list_remote(aggregate)?;
         self.remotes.insert(aggregate.to_string(), remote);
         Ok(self)

@@ -73,13 +73,18 @@ flowchart LR
 | `CancelAlarm {target, alarm_id}` | `AlarmCancelled`; if it is not set, no event is recorded |
 | `RecordAlarmDue {alarm_id, armed_at_sequence}`, the clock's fact | `AlarmFired {target, alarm_id, at}`, if the alarm is still as that event set it; else no event is recorded |
 
-**Setting and cancelling are never refused**. A missing instant or name, or a target that names no stream, is a
+**Setting and cancelling are never refused**. A missing instant or name, an instant that does not exist (its nanoseconds negative, or a second or more), or a target that names no stream, is a
 permanent failure of the sender: the event that led to it goes on the DLQ, with an alert. The target is a cover.
 
 **Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It never reads
 an event stream. Then it waits on the platform's timer until the next instant, but no longer than a pause that the platform may
 set, a minute if it does not. The pause covers a computer that slept, or a time that was changed. A new row
 wakes the clock at once.
+
+**Who waits can be exchanged.** The clock is an ordinary client, and the platform decides whether to run it. An outside service can
+wait in its place: a reactor follows `AlarmArmed` and `AlarmCancelled` and books or cancels the call there *(planned)*. Such a driver is a
+package of its own, for [scheduled messages of NATS](../../prior-art.md#scheduled-delivery) or for a cloud's scheduler, which is the way where
+no program keeps running.
 
 **Firing.** The clock's fact has a fixed id: the sequence of the event that set the alarm. Sent twice, by two copies of
 the clock for instance, it is recorded once. Without an answer the clock alerts, goes on with the
@@ -124,8 +129,9 @@ tries. So whoever uses alarms has the platform put them back by age, where the s
 **The list's storage.** The list has tables of its own, in the event store's file or database or in another (Store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved
 together: an empty table whose positions are at the end looks complete, and no alarm in it would ever fire. An export
-does not hold the table. After a move, a loss, or a release that changes its columns, the platform gives the list **a new
-name and backfills it**. Until that is done, alarms set earlier do not fire.
+does not hold the table. The list has **one name**, so two schedulers cannot share one database, and a platform cannot have
+the list filled again under another: a table that was lost comes back from the backup that holds its positions too. A release that changes
+its columns brings the list under a new name, which is backfilled; until that is done, alarms set earlier do not fire.
 
 ## Where it runs
 Everything above holds embedded, without a broker, as it does distributed, and the author's code is the same.

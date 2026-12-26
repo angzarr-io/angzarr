@@ -1,46 +1,29 @@
 //! The list, a projector: every alarm that is set, in one SQLite table, so that
 //! what is due is found by its instant and no stream is read for it.
 //!
-//! The table has the list's name. Each event leaves it as it would if it came
-//! once: a row is put there, or taken away, by its key.
+//! The table has the list's declared name. Each event leaves it as it would if it
+//! came once: a row is put there, or taken away, by its key.
 
 use angzarr_embedded::markup::{
     AggregateRoot as _, AsyncProjector, Bug, Projecting, ProjectionContext, Received, Report,
     RetryableStatus, projecting,
 };
-use angzarr_embedded::v1::{ComponentDescriptor, Cover, StreamDeleted, StreamEnded, Uuid};
-use angzarr_embedded::{
-    DiagnosticToWire as _, GeneratedDescriptors as _, Misconfigured, Payload as _, PayloadError,
-    Timestamp, type_name,
-};
+use angzarr_embedded::v1::{Cover, StreamDeleted, StreamEnded, Uuid};
+use angzarr_embedded::{DiagnosticToWire as _, Payload as _, PayloadError, Timestamp, type_name};
 use angzarr_store_sqlite::sqlx::{self, AssertSqlSafe, SqlitePool};
 use prost::Name as _;
 use tokio::sync::watch;
 
 use crate::SchedulerError;
-use crate::descriptors::DESCRIPTORS;
 use crate::domain::{AlarmArmed, SchedulerAggregateEvent, SchedulerAggregateRoot};
 
-/// The name that the list is declared by.
-const DECLARED: &str = "projector-scheduler-list";
+/// The name that the list is declared by, which its table has.
+pub(crate) const DECLARED: &str = "projector-scheduler-list";
 
-/// The list's descriptor: `named`, or as it is declared.
-pub(crate) fn declared(named: Option<&str>) -> Result<ComponentDescriptor, Misconfigured> {
-    let mut descriptor = DESCRIPTORS.descriptor(DECLARED)?;
-    if let Some(name) = named {
-        descriptor.name = name.to_string();
-    }
-    Ok(descriptor)
-}
-
-/// The list named `name`, in the table of that name. Its clones are one list: the
-/// projector's writes to it, the clocks' read it.
+/// The list. Its clones are one: the projector's writes to it, the clocks' read it.
 #[derive(Clone, Debug)]
 pub(crate) struct AlarmList {
     pool: SqlitePool,
-    name: String,
-    /// `name`, quoted as SQLite's identifier.
-    table: String,
     /// Told of each alarm that this process puts there.
     set: watch::Sender<()>,
 }
@@ -87,24 +70,20 @@ enum Change {
 }
 
 impl AlarmList {
-    /// The list `name` on `pool`, its table made if there is none.
-    pub(crate) async fn on(pool: SqlitePool, name: &str) -> Result<AlarmList, SchedulerError> {
+    /// The list on `pool`, its table made if there is none.
+    pub(crate) async fn on(pool: SqlitePool) -> Result<AlarmList, SchedulerError> {
         let list = AlarmList {
-            table: quoted(name),
-            name: name.to_string(),
             pool,
             set: watch::Sender::default(),
         };
         let made = list.make().await;
-        made.map_err(|error| SchedulerError::in_list(name, &error))?;
+        made.map_err(|error| SchedulerError::in_list(&error))?;
         Ok(list)
     }
 
     async fn make(&self) -> Result<(), sqlx::Error> {
-        let table = &self.table;
-        let index = quoted(&format!("{}-due", self.name));
         let made = format!(
-            "CREATE TABLE IF NOT EXISTS {table} ( \
+            "CREATE TABLE IF NOT EXISTS \"{DECLARED}\" ( \
                  scheduler_root BLOB NOT NULL, \
                  alarm_id TEXT NOT NULL, \
                  target_aggregate TEXT NOT NULL, \
@@ -115,7 +94,8 @@ impl AlarmList {
                  armed_at_sequence INTEGER NOT NULL, \
                  PRIMARY KEY (scheduler_root, alarm_id) \
              ) STRICT, WITHOUT ROWID; \
-             CREATE INDEX IF NOT EXISTS {index} ON {table} (at_seconds, at_nanos);"
+             CREATE INDEX IF NOT EXISTS \"{DECLARED}-due\" \
+             ON \"{DECLARED}\" (at_seconds, at_nanos);"
         );
         let made = sqlx::raw_sql(AssertSqlSafe(made));
         made.execute(&self.pool).await.map(drop)
@@ -123,7 +103,6 @@ impl AlarmList {
 
     /// Makes `change`, of the event that `ctx` is of.
     async fn keep(&self, change: Change, ctx: &ProjectionContext) -> Result<(), sqlx::Error> {
-        let table = &self.table;
         let scheduler = root_of(ctx.stream());
         match change {
             Change::Set(armed) => {
@@ -132,12 +111,13 @@ impl AlarmList {
                 Ok(())
             }
             Change::Gone(alarm_id) => {
-                let gone = format!("DELETE FROM {table} WHERE scheduler_root = ? AND alarm_id = ?");
+                let gone =
+                    format!("DELETE FROM \"{DECLARED}\" WHERE scheduler_root = ? AND alarm_id = ?");
                 let gone = sqlx::query(AssertSqlSafe(gone)).bind(scheduler);
                 gone.bind(alarm_id).execute(&self.pool).await.map(drop)
             }
             Change::AllGone => {
-                let gone = format!("DELETE FROM {table} WHERE scheduler_root = ?");
+                let gone = format!("DELETE FROM \"{DECLARED}\" WHERE scheduler_root = ?");
                 let gone = sqlx::query(AssertSqlSafe(gone)).bind(scheduler);
                 gone.execute(&self.pool).await.map(drop)
             }
@@ -152,10 +132,7 @@ impl AlarmList {
         scheduler: Vec<u8>,
         ctx: &ProjectionContext,
     ) -> Result<(), sqlx::Error> {
-        let put = format!(
-            "INSERT OR REPLACE INTO {} VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            self.table
-        );
+        let put = format!("INSERT OR REPLACE INTO \"{DECLARED}\" VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         sqlx::query(AssertSqlSafe(put))
             .bind(scheduler)
             .bind(armed.alarm_id)
@@ -180,34 +157,27 @@ impl AlarmList {
         let due = format!(
             "SELECT scheduler_root, alarm_id, target_aggregate, target_root, correlation, \
                  armed_at_sequence \
-             FROM {} WHERE (at_seconds, at_nanos) <= (?, ?) ORDER BY at_seconds, at_nanos",
-            self.table
+             FROM \"{DECLARED}\" WHERE (at_seconds, at_nanos) <= (?, ?) ORDER BY at_seconds, at_nanos"
         );
         let due = sqlx::query_as::<_, DueRow>(AssertSqlSafe(due));
         let due = due.bind(now.seconds).bind(now.nanos);
         let rows = due.fetch_all(&self.pool).await;
-        let rows = rows.map_err(|error| SchedulerError::in_list(&self.name, &error))?;
+        let rows = rows.map_err(|error| SchedulerError::in_list(&error))?;
         Ok(rows.into_iter().map(DueAlarm::from).collect())
     }
 
     /// The first instant after `now` that an alarm is set for.
     pub(crate) async fn next(&self, now: Timestamp) -> Result<Option<Timestamp>, SchedulerError> {
         let next = format!(
-            "SELECT at_seconds, at_nanos FROM {} \
-             WHERE (at_seconds, at_nanos) > (?, ?) ORDER BY at_seconds, at_nanos LIMIT 1",
-            self.table
+            "SELECT at_seconds, at_nanos FROM \"{DECLARED}\" \
+             WHERE (at_seconds, at_nanos) > (?, ?) ORDER BY at_seconds, at_nanos LIMIT 1"
         );
         let next = sqlx::query_as::<_, (i64, i32)>(AssertSqlSafe(next));
         let next = next.bind(now.seconds).bind(now.nanos);
         let row = next.fetch_optional(&self.pool).await;
-        let row = row.map_err(|error| SchedulerError::in_list(&self.name, &error))?;
+        let row = row.map_err(|error| SchedulerError::in_list(&error))?;
         Ok(row.map(|(seconds, nanos)| Timestamp { seconds, nanos }))
     }
-}
-
-/// `name` as an identifier of SQLite's.
-fn quoted(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 impl AsyncProjector for AlarmList {
@@ -222,7 +192,7 @@ impl AsyncProjector for AlarmList {
         };
         Some(projecting(async move {
             let kept = self.keep(change, ctx).await;
-            kept.map_err(|error| retried(&SchedulerError::in_list(&self.name, &error)))
+            kept.map_err(|error| retried(&SchedulerError::in_list(&error)))
         }))
     }
 }

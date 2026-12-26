@@ -79,7 +79,7 @@ fn probed_on(
 /// [`GENEROUS_MS`].
 fn generous() -> Supervision {
     let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = GENEROUS_MS;
+    supervision.handshake_timeout_ms = GENEROUS_MS.try_into().unwrap();
     supervision.shutdown_grace_ms = GENEROUS_MS;
     supervision.terminate_grace_ms = GENEROUS_MS;
     supervision
@@ -141,7 +141,7 @@ fn a_conforming_child_passes_every_step() {
 #[tokio::test]
 async fn the_probe_runs_on_the_callers_runtime() {
     let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = GENEROUS_MS;
+    supervision.handshake_timeout_ms = GENEROUS_MS.try_into().unwrap();
     let probed = probe(
         &aggregate("player", "player", mode::SERVE),
         &Languages::builtin(),
@@ -167,7 +167,7 @@ async fn the_probe_runs_on_the_callers_runtime() {
 #[test]
 fn the_probe_waits_on_its_callers_time() {
     let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = 600_000;
+    supervision.handshake_timeout_ms = 600_000u64.try_into().unwrap();
     let time = std::sync::Arc::new(crate::fake_child::Virtual::new());
     let runtime = crate::fake_child::runtime();
     let (silent, languages) = (
@@ -281,7 +281,7 @@ fn a_child_not_serving_fails_the_serving_step() {
         );
     }
     let mut supervision = generous();
-    supervision.handshake_timeout_ms = 600_000;
+    supervision.handshake_timeout_ms = 600_000u64.try_into().unwrap();
     let (exits, languages) = (
         aggregate("player", "player", mode::EXITS),
         Languages::builtin(),
@@ -453,7 +453,7 @@ fn client_pythons_child_shim_passes_every_step() {
         expose: Default::default(),
     };
     let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = 120_000;
+    supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
     let runtime = crate::fake_child::runtime();
     let probed = runtime.block_on(probe(
         &player,

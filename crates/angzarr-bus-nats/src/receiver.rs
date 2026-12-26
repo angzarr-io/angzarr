@@ -129,8 +129,8 @@ impl CommandReceiver {
     /// As [`CommandReceiver::aggregate`].
     pub async fn stream(&self, stream: &Cover) -> Result<Commands, NatsError> {
         let longest = subject::of_call(&self.prefix, stream, calls::HANDLE_SYNC);
-        self.listen(subject::of_calls(&self.prefix, stream), longest)
-            .await
+        let subject = subject::command_subject(&self.prefix, stream);
+        self.listen(subject, longest).await
     }
 
     /// Listens for `subject`, on which a question's subject is `longest` or more.

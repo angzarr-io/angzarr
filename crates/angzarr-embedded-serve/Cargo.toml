@@ -37,8 +37,9 @@ tonic = { version = "0.14", default-features = false, features = ["codegen"] }
 [dev-dependencies]
 # The kernel's in-memory store and its samples, the tests' store; the
 # tests' aggregate is a hand-written router CommandHandler (angzarr-router,
-# through angzarr-embedded).
-angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+# through angzarr-embedded). `purge`: a stream is deleted by a call in the tests,
+# and without it the kernel answers that deleting is not enabled.
+angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
 # The services' clients the tests call the served edge through.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 # `CodedError` and `Deadline`, what a service's trait answers and takes

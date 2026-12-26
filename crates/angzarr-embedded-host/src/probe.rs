@@ -218,7 +218,7 @@ pub async fn probe(
     for step in [Step::Launch, Step::Serving] {
         ran(step, Ok(()));
     }
-    let call_timeout = Duration::from_millis(supervision.call_timeout_ms);
+    let call_timeout = Duration::from_millis(supervision.call_timeout_ms.get());
     let handled = match component.kind {
         ComponentKindConfig::Upcaster => {
             let described = sidecar_described(&component.name, &up, (call_timeout, &*time)).await;

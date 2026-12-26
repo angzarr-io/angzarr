@@ -242,7 +242,7 @@ impl Fixture {
         let options = SqliteConnectOptions::new().filename(dir.path().join("list.db"));
         let pool = SqlitePool::connect_with(options.create_if_missing(true)).await;
         let pool = pool.expect("the file opens");
-        let list = AlarmList::on(pool.clone(), LIST).await.expect("made");
+        let list = AlarmList::on(pool.clone()).await.expect("made");
         let (stop, stopped) = stop();
         let time = HandTime::at(now);
         Fixture {

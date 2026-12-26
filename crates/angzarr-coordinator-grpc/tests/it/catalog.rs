@@ -30,6 +30,7 @@ fn grpc_errors_have_catalog_messages() {
         "listen-not-a-socket",
         "listen-directory-not-private",
         "listen-io",
+        "listen-zero-limit",
         "temporal-query-no-point",
     ]
     .into_iter()

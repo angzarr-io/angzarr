@@ -397,6 +397,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(Misconfigured::ReactorStateNotKept {
         component: "bookkeeping".to_string(),
     }));
+    samples.push(Box::new(Misconfigured::ZeroLimit {
+        limit: "component_within(bookkeeping)".to_string(),
+    }));
     samples.push(Box::new(WriterWedged {
         store: "tenants".to_string(),
     }));

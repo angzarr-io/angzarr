@@ -447,12 +447,12 @@ pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
         retry: Default::default(),
         components: aggregates,
         supervision: Supervision {
-            handshake_timeout_ms: 20_000,
+            handshake_timeout_ms: NonZeroU64::new(20_000).unwrap(),
             initial_backoff_ms: NonZeroU64::new(50).unwrap(),
             max_backoff_ms: NonZeroU64::new(200).unwrap(),
             shutdown_grace_ms: 3_000,
             terminate_grace_ms: 3_000,
-            call_timeout_ms: 20_000,
+            call_timeout_ms: NonZeroU64::new(20_000).unwrap(),
             // No test waits for a check: one that is about checks holds
             // the supervisor's time (`Hooks::clock`) and moves it itself.
             health_check_interval_ms: NonZeroU64::new(3_600_000).unwrap(),
