@@ -322,6 +322,7 @@ dependencies = [
  "tonic",
  "tonic-health",
  "tower",
+ "tracing",
 ]
 
 [[package]]

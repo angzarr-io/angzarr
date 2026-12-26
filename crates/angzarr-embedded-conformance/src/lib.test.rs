@@ -56,6 +56,8 @@ mod arrivals;
 pub(crate) mod asked_deletes;
 #[path = "steps/begun_writes.test.rs"]
 pub(crate) mod begun_writes;
+#[path = "steps/business_failures.test.rs"]
+mod business_failures;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
 #[path = "steps/conflict.test.rs"]
@@ -178,6 +180,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         apps::STEPS,
         arrivals::STEPS,
         begun_writes::STEPS,
+        business_failures::STEPS,
         own_database::STEPS,
         stops::STEPS,
         catch_up::STEPS,

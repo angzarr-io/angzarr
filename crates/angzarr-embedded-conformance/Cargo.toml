@@ -56,6 +56,8 @@ sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "run
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 # `transport`: what reaches a scenario's App over a connection.
 tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"] }
+# The log of a scenario's App, on each thread of the runtime that serves it.
+tracing.workspace = true
 # A health check, asked as a platform's probe asks it (C-1185).
 tonic-health = "0.14"
 # The channel of a scenario's App over a connection that was opened to it

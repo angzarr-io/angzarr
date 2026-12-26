@@ -299,12 +299,6 @@ const PENDING_SCHEDULER: Tag = Tag {
     why: "not built: the scheduler has no clock yet, so nothing finds an alarm due and none fires",
 };
 
-/// A store that takes no write, met by a client's message.
-const NO_REFUSED_WRITE: Tag = Tag {
-    name: "unbound_refused_write",
-    why: "this runner's fact and command go to an in-memory store that refuses no write; held by angzarr-embedded's observed.test.rs and handle.test.rs",
-};
-
 /// What a platform hands an application, how its parts reach each other, and
 /// what keeps it from starting: an App's.
 const UNBOUND_APPLICATION: Tag = Tag {
@@ -370,7 +364,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1228", UNBUILT_ADMIN_APPLICATION),
     ("C-1229", UNBUILT_ADMIN_APPLICATION),
     // answer_declarations.feature
-    ("C-1089#8", UNBOUND),
     // application.feature
     ("C-2100", UNBOUND_APPLICATION),
     ("C-2101#4", PENDING_COMMAND_BUS),
@@ -433,7 +426,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
     ("C-1721", PENDING_MESSAGE_IDS),
-    ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
@@ -462,13 +454,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // fact_flow.feature
     ("C-1069#4", UNBOUND),
     ("C-0682", UNBOUND_ROUTER),
-    ("C-0965", UNBOUND),
-    ("C-0786#2", UNBOUND),
-    ("C-0786#7", NO_REFUSED_WRITE),
-    ("C-0786#8", UNBOUND),
-    ("C-0786#9", UNBOUND),
-    ("C-1530", UNBOUND),
-    ("C-0518", UNBOUND),
+    ("C-0786#8", PARKED),
+    ("C-0786#9", PARKED),
     ("C-2280#1", PENDING_END),
     ("C-2280#3", PENDING_END),
     ("C-2281#1", PENDING_END),
@@ -710,9 +697,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2120", UNBOUND),
     ("C-1220", PENDING_END),
     // sync_modes.feature
-    ("C-0985#2", UNBOUND),
-    ("C-0985#5", UNBOUND),
-    ("C-0204", UNBOUND),
     ("C-1474#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1474#2", PENDING_BROKER_FEED),
     ("C-1522", PENDING_SYNC_HANDLERS),

@@ -51,11 +51,11 @@ use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
-    "C-0569", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0880", "C-1120", "C-1124#1",
-    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1504", "C-1538",
-    "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106",
-    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264", "C-2306",
-    "C-2307", "C-2308",
+    "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
+    "C-0880", "C-0965", "C-1120", "C-1124#1", "C-1125", "C-1185", "C-1189", "C-1190", "C-1276",
+    "C-1435", "C-1475#1", "C-1504", "C-1538", "C-1530", "C-1541#1", "C-1810", "C-1816", "C-2101",
+    "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112",
+    "C-2113", "C-2123", "C-2251", "C-2264", "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -83,6 +83,8 @@ pub(crate) struct Hosted {
     /// Whether the App's store refuses a write at once while another writer
     /// has the file, in place of waiting for its turn.
     pub(crate) refuses_busy: bool,
+    /// Whether a step has the App's store refuse every write.
+    pub(crate) refuses_writes: bool,
     /// How many calls the App lets into an aggregate at once, if a Given says.
     pub(crate) room: Option<NonZeroUsize>,
     /// How long business logic may take, if a Given says, and one component by
@@ -147,10 +149,16 @@ impl Spawn for Tasks {
     }
 }
 
-/// A runtime of `workers` threads.
-fn runtime(workers: usize) -> Runtime {
+/// A runtime of `workers` threads, whose every task logs to `logged`, if it is
+/// said: what serves a connection starts tasks of its own.
+fn runtime(workers: usize, logged: Option<&Logged>) -> Runtime {
+    let dispatch = logged.map(Logged::dispatch);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        .on_thread_start(move || {
+            // For as long as the thread lives.
+            std::mem::forget(dispatch.as_ref().map(tracing::dispatcher::set_default));
+        })
         .enable_all()
         .build()
         .expect("a runtime")
@@ -205,7 +213,7 @@ impl Hosted {
     pub(crate) fn new() -> Hosted {
         let dir = TestDir::new("angzarr-conformance-app");
         let file = dir.path().join("store.db");
-        let outside = runtime(1);
+        let outside = runtime(1, None);
         let seen = outside.block_on(store_on(&file, false));
         let clock = ManualClock::new();
         clock.set_ahead(NOW);
@@ -221,6 +229,7 @@ impl Hosted {
             clock,
             settles: true,
             refuses_busy: false,
+            refuses_writes: false,
             room: None,
             logic_within: None,
             component_within: None,
@@ -258,6 +267,21 @@ impl Hosted {
             begun.expect("no other write runs");
             writer
         }));
+    }
+
+    /// The store fails at the event at `sequence` of any stream, with the rows
+    /// that the same statement put before it still there, until it is undone.
+    pub(crate) fn fails_at_sequence(&self, sequence: u64) {
+        let options = SqliteConnectOptions::new().filename(&self.file);
+        self.outside.block_on(async {
+            let mut other = options.connect().await.expect("the file opens");
+            let fails = format!(
+                "CREATE TRIGGER fails_midway BEFORE INSERT ON events WHEN NEW.sequence = {sequence} \
+                 BEGIN SELECT RAISE(FAIL, 'midway'); END"
+            );
+            let added = sqlx::raw_sql(sqlx::AssertSqlSafe(fails)).execute(&mut other).await;
+            added.expect("the trigger is added");
+        });
     }
 
     /// A newer release opens the file, which brings it up to date, and closes
@@ -520,7 +544,7 @@ impl Coordinator {
     where
         F: Future<Output = T>,
     {
-        let runtime = runtime(1);
+        let runtime = runtime(1, None);
         let (builder, _store) = self.built(&runtime, &Arc::default(), &Arc::default());
         runtime.block_on(asked(builder.runtime_conditions()))
     }
@@ -528,7 +552,7 @@ impl Coordinator {
     /// The App, started if it does not run.
     pub(crate) fn started(&mut self) -> &Running {
         if self.hosted().running.is_none() {
-            let runtime = runtime(2);
+            let runtime = runtime(2, Some(&self.logged));
             let halted = Arc::<AtomicBool>::default();
             let living = Arc::<AtomicUsize>::default();
             let (builder, store) = self.built(&runtime, &halted, &living);
@@ -547,7 +571,7 @@ impl Coordinator {
 
     /// Why the App, its start asked for, does not start.
     pub(crate) fn refused_start(&mut self) -> HostError {
-        let runtime = runtime(2);
+        let runtime = runtime(2, None);
         let (builder, _store) = self.built(&runtime, &Arc::default(), &Arc::default());
         let started = runtime.block_on(builder.start());
         started.err().expect("the start fails")

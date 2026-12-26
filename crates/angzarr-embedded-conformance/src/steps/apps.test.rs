@@ -39,6 +39,8 @@ pub(crate) struct Apps {
     pub(crate) refused: Option<Report>,
     /// Where business logic hangs, if it does.
     pub(crate) hangs: Option<std::sync::Arc<crate::tests::hold::Hold>>,
+    /// The versions of the two copies that the order's business logic runs as.
+    pub(crate) copies: Option<[String; 2]>,
     /// A stop under way.
     pub(crate) stopping: Option<tokio::task::JoinHandle<()>>,
     /// A call under way, of a first caller.

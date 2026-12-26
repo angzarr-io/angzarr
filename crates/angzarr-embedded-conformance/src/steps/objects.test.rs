@@ -243,6 +243,7 @@ impl Order {
 
     /// Refused, on what it was built from.
     fn add(&self, command: &AddItem, _: &Context) -> Result<OrderPlaced, Failed<TypedRefusal>> {
+        see(&self.seen, "asked to add", command.made);
         for event in &self.events {
             see(&self.seen, "folded", *event);
         }
@@ -542,6 +543,16 @@ impl Objects {
         registered.expect("the inventory aggregate registers");
     }
 
+    /// Whether the order aggregate is the one of this module.
+    pub(crate) fn has_the_order(&self) -> bool {
+        self.order
+    }
+
+    /// How often its business logic was asked to add an item.
+    pub(crate) fn asked_to_add(&self) -> usize {
+        self.seen("asked to add").len()
+    }
+
     /// The marks that `who` saw, in order.
     fn seen(&self, who: &str) -> Vec<Option<Mark>> {
         locked(&self.seen).get(who).cloned().unwrap_or_default()
@@ -555,6 +566,12 @@ impl Objects {
             .filter(|((scenario, of, _), _)| *scenario == self.scenario && *of == name);
         of.map(|(_, counts)| *counts).collect()
     }
+}
+
+/// The order aggregate is the one of this module, in place of the scripted one.
+pub(crate) fn order_in_rust(w: &mut Coordinator) {
+    w.absent.insert("order".to_string());
+    Objects::begin(w).order = true;
 }
 
 /// `command` sent to order `order` of the Rust aggregate.
@@ -654,8 +671,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^a program of Rust components, started again after order "([\w-]+)" recorded three events$"#,
         |w, c| {
-            w.absent.insert("order".to_string());
-            Objects::begin(w).order = true;
+            order_in_rust(w);
             for number in 1..=3 {
                 let place = PlaceOrder::new(w.apps.objects.scenario, number);
                 let answer = sent(w, c.text(0), place);

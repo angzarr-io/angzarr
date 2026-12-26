@@ -9,6 +9,7 @@ use angzarr_embedded::{log, SnapshotPolicy, StoreError};
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::built_here::BuiltHere;
+use crate::tests::policy::locked;
 use crate::tests::world::{root, Coordinator};
 
 /// The order stream `name`, from here on the one the scenario speaks of.
@@ -218,6 +219,83 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
+    given(
+        r#"^the "order" business logic runs as two copies, at versions "([^"]+)" and "([^"]+)"$"#,
+        |w, c| {
+            w.apps.copies = Some([c.arg(0), c.arg(1)]);
+            done()
+        },
+    ),
+    when(
+        r#"^the first copy decides a command that records an ItemAdded and a ShippingQuoted event on order "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                copy_decides(w, 0, c.text(0), &["ItemAdded", "ShippingQuoted"]).await;
+            })
+        },
+    ),
+    when(
+        r"^the second copy then decides a command that records an ItemAdded event on it$",
+        |w, _| Box::pin(async move { copy_decides(w, 1, "order-1", &["ItemAdded"]).await }),
+    ),
+    then(
+        r#"^the first two events name version "([^"]+)", and the third "([^"]+)"$"#,
+        |w, c| {
+            let pages = w.pages(&w.order());
+            let metas = pages.iter().map(|page| page.meta.clone().expect("a meta"));
+            let versions: Vec<_> = metas.map(|meta| meta.rules_version).collect();
+            assert_eq!(versions, [c.text(0), c.text(0), c.text(1)]);
+            done()
+        },
+    ),
+    // C-0204
+    given(
+        r"^the store fails while it records the second of a command's three events$",
+        |w, _| {
+            w.caught.inline = true;
+            let types = ["ItemAdded", "ShippingQuoted"];
+            let order = w.business("order");
+            order.sent("AddItem");
+            order.declare_emits("AddItem", &types);
+            w.started();
+            w.hosted().fails_at_sequence(4);
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends that command to order "([\w-]+)" through Handle$"#,
+        |w, c| {
+            Box::pin(async move {
+                let three = ["ItemAdded", "ItemAdded", "ShippingQuoted"];
+                let order = w.business("order");
+                order.every(|answer| answer.events = Some(three.map(str::to_string).to_vec()));
+                let cover = w.cover("order", c.text(0));
+                let book = w.command(&cover, "AddItem");
+                w.handle(book).await;
+            })
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" holds the same 3 events, and no handler is ever given one of the command's$"#,
+        |w, c| {
+            let cover = w.cover("order", c.text(0));
+            assert_eq!(sequences(&w.pages(&cover)), [0, 1, 2]);
+            // Nor once each is asked for all that it is behind on.
+            for name in ["OrderSummary", "OrderAudit"] {
+                w.started().caught_up(name);
+                let books = locked(&w.projectors[name].books).clone();
+                let handed = books.iter().flat_map(|book| sequences(&book.pages));
+                assert_eq!(handed.collect::<Vec<_>>(), [0, 1, 2], "{name}");
+            }
+            let policy = "OrderFulfillment";
+            w.started().caught_up(policy);
+            let script = w.policies.iter().find(|def| def.name == policy);
+            let sources = locked(&script.expect("the policy").script).sources.clone();
+            let handed = sources.iter().flat_map(|book| sequences(&book.pages));
+            assert_eq!(handed.collect::<Vec<_>>(), [0, 1, 2], "{policy}");
+            done()
+        },
+    ),
     when(
         r#"^the coordinator delivers (?:an|the next) AddItem command for order "([\w-]+)"$"#,
         |w, c| Box::pin(async move { delivers_add_item(w, c.arg(0)).await }),
@@ -230,6 +308,26 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
 ];
+
+/// The copy of the order's business logic numbered `copy` decides a command, on
+/// order `order`, that records `events`.
+async fn copy_decides(w: &mut Coordinator, copy: usize, order: &str, events: &[&str]) {
+    let versions = w.apps.copies.clone().expect("two copies");
+    w.registered_at("order", &versions[copy]);
+    let events = events.iter().map(|event| event.to_string()).collect();
+    (w.business("order")).every(|answer| answer.events = Some(events));
+    let cover = w.cover("order", order);
+    let book = w.command(&cover, "AddItem");
+    w.handle(book).await;
+    assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+}
+
+/// The sequence of each of `pages`.
+fn sequences(pages: &[angzarr_embedded::v1::EventPage]) -> Vec<u64> {
+    let each = pages.iter();
+    each.map(angzarr_embedded::v1::EventPage::plain_sequence)
+        .collect()
+}
 
 fn registered_with(w: &mut Coordinator, aggregate: String, state_type: String, version: String) {
     w.aggregate(&aggregate).state_type = state_type;
