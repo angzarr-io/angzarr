@@ -28,6 +28,7 @@ use angzarr_proto_transport_distributed::v1::catch_up_request::Scope as CatchUp;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::policies::of_its_rows_kind;
 use crate::tests::processed::Midway;
 use crate::tests::world::Coordinator;
 
@@ -39,10 +40,13 @@ fn books(w: &Coordinator, name: &str) -> Vec<EventBook> {
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
-    given(r#"^"(\w+)" has processed nothing$"#, |w, c| {
-        processed_nothing(w, c.arg(0));
-        done()
-    }),
+    given(
+        r#"^the projector "(\w+)" of aggregate "order" has processed nothing$"#,
+        |w, c| {
+            processed_nothing(w, c.arg(0));
+            done()
+        },
+    ),
     then(r#"^"(\w+)" is not handed it$"#, |w, c| {
         not_handed_it(w, c.arg(0));
         done()
@@ -64,7 +68,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" is handed the events at sequences (\d+) to (\d+) of (order|payment) "([\w-]+)", in sequence order$"#,
+        r#"^(?:the projector )?"(\w+)" is handed the events at sequences (\d+) to (\d+) of (order|payment) "([\w-]+)", in sequence order$"#,
         |w, c| {
             let cover = stream(w, c.text(3), c.text(4));
             handed_in_order(w, c.arg(0), (c.arg(1), c.arg(2)), cover);
@@ -76,14 +80,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
-        r#"^"(\w+)" has processed order "([\w-]+)" to next_sequence (\d+) and nothing of order "([\w-]+)"$"#,
+        r#"^(?:the projector )?"(\w+)"(?: of aggregate "order")? has processed order "([\w-]+)" to next_sequence (\d+) and nothing of order "([\w-]+)"$"#,
         |w, c| {
             processed_two(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
         },
     ),
     when(
-        r#"^the operator asks for "(\w+)" to be caught up on order "([\w-]+)"$"#,
+        r#"^the operator asks for (?:the projector )?"(\w+)" to be caught up on order "([\w-]+)"$"#,
         |w, c| Box::pin(async move { asks_stream(w, c.arg(0), c.arg(1)).await }),
     ),
     when(
@@ -193,7 +197,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"(\w+)"(?: has processed nothing, and)? fails on the event at sequence (\d+) of order "([\w-]+)"$"#,
+        r#"^(?:the projector )?"(\w+)"(?: has processed nothing, and)? fails on the event at sequence (\d+) of order "([\w-]+)"$"#,
         |w, c| {
             fails_at(w, c.arg(0), c.arg(1), c.arg(2));
             done()
@@ -245,15 +249,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" has processed order "([\w-]+)" to next_sequence (\d+)$"#,
+        r#"^the (?:policy|reactor|(projector)) "(\w+)" of aggregate "order", fed over <event bus>, has processed order "([\w-]+)" to next_sequence (\d+)$"#,
         |w, c| {
-            w.policy(c.text(0), c.text(1), c.text(2));
-            mark(w, c.text(0), c.text(3), c.arg(4));
+            w.holds_for("event bus", "the in-process bus");
+            if c.text(0).is_empty() {
+                w.policy(c.text(1), "order", "inventory");
+                of_its_rows_kind(w);
+            }
+            mark(w, c.text(1), c.text(2), c.arg(3));
             done()
         },
     ),
     when(
-        r#"^the event at sequence (\d+) of it arrives for (?:a policy )?"(\w+)"(?: translating from "order" to "inventory")? while (.+)$"#,
+        r#"^the event at sequence (\d+) of it arrives for the (?:policy|reactor|projector) "(\w+)" while (.+)$"#,
         |w, c| {
             Box::pin(async move {
                 let second = match w.resolve(c.text(2)).as_str() {
@@ -266,7 +274,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^(?:a policy )?"(\w+)"(?: translating from "order" to "inventory")? is handed the events at sequences (\d+) to (\d+) of it, each exactly once, in sequence order$"#,
+        r#"^the (?:policy|reactor|projector) "(\w+)" is handed the events at sequences (\d+) to (\d+) of it, each exactly once, in sequence order$"#,
         |w, c| {
             handed_in_order(w, c.arg(0), (c.arg(1), c.arg(2)), stream(w, "order", IT));
             done()

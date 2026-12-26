@@ -16,7 +16,10 @@
 //! - **its gRPC side**, module `<service>_grpc`, written only with the
 //!   service's tonic stubs: `Client`, the trait over tonic's client, and
 //!   `Server`, tonic's server over the trait. Both turn an error into a
-//!   status and back in one place, angzarr-proto-status.
+//!   status and back in one place, angzarr-proto-status. Each measures what it
+//!   sends, which encodes every payload that is still an object: tonic would do
+//!   it in the connection's own task, where a panic ends every call on the
+//!   connection. Here it is a crash of the one call.
 //!
 //! A call marked deprecated has no method: a client never makes it, and a
 //! server answers it UNIMPLEMENTED. A service with a streaming call has its
@@ -311,6 +314,11 @@ fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String 
             let mut client = self.client.clone();
             let to = call::Call {{ component: &self.component, path: {path} }};
             call::ask(&*self.time, to, deadline, request, move |request| async move {{
+                let written = async {{
+                    let _ = ::prost::Message::encoded_len(request.get_ref());
+                    Ok(request)
+                }};
+                let request = call::answered(written).await?.into_inner();
                 client.{name}(request).await
             }})
         }}
@@ -327,7 +335,11 @@ fn answer(method: &Method, input: &str, output: &str) -> String {
             .to_string(),
         false => format!(
             "            let deadline = call::deadline_of(&request);\n            \
-             call::answered(async {{ self.0.{name}(request.get_ref(), deadline).await }}).await"
+             call::answered(async {{\n                \
+             let answer = self.0.{name}(request.get_ref(), deadline).await?;\n                \
+             let _ = ::prost::Message::encoded_len(&answer);\n                \
+             Ok(answer)\n            \
+             }})\n            .await"
         ),
     };
     format!(

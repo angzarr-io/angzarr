@@ -69,7 +69,8 @@ pub struct Scanner {
     workspace_root: PathBuf,
     sources: Sources,
     modules: BTreeMap<String, ModuleInfo>,
-    known: BTreeMap<String, BTreeSet<String>>,
+    /// By target: each crate name its code may reference, and the crate's own.
+    known: BTreeMap<String, BTreeMap<String, String>>,
     workspace_crates: BTreeSet<String>,
     refs: Vec<RawRef>,
     edges: Vec<Edge>,
@@ -111,13 +112,14 @@ impl Scanner {
 
     /// Scans one target rooted at `src` as module `root`. `known` holds the
     /// crate names its code may reference (its dependencies, its own library
-    /// and the standard crates).
+    /// and the standard crates), each with the crate's own name, another where
+    /// the manifest renames it.
     pub fn add_target(
         &mut self,
         root: &str,
         src: &Path,
         scope: Scope,
-        known: &BTreeSet<String>,
+        known: &BTreeMap<String, String>,
     ) -> Result<(), String> {
         self.known.insert(root.to_string(), known.clone());
         let ctx = Ctx {
@@ -364,7 +366,7 @@ impl Scanner {
         let (first, rest) = segs.split_first()?;
         let known = self.known.get(&info.root);
         let is_crate = |name: &str| {
-            known.is_some_and(|k| k.contains(name)) || self.workspace_crates.contains(name)
+            known.is_some_and(|k| k.contains_key(name)) || self.workspace_crates.contains(name)
         };
         let start = match first.as_str() {
             _ if leading_colon => return self.enter_crate(first, rest, home, depth),
@@ -414,6 +416,8 @@ impl Scanner {
     }
 
     fn enter_crate(&self, name: &str, rest: &[String], home: &str, depth: usize) -> Option<String> {
+        let known = self.known.get(home).and_then(|known| known.get(name));
+        let name = known.map_or(name, String::as_str);
         if self.workspace_crates.contains(name) && self.modules.contains_key(name) {
             return Some(self.walk(name.to_string(), rest, home, depth));
         }

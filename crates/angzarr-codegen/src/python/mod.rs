@@ -77,6 +77,9 @@ const FRAMEWORK_PACKAGES: &[&str] = &[
     "io.angzarr.transport.distributed.v1",
     "sererr.v1",
 ];
+/// angzarr's own messages that a field may hold, plain types as any other's are:
+/// a stream's address, with its root, and an event's place in its stream.
+const HELD: [&str; 3] = [model::COVER, model::SEQUENCE, model::UUID];
 /// Black's line width, which the generated Python is laid out to.
 const WIDTH: usize = 88;
 /// The header of every generated file: the generated marker
@@ -562,8 +565,17 @@ fn dispatch_package(unit: &Unit) -> Vec<String> {
         .collect()
 }
 
-/// The pb2 alias the dispatch imports a message's module as: `_<stem>`.
+/// Whether the client ships `message`'s pb2 module.
+fn is_the_clients(message: &MessageDescriptor) -> bool {
+    FRAMEWORK_PACKAGES.contains(&message.package_name())
+}
+
+/// The pb2 alias the dispatch imports a message's module as: `_<stem>`, and `_t`
+/// for the client's own types.
 fn alias(message: &MessageDescriptor) -> String {
+    if is_the_clients(message) {
+        return "_t".to_string();
+    }
     let name = message.parent_file().name().to_string();
     let stem = name
         .rsplit('/')
@@ -605,7 +617,8 @@ fn element_kind(field: &prost_reflect::FieldDescriptor) -> Kind {
 /// Every message and enum of the unit's plain types, every one its
 /// [`roots`] reach, in the order they are reached, each once by its full
 /// name (a policy's target commands are read from a pool of their own);
-/// angzarr's own and google's excepted.
+/// angzarr's own and google's excepted, but for those of angzarr's that a field
+/// may hold ([`HELD`]).
 fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
     let mut messages: Vec<MessageDescriptor> = Vec::new();
     let mut enums: Vec<EnumDescriptor> = Vec::new();
@@ -619,7 +632,7 @@ fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
         if messages
             .iter()
             .any(|m| m.full_name() == message.full_name())
-            || foreign(message.package_name())
+            || (foreign(message.package_name()) && !HELD.contains(&message.full_name()))
         {
             continue;
         }

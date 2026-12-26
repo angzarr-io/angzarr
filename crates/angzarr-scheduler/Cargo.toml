@@ -1,0 +1,41 @@
+[package]
+name = "angzarr-scheduler"
+version = "0.1.0"
+description = "Alarms for an angzarr application: the scheduler aggregate, the list of the alarms that are set, and the delivery of one whose time was reached. An application adds it; nothing else of angzarr depends on it."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish.workspace = true
+rust-version = "1.96"
+# What hands an application's build the directory of this crate's protos
+# (build.rs): Cargo gives it to the build scripts of the crates that depend on
+# this one.
+links = "angzarr_scheduler"
+
+[dependencies]
+angzarr-embedded = { path = "../angzarr-embedded" }
+# sqlx, for the list's table on the pool that the host hands in: the one that
+# the store re-exports, so a host has one sqlx.
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+# io.angzarr.v1's types, as the generated wire types name them.
+angzarr-proto = { path = "../angzarr-proto" }
+prost.workspace = true
+# google.protobuf.Timestamp, which the wire types hold as prost's type.
+prost-types.workspace = true
+
+[dev-dependencies]
+# The kernel's test support: given, when and then on one stream in memory.
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+# The list's tests run on a real SQLite file, under a directory of their own.
+test-dir.workspace = true
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[build-dependencies]
+# The build writes the messages' source under the crate's name.
+coded-diagnostic = { workspace = true, features = ["build"] }
+angzarr-build.workspace = true
+# The scheduler's proto, at the workspace's one pin of the specification.
+angzarr-project.workspace = true
+
+[lints]
+workspace = true

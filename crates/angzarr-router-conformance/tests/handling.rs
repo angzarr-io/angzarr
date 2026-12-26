@@ -684,11 +684,21 @@ async fn read_no_clock(w: &mut HandlingWorld) {
     }
 }
 
+/// Held out: C-0580's row for a reactor. The router hosts none, so there is no
+/// second component of that kind for it to refuse; angzarr-embedded runs a
+/// reactor in the application's own process.
+fn held_out(scenario: &cucumber::gherkin::Scenario) -> bool {
+    let of_a_reactor = |step: &cucumber::gherkin::Step| step.value.starts_with("a reactor ");
+    scenario.tags.iter().any(|tag| tag == "C-0580") && scenario.steps.iter().any(of_a_reactor)
+}
+
 #[tokio::main]
 async fn main() {
     let tier = HandlingWorld::cucumber()
         .fail_on_skipped()
-        .run(common::tier("handling.feature"))
+        .filter_run(common::tier("handling.feature"), |_, _, scenario| {
+            !held_out(scenario)
+        })
         .await;
     common::exit(tier.execution_has_failed());
 }

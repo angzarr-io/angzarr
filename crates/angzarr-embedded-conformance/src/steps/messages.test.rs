@@ -571,8 +571,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2123
     given(
-        r#"^the business logic of "order", in the application's own process, (.+?),? on every AddItem command$"#,
+        r#"^the business logic of "order", running <logic runs>, (.+?),? on every AddItem command$"#,
         |w, c| {
+            w.holds_for("logic runs", "in the application's own process");
             fails_so(w, c.text(0));
             done()
         },

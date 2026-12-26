@@ -31,7 +31,9 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::Backoff;
-use angzarr_embedded::{Answer, Failure, Input, OnRetryable, Sampled, Spawn, Time, Timestamp};
+use angzarr_embedded::{
+    Answer, Failure, Input, OnRetryable, Registry, Sampled, Spawn, Time, Timestamp,
+};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -49,10 +51,10 @@ use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
-    "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-1120", "C-1124#1", "C-1125", "C-1185",
-    "C-1189", "C-1190", "C-1276", "C-1475#1", "C-1504", "C-1538", "C-1541#1", "C-1810", "C-2101",
-    "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112",
-    "C-2113", "C-2123", "C-2251",
+    "C-0569", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0880", "C-1120", "C-1124#1",
+    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1504", "C-1538",
+    "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106",
+    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -84,6 +86,9 @@ pub(crate) struct Hosted {
     pub(crate) room: Option<NonZeroUsize>,
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
+    /// Whether the App contains the scheduler (angzarr-scheduler), its list in
+    /// the file.
+    pub(crate) scheduled: bool,
     file: PathBuf,
     _dir: TestDir,
 }
@@ -146,6 +151,15 @@ fn runtime(workers: usize) -> Runtime {
         .expect("a runtime")
 }
 
+/// The scheduler added to `registry`, its list in `file`, over connections of its
+/// own.
+async fn schedule(registry: &mut Registry, file: &std::path::Path) {
+    let options = SqliteConnectOptions::new().filename(file);
+    let pool = sqlx::SqlitePool::connect_with(options).await;
+    let added = angzarr_scheduler::register(registry, pool.expect("the file opens")).await;
+    added.expect("the scheduler is added");
+}
+
 /// The store on `file`, over connections of its own. If it `refuses_busy`, its
 /// connections say so to SQLite alone: `Settings::busy_timeout` is also how long
 /// an open and a call wait for a connection, which has nothing to do with
@@ -204,6 +218,7 @@ impl Hosted {
             refuses_busy: false,
             room: None,
             next_hangs: None,
+            scheduled: false,
             file,
             _dir: dir,
         }
@@ -440,7 +455,7 @@ impl Coordinator {
         halted: &Arc<AtomicBool>,
         living: &Arc<AtomicUsize>,
     ) -> (AppBuilder<Arc<Store>>, Arc<Store>) {
-        let registry = self.registry();
+        let mut registry = self.registry();
         let served = (self.aggregates.keys()).map(|name| (name.clone(), Reach::Loopback));
         let exposure = Exposure::new(served);
         let told = Arc::clone(&self.told);
@@ -457,6 +472,9 @@ impl Coordinator {
         let hosted = self.hosted();
         let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy));
         let store = Arc::new(FaultyStore::new(opened));
+        if hosted.scheduled {
+            runtime.block_on(schedule(&mut registry, &hosted.file));
+        }
         let builder = App::builder(Arc::clone(&store), registry, Arc::clone(&hosted.clock))
             .on_retryable(retry)
             .exposed(exposure)
@@ -559,7 +577,11 @@ impl Coordinator {
         }
         let sampled = self.sampled_now();
         let logged = self.logged.clone();
+        let refused = self.snapshot_refused.take();
         let running = self.started();
+        if let Some(refused) = refused {
+            running.store.fail_snapshot_write_with(1, refused);
+        }
         let call = called(Arc::clone(&running.app), input.clone(), sampled);
         let answer = running.block_on("the call", logged.during(call));
         self.handled.push((input, answer));

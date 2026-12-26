@@ -1,6 +1,7 @@
-// A component whose messages address other streams: angzarr's own Cover
-// as a field, held as angzarr-proto's type on both sides, as the spec's
-// scheduler holds it (ArmAlarm.target).
+// A component whose messages address other streams, and an event of one:
+// angzarr's own Cover and Sequence as fields, held as angzarr-proto's types
+// on both sides, as the spec's scheduler holds them (ArmAlarm.target,
+// RecordAlarmDue.armed_at_sequence).
 syntax = "proto3";
 package addressed.v1;
 import "io/angzarr/v1/options.proto";
@@ -36,4 +37,5 @@ message Armed {
   io.angzarr.v1.Cover target = 1;
   optional io.angzarr.v1.Cover previous = 2;
   repeated io.angzarr.v1.Cover copies = 3;
+  io.angzarr.v1.Sequence at_sequence = 4;
 }

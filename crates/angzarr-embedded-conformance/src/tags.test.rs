@@ -296,7 +296,7 @@ const UNBOUND_SUBSCRIPTION: Tag = Tag {
 /// The scheduler, its alarms and its clock.
 const PENDING_SCHEDULER: Tag = Tag {
     name: "pending_scheduler",
-    why: "not built: there is no scheduler, so no alarm is set, moved, cancelled or fired",
+    why: "not built: the scheduler has no clock yet, so nothing finds an alarm due and none fires",
 };
 
 /// A store that takes no write, met by a client's message.
@@ -338,11 +338,10 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
-/// A stream with more to hand goes behind every stream that already waits
-/// (angzarr-bus's `Lanes`), at a stop as before one.
-const PENDING_LONGEST_WAITING_FIRST: Tag = Tag {
-    name: "pending_longest_waiting_first",
-    why: "the scenario is to be corrected in a later specification: its second event of order-1 is to be handled within the ten seconds of the stop, while events of many other orders wait: the bus gives the freed instance to the stream that has waited longest, so order-1's next event comes after theirs, and is cut off unless they are all handled in that time",
+/// How long a call may take before it is given up, as the platform sets it.
+const PENDING_TIME_LIMITS: Tag = Tag {
+    name: "pending_time_limits",
+    why: "built, under angzarr-embedded-host's limits.test.rs and angzarr-embedded's elsewhere.test.rs; no step here sets a limit yet",
 };
 
 /// Several processes that take one aggregate's messages from a broker.
@@ -356,6 +355,14 @@ const PENDING_COMMAND_BUS: Tag = Tag {
 const PENDING_COMPENSATED_ONCE: Tag = Tag {
     name: "pending_compensated_once",
     why: "not built (ruling 518, task-compensation.md): the trigger's stream is not looked in for a compensation before a command is sent again, so a compensated command is sent again and decided afresh",
+};
+
+/// A row for another kind of handler than its scenario's steps script: a policy
+/// and a reactor have one script (`policy.test.rs`), which has a stream deleted
+/// before a policy's answer alone; a projector another (`projecting.test.rs`).
+const UNBOUND_HANDLER_KIND: Tag = Tag {
+    name: "unbound_handler_kind",
+    why: "no step scripts this row's kind of handler for this scenario yet; its row of the kind that one does script is bound",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -386,11 +393,25 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2103#6", PARKED),
     ("C-2104#4", PARKED),
     ("C-2104#5", PARKED),
+    ("C-2306#1", PENDING_TIME_LIMITS),
+    ("C-2306#2", PENDING_TIME_LIMITS),
+    ("C-2306#3", PENDING_TIME_LIMITS),
+    ("C-2306#4", PARKED),
+    ("C-2306#5", PARKED),
+    ("C-2307", PENDING_TIME_LIMITS),
+    ("C-2308#1", PENDING_TIME_LIMITS),
+    ("C-2308#2", PENDING_TIME_LIMITS),
+    ("C-2308#3", PENDING_COMMAND_BUS),
+    ("C-2308#4", PENDING_COMMAND_BUS),
     ("C-2106#3", UNBOUND_APPLICATION),
     ("C-2106#4", UNBOUND_APPLICATION),
     ("C-2107", UNBOUND_APPLICATION),
     ("C-2108", PENDING_STORE_REASONS),
     // catch_up.feature
+    ("C-1215#2", UNBOUND_HANDLER_KIND),
+    ("C-1215#3", UNBOUND_HANDLER_KIND),
+    ("C-1217#2", UNBOUND_HANDLER_KIND),
+    ("C-1217#3", UNBOUND_HANDLER_KIND),
     ("C-0994", UNBOUND),
     ("C-2295", UNBOUND_HANDLERS_ON_TASKS),
     ("C-2296", UNBOUND_HANDLERS_ON_TASKS),
@@ -401,6 +422,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
     ("C-0958", UNBOUND),
+    ("C-1218#4", PARKED),
     ("C-1478", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1479", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1518", PENDING_REMOTE_FEED),
@@ -425,11 +447,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1721", PENDING_MESSAGE_IDS),
     ("C-0155#5", UNBOUND),
     // dead_letter_queue.feature
+    ("C-0802#4", UNBOUND_HANDLER_KIND),
+    ("C-1155#2", UNBOUND_HANDLER_KIND),
+    ("C-1155#3", UNBOUND_HANDLER_KIND),
     ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
     ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
     ("C-1265#2", PENDING_BROKER_FEED),
     ("C-1265#3", UNBOUND),
+    ("C-1265#4", PARKED),
     ("C-1266#1", PENDING_BROKER_FEED),
     ("C-1266#2", PENDING_BROKER_FEED),
     ("C-1266#3", UNBOUND),
@@ -467,23 +493,48 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2123#9", PARKED),
     ("C-2123#10", PARKED),
     ("C-2123#11", PARKED),
+    ("C-2123#12", PARKED),
+    ("C-2123#13", PARKED),
+    ("C-2123#14", PARKED),
+    ("C-2123#15", PARKED),
+    ("C-2123#16", PARKED),
+    ("C-2123#17", PARKED),
     ("C-1456", PENDING_ENTRIES),
+    ("C-1170#3", UNBOUND_HANDLER_KIND),
+    ("C-1170#4", UNBOUND_HANDLER_KIND),
+    ("C-1170#5", UNBOUND_HANDLER_KIND),
+    ("C-1170#6", UNBOUND_HANDLER_KIND),
+    ("C-1158#2", UNBOUND_HANDLER_KIND),
+    ("C-1158#3", UNBOUND_HANDLER_KIND),
+    ("C-1159#4", UNBOUND_HANDLER_KIND),
+    ("C-1159#5", UNBOUND_HANDLER_KIND),
+    ("C-1160#2", UNBOUND_HANDLER_KIND),
+    ("C-1160#3", UNBOUND_HANDLER_KIND),
     ("C-1519", PENDING_REMOTE_FEED),
     ("C-1485#1", UNBOUND),
     ("C-1485#2", UNBOUND),
     ("C-1485#3", PARKED),
+    ("C-1485#4", PARKED),
+    ("C-1485#5", UNBOUND),
+    ("C-1485#6", UNBOUND),
+    ("C-2256#3", UNBOUND_HANDLER_KIND),
+    ("C-2256#4", UNBOUND_HANDLER_KIND),
     ("C-1715", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1717#5", PARKED),
     ("C-1717#6", PARKED),
+    ("C-1717#7", PARKED),
+    ("C-1717#8", PARKED),
     ("C-1166#4", PARKED),
     ("C-1166#5", PARKED),
     ("C-1166#6", PARKED),
     ("C-1165#1", UNBOUND),
+    ("C-1165#4", UNBOUND_HANDLER_KIND),
     ("C-1526#4", UNBOUND),
     ("C-2288", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
     ("C-1506", PENDING_PUBLISH_OUTBOX),
+    ("C-2305", PENDING_CURRENT_TYPES_GO_ON),
     ("C-1547", PENDING_HOLDS),
     ("C-1725", PENDING_HOLDS),
     // handler_sources.feature
@@ -497,12 +548,19 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1180", UNBOUND_SUSPENSION),
     ("C-1183", UNBOUND_SUSPENSION),
     ("C-1178", UNBOUND_SUSPENSION),
+    ("C-1905#5", UNBOUND_HANDLER_KIND),
+    ("C-1905#6", UNBOUND_HANDLER_KIND),
+    ("C-2287#2", UNBOUND_HANDLER_KIND),
+    ("C-2287#3", UNBOUND_HANDLER_KIND),
     ("C-2282", UNBOUND_SUSPENSION),
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
     ("C-1317#2", UNBOUND),
     ("C-1317#3", UNBOUND),
+    ("C-1464#2", UNBOUND_HANDLER_KIND),
+    ("C-1464#3", UNBOUND),
+    ("C-1464#4", UNBOUND_HANDLER_KIND),
     ("C-1466", PENDING_ENTRIES),
     ("C-1053", PENDING_END),
     // policy_addressing.feature
@@ -511,9 +569,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0656#7", UNBOUND),
     ("C-0656#8", UNBOUND),
     ("C-0656#9", UNBOUND),
-    ("C-2264", PENDING_SCHEDULER),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
+    ("C-1494#2", UNBOUND),
+    ("C-1494#3", PENDING_COMMAND_BUS),
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
     // policy_refusal.feature
@@ -574,6 +633,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138#4", UNBOUND_READINESS_ADMIN),
     ("C-1138#5", UNBOUND_READINESS_ADMIN),
     ("C-1138#6", UNBOUND_READINESS_ADMIN),
+    ("C-1138#7", UNBOUND_READINESS_ADMIN),
     ("C-2290", UNBOUND_READINESS_ADMIN),
     ("C-1184", UNBOUND_SUSPENSION),
     ("C-1501#1", UNBOUND),
@@ -593,13 +653,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
-    // At once (#2) it is bound.
-    ("C-1504#1", PENDING_LONGEST_WAITING_FIRST),
     ("C-1541#2", PARKED),
     ("C-1541#3", PARKED),
     ("C-1548#2", PENDING_END),
     // scheduler.feature
     ("C-1920", PENDING_SCHEDULER),
+    ("C-2309", PENDING_SCHEDULER),
     ("C-1921", PENDING_SCHEDULER),
     ("C-2265", PENDING_SCHEDULER),
     ("C-1922", PENDING_SCHEDULER),

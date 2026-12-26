@@ -79,7 +79,8 @@ impl Rejected {
     pub fn rejection<R: std::any::Any>(&self) -> Option<&R> {
         let made = payload::object(self.refusal.packed())?;
         let packed: &dyn std::any::Any = &self.refusal;
-        made.downcast_ref().or_else(|| packed.downcast_ref())
+        let beside = made.downcast_ref().map(|Beside(value)| value);
+        (beside.or_else(|| made.downcast_ref())).or_else(|| packed.downcast_ref())
     }
 
     /// The refusal as a report: its key.
@@ -146,14 +147,19 @@ pub(crate) fn from_handler(error: CodedError) -> CodedError {
 ///
 /// `rejection`, the refusal as the handler made it, is kept for the
 /// kernel's caller, typed ([`Rejected::rejection`]), when the kernel
-/// dispatched the handler in this process.
+/// dispatched the handler in this process. Whoever reads the refusal as a
+/// message is given what `refusal`'s bytes say.
 pub fn rejection<R: Send + Sync + 'static>(rejection: R, refusal: Any) -> HandlerError {
     let type_url = refusal.type_url.clone();
-    let encode = move |_: &R| refusal.value.clone().into();
-    HandlerError::Refused(Refusal::new(payload::made(
-        type_url, rejection, None, encode,
-    )))
+    let encode = move |_: &Beside<R>| refusal.value.clone().into();
+    let beside = Beside(rejection);
+    HandlerError::Refused(Refusal::new(payload::made(type_url, beside, None, encode)))
 }
+
+/// A handler's own value beside the refusal it travels as: a type of its own,
+/// so that it is never taken for that message, which nothing checks it says
+/// the same as.
+struct Beside<R>(R);
 
 /// What the call of business code `call` makes answers, a panic of it (in
 /// making it, or in any poll of it) answered as a crash

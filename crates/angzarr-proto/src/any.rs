@@ -2,7 +2,9 @@
 //! which in this process may be the object itself ([`crate::payload`]).
 //!
 //! It is written by hand, the one message that is, around the generated one,
-//! which alone knows the wire: everything read and written goes through that.
+//! which knows the wire: what is read and written goes through that, but for
+//! the type URL written, which would have to be copied into it for every
+//! message around this one.
 //! Where prost is told of `google.protobuf.Any`, it is told of this one.
 //!
 //! prost-types gives its own `Any` `from_msg`; this has the
@@ -12,11 +14,14 @@
 //! copied unless this `Any` holds its only handle.
 
 use bytes::{Buf, BufMut};
-use prost::encoding::{DecodeContext, WireType};
+use prost::encoding::{string, DecodeContext, WireType};
 use prost::{DecodeError, EncodeError, Message, Name};
 
 use crate::google::protobuf as wire;
 use crate::payload::Value;
+
+/// The number of the field `type_url`.
+const TYPE_URL: u32 = 1;
 
 /// A message with its type: `type_url` names the type, and `value` reads as
 /// the message's bytes.
@@ -39,10 +44,10 @@ impl Any {
         })
     }
 
-    /// It, as the generated message.
-    fn to_wire(&self) -> wire::Any {
+    /// Its value, as the generated message without a type URL.
+    fn untyped(&self) -> wire::Any {
         wire::Any {
-            type_url: self.type_url.clone(),
+            type_url: String::new(),
             value: self.value.clone().into(),
         }
     }
@@ -55,11 +60,18 @@ impl Name for Any {
 
 impl Message for Any {
     fn encode_raw(&self, buf: &mut impl BufMut) {
-        self.to_wire().encode_raw(buf);
+        if !self.type_url.is_empty() {
+            string::encode(TYPE_URL, &self.type_url, buf);
+        }
+        self.untyped().encode_raw(buf);
     }
 
     fn encoded_len(&self) -> usize {
-        self.to_wire().encoded_len()
+        let type_url = match self.type_url.is_empty() {
+            true => 0,
+            false => string::encoded_len(TYPE_URL, &self.type_url),
+        };
+        type_url + self.untyped().encoded_len()
     }
 
     fn merge_field(

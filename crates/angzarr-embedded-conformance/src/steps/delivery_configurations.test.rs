@@ -44,10 +44,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    given(r"^the application runs in process$", |w, _| {
-        in_process(w);
-        done()
-    }),
+    given(
+        r"^the application's event bus is <event bus>, and its handlers run <handler runs>$",
+        |w, _| {
+            w.holds_for("event bus", "the in-process bus");
+            w.holds_for("handler runs", "beside the store");
+            w.configured.registered = true;
+            done()
+        },
+    ),
     when(r"^a CreateOrder command is handled$", |w, _| {
         Box::pin(async move { create(w, "order-1").await })
     }),
@@ -69,11 +74,6 @@ fn registered_once(w: &mut Coordinator) {
     for name in ["OrderSummary", "OrderAudit", "StockLevels", POLICY] {
         assert!(registry.kind_of(name).is_some(), "{name} registered");
     }
-}
-
-/// The Background's projectors are the registry's, every call's.
-fn in_process(w: &mut Coordinator) {
-    w.configured.registered = true;
 }
 
 /// A CreateOrder command for order `order`, handled.

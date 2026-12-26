@@ -234,3 +234,80 @@ fn a_package_outside_the_scope_is_external() {
         "the out-of-scope package is not scanned"
     );
 }
+
+/// Each way that a manifest may name the scheduler's crate, `{at}` being where
+/// the crate is: under its own name or another, in every table.
+const ON_THE_SCHEDULER: [&str; 7] = [
+    "[dependencies]\nangzarr-scheduler = { {at} }",
+    "[dependencies]\nalarms = { package = \"angzarr-scheduler\", {at} }",
+    "[dependencies]\nalarms = { package = \"angzarr-scheduler\", optional = true, {at} }",
+    "[dev-dependencies]\nalarms = { package = \"angzarr-scheduler\", {at} }",
+    "[build-dependencies]\nalarms = { package = \"angzarr-scheduler\", {at} }",
+    "[target.'cfg(windows)'.dependencies]\nalarms = { package = \"angzarr-scheduler\", {at} }",
+    "[dependencies]\nalarms.workspace = true",
+];
+
+/// The model of a workspace on the disk, as cargo reads it: the scheduler's
+/// crate, and `core`, whose manifest has `entry` and whose code is `code`.
+fn planted(entry: &str, code: &str) -> Model {
+    const PACKAGE: &str = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let dir = test_dir::TestDir::new("archlint-manifests");
+    let fs = file_system::Os::new(os::host(), &dir).unwrap();
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        let parent = path.parent().expect("a file in a directory");
+        fs.create_dir_all(parent, os::Mode::DIR).unwrap();
+        fs.write_atomic(&path, text.as_bytes(), Perms::Exact(os::Mode::FILE))
+            .unwrap();
+    };
+    let of = |name: &str| format!("[package]\nname = \"{name}\"\n{PACKAGE}");
+    let entry = entry.replace("{at}", "path = \"../angzarr-scheduler\"");
+    write(
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"core\", \"angzarr-scheduler\"]\n\
+         [workspace.dependencies]\n\
+         alarms = { package = \"angzarr-scheduler\", path = \"angzarr-scheduler\" }\n",
+    );
+    write("angzarr-scheduler/Cargo.toml", &of("angzarr-scheduler"));
+    write(
+        "angzarr-scheduler/src/lib.rs",
+        "pub const EN_US: &str = \"\";",
+    );
+    write("core/Cargo.toml", &format!("{}{entry}\n", of("core")));
+    write("core/src/lib.rs", code);
+    let meta = metadata(&dir.join("Cargo.toml")).unwrap();
+    build_model(Arc::new(fs), &meta, &[]).unwrap().0
+}
+
+/// Why (ruling 493): a crate of angzarr's that depends on the scheduler brings it
+/// to every application, whatever the manifest calls it: a check of the name
+/// alone is passed by a rename.
+#[test]
+fn a_manifest_that_names_the_scheduler_is_refused_under_any_name() {
+    let rules = include_str!("../../../archlint-scheduler.toml");
+    let rules = crate::rules::parse(rules).unwrap();
+    let broken = |entry: &str, code: &str| {
+        let model = planted(entry, code);
+        let found = crate::rules::check(&rules, &model);
+        let edges = found
+            .iter()
+            .map(|v| (v.edge.from.clone(), v.edge.to.clone()));
+        edges.collect::<Vec<_>>()
+    };
+    let edge = |to: &str| ("core".to_string(), to.to_string());
+    for entry in ON_THE_SCHEDULER {
+        assert_eq!(broken(entry, ""), [edge("angzarr_scheduler")], "{entry}");
+    }
+    assert_eq!(broken("", ""), []);
+}
+
+/// Why: a rule names a crate's module by the crate's own name. Code that reaches
+/// it by the manifest's other name is the same use of it.
+#[test]
+fn code_that_uses_a_renamed_crate_is_known_by_the_crates_own_name() {
+    let code = "use alarms::EN_US; pub fn f() { ::alarms::register(); }";
+    let model = planted(ON_THE_SCHEDULER[1], code);
+    let to: Vec<&str> = model.edges.iter().map(|edge| &*edge.to).collect();
+    // The item is in the crate's root module, so the edge is to that.
+    assert_eq!(to, ["angzarr_scheduler"; 3]);
+}

@@ -1,0 +1,35 @@
+# A test-only member: an application with alarms, as one outside this repository
+# wires it: the policy that sets them, generated alone, between the shop's
+# aggregates (angzarr-scheduler-shop-app) and the scheduler. Its tests
+# (src/*.test.rs) run all of them, telling the scheduler by hand that an alarm
+# is due.
+[package]
+name = "angzarr-scheduler-app"
+version = "0.0.0"
+description = "Test-only: an application with alarms, the policy that sets them and the tests that run it."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[dependencies]
+angzarr-embedded = { path = "../angzarr-embedded" }
+angzarr-scheduler = { path = "../angzarr-scheduler" }
+angzarr-scheduler-shop-app = { path = "../angzarr-scheduler-shop-app" }
+
+# The kernel's test support: every handler run beside each call, on stores in
+# memory; and `purge`, for what the deletion of a scheduler's stream leaves.
+[dev-dependencies]
+angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
+# The App over a SQLite file that holds the list too, as a host builds it.
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+test-dir.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
+
+[build-dependencies]
+angzarr-build.workspace = true
+
+[lints]
+workspace = true

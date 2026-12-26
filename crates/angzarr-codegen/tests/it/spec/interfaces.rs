@@ -536,7 +536,6 @@ fn others_take_no_window(w: &mut Generator) {
 #[given(
     regex = r#"^(.+), written in Rust, whose author wrote every function but the one for (?:.+)$"#
 )]
-#[given(regex = r#"^(.+), whose author wrote no function for .+$"#)]
 fn component_written(w: &mut Generator, component: String) {
     let named = quoted(&component);
     let refusable = component.strip_suffix(", which can be refused");
@@ -573,12 +572,31 @@ fn component_written(w: &mut Generator, component: String) {
         }
         "reactor" => {
             w.aggregate("OrderAggregate", "order");
+            let refused = component.contains(" whose command can be refused");
+            if refused {
+                w.aggregate("InventoryAggregate", "inventory");
+                let input = w.input("inventory.ReserveStock", "InventoryAggregate");
+                input.refuses = vec!["inventory.OutOfStock".to_string()];
+            }
+            let follows = match component.contains(" that follows ") {
+                true => vec!["order.OrderPlaced", "order.OrderConfirmed"],
+                false => vec!["order.OrderPlaced"],
+            };
             let reactor = w.component(&named[0], "REACTOR", "shipping");
-            reactor.follows = vec!["order.OrderPlaced".to_string()];
+            reactor.follows = follows.into_iter().map(String::from).collect();
+            if refused {
+                reactor.sends = vec!["inventory.ReserveStock".to_string()];
+            }
             reactor.idempotent = component.ends_with(" is declared idempotent");
         }
         other => panic!("no Rust is generated for a {other}"),
     }
+}
+
+#[given(regex = r#"^(.+), whose author wrote no function for (.+)$"#)]
+fn component_without(w: &mut Generator, component: String, function: String) {
+    component_written(w, component);
+    w.unwritten = Some(function);
 }
 
 /// The author's own build compiles against the interface, whose methods with
@@ -593,6 +611,12 @@ fn method_of(missing: &str) -> String {
     match missing {
         "a refused command" => "refused".to_string(),
         "whether its act was already done" => "order_placed_verdict".to_string(),
+        act if act.starts_with("whether its act for ") => match act.split(' ').nth(4) {
+            _ if act.contains(" a refused command ") => "refused_verdict".to_string(),
+            _ if act.contains(" a delete ") => "stream_deleted_verdict".to_string(),
+            _ if act.contains(" an end ") => "stream_ended_verdict".to_string(),
+            event => format!("{}_verdict", snake(event.expect("an event"))),
+        },
         fold if fold.starts_with("bringing its state up to date by ") => {
             format!(
                 "apply_{}",
@@ -617,16 +641,16 @@ fn build_fails(w: &mut Generator, missing: String) {
     assert!(found.default.is_none(), "{wanted} is not required");
 }
 
-/// The handler of C-2142, a policy or a reactor, is asked for no refusal
-/// callback, and for no verdict.
+/// The author's build passes without the function: the interface has no method
+/// for it, or, where there is something to answer, one with a default.
 #[then("it builds")]
 fn it_builds(w: &mut Generator) {
-    let handler = w.last();
-    assert!(callbacks(w, &handler).is_empty());
-    let marker = w.named(&handler);
+    let unwritten = method_of(w.unwritten.as_ref().expect("a function"));
+    let marker = w.named(&w.last());
     let interface = interface(&domain(w), short(&marker));
-    let verdicts = (trait_methods(&interface).into_iter())
-        .map(|method| method.sig.ident.to_string())
-        .filter(|name| name.ends_with("_verdict"));
-    assert_eq!(verdicts.collect::<Vec<_>>(), Vec::<String>::new());
+    let methods = trait_methods(&interface);
+    let method = methods.iter().find(|method| method.sig.ident == unwritten);
+    let defaults = ["stream_deleted_verdict", "stream_ended_verdict"];
+    let expected = defaults.contains(&&*unwritten).then_some(true);
+    assert_eq!(method.map(|method| method.default.is_some()), expected);
 }

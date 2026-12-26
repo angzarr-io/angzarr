@@ -19,5 +19,10 @@ toml = "0.8"
 file-system.workspace = true
 os.workspace = true
 
+[dev-dependencies]
+# rust-support's test directory, on the disk: cargo reads a test's planted
+# manifests there.
+test-dir.workspace = true
+
 [lints]
 workspace = true

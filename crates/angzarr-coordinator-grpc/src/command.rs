@@ -6,7 +6,9 @@
 
 use angzarr_coordinator::{Commands, Gate, Served, Synced};
 use angzarr_coordinator_base::{Answer, Answered};
+use angzarr_proto::payload;
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
+use angzarr_proto_status::call;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService;
 use angzarr_proto_transport_distributed::v1::{
     command_result, command_sync_result, Accepted, AcceptedSync, CommandResult, CommandSyncResult,
@@ -32,6 +34,18 @@ fn accepted_sync(synced: Synced) -> AcceptedSync {
         delivery: synced.answered.delivery.into(),
         results: synced.results,
     }
+}
+
+/// `answer`, a refusal encoded: it is an object until it leaves the program,
+/// and tonic would encode it in the connection's own task, where a panic ends
+/// every call on the connection. Here it is a crash of the one command. The
+/// events of an accepted one were encoded as they were decided.
+async fn encoded<T>(answer: Answer<T>) -> Result<Response<Answer<T>>, Status> {
+    call::answered(async {
+        payload::encode(answer.refused());
+        Ok(answer)
+    })
+    .await
 }
 
 /// The business's answer to a command as `Handle` answers it.
@@ -73,7 +87,7 @@ where
             .handle(request.into_inner())
             .await
             .map_err(|failure| status_of(&failure))?;
-        Ok(Response::new(command_result(answer)))
+        Ok(encoded(answer).await?.map(command_result))
     }
 
     /// As `handle`, waiting for the named handlers: an absent command is
@@ -89,7 +103,7 @@ where
             .handle_sync(command.unwrap_or_default(), handlers)
             .await
             .map_err(|failure| status_of(&failure))?;
-        Ok(Response::new(command_sync_result(answer)))
+        Ok(encoded(answer).await?.map(command_sync_result))
     }
 
     async fn record(&self, request: Request<ReferenceBook>) -> Result<Response<Accepted>, Status> {

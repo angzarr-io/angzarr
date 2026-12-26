@@ -11,6 +11,7 @@ use angzarr_embedded::StoreError;
 use crate::tests::answer::{status, Answered};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::hosted::{until, until_passing};
+use crate::tests::policies::of_its_rows_kind;
 use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::projecting::{inline_named, run_inline, Pace};
 use crate::tests::world::Coordinator;
@@ -91,8 +92,12 @@ pub(crate) fn of_order(
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)", (?:in the runtime's own process|attached in the process that owns the store)$"#,
+        r#"^(?:a runtime whose event bus is <event bus>, and )?a projector "(\w+)" of aggregate "([\w-]+)", (?:beside the store|running <handler runs>, its events carried by <event bus>)$"#,
         |w, c| {
+            w.holds_for("event bus", "the in-process bus");
+            if w.row.contains_key("handler runs") {
+                w.holds_for("handler runs", "beside the store");
+            }
             run_inline(w, c.text(0), c.text(1));
             done()
         },
@@ -161,13 +166,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a policy "(\w+)" of aggregate "([\w-]+)", set to three tries, that answers (\w+) with a (\w+) fact for "([\w-]+)" "([\w-]+)"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "([\w-]+)", set to three tries, that answers (\w+) with a (\w+) fact for "([\w-]+)" "([\w-]+)"$"#,
         |w, c| {
             w.retry.max_retries = 2;
             let script = w.policy(c.text(0), c.text(1), c.text(4));
             w.business(c.text(4)).declare_fact(c.text(3));
             let fact = sends(c.text(2), c.text(4), (Arm::Fact, c.text(3)), c.text(5));
             locked(&script).reactions.push(fact);
+            of_its_rows_kind(w);
             done()
         },
     ),
@@ -176,7 +182,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^"([\w-]+)" "([\w-]+)" records the fact once, and the position of "(\w+)" is past the OrderPlaced event$"#,
+        r#"^"([\w-]+)" "([\w-]+)" records the fact once, and the position of the (?:policy|reactor) "(\w+)" is past the OrderPlaced event$"#,
         |w, c| {
             let target = w.cover(c.text(0), c.text(1));
             assert_eq!(w.pages(&target).len(), 1);
@@ -199,7 +205,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r"^a started application whose store another writer keeps busy$",
+        r"^a started application whose store, SQLite, another writer keeps busy$",
         |w, _| {
             w.aggregate("order");
             w.business("order").sent("CreateOrder");
@@ -240,7 +246,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r"^an application running on a store, and a newer release that has since brought that store up to date$",
+        r"^an application running on a store, SQLite, and a newer release that has since brought that store up to date$",
         |w, _| Box::pin(async move { updated_while_a_projector_works(w).await }),
     ),
     when(
@@ -290,7 +296,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)", which handled an event of order "order-1" that could not be saved as handled, the store's disk being full$"#,
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)", which handled an event of order "order-1" that could not be saved as handled, the disk of the store, SQLite, being full$"#,
         |w, c| Box::pin(async move { handled_not_saved(w, c.text(0), c.text(1)).await }),
     ),
     given(
@@ -398,9 +404,8 @@ async fn updated_while_a_projector_works(w: &mut Coordinator) {
 /// What the scenario's row names answers UNAVAILABLE twice, then as it does.
 fn fails_twice(w: &mut Coordinator) {
     match w.resolve("<what fails>").as_str() {
-        r#""OrderToInventory" answers UNAVAILABLE to the event"# => {
-            let def = (w.policies.iter()).find(|def| def.name == "OrderToInventory");
-            let script = &def.expect("a policy").script;
+        "the handler answers UNAVAILABLE to the event" => {
+            let script = &w.policies.last().expect("a handler").script;
             locked(script).fails_first = vec![away(), away()];
         }
         r#""inventory" cannot be reached for the fact"# => {

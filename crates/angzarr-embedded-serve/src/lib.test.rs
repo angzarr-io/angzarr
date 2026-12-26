@@ -9,21 +9,27 @@ use angzarr_coordinator::{
 };
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore as _, StreamRef, Uuid, Write};
+use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService};
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence};
-use angzarr_embedded::Spawn;
+use angzarr_embedded::{Registry, Spawn};
 use angzarr_embedded_host::TokioSpawn;
+use angzarr_proto::{payload, CodedError, Deadline};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    query, subscribe_request, ListStreamsRequest, Query, SequenceRange, StreamFrom,
-    SubscribeRequest,
+    query, subscribe_request, HandleSyncRequest, ListStreamsRequest, Query, SequenceRange,
+    StreamFrom, SubscribeRequest,
 };
 use tonic::transport::{Channel, Endpoint};
 
 use super::{edge, reads, serve};
-use crate::served::tests::{app_on, served as served_app, table_app, table_registry, TableApp};
+use crate::served::tests::{
+    any, app_on, command, descriptor_of, served as served_app, summary_descriptor, table_app,
+    table_registry, Summary, TableApp, OVERFILL, SUMMARY, TABLE_FULL, WAIT,
+};
 
 /// A gate giving every caller one allowlist, owning every stream.
 struct Allowed(Allowlist);
@@ -267,4 +273,89 @@ async fn reads_and_subscriptions_hand_current_shapes() {
         .expect("a book");
     let committed = events(committed).expect("a book");
     assert_eq!(types(&committed.pages), current, "Subscribe");
+}
+
+/// A table that holds each [`WAIT`] until it is let go, and refuses anything
+/// else with a refusal that cannot be encoded.
+#[derive(Default)]
+struct Unwritable {
+    begun: tokio::sync::Notify,
+    ended: tokio::sync::Notify,
+}
+
+impl CommandHandlerService for Unwritable {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let sent = req.command.as_ref().and_then(|book| book.page.as_ref());
+            let sent = sent.and_then(|page| page.payload.as_ref());
+            let answer = match sent == Some(&any(WAIT)) {
+                true => {
+                    self.begun.notify_one();
+                    self.ended.notified().await;
+                    cpb::handle_response::Answer::Accepted(cpb::Accepted::default())
+                }
+                false => cpb::handle_response::Answer::Refused(payload::made(
+                    any(TABLE_FULL).type_url,
+                    (),
+                    None,
+                    |()| panic!("it cannot be encoded"),
+                )),
+            };
+            Ok(cpb::HandleResponse {
+                answer: Some(answer),
+                rules_version: "table-1".to_string(),
+            })
+        })
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        unreachable!("only commands are sent")
+    }
+}
+
+/// Why: a refusal is encoded only where it leaves the program, and tonic would
+/// do that in the connection's own task, where a panic ends every other call on
+/// the connection. It is a crash of the one command that was refused, and a
+/// command in flight beside it is answered.
+#[tokio::test]
+async fn a_refusal_that_cannot_be_encoded_is_a_crash_of_its_own_command_alone() {
+    let table = Arc::new(Unwritable::default());
+    let mut registry = Registry::new();
+    (registry.command_handler("table", Arc::clone(&table), descriptor_of("table"))).unwrap();
+    (registry.described_projector(summary_descriptor(&["table"]), Summary)).unwrap();
+    let store = MemoryStore::new();
+    let app = app_on(store.clone(), registry).await;
+    let allowed = Allowlist::none()
+        .send(BodyKind::Command, any(WAIT).type_url)
+        .send(BodyKind::Command, any(OVERFILL).type_url);
+    let (_running, channel) = served_app_of(app, store, allowed).await;
+
+    let mut client = CommandHandlerCoordinatorServiceClient::new(channel);
+    let mut other = client.clone();
+    let waits = client.handle(command(1, WAIT));
+    let others = async {
+        table.begun.notified().await;
+        let refused = other.handle(command(2, OVERFILL)).await.map(drop);
+        let sync = HandleSyncRequest {
+            command: Some(command(3, OVERFILL)),
+            handlers: vec![SUMMARY.to_string()],
+        };
+        let refused_sync = other.handle_sync(sync).await.map(drop);
+        table.ended.notify_one();
+        [refused, refused_sync].map(|refused| from_status(&refused.expect_err("a crash")))
+    };
+    let both = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(waits, others)
+    });
+    let (waited, others) = both.await.expect("all are answered");
+    assert_eq!(others, [CodedError::panicked(), CodedError::panicked()]);
+    waited.expect("the command beside them is answered");
 }
