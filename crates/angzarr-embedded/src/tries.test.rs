@@ -318,13 +318,9 @@ fn damaged() -> StoreError {
 /// alone would have the event pass without them.
 #[tokio::test(start_paused = true)]
 async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
-    let bare = |_: &crate::v1::Cover| {
-        let mut fact = notes("order", 1, 99);
-        fact.body = None;
-        vec![fact]
-    };
-    let panics = |_: &crate::v1::Cover| panic!("the callback panics");
-    type Callback = fn(&crate::v1::Cover) -> Vec<crate::angzarr_router::cpb::Output>;
+    let bare = || Some(crate::Any::default());
+    let panics = || panic!("the callback panics");
+    type Callback = fn() -> Option<crate::Any>;
     let callbacks: [(Callback, u32, bool); 4] = [
         (bare, 1, false),
         (panics, 3, false),
@@ -340,7 +336,7 @@ async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
             ]
         };
         let rule = Rule::new((POLICY, "order"), to);
-        let rule = rule.refused(move |_| callback(&cover("order", 1)));
+        let rule = rule.refused(move |_| callback());
         let rule = if reactor { rule.reactor() } else { rule };
         let world = World::usual([rule]);
         world.desk.answers(&cover("stock", 8), [Does::Refuses; 3]);
@@ -371,7 +367,7 @@ async fn a_mended_refusal_callback_is_told_again_and_nothing_is_recorded_twice()
         let heard = std::sync::Arc::clone(&told);
         let rule = Rule::new((POLICY, "order"), to).refused(move |refused| {
             heard.lock().unwrap().push(refused.refusal.is_some());
-            Vec::new()
+            None
         });
         let rule = rule.failing_told([Fails::With(Code::Internal, "test-broken")]);
         let rule = if reactor { rule.reactor() } else { rule };

@@ -961,10 +961,12 @@ impl Coordinator {
                 sends,
                 idempotent: false,
                 state: None,
+                shared_facts: Vec::new(),
             }),
             false => component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates,
                 sends,
+                shared_facts: Vec::new(),
             }),
         };
         let descriptor = ComponentDescriptor {
@@ -1322,7 +1324,7 @@ impl Coordinator {
     /// handler's command, as the kernel logs it.
     pub(crate) fn alerts(&self) -> Vec<String> {
         use angzarr_embedded::angzarr_bus::Outcome;
-        use angzarr_embedded::log::{COMMAND, HANDLER, REASON};
+        use angzarr_embedded::log::{COMMAND, FACT, HANDLER, REASON};
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         let alerts = |outcome| {
             matches!(
@@ -1332,10 +1334,11 @@ impl Coordinator {
         };
         let reported = failed.iter().filter(|failed| alerts(failed.outcome));
         let reported = reported.map(|failed| failed.cause.code().to_string());
-        let logged = [COMMAND, HANDLER].map(|target| self.logged.of(target));
+        let logged = [COMMAND, FACT, HANDLER].map(|target| self.logged.of(target));
         let logged = logged
             .iter()
             .flatten()
+            .filter(|line| line.level.to_string() == "ERROR")
             .filter_map(|line| line.field(REASON));
         reported.chain(logged.map(str::to_string)).collect()
     }

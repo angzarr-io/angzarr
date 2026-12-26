@@ -749,7 +749,7 @@ pub trait Policy: Send + Sync + 'static {
     type Target: CommandTarget;          // an Aggregate, or a remote aggregate's name and commands
     fn on_event(&self, event: &Any, ctx: &PolicyContext)
         -> Result<Option<Commands<Self::Target>>, Bug>;   // a bug, or a retryable one (Bug::retryable)
-    fn on_refused(&self, refused: &Refused) -> Result<Any, Bug>      // its ONE HandleRefusal callback
+    fn on_refused(&self, refused: &Refused) -> Result<Option<Any>, Bug>      // its ONE HandleRefusal callback, its compensation
         { /* ANGZARR_REASON_NO_REFUSAL_HANDLER: a bug */ }
 }
 registry.policy(descriptor, ListToDrawSystems)?;             // ONE list, in registration order;
@@ -801,15 +801,15 @@ kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accep
   that failed leaves it unhandled
   ([below](#a-handlers-failure-and-its-position)); handed again, the outputs
   answered already are not decided twice (rulings 366, 409).
-- **A refusal is Translated into a fact** (decision 14.89). A command its
+- **A refusal is compensated with one fact, or nothing** (decision 14.89; rulings 509, 515). A command its
   target refuses with a typed refusal reaches its policy's ONE HandleRefusal
   callback (`Policy::on_refused`, handed core's `RefusedCommand`: the
   trigger, the refused `CommandBook` as sent and the typed refusal;
-  `Refused` in Rust). The fact it answers (`ReactResponse.fact`, a
-  payload) goes to the stream of the triggering event as an output of the
-  same step, a `ReferenceBook` whose `fact_id` and correlation are the refused
-  command's and whose produced provenance names the trigger and the
-  policy. A policy that does not translate answers a
+  `Refused` in Rust). The fact it answers
+  (`HandleRefusalResponse.compensation`, a payload that names no target) goes
+  to the stream of the triggering event as an output of the
+  same step, its id derived from the refused command's and its produced
+  provenance naming the trigger and the policy. A policy without the callback answers a
   bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and its trigger is
   dead-lettered, `rejected_events`.
   The target recorded nothing.
@@ -838,7 +838,7 @@ kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accep
   callback's) fail the step, a defect
   (`Recovery::Bug`), never a business `Rejected`: the step is dead-lettered
   as a handler's bug, the error's code and args its `cause`, never English.
-  A translated fact its source fails to record leaves the event unhandled,
+  A compensation its source fails to record leaves the event unhandled,
   as any output does.
 - <a id="a-handlers-failure-and-its-position"></a>**An event handler's failure
   and its position** (decision 14.163). A failure that may pass, a crash

@@ -29,7 +29,7 @@ pub enum Warning {
     /// handler, sent input, event, back to the first (C-1045; a warning,
     /// since a game loop is a legitimate cycle).
     Cycle { cycle: String },
-    /// A policy that sends to an aggregate, or follows one (`aggregate`), that
+    /// A policy or a reactor that sends to an aggregate, or follows one (`aggregate`), that
     /// no component of this generation owns: it is left out of the generated
     /// layer, a reference to protos generated elsewhere (decision 14.50), and
     /// the build warns of it ([`skipped`]).
@@ -81,7 +81,7 @@ pub fn warnings(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, C
 
 /// What a build of `files` warns of: each event a handler follows whose
 /// aggregate is generated elsewhere ([`Warning::EventElsewhere`]), and each
-/// policy left out of the generation, with each aggregate it is missing
+/// policy or reactor left out of the generation, with each aggregate it is missing
 /// ([`Warning::PolicySkipped`]), in declaration order.
 pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
@@ -121,7 +121,7 @@ fn emits(component: &Component, event: &MessageDescriptor) -> bool {
         && (component.events.iter()).any(|e| e.full_name() == event.full_name())
 }
 
-/// Each aggregate a policy of `components` left out of the generation is
+/// Each aggregate a policy or a reactor of `components` left out of the generation is
 /// missing: one it follows or sends to that none of them owns.
 fn missing(policy: &Component, components: &[Component], pool: &[Component]) -> Vec<Warning> {
     if policy.is_connected(components) {

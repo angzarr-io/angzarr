@@ -4,8 +4,8 @@
 //! its definition stands in for. It answers each
 //! trigger with the outputs its reactions name, as business code returns
 //! them (a root and a payload in the arm of its kind, decision 14.78), and
-//! answers a refusal with the outputs its HandleRefusal callback makes, as
-//! React answers (decisions 14.89 and 14.140), or, with no callback,
+//! answers a refusal with the compensation its HandleRefusal callback makes
+//! (decision 14.89), or, with no callback,
 //! ANGZARR_REASON_NO_REFUSAL_HANDLER.
 
 use std::collections::BTreeMap;
@@ -17,11 +17,10 @@ use angzarr_embedded::angzarr_router::cpb::{
 use angzarr_embedded::angzarr_router::cpb::{PolicyService, ReactorService};
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
-use angzarr_embedded::angzarr_router::policy;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::MemoryStore;
-use angzarr_embedded::v1::{command_page, Cover, DeleteStreamRequest, EventBook};
+use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{type_name, Any};
 
 use crate::tests::business::deleted_meanwhile;
@@ -73,16 +72,16 @@ pub(crate) struct Reaction {
     pub(crate) deleting: Option<DeleteStreamRequest>,
 }
 
-/// What the policy's HandleRefusal callback answers, each output caused
-/// by the trigger event.
+/// What the policy's HandleRefusal callback answers.
 #[derive(Clone, Debug)]
 pub(crate) enum Translation {
-    /// The fact of this type in the source aggregate, for the trigger's
-    /// root.
+    /// The fact of this type in the source aggregate.
     Fact(String),
-    /// These outputs, each a type of its `aggregate`'s package at its root.
-    Outputs(Vec<Reaction>),
-    /// Nothing: it fails so.
+    /// A fact with no payload.
+    Empty,
+    /// No compensation.
+    Nothing,
+    /// It fails so.
     Fails(CodedError),
 }
 
@@ -193,21 +192,12 @@ impl Script {
         Ok(outputs.collect())
     }
 
-    /// `request` handed to its callback, and what that answers, each output
-    /// caused by the trigger: the page the refused command's provenance names.
-    fn refused(&mut self, request: &RefusedCommand) -> Result<Vec<cpb::Output>, CodedError> {
+    /// `request` handed to its callback, and what that answers.
+    fn refused(&mut self, request: &RefusedCommand) -> Result<HandleRefusalResponse, CodedError> {
         self.refusals.push(request.clone());
-        let page = (request.command.as_ref()).and_then(|book| book.page.as_ref());
-        let cause = page
-            .and_then(|page| match &page.provenance {
-                Some(command_page::Provenance::Produced(produced)) => produced.causation.clone(),
-                _ => None,
-            })
-            .and_then(|trigger| trigger.sequence)
-            .unwrap_or_default();
-        let source = request.trigger.clone().unwrap_or_default();
-        let outputs = match &self.translation {
+        let compensation = match &self.translation {
             None => {
+                let page = (request.command.as_ref()).and_then(|book| book.page.as_ref());
                 let command = page.and_then(|page| page.payload.as_ref());
                 let command_type = command.map_or_else(String::new, |any| any.type_url.clone());
                 return Err(angzarr_embedded::spec_coded(
@@ -216,21 +206,21 @@ impl Script {
                 ));
             }
             Some(Translation::Fails(error)) => return Err(error.clone()),
-            // A fact of the trigger's own aggregate, for its root.
+            Some(Translation::Nothing) => None,
+            Some(Translation::Empty) => Some(Any::default()),
+            // A fact of the trigger's own aggregate.
             Some(Translation::Fact(name)) => {
-                let output = |cover: &angzarr_embedded::v1::Cover| {
-                    policy::fact(cover.root.clone(), payload(&cover.aggregate, name))
-                };
-                source.cover.as_ref().map(output).into_iter().collect()
-            }
-            Some(Translation::Outputs(reactions)) => {
-                let page = (source.pages.iter()).find(|page| page.sequence == Some(cause));
-                let page = page.cloned().unwrap_or_default();
-                let outputs = reactions.iter().map(|one| one.output(&source, &page));
-                outputs.collect()
+                let source = request
+                    .trigger
+                    .as_ref()
+                    .and_then(|book| book.cover.as_ref());
+                source.map(|cover| payload(&cover.aggregate, name))
             }
         };
-        Ok(policy::caused_by(outputs, cause))
+        Ok(HandleRefusalResponse {
+            state: None,
+            compensation,
+        })
     }
 
     /// What it answers `page` of `source` with.
@@ -343,13 +333,7 @@ impl PolicyService for Policy {
         request: &'a RefusedCommand,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleRefusalResponse, CodedError>> {
-        Box::pin(async move {
-            let outputs = locked(&self.script).refused(request)?;
-            Ok(HandleRefusalResponse {
-                state: None,
-                outputs,
-            })
-        })
+        Box::pin(async move { locked(&self.script).refused(request) })
     }
 }
 
@@ -401,11 +385,7 @@ impl ReactorService for Policy {
     ) -> BoxFuture<'a, Result<HandleRefusalResponse, CodedError>> {
         Box::pin(async move {
             let refusal = request.refusal.clone().unwrap_or_default();
-            let outputs = locked(&self.script).refused(&refusal)?;
-            Ok(HandleRefusalResponse {
-                state: None,
-                outputs,
-            })
+            locked(&self.script).refused(&refusal)
         })
     }
 }

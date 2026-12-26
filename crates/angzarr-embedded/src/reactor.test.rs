@@ -242,6 +242,7 @@ fn descriptor(name: &str, idempotent: bool) -> crate::v1::ComponentDescriptor {
                 sends: vec![<ledger::Record as prost::Name>::full_name()],
                 idempotent,
                 state: None,
+                shared_facts: Vec::new(),
             },
         )),
     }
@@ -927,6 +928,43 @@ fn what_names_an_edition_is_refused_before_the_reactor_sees_it() {
     assert_eq!(booker.seen(), [], "neither asked nor run");
 }
 
+/// Why (reactors.md section 5): a SKIP on a refusal stands in for what the
+/// callback would have answered, one compensation or none, so it may bring no
+/// more: a second fact could be lost to a crash after the first, and a command
+/// could be refused in turn. More is the reactor's bug, and the effect does not
+/// run.
+#[test]
+fn a_skip_on_a_refusal_brings_one_compensation_or_none() {
+    let paid = || crate::toys::AccountFact::PaymentReceived(1).to_any();
+    let fact = || angzarr_router::policy::fact(None, paid());
+    let command = || angzarr_router::policy::command(account().root, paid());
+    let answered = |compensation| {
+        Ok(cpb::HandleRefusalResponse {
+            compensation,
+            state: None,
+        })
+    };
+    let invalid = || Err("ANGZARR_REASON_REACTOR_VERDICT_INVALID".to_string());
+    for (outputs, expected) in [
+        (vec![], answered(None)),
+        (vec![fact()], answered(Some(paid()))),
+        (vec![fact(), fact()], invalid()),
+        (vec![command()], invalid()),
+        (vec![cpb::Output::default()], invalid()),
+    ] {
+        let brought = outputs.clone();
+        let booker = Booker::new(move |_| Ok(verdict(cpb::ReactorVerdict::Skip, brought.clone())));
+        let effects = Arc::new(booker.clone());
+        let (reacting, _) =
+            crate::reactor::Reacting::new(descriptor(BOOKER, false), effects, false).unwrap();
+        let refused = crate::v1::RefusedCommand::default();
+        let told = cpb::PolicyService::handle_refusal(&reacting, &refused, Deadline::NONE);
+        let told = crate::testing::block_on_ready(told).map_err(|error| error.key);
+        assert_eq!(told, expected, "{outputs:?}");
+        assert_eq!(booker.seen(), [Seen::Asked(None, None)], "no effect run");
+    }
+}
+
 /// Why (Editions, "Built now"; ruling 417): a store that still holds a trial's
 /// events has them handed on as any others. The reactor's act must not run for
 /// them, and somebody has to be told: they stand as a dead letter.
@@ -977,4 +1015,65 @@ fn a_reactor_without_a_verdict_is_a_fatal_bug_naming_the_call() {
         "{error}"
     );
     assert_eq!(booker.booked(), [0u64; 0], "no effect run");
+}
+
+/// Why (rulings 463, 477): a generated reactor's author sees no message of the
+/// service: the event, all that a policy's author reads of it, the key and the
+/// refusal are read for them. One read wrongly would book under another's key,
+/// or on another's order.
+#[test]
+fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
+    use crate::markup::{ReactorContext, Received, Refused};
+    let key = crate::v1::Uuid::from_bytes([0x33; 16]);
+    let stream = cover("ledger", 9);
+    let event = AccountEvent::Deposited(5).to_any();
+    let of = EventRef {
+        stream: Some(stream.clone()),
+        sequence: Some(Sequence { sequence: 4 }),
+    };
+    let book = EventBook {
+        cover: of.stream.clone(),
+        pages: vec![crate::v1::EventPage {
+            meta: Some(crate::v1::EventMeta {
+                recorded_at: Some(at(7).now),
+                ..Default::default()
+            }),
+            sequence: of.sequence,
+            body: Some(crate::v1::event_page::Body::Event(event.clone())),
+        }],
+        ..Default::default()
+    };
+    let trigger = cpb::ReactorTrigger {
+        trigger: Some(book.clone()),
+        key: Some(key.clone()),
+        state: None,
+    };
+    let command = crate::toys::command(account(), AccountCmd::Deposit(7).to_any());
+    let refusal = cpb::ReactorRefusal {
+        refusal: Some(crate::v1::RefusedCommand {
+            command: Some(command.clone()),
+            refusal: Some(event.clone()),
+            trigger: Some(book),
+        }),
+        key: Some(key.clone()),
+        state: None,
+    };
+    for ctx in [
+        ReactorContext::from(&trigger),
+        ReactorContext::from(&refusal),
+    ] {
+        assert_eq!(*ctx.key(), key);
+        assert_eq!(*ctx.trigger(), of);
+        assert_eq!(Some(ctx.source_root()), stream.root.as_ref());
+        assert_eq!(ctx.recorded_at(), at(7).now);
+    }
+    assert_eq!(*Received::from(&trigger).any(), event);
+    let refused = Refused::from(&refusal);
+    assert_eq!(*refused.command_book(), command);
+    assert_eq!(*refused.refusal_object(), event);
+    assert_eq!(*refused.trigger(), of);
+    assert_eq!(refused.meta().recorded_at, Some(at(7).now));
+    // An answer to a trigger that names nothing is nobody's panic.
+    let empty = cpb::ReactorTrigger::default();
+    assert_eq!(Received::from(&empty).type_url(), "");
 }

@@ -415,12 +415,11 @@ fn a_typed_refusal_is_keyed_by_its_type() {
     assert_eq!(typed.packed(), &pack_message(&object));
 }
 
-/// Why: a refusal callback's bug reaches the kernel as the handler marked
-/// it, a retryable one under its status, never flattened into a fatal
+/// Why: a policy's bug reaches the kernel as the handler marked it, a retryable one under its status, never flattened into a fatal
 /// report.
 #[test]
-fn a_refusal_callbacks_bug_keeps_its_status() {
-    use super::{refusal_answer, Bug, Unsendable};
+fn a_policys_bug_keeps_its_status() {
+    use super::{policy_answer, Bug, Unsendable};
     use angzarr_router::error::HandlerError;
     let down = || Bug::retryable(RetryableStatus::Unavailable, "toy-view-down", []);
     let grpc = |bug: Option<Bug>| match bug.map(HandlerError::from) {
@@ -428,12 +427,8 @@ fn a_refusal_callbacks_bug_keeps_its_status() {
         _ => None,
     };
     let unavailable = Some(angzarr_router::error::Code::Unavailable);
-    let refusal = refusal_answer::<Unsendable, _>(Err(down()));
-    assert_eq!(
-        grpc(refusal.err()),
-        unavailable,
-        "a policy's refusal callback's"
-    );
+    let answer = policy_answer::<Unsendable, _>(Err(down()));
+    assert_eq!(grpc(answer.err()), unavailable);
 }
 
 /// The client library's step idempotence test helpers (C-0853, C-0878;

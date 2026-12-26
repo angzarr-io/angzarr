@@ -110,6 +110,36 @@ impl coded_diagnostic::Diagnostic for OutputOfAnotherEvent {
     }
 }
 
+/// A refusal callback's compensation of a type that the aggregate whose event
+/// caused the refused command takes as no fact: its sender's bug, the cause of
+/// its ANGZARR_REASON_UNHANDLED_HANDLER_ERROR.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CompensationNoFactOf {
+    /// The aggregate of the trigger's stream.
+    pub(crate) aggregate: String,
+    /// The compensation's type, a full name.
+    pub(crate) payload_type: String,
+}
+
+impl std::fmt::Display for CompensationNoFactOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for CompensationNoFactOf {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("compensation-no-fact-of")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![
+            ("aggregate", self.aggregate.as_str().into()),
+            ("payload_type", self.payload_type.as_str().into()),
+        ]
+    }
+}
+
 /// What an event handler's outputs are held to: its name, its `sends`
 /// (decision 14.126), the full names of the commands and facts it may
 /// send.
@@ -119,8 +149,8 @@ pub(crate) struct Declared<'a> {
     pub(crate) sends: &'a [String],
 }
 
-/// An event handler's `outputs`, a policy's or a reactor's, for one trigger or
-/// one refusal alike, checked and addressed by the kernel (decisions 14.42 and
+/// An event handler's `outputs`, a policy's or a reactor's, for one trigger,
+/// checked and addressed by the kernel (decisions 14.42 and
 /// 14.179): the one addressing of an output. One failure refuses the whole
 /// answer as the handler's bug, INTERNAL:
 /// - **cause**: the event it was handed ([`OutputOfAnotherEvent`]);
@@ -496,8 +526,8 @@ impl Refused {
         &self.trigger
     }
 
-    /// The root of the trigger's stream: where a compensation to the
-    /// policy's source goes. The kernel's trigger always names its stream;
+    /// The root of the trigger's stream, where its compensation goes. The
+    /// kernel's trigger always names its stream;
     /// a refusal built by hand whose trigger names none has the empty root.
     pub fn source_root(&self) -> Uuid {
         (self.trigger.stream.as_ref())
@@ -565,15 +595,15 @@ fn no_handler_of(type_url: &str) -> CodedError {
 /// fails on, a fact or a command, is sent again the same way, and then it too
 /// leaves the event unhandled. Each command is decided by its
 /// target and may be refused with a typed refusal: the policy's ONE
-/// HandleRefusal callback ([`Policy::on_refused`]) answers it as React answers
-/// an event, with outputs (decision 14.140), a compensation to its source among
-/// them; a policy that does not answer one answers a bug.
+/// HandleRefusal callback ([`Policy::on_refused`]) answers it with a
+/// compensation, one fact for the stream of the event, or with nothing; a
+/// policy that does not answer one answers a bug.
 ///
 /// **Each output commits on its own, and all hold their event.**
 /// A policy's outputs for one event have no order among them: each is a step
 /// of its own, sent whatever came of the others. The event is handled, and
 /// the policy handed the stream's next one, once each is answered: taken, or
-/// refused and the refusal answered. One that is not holds the event, which
+/// refused and the refusal's compensation, if any, recorded. One that is not holds the event, which
 /// is handed again: every output is sent again under its id, and a target
 /// that has one records nothing twice. Code that needs one output committed
 /// before another chains them: it sends the first, and reacts to the
@@ -613,18 +643,18 @@ pub trait Policy: Send + Sync + 'static {
 
     /// angzarr's `PolicyService.HandleRefusal`, the policy's ONE refusal
     /// callback (decision 14.89), for a command it sent that its target's
-    /// business refused. It answers its outputs, React's shape (decision 14.140), each a root and a payload in the arm
-    /// its type declares, possibly none, to any aggregate its `sends` lists (a
-    /// compensation to its source among them), which the kernel addresses by
-    /// the declaration of each one's type and identifies from the refused
-    /// command's id (decision 14.145). There is no pass-through: by default a
+    /// business refused. It answers its compensation, packed, or none: one fact
+    /// of the aggregate whose event caused the command, which its `sends`
+    /// lists. It names no target: the kernel addresses it to the trigger's
+    /// stream, and identifies it from the refused command's id (decision
+    /// 14.145). There is no pass-through: by default a
     /// policy translates nothing, a bug ([`no_refusal_handler`],
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A refusal the callback does not
     /// handle is its bug, as `on_event`'s error is. Either way, and for an
     /// answer that fails the kernel's checks, the trigger is dead-lettered.
     /// A bug it marks retryable is run again with capped backoff first
     /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is.
-    fn on_refused(&self, refused: &Refused) -> Result<Vec<cpb::Output>, Bug> {
+    fn on_refused(&self, refused: &Refused) -> Result<Option<Any>, Bug> {
         Err(no_refusal_handler(refused))
     }
 }
@@ -772,20 +802,42 @@ impl Places {
     }
 }
 
-/// The orders `component`'s refusal callback owes for the refusal of
-/// `refused` (its id), the reaction to `trigger` (recorded with
-/// `trigger_meta`): each addressed output, in order, stamped as
-/// [`answered`] stamps React's, produced provenance naming the trigger, but
-/// its id derived from the refused command's ([`callback_output_id`];
-/// decision 14.145), so it never shares an id with an output of React's.
-pub(crate) fn refusal_answered(
-    component: &str,
+/// The order for `fact`, the compensation that `declared`'s refusal callback
+/// answers for the refusal of `refused` (its id), the reaction to `trigger`
+/// (recorded with `trigger_meta`): addressed to the trigger's stream, and
+/// stamped as [`answered`] stamps React's outputs, but its id derived from the
+/// refused command's ([`callback_output_id`]; decision 14.145), so it never
+/// shares an id with an output of React's. One of a type that the handler's
+/// `sends` do not list (`ANGZARR_REASON_UNDECLARED_OUTPUT`), or that is no fact
+/// of the trigger's aggregate ([`CompensationNoFactOf`]), is the handler's bug.
+pub(crate) fn compensation(
+    declared: Declared<'_>,
+    catalog: &Catalog,
     refused: &Uuid,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
-    outputs: Vec<(Cover, OutputBody)>,
-) -> Vec<Order> {
-    let id = |placed: Placed<'_>| callback_output_id(refused, component, placed).ok();
-    stamped(component, (trigger, trigger_meta), outputs, id)
+    fact: Any,
+) -> Result<Vec<Order>, CodedError> {
+    let cover = trigger.stream.clone().unwrap_or_default();
+    let payload_type = type_name(&fact.type_url).to_string();
+    angzarr_coordinator_base::rules::output(declared.name, declared.sends, &payload_type)
+        .map_err(super::route::verdict)?;
+    if !catalog.takes_fact(&cover.aggregate, &payload_type) {
+        let aggregate = cover.aggregate;
+        let foreign = CompensationNoFactOf {
+            aggregate,
+            payload_type,
+        };
+        let foreign = foreign.to_wire();
+        return Err(CodedError::bug(&foreign.code, foreign.flat_args()));
+    }
+    let id = |placed: Placed<'_>| callback_output_id(refused, declared.name, placed).ok();
+    let addressed = vec![(cover, OutputBody::Fact(fact))];
+    Ok(stamped(
+        declared.name,
+        (trigger, trigger_meta),
+        addressed,
+        id,
+    ))
 }
 
 /// The aggregate and full name of each event a policy is handed of each of

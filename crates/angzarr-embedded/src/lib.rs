@@ -360,6 +360,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
     samples.push(Box::new(policy::OutputNoBody));
+    samples.push(Box::new(policy::CompensationNoFactOf {
+        aggregate: "account".to_string(),
+        payload_type: "toys.ledger.v1.Record".to_string(),
+    }));
     samples.push(Box::new(policy::OutputOfAnotherEvent {
         named: Some(4),
         handed: 3,

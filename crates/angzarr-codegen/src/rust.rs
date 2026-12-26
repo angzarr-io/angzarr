@@ -117,6 +117,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     }
     items.extend(handler_context(!package.components.is_empty()));
     items.extend(window_reexports(package));
+    items.extend(reactor_reexports(package));
     for fact in &package.shared_facts {
         items.extend(crate::decided::shared_fact(fact));
     }
@@ -127,8 +128,8 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
                 refusals.push(refusal);
             }
         }
-        // A projector decides nothing: no command or event enum.
-        if component.kind == crate::model::ComponentKind::Projector {
+        // A projector or a reactor decides nothing: no command or event enum.
+        if component.kind != crate::model::ComponentKind::Aggregate {
             continue;
         }
         let commands: Vec<MessageDescriptor> = component
@@ -482,6 +483,23 @@ fn window_reexports(package: &Package) -> TokenStream {
         /// through: `window.resolve(events)`, the one way to the
         /// `Resolved` it returns.
         pub use #root::markup::{Resolved, Window};
+    }
+}
+
+/// What a reactor's functions read, and its verdict, re-exported where `package`
+/// has a reactor; nothing otherwise.
+fn reactor_reexports(package: &Package) -> TokenStream {
+    let reactor = crate::model::ComponentKind::Reactor;
+    if package.components.iter().all(|c| c.kind != reactor) {
+        return quote!();
+    }
+    let root = root();
+    quote! {
+        /// What a reactor's function reads besides the event or the refusal: what
+        /// a policy's reads, its key, the same each time it is handed the
+        /// same, and a reactor's answer before each act: `Verdict::Deliver` to
+        /// act, `Verdict::Skip` with what an act done already would have sent.
+        pub use #root::markup::{ReactorContext, Verdict};
     }
 }
 
@@ -912,8 +930,9 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
 /// marker its answers' `Outputs` carry, `Sends<C>` for each command or fact its
 /// `sends` lists, of any aggregate in `pool`, a fact that any may take and a
 /// delete among them; and, when a command it sends can
-/// be refused, `<Sender>Command`, exactly those that can, and `<Sender>Refusal`,
-/// exactly their refusals ([`refusal_choices`]). A type of another
+/// be refused, `<Sender>Command`, exactly those that can, `<Sender>Refusal`,
+/// exactly their refusals, and, of several, `<Sender>Compensation`
+/// ([`refusal_choices`]). A type of another
 /// package's layer is named at that layer's path in `paths`.
 pub(crate) fn sender_choices(
     sender: &crate::model::Component,
@@ -1014,7 +1033,9 @@ pub(crate) fn at_home_text(
 /// command `sender` sends can be refused: exactly the commands that can, and
 /// exactly the refusal messages they name, each once. `read` reads both from the
 /// refused answer. Matching either is exhaustive, so an arm missing
-/// from the callback does not compile.
+/// from the callback does not compile. Beside them, when `sender` may
+/// compensate with one of several facts, their choice,
+/// `<Sender>Compensation`.
 fn refusal_choices(
     sender: &crate::model::Component,
     home: Home,
@@ -1045,10 +1066,25 @@ fn refusal_choices(
     );
     let commands = typed_enum(&command, &commands, &command_doc);
     let refusal = returned_choice(&name, &command, &refusals, sender);
+    let compensation = match crate::scaffold::compensation_choice(sender, pool) {
+        Some(name) => {
+            let facts = crate::common::compensations(sender, pool)
+                .map(typed)
+                .collect::<Result<Vec<_>, _>>()?;
+            let doc = format!(
+                " What {} may compensate a refusal with: a fact of the aggregate it follows.",
+                sender.name
+            );
+            typed_enum(&format_ident!("{name}"), &facts, &doc)
+        }
+        None => quote!(),
+    };
     Ok(quote! {
         #commands
 
         #refusal
+
+        #compensation
     })
 }
 

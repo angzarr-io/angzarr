@@ -226,13 +226,15 @@ fn arm_is_set(w: &mut Generator, wanted: String, carrying: String) {
             assert_eq!(p.state, None);
         }
         Some(Kind::Reactor(r)) => {
-            let [aggregate, sends, state] = named.as_slice() else {
-                panic!("a row of three names, not {carrying}");
+            let (aggregate, sends, state) = match named.as_slice() {
+                [aggregate, sends] => (aggregate, sends, None),
+                [aggregate, sends, state] => (aggregate, sends, Some(state)),
+                _ => panic!("a row of two names or three, not {carrying}"),
             };
             assert_eq!(r.input_aggregates, std::slice::from_ref(aggregate));
             assert_eq!(r.sends, std::slice::from_ref(sends));
             assert!(r.idempotent);
-            assert_eq!(r.state.map(|s| s.type_name).as_ref(), Some(state));
+            assert_eq!(r.state.map(|s| s.type_name).as_ref(), state);
         }
         other => panic!("{other:?}"),
     }

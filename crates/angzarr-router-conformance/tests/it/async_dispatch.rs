@@ -237,7 +237,7 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
     let mut translated = pin!(PolicyService::handle_refusal(&policy, &req, Deadline::NONE));
     assert!(poll!(translated.as_mut()).is_pending());
     let fact = cpb::HandleRefusalResponse {
-        outputs: vec![angzarr_router::policy::fact(None, stock_unreserved())],
+        compensation: Some(stock_unreserved()),
         state: None,
     };
     translation.send(fact.clone()).unwrap();
@@ -286,9 +286,7 @@ async fn first_poll<F: Future>(future: F) -> F::Output {
 
 /// A policy whose one refusal callback answers StockUnreserved.
 fn translating() -> PolicyDispatch {
-    PolicyDispatch::new("p").on_refused(|_command, _refusal, _ctx| {
-        Ok(vec![angzarr_router::policy::fact(None, stock_unreserved())])
-    })
+    PolicyDispatch::new("p").on_refused(|_command, _refusal, _ctx| Ok(Some(stock_unreserved())))
 }
 
 // No behaviour change: each of the router's own components answers on the
@@ -345,12 +343,8 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
         translating.handle_refusal(&refusal)
     );
     assert_eq!(
-        translating.handle_refusal(&refusal).map(|t| t
-            .outputs
-            .into_iter()
-            .filter_map(|o| o.body)
-            .collect::<Vec<_>>()),
-        Ok(vec![cpb::output::Body::Fact(stock_unreserved())]),
+        translating.handle_refusal(&refusal).map(|t| t.compensation),
+        Ok(Some(stock_unreserved())),
         "the translation is answered"
     );
 

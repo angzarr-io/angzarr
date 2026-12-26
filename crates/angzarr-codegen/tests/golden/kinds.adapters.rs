@@ -771,9 +771,20 @@ pub mod adapters {
         fn refused(
             &self,
             refused: &Refused,
-        ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
+        ) -> ::core::result::Result<
+            ::core::option::Option<::angzarr_embedded::Any>,
+            Bug,
+        > {
             let (command, refusal) = LedgerAuditPolicyRefusal::read(refused)?;
-            crate::domain::LedgerAuditPolicy::refused(&self.0, command, refusal, refused)
+            let compensation = crate::domain::LedgerAuditPolicy::refused(
+                &self.0,
+                command,
+                refusal,
+                refused,
+            )?;
+            ::core::result::Result::Ok(
+                compensation.map(|fact| ::angzarr_embedded::markup::pack_message(&fact)),
+            )
         }
     }
     impl<I: crate::domain::LedgerAuditPolicy> ::angzarr_embedded::markup::Policy
@@ -783,13 +794,10 @@ pub mod adapters {
             &self,
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
-            ::std::vec::Vec<::angzarr_embedded::markup::Output>,
+            ::core::option::Option<::angzarr_embedded::Any>,
             ::angzarr_embedded::markup::Bug,
         > {
-            ::angzarr_embedded::markup::refusal_answer(
-                Self::refused(self, refused)
-                    .map_err(::angzarr_embedded::markup::Bug::from),
-            )
+            Self::refused(self, refused).map_err(::angzarr_embedded::markup::Bug::from)
         }
         fn on_event(
             &self,

@@ -318,6 +318,7 @@ impl Def {
                     .collect(),
                 idempotent: self.idempotent,
                 state: None,
+                shared_facts: Vec::new(),
             })),
         }
     }

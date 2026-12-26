@@ -22,7 +22,7 @@ impl WalletTablePolicy for DefaultWalletTablePolicy {
         _command: WalletTablePolicyCommand,
         _refusal: WalletTablePolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<WalletTablePolicySends>, Bug> {
+    ) -> Result<Option<RefundCaptured>, Bug> {
         todo!()
     }
 }

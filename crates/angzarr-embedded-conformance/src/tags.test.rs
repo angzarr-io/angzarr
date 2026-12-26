@@ -112,17 +112,16 @@ const UNBOUND_WIRE_VERSIONING: Tag = Tag {
 /// A component's admission (decision 14.156): its bounded inbox, shedding
 /// a call that finds it full (`ANGZARR_REASON_COMPONENT_BUSY`), its stop,
 /// serving what it accepted and refusing what comes after
-/// (`ANGZARR_REASON_COMPONENT_STOPPED`), a caller's deadline
-/// (`ANGZARR_REASON_DEADLINE_PASSED`), and a step whose write has begun
-/// completed though its caller is gone, are the local dispatcher's, slice
+/// (`ANGZARR_REASON_COMPONENT_STOPPED`) and a caller's deadline
+/// (`ANGZARR_REASON_DEADLINE_PASSED`), are the local dispatcher's, slice
 /// S2 of components on their own tasks (task gloomy-widget), which the
 /// components are served through from S4 and S5. Until then a call is its
 /// caller's own future, run in process: it has no inbox to fill, no stop
-/// to find and no deadline, and nothing completes a write its caller
-/// dropped. A call dropped before its write begins is bound (C-1124#2).
+/// to find and no deadline. A call dropped before its write begins is bound
+/// (C-1124#2).
 const UNBOUND_COMPONENT_TASKS: Tag = Tag {
     name: "unbound_component_tasks",
-    why: "the inbox, the stop and the caller's deadline are the local dispatcher's (slice S2 of components on their own tasks, gloomy-widget), which components are served through from S4 and S5: until then a call is its caller's own future, with no inbox, no stop, no deadline, and nothing to complete a begun write its caller dropped",
+    why: "the inbox, the stop and the caller's deadline are the local dispatcher's (slice S2 of components on their own tasks, gloomy-widget), which components are served through from S4 and S5: until then a call is its caller's own future, with no inbox, no stop and no deadline",
 };
 
 /// A runtime's own liveness and readiness (decision 14.164) asked of its
@@ -222,14 +221,6 @@ const PENDING_REMOTE_FEED: Tag = Tag {
     name: "pending_remote_feed",
     why:
         "piece K6 (gRPC's feed): no handler in another process is fed by a coordinator's stream yet",
-};
-
-/// A reactor's kept state, handed with its trigger and its verdict and
-/// replaced in the step's write by what it returns. A reactor that declares one
-/// is refused when it is registered.
-const PENDING_REACTOR_STATE: Tag = Tag {
-    name: "pending_reactor_state",
-    why: "piece K10 (reactor state): a reactor that declares a state is refused, for the kernel keeps none",
 };
 
 /// Events a broker could not be sent, kept and published in order when it
@@ -374,17 +365,12 @@ const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
-/// What a dead letter put back brings, where the spec says two things.
-const DIVERGENCE_PUT_BACK_ALONE: Tag = Tag {
-    name: "divergence_put_back_alone",
-    why: "its last line, in the specification pinned here, still has the order's next event handed over by the put-back; C-1159 and ruling 455 have a put-back give the failed event alone, and the later ones come with the stream's next event or a backfill, as the specification's own later revision says",
-};
-
-/// A call is its caller's future: dropped, whatever of it had not ended ends.
+/// A call is its caller's future: dropped, by the caller or by the server that
+/// keeps the caller's deadline, whatever of it had not ended ends.
 /// angzarr-store-sqlite rolls a write back whose `COMMIT` had not begun.
 const PENDING_BEGUN_WRITE: Tag = Tag {
     name: "pending_begun_write",
-    why: "not built: nothing completes the write of a call that its caller drops once the store was handed it; unless its COMMIT had begun, the store rolls it back, so nothing is persisted, and the resend is decided anew",
+    why: "not built: nothing completes the write of a call that is dropped once the store was handed it, by its caller or at the deadline that a served call is ended at (one in process has none); unless its COMMIT had begun, the store rolls it back, so nothing is persisted, and the resend is decided anew",
 };
 
 /// No time limit ends a call to an aggregate's business logic (rulings 492
@@ -396,9 +382,22 @@ const PENDING_TIME_LIMITS: Tag = Tag {
 
 /// A stream with more to hand goes behind every stream that already waits
 /// (angzarr-bus's `Lanes`), at a stop as before one.
-const DIVERGENCE_LONGEST_WAITING_FIRST: Tag = Tag {
-    name: "divergence_longest_waiting_first",
-    why: "its second event of order-1 is to be handled within the ten seconds of the stop, while events of many other orders wait: the bus gives the freed instance to the stream that has waited longest, so order-1's next event comes after theirs, and is cut off unless they are all handled in that time",
+const PENDING_LONGEST_WAITING_FIRST: Tag = Tag {
+    name: "pending_longest_waiting_first",
+    why: "the scenario is to be corrected in a later specification: its second event of order-1 is to be handled within the ten seconds of the stop, while events of many other orders wait: the bus gives the freed instance to the stream that has waited longest, so order-1's next event comes after theirs, and is cut off unless they are all handled in that time",
+};
+
+/// Several processes that take one aggregate's messages from a broker.
+const PENDING_COMMAND_BUS: Tag = Tag {
+    name: "pending_command_bus",
+    why:
+        "not built (task-nats.md): no command bus carries a message to a target in another process",
+};
+
+/// A command whose refusal was compensated, when its event is handled again.
+const PENDING_COMPENSATED_ONCE: Tag = Tag {
+    name: "pending_compensated_once",
+    why: "not built (ruling 518, task-compensation.md): the trigger's stream is not looked in for a compensation before a command is sent again, so a compensated command is sent again and decided afresh",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -416,6 +415,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1089#8", UNBOUND),
     // application.feature
     ("C-2100", UNBOUND_APPLICATION),
+    ("C-2101#4", PENDING_COMMAND_BUS),
+    ("C-2101#5", PENDING_COMMAND_BUS),
+    ("C-2300", PENDING_COMMAND_BUS),
+    ("C-2301", PENDING_COMMAND_BUS),
+    ("C-2302", PENDING_COMMAND_BUS),
+    ("C-2303", PENDING_COMMAND_BUS),
+    ("C-2304", PENDING_COMMAND_BUS),
     ("C-2103#2", PARKED),
     ("C-2103#3", PARKED),
     ("C-2103#4", PARKED),
@@ -465,7 +471,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
-    ("C-1125#1", UNBOUND_COMPONENT_TASKS),
+    ("C-1125#1", PENDING_BEGUN_WRITE),
     ("C-1125#2", PENDING_BEGUN_WRITE),
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
@@ -515,7 +521,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2260#2", PENDING_ARRIVAL_LOG),
     // handler_failure.feature
     ("C-2123", UNBOUND),
-    ("C-1456", PENDING_REACTOR_STATE),
+    ("C-1456", PENDING_ENTRIES),
     ("C-1519", PENDING_REMOTE_FEED),
     ("C-1485#1", UNBOUND),
     ("C-1485#2", UNBOUND),
@@ -565,9 +571,9 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_facts.feature
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
-    ("C-1726", DIVERGENCE_PUT_BACK_ALONE),
     // policy_refusal.feature
-    ("C-0979#3", PENDING_REACTOR_STATE),
+    ("C-2252", PENDING_COMPENSATED_ONCE),
+    ("C-2299", PENDING_COMPENSATED_ONCE),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1811", UNBOUND_STORE_KEEPING),
@@ -587,20 +593,35 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1709", UNBOUND),
     ("C-1291#1", UNBOUND),
     ("C-1291#2", UNBOUND),
-    ("C-1291#3", PENDING_REACTOR_STATE),
+    ("C-1291#3", UNBOUND),
     ("C-1291#4", UNBOUND),
-    ("C-1291#5", PENDING_REACTOR_STATE),
+    ("C-1291#5", PARKED),
     ("C-2262", UNBOUND),
-    ("C-1463", PENDING_REACTOR_STATE),
-    ("C-1410", PENDING_REACTOR_STATE),
-    ("C-1413", PENDING_REACTOR_STATE),
-    ("C-1441", PENDING_REACTOR_STATE),
-    ("C-1462", PENDING_REACTOR_STATE),
-    ("C-1411", PENDING_REACTOR_STATE),
+    ("C-1463", PARKED),
+    ("C-1410#1", PENDING_ENTRIES),
+    ("C-1410#2", PENDING_ENTRIES),
+    ("C-1410#3", PARKED),
+    ("C-1410#4", PARKED),
+    ("C-1410#5", PARKED),
+    ("C-1413#1", PENDING_ENTRIES),
+    ("C-1413#2", PARKED),
+    ("C-1413#3", PARKED),
+    ("C-1413#4", PARKED),
+    ("C-1413#5", PARKED),
+    ("C-1441", PARKED),
+    ("C-1462", PARKED),
+    ("C-1411#1", PENDING_ENTRIES),
+    ("C-1411#2", PARKED),
+    ("C-1411#3", PARKED),
     ("C-1700", PENDING_ENTRIES),
     ("C-2263", PENDING_ENTRIES),
     ("C-1711", PENDING_ENTRIES),
-    ("C-1439", PENDING_REACTOR_STATE),
+    ("C-1439#1", PENDING_ENTRIES),
+    ("C-1439#2", PENDING_ENTRIES),
+    ("C-1439#3", PARKED),
+    ("C-1439#4", PARKED),
+    ("C-1439#5", PARKED),
+    ("C-1439#6", PARKED),
     // readiness.feature
     ("C-1138#1", UNBOUND_READINESS_ADMIN),
     ("C-1138#2", UNBOUND_READINESS_ADMIN),
@@ -628,7 +649,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     // At once (#2) it is bound.
-    ("C-1504#1", DIVERGENCE_LONGEST_WAITING_FIRST),
+    ("C-1504#1", PENDING_LONGEST_WAITING_FIRST),
     ("C-1541#2", PARKED),
     ("C-1541#3", PARKED),
     ("C-1548#2", PENDING_END),
@@ -670,8 +691,14 @@ const TAGGED: &[(&str, Tag)] = &[
     // store_keeping.feature
     ("C-1800", UNBOUND_STORE_KEEPING),
     ("C-1801", UNBOUND_STORE_KEEPING),
-    ("C-1802", UNBOUND_STORE_KEEPING),
-    ("C-1803", UNBOUND_STORE_KEEPING),
+    ("C-1802#1", UNBOUND_STORE_KEEPING),
+    ("C-1802#2", UNBOUND_STORE_KEEPING),
+    ("C-1802#3", PARKED),
+    ("C-1803#1", UNBOUND_STORE_KEEPING),
+    ("C-1803#2", UNBOUND_STORE_KEEPING),
+    ("C-1803#3", UNBOUND_STORE_KEEPING),
+    ("C-1803#4", UNBOUND_STORE_KEEPING),
+    ("C-1803#5", PARKED),
     ("C-1520", UNBOUND),
     ("C-0569#2", PENDING_OLDER_SNAPSHOT),
     ("C-1804", UNBOUND_STORE_KEEPING),

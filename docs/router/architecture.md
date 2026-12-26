@@ -59,7 +59,8 @@ fully-qualified type name.
 - `PolicyDispatch`: its `sends`, reactions (`on_event`,
   each naming its event's aggregate; its input aggregates are those, decision
   14.118), answering `policy::command` and `policy::fact` outputs)
-  and the one refusal callback (`on_refused`).
+  and the one refusal callback (`on_refused`), answering its compensation,
+  one fact that names no target, or nothing.
 - `ProjectorDispatch<P>`: the aggregates it consumes (`for_aggregates`, each
   named; no wildcard, 14.53), event folds (`on_event`), and a finish
   step answering the projection payload (`finish`).

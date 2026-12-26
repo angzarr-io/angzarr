@@ -6,7 +6,6 @@
 //! event per input, the state returned with it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
@@ -273,8 +272,6 @@ pub(crate) struct Business {
     hangs: Mutex<Option<angzarr_embedded::v1::Uuid>>,
     /// The root whose messages do not reach it, and how that fails.
     away: Mutex<Option<(angzarr_embedded::v1::Uuid, CodedError)>>,
-    /// Whether it decodes the snapshot that it is handed.
-    decodes: AtomicBool,
 }
 
 impl Business {
@@ -304,26 +301,7 @@ impl Business {
             rules: Mutex::default(),
             hangs: Mutex::default(),
             away: Mutex::default(),
-            decodes: Default::default(),
         }
-    }
-
-    /// It decodes each snapshot that it is handed from now on, and answers one
-    /// that is not a state of its own as the router does.
-    pub(crate) fn decodes_its_state(&self) {
-        self.decodes.store(true, Ordering::Relaxed);
-    }
-
-    /// How it fails on the snapshot of `delivered`, if it is no state of its
-    /// own: a count of eight bytes.
-    fn undecodable(&self, delivered: &Delivered) -> Option<CodedError> {
-        let snapshot = delivered.history()?.snapshot.as_ref();
-        let state = snapshot.filter(|_| self.decodes.load(Ordering::Relaxed))?;
-        let state = state.state.as_ref()?;
-        let undecodable = <[u8; 8]>::try_from(&state.value[..]).err()?;
-        let kind = angzarr_embedded::angzarr_router::error::PayloadKind::Snapshot;
-        let (url, named, why) = (&state.type_url, &self.state_type, undecodable.to_string());
-        Some(CodedError::undecodable(kind, url, named, &why))
     }
 
     /// Inputs refused as `rule` says.
@@ -738,9 +716,6 @@ impl Process {
         };
         if let Some(away) = business.turned_away(&delivered) {
             return Err(away.into());
-        }
-        if let Some(undecodable) = business.undecodable(&delivered) {
-            return Err(undecodable.into());
         }
         let answer = business.answer(n);
         assert!(!answer.crashes, "business code crashes here");

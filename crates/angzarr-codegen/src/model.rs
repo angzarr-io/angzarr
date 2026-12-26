@@ -132,8 +132,8 @@ pub(crate) struct Component {
     /// and refusals.
     pub marker: MessageDescriptor,
     /// What its Keeps names: the message an aggregate's events fold into and
-    /// that it is snapshotted as (decision 14.170), or a projector's or a
-    /// reactor's entry; of any package. `None` for one that declares none.
+    /// that it is snapshotted as (decision 14.170), or a projector's
+    /// entry; of any package. `None` for one that declares none.
     pub state: Option<MessageDescriptor>,
     pub kind: ComponentKind,
     /// What the generated names stand on: its interface (the domain layer's
@@ -199,7 +199,7 @@ impl Component {
     /// Its interface's handlers, each by its method's name, with the message it
     /// takes: one per input of an aggregate and a fold (`apply_<event>`) per
     /// event; one per event a handler follows, and one for a delete and for an
-    /// end.
+    /// end, each beside its verdict's where a reactor has one.
     fn handlers(&self) -> Vec<(String, String)> {
         let handled =
             |m: &MessageDescriptor| (crate::scaffold::method(m.name()), m.full_name().to_string());
@@ -212,19 +212,24 @@ impl Component {
                 .chain(folds)
                 .collect();
         }
+        let judged = self.kind == ComponentKind::Reactor && !self.idempotent;
         (self.events.iter().map(handled))
             .chain(ENDS.map(|(event, method)| (method.to_string(), event.to_string())))
+            .flat_map(|(act, message)| {
+                let verdict = judged.then(|| (crate::scaffold::verdict_of(&act), message.clone()));
+                verdict.into_iter().chain([(act, message)])
+            })
             .collect()
     }
 
-    /// A component an application of `components` runs: a policy each of
+    /// A component an application of `components` runs: a policy or a reactor each of
     /// whose events an aggregate of them emits, and each of whose `sends` an
     /// aggregate of them takes, but for a delete and a fact that any may take
     /// (its adapter names each source), and any other.
     pub fn is_connected(&self, components: &[Component]) -> bool {
         let owned = |aggregate: &String| owner(components, aggregate).is_some();
         match self.kind {
-            ComponentKind::Policy => {
+            ComponentKind::Policy | ComponentKind::Reactor => {
                 let sent = crate::common::sent(self, components).count();
                 let unaddressed = self.shared.len() + usize::from(self.deletes());
                 self.elsewhere.is_empty()
@@ -370,20 +375,24 @@ fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError> {
 
 /// The markup domain layer's packages by name: every type the state, inputs,
 /// events and refusals of each aggregate, the facts of `files` that any
-/// aggregate may take, reach, and the events each projector projects but those
-/// of another package that an aggregate of the descriptor set emits, each in
+/// aggregate may take, reach, and the events each projector or reactor follows
+/// but those of another package that an aggregate of the descriptor set emits, each in
 /// its own package's layer (a package of types alone has one). A policy holds
-/// no domain type, a projector none of another package's events an aggregate
+/// no domain type, a projector or a reactor none of another package's events an aggregate
 /// emits, and an aggregate none of another package's fact it takes: those are
 /// generated with the files that declare them, here or, for a reference, in
-/// their own generation. A projector's event of its own package is its
+/// their own generation. A projector's or a reactor's event of its own package is its
 /// layer's, as that package's one layer holds every type of it.
 pub(crate) fn build_markup(
     descriptor_set: &[u8],
     files: &[&str],
 ) -> Result<BTreeMap<String, Package>, CodegenError> {
-    let components = (components(descriptor_set, files)?.into_iter())
-        .filter(|c| [ComponentKind::Aggregate, ComponentKind::Projector].contains(&c.kind))
+    let components = components(descriptor_set, files)?;
+    let generated: Vec<bool> = (components.iter())
+        .map(|c| c.kind != ComponentKind::Policy && c.is_connected(&components))
+        .collect();
+    let components = (components.into_iter().zip(generated))
+        .filter_map(|(component, generated)| generated.then_some(component))
         .collect();
     let pool = pool_components(descriptor_set)?;
     let emitted = |event: &MessageDescriptor| {

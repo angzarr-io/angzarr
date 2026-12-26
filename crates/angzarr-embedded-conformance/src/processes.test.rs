@@ -6,11 +6,11 @@
 //! ([`Reached`]). All of them run in this one program: what crosses a
 //! connection is all that they share.
 
-use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_coordinator::{Allowlist, Arrival, BodyKind};
-use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
+use angzarr_coordinator_grpc::{Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
     DeleteStreamResponse, EndStreamRequest, EndStreamResponse, HandleSyncRequest,
@@ -25,7 +25,7 @@ use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{edge, reads, serve, ServedApp};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use hyper_util::rt::TokioIo;
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::transport::{Channel, Endpoint, Uri};
 
@@ -45,9 +45,10 @@ pub(crate) enum OpenedBy {
 /// Another process, which holds one stream, and the connection to it.
 pub(crate) struct Process {
     pub(crate) world: Box<Coordinator>,
-    served: Running,
-    /// Where the connection was accepted: one more would wait there.
-    accepting: TcpListener,
+    /// It serves for as long as this is held.
+    _served: Running,
+    /// How often its connection was asked for: again, once it is lost.
+    asked: Arc<AtomicUsize>,
     /// What reaches it.
     client: RemoteCoordinator<Channel>,
     root: Uuid,
@@ -61,24 +62,22 @@ pub(crate) struct Reached {
     by: Arc<Vec<(Uuid, RemoteCoordinator<Channel>)>>,
 }
 
-/// A connection within this machine: the end of who connected, that of who
-/// accepted, and where it was accepted.
-async fn connected() -> (TcpStream, TcpStream, TcpListener) {
-    let accepting = TcpListener::bind("127.0.0.1:0").expect("a free port");
-    accepting.set_nonblocking(true).expect("set");
-    let at: SocketAddr = accepting.local_addr().expect("an address");
-    let listener = accepting.try_clone().expect("the same listener");
-    let listener = tokio::net::TcpListener::from_std(listener).expect("in a runtime");
+/// A connection within this machine: the end of who connected, and that of who
+/// accepted, where nothing listens any more.
+async fn connected() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let at = listener.local_addr().expect("an address");
     let (opened, accepted) = tokio::join!(TcpStream::connect(at), listener.accept());
     let (accepted, _) = accepted.expect("accepted");
-    (opened.expect("connected"), accepted, accepting)
+    (opened.expect("connected"), accepted)
 }
 
-/// The channel over `end` and no other connection: one that is lost is not
-/// opened again.
-async fn channel_over(end: TcpStream) -> Channel {
+/// The channel over `end` and no other connection, counting on `asked` how
+/// often it asks for one: one that is lost is not opened again.
+async fn channel_over(end: TcpStream, asked: Arc<AtomicUsize>) -> Channel {
     let end = Mutex::new(Some(end));
     let once = tower::service_fn(move |_: Uri| {
+        asked.fetch_add(1, Ordering::SeqCst);
         let end = locked(&end).take();
         let lost = || std::io::Error::from(std::io::ErrorKind::NotConnected);
         std::future::ready(end.map(TokioIo::new).ok_or_else(lost))
@@ -108,35 +107,31 @@ impl Process {
             business.declare_fact(fact);
             allowed = allowed.send(BodyKind::Fact, business.type_url(fact));
         }
-        let (connecting, accepted, accepting) = w.hosted().block_outside(connected());
+        let (connecting, accepted) = w.hosted().block_outside(connected());
         let (ours, theirs) = match opened {
             OpenedBy::This => (connecting, accepted),
             OpenedBy::Other => (accepted, connecting),
         };
         let served = world.served_over(theirs, allowed);
-        let channel = w.hosted().block_outside(channel_over(ours));
+        let asked = Arc::<AtomicUsize>::default();
+        let channel = channel_over(ours, Arc::clone(&asked));
+        let channel = w.hosted().block_outside(channel);
         let client = CommandHandlerCoordinatorServiceClient::new(channel);
         let time = Arc::clone(&w.hosted().clock);
         Process {
             world,
-            served,
-            accepting,
+            _served: served,
+            asked,
             client: RemoteCoordinator::new(&stream.aggregate, client, time),
             root: stream.root.clone().expect("a rooted stream"),
         }
     }
 
-    /// It was reached over the one connection it has, and it listens nowhere:
-    /// nothing else connected to where that one was accepted.
+    /// It was reached over the one connection that the platform supplied, and
+    /// neither side lost that and asked for another: the only way to one is to
+    /// ask the platform, as neither knows an address of the other's.
     pub(crate) fn has_one_connection(&self) {
-        let another = self.accepting.accept();
-        let none = another.expect_err("no other connection");
-        assert_eq!(none.kind(), std::io::ErrorKind::WouldBlock);
-        let listens = self.served.bound().endpoints();
-        let handed = BoundEndpoint::Incoming {
-            arrival: Arrival::Loopback,
-        };
-        assert_eq!(listens, [handed]);
+        assert_eq!(self.asked.load(Ordering::SeqCst), 1);
     }
 }
 

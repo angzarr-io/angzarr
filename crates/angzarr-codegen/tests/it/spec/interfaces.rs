@@ -7,6 +7,7 @@
 use cucumber::{given, then, when};
 
 use crate::spec::declarations::quoted;
+use crate::spec::protos::{full, package_of};
 use crate::spec::world::Generator;
 
 /// Tokens as text without spacing.
@@ -228,29 +229,32 @@ fn came_back_choice(w: &mut Generator, choices: String) {
     assert_eq!(variants(&domain(w), &choice), wanted);
 }
 
-/// The callback of the policy declared last returns the reaction's
-/// `Outputs`, of exactly what its sends lists, or a `Bug`: nothing says
-/// "not mine".
-#[then(
-    "the callback answers a list of a choice of exactly its sends types, or a Bug, and cannot decline"
-)]
-fn callback_answers(w: &mut Generator) {
-    let policy = w.last();
-    let mut sends = w.component_named(&policy).sends.clone();
-    sends.sort();
-    let sends: Vec<String> = sends.iter().map(|s| short(s).to_string()).collect();
-    callback_returns(w, &sends);
-}
-
-#[then(regex = r#"^its refusal callback returns a list of a choice of exactly (.+)$"#)]
-fn callback_returns_exactly(w: &mut Generator, choice: String) {
-    callback_returns(w, &sendable(&choice));
-}
-
-fn callback_returns(w: &mut Generator, wanted: &[String]) {
-    let policy = w.last();
-    let callback = callbacks(w, &policy).remove(0);
-    returns_exactly(w, &policy, &callback.sig, wanted);
+/// The callback of the handler declared last returns its compensation, by
+/// value: the one fact, which names no target, or nothing; or a `Bug`:
+/// nothing says "not mine".
+#[then(regex = r#"^the callback answers (.+), or a Bug, and cannot decline$"#)]
+#[then(regex = r#"^its refusal callback returns (.+), or a Bug, and names no target$"#)]
+fn callback_answers(w: &mut Generator, compensation: String) {
+    let handler = w.last();
+    let callback = callbacks(w, &handler).remove(0);
+    let returned = text(&callback.sig.output);
+    // A reactor's answers a future of the same.
+    let answered = (returned.strip_prefix("->implstd::future::Future<Output="))
+        .and_then(|future| future.strip_suffix(">+Send"))
+        .or(returned.strip_prefix("->"));
+    let wanted = match quoted(&compensation).as_slice() {
+        [] => "Result<(),Bug>".to_string(),
+        [fact] => {
+            // Named at its package's layer, which is not the interface's.
+            let layer = package_of(&full(fact)).replace('.', "_");
+            format!(
+                "Result<Option<crate::domain::{layer}::{}>,Bug>",
+                short(fact)
+            )
+        }
+        several => panic!("one fact or nothing, not {several:?}"),
+    };
+    assert_eq!(answered, Some(wanted.as_str()), "{returned}");
 }
 
 /// `sig`, a method of `policy`'s interface, returns the policy's `Outputs`,
@@ -567,6 +571,12 @@ fn component_written(w: &mut Generator, component: String) {
             policy.follows = vec!["order.OrderPlaced".to_string()];
             policy.sends = vec![sent];
         }
+        "reactor" => {
+            w.aggregate("OrderAggregate", "order");
+            let reactor = w.component(&named[0], "REACTOR", "shipping");
+            reactor.follows = vec!["order.OrderPlaced".to_string()];
+            reactor.idempotent = component.ends_with(" is declared idempotent");
+        }
         other => panic!("no Rust is generated for a {other}"),
     }
 }
@@ -582,6 +592,7 @@ fn author_builds(w: &mut Generator) {
 fn method_of(missing: &str) -> String {
     match missing {
         "a refused command" => "refused".to_string(),
+        "whether its act was already done" => "order_placed_verdict".to_string(),
         fold if fold.starts_with("bringing its state up to date by ") => {
             format!(
                 "apply_{}",
@@ -606,9 +617,16 @@ fn build_fails(w: &mut Generator, missing: String) {
     assert!(found.default.is_none(), "{wanted} is not required");
 }
 
-/// The policy of C-2142 is asked for no refusal callback.
+/// The handler of C-2142, a policy or a reactor, is asked for no refusal
+/// callback, and for no verdict.
 #[then("it builds")]
 fn it_builds(w: &mut Generator) {
-    let policy = w.last();
-    assert!(callbacks(w, &policy).is_empty());
+    let handler = w.last();
+    assert!(callbacks(w, &handler).is_empty());
+    let marker = w.named(&handler);
+    let interface = interface(&domain(w), short(&marker));
+    let verdicts = (trait_methods(&interface).into_iter())
+        .map(|method| method.sig.ident.to_string())
+        .filter(|name| name.ends_with("_verdict"));
+    assert_eq!(verdicts.collect::<Vec<_>>(), Vec::<String>::new());
 }
