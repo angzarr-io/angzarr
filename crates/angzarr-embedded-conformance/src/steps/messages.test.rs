@@ -131,6 +131,44 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-1719
+    when(
+        r"^a client sends (an? \w+ (?:command|fact)) without an id(?:, its type marking no parts of one)?$",
+        |w, c| {
+            Box::pin(async move {
+                let cover = w.order();
+                let mut message = message(w, &format!("a client's {}", c.text(0)), &cover, None);
+                without_an_id(&mut message);
+                sends(w, message).await;
+            })
+        },
+    ),
+    then(
+        r"^the call fails INVALID_ARGUMENT, naming the id, which tells it not to send the same again$",
+        |w, _| {
+            let answer = w.answer();
+            assert_eq!(
+                answer.status(),
+                Some(status("INVALID_ARGUMENT")),
+                "{answer:?}"
+            );
+            let reason = answer.reason().expect("a reason");
+            let id = match w.said.message {
+                Some(Input::Command(_)) => "no-command-id",
+                _ => "empty-external-id",
+            };
+            assert!(reason.ends_with(id), "{answer:?}");
+            done()
+        },
+    ),
+    then(
+        r#"^business logic is not asked, and nothing is recorded on order "[\w-]+"$"#,
+        |w, _| {
+            assert_eq!(asked(w), 0, "business logic is not asked");
+            nothing_recorded(w);
+            done()
+        },
+    ),
     given(
         r"^(\w+)'s type (?:is declared|declares) (\w+|no conflict mode)$",
         |w, c| {
@@ -1085,6 +1123,17 @@ fn command_page_of(message: &mut Input) -> Option<&mut angzarr_embedded::v1::Com
     match message {
         Input::Command(book) => book.page.as_mut(),
         Input::Fact(_) => None,
+    }
+}
+
+/// `message` with nothing that says which one it is.
+pub(crate) fn without_an_id(message: &mut Input) {
+    match message {
+        Input::Command(book) => book.page.as_mut().expect("a page").command_id = None,
+        Input::Fact(book) => {
+            let page = book.page.as_mut().expect("a page");
+            page.provenance = Some(fact_page::Provenance::External(Default::default()));
+        }
     }
 }
 

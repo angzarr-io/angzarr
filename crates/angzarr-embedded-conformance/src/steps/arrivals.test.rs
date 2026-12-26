@@ -12,7 +12,7 @@ use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::built_here::BuiltHere;
 use crate::tests::business::{rejection, Race, Refusal};
-use crate::tests::messages::{message, sends};
+use crate::tests::messages::{message, sends, without_an_id};
 use crate::tests::policy::internal;
 use crate::tests::world::{package, Coordinator};
 
@@ -110,6 +110,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
+    when(
+        r#"^a client sends an AddItem command for order "([\w-]+)", without an id$"#,
+        |w, c| {
+            Box::pin(async move {
+                let cover = w.cover("order", c.text(0));
+                w.speak_of_stream(cover.clone());
+                let mut message = message(w, "a client's AddItem command", &cover, None);
+                without_an_id(&mut message);
+                sends(w, message).await;
+            })
+        },
+    ),
     then(r"^the client is answered INVALID_ARGUMENT$", |w, _| {
         assert_eq!(w.answer().status(), Some(status("INVALID_ARGUMENT")));
         done()
@@ -117,15 +129,25 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^exactly one log line gives that error, and (<what could be read>)$",
         |w, c| {
-            // The runner fills in no name of more than one word.
-            assert_eq!(w.resolve(c.text(0)), "that it is a command, and its id");
-            let lines = naming(w, &sent(w));
+            let answer = w.answer();
+            let mut lines = w.logged.of(log::COMMAND);
+            lines.retain(|line| line.field(log::REASON) == answer.reason());
             let [line] = &lines[..] else {
                 panic!("one line: {lines:?}");
             };
-            assert_eq!(line.target, log::COMMAND);
-            assert_eq!(line.field(log::REASON), w.answer().reason());
-            assert_eq!(line.field(log::STREAM), None);
+            // The runner fills in no name of more than one word.
+            match w.resolve(c.text(0)).as_str() {
+                "that it is a command, and its id" => {
+                    assert_eq!(line.field(log::COMMAND_ID), Some(&*sent(w)));
+                    assert_eq!(line.field(log::STREAM), None);
+                }
+                r#"that it is a command, and order "order-1""# => {
+                    let stream = crate::tests::streams::text(&w.order());
+                    assert_eq!(line.field(log::STREAM), Some(&*stream));
+                    assert_eq!(line.field(log::COMMAND_ID), None);
+                }
+                other => panic!("not said here: {other}"),
+            }
             done()
         },
     ),

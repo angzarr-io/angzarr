@@ -206,6 +206,17 @@ fn a_malformed_page_is_refused() {
     ]);
 }
 
+/// Why (C-1719): only the sender knows whether a second command is meant as a
+/// second one. Given an id by the kernel, one that is sent again after an answer
+/// that was lost would be decided twice.
+#[test]
+fn a_command_without_an_id_is_refused() {
+    let page = |id: Option<Uuid>| edit(ok(), &|b| b.page_mut().command_id = id.clone());
+    let refused = check(page(None), registry().catalog()).expect_err("it has none");
+    assert_eq!(refused.code(), "angzarr-embedded-malformed-no-command-id");
+    assert!(check(page(Some(command_id(1))), registry().catalog()).is_ok());
+}
+
 /// An external fact is identified by its external id: it is named, and a
 /// sent fact id is its derivation (identity-and-streams.md §6.4).
 #[test]

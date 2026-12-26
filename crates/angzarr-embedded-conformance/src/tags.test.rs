@@ -255,7 +255,7 @@ const PENDING_FROM_TIME: Tag = Tag {
 /// from the fields its type marks as its parts.
 const PENDING_MESSAGE_IDS: Tag = Tag {
     name: "pending_message_ids",
-    why: "a client's command with no id is given one, not refused, and a fact with none is not known by the fields its type marks",
+    why: "a fact with no id is not known by the fields that its type marks as the parts of one",
 };
 
 /// What becomes of a handler that goes on failing: its letter's event put back
@@ -430,7 +430,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
-    ("C-1719", PENDING_MESSAGE_IDS),
+    ("C-1719#3", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
     ("C-1721", PENDING_MESSAGE_IDS),
     ("C-0155#5", UNBOUND),
@@ -473,7 +473,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2280#3", PENDING_END),
     ("C-2281#1", PENDING_END),
     ("C-1600#9", PARKED),
-    ("C-2260#1", PENDING_MESSAGE_IDS),
     // handler_failure.feature
     ("C-2123#6", PARKED),
     ("C-2123#7", PARKED),
