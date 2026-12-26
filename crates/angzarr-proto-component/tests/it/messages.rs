@@ -172,9 +172,9 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
 
 /// Decisions 14.140 and 14.151: HandleRefusal is handed core's
 /// RefusedCommand, the trigger, the command and its refusal, and answers its
-/// outputs with the state a reactor keeps.
+/// compensation, one fact, with the state a reactor keeps.
 #[test]
-fn handle_refusal_takes_a_refusal_and_answers_outputs_and_state() {
+fn handle_refusal_takes_a_refusal_and_answers_a_compensation_and_state() {
     let refused = RefusedCommand {
         trigger: Some(events()),
         command: Some(command()),
@@ -183,11 +183,7 @@ fn handle_refusal_takes_a_refusal_and_answers_outputs_and_state() {
     round_trip(&refused);
     assert_eq!(tags(&refused), [ld(1), ld(2), ld(3)]);
     let answer = HandleRefusalResponse {
-        outputs: vec![Output {
-            body: Some(output::Body::Fact(any("/player.v1.MoveRefused"))),
-            cause: Some(Sequence::at(3)),
-            ..Output::default()
-        }],
+        compensation: Some(any("/player.v1.MoveRefused")),
         state: Some(any("/player.v1.Kept")),
     };
     round_trip(&answer);

@@ -262,6 +262,7 @@ impl Seating {
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: vec!["table".to_string()],
                 sends: vec![SIT_DOWN.to_string()],
+                shared_facts: Vec::new(),
             })),
         }
     }

@@ -257,17 +257,6 @@ pub fn fq<M: prost::Name>() -> String {
 }
 
 /// A stream's cover: `aggregate`, `edition` (None for main), root `root`.
-/// The facts of a policy's HandleRefusal answer, its outputs' fact arms in
-/// order (decision 14.140).
-pub fn facts_of(answer: cpb::HandleRefusalResponse) -> Vec<Any> {
-    (answer.outputs.into_iter())
-        .filter_map(|output| match output.body {
-            Some(cpb::output::Body::Fact(fact)) => Some(fact),
-            _ => None,
-        })
-        .collect()
-}
-
 pub fn stream(aggregate: &str, edition: Option<&str>, root: u8) -> pb::Cover {
     pb::Cover {
         aggregate: aggregate.to_string(),

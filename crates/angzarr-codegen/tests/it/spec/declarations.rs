@@ -239,7 +239,9 @@ fn sent(sends: &str) -> Vec<String> {
 
 /// The component declared last sends what `sends` lists (and, said `only`,
 /// nothing else: the step adds only it).
-#[given(regex = r#"^its sends lists ("[^"]+"(?: only| and a delete| and the delete "[^"]+")?)$"#)]
+#[given(
+    regex = r#"^its sends lists ("[^"]+"(?: only| and a delete| and the delete "[^"]+"| and "[^"]+")?)$"#
+)]
 fn its_sends(w: &mut Generator, sends: String) {
     let name = w.last();
     w.component_named(&name).sends.extend(sent(&sends));
@@ -280,10 +282,9 @@ fn component_following(w: &mut Generator, kind: String, name: String, event: Str
     let component = w.component(&name, &kind.to_uppercase(), "shipping");
     component.follows = vec![full(&event)];
     component.idempotent = says.contains("declared idempotent");
-    if let [sends, state] = quoted(&says).as_slice() {
-        component.sends = vec![full(sends)];
-        component.keeps = vec![full(state)];
-    }
+    let named = quoted(&says);
+    component.sends = (named.first().map(|sends| full(sends)).into_iter()).collect();
+    component.keeps = (named.get(1).map(|state| full(state)).into_iter()).collect();
 }
 
 // ---- events that commute
@@ -344,9 +345,9 @@ fn nested_field(w: &mut Generator, message: String, field: String, nested: Strin
 
 /// The rows of C-2286: a declaration by its marker's full name, with a part
 /// it cannot have, or one that names what it does not take.
-#[given(regex = r#"^a policy "([^"]+)" that has a Keeps$"#)]
-fn policy_keeping(w: &mut Generator, policy: String) {
-    w.declare(&policy, &policy, "POLICY").keeps = vec!["order.OrderRow".to_string()];
+#[given(regex = r#"^a (policy|reactor) "([^"]+)" that has a Keeps$"#)]
+fn keeping(w: &mut Generator, kind: String, name: String) {
+    w.declare(&name, &name, &kind.to_uppercase()).keeps = vec!["order.OrderRow".to_string()];
 }
 
 #[given(regex = r#"^an aggregate "([^"]+)" whose Takes names the event "([^"]+)"$"#)]

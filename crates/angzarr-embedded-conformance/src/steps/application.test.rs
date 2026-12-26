@@ -38,7 +38,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^another process holds "([\w-]+)" "([\w-]+)", and the platform supplies a connection to it that (this process opened|the other process opened, which itself listens on no address)$"#,
+        r#"^another process holds "([\w-]+)" "([\w-]+)", and the platform supplies a way to it that (this process opened|the other process opened, which itself listens on no address)$"#,
         |w, c| {
             let opened = match c.text(2).starts_with("this") {
                 true => OpenedBy::This,

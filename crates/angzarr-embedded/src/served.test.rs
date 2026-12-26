@@ -248,14 +248,8 @@ impl crate::Policy for Answering {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
-    fn on_refused(
-        &self,
-        refused: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
-        Ok(vec![crate::angzarr_router::policy::fact(
-            Some(refused.source_root()),
-            crate::toys::AccountFact::PaymentReceived(0).to_any(),
-        )])
+    fn on_refused(&self, _: &crate::Refused) -> Result<Option<crate::Any>, crate::markup::Bug> {
+        Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any()))
     }
 }
 
@@ -513,16 +507,13 @@ impl crate::Policy for Echoing {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
+    ) -> Result<Option<crate::Any>, crate::markup::Bug> {
         if refused.trigger().stream.is_none() || refused.meta().recorded_at.is_none() {
             return Err(crate::markup::IntoBug::into_bug(
                 crate::markup::Report::new("toy-echoing-no-trigger"),
             ));
         }
-        Ok(vec![crate::angzarr_router::policy::fact(
-            Some(refused.source_root()),
-            crate::toys::AccountFact::PaymentReceived(0).to_any(),
-        )])
+        Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any()))
     }
 }
 
@@ -564,10 +555,7 @@ impl crate::Policy for Unanswering {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
-    fn on_refused(
-        &self,
-        _: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
+    fn on_refused(&self, _: &crate::Refused) -> Result<Option<crate::Any>, crate::markup::Bug> {
         Err(crate::markup::IntoBug::into_bug(
             crate::markup::Report::new("toy-unanswering-broken"),
         ))
@@ -777,74 +765,6 @@ async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer()
     let served = crate::toys::serving(crate::toys::TwoLedgers);
     let page = account_page(store.inner(), 0);
     // The first output fails before writing; the second's write fails.
-    store.fail([Fault::Unavailable]);
-    let stepped = stepped(&store, &kernel, &served, &page).await;
-    assert!(store_away(&stepped), "the store's: {:?}", stepped.err());
-    for n in [0, 1] {
-        let ledger = crate::toys::two_ledgers(n);
-        assert_eq!(pages(store.inner(), &ledger), [], "nothing on ledger {n}");
-    }
-}
-
-/// Account events to account 2, never opened, as a deposit it refuses;
-/// each refusal answered by a `Record` to each of
-/// [`crate::toys::TwoLedgers`]' ledgers: a refused command replaced by
-/// several outputs.
-struct Rerouting;
-
-impl crate::Policy for Rerouting {
-    type Sources = Account;
-    fn on_event(
-        &self,
-        _: &crate::markup::Received<'_>,
-        _: &crate::markup::PolicyContext,
-    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
-        let deposit = AccountCmd::Deposit(1);
-        let commands =
-            crate::markup::Commands::<Account>::none().send(crate::toys::root(2), &deposit);
-        Ok(Some(commands.into_outputs()))
-    }
-
-    fn on_refused(
-        &self,
-        _: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
-        let record = crate::toys::ledger::Record {
-            source_sequence: 0,
-            cents: 0,
-        };
-        let to = |n| {
-            let root = Some(crate::toys::two_ledgers_root(n));
-            crate::angzarr_router::policy::command(root, crate::pack(&record))
-        };
-        Ok(vec![to(0), to(1)])
-    }
-}
-
-impl crate::toys::DeclaredPolicy for Rerouting {
-    const NAME: &'static str = "rerouting";
-    const SENDS: &'static [crate::markup::TypeName] = &[
-        crate::markup::TypeName::of::<crate::toys::account::cmd::Deposit>(),
-        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
-    ];
-}
-
-/// Of the outputs replacing a served policy's refused command, a store
-/// failure is the step's answer whatever failed before it (owner's ruling
-/// "store wins everywhere", 2026-12-12): here the first replacement
-/// fails on its own (its ledger down, retries off) and the second's
-/// write meets the store's failure. Guards the store's failure lost behind
-/// the first replacement's.
-#[tokio::test]
-async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answer() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    opened(store.inner(), &Arc::new(registry()), 1, 5);
-    let down_once = Arc::new(crate::toys::ledger_failing_first(unavailable));
-    let kernel = kernel(&down_once);
-    let served = crate::toys::serving(Rerouting);
-    let page = account_page(store.inner(), 0);
-    // The first replacement fails before writing; the second's write fails.
     store.fail([Fault::Unavailable]);
     let stepped = stepped(&store, &kernel, &served, &page).await;
     assert!(store_away(&stepped), "the store's: {:?}", stepped.err());

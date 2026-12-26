@@ -25,13 +25,11 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_coordinator::{Exposure, Reach};
-use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::Backoff;
-use angzarr_embedded::{Answer, Input, OnRetryable, Sampled, Spawn, StoreError, Time, Timestamp};
+use angzarr_embedded::{Answer, Input, OnRetryable, Sampled, Spawn, Time, Timestamp};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -49,7 +47,7 @@ use crate::tests::world::Coordinator;
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
     "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1475#1", "C-1504", "C-1541#1", "C-2101",
-    "C-2102", "C-2103#1", "C-2104", "C-2251", "C-2252",
+    "C-2102", "C-2103#1", "C-2104", "C-2251",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -217,26 +215,6 @@ impl Hosted {
     pub(crate) fn halt(&mut self) {
         self.settles = false;
         self.running().halted.store(true, Ordering::SeqCst);
-    }
-
-    /// Whether the App is ([`Hosted::halt`]).
-    pub(crate) fn halted(&self) -> bool {
-        self.running().halted.load(Ordering::SeqCst)
-    }
-
-    /// The App is stopped so at the `nth` write from now, which does not land:
-    /// the task that makes it goes on until it next waits, so the store refuses
-    /// that write, and each one after it.
-    pub(crate) fn halts_before_write(&mut self, nth: u32) {
-        self.settles = false;
-        let running = self.running();
-        let halted = Arc::clone(&running.halted);
-        let store = Arc::clone(&running.store);
-        let halts = move |_: &SqliteStore| {
-            halted.store(true, Ordering::SeqCst);
-            store.refuse_writes(Some(StoreError::unwritable(Cause::new("x-ended", []))));
-        };
-        running.store.before_nth(At::Write, nth, halts);
     }
 
     /// The App asked to stop, `within` of the clock: its stop under way, to be

@@ -40,6 +40,7 @@ impl Described for Registry {
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: table.input_aggregates().to_vec(),
                 sends: table.sends().to_vec(),
+                shared_facts: Vec::new(),
             })),
         };
         self.described_policy(descriptor, table)

@@ -19,7 +19,8 @@
 //!   (BUS-ORDER-003): nobody will take it, and its event is handled all the
 //!   same, so it is told at error under [`COMMAND`], naming the stream, the
 //!   command's type, its id and the reason. A fact to such a stream is only
-//!   logged, under [`FACT`].
+//!   logged, under [`FACT`], but for a refusal's compensation, told at error
+//!   there too: what it was to undo stands (policies.md §4).
 //!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
@@ -309,6 +310,19 @@ pub(crate) fn fact_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
         fact_id = %fact.command_id(),
         reason = %failure.code(),
         "a fact not recorded",
+    );
+}
+
+/// `fact`, a refusal's compensation, that nobody will record: the stream of the
+/// event that caused the refused command is, for `failure`, over.
+pub(crate) fn compensation_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
+    tracing::error!(
+        target: FACT,
+        stream = %cover_text(fact.cover()),
+        fact_type = %type_name(&fact.payload().type_url),
+        fact_id = %fact.command_id(),
+        reason = %failure.code(),
+        "a compensation to a stream that is over",
     );
 }
 

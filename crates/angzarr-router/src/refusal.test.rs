@@ -1,10 +1,8 @@
 //! PolicyDispatch's HandleRefusal: the one refusal path through the policy's
 //! ONE refusal callback (decision 14.89), handed the refused command as it
 //! was sent, the destination's typed refusal, packed, and the full context
-//! (decision 14.126), and answering in React's shape (decision 14.140):
-//! outputs, commands or facts, to any aggregate its sends lists, each
-//! caused by the trigger event, or a bug; a policy written by hand with no
-//! callback answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
+//! (decision 14.126), and answering its compensation, one fact or none, or a
+//! bug; a policy written by hand with no callback answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
 
 use std::sync::{Arc, Mutex};
 
@@ -94,9 +92,8 @@ type Seen = Arc<
 >;
 
 /// The buy-in's policy to the wallet, its one callback answering an
-/// InsufficientFunds with two outputs, the buy-in fact FundsUnavailable for
-/// the trigger's root and a ReleaseFunds command for wallet 4, and every
-/// other refusal a Bug.
+/// InsufficientFunds with the buy-in's fact FundsUnavailable, and every other
+/// refusal a Bug.
 fn buyin_wallet(seen: Seen) -> PolicyDispatch {
     PolicyDispatch::new("buyin-wallet").on_refused(move |command, refusal, ctx| {
         seen.lock().unwrap().push((
@@ -111,29 +108,17 @@ fn buyin_wallet(seen: Seen) -> PolicyDispatch {
             return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
         }
         let funds = InsufficientFunds::decode(refusal.value.clone()).expect("decodes");
-        let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
-        Ok(vec![
-            crate::policy::fact(
-                root,
-                any_of(&FundsUnavailable {
-                    available: funds.available,
-                }),
-            ),
-            crate::policy::command(
-                Some(uuid_of(4)),
-                any_of(&ReleaseFunds {
-                    amount: funds.requested,
-                }),
-            ),
-        ])
+        Ok(Some(any_of(&FundsUnavailable {
+            available: funds.available,
+        })))
     })
 }
 
-// The callback's answer is React's shape (decision 14.140): every output it
-// answers, in order, commands and facts alike, each naming the trigger
-// event as its cause; the router addresses none of them.
+// The callback's answer is its compensation (policies.md §3): the one fact, as
+// it answered it. The router addresses it to nothing: that is the
+// coordinator's, so business code can compensate no stream but its trigger's.
 #[test]
-fn handle_refusal_answers_the_callbacks_outputs_caused_by_the_trigger() {
+fn handle_refusal_answers_the_callbacks_compensation() {
     let answer = buyin_wallet(Seen::default())
         .handle_refusal(&request())
         .expect("translated");
@@ -141,29 +126,18 @@ fn handle_refusal_answers_the_callbacks_outputs_caused_by_the_trigger() {
         answer,
         cpb::HandleRefusalResponse {
             state: None,
-            outputs: vec![
-                cpb::Output {
-                    cover: Some(pb::Cover {
-                        root: Some(uuid_of(7)),
-                        ..Default::default()
-                    }),
-                    body: Some(cpb::output::Body::Fact(any_of(&FundsUnavailable {
-                        available: 100
-                    }))),
-                    cause: Some(pb::Sequence::at(3)),
-                },
-                cpb::Output {
-                    cover: Some(pb::Cover {
-                        root: Some(uuid_of(4)),
-                        ..Default::default()
-                    }),
-                    body: Some(cpb::output::Body::Command(any_of(&ReleaseFunds {
-                        amount: 150
-                    }))),
-                    cause: Some(pb::Sequence::at(3)),
-                },
-            ],
+            compensation: Some(any_of(&FundsUnavailable { available: 100 })),
         }
+    );
+}
+
+// Nothing is an answer too: a refusal may need nothing undone.
+#[test]
+fn a_callback_may_compensate_with_nothing() {
+    let policy = PolicyDispatch::new("p").on_refused(|_command, _refusal, _ctx| Ok(None));
+    assert_eq!(
+        policy.handle_refusal(&request()),
+        Ok(cpb::HandleRefusalResponse::default())
     );
 }
 
@@ -259,16 +233,13 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
             ctx.trigger.sequence,
             ctx.trigger.meta.cloned(),
         ));
-        Ok(vec![crate::policy::fact(None, Any::default())])
+        Ok(Some(Any::default()))
     });
     assert_eq!(
         policy.handle_refusal(&crate::pb::RefusedCommand::default()),
         Ok(cpb::HandleRefusalResponse {
             state: None,
-            outputs: crate::policy::caused_by(
-                vec![crate::policy::fact(None, Any::default())],
-                Default::default()
-            ),
+            compensation: Some(Any::default()),
         }),
         "an empty fact is answered like any other (policies.md \u{a7}6)"
     );
@@ -288,21 +259,11 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
 #[test]
 fn there_is_one_callback_per_policy() {
     let policy = PolicyDispatch::new("p")
-        .on_refused(|_c, _r, _x| {
-            Ok(vec![crate::policy::fact(
-                None,
-                any_of(&BuyInFailed { requested: 1 }),
-            )])
-        })
-        .on_refused(|_c, _r, _x| {
-            Ok(vec![crate::policy::fact(
-                None,
-                any_of(&BuyInFailed { requested: 2 }),
-            )])
-        });
+        .on_refused(|_c, _r, _x| Ok(Some(any_of(&BuyInFailed { requested: 1 }))))
+        .on_refused(|_c, _r, _x| Ok(Some(any_of(&BuyInFailed { requested: 2 }))));
     assert_eq!(
-        facts_of(policy.handle_refusal(&request()).expect("translated")),
-        [any_of(&BuyInFailed { requested: 2 })]
+        (policy.handle_refusal(&request()).expect("translated")).compensation,
+        Some(any_of(&BuyInFailed { requested: 2 }))
     );
 }
 

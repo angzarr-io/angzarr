@@ -1,8 +1,8 @@
 //! A refused policy command answered by the policy's one HandleRefusal
-//! callback (policy_refusal.feature; decisions 46 #5, 14.89, 14.140): the
-//! target's typed refusal, and the callback's outputs, to any aggregate the
-//! policy's sends lists, which the coordinator checks, addresses and stamps
-//! as React's, their ids derived from the refused command's (decision
+//! callback (policy_refusal.feature; decisions 46 #5 and 14.89): the
+//! target's typed refusal, and the callback's compensation, one fact for the
+//! stream whose event caused the command, which the coordinator checks,
+//! addresses and stamps, its id derived from the refused command's (decision
 //! 14.145). A failure of any other class never reaches HandleRefusal.
 
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -11,8 +11,8 @@ use angzarr_embedded::{log, type_name, Any, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, Delivered, Race, Refusal};
-use crate::tests::deletes::{is_gone, over};
-use crate::tests::policies::reaction;
+use crate::tests::deletes::is_gone;
+use crate::tests::policies::{last_policy, reaction};
 use crate::tests::policy::{bare, internal, locked, payload, Root, Translation};
 use crate::tests::policy_facts::the_events_letter;
 use crate::tests::world::Coordinator;
@@ -96,23 +96,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the policy "(\w+)" answers (\w+) with a HoldFunds command of 100 for wallet "([\w-]+)" and one of 500 for wallet "([\w-]+)"$"#,
+        r#"^the (policy|reactor) "(\w+)" answers (\w+) with a HoldFunds command of 100 for wallet "([\w-]+)" and one of 500 for wallet "([\w-]+)"$"#,
         |w, c| {
-            let mut script = locked(&named_policy(w, c.text(0)).script);
-            let hold = |to| reaction(c.text(1), "wallet", "HoldFunds", Root::Named(to));
-            script.reactions = vec![hold(c.arg(2)), hold(c.arg(3))];
+            w.policies.last_mut().expect("the background's").name = c.arg(1);
+            w.policies.last_mut().expect("the background's").reactor = c.text(0) == "reactor";
+            let mut script = locked(&named_policy(w, c.text(1)).script);
+            let hold = |to| reaction(c.text(2), "wallet", "HoldFunds", Root::Named(to));
+            script.reactions = vec![hold(c.arg(3)), hold(c.arg(4))];
             done()
         },
     ),
     given(
-        r#"^its refusal callback answers InsufficientFunds with (?:the (\w+) fact for the trigger's root|the "([\w-]+)" fact (\w+) for wallet "([\w-]+)")$"#,
+        r"^its refusal callback compensates InsufficientFunds with the (\w+) fact, naming no target$",
         |w, c| {
-            if c.text(1).is_empty() {
-                let answer = Translation::Fact(c.arg(0));
-                locked(&holds_funds(w).script).translation = Some(answer);
-            } else {
-                releases_the_stake(w, c.arg(1), c.arg(2), c.arg(3));
-            }
+            let name = last_policy(w).name;
+            one_callback(w, name, String::new(), String::new(), c.arg(0));
             done()
         },
     ),
@@ -147,7 +145,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the policy "(\w+)"'s refusal callback is called once, with the (\w+) event, the HoldFunds command of 500 as it was sent, and an? (\w+) with available (\d+) and requested (\d+), and no text$"#,
+        r#"^the (?:policy|reactor) "(\w+)"'s refusal callback is called once, with the (\w+) event, the HoldFunds command of 500 as it was sent, and an? (\w+) with available (\d+) and requested (\d+), and no text$"#,
         |w, c| {
             called_once(w, c.arg(0), c.arg(1));
             receives_refusal(w, c.arg(0), c.arg(2), c.arg(3), c.arg(4));
@@ -155,15 +153,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^(?:"([\w-]+)" root|(wallet)) "([^"]+)" records (\w+)(?:, delivery APPLIED, not taken for a repeat of the refused HoldFunds)? once, its provenance produced, naming the (\w+) event and the policy "(\w+)", under that correlation, and no other stream records anything because of the refusal$"#,
+        r#"^"([\w-]+)" root "([^"]+)" records (\w+) once, its provenance produced, naming the (\w+) event and the (?:policy|reactor) "(\w+)", under that correlation, and no other stream records anything because of the refusal$"#,
         |w, c| {
-            let aggregate = format!("{}{}", c.text(0), c.text(1));
-            answer_recorded(
-                w,
-                (&aggregate, c.text(2)),
-                c.text(3),
-                (c.text(4), c.text(5)),
-            );
+            answer_recorded(w, (c.text(0), c.text(1)), c.text(2), (c.text(3), c.text(4)));
             done()
         },
     ),
@@ -249,21 +241,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         })
     }),
     then(
-        r#"^"(\w+)"'s refusal callback is called with that refusal, and its (\w+) fact is sent$"#,
+        r#"^"(\w+)"'s refusal callback is called with that refusal, and compensates with its (\w+) fact$"#,
         |w, c| {
             receives_refusal(w, c.arg(0), "InsufficientFunds".to_string(), 220, 500);
-            let sent = over(w, log::FACT, "ANGZARR_REASON_STREAM_PURGED");
-            let sent = sent.field(log::FACT_TYPE).map(type_name);
-            let fact = w.type_url("buy-in", c.text(1));
-            assert_eq!(sent, Some(type_name(&fact)));
+            compensation_unrecorded(w, "buy-in", c.text(1));
             done()
         },
     ),
     then(
-        r"^the deleted buy-in records nothing, which is logged, and no dead letter is written$",
+        r"^the deleted buy-in records nothing, which is logged and alerted, and no dead letter is written$",
         |w, _| {
             assert!(is_gone(w, &w.cover("buy-in", BUY_IN)));
-            over(w, log::FACT, "ANGZARR_REASON_STREAM_PURGED");
+            assert_eq!(w.alerts(), ["ANGZARR_REASON_STREAM_PURGED"]);
+            assert_eq!(w.letters(), []);
             done()
         },
     ),
@@ -316,20 +306,23 @@ fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     script.refusals[0].clone()
 }
 
-fn releases_the_stake(w: &mut Coordinator, aggregate: String, fact: String, wallet: String) {
-    let name = holds_funds(w).name.clone();
-    crate::tests::policies::also_sends(w, &name, &aggregate, &fact);
-    let release = crate::tests::policy::Reaction {
-        on: String::new(),
-        aggregate,
-        command: fact,
-        arm: crate::tests::policy::Arm::Fact,
-        root: Root::Named(wallet),
-        covering: None,
-        holding: Vec::new(),
-        deleting: None,
+/// The fact `name` that `aggregate`'s deleted stream was to record for a
+/// refusal is told as not recorded, in the log and as an alert.
+pub(crate) fn compensation_unrecorded(w: &mut Coordinator, aggregate: &str, name: &str) {
+    let fact = w.type_url(aggregate, name);
+    let told = w.logged.of(log::FACT);
+    let alerts: Vec<_> = (told.iter())
+        .filter(|line| line.level.to_string() == "ERROR")
+        .collect();
+    let [alert] = &alerts[..] else {
+        panic!("one alert: {told:?}");
     };
-    locked(&named_policy(w, &name).script).translation = Some(Translation::Outputs(vec![release]));
+    assert_eq!(
+        alert.field(log::REASON),
+        Some("ANGZARR_REASON_STREAM_PURGED")
+    );
+    let told = alert.field(log::FACT_TYPE).map(type_name);
+    assert_eq!(told, Some(type_name(&fact)));
 }
 
 /// Decoded varint fields 1 and 2 of an InsufficientFunds.

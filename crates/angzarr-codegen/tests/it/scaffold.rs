@@ -224,16 +224,15 @@ fn test_an_interface_takes_a_fact_as_fact_and_a_command_as_cmd() {
 /// A policy sending a command that can refuse has ONE required `refused`
 /// callback: the command refused (the choice of the sent commands that can
 /// refuse), the refusal (the choice of their refusal messages) and the
-/// refused answer, answering `Outputs` over its refusal marker (anything
-/// its sends lists) or a Bug, never declining (decisions 14.89, 14.126,
-/// 14.140; C-0612).
+/// refused answer, answering its compensation or a Bug, never declining
+/// (decisions 14.89, 14.126, 14.140; C-1042, C-1078).
 #[test]
 fn test_a_policys_interface_requires_its_one_refusal_callback() {
     let source = buyin_layer();
     let wallet_table = policy_trait(&source, "WalletTablePolicy");
     assert!(
         flat(wallet_table).contains(&flat(
-            "fn refused(&self, command: WalletTablePolicyCommand, refusal: WalletTablePolicyRefusal, ctx: &Refused) -> Result<Outputs<WalletTablePolicySends>, Bug>;"
+            "fn refused(&self, command: WalletTablePolicyCommand, refusal: WalletTablePolicyRefusal, ctx: &Refused) -> Result<Option<RefundCaptured>, Bug>;"
         )),
         "{wallet_table}"
     );
@@ -306,7 +305,7 @@ fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
     let source = &implementation.source;
     assert!(
         flat(source).contains(&flat(
-            "fn refused(&self, _command: WalletTablePolicyCommand, _refusal: WalletTablePolicyRefusal, _ctx: &Refused) -> Result<Outputs<WalletTablePolicySends>, Bug> { todo!() }"
+            "fn refused(&self, _command: WalletTablePolicyCommand, _refusal: WalletTablePolicyRefusal, _ctx: &Refused) -> Result<Option<RefundCaptured>, Bug> { todo!() }"
         )),
         "{source}"
     );
@@ -360,6 +359,27 @@ fn test_a_refusal_callback_is_for_the_commands_that_can_be_refused_alone() {
     });
     let callback = callback.expect("a refusal callback");
     assert!(callback.default.is_none(), "required, so without a body");
+}
+
+/// Why (C-1078): a compensation goes to the stream whose event caused the
+/// refused command, so a fact of any other aggregate, sent or not, would be
+/// refused there. The callback can answer only the facts of the aggregate it
+/// follows that its sends lists: of several, one of a generated choice, whose
+/// name no message may then take.
+#[test]
+fn test_a_compensation_is_one_of_the_followed_aggregates_facts_that_are_sent() {
+    const PARTLY: &[&str] = &["partly_refused/v1/partly_refused.proto"];
+    let source = layer(PARTLY, "partly_refused.v1");
+    let choice = "pub enum OrderToInventoryPolicyCompensation { \
+                  RecordCountPostponed(RecordCountPostponed), \
+                  RecordCountRefused(RecordCountRefused), }";
+    assert!(flat(&source).contains(&flat(choice)), "{source}");
+    let interface = policy_trait(&source, "OrderToInventoryPolicy");
+    let answer = "ctx: &Refused) -> Result<Option<OrderToInventoryPolicyCompensation>, Bug>;";
+    assert!(flat(interface).contains(&flat(answer)), "{interface}");
+    let adapters = adapters(&descriptors(PARTLY), PARTLY, &[]).unwrap();
+    let packed = "compensation.map(|fact| ::angzarr_embedded::Payload::to_any(&fact))";
+    assert!(squash(&adapters).contains(&squash(packed)), "{adapters}");
 }
 
 fn adapters_of_buyin() -> String {
@@ -522,9 +542,9 @@ fn test_a_policy_of_two_sources_is_refused_naming_both() {
 /// A policy sending a command that can refuse has ONE refusal callback,
 /// delegating to its interface's required `refused`: it reads the command
 /// refused and the refusal as its own choices of what it sends from the
-/// refused answer and hands them on, and the kernel gets its `Outputs` as
-/// the router's outputs: the generated policy never declines (decisions
-/// 14.89, 14.126, 14.140).
+/// refused answer and hands them on, and the kernel gets its compensation
+/// packed: the generated policy never declines (decisions 14.89, 14.126,
+/// 14.140).
 #[test]
 fn test_adapters_wire_the_one_translating_refusal_callback() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
@@ -536,8 +556,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     );
     assert!(
         squash(&source).contains(&squash(
-            "::angzarr_embedded::markup::refusal_answer(\
-             Self::refused(self, refused).map_err(::angzarr_embedded::markup::Bug::from))"
+            "Self::refused(self, refused).map_err(::angzarr_embedded::markup::Bug::from)"
         )),
         "{source}"
     );
@@ -557,12 +576,13 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     );
     assert_eq!(
         text(&callback.sig.output),
-        "->::core::result::Result<Outputs<WalletTablePolicySends>,Bug>"
+        "->::core::result::Result<::core::option::Option<::angzarr_embedded::Any>,Bug,>"
     );
     assert_eq!(
         text(&callback.block),
         "{let(command,refusal)=WalletTablePolicyRefusal::read(refused)?;\
-         crate::domain::WalletTablePolicy::refused(&self.0,command,refusal,refused)}"
+         letcompensation=crate::domain::WalletTablePolicy::refused(&self.0,command,refusal,refused,)?;\
+         ::core::result::Result::Ok(compensation.map(|fact|::angzarr_embedded::markup::pack_message(&fact)),)}"
     );
     // A policy sending only facts has none.
     let other = inherent_impl(&file, "TableBuyInPolicy");
@@ -582,7 +602,7 @@ fn test_a_refused_method_takes_the_choice_of_the_sent_commands_refusals() {
     let source = layer(KINDS, "kinds.v1");
     assert!(
         flat(&source).contains(&flat(
-            "fn refused(&self, command: LedgerAuditPolicyCommand, refusal: LedgerAuditPolicyRefusal, ctx: &Refused) -> Result<Outputs<LedgerAuditPolicySends>, Bug>;"
+            "fn refused(&self, command: LedgerAuditPolicyCommand, refusal: LedgerAuditPolicyRefusal, ctx: &Refused) -> Result<Option<Arrived>, Bug>;"
         )),
         "{source}"
     );

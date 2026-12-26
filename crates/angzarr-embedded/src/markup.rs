@@ -1,5 +1,5 @@
 //! What angzarr-codegen's generated adapters name: the runtime under a
-//! generated aggregate, policy and projector, each adapter implementing the
+//! generated aggregate, policy, reactor and projector, each adapter implementing the
 //! kernel's traits ([`Aggregate`], [`Routed`], [`Policy`], [`AsyncProjector`])
 //! over these functions. A hand-written component (the escape hatch,
 //! [`GeneratedDescriptors`](super::GeneratedDescriptors)) uses the same
@@ -38,6 +38,9 @@
 //! - [`Policy`], [`Commands`] and [`PolicyContext`]: a policy, its output
 //!   and its handler's context. [`Decides`] and [`Ingests`] say what an
 //!   aggregate takes, for the checks on a policy.
+//! - [`ReactorContext`] and [`Verdict`]: what a reactor's functions read, and
+//!   its answer before each act. Its adapter is angzarr-router's
+//!   `ReactorService`.
 //! - [`AsyncProjector`] and [`ProjectionContext`]: a projector, its
 //!   failure a [`Bug`] ([`IntoBug`]), fatal or retryable.
 //! - [`assert_step_idempotent`]: the test helper for a continuation step,
@@ -54,8 +57,7 @@
 //!   [`type_url_of`], [`decode_message`]); running an aggregate's handler as
 //!   one decision ([`run_command`], [`run_fact`];
 //!   an AGGREGATE_HANDLES command's handler through [`windowed`]);
-//!   a policy's answers ([`policy_answer`], [`refusal_answer`]); a
-//!   projector's run ([`projecting`]); a state's descriptor
+//!   a policy's answers ([`policy_answer`]); a projector's run ([`projecting`]); a state's descriptor
 //!   ([`state_descriptor`]); and its snapshot as its anchor's wire type
 //!   ([`snapshot_wire`], [`restore_wire`]).
 //!
@@ -618,10 +620,10 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// is a [`Bug`], its event dead-lettered at once, or, marked retryable
 /// ([`Bug::retryable`]), after its few tries.
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
+pub use super::reactor::{ReactorContext, Verdict};
 
 /// One output of a policy's answer as the router carries it (decision
-/// 14.78): a root, and a payload in the arm its type declares. What a
-/// refusal callback answers a list of ([`refusal_answer`]).
+/// 14.78): a root, and a payload in the arm its type declares.
 pub use angzarr_router::cpb::Output;
 
 /// What a generated policy's reaction answers, and what generated code
@@ -1550,19 +1552,6 @@ where
     handler(state, fact, &ctx)
 }
 
-/// A HandleRefusal callback's answer as [`Policy::on_refused`] returns it
-/// (decision 14.140): its outputs, each in the arm its type declares with
-/// the root of its stream, possibly none; or its error as a [`Bug`]
-/// ([`IntoBug`]), retried first when it is retryable, or a root
-/// field that names no stream ([`RootError`]). The kernel addresses
-/// each to the aggregate its type's declaration names and checks it
-/// against the policy's `sends`.
-pub fn refusal_answer<M, E: IntoBug>(
-    answer: Result<Outputs<M>, E>,
-) -> Result<Vec<cpb::Output>, Bug> {
-    (answer.map_err(IntoBug::into_bug)?.into_outputs()).map_err(IntoBug::into_bug)
-}
-
 /// A policy's event handler's answer as [`Policy::on_event`] returns it:
 /// its outputs, as handled (`Some`); or its error as a [`Bug`]
 /// ([`IntoBug`]), retried first when it is retryable, or a root
@@ -1570,7 +1559,9 @@ pub fn refusal_answer<M, E: IntoBug>(
 pub fn policy_answer<M, E: IntoBug>(
     answer: Result<Outputs<M>, E>,
 ) -> Result<Option<Vec<cpb::Output>>, Bug> {
-    refusal_answer(answer).map(Some)
+    (answer.map_err(IntoBug::into_bug)?.into_outputs())
+        .map(Some)
+        .map_err(IntoBug::into_bug)
 }
 
 /// A projector handler's run, boxed as [`AsyncProjector::project`]

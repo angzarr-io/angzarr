@@ -2143,8 +2143,10 @@ for TableBuyInPolicySends {}
 /// with capped backoff first. Its one `refused` callback, required when a
 /// command it sends can be refused, takes the refused command, a choice of
 /// exactly those commands, and its refusal, a choice of exactly those there can
-/// be (a missing arm does not compile), and answers as a reaction does, its
-/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -2194,8 +2196,10 @@ for WalletBuyInPolicySends {}
 /// with capped backoff first. Its one `refused` callback, required when a
 /// command it sends can be refused, takes the refused command, a choice of
 /// exactly those commands, and its refusal, a choice of exactly those there can
-/// be (a missing arm does not compile), and answers as a reaction does, its
-/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -2312,8 +2316,10 @@ impl BuyInWalletPolicyRefusal {
 /// with capped backoff first. Its one `refused` callback, required when a
 /// command it sends can be refused, takes the refused command, a choice of
 /// exactly those commands, and its refusal, a choice of exactly those there can
-/// be (a missing arm does not compile), and answers as a reaction does, its
-/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -2337,7 +2343,7 @@ pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug>;
+    ) -> Result<Option<RecordHoldRefused>, Bug>;
 
     fn stream_deleted(&self, ctx: &PolicyContext) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         let _ = ctx;
@@ -2444,8 +2450,10 @@ impl WalletTablePolicyRefusal {
 /// with capped backoff first. Its one `refused` callback, required when a
 /// command it sends can be refused, takes the refused command, a choice of
 /// exactly those commands, and its refusal, a choice of exactly those there can
-/// be (a missing arm does not compile), and answers as a reaction does, its
-/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -2463,7 +2471,7 @@ pub trait WalletTablePolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         command: WalletTablePolicyCommand,
         refusal: WalletTablePolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<WalletTablePolicySends>, Bug>;
+    ) -> Result<Option<RefundCaptured>, Bug>;
 
     fn stream_deleted(&self, ctx: &PolicyContext) -> Result<Outputs<WalletTablePolicySends>, Bug> {
         let _ = ctx;

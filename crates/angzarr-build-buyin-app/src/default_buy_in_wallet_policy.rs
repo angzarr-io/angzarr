@@ -47,11 +47,10 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         &self,
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
-        ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        _ctx: &Refused,
+    ) -> Result<Option<RecordHoldRefused>, Bug> {
         let BuyInWalletPolicyCommand::Hold(_) = command;
         let BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) = refusal;
-        let buy_in = BuyInRoot::of(ctx.source_root());
-        Ok(Outputs::new().send_to(buy_in, RecordHoldRefused { short }))
+        Ok(Some(RecordHoldRefused { short }))
     }
 }

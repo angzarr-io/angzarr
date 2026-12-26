@@ -506,3 +506,36 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
         Err(BuildError::Io { .. })
     ));
 }
+
+/// Why: a host config lists no reactor, so the application's generated main has
+/// no module of a reactor's first implementation. An adapter that named one would
+/// stop every such application whose protos hold a reactor from compiling.
+#[test]
+fn an_application_of_a_host_config_has_no_adapter_of_a_reactor() {
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-reactor"));
+    let config = root.join("angzarr.yaml");
+    crate::disk::write(
+        &config,
+        "schema_version: 7\
+         \ncomponent:\
+         \n  - name: order\
+         \n    kind: aggregate\
+         \n    language: rust\
+         \n",
+    )
+    .unwrap();
+    let out = root.join("out");
+    app_into(
+        &into(&real_fs(), &out),
+        &config,
+        &["booking/v1/booking.proto"],
+        &Includes::embedded(&[&fixtures()]),
+        "1.0.0",
+    )
+    .unwrap();
+    let adapters = crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
+    assert!(adapters.contains("crate::default_order::"), "{adapters}");
+    for reactor in ["shipment_booker", "parcel_labeller"] {
+        assert!(!adapters.contains(reactor), "{reactor}: {adapters}");
+    }
+}

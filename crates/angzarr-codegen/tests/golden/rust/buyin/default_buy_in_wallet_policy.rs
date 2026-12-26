@@ -30,7 +30,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+    ) -> Result<Option<RecordHoldRefused>, Bug> {
         todo!()
     }
 }

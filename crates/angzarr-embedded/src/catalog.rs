@@ -630,6 +630,13 @@ impl Catalog {
         })
     }
 
+    /// Whether `aggregate`, one handled here, declares `input`, a full name,
+    /// among its facts: what a compensation to it may be (policies.md §3).
+    pub(crate) fn takes_fact(&self, aggregate: &str, input: &str) -> bool {
+        (self.aggregates.get(aggregate))
+            .is_some_and(|listed| listed.described().facts.contains_key(input))
+    }
+
     /// Whether an aggregate handled here declares `input`, a full name,
     /// among its commands: what an ingester's sends may never name
     /// (decision 14.173).

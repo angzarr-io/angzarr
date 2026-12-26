@@ -100,6 +100,22 @@ pub(crate) fn sent_refusal_messages(
     refusals
 }
 
+/// What `sender`, a policy, may compensate a refusal with: each fact its
+/// `sends` lists that the aggregate it follows takes, in the order that
+/// aggregate declares them. The compensation goes to the stream whose event
+/// caused the refused command, so no other fact can be one.
+pub(crate) fn compensations<'a>(
+    sender: &'a crate::model::Component,
+    pool: &'a [crate::model::Component],
+) -> impl Iterator<Item = &'a MessageDescriptor> {
+    (sender.sources.first())
+        .and_then(|source| crate::model::owner(pool, source))
+        .into_iter()
+        .flat_map(|followed| followed.inputs.iter().filter(|input| input.fact))
+        .map(|input| &input.message)
+        .filter(|fact| (sender.sends.iter()).any(|sent| sent == fact.full_name()))
+}
+
 /// The name of the choice a command refusing several types refuses with
 /// (`<Command>Refuses`) in the domain layer, which no message or enum may
 /// take.

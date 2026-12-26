@@ -72,6 +72,24 @@ fn a_policy_descriptor_names_its_derived_input_aggregate() {
     assert_eq!(policy.input_aggregates, ["order"]);
 }
 
+/// Why: a fact that any aggregate may take is sent with the aggregate of its
+/// sender's choice, which the descriptor's `sends`, bare type names, cannot
+/// say: the coordinator reads which of them these are from the descriptor.
+#[test]
+fn a_descriptor_names_the_sent_facts_that_any_aggregate_may_take() {
+    const HANDLED: &[&str] = &["handled/v1/handled.proto"];
+    let all = descriptors(&common::descriptors(HANDLED), HANDLED, VERSION).unwrap();
+    let shared = |name: &str| {
+        let found = all.iter().find(|d| d.name == name).expect(name);
+        policy(ComponentDescriptor::decode(found.encoded.as_slice()).unwrap()).shared_facts
+    };
+    assert_eq!(
+        shared("policy-order-journal"),
+        ["handled.notes.v1.RecordNote"]
+    );
+    assert_eq!(shared("policy-order-opening"), Vec::<String>::new());
+}
+
 // C-0535
 #[test]
 fn the_generated_descriptor_carries_the_build_version_and_the_states_name() {

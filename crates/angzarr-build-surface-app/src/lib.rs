@@ -18,13 +18,19 @@ pub mod descriptors {
 }
 include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 
+/// The carrier that the reactors book with: outside, played in memory.
+pub mod carrier;
 pub mod default_balances;
 pub mod default_buy_in;
 pub mod default_buy_in_wallet_policy;
+pub mod default_label_printer;
 pub mod default_lamp;
 pub mod default_lamp_policy;
 pub mod default_lights;
+pub mod default_order;
 pub mod default_pot;
+pub mod default_shipment_booker;
+pub mod default_stock;
 pub mod default_wallet;
 pub mod tally;
 

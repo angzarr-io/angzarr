@@ -19,7 +19,7 @@ use crate::adapters;
 use crate::domain::*;
 use crate::fixtures::*;
 
-const ENDS: [&str; 2] = ["io.angzarr.v1.StreamDeleted", "io.angzarr.v1.StreamEnded"];
+pub(crate) const ENDS: [&str; 2] = ["io.angzarr.v1.StreamDeleted", "io.angzarr.v1.StreamEnded"];
 
 /// The event of type `name`, as the store holds it.
 fn event(name: &str) -> Any {
@@ -38,7 +38,7 @@ fn projection_context() -> ProjectionContext {
 }
 
 /// `failure` names the event that no answer was written to.
-fn is_unwritten(failure: &str, event: &str) {
+pub(crate) fn is_unwritten(failure: &str, event: &str) {
     assert!(failure.contains("answer-unwritten"), "{failure}");
     assert!(failure.contains(event), "{failure}");
 }
@@ -95,8 +95,8 @@ impl BuyInWalletPolicy for Forgetful {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        Ok(Outputs::new())
+    ) -> Result<Option<HoldLost>, Bug> {
+        Ok(None)
     }
 }
 
@@ -109,11 +109,34 @@ fn a_written_answer_to_a_delete_is_the_policys() {
     assert!(sent.is_empty(), "{sent:?}");
 }
 
-/// How the buy-in at [`root`] is over.
+/// How a stream is over.
 #[derive(Clone, Copy, Debug)]
-enum Over {
+pub(crate) enum Over {
     Deleted,
     Ended,
+}
+
+impl Over {
+    /// The stream at `cover`, whose next sequence is `next`, is over so.
+    pub(crate) async fn is(self, store: &Mem, cover: &Cover, next: u64) {
+        let stream = StreamRef::try_from(cover).unwrap();
+        match self {
+            Over::Deleted => {
+                let purged = store.purge(stream, next, &Default::default()).await;
+                purged.unwrap();
+            }
+            Over::Ended => {
+                let kind = Some(meta_event::Kind::Ended(Default::default()));
+                let page = [EventPage {
+                    meta: None,
+                    sequence: Some(Sequence::at(next)),
+                    body: Some(event_page::Body::MetaEvent(MetaEvent { kind })),
+                }];
+                let write = Write::append(&cover.aggregate, stream, next, &page);
+                store.write(write).await.unwrap();
+            }
+        }
+    }
 }
 
 /// A policy and the buy-in of [`root`] that it follows, started and then over.
@@ -149,33 +172,12 @@ impl OfPolicy {
         };
         assert_eq!(of.position(), 1, "the start is handled");
         let kernel = Attended::new(Kernel::new(Settings::new(registry)));
-        block_on_ready(kernel.during(&of.store, of.is(over)));
+        block_on_ready(kernel.during(&of.store, over.is(&of.store, &of.buy_in, 1)));
         of
     }
 
     fn stream(&self) -> StreamRef<'_> {
         StreamRef::try_from(&self.buy_in).unwrap()
-    }
-
-    async fn is(&self, over: Over) {
-        match over {
-            Over::Deleted => {
-                self.store
-                    .purge(self.stream(), 1, &Default::default())
-                    .await
-                    .unwrap();
-            }
-            Over::Ended => {
-                let kind = Some(meta_event::Kind::Ended(Default::default()));
-                let page = [EventPage {
-                    meta: None,
-                    sequence: Some(Sequence::at(1)),
-                    body: Some(event_page::Body::MetaEvent(MetaEvent { kind })),
-                }];
-                let write = Write::append("buyin", self.stream(), 1, &page);
-                self.store.write(write).await.unwrap();
-            }
-        }
     }
 
     /// The policy's position on the buy-in.
@@ -239,7 +241,7 @@ impl BuyInWalletPolicy for Settling {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+    ) -> Result<Option<HoldLost>, Bug> {
         Err(Bug::new("surface-untranslated"))
     }
 }

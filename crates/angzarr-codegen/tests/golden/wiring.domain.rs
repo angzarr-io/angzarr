@@ -257,8 +257,10 @@ impl ApprovalsSchedulerPolicyRefusal {
 /// with capped backoff first. Its one `refused` callback, required when a
 /// command it sends can be refused, takes the refused command, a choice of
 /// exactly those commands, and its refusal, a choice of exactly those there can
-/// be (a missing arm does not compile), and answers as a reaction does, its
-/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
@@ -276,7 +278,7 @@ pub trait ApprovalsSchedulerPolicy: Sized + ::core::marker::Send + ::core::marke
         command: ApprovalsSchedulerPolicyCommand,
         refusal: ApprovalsSchedulerPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<ApprovalsSchedulerPolicySends>, Bug>;
+    ) -> Result<Option<::wa::domain::RecordScheduleRefused>, Bug>;
 
     fn stream_deleted(
         &self,
@@ -323,8 +325,10 @@ for SchedulerApprovalsPolicySends {}
 /// with capped backoff first. Its one `refused` callback, required when a
 /// command it sends can be refused, takes the refused command, a choice of
 /// exactly those commands, and its refusal, a choice of exactly those there can
-/// be (a missing arm does not compile), and answers as a reaction does, its
-/// `Outputs` of what its `sends` lists, or its `Bug`: it cannot decline.
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and

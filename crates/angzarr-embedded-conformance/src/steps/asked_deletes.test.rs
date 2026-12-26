@@ -201,7 +201,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^order "([\w-]+)" is deleted before "(\w+)" is handed them$"#,
+        r#"^order "([\w-]+)" is deleted, and "(\w+)"'s coordinator hears of that before it hands them over$"#,
         |w, c| Box::pin(async move { deleted_while_awaited(w, c.arg(1)).await }),
     ),
     then(

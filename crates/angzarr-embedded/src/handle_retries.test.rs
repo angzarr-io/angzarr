@@ -778,7 +778,7 @@ impl crate::Policy for FlakyAnswering {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<Vec<cpb::Output>, crate::markup::Bug> {
+    fn on_refused(&self, _: &crate::Refused) -> Result<Option<crate::Any>, crate::markup::Bug> {
         if self.calls.fetch_add(1, SeqCst) < self.fail_first {
             return Err(crate::markup::Bug::retryable(
                 RetryableStatus::Unavailable,
@@ -786,10 +786,7 @@ impl crate::Policy for FlakyAnswering {
                 [],
             ));
         }
-        Ok(vec![crate::angzarr_router::policy::fact(
-            Some(refused.source_root()),
-            crate::toys::AccountFact::PaymentReceived(0).to_any(),
-        )])
+        Ok(Some(crate::toys::AccountFact::PaymentReceived(0).to_any()))
     }
 }
 
