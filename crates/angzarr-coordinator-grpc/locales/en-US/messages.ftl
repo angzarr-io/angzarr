@@ -13,5 +13,5 @@ temporal-query-no-point = the query is as of a point in time and names no point:
 listen-socket-in-use = another process is listening on { $path }
 listen-not-a-socket = { $path } exists and is not a socket
 listen-directory-not-private = the directory of the socket, { $path }, is not a directory we own with mode 0700
-listen-zero-limit = the listener's { $limit } is zero, which would cut every request or connection as it begins: give it a time
+listen-zero-limit = the server's { $limit } is zero, which would end what it is for as soon as it begins, or repeat it without a pause: give it a time
 listen-io = { $op } of { $target } failed: { $error }

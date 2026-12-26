@@ -56,7 +56,8 @@ impl<C, R, G: Gate> Edge<C, R, G> {
         }
     }
 
-    /// Subscriptions follow by `follow`.
+    /// Subscriptions follow by `follow`, whose times the server that serves them
+    /// checks ([`add_event_stream`](crate::Server::add_event_stream)).
     #[cfg(feature = "subscribe")]
     pub fn with_follow(mut self, follow: crate::Follow) -> Edge<C, R, G> {
         self.follow = follow;
@@ -124,8 +125,9 @@ impl crate::Server {
     /// Serve `edge` as the event-stream service (`Subscribe`), on every
     /// listener: beside [`add_edge`](crate::Server::add_edge), for a read
     /// half that can be followed. The server's stop ends every subscription, and
-    /// tells its subscriber so.
-    pub fn add_event_stream<C, R, G>(self, mut edge: Edge<C, R, G>) -> crate::Server
+    /// tells its subscriber so. A follow with a time of zero is refused at
+    /// [`bind`](crate::Server::bind).
+    pub fn add_event_stream<C, R, G>(mut self, mut edge: Edge<C, R, G>) -> crate::Server
     where
         C: Send + Sync + 'static,
         R: crate::Follows + 'static,
@@ -133,6 +135,7 @@ impl crate::Server {
         G::Identity: 'static,
     {
         use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamServiceServer;
+        self.zero_time = self.zero_time.or(edge.follow.zero());
         edge.stop = Some(self.stop.subscribe());
         self.add_service(EventStreamServiceServer::new(edge))
     }

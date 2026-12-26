@@ -78,14 +78,16 @@ pub struct Follow {
     /// How long a subscription goes at most without asking the gate whether
     /// its caller is still good (`Gate::still_valid`), though nothing is
     /// committed and though its subscriber takes nothing. It is asked besides
-    /// before each book is sent.
+    /// before each book is sent. Zero is refused at bind
+    /// ([`ListenError::ZeroLimit`](crate::ListenError::ZeroLimit)).
     pub revalidate: Duration,
     /// How many books the server holds for one subscriber; when they are
     /// all unsent, the subscription reads no further until one is taken.
     pub buffer: NonZeroUsize,
     /// How long a full buffer may stay full: a subscriber that takes no
     /// book for this long is dropped RESOURCE_EXHAUSTED
-    /// `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`.
+    /// `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`. Zero is refused at bind
+    /// ([`ListenError::ZeroLimit`](crate::ListenError::ZeroLimit)).
     pub patience: Duration,
 }
 
@@ -97,6 +99,16 @@ impl Follow {
         buffer: NonZeroUsize::new(16).expect("non-zero"),
         patience: Duration::from_secs(30),
     };
+
+    /// The first of its times that is zero, by its name.
+    pub(crate) fn zero(&self) -> Option<&'static str> {
+        let times = [
+            ("Follow::revalidate", self.revalidate),
+            ("Follow::patience", self.patience),
+        ];
+        let zero = times.into_iter().find(|(_, time)| time.is_zero());
+        zero.map(|(name, _)| name)
+    }
 }
 
 impl Default for Follow {
