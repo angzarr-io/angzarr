@@ -103,7 +103,7 @@ use angzarr_embedded::angzarr_ports::{Arg, Cause};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{
-    CommandBook, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
+    CommandBook, ComponentReadiness, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
 };
 use angzarr_embedded::{
     catch_up_unopened, delete_unopened, known_edition, list_dead_letters, put_back_unopened,
@@ -436,6 +436,24 @@ impl<R: Stores> App<R> {
         let open = self.open_in(key).await;
         let open = open.map_err(|cause| resume_unopened(request, cause))?;
         open.kernel.resume_suspension(&*open.store, request).await
+    }
+
+    /// How the component `component` stands in the store of `key`
+    /// ([`Kernel::component_readiness`]): its suspensions, and since when. It only
+    /// reads.
+    ///
+    /// # Errors
+    ///
+    /// The kernel's, and the store's that could not be opened.
+    pub async fn component_readiness(
+        &self,
+        key: &R::Key,
+        component: &str,
+    ) -> Result<ComponentReadiness, CodedError> {
+        let open = self.open_in(key).await.map_err(|cause| cause.coded())?;
+        (open.kernel)
+            .component_readiness(&*open.store, component)
+            .await
     }
 
     /// Where the application's streams are kept.

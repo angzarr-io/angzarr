@@ -101,11 +101,10 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
-/// A1): built in its own unit of work. No call answers how a handler
-/// stands.
+/// A1), beyond how one component stands (`Kernel::component_readiness`).
 const UNBOUND_READINESS_ADMIN: Tag = Tag {
     name: "unbound_readiness_admin_service",
-    why: "ListComponentReadiness and GetComponentReadiness answer UNIMPLEMENTED (angzarr-coordinator-grpc), and no other call answers how a handler stands",
+    why: "not built until somebody asks (ruling 529): ListComponentReadiness answers UNIMPLEMENTED, and an operator asks how one component stands",
 };
 
 /// Decision 14.167's admin application: a component's registration with
@@ -349,7 +348,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1476", PENDING_BROKER_FEED),
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
-    ("C-0958", UNBOUND_READINESS_ADMIN),
     ("C-1218#4", PARKED),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
@@ -508,22 +506,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1439#5", PARKED),
     ("C-1439#6", PARKED),
     // readiness.feature
-    ("C-1138#1", UNBOUND_READINESS_ADMIN),
-    ("C-1138#2", UNBOUND_READINESS_ADMIN),
-    ("C-1138#3", UNBOUND_READINESS_ADMIN),
-    ("C-1138#4", UNBOUND_READINESS_ADMIN),
-    ("C-1138#5", UNBOUND_READINESS_ADMIN),
-    ("C-1138#6", UNBOUND_READINESS_ADMIN),
-    ("C-1138#7", UNBOUND_READINESS_ADMIN),
-    ("C-2290", UNBOUND_READINESS_ADMIN),
     ("C-1184", PARKED),
-    ("C-1501#2", UNBOUND_READINESS_ADMIN),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
-    ("C-1150", UNBOUND_READINESS_ADMIN),
     ("C-1529", UNBOUND_READINESS_ADMIN),
-    ("C-1152", UNBOUND_READINESS_ADMIN),
     // rules_version.feature
     ("C-1435#1", STATE_ALWAYS_BYTES),
     // runtime_health.feature

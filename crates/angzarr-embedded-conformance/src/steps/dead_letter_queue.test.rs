@@ -460,7 +460,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r#"^the call fails (\w+) with reason (\w+) and arg (\w+) "([^"]*)"$"#,
         |w, c| {
-            let refused = w.dlq.refused().expect("a call");
+            let stands = w.stands.last().and_then(|stands| stands.as_ref().err());
+            let refused = stands.or(w.dlq.refused()).expect("a call");
             let code = status(c.text(0));
             assert_eq!((refused.code, &*refused.key), (code, c.text(1)));
             let value = match c.text(2) {

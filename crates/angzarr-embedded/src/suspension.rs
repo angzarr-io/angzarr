@@ -19,11 +19,15 @@
 //!   corrected release included. It hands the handler nothing: each stream goes
 //!   on from its position with its next event, or when an operator asks for it.
 //!   [`Kernel::resume_suspension`] is it as an operator's request names it.
+//! - **[`Kernel::component_readiness`]** answers whether it is suspended, and since
+//!   when.
 
-use angzarr_ports::{RuntimeStore as _, Store, StoreError, StreamRef, Suspension};
+use angzarr_ports::{RuntimeStore as _, Store, StoreError, StreamRef, Suspended, Suspension};
 
 use angzarr_coordinator_base::{DiagnosticToWire as _, Refusal as _};
-use angzarr_proto::v1::{reason_args as args, AngzarrReason, Cover};
+use angzarr_proto::v1::{
+    self, reason_args as args, AngzarrReason, ComponentReadiness, Cover, ReadinessCondition,
+};
 use angzarr_proto::CodedError;
 use angzarr_proto_transport_distributed::v1::ResumeSuspensionRequest;
 
@@ -90,6 +94,43 @@ impl Kernel {
         }
     }
 
+    /// How the component `component` stands, as `ReadinessAdminService.GetComponentReadiness`
+    /// asks for it: each suspension of it that is in place, and since when, and
+    /// the condition that says so; none of either for an aggregate. It reads, and
+    /// neither writes nor hands on anything.
+    ///
+    /// It does not say that a connection is lost: the events of a handler that
+    /// this runtime runs come from the store beside it. Nor does it say how far
+    /// the handler is behind, or on what it failed, which its dead letters do.
+    ///
+    /// # Errors
+    ///
+    /// A component that this runtime does not run
+    /// (`ANGZARR_REASON_COMPONENT_NOT_FOUND`), and the store's failure.
+    pub async fn component_readiness<S: Store>(
+        &self,
+        store: &S,
+        component: &str,
+    ) -> Result<ComponentReadiness, CodedError> {
+        let Some(kind) = self.registry().kind_of(component) else {
+            let component = component.to_string();
+            let unknown = CatchUpError::ComponentNotFound { component };
+            return Err(CodedError::from_diagnostic(
+                unknown.status(),
+                &unknown.to_wire(),
+            ));
+        };
+        let held = store.runtime_store().suspensions(component).await;
+        let held = held.map_err(|error| error.coded())?;
+        let suspended = (!held.is_empty()).then_some(ReadinessCondition::Suspended);
+        Ok(ComponentReadiness {
+            component: component.to_string(),
+            component_kind: kind.into(),
+            conditions: suspended.into_iter().map(i32::from).collect(),
+            suspensions: held.into_iter().map(reported).collect(),
+        })
+    }
+
     /// The suspension that `request` names.
     fn named(&self, request: &ResumeSuspensionRequest) -> Result<Suspension, CodedError> {
         let component = &request.component;
@@ -113,6 +154,17 @@ impl Kernel {
             }
             None => Ok(Suspension::of_aggregate(&request.aggregate, component)),
         }
+    }
+}
+
+/// `held` as an operator is told of it.
+fn reported(held: Suspended) -> v1::Suspension {
+    let Suspended { suspension, since } = held;
+    v1::Suspension {
+        stream: suspension.stream().map(|stream| stream.to_cover()),
+        component: suspension.component,
+        aggregate: suspension.aggregate,
+        since: Some(since),
     }
 }
 

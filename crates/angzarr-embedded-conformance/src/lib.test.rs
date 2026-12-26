@@ -103,6 +103,8 @@ mod handler_kinds;
 mod health;
 #[path = "steps/history.test.rs"]
 mod history;
+#[path = "steps/how_it_stands.test.rs"]
+pub(crate) mod how_it_stands;
 #[path = "steps/ingesters.test.rs"]
 mod ingesters;
 #[path = "steps/kept_store.test.rs"]
@@ -231,6 +233,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         delivery_configurations::STEPS,
         nothing_written::STEPS,
         compensated::STEPS,
+        how_it_stands::STEPS,
         late_copies::STEPS,
         facts::STEPS,
         failed_messages::STEPS,

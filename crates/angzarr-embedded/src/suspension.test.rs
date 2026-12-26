@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_bus::{Outcome, Report};
-use angzarr_ports::{tombstone, BoxFuture, RuntimeStore, Suspension};
+use angzarr_ports::{tombstone, BoxFuture, RuntimeStore, Suspended, Suspension};
 use tokio::sync::Barrier;
 
 use angzarr_store_sqlite::SqliteStore;
@@ -34,7 +34,11 @@ use crate::toys::{
     accepted, at, command, cover, failing_ledger, ledger, letters, registry, Account, Edit as _,
     Ledger, Named, Scope, RECORD,
 };
-use crate::v1::{diagnostic_arg, handler_result, Cover, DeliveryOutcome, EventPage, HandlerAnswer};
+use crate::v1::{
+    diagnostic_arg, handler_result, ComponentKind, Cover, DeliveryOutcome, EventPage,
+    HandlerAnswer, ReadinessCondition,
+};
+use crate::Timestamp;
 use crate::{
     Aggregate, EventHandlers, Letter, OnTasks, Payload as _, Registry, StoreError, Upcaster,
 };
@@ -753,6 +757,74 @@ async fn a_resume_asked_for_is_answered_and_leaves_one_line() {
         assert_eq!(answered.is_ok(), outcome == "resumed: 1");
         assert_eq!(acts(&logged), [("resume".to_string(), outcome.to_string())]);
         assert!(!shop.is_suspended(PROJECTOR).await);
+    }
+}
+
+/// Why (C-2290, C-1138, C-1501, C-1152, ruling 529): what stands still is seen by
+/// asking, and since when, whoever suspended it and on what. A handler that only
+/// left a dead letter is not suspended, an aggregate never is, and a name that
+/// nothing runs as must not look healthy. Asking is not an act: it is not logged
+/// as one, and lifts nothing, however often it is done.
+#[tokio::test(start_paused = true)]
+async fn how_a_component_stands_is_answered_and_changes_nothing() {
+    let shop = Shop::suspended(&Summary::broken(), 1).await;
+    let (kernel, store) = (&shop.world.kernel, &*shop.world.store);
+    let whole = store.suspensions(PROJECTOR).await.unwrap()[0].clone();
+    let one = cover("ledger", 7);
+    for suspension in [
+        Suspension::of_stream(crate::StreamRef::try_from(&one).unwrap(), PROJECTOR),
+        Suspension::of_aggregate("account", PROJECTOR),
+        Suspension::of_aggregate("account", POLICY),
+    ] {
+        let since = Timestamp {
+            seconds: 9,
+            nanos: 0,
+        };
+        let held = Suspended { suspension, since };
+        store.suspend(&held).await.unwrap();
+    }
+    let told = |aggregate: &str, stream: Option<&Cover>, since: Timestamp| crate::v1::Suspension {
+        component: PROJECTOR.to_string(),
+        aggregate: aggregate.to_string(),
+        stream: stream.cloned(),
+        since: Some(since),
+    };
+    let nine = Timestamp {
+        seconds: 9,
+        nanos: 0,
+    };
+    let logged = Logged::new();
+    let handed = shop.alerts.letters();
+    for _ in 0..3 {
+        let asked = kernel.component_readiness(store, PROJECTOR);
+        let stands = logged.during(asked).await.unwrap();
+        assert_eq!(stands.component, PROJECTOR);
+        assert_eq!(stands.component_kind(), ComponentKind::Projector);
+        let conditions: Vec<_> = stands.conditions().collect();
+        assert_eq!(conditions, [ReadinessCondition::Suspended], "once");
+        let each = [
+            told("", None, whole.since),
+            told("account", None, nine),
+            told("ledger", Some(&one), nine),
+        ];
+        assert_eq!(stands.suspensions, each, "each, and nobody else's");
+    }
+    assert_eq!(acts(&logged), []);
+    assert_eq!(shop.alerts.letters(), handed);
+    assert_eq!(store.suspensions(PROJECTOR).await.unwrap().len(), 3);
+
+    let account = kernel.component_readiness(store, "account").await.unwrap();
+    let stands = (
+        account.component_kind(),
+        account.conditions,
+        account.suspensions,
+    );
+    assert_eq!(stands, (ComponentKind::Aggregate, vec![], vec![]));
+    for unknown in ["nobody", ""] {
+        let refused = kernel.component_readiness(store, unknown).await;
+        let refused = refused.expect_err("it runs nowhere");
+        assert_eq!(refused.key, "ANGZARR_REASON_COMPONENT_NOT_FOUND");
+        assert_eq!(refused.args["component"], unknown);
     }
 }
 

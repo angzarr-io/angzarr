@@ -25,6 +25,7 @@ use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::testing::{
     Fault, FaultyStore, Logged, MemoryStore, Ready as _, Samples, WriteRecord,
 };
+use angzarr_embedded::v1::ComponentReadiness;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, DeleteStreamRequest,
@@ -241,6 +242,8 @@ pub(crate) struct Coordinator {
     pub(crate) deleted: Option<Result<DeleteStreamResponse, CodedError>>,
     /// What the last request to resume a handler was answered.
     pub(crate) resumed: Option<Result<(), CodedError>>,
+    /// How a handler stands, as an operator was answered each time he asked.
+    pub(crate) stands: Vec<Result<ComponentReadiness, CodedError>>,
     /// The handlers whose suspension was reported to the host, in order.
     pub(crate) suspended: Arc<Mutex<Vec<String>>>,
 }
@@ -610,6 +613,7 @@ impl Coordinator {
             written: Vec::new(),
             deleted: None,
             resumed: None,
+            stands: Vec::new(),
             suspended: suspended.clone(),
         }
     }
