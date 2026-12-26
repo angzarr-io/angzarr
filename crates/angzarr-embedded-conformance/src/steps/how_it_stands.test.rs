@@ -27,9 +27,9 @@ use crate::tests::world::{package, root, Coordinator, Waits};
 /// An order that a scenario does not speak of.
 const ELSE: &str = "another order";
 const PLACED: &str = "OrderPlaced";
-const RESERVE: &str = "ReserveStock";
+pub(crate) const RESERVE: &str = "ReserveStock";
 const SHORT: &str = "OutOfStock";
-const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
+pub(crate) const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -226,7 +226,7 @@ fn reads(w: &mut Coordinator, at: &str) {
 }
 
 /// The one handler of the scenario.
-fn the_handler(w: &Coordinator) -> String {
+pub(crate) fn the_handler(w: &Coordinator) -> String {
     let policies = w.policies.iter().map(|def| &def.name);
     let projecting = w.projecting.iter().map(|one| &one.name);
     let mut names = policies.chain(projecting);
@@ -234,7 +234,7 @@ fn the_handler(w: &Coordinator) -> String {
 }
 
 /// The handler `name` of the orders runs, of the kind that `kind` names.
-fn runs(w: &mut Coordinator, kind: &str, name: &str) {
+pub(crate) fn runs(w: &mut Coordinator, kind: &str, name: &str) {
     if kind == "projector" {
         run_inline(w, name, "order");
         return;
@@ -289,7 +289,7 @@ fn fails_by_its_command(w: &mut Coordinator, how: &str) {
     }
 }
 
-fn unavailable(reason: &str) -> CodedError {
+pub(crate) fn unavailable(reason: &str) -> CodedError {
     CodedError {
         code: Code::Unavailable,
         ..internal(reason)

@@ -175,6 +175,10 @@ struct Script<S> {
     hollow: bool,
     units: u32,
     unit_pages: u32,
+    /// Looks for the next dead letter that can pass made, and how many more
+    /// fail.
+    passing_reads: u32,
+    failing_passing: u32,
 }
 
 impl<S> Default for Script<S> {
@@ -195,6 +199,8 @@ impl<S> Default for Script<S> {
             hollow: false,
             units: 0,
             unit_pages: 0,
+            passing_reads: 0,
+            failing_passing: 0,
         }
     }
 }
@@ -346,8 +352,28 @@ impl<S> FaultyStore<S> {
         self.script().unit_pages
     }
 
+    /// Looks for the next dead letter that can pass
+    /// ([`DeadLetterStore::next_passing`]) made so far.
+    pub fn passing_reads(&self) -> u32 {
+        self.script().passing_reads
+    }
+
+    /// The next `times` such looks fail: the store could not say.
+    pub fn fail_passing_reads(&self, times: u32) {
+        self.script().failing_passing = times;
+    }
+
     fn script(&self) -> MutexGuard<'_, Script<S>> {
         locked(&self.script)
+    }
+
+    /// Whether this look for the next dead letter that can pass fails, counting it.
+    fn passing_read_fails(&self) -> bool {
+        let mut script = self.script();
+        script.passing_reads += 1;
+        let fails = script.failing_passing > 0;
+        script.failing_passing = script.failing_passing.saturating_sub(1);
+        fails
     }
 
     /// How this snapshot write fails, if it does, counting it.
@@ -649,7 +675,9 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         &self,
         after: Option<(UnixTime, LetterId)>,
     ) -> Result<Option<(UnixTime, LetterId)>, StoreError> {
-        self.interleave(At::Letters);
+        if self.passing_read_fails() {
+            return Err(unavailable());
+        }
         self.inner.next_passing(after).await
     }
 }

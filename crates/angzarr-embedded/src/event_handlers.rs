@@ -12,7 +12,9 @@
 //!
 //! **At a start** nothing is compared, nothing is caught up and nothing is
 //! tried again: a handler hears of a stream when something is recorded on it,
-//! or when a person asks ([`Kernel::catch_up`]).
+//! or when a person asks ([`Kernel::catch_up`]). The one exception is a host's to
+//! make: angzarr-embedded-host's `put_back_after` puts dead letters back by their
+//! age.
 //!
 //! **At a stop** what is pending is handed out for as long as the host allows
 //! ([`EventHandlers::shutdown`]). What is left keeps its position, and is

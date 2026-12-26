@@ -61,7 +61,8 @@
 //!
 //! An event a handler failed on is kept as a dead letter in the store (an
 //! angzarr-ports `DeadLetterStore`), told to the host's report callback and
-//! logged. A command or fact that fails is its caller's: it is answered, and
+//! logged; it is put back by an operator ([`App::put_back`]), or by its age where
+//! the host sets one ([`AppBuilder::put_back_after`]). A command or fact that fails is its caller's: it is answered, and
 //! nothing is kept.
 //! The host writes to no terminal: what it would say goes back to its
 //! caller, and its children's output goes
@@ -121,6 +122,7 @@ use angzarr_proto_transport_distributed::v1::{
 use angzarr_store_sqlite::SqliteStore;
 
 pub use crate::builder::AppBuilder;
+use crate::by_age::PutBackAfter;
 use crate::door::{AtDoor, Call, CutOff, Door};
 use crate::host::{ChildExit, Host};
 use crate::open::{Open, Opening, Slot};
@@ -143,6 +145,9 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     /// What each of its stores is opened with.
     pub(crate) opening: Opening,
     pub(crate) stores: R,
+    /// The age that its dead letters are put back at
+    /// ([`AppBuilder::put_back_after`]).
+    pub(crate) put_back_after: Option<PutBackAfter<R::Store>>,
     /// Who may reach each aggregate from outside.
     pub(crate) exposure: Exposure,
     /// Its stores by key, each opened once ([`App::open_in`]).
@@ -199,6 +204,7 @@ impl<R: Stores> App<R> {
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
             components_within: BTreeMap::new(),
             publish: None,
+            put_back_after: None,
             room: crate::door::ROOM,
         }
     }
@@ -306,7 +312,9 @@ impl<R: Stores> App<R> {
         if self.door.is_cut() {
             return Err(gone(&name));
         }
-        let open = (slot.open).get_or_init(|| Arc::new(self.opening.open(&name, kernel, store)));
+        let after = self.put_back_after.as_ref();
+        let open = || Arc::new(self.opening.open(&name, (kernel, store), after));
+        let open = (slot.open).get_or_init(open);
         Ok(Arc::clone(open))
     }
 
@@ -419,7 +427,9 @@ impl<R: Stores> App<R> {
     /// store's own failure.
     pub async fn resume(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
         let open = self.open_in(key).await?;
-        open.kernel.resume(&*open.store, suspension).await
+        open.kernel.resume(&*open.store, suspension).await?;
+        open.resumed();
+        Ok(())
     }
 
     /// [`App::resume`] as an operator's request names the suspension
@@ -435,7 +445,9 @@ impl<R: Stores> App<R> {
     ) -> Result<(), CodedError> {
         let open = self.open_in(key).await;
         let open = open.map_err(|cause| resume_unopened(request, cause))?;
-        open.kernel.resume_suspension(&*open.store, request).await
+        (open.kernel.resume_suspension(&*open.store, request)).await?;
+        open.resumed();
+        Ok(())
     }
 
     /// How the component `component` stands in the store of `key`

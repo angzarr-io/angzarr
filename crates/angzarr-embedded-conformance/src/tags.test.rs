@@ -205,13 +205,11 @@ const PENDING_UPCAST_NAMES_EVENT: Tag = Tag {
     why: "not built: an upcaster's failure names the stream and the types, not the sequence of the event it failed at",
 };
 
-/// What becomes of a handler that goes on failing: its letter's event put back
-/// by itself once it is old enough; a handler
-/// suspended everywhere once too many of its streams have stopped; and events
-/// left unhandled, with no letter, while its own process is away.
+/// Events left unhandled, with no letter, while a handler's own process, or what
+/// feeds it, is away.
 const PENDING_HOLDS: Tag = Tag {
     name: "pending_handler_holds",
-    why: "not built: a letter's event put back by its age, and no letter while the handler's own process is away",
+    why: "not built: no letter while the handler's own process is away",
 };
 
 /// A projector's entry for a stream, kept by the platform: looked up, made
@@ -437,8 +435,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1549", PENDING_HOLDS),
     ("C-1506", PENDING_PUBLISH_OUTBOX),
     ("C-2305", PENDING_CURRENT_TYPES_GO_ON),
-    ("C-1547", PENDING_HOLDS),
-    ("C-1725", PENDING_HOLDS),
     // handler_sources.feature
     ("C-1452", PENDING_REMOTE_FEED),
     // handler_suspension.feature
