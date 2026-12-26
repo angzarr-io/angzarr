@@ -16,6 +16,12 @@ pub enum SchedulerError {
     AlarmWithoutName,
     /// An alarm whose target names no stream: its sender's error.
     AlarmWithoutTarget,
+    /// An alarm at an instant that there is none of, its nanoseconds negative or a
+    /// second or more: its sender's error.
+    AlarmAtImpossibleInstant {
+        /// The instant's nanoseconds, as sent.
+        nanos: i32,
+    },
     /// An alarm of the target `aggregate`/`root` is due, and the scheduler did not
     /// confirm that it was told: the clock's report ([`Clock::run`](crate::Clock::run)).
     NotFired {
@@ -61,6 +67,9 @@ impl Diagnostic for SchedulerError {
         match self {
             SchedulerError::AlarmWithoutName => code!("alarm-without-name"),
             SchedulerError::AlarmWithoutTarget => code!("alarm-without-target"),
+            SchedulerError::AlarmAtImpossibleInstant { .. } => {
+                code!("alarm-at-impossible-instant")
+            }
             SchedulerError::NotFired { .. } => code!("not-fired"),
             SchedulerError::List { .. } => code!("list"),
             SchedulerError::Misconfigured(refused) => refused.code(),
@@ -70,6 +79,9 @@ impl Diagnostic for SchedulerError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             SchedulerError::AlarmWithoutName | SchedulerError::AlarmWithoutTarget => Vec::new(),
+            SchedulerError::AlarmAtImpossibleInstant { nanos } => {
+                vec![("nanos", Arg::Int(i64::from(*nanos)))]
+            }
             SchedulerError::NotFired {
                 aggregate,
                 root,

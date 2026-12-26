@@ -73,7 +73,7 @@ flowchart LR
 | `CancelAlarm {target, alarm_id}` | `AlarmCancelled`; if it is not set, no event is recorded |
 | `RecordAlarmDue {alarm_id, armed_at_sequence}`, the clock's fact | `AlarmFired {target, alarm_id, at}`, if the alarm is still as that event set it; else no event is recorded |
 
-**Setting and cancelling are never refused**. A missing instant or name, or a target that names no stream, is a
+**Setting and cancelling are never refused**. A missing instant or name, an instant that does not exist (its nanoseconds negative, or a second or more), or a target that names no stream, is a
 permanent failure of the sender: the event that led to it goes on the DLQ, with an alert. The target is a cover.
 
 **Finding what is due.** The clock asks the list for the rows whose instant has passed, earliest first. It never reads

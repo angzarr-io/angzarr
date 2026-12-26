@@ -10,6 +10,7 @@ fn own() -> Vec<SchedulerError> {
     vec![
         SchedulerError::AlarmWithoutName,
         SchedulerError::AlarmWithoutTarget,
+        SchedulerError::AlarmAtImpossibleInstant { nanos: -1 },
         SchedulerError::NotFired {
             aggregate: "order".to_string(),
             root: "01010101-0101-0101-0101-010101010101".to_string(),

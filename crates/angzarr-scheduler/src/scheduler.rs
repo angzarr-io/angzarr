@@ -10,7 +10,6 @@ use angzarr_embedded::markup::{
 use angzarr_embedded::v1::{Cover, Sequence, Uuid};
 use angzarr_embedded::{
     Aggregate, GeneratedDescriptors as _, Misconfigured, PageContext, Registry, State, Timestamp,
-    WireError,
 };
 use prost::Name as _;
 
@@ -62,7 +61,10 @@ impl Scheduler {
             return Err(Failed::bug(&SchedulerError::AlarmWithoutTarget));
         }
         if !is_an_instant(&command.at) {
-            return Err(Failed::bug(&NO_INSTANT));
+            let nanos = command.at.nanos;
+            return Err(Failed::bug(&SchedulerError::AlarmAtImpossibleInstant {
+                nanos,
+            }));
         }
         let set = self.set.get(&command.alarm_id);
         if set.is_some_and(|alarm| alarm.at == command.at) {
@@ -109,12 +111,6 @@ fn named(alarm_id: &str) -> Result<(), Failed<Unrefusable>> {
         _ => Ok(()),
     }
 }
-
-/// What an alarm that names no instant is refused with, its `at` absent or none.
-const NO_INSTANT: WireError = WireError::Missing {
-    message: "io.angzarr.scheduler.v1.ArmAlarm",
-    field: "at",
-};
 
 /// Whether `at` is an instant, as Timestamp defines one: its nanos are less than
 /// a second. The list sorts by the seconds, then by the nanos.
