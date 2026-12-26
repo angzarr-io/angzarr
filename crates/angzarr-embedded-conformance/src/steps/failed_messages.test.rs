@@ -405,7 +405,7 @@ fn stock(kind: &str, name: &str) -> Reaction {
 }
 
 /// How a target that is away answers.
-fn away() -> CodedError {
+pub(crate) fn away() -> CodedError {
     CodedError {
         code: Code::Unavailable,
         ..CodedError::bug("target-away", [])

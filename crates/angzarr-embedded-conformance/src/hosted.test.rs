@@ -38,6 +38,7 @@ use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, StreamCatchUp};
+use angzarr_scheduler::Alarms;
 use angzarr_store_sqlite::{connect, SqliteStore};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::ConnectOptions as _;
@@ -48,6 +49,7 @@ use tokio::task::JoinHandle;
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
 use crate::tests::processed::Midway;
+use crate::tests::ticking::{Runs, Ticking};
 use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
@@ -55,8 +57,10 @@ const HOSTED: &[&str] = &[
     "C-0569", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0880", "C-1120", "C-1124",
     "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1435", "C-1475#1", "C-1504", "C-1531",
     "C-1538", "C-1541#1", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105",
-    "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264",
-    "C-2306", "C-2307", "C-2308",
+    "C-1920", "C-1921", "C-1922", "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928",
+    "C-1929", "C-1930", "C-1931", "C-1932", "C-1933", "C-1934", "C-2106", "C-2109", "C-2110",
+    "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2272",
+    "C-2306", "C-2307", "C-2308", "C-2309",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -65,6 +69,9 @@ pub(crate) const SAFETY_NET: Duration = Duration::from_secs(20);
 
 /// What the clock reads as a scenario begins, since the epoch.
 const NOW: Duration = Duration::from_secs(1_700_000_000);
+
+/// How long a platform waits for a stop.
+const TEN_SECONDS: Duration = Duration::from_secs(10);
 
 /// The App's store: the file's, failing what a step says.
 pub(crate) type Store = FaultyStore<SqliteStore>;
@@ -98,8 +105,12 @@ pub(crate) struct Hosted {
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
     /// Whether the App contains the scheduler (angzarr-scheduler), its list in
-    /// the file.
+    /// the file, and how its clock is run, while the App runs.
     pub(crate) scheduled: bool,
+    pub(crate) runs: Runs,
+    /// What another writer does to the file at the App's next start, its store
+    /// open and nothing else of it made.
+    pub(crate) once_opened: Option<&'static str>,
     file: PathBuf,
     _dir: TestDir,
 }
@@ -109,6 +120,8 @@ pub(crate) struct Running {
     runtime: Runtime,
     pub(crate) app: Arc<App<Arc<Store>>>,
     pub(crate) store: Arc<Store>,
+    /// The scheduler's clock, where the App contains it.
+    pub(crate) ticking: Option<Ticking>,
     halted: Arc<AtomicBool>,
     /// The App's tasks that have not ended, and how many those were that run for
     /// as long as it does.
@@ -186,6 +199,14 @@ impl Publishes for Overtaken {
     }
 }
 
+/// The App as its host builds it, not yet started, its store, and what the
+/// scheduler's clock is made from, if it contains the scheduler.
+struct Built {
+    builder: AppBuilder<Arc<Store>>,
+    store: Arc<Store>,
+    alarms: Option<Alarms>,
+}
+
 /// A runtime of `workers` threads.
 fn runtime(workers: usize) -> Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -197,11 +218,11 @@ fn runtime(workers: usize) -> Runtime {
 
 /// The scheduler added to `registry`, its list in `file`, over connections of its
 /// own.
-async fn schedule(registry: &mut Registry, file: &std::path::Path) {
+async fn schedule(registry: &mut Registry, file: &std::path::Path) -> Alarms {
     let options = SqliteConnectOptions::new().filename(file);
     let pool = sqlx::SqlitePool::connect_with(options).await;
     let added = angzarr_scheduler::register(registry, pool.expect("the file opens")).await;
-    added.expect("the scheduler is added");
+    added.expect("the scheduler is added")
 }
 
 /// The store on `file`, over connections of its own. If it `refuses_busy`, its
@@ -267,6 +288,8 @@ impl Hosted {
             overtakes: None,
             next_hangs: None,
             scheduled: false,
+            runs: Runs::default(),
+            once_opened: None,
             file,
             _dir: dir,
         }
@@ -318,10 +341,25 @@ impl Hosted {
     /// From the App's next write on, nothing of it goes on by itself, as at a
     /// crash: a call still answers, for its caller runs it.
     pub(crate) fn halts_once_recorded(&mut self) {
+        self.halts_at_write(1);
+    }
+
+    /// [`Hosted::halts_once_recorded`], at the App's `nth` write from now on.
+    pub(crate) fn halts_at_write(&mut self, nth: u32) {
         self.settles = false;
         let halted = Arc::clone(&self.running().halted);
         let halt = move |_: &SqliteStore| halted.store(true, Ordering::SeqCst);
-        self.running().store.before(At::Write, halt);
+        self.running().store.before_nth(At::Write, nth, halt);
+    }
+
+    /// `statement`, by another writer of the file.
+    pub(crate) fn changes(&self, statement: &'static str) {
+        let options = SqliteConnectOptions::new().filename(&self.file);
+        self.outside.block_on(async {
+            let mut writer = options.connect().await.expect("the file opens");
+            let changed = sqlx::query(statement).execute(&mut writer).await;
+            changed.unwrap_or_else(|e| panic!("{statement}: {e}"));
+        });
     }
 
     /// The App asked to stop, `within` of the clock: its stop under way, to be
@@ -333,6 +371,27 @@ impl Hosted {
             shutdown: running.stopping(within),
             runtime: running.runtime,
         }
+    }
+
+    /// The platform stops the App, if it runs, and the process ends: the
+    /// scheduler's clock first, then the App.
+    pub(crate) fn stops(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.stops();
+        }
+    }
+
+    /// The scheduler's clock stopped, the App running on.
+    pub(crate) fn stops_its_clock(&mut self) {
+        self.running
+            .as_mut()
+            .expect("the App runs")
+            .stops_its_clock();
+    }
+
+    /// The platform says that it is `reading`, with no time passing.
+    pub(crate) fn says(&self, reading: Duration) {
+        self.clock.set_ahead(reading - self.clock.elapsed());
     }
 
     /// The process ends with no stop: every task is dropped where it is, and
@@ -404,6 +463,11 @@ impl Running {
         self.runtime.spawn(work)
     }
 
+    /// Whether nothing of it goes on by itself any more.
+    pub(crate) fn has_halted(&self) -> bool {
+        self.halted.load(Ordering::SeqCst)
+    }
+
     /// The App asked to stop, `within` of the clock, its stop under way.
     pub(crate) fn stopping(&self, within: Duration) -> JoinHandle<()> {
         let app = Arc::clone(&self.app);
@@ -416,6 +480,20 @@ impl Running {
             Poll::Ready(())
         }));
         self.begin(shutdown)
+    }
+
+    /// [`Hosted::stops`], of this run.
+    pub(crate) fn stops(mut self) {
+        self.stops_its_clock();
+        self.block_on("the App's stop", self.app.shutdown(TEN_SECONDS));
+        assert!(ends(self.runtime), "the process ends");
+    }
+
+    /// [`Hosted::stops_its_clock`], of this run.
+    fn stops_its_clock(&mut self) {
+        if let Some(ticking) = self.ticking.take() {
+            self.block_on("the clock's stop", ticking.stops());
+        }
     }
 
     /// The calls that `hold` blocks, let go, and ended: none of the App's tasks
@@ -501,7 +579,7 @@ impl Coordinator {
         runtime: &Runtime,
         halted: &Arc<AtomicBool>,
         living: &Arc<AtomicUsize>,
-    ) -> (AppBuilder<Arc<Store>>, Arc<Store>) {
+    ) -> Built {
         let mut registry = self.registry();
         let served = (self.aggregates.keys()).map(|name| (name.clone(), Reach::Loopback));
         let exposure = Exposure::new(served);
@@ -519,9 +597,11 @@ impl Coordinator {
         let hosted = self.hosted();
         let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy));
         let store = Arc::new(FaultyStore::new(opened));
-        if hosted.scheduled {
-            runtime.block_on(schedule(&mut registry, &hosted.file));
+        if let Some(statement) = hosted.once_opened.take() {
+            hosted.changes(statement);
         }
+        let alarms =
+            (hosted.scheduled).then(|| runtime.block_on(schedule(&mut registry, &hosted.file)));
         let builder = App::builder(Arc::clone(&store), registry, Arc::clone(&hosted.clock))
             .on_retryable(retry)
             .exposed(exposure)
@@ -559,7 +639,11 @@ impl Coordinator {
             Some((component, limit)) => builder.component_within(component, limit),
             None => builder,
         };
-        (builder, store)
+        Built {
+            builder,
+            store,
+            alarms,
+        }
     }
 
     /// What `asked` of the conditions of an App that is built and not started,
@@ -569,35 +653,50 @@ impl Coordinator {
         F: Future<Output = T>,
     {
         let runtime = runtime(1);
-        let (builder, _store) = self.built(&runtime, &Arc::default(), &Arc::default());
-        runtime.block_on(asked(builder.runtime_conditions()))
+        let built = self.built(&runtime, &Arc::default(), &Arc::default());
+        runtime.block_on(asked(built.builder.runtime_conditions()))
     }
 
     /// The App, started if it does not run.
     pub(crate) fn started(&mut self) -> &Running {
         if self.hosted().running.is_none() {
-            let runtime = runtime(2);
-            let halted = Arc::<AtomicBool>::default();
-            let living = Arc::<AtomicUsize>::default();
-            let (builder, store) = self.built(&runtime, &halted, &living);
-            let started = runtime.block_on(builder.start());
-            self.hosted().running = Some(Running {
-                runtime,
-                app: Arc::new(started.expect("the App starts")),
-                store,
-                halted,
-                lasting: living.load(Ordering::SeqCst),
-                living,
-            });
+            let copy = self.copy();
+            self.hosted().running = Some(copy);
         }
         self.hosted().running()
+    }
+
+    /// The App started as [`Coordinator::started`] starts it, beside whatever
+    /// runs on the file already.
+    pub(crate) fn copy(&mut self) -> Running {
+        let runtime = runtime(2);
+        let halted = Arc::<AtomicBool>::default();
+        let living = Arc::<AtomicUsize>::default();
+        let built = self.built(&runtime, &halted, &living);
+        let started = runtime.block_on(built.builder.start());
+        let app = Arc::new(started.expect("the App starts"));
+        let lasting = living.load(Ordering::SeqCst);
+        let hosted = self.hosted();
+        let ticking = built.alarms.map(|alarms| {
+            let (clock, runs) = (&hosted.clock, hosted.runs.clone());
+            Ticking::on(runtime.handle(), &alarms, &app, clock, runs)
+        });
+        Running {
+            runtime,
+            app,
+            store: built.store,
+            ticking,
+            halted,
+            lasting,
+            living,
+        }
     }
 
     /// Why the App, its start asked for, does not start.
     pub(crate) fn refused_start(&mut self) -> HostError {
         let runtime = runtime(2);
-        let (builder, _store) = self.built(&runtime, &Arc::default(), &Arc::default());
-        let started = runtime.block_on(builder.start());
+        let built = self.built(&runtime, &Arc::default(), &Arc::default());
+        let started = runtime.block_on(built.builder.start());
         started.err().expect("the start fails")
     }
 

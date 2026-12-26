@@ -37,6 +37,10 @@ pub(crate) struct Apps {
     pub(crate) reached: Option<crate::tests::processes::Reached>,
     /// Why its platform is told that it does not start.
     pub(crate) refused: Option<Report>,
+    /// The alarms of a scenario of the scheduler.
+    pub(crate) alarms: crate::tests::scheduler::Schedule,
+    /// A client that is subscribed.
+    pub(crate) subscriber: Option<crate::tests::processes::Subscriber>,
     /// Where business logic hangs, if it does.
     pub(crate) hangs: Option<std::sync::Arc<crate::tests::hold::Hold>>,
     /// A stop under way.

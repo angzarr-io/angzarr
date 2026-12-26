@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_coordinator::{Allowlist, Arrival, BodyKind};
+use angzarr_coordinator::{Allowlist, Arrival, BodyKind, ReadOp};
 use angzarr_coordinator_grpc::{Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
@@ -26,6 +26,10 @@ use angzarr_embedded::Remote;
 use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn};
 use angzarr_embedded_serve::{edge, reads, serve, ServedApp};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
+use angzarr_proto_transport_distributed::v1::{
+    subscribe_request, AggregateFrom, SubscribeRequest, SubscribeResponse,
+};
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tonic::codegen::tokio_stream::StreamExt as _;
@@ -241,7 +245,55 @@ impl Client {
     }
 }
 
+/// A client that is subscribed to an aggregate of the scenario's App, over a
+/// connection to it.
+pub(crate) struct Subscriber {
+    served: Running,
+    books: tonic::Streaming<SubscribeResponse>,
+}
+
+impl Subscriber {
+    /// The App's server stops, and the client reads on to the end: what it is told
+    /// last. `runs` is what the server runs on.
+    pub(crate) fn stopped(self, runs: &crate::tests::hosted::Running) -> tonic::Status {
+        let Subscriber { served, mut books } = self;
+        let stopping = runs.begin(served.shutdown());
+        let told = runs.block_on("the subscription", async {
+            loop {
+                match books.message().await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => panic!("the client is told nothing"),
+                    Err(told) => return told,
+                }
+            }
+        });
+        let stopped = runs.block_on("the server's stop", stopping);
+        stopped.expect("it does not panic").expect("it stops");
+        told
+    }
+}
+
 impl Coordinator {
+    /// A client that is subscribed to `aggregate`.
+    pub(crate) fn subscribes(&mut self, aggregate: &str) -> Subscriber {
+        let (ours, theirs) = self.hosted().block_outside(connected());
+        let served = self.served_over(theirs, Allowlist::none().read(ReadOp::Subscribe));
+        let channel = channel_over(ours, Arc::default());
+        let channel = self.hosted().block_outside(channel);
+        let mut client = EventStreamServiceClient::new(channel);
+        let from = AggregateFrom {
+            aggregate: aggregate.to_string(),
+        };
+        let request = SubscribeRequest {
+            target: Some(subscribe_request::Target::Aggregate(from)),
+        };
+        let books = self.hosted().block_outside(client.subscribe(request));
+        Subscriber {
+            served,
+            books: books.expect("subscribed").into_inner(),
+        }
+    }
+
     /// A client of the App that may send `aggregate` the command `command`.
     pub(crate) fn client(&mut self, aggregate: &str, command: &str) -> Client {
         let allowed = Allowlist::none();

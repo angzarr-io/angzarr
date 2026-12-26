@@ -285,12 +285,6 @@ const UNBOUND_SUBSCRIPTION: Tag = Tag {
     why: "no step keeps a subscription open while the store commits; held by angzarr-coordinator-grpc's subscribe tests",
 };
 
-/// The scheduler, its alarms and its clock.
-const PENDING_SCHEDULER: Tag = Tag {
-    name: "pending_scheduler",
-    why: "not built: the scheduler has no clock yet, so nothing finds an alarm due and none fires",
-};
-
 /// A store that takes no write, met by a client's message.
 const NO_REFUSED_WRITE: Tag = Tag {
     name: "unbound_refused_write",
@@ -409,7 +403,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1532", PENDING_BROKER_FEED),
     // component_admission.feature
     ("C-1199", UNBOUND_RUNTIME_HEALTH),
-    ("C-2272", PENDING_SCHEDULER),
     ("C-2114", UNBOUND_HOST),
     // component_discovery.feature
     ("C-0561", UNBOUND_HOST),
@@ -632,25 +625,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1541#2", PARKED),
     ("C-1541#3", PARKED),
     ("C-1548#2", PENDING_END),
-    // scheduler.feature
-    ("C-1920", PENDING_SCHEDULER),
-    ("C-2309", PENDING_SCHEDULER),
-    ("C-1921", PENDING_SCHEDULER),
-    ("C-2265", PENDING_SCHEDULER),
-    ("C-1922", PENDING_SCHEDULER),
-    ("C-1923", PENDING_SCHEDULER),
-    ("C-1924", PENDING_SCHEDULER),
-    ("C-1925", PENDING_SCHEDULER),
-    ("C-1926", PENDING_SCHEDULER),
-    ("C-1927", PENDING_SCHEDULER),
-    ("C-1928", PENDING_SCHEDULER),
-    ("C-1929", PENDING_SCHEDULER),
-    ("C-1930", PENDING_SCHEDULER),
-    ("C-1931", PENDING_SCHEDULER),
-    ("C-1932", PENDING_SCHEDULER),
-    ("C-1933", PENDING_SCHEDULER),
-    ("C-2266", PENDING_SCHEDULER),
-    ("C-1934", PENDING_SCHEDULER),
     // state_building.feature
     ("C-0283", UNBOUND_FOLD),
     ("C-1003", UNBOUND),

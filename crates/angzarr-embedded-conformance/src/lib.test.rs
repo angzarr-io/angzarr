@@ -39,6 +39,8 @@ mod policy;
 mod processes;
 #[path = "tags.test.rs"]
 mod tags;
+#[path = "ticking.test.rs"]
+pub(crate) mod ticking;
 #[path = "world.test.rs"]
 mod world;
 
@@ -113,7 +115,7 @@ pub(crate) mod reactors;
 #[path = "steps/refusals.test.rs"]
 pub(crate) mod refusals;
 #[path = "steps/scheduler.test.rs"]
-mod scheduler;
+pub(crate) mod scheduler;
 #[path = "steps/script.test.rs"]
 mod script;
 #[path = "steps/stops.test.rs"]

@@ -404,11 +404,21 @@ impl Business {
             .filter_map(|answer| answer.events.clone())
             .flatten()
             .collect();
-        events.insert(recorded(name).to_string());
+        let bare = name.rsplit('.').next().unwrap_or(name);
+        events.insert(recorded(bare).to_string());
         events
             .iter()
             .map(|e| format!("{}{e}", self.package))
             .collect()
+    }
+
+    /// The full name of `name` in this aggregate's package, or the full name that
+    /// `name` is: a message that aggregates of several packages take.
+    fn full_name(&self, name: &str) -> String {
+        match name.contains('.') {
+            true => name.to_string(),
+            false => format!("{}{name}", self.package),
+        }
     }
 
     /// Its facts as its descriptor lists them: each it has a handler for
@@ -419,7 +429,7 @@ impl Business {
         names
             .into_iter()
             .map(|name| FactDescriptor {
-                type_name: format!("{}{name}", self.package),
+                type_name: self.full_name(&name),
                 emits: self.emits_of(&name),
                 root: locked(&self.roots).get(&name).copied(),
                 id_parts: locked(&self.id_parts)
@@ -551,7 +561,8 @@ impl Business {
         *locked(&self.rules_version) = version.to_string();
     }
 
-    /// Its handler for the fact `name` (a bare name: `RecordShipmentDispatch`).
+    /// Its handler for the fact `name` (a bare name: `RecordShipmentDispatch`;
+    /// the full name of a fact that is not its package's own).
     pub(crate) fn declare_fact(&self, name: &str) {
         locked(&self.facts).insert(name.to_string());
     }
@@ -599,10 +610,7 @@ impl Business {
     /// The type URL of `name` in this aggregate's package, or of the full
     /// name `name` is.
     pub(crate) fn type_url(&self, name: &str) -> String {
-        match name.contains('.') {
-            true => format!("/{name}"),
-            false => format!("/{}{name}", self.package),
-        }
+        format!("/{}", self.full_name(name))
     }
 
     /// Another write on `stream`'s aggregate while a delivery is decided.
@@ -652,7 +660,9 @@ impl Business {
         {
             return Err(refusal);
         }
-        let declared = locked(&self.facts).contains(&name);
+        let full = angzarr_embedded::type_name(&input.type_url);
+        let facts = locked(&self.facts).clone();
+        let declared = facts.contains(&name) || facts.contains(full);
         if !is_fact && declared {
             // Its handler for the type is a fact handler: the router finds
             // no command handler for it.
