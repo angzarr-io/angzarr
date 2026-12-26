@@ -13,6 +13,7 @@ const GENERATED: &[&str] = &[
     "surface/v1/policies.proto",
     "surface/v1/projectors.proto",
     "surface/v1/shipping.proto",
+    "surface/v1/market.proto",
 ];
 /// Every proto: the generated components and the tally.
 const ALL: &[&str] = &[
@@ -24,6 +25,7 @@ const ALL: &[&str] = &[
     "surface/v1/policies.proto",
     "surface/v1/projectors.proto",
     "surface/v1/shipping.proto",
+    "surface/v1/market.proto",
     "surface/v1/tally.proto",
 ];
 
