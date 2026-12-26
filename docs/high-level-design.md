@@ -1,6 +1,6 @@
 # High-Level Design: angzarr
 
-This page and the part designs say what angzarr should be, which may differ from what is built. In the part designs, a mark covers the sentence that it ends: `[proposed]` is designed but not yet approved by the owner; `[inferred]` was read out of the code or an earlier decision, and is not confirmed; `[open]` is not decided.
+This page and the part designs say what angzarr should be, which may differ from what is built. In the part designs, a mark covers the sentence that it ends: `[proposed]` is designed but not yet approved by the owner; `[inferred]` was read out of the code or an earlier decision, and is not confirmed; `[open]` is not decided. On every page, *(planned)* marks what is wanted but built later: the section, paragraph, row or words that it stands at.
 
 ## Problem
 
@@ -12,23 +12,23 @@ Few teams work this way, because the plumbing is hard: getting every event to ev
 
 ## Approach
 
-angzarr is a CQRS and event-sourcing framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks gRPC. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
+angzarr is a [CQRS](prior-art.md#cqrs) and [event-sourcing](prior-art.md#event-sourcing) framework: the base that applications are built on, in any language. Business logic may be written in any language that speaks [gRPC](prior-art.md#grpc): Rust now, the others *(planned)*. angzarr itself is written in Rust: the coordinators, the bus, the stores and everything that supports them. For each language it offers, angzarr generates the code that surrounds the business logic, with a small client library where that helps; neither holds any of angzarr's rules.
 
 Each piece of business logic has a **coordinator** beside it, which is angzarr's part of the work. angzarr runs in two ways, and the interfaces are the same gRPC services in both:
 
-- **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts, or some of each, so components in any language can take part. A few such programs may also share one store.
-- **Distributed**: each component has its coordinator in a process of its own, on as many machines as needed.
+- **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts *(planned)*, or some of each, so components in any language can take part. A few such programs may also share one store.
+- **Distributed** *(planned)*: each component has its coordinator in a process of its own, a [sidecar](prior-art.md#sidecar), on as many machines as needed.
 
-Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies drives it from a configuration file.
+Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies *(planned)* drives it from a configuration file.
 
 The application writes small pieces of business logic: what to decide, and how to respond. angzarr carries each event to whatever responds to it, in the order of its stream, carries each response to where it belongs, and keeps the record.
 
-- **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a snapshot only saves reading them again. An event is never edited; a mistake is corrected by a later event.
-- **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models, on the read side, which projectors build from events in whatever shape the reader needs. No reader sends a command to learn something, and no command writes a read model.
-- **Aggregates decide, and stay pure.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events. An aggregate never looks outside. It is fed facts and data from the outside world, and decides on what it knows, so the same question always gets the same answer.
+- **Event sourcing.** The events are the record. An aggregate's state is what its events add up to, and a [snapshot](prior-art.md#snapshot) only saves reading them again. An event is never edited; a mistake is corrected by a later event.
+- **Commands and queries are separate (CQRS).** Changing something and reading something take different paths. Commands go to aggregates, on the write side. Readers use read models ([projections](prior-art.md#materialized-view)), on the read side, which projectors build from events in whatever shape the reader needs. No reader sends a command to learn something, and no command writes a read model.
+- **[Aggregates](prior-art.md#aggregate) decide, and stay pure.** A command is accepted or refused by the aggregate it is addressed to, and accepted commands are recorded as events. An aggregate never looks outside. It is fed facts and data from the outside world, and decides on what it knows, so the same question always gets the same answer (a [decider](prior-art.md#decider)).
 - **Components pass messages.** Whatever reacts to events is a **handler**. It is told of events, and reacts with commands and facts.
-- **"What if" is a question you can ask.** An **edition** is a named what-if beside the real history. Someone changes or invents data in it, and the same business logic works out all that follows, without touching what really happened. It is planned, and built after the rest.
-- **The system is eventually consistent.** What a stop or a crash cut off goes on at the next start. A handler that missed something else catches up on one stream when that stream's next event arrives, or when a person asks for it.
+- **"What if" is a question you can ask.** An **edition** is a named what-if beside the real history (a [parallel model](prior-art.md#parallel-model)). Someone changes or invents data in it, and the same business logic works out all that follows, without touching what really happened. It is planned, and built after the rest.
+- **The system is eventually consistent.** A handler that missed something on a stream, because of a stop, a crash or anything else, takes it up when that stream's next event arrives, or when a person asks for it.
 
 ## Target Users
 
@@ -44,16 +44,16 @@ What angzarr promises those who build on it:
 2. **What is recorded is never lost or changed.\*** A mistake is corrected by a later event.
 3. **Order holds.** No handler is given one stream's events out of order, not even by a replay.
 4. **No failure is silent.\*\*** What angzarr tried and could not do is tried again, or shown to someone who can act on it.
-5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed.
+5. **You change where it runs, not what you wrote.** The interfaces are the same embedded and distributed ([location transparency](prior-art.md#location-transparency)).
 6. **History does not slow it down.** Starting, connecting and reading cost the same after years as on the first day. Working on one stream for the first time, or without a usable snapshot, costs as much as that stream is long.
 
 \* Unless someone deliberately erases it:
 
-- **Sensitive data** that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data, and the unreadable remains are then deleted too; personal data is the leading case, not the only one. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
+- **Sensitive data** *(planned)* that was marked as such can always be erased from the record, in every build. Each value is encrypted for its *subject*: a person, a company, a contract, whatever the application names by an opaque id. Destroying the subject's key shreds all of its data, and the unreadable remains are then deleted too; personal data is the leading case, not the only one. Every stream that held the data records an event that says so, so that projectors and reactors erase their own copies.
 - **A whole stream** that is no longer needed or wanted can be deleted, but only in a **delete build**, a build with the feature `delete`: by a person, or by a handler that declares that it sends deletes. In any other build its coordinator sends none.
 - **An edition**, a what-if, is not a record of what happened, and can be deleted in every build.
 
-\*\* angzarr saves its unfinished work with every write, so what a crash cut off is tried at the next start. A platform can turn that off; then what a stop or a crash cut off waits, and each start warns that streams may have been left behind, but not which; an operator can ask. What angzarr was never told of, such as an event that a broker had dropped, is not a failure that it has seen.
+\*\* What a stop or a crash cuts off is still in the store, and is taken up as said above; nothing shows that it waits. What angzarr was never told of, such as an event that a broker had dropped, is not a failure that it has seen.
 
 ## Non-Goals
 
@@ -85,7 +85,9 @@ One order, from start to end: a client sends the **command** "place order 42". T
 
 A message travels with its **cover**, which says which stream it belongs to: the aggregate, such as Order, and the **root**, which order. Written as text, a cover is `order/<uuid>`, and one event of it `order/<uuid>#17`. In an edition it is `order/<uuid>@trial`; without a name, the real history is meant.
 
-An event is known by its cover and its number in the stream, its **sequence**. A command or fact has no sequence yet, so it carries an **id**: the same id is the same message again, and is not applied twice. How far a handler has got in a stream is its **position**. A sender may give its command a **correlation** id, and every message and event that follows from it carries the same one. It shows what belongs together.
+An event is known by its cover and its number in the stream, its **sequence**. A command or fact has no sequence yet, so it carries an **id**: the same id is the same message again, and is not applied twice (an [idempotent receiver](prior-art.md#idempotent-receiver)). How far a handler has got in a stream is its **position**. A sender may give its command a **[correlation](prior-art.md#correlation-identifier)** id, and every message and event that follows from it carries the same one. It shows what belongs together.
+
+What a handler failed on goes on the **DLQ**, short for [dead letter queue](prior-art.md#dead-letter-queue). Each entry is a **dead letter**: the event itself, with the cause.
 
 | Message | Means | Can it be refused? |
 |---|---|---|
@@ -99,11 +101,11 @@ An event is known by its cover and its number in the stream, its **sequence**. A
 | **Projector** | builds a read model from events, or publishes them outside | writes out to it, and hears nothing back |
 | **Policy** | turns an event of its aggregate into commands or facts; remembers nothing | none |
 | **Reactor** | does something outside, then reports what it found | acts on it, and hears back what came of it |
-| **Ingester** | turns an outside feed into facts | reads from it; never writes to it |
+| **Ingester** *(planned)* | turns an outside feed into facts (a [channel adapter](prior-art.md#channel-adapter)) | reads from it; never writes to it |
 
 **Nothing outside ever writes to a projector.** The outside world gives commands and facts to an aggregate. The aggregate records them as events, and the projector writes its read model from those events. There is no other way in.
 
-An **upcaster** is a helper, not a component. It is business logic that turns an old event, command, fact or kept entry into its current form, always one for one, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
+An **[upcaster](prior-art.md#upcasting)** is a helper, not a component. It is business logic that turns an old event, command, fact or kept entry into its current form, one for one, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
 
 ### Components and coordinators
 
@@ -133,7 +135,7 @@ flowchart LR
 ```
 
 - **A policy** usually sends to other aggregates, but may send to any stream, the one whose event it answers included. What an aggregate does next belongs in the aggregate itself wherever it can decide it.
-- **An integration aggregate** joins several others. It is an ordinary aggregate, here Fulfilment: policies on Order and Payment give it facts, it records how far the whole has got, and a policy that follows it sends what comes next. Elsewhere this is often called a process manager or a saga ([Handlers](intent/handlers/handlers-design.md)).
+- **An integration aggregate** joins several others. It is an ordinary aggregate, here Fulfilment: policies on Order and Payment give it facts, it records how far the whole has got, and a policy that follows it sends what comes next. Elsewhere this is often called a [process manager](prior-art.md#process-manager) or a [saga](prior-art.md#saga) ([Handlers](intent/handlers/handlers-design.md)).
 - **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
 - **A projector** is a handler like the other two, but it sends no messages. What comes out of it is a read model, and there are two places for one. angzarr can keep it: one entry for each stream, which a reader looks up by its cover. Or the projector keeps it in a database of its own, which can also list and search, and answers its readers itself. (A projector may also publish outside instead of keeping a read model.)
 
@@ -150,21 +152,21 @@ flowchart LR
   c -->|"passes on"| out["Events, or messages"]
 ```
 
-Components pass messages to each other through their coordinators, never directly: events over the **bus**, commands and facts by a gRPC call to the target's coordinator.
+Components pass messages to each other through their coordinators, never directly ([how](#components-communicate-by-passing-messages)).
 
 ### Where it runs
 
 The platform makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, gRPC to another process, or a broker. NATS is the first broker, and RabbitMQ is next.
-- **The store**: SQLite is the first, and Postgres is next.
+- **The bus**: in process, gRPC to another process *(planned)*, or a broker *(planned)*. NATS is the first broker, and RabbitMQ is next.
+- **The store**: SQLite is the first, and Postgres is next *(planned)*.
 
-Both are interfaces, and what stands behind them can be exchanged. More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr. How a store does its work, a cache of its own included, is up to its driver.
+Both are interfaces, and what stands behind them can be exchanged ([ports and adapters](prior-art.md#ports-and-adapters)). More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr. How a store does its work, a cache of its own included, is up to its driver.
 
-| | Embedded | Distributed |
+| | Embedded | Distributed *(planned)* |
 |---|---|---|
 | Coordinators | all in one program | one process beside each component |
-| Business logic | in the same program, in child processes, or both | in a process of its own for each component |
+| Business logic | in the same program, in child processes *(planned)*, or both | in a process of its own for each component |
 | Calls to business logic | the gRPC service: a direct call inside the program, local gRPC to a child | the gRPC service, over the network |
 | Usual bus | in process | a broker |
 | Usual store | SQLite | Postgres |
@@ -177,57 +179,57 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 |---|---|---|
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors) | Business reactions; choosing where their messages go | Delivery, order, retry |
-| **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry | Carrying bytes; business meaning |
-| **Platform and transports** (in process, gRPC, NATS) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
+| **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry; its DLQ, with listing and replay | Carrying bytes; business meaning |
+| **Platform and transports** (in process, gRPC, NATS *(planned)*) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
-| **Management** | What an operator does: look, replay, backfill, suspend, delete a stream, and ask for a shred | Anything automatic |
+| **Management** | What else an operator does: look, backfill, suspend *(planned)*, delete a stream, and ask for a shred *(planned)* | Anything automatic |
 | **Editions** (planned; only their name is built in now) | A what-if on changed data: where it diverges, what it changed, what stands in for the outside | Other business logic; accepting its outcome |
 | **Code generation** | Component interfaces and wiring from the message definitions | Business logic |
-| **Sealing** | Keeping sensitive values apart from their messages, encrypted for their subject, so that destroying the subject's key erases them | Holding the keys |
+| **Sealing** *(planned)* | Keeping sensitive values apart from their messages, encrypted for their subject, so that destroying the subject's key erases them | Holding the keys |
 | **Scheduler**, for those who want it | Telling an aggregate that a time it asked for is reached | What that means; anything in the core |
 
 ## Key Design Decisions
 
 ### Nothing sweeps the store
-No start, connection or read lists or replays the store. A start goes on only with the streams that were saved as unfinished. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: an event that a handler was never offered, for instance because a broker had dropped it, may wait for its stream's next event or for a person.
+No start, connection, resume or read lists or replays the store, and no list of waiting work is saved. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: an event that a handler did not get, for instance because a crash cut it off, waits for its stream's next event or for a person.
 
 ### A reader reads what is there
-A reader never asks for a read model to be brought up to date. There are two kinds of read model:
+A reader never asks for a read model to be brought up to date. There are two kinds of read model, by who keeps it:
 
-- **Kept**, in files or a database. It is whole after a restart, and can list and search.
-- **Cached**, in memory, for looking up one thing by its cover. A lookup that misses loads that one stream from the event store, and answers as if the data had always been there.
+- **Kept by the projector**, in files or a database of its own. It can list and search.
+- **Kept by angzarr**, for looking up one thing by its cover. A lookup that misses loads that one stream from the event store, and answers as if the data had always been there.
 
 A caller that must see its own write names the projector in its command, and is given the result with the answer. If the projector fails, its error comes instead, and the command stands.
 
 ### A caller may wait for any handler, within one stream
-A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as sent, not as accepted. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
+A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as the handler decided it; whether it was accepted may not be known yet. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
 
-### A read model may be in memory, what a reactor knows is durable
+### A read model may be in memory, what a reactor knows is durable *(planned)*
 What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. A projector's entry may be kept in memory, or be durable, in the store. The platform chooses, and no business logic changes. In memory is the usual choice early on, and may stay the right one where streams are short, since a miss reads a whole stream. A projector that must list or search keeps its own storage instead.
 
 **A reactor never forgets.** An entry that it declares is always durable, since only its author knows whether it may be lost; one that needs none declares none. Its position in each stream, the last sequence it finished, is always saved. So a restart, a replay or a catch-up does not make it act again on what it had finished. Only an event that a crash cut off is given again, and then the reactor is first asked whether the act was already done.
 
 ### A reactor is asked before it acts
-After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done. Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
+After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done ([observe before acting](prior-art.md#observe-then-act)). Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
 
-### A sensitive value never travels with its message
-The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference. Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
+### A sensitive value never travels with its message *(planned)*
+The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference (a [claim check](prior-art.md#claim-check)). Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
 
-### Shredding destroys a key, and is recorded
-The shred is recorded in a small aggregate that angzarr adds to an application with sensitive fields, and the key is destroyed at once after. Then nothing can read the subject's values again; they read as erased, and never as a failure. The caller is answered, and waits for nobody else. Being recorded, a shred that a crash cut short goes on by itself. Each coordinator, as it hears of the shred, records a shred event in every stream of its own that held such a value, and deletes the value. So every handler hears of it as of any event, and erases its own copies. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether everybody has done its part; one that was away may hear only at the next shred, or when an operator has it caught up.
+### Shredding destroys a key, and is recorded *(planned)*
+The shred is recorded in a small aggregate that angzarr adds to an application with sensitive fields, and the key is destroyed at once after ([crypto-shredding](prior-art.md#crypto-shredding)). Then nothing can read the subject's values again; they read as erased, and never as a failure. The caller is answered, and waits for nobody else. A shred that a crash cut short goes on at the next shred, or when a person asks again. Each coordinator, as it hears of the shred, records a shred event in every stream of its own that held such a value, and deletes the value. So every handler hears of it as of any event, and erases its own copies. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether everybody has done its part; one that was away may hear only at the next shred, or when an operator has it caught up.
 
 ### A stream can be ended
 A person, or the aggregate itself, can end a stream. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; angzarr and the handlers could then not tell that a stream is finished.
 
 ### A handler is known by its name
-angzarr keeps a handler's position in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a date the platform sets, when that stream next has an event, or when a person has it brought up to date (a **backfill**). That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name, is backfilled beside the old one, and readers are then moved over. Starting the old one again was the alternative; its model would be incomplete until the end.
+angzarr keeps a handler's position in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a date the platform sets, when that stream next has an event, or when a person has it brought up to date (a **backfill**). That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name, is backfilled beside the old one, and readers are then moved over (a [blue-green](prior-art.md#blue-green) rebuild). Starting the old one again was the alternative; its model would be incomplete until the end.
 
 ### What reacts belongs to one aggregate
 Each aggregate is a domain of its own. A policy and a reactor each follow the events of exactly one. What joins several is an **integration aggregate**: policies feed it facts, and a policy that follows it sends. Its decision is thus saved before anything is sent because of it. A policy and a reactor may send commands and facts to any aggregate. Letting any handler react to several was the alternative; it joins domains where nobody sees it.
 
 A projector may follow several, because it decides nothing and sends no commands. Order holds within each stream; between aggregates none is promised.
 
-Where a component runs has nothing to do with this: it may follow an aggregate from another process.
+Where a component runs has nothing to do with this: it may follow an aggregate from another process *(planned)*.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.
@@ -236,15 +238,15 @@ No component decides from a read model something that would be wrong if the mode
 Local and distributed delivery share one implementation of order, waiting and retry. Separate delivery code for each would behave differently, and applications could not switch.
 
 ### Failures are transient or permanent
-A **transient failure**, or transient, passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses. A crash counts as one. A **permanent failure** does not pass until someone acts, such as a fault in the business logic or an event whose content cannot be decoded. A permanent failure at once, and a transient after those tries, leaves a **letter**: the failure is saved with its cause, and alerted as loudly as angzarr can. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
+A **transient failure**, or transient, passes by itself, such as a database that is away: angzarr tries again a few times, with short pauses ([retry](prior-art.md#retry)). A crash counts as one. A **permanent failure** does not pass until someone acts, such as a fault in the business logic or an event whose content cannot be decoded. A permanent failure at once, and a transient after those tries, puts the event on the DLQ with its cause, and is alerted as loudly as angzarr can. The event goes there itself, though the store still has it, so that who watches sees event and cause in one place. The bus manages its DLQ, and a dead letter leaves it by itself once it is handled. Trying without end was the alternative; waiting work would need notes, a schedule and limits of its own.
 
-While something that every event needs is away, such as a handler's own store or its business logic, no letters are written: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A permanent failure or a crash met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
+While something that every event needs is away, such as a handler's own store or its business logic, nothing goes on the DLQ: angzarr alerts, and goes on by itself when it is back. A refused command is no failure: it is an answer, given to its sender. A permanent failure or a crash met by a client's own call is alerted, but nothing is saved: the client gets the error and still holds its command.
 
 ### Order over progress
-After a failure the handler's position stays before the failed event. The stream's next event finds it there, and is given only after the failed one is handled. So nothing is passed over, and an outage or a corrected release mends itself on every stream that goes on. A quiet stream stays behind until a person replays its letter; the platform can also have letters of transients tried again by age. Other streams go on. Only when 128 streams of one handler, a number that the platform can change, are stopped by permanent failures or crashes is the whole handler suspended, until a person resumes it: then most likely the release is wrong, and not one stream. Going on without the failed event was the alternative; it breaks the order. The accepted cost: on a stream with a permanent failure, each new event asks for the failed one again.
+After a failure the handler's position stays before the failed event. The stream's next event finds it there, and is given only after the failed one is handled. So nothing is passed over, and an outage or a corrected release mends itself on every stream that goes on. A quiet stream stays behind until a person has its dead letter put back (a **replay**); the platform can also have dead letters of transients put back by age. Other streams go on. Only when 128 streams of one handler, a number that the platform can change, are stopped by permanent failures or crashes is the whole handler suspended (a [circuit breaker](prior-art.md#circuit-breaker)), until a person resumes it: then most likely the release is wrong, and not one stream. Going on without the failed event was the alternative; it breaks the order. The accepted cost: on a stream with a permanent failure, each new event asks for the failed one again.
 
 ### Components communicate by passing messages
-Business logic only answers with messages; it never calls another component. Coordinators carry them. **Events** go over the bus, to whoever wants them. **Commands and facts** go to one aggregate, by a gRPC call to its coordinator, and the answer comes back the same way: accepted, or refused. If the target is away, the message is tried a few times and then leaves a letter. Sending commands through a broker was the alternative; every aggregate would need a queue of its own, and a way back for refusals.
+Business logic only answers with messages; it never calls another component. Coordinators carry them. **Events** go over the bus, to whoever wants them. **Commands and facts** go to one aggregate. An aggregate so has two buses: its **event bus** out, with any number of subscribers ([publish-subscribe](prior-art.md#publish-subscribe)), and its **command bus** in *(planned)*, with one receiver ([request-reply](prior-art.md#request-reply)). Without a command bus, commands and facts go by a gRPC call. Either way in ends in the same gRPC call to its coordinator, which does not know how a message came. The answer, accepted or refused, goes back to whoever sent the message: by the bus if that bus can carry an answer, else by gRPC. The sender sees no difference. A policy or a reactor whose command was refused may answer with one fact for the stream whose event caused it (a [compensation](prior-art.md#compensating-transaction)). It waits for the answer, so its own event store keeps the work safe, and no bus has to. If the target is away, the message is tried a few times, and then the event that led to it goes on the DLQ. A queue that keeps commands until the target is back was the alternative; the sender would have to go on without an answer, a refusal would come long after, and what the queue lost nobody would miss.
 
 ### The coordinator has the final say
 Business logic chooses which aggregate and root a message is for. Everything after that (delivery, sequence, storage) is the coordinator's.
@@ -253,13 +255,16 @@ Business logic chooses which aggregate and root a message is for. Everything aft
 An edition begins at one point in each stream, holds only what it changed, and shows everything else as it was at that point. What follows from a change carries the edition's name and stays in it. No real reactor is ever called for it: a stand-in is, or nobody, and the application can supply the answer. A copy of the whole application was the alternative; it holds far more than was changed, and needs a deployment for each question. Now, the edition's name only has its place in every address, and a message that names one is refused, so that no program built today can take a trial for the real thing. The feature follows later, embedded and distributed ([Editions](intent/editions/editions-design.md)).
 
 ### Waiting for a time is an aggregate's work
-angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, a small package of ordinary components that angzarr brings and an application deploys if it needs one: a policy sets an alarm there or cancels it. A clock outside angzarr says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. Timers inside a coordinator were the alternative; they would be state that no stream records.
+angzarr's core knows no timers. "If no payment arrives within 15 minutes" is a command to the **scheduler**, a small package of ordinary components that angzarr brings and an application deploys if it needs one: a policy sets an alarm there or cancels it. A clock outside angzarr's core says when an alarm is due, and the target aggregate is given that as a fact with a fixed id, so a repeat is recorded once. Time is thus an input like any other, and replaying old events never looks at a clock. [Timers](prior-art.md#durable-timer) inside a coordinator were the alternative; they would be state that no stream records.
 
 ### The platform is in control
-The **platform** is whatever an application runs on: one host, a Kubernetes cluster, or potentially a service such as Cloud Run or Lambda. angzarr meets it through one program, the application's own or the ready-made one, which hands in what the platform offers. As a library, angzarr opens no connections, reads no settings and starts nothing by itself. So a new platform changes that program and what it hands in, never the business logic. What a platform must offer is on the [Platform page](intent/platform/platform-design.md).
+The **platform** is whatever an application runs on: one host, a Kubernetes cluster, or potentially a service such as Cloud Run or Lambda. angzarr meets it through one program, the application's own or the ready-made one, which hands in what the platform offers ([inversion of control](prior-art.md#inversion-of-control)). As a library, angzarr opens no connections, reads no settings and starts nothing by itself. So a new platform changes that program and what it hands in, never the business logic. What a platform must offer is on the [Platform page](intent/platform/platform-design.md).
 
 ### Business logic is driven through gRPC
-All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, ingester, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
+All of an application's business logic, in any language and of every kind (aggregate, projector, policy, reactor, ingester *(planned)*, and the upcaster that helps them), implements a gRPC service defined in the specification, and angzarr drives it only by calling that service. Business logic in the same process implements the same service and is called without the network, never through a second interface; between Rust components in one process a message is handed over as the object it is. A native interface for each language was the alternative; each would drift from the others.
+
+## Known patterns
+Where angzarr does what is known elsewhere, it uses that name, and the name leads to its row in [Prior art](prior-art.md). That page says for each pattern, system and standard what it is, where angzarr has it, who describes it, and what we do otherwise. It also says what is [our own](prior-art.md#what-is-ours).
 
 ## What we give up
 
@@ -267,7 +272,7 @@ Speed first of all: in most arrangements a good part of the time goes into encod
 
 ## Success Metrics
 
-- No start or connection, and no read of a kept read model, gets slower as the store grows.
+- No start or connection, and no read of a saved read model, gets slower as the store grows.
 - Every moving part in the code traces to a rule, and every rule to these documents. One that does not is removed.
 - The code gets dramatically smaller.
 

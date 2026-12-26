@@ -12,7 +12,7 @@ that puts existing scenarios under rules leaves fewer words than it found.
 
 ```gherkin
   @BUS-ORDER-001
-  Rule: When an event handler fails on an event for good, it is given no later event of that stream until that event is handled or an operator deletes its letter
+  Rule: When an event handler fails on an event for good, it is given no later event of that stream until that event is handled or the stream is deleted
 
     A later event handled first would break the order. What happens to its other streams is another rule's.
 
