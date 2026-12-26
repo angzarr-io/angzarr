@@ -41,11 +41,10 @@ pub enum ProtoError {
     /// An enum whose zero value is not `*_UNSPECIFIED`: zero is the wire's
     /// absence, never an aggregate value, so it must say so.
     EnumZero { enum_name: String, value: String },
-    /// A message or enum named as one of the names the generated domain
-    /// layer gives the runtime's types (`Context`, `PolicyContext`,
-    /// `CommandContext`, `Refused`, `Bug`, `Failed`,
-    /// `RetryableStatus`): the generated code would
-    /// collide, and nothing is renamed silently.
+    /// A message, an enum or a component named as one of the names the
+    /// generated domain layer or its adapters give the runtime's types
+    /// (`Context`, `Bug`, `Failed`, a reactor's `Verdict`): the generated code
+    /// would collide, and nothing is renamed silently.
     ReservedName { message: String, name: String },
     /// A domain type taking the name the domain layer gives the choice of a
     /// command refusing several types (`<Command>Refuses`).
@@ -54,8 +53,9 @@ pub enum ProtoError {
         name: String,
         command: String,
     },
-    /// A domain type `message` takes `name`, which the generated domain
-    /// layer gives `component`'s interface or its facts' choice.
+    /// `message`, a domain type or another component, takes `name`, which the
+    /// generated domain layer gives an item of `component`'s: its interface, or
+    /// one that it is over, as what it sends.
     InterfaceName {
         message: String,
         name: String,

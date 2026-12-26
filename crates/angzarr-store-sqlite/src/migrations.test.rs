@@ -794,3 +794,105 @@ async fn the_schemas_names_are_what_the_migrations_make() {
     assert_eq!(made[0], TABLES.map(|(table, _)| table));
     assert_eq!(rules, RULES);
 }
+
+/// Every file in the directory of `path`, by name, with its bytes.
+fn directory_of(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let dir = path.parent().unwrap();
+    let entries = file_system::Fs::read_dir(&crate::test_database::real(), dir).unwrap();
+    (entries.into_iter())
+        .map(|entry| entry.name)
+        .map(|name| {
+            let bytes = crate::test_database::read(&dir.join(&name));
+            (name.to_string_lossy().into_owned(), bytes)
+        })
+        .collect()
+}
+
+/// Why (STORE-OPEN-002, C-1194): a store that is refused is left as it was,
+/// and so is its directory: a platform that starts the application again and
+/// again would otherwise fill the disk with a copy at each start, and the
+/// release that can open the store would find a file that this one changed.
+/// Whichever way it is opened, whatever journal it is in, and whether it is
+/// found unfit at once or only once it is brought up to date.
+#[tokio::test]
+async fn a_refused_store_and_its_directory_stay_as_they_were() {
+    use sqlx::Connection;
+    let current = PINNED.len() as u64;
+    let event = "INSERT INTO events (domain, edition, root, sequence, page) \
+                 VALUES ('order', '', x'01010101010101010101010101010101', 0, x'00')";
+    let unrecognised = "angzarr-ports-store-wire-unrecognised";
+    let newer = "angzarr-ports-store-wire-newer-than-build";
+    for (level, unfit, why) in [
+        (8, event, unrecognised),
+        (12, "DROP TRIGGER events_wire_newest", unrecognised),
+        (current, "DROP TRIGGER events_wire_newest", unrecognised),
+        (current, "UPDATE wire_stamp SET newest = 2", newer),
+        (12, "DELETE FROM wire_stamp", unrecognised),
+        (current, "DELETE FROM wire_stamp", unrecognised),
+    ] {
+        for journal in ["PRAGMA journal_mode = WAL", "PRAGMA journal_mode = DELETE"] {
+            let path = database();
+            let mut conn = shipped_to(&path, level).await;
+            for made in [unfit, journal] {
+                sqlx::query(made).execute(&mut conn).await.unwrap();
+            }
+            conn.close().await.unwrap();
+            let before = directory_of(&path);
+            let refused = crate::test_database::open(&path).await.map(drop);
+            let code = refused.as_ref().map_err(angzarr_ports::StoreError::code);
+            assert_eq!(code, Err(why), "{unfit}, {journal}, from {level}");
+            assert_eq!(names(&before), names(&directory_of(&path)), "{unfit}");
+            assert!(before == directory_of(&path), "{unfit}, {journal}, {level}");
+            let read = crate::test_database::open_existing(&path).await.map(drop);
+            assert_eq!(read, refused, "{unfit}, {journal}, from {level}");
+            let after = read_of(&path);
+            assert_eq!(names(&before), names(&after), "{unfit}, read");
+            assert!(before == after, "{unfit}, {journal}, {level}, read");
+        }
+    }
+}
+
+/// Why (STORE-OPEN-002, C-1194): a backup that its host wants and that cannot be
+/// made refuses the store as any fault does. Moved to another journal first, a
+/// file could be opened no more where that journal cannot be held.
+#[tokio::test]
+async fn a_store_that_cannot_be_backed_up_stays_as_it_was() {
+    use crate::connect::{to_read, to_write, Backup, Settings};
+    use crate::test_database::{real, settings};
+    use sqlx::Connection;
+    for journal in ["PRAGMA journal_mode = WAL", "PRAGMA journal_mode = DELETE"] {
+        let path = database();
+        let mut conn = shipped_to(&path, 12).await;
+        sqlx::query(journal).execute(&mut conn).await.unwrap();
+        conn.close().await.unwrap();
+        let before = directory_of(&path);
+        let settings = Settings {
+            backups: Backup::Into(path.with_file_name("missing")),
+            ..settings()
+        };
+        let written = to_write(&path, &settings).await.map(drop);
+        let code = written.as_ref().map_err(angzarr_ports::StoreError::code);
+        assert_eq!(code, Err("angzarr-ports-store-backup-uncreatable"));
+        assert_eq!(names(&before), names(&directory_of(&path)), "{journal}");
+        assert!(before == directory_of(&path), "{journal}");
+        let read = to_read(&real(), &path, &settings).await.map(drop);
+        let code = read.as_ref().map_err(angzarr_ports::StoreError::code);
+        assert_eq!(code, Err("angzarr-ports-store-backup-uncreatable"));
+        assert!(before == read_of(&path), "{journal}, read");
+    }
+}
+
+/// [`directory_of`] a store opened to read: without the empty log that SQLite
+/// keeps beside a file in WAL that a connection which may not write it was the
+/// last to close.
+fn read_of(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut after = directory_of(path);
+    after.retain(|name, _| !name.ends_with("-shm"));
+    after.retain(|name, log| !(name.ends_with("-wal") && log.is_empty()));
+    after
+}
+
+/// The names in a directory's `files`.
+fn names(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<&String> {
+    files.keys().collect()
+}

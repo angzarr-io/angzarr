@@ -48,6 +48,8 @@ mod answer_declarations;
 pub(crate) mod application;
 #[path = "steps/apps.test.rs"]
 pub(crate) mod apps;
+#[path = "steps/arrivals.test.rs"]
+mod arrivals;
 #[path = "steps/asked_deletes.test.rs"]
 pub(crate) mod asked_deletes;
 #[path = "steps/begun_writes.test.rs"]
@@ -170,6 +172,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         answer_declarations::STEPS,
         application::STEPS,
         apps::STEPS,
+        arrivals::STEPS,
         begun_writes::STEPS,
         own_database::STEPS,
         stops::STEPS,

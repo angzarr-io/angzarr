@@ -203,14 +203,14 @@ fn the_probe_waits_on_its_callers_time() {
 #[test]
 fn a_conforming_policy_and_projector_pass_every_step() {
     let mut policy = with(
-        aggregate("table-wallet", "TableWalletPolicy", mode::SERVE),
+        aggregate("table-wallet", "table-wallet", mode::SERVE),
         &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
     );
     policy.kind = ComponentKindConfig::Policy;
     let probed_policy = probed(policy, events("table", any("/test.table.v1.Seated")));
     assert_eq!(outcomes(&probed_policy), expect(6, None));
     let mut projector = with(
-        aggregate("ledger", "Ledger", mode::SERVE),
+        aggregate("ledger", "ledger", mode::SERVE),
         &[(KIND_ENV, kind::PROJECTOR), (INPUT_ENV, "table")],
     );
     projector.kind = ComponentKindConfig::Projector;

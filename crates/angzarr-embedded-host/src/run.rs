@@ -189,7 +189,7 @@ impl std::ops::Deref for RunApp {
 }
 
 /// An application's parts its config gives, held to it ([`App::from_config`]):
-/// its started host, its registry, who may reach each component, and its
+/// its started host, its registry, who may reach each aggregate, and its
 /// kernel's settings. [`Configured::stores`] makes the [`AppBuilder`] of it.
 pub struct Configured {
     host: Host,
@@ -253,8 +253,8 @@ async fn open_store(
     angzarr_store_sqlite::connect::to_write(&real, &store_settings(path, fs, time)).await
 }
 
-/// What a registry holds by name: its aggregates (by component name,
-/// decision 14.50), policies and projectors.
+/// What a registry holds by name: its aggregates' components, policies and
+/// projectors.
 #[derive(Default)]
 struct Registered {
     aggregates: BTreeSet<String>,
@@ -293,8 +293,8 @@ impl Registered {
 
 /// The config's in-process components held to what `register`
 /// registered in process, `local` (the registry's aggregates, policies and
-/// projectors the host did not register), each by name and kind, an
-/// aggregate by its component name (its own name: decision 14.50): a listed
+/// projectors the host did not register), each by its component's name
+/// (decision 14.87) and kind: a listed
 /// one registered of no such kind and name is [`HostError::NotRegistered`]
 /// (an upcaster's `upcasts` no aggregate registered at all,
 /// [`HostError::UpcastsUnregistered`]), in the config's order; then one
@@ -411,8 +411,8 @@ impl App {
         match registered(config, languages, &host, register) {
             Ok(registry) => Ok(Configured {
                 host,
+                exposure: exposure(config, registry.catalog()),
                 registry,
-                exposure: exposure(config),
                 retry: on_retryable(&config.retry),
                 suspend_after: config.retry.suspend_after,
                 snapshots: snapshot_policy(&config.store.snapshots),

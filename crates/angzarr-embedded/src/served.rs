@@ -35,10 +35,13 @@ impl Kernel {
             policy,
             event: &event,
             tries,
+            compensates: false,
         };
         let mut run = Run::new(self, sampled);
         let due = run.orders(turn).await?;
-        run.deliver(&mut port, turn, due).await
+        let reacted = run.deliver(&mut port, turn, due).await?;
+        run.tell_untaken(turn);
+        Ok(reacted)
     }
 
     /// `page` of `source` as its aggregate's upcaster has it now, as the book
@@ -82,6 +85,11 @@ mod answered_deletes_tests;
 #[cfg(test)]
 #[path = "tries.test.rs"]
 mod tries_tests;
+
+// The one log line of each command and fact that arrives.
+#[cfg(test)]
+#[path = "arrivals.test.rs"]
+mod arrivals_tests;
 
 // A fact that any aggregate may take.
 #[cfg(test)]

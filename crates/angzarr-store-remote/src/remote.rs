@@ -166,6 +166,8 @@ impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
         Ok(slice)
     }
 
+    /// Every stream of `aggregate` that the listing names: no deleted one
+    /// (C-1220), so a handler that is behind on one is not told of it here.
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         let listed = self.list_streams(Some(aggregate)).await?;
         Ok(listed.into_iter().map(|(cover, _)| cover).collect())

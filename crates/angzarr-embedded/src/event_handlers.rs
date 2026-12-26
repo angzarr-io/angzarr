@@ -22,7 +22,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey, Turned};
+use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey};
 use angzarr_bus::StopHandle;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
@@ -42,22 +42,16 @@ pub(crate) const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
     None => NonZeroUsize::MIN,
 };
 
+/// What a hub answers of a stream it was asked for; none, it was stopped.
+pub(crate) type Asked = Option<BoxFuture<'static, Result<Called<Answered>, CodedError>>>;
+
 /// One event handler that runs on tasks of its own, as the kernel reaches it.
 pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::call`].
-    fn call(
-        &self,
-        stream: &StreamKey,
-        head: u64,
-        deadline: Deadline,
-    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>>;
+    fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked;
 
     /// [`Hub::backfill`].
-    fn backfill(
-        &self,
-        stream: &StreamKey,
-        sequence: u64,
-    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>>;
+    fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked;
 
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
@@ -88,30 +82,13 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
     Box::pin(std::future::ready(value))
 }
 
-/// What is asked of a hub that was stopped.
-fn unanswered() -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
-    now(Ok(Called {
-        turned: Turned::HubStopped,
-        answer: None,
-    }))
-}
-
 impl<S: Store + Purge + 'static> Runs for Running<S> {
-    fn call(
-        &self,
-        stream: &StreamKey,
-        head: u64,
-        deadline: Deadline,
-    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
-        self.hub(|hub| hub.call(stream, head, deadline), unanswered())
+    fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
+        self.hub(|hub| Some(hub.call(stream, head, deadline)), None)
     }
 
-    fn backfill(
-        &self,
-        stream: &StreamKey,
-        sequence: u64,
-    ) -> BoxFuture<'static, Result<Called<Answered>, CodedError>> {
-        self.hub(|hub| hub.backfill(stream, sequence), unanswered())
+    fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked {
+        self.hub(|hub| Some(hub.backfill(stream, sequence)), None)
     }
 
     fn quiet(&self) -> BoxFuture<'static, u64> {

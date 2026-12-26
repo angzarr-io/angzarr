@@ -157,25 +157,14 @@ impl Declared<'_> {
         self.shared_facts.iter().any(|fact| fact == output_type)
     }
 
-    /// Why nobody will take `order`, a fact that any aggregate may take: its
-    /// aggregate runs neither here nor elsewhere, or is here and does not list
-    /// it. None for any other order, and where only its coordinator elsewhere
-    /// can tell.
-    pub(crate) fn untaken(&self, catalog: &Catalog, order: &Order) -> Option<AngzarrReason> {
-        let payload = order.input.payload()?;
-        let fact = type_name(&payload.type_url);
+    /// Whether `order` is a fact that any aggregate may take, to one that runs
+    /// neither here nor elsewhere.
+    pub(crate) fn is_to_nobody(&self, catalog: &Catalog, order: &Order) -> bool {
         let aggregate = &order.cover().aggregate;
-        if order.arm() != Arm::Fact || !self.shares(fact) || catalog.is_remote(aggregate) {
-            return None;
-        }
-        match (
-            catalog.is_here(aggregate),
-            catalog.takes_fact(aggregate, fact),
-        ) {
-            (_, true) => None,
-            (true, false) => Some(AngzarrReason::NoFactHandler),
-            (false, false) => Some(AngzarrReason::PolicyCommandUnknownAggregate),
-        }
+        let shared = (order.input.payload())
+            .is_some_and(|payload| self.shares(type_name(&payload.type_url)));
+        let known = catalog.is_here(aggregate) || catalog.is_remote(aggregate);
+        order.arm() == Arm::Fact && shared && !known
     }
 }
 
@@ -850,7 +839,7 @@ pub(crate) fn compensation(
     refused: &Uuid,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     fact: Any,
-) -> Result<Vec<Order>, CodedError> {
+) -> Result<Option<Order>, CodedError> {
     let cover = trigger.stream.clone().unwrap_or_default();
     let payload_type = type_name(&fact.type_url).to_string();
     angzarr_coordinator_base::rules::output(declared.name, declared.sends, &payload_type)
@@ -866,12 +855,7 @@ pub(crate) fn compensation(
     }
     let id = |placed: Placed<'_>| callback_output_id(refused, declared.name, placed).ok();
     let addressed = vec![(cover, OutputBody::Fact(fact))];
-    Ok(stamped(
-        declared.name,
-        (trigger, trigger_meta),
-        addressed,
-        id,
-    ))
+    Ok(stamped(declared.name, (trigger, trigger_meta), addressed, id).pop())
 }
 
 /// The aggregate and full name of each event a policy is handed of each of

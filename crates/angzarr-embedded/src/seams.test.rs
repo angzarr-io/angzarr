@@ -557,6 +557,63 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
     );
 }
 
+/// Why (AGG-RECORD-002, C-1600): its caller sent one command, however often the
+/// kernel shaped it and sent it on. A line for each would say that several came,
+/// and tell of a sequence error that nobody was answered.
+#[test]
+fn a_shaped_command_leaves_one_line_however_often_it_is_sent() {
+    use crate::v1::AngzarrReason::{ExpectedSequenceMismatch, RetryCapExhausted};
+    // How often another write comes first, whether the next load fails, whether
+    // the last shape makes a command, and what the line says.
+    let mismatch = Some(ExpectedSequenceMismatch.as_str_name());
+    let given_up = Some(RetryCapExhausted.as_str_name());
+    let away = Some("angzarr-ports-store-unavailable");
+    let ends = [
+        ((1, false, true), "accepted", None),
+        ((3, false, true), "failed", given_up),
+        ((1, false, false), "sequence_error", mismatch),
+        ((1, true, true), "failed", away),
+    ];
+    for ((overtaken, unread, made), outcome, reason) in ends {
+        let registry = Arc::new(registry());
+        let retry = crate::OnRetryable {
+            max_retries: 0,
+            ..three_runs()
+        };
+        let settings = Settings::new(registry.clone()).on_retryable(retry);
+        let kernel = Kernel::new(settings.time_with(Arc::new(Waits::default())));
+        let store = Recording::default();
+        opened(&store, &registry, 1, 40);
+        let shaped = Cell::new(0u64);
+        let (to, when, logged) = (cover("account", 1), at(30), crate::testing::Logged::new());
+        let shape = |_: &<Account as Aggregate>::State| {
+            shaped.set(shaped.get() + 1);
+            if shaped.get() <= overtaken {
+                let book = deposit(10 + u128::from(shaped.get()), 1);
+                let other = Kernel::new(Settings::new(registry.clone()));
+                // Its own line is not this command's.
+                tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
+                    let landed = other.handle::<Account, _>(&store, book, &at(29)).ready();
+                    landed.map(accepted).expect("the other write lands");
+                });
+                if unread {
+                    store.fail_read(1);
+                }
+            }
+            let last = shaped.get() > overtaken;
+            ((made || !last).then_some(AccountCmd::Deposit(5)), ())
+        };
+        let handled = kernel.handle_shaped::<Account, _, _, _>(&store, &to, &when, shape);
+        let _ended = logged.during(handled).ready();
+        let lines = logged.of(crate::log::COMMAND);
+        let [line] = &lines[..] else {
+            panic!("{outcome}: one line: {lines:?}");
+        };
+        assert_eq!(line.field(crate::log::OUTCOME), Some(outcome));
+        assert_eq!(line.field(crate::log::REASON), reason, "{outcome}");
+    }
+}
+
 /// A store that cannot say while the shape loads is the kernel's to retry,
 /// as it retries its own step's load.
 #[test]

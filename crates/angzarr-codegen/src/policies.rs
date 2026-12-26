@@ -52,7 +52,7 @@ pub fn policies(
     let policies: Vec<&Component> = (declared.iter())
         .filter(|c| c.kind == ComponentKind::Policy)
         .collect();
-    crate::scaffold::one_policy_of_each_name(&policies)?;
+    crate::scaffold::one_component_of_each_name(&policies)?;
     for policy in &policies {
         owned_ends(policy)?;
     }

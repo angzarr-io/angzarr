@@ -220,8 +220,6 @@ pub enum Turned {
     Paused,
     /// The handler does not read the stream.
     Unread,
-    /// The hub stopped first.
-    HubStopped,
 }
 
 /// What a call came to ([`Hub::call`]).

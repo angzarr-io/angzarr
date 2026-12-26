@@ -123,7 +123,7 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
     assert_eq!(events, [Some(noted(0))]);
     assert_eq!(
         app.shutdown(std::time::Duration::ZERO).await.children,
-        vec![("player".to_string(), ChildExit::Exited(Some(0)))]
+        vec![("PlayerAggregate".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
 
@@ -1641,7 +1641,7 @@ mod hosted {
         let shutdown = app.shutdown(std::time::Duration::ZERO).await;
         assert_eq!(
             shutdown.children,
-            [("player".to_string(), ChildExit::Exited(Some(0)))]
+            [("PlayerAggregate".to_string(), ChildExit::Exited(Some(0)))]
         );
         assert_eq!(shutdown.stores, Ok(()));
         assert_eq!(stores.closes(), 1, "the store was closed");

@@ -286,8 +286,10 @@ where
         let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
         let past = letter.sequence + 1;
         let turned = loop {
-            let called = runs.backfill(&stream, letter.sequence).await?;
-            match ended(name, called.turned)? {
+            let Some(asked) = runs.backfill(&stream, letter.sequence) else {
+                return Err(stopped(name));
+            };
+            match ended(asked.await?.turned)? {
                 Turned::To { next } if next >= past => {
                     return self.passed(letter, &stream, next).await;
                 }

@@ -24,6 +24,7 @@ use crate::common::{
     choice_name, enum_name, message_name, refusal_choice_name, refusal_key, refusal_reason,
     screaming, snake, upper_camel, wire_name,
 };
+use crate::error::ProtoError;
 use crate::model::{COVER, DURATION, Package, TIMESTAMP, UUID};
 use crate::scaffold::Home;
 
@@ -128,41 +129,12 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
                 refusals.push(refusal);
             }
         }
-        // A projector or a reactor decides nothing: no command or event enum.
-        if component.kind != crate::model::ComponentKind::Aggregate {
-            continue;
-        }
-        let commands: Vec<MessageDescriptor> = component
-            .inputs
-            .iter()
-            .filter(|i| !i.fact)
-            .map(|i| i.message.clone())
-            .collect();
-        items.extend(plain_enum(
-            &format_ident!("{}Command", component.name),
-            &commands,
-            &format!(" A command of {}.", component.name),
-        ));
-        items.extend(crate::decided::items(component));
-        items.extend(fact_enum(component));
-        items.extend(plain_enum(
-            &format_ident!("{}Event", component.name),
-            &component.events,
-            &format!(
-                " An event of {}, for a decision recording any number of them.",
-                component.name
-            ),
-        ));
-        items.extend(event_source(component));
+        items.extend(payloads(component));
     }
     for refusal in refusals {
         items.extend(refusal_diagnostic(refusal));
     }
-    for component in &package.components {
-        for input in component.inputs.iter().filter(|i| i.refuses.len() > 1) {
-            items.extend(refusal_choice(input));
-        }
-    }
+    items.extend(package.components.iter().map(choices_of_refusals));
     items.extend(wire_settings(&package.messages, &at));
     items.extend(domain_messages(package, &at));
     for component in package
@@ -174,11 +146,127 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     }
     let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
     let mut out = prettyplease::unparse(&file);
-    for interface in &package.interfaces {
+    for (_, interface) in &package.interfaces {
         out.push('\n');
         out.push_str(interface);
     }
     out
+}
+
+/// What the layer declares of `component`, an aggregate, for its handlers and its
+/// adapter; nothing of any other, which decides nothing.
+fn payloads(component: &crate::model::Component) -> TokenStream {
+    if component.kind != crate::model::ComponentKind::Aggregate {
+        return quote!();
+    }
+    let commands: Vec<MessageDescriptor> = component
+        .inputs
+        .iter()
+        .filter(|i| !i.fact)
+        .map(|i| i.message.clone())
+        .collect();
+    let commands = plain_enum(
+        &format_ident!("{}Command", component.name),
+        &commands,
+        &format!(" A command of {}.", component.name),
+    );
+    let decided = crate::decided::items(component);
+    let facts = fact_enum(component);
+    let events = plain_enum(
+        &format_ident!("{}Event", component.name),
+        &component.events,
+        &format!(
+            " An event of {}, for a decision recording any number of them.",
+            component.name
+        ),
+    );
+    let source = event_source(component);
+    quote! {
+        #commands
+        #decided
+        #facts
+        #events
+        #source
+    }
+}
+
+/// The choice of each command of `component` that refuses with one of several.
+fn choices_of_refusals(component: &crate::model::Component) -> TokenStream {
+    let several = component.inputs.iter().filter(|i| i.refuses.len() > 1);
+    several.map(refusal_choice).collect()
+}
+
+/// `package`'s layer with each item of one name: a component of it, or a message,
+/// that takes the name of another's, or of a runtime type that the layer names,
+/// refused. The names are read from what [`markup_package`] writes. A layer of
+/// types alone has no component to refuse.
+pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError> {
+    if package.interfaces.is_empty() {
+        return Ok(());
+    }
+    let messages = package.names();
+    let mut items: Vec<(String, String)> = Vec::new();
+    for (component, source) in &package.interfaces {
+        let source = syn::parse_str(source).expect("the emitter writes valid Rust");
+        items.extend(declared(source).map(|name| (component.clone(), name)));
+    }
+    let read: Vec<String> = declared_in(reactor_reexports(package)).collect();
+    let runtime = [handler_context(true), window_reexports(package)];
+    let runtime: Vec<String> = runtime.into_iter().flat_map(declared_in).collect();
+    let mut named = (messages.iter().filter(|(_, name)| runtime.contains(name)))
+        .chain((items.iter()).filter(|(_, name)| runtime.contains(name) || read.contains(name)));
+    if let Some((message, name)) = named.next().cloned() {
+        return Err(ProtoError::ReservedName { message, name });
+    }
+    let reactor = crate::model::ComponentKind::Reactor;
+    let reactor = package.components.iter().find(|c| c.kind == reactor);
+    let read = reactor
+        .into_iter()
+        .flat_map(|c| read.iter().map(move |name| (c, name.clone())));
+    let payloads = (package.components.iter()).flat_map(|c| {
+        let of = declared_in(payloads(c)).chain(declared_in(choices_of_refusals(c)));
+        of.map(move |name| (c, name))
+    });
+    items.extend((payloads.chain(read)).map(|(c, name)| (c.marker.full_name().to_string(), name)));
+    for (at, (component, name)) in items.iter().enumerate() {
+        let mut others = messages.iter().chain(&items[..at]);
+        if let Some((message, _)) = others.find(|(_, other)| other == name) {
+            return Err(ProtoError::InterfaceName {
+                message: message.clone(),
+                name: name.clone(),
+                component: component.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// [`declared`], of `items` as the emitter writes them.
+fn declared_in(items: TokenStream) -> impl Iterator<Item = String> {
+    declared(syn::parse2(items).expect("the emitter writes valid Rust"))
+}
+
+/// The name of each type and trait that `file` declares or imports.
+fn declared(file: syn::File) -> impl Iterator<Item = String> {
+    let names = file.items.into_iter().flat_map(|item| match item {
+        syn::Item::Enum(item) => vec![item.ident],
+        syn::Item::Struct(item) => vec![item.ident],
+        syn::Item::Trait(item) => vec![item.ident],
+        syn::Item::Use(item) => imported(item.tree),
+        _ => Vec::new(),
+    });
+    names.map(|name| name.to_string())
+}
+
+/// Each name that `tree` of an import names.
+fn imported(tree: syn::UseTree) -> Vec<syn::Ident> {
+    match tree {
+        syn::UseTree::Path(path) => imported(*path.tree),
+        syn::UseTree::Name(name) => vec![name.ident],
+        syn::UseTree::Rename(name) => vec![name.rename],
+        syn::UseTree::Group(group) => group.items.into_iter().flat_map(imported).collect(),
+        syn::UseTree::Glob(_) => Vec::new(),
+    }
 }
 
 /// The wiring layer (decision 14.153): its handler context and `Bug`, then
@@ -1063,12 +1151,17 @@ fn refusal_choices(
                 at_home(message, home, paths)?,
             ))
         };
-    let commands = crate::common::returnable(sender, pool)
-        .map(|i| typed(&i.message))
-        .collect::<Result<Vec<_>, _>>()?;
-    let refusals = (crate::common::sent_refusal_messages(sender, pool).iter())
-        .map(typed)
-        .collect::<Result<Vec<_>, _>>()?;
+    let commands = crate::common::returnable(sender, pool).map(|i| i.message.clone());
+    let commands: Vec<MessageDescriptor> = commands.collect();
+    let refusals = crate::common::sent_refusal_messages(sender, pool);
+    // Each an arm named after its message, of whatever package.
+    for arms in [&commands, &refusals] {
+        let named = arms.iter();
+        let named = named.map(|m| (m.full_name().to_string(), message_name(m)));
+        crate::model::refuse_taken(&named.collect::<Vec<_>>())?;
+    }
+    let commands = commands.iter().map(typed).collect::<Result<Vec<_>, _>>()?;
+    let refusals = refusals.iter().map(typed).collect::<Result<Vec<_>, _>>()?;
     let command_doc = format!(
         " A command {} sends that can be refused: what its refusal callback is handed.",
         sender.name

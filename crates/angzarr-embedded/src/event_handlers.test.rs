@@ -489,6 +489,27 @@ async fn a_catch_up_after_the_handlers_stopped_ends_as_stopped() {
     assert!(caught.next().await.is_none(), "it has ended");
 }
 
+/// Why: a call may still be under way while the handlers stop. Its command is
+/// recorded, and it must be answered that its projector was handed nothing, not
+/// wait for one that will not run.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_waits_for_a_stopped_projector_is_answered_that_it_does_not_run() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let handlers = world.running().await;
+    // A call under way holds the handler that it waits for.
+    let _held = world.kernel.memory().on_tasks(PROJECTOR).expect("it runs");
+    handlers.shutdown(Duration::ZERO).await;
+    let failed = world.commit_sync(1).await.err().expect("not projected");
+    let KernelError::SyncProjectionFailed { cause, .. } = failed else {
+        panic!("its projector's failure: {failed:?}");
+    };
+    let key = coded_diagnostic::Diagnostic::code(&cause);
+    assert_eq!(key, "angzarr-embedded-handler-stopped");
+    assert_eq!(view.handed(), []);
+    assert_eq!(pages(&*world.store, &account()).len(), 1, "it is recorded");
+}
+
 /// Why (C-1903): who asked for what, and was refused, is a question asked
 /// after the fact, of the log.
 #[tokio::test(start_paused = true)]

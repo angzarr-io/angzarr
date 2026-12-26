@@ -1319,7 +1319,8 @@ async fn migrated_in_rollback_mode(path: &Path) {
         .connect()
         .await
         .unwrap();
-    MIGRATOR.run(&mut conn).await.unwrap();
+    let latest = *build_versions().last().unwrap();
+    (crate::migrations::run_to(&mut conn, None, &MIGRATOR, latest).await).unwrap();
     conn.close().await.unwrap();
     assert_eq!(journal_mode(path).await, "delete");
 }
@@ -2861,7 +2862,8 @@ fn every_change_token_is_a_send_future() {
 /// Why (STORE-FORMAT-001, C-1810): a newer release may bring a file to its
 /// own form while this one has it open, by a migration or by a first write in
 /// a newer wire package. A write in the old form after that would be misread,
-/// so nothing is written, whatever the write.
+/// so nothing is written, whatever the write; nor where the newer form has no
+/// stamp that this release can read, which no later try would find either.
 #[tokio::test]
 async fn a_store_that_a_newer_release_updated_is_not_written() {
     let places = Places::default();
@@ -2869,6 +2871,9 @@ async fn a_store_that_a_newer_release_updated_is_not_written() {
         "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
          VALUES (9999, 'from a newer build', TRUE, x'00', 0)",
         "UPDATE wire_stamp SET newest = newest + 1",
+        "ALTER TABLE wire_stamp RENAME TO formats",
+        "ALTER TABLE wire_stamp RENAME COLUMN newest TO latest",
+        "ALTER TABLE _sqlx_migrations RENAME COLUMN version TO number",
     ] {
         let path = places.next();
         let store = open(&path).await.unwrap();
@@ -2883,11 +2888,12 @@ async fn a_store_that_a_newer_release_updated_is_not_written() {
             append(&store, stream(1), 1, &[page(1, 2)]).await.err(),
             store.write(Write::marks("view", &[mark])).await.err(),
             store.probe().await.err(),
+            store.rewrite_to_current().await.err(),
         ];
         let codes = refused.each_ref().map(|e| e.as_ref().map(StoreError::code));
         assert_eq!(
             codes,
-            [Some("ANGZARR_REASON_STORE_FORMAT_CHANGED"); 3],
+            [Some("ANGZARR_REASON_STORE_FORMAT_CHANGED"); 4],
             "{updated}"
         );
         assert_eq!(store.head(stream(1)).await.unwrap().next_sequence, 1);
@@ -2898,6 +2904,33 @@ async fn a_store_that_a_newer_release_updated_is_not_written() {
         assert_eq!(store.position(view).await, Ok(0));
         store.close().await.unwrap();
     }
+}
+
+/// Why (C-1220): the listing reads no event, so an event that is damaged keeps
+/// no reader from seeing which streams there are, its own among them; and one
+/// whose only event it is is told from a deleted one all the same.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn a_damaged_event_keeps_no_stream_out_of_the_listing() {
+    use angzarr_ports::{ListStreams as _, Purge as _};
+    let path = database();
+    let store = open(&path).await.unwrap();
+    for (root, events) in [(1, 1), (2, 1), (3, 2), (4, 2)] {
+        let pages: Vec<_> = (0..events).map(|at| page(at, 1)).collect();
+        append(&store, stream(root), 0, &pages).await.unwrap();
+    }
+    store
+        .purge(stream(4), 2, &Default::default())
+        .await
+        .unwrap();
+    tamper(&path, "UPDATE events SET page = x'ff'").await;
+    let read = store.read(stream(1), 0, None).await;
+    assert!(
+        matches!(read, Err(StoreError::Unreadable { .. })),
+        "{read:?}"
+    );
+    let listed = [(1, 1), (2, 1), (3, 2)].map(|(root, head)| (stream(root).to_cover(), head));
+    assert_eq!(store.list_streams(None).await, Ok(listed.to_vec()));
 }
 
 /// Every statement a handle sends is counted, `BEGIN` and `COMMIT`

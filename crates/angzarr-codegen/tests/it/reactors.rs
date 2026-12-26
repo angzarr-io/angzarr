@@ -6,8 +6,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, MarkupError, ProtoError, Warning, adapters, markup_domain, register, scaffold,
-    skipped,
+    CodegenError, MarkupError, ProtoError, UseError, Warning, adapters, adapters_with,
+    markup_domain, markup_domain_with, register, register_with, scaffold, scaffold_with, skipped,
 };
 use common::*;
 
@@ -212,6 +212,222 @@ fn an_event_named_as_the_verdict_on_another_is_refused() {
             second: "bad.v1.OrderPlacedVerdict".to_string(),
         })
     );
+}
+
+/// What `ParcelLabeller`, the idempotent reactor, follows.
+const LABELLED: &str = "OrderPlaced order_placed = 1;\n  }\n  message Sends {\n    RecordB";
+
+/// How the generation of the booking protos ends, `renamed` in them: the domain
+/// layer's refusal, else the adapters'.
+fn refusal_of(renamed: &[(&str, &str)]) -> Option<CodegenError> {
+    let file = BOOKING[0];
+    let mut source = read_to_string(format!("tests/fixtures/{file}")).unwrap();
+    for (from, to) in renamed {
+        assert!(source.contains(from), "{from}");
+        source = source.replace(from, to);
+    }
+    let set = descriptors_of(&[(file, &source)], BOOKING);
+    let layer = markup_domain(&set, BOOKING, &[("booking.v1", "crate::wire")]);
+    (layer.err()).or_else(|| adapters(&set, BOOKING, &[]).err())
+}
+
+/// Why: a reactor's adapter has functions of its own beside those named after
+/// its events, `on_event` and its verdict, and its interface asks for a verdict
+/// on a refusal. An event that names a second one is refused, naming the reactor.
+#[test]
+fn an_event_named_as_a_function_of_the_reactor_itself_is_refused() {
+    for (event, function) in [
+        ("OnEvent", "on_event_verdict"),
+        ("OnEventVerdict", "on_event_verdict"),
+        ("RefusedVerdict", "refused_verdict"),
+    ] {
+        assert_eq!(
+            refusal_of(&[("OrderPlaced", event)]),
+            Some(CodegenError::Proto(ProtoError::NameTaken {
+                name: function.to_string(),
+                first: format!("booking.v1.{event}"),
+                second: "booking.v1.ShipmentBooker".to_string(),
+            })),
+            "{event}"
+        );
+    }
+    let labelled = LABELLED.replace("OrderPlaced", "StockShort");
+    assert_eq!(
+        refusal_of(&[(LABELLED, &labelled), ("StockShort", "OnEvent")]),
+        Some(CodegenError::Proto(ProtoError::NameTaken {
+            name: "on_event".to_string(),
+            first: "booking.v1.OnEvent".to_string(),
+            second: "booking.v1.ParcelLabeller".to_string(),
+        }))
+    );
+}
+
+/// Why: a name is refused where the reactor has the function, and nowhere else:
+/// one declared idempotent, none of whose messages can be refused, has neither
+/// verdict; and no reactor's service takes a name from its events.
+#[test]
+fn an_event_named_as_a_function_that_the_reactor_does_not_have_is_generated() {
+    for event in ["OnEventVerdict", "RefusedVerdict"] {
+        let followed = LABELLED.replace("OrderPlaced", "StockShort");
+        let renamed = [(LABELLED, followed.as_str()), ("StockShort", event)];
+        assert_eq!(refusal_of(&renamed), None, "{event}");
+    }
+    for event in ["React", "HandleRefusal"] {
+        assert_eq!(refusal_of(&[("OrderPlaced", event)]), None, "{event}");
+    }
+}
+
+/// Why: beside its interface, a layer declares what each component sends,
+/// compensates with and records, each under the component's name. A component, or
+/// a message, of such a name is refused, naming both.
+#[test]
+fn what_is_named_as_an_item_of_another_component_is_refused() {
+    let taken = |message: &str, name: &str, component: &str| {
+        Some(CodegenError::Proto(ProtoError::InterfaceName {
+            message: format!("booking.v1.{message}"),
+            name: name.to_string(),
+            component: format!("booking.v1.{component}"),
+        }))
+    };
+    for item in ["Sends", "Command", "Refusal", "Compensation"] {
+        let name = format!("ShipmentBooker{item}");
+        assert_eq!(
+            refusal_of(&[("ParcelLabeller", &name)]),
+            taken("ShipmentBooker", &name, &name)
+        );
+        assert_eq!(
+            refusal_of(&[("BookingRecorded", &name)]),
+            taken(&name, &name, "ShipmentBooker")
+        );
+    }
+    for name in [
+        "OrderCommand",
+        "OrderEvent",
+        "OrderFact",
+        "OrderRoot",
+        "PlaceOrderEmits",
+    ] {
+        assert_eq!(
+            refusal_of(&[("ParcelLabeller", name)]),
+            taken(name, name, "Order")
+        );
+    }
+    const REFUSED: &str = "    OutOfStock out_of_stock = 1;";
+    let either = format!("{REFUSED}\n    StockReserved reserved = 2;");
+    let choice = "ReserveStockRefuses";
+    assert_eq!(
+        refusal_of(&[(REFUSED, &either), ("ParcelLabeller", choice)]),
+        taken(choice, choice, "Stock")
+    );
+}
+
+/// Why: the layer names the runtime's types, and the adapters import more of
+/// them. A component, or an event that an adapter names, called as one of those
+/// is refused, naming it.
+#[test]
+fn what_is_named_as_a_type_of_the_runtime_is_refused() {
+    let reserved = |name: &str| {
+        Some(CodegenError::Proto(ProtoError::ReservedName {
+            message: format!("booking.v1.{name}"),
+            name: name.to_string(),
+        }))
+    };
+    for name in [
+        "Context", "Bug", "Outputs", "Report", "Commands", "Emit", "IntoBug",
+    ] {
+        for renamed in ["ParcelLabeller", "OrderPlaced"] {
+            assert_eq!(refusal_of(&[(renamed, name)]), reserved(name), "{renamed}");
+        }
+    }
+    for name in ["Verdict", "ReactorContext"] {
+        for renamed in ["ParcelLabeller", "ShipmentBooker", "message Stock "] {
+            let to = match renamed.strip_suffix("Stock ") {
+                Some(message) => format!("{message}{name} "),
+                None => name.to_string(),
+            };
+            assert_eq!(refusal_of(&[(renamed, &to)]), reserved(name), "{renamed}");
+        }
+    }
+}
+
+/// A file of another package that follows and sends to the booking's.
+const OTHER: &str = "other/v1/other.proto";
+
+/// [`OTHER`] declaring `messages`, and the booking protos.
+fn beside(messages: &str) -> (Vec<u8>, [&'static str; 2]) {
+    let source = format!(
+        "syntax = \"proto3\";\npackage other.v1;\n\
+         import \"booking/v1/booking.proto\";\n\
+         import \"io/angzarr/v1/options.proto\";\n{messages}"
+    );
+    let files = [BOOKING[0], OTHER];
+    (descriptors_of(&[(OTHER, &source)], &files), files)
+}
+
+/// Why: an adapter, a `register_<component>` and a first implementation's file
+/// are named after the component alone, whatever its package: a reactor of the
+/// name of an aggregate would declare each of them twice.
+#[test]
+fn a_reactor_of_the_name_of_an_aggregate_of_another_package_is_refused() {
+    let (set, files) = beside(
+        "message Stock {
+           option (io.angzarr.v1.component) = {component_name: \"other-stock\" reactor: {}};
+           message Follows { booking.v1.OrderPlaced order_placed = 1; }
+         }",
+    );
+    let taken = Some(CodegenError::Use(UseError::PolicyNameTaken {
+        name: "Stock".to_string(),
+        first: "booking.v1.Stock".to_string(),
+        second: "other.v1.Stock".to_string(),
+    }));
+    let paths = [("booking.v1", "crate::a"), ("other.v1", "crate::b")];
+    let layers = markup_domain_with(&set, &files, &paths, &paths);
+    assert_eq!(layers.err(), taken);
+    assert_eq!(adapters_with(&set, &files, &[], &paths).err(), taken);
+    let registered = register_with(&set, &files, &[], "1.0.0", &paths);
+    assert_eq!(registered.err(), taken);
+    let scaffolded = scaffold_with(&set, &files, &paths, &paths);
+    assert_eq!(scaffolded.err(), taken);
+}
+
+/// Why: what a reactor may be handed back is a choice with an arm for each
+/// command, and for each refusal, named after its message: two of one name, of
+/// two packages, would be one arm twice.
+#[test]
+fn two_messages_of_one_name_that_a_reactor_is_handed_back_are_refused() {
+    let returned = |command: &str, refusal: &str| {
+        let (set, files) = beside(&format!(
+            "message Shelf {{
+               option (io.angzarr.v1.component) = {{component_name: \"shelf\" aggregate: {{aggregate: \"shelf\"}}}};
+               message Takes {{ {command} command = 1; }}
+             }}
+             message {command} {{
+               option (io.angzarr.v1.command) = {{}};
+               message Emits {{ ShelfTaken taken = 1; }}
+               message Refuses {{ {refusal} refusal = 1; }}
+             }}
+             message ShelfTaken {{}}
+             message {refusal} {{}}
+             message Picker {{
+               option (io.angzarr.v1.component) = {{component_name: \"picker\" reactor: {{}}}};
+               message Follows {{ booking.v1.OrderPlaced order_placed = 1; }}
+               message Sends {{ booking.v1.ReserveStock one = 1; {command} other = 2; }}
+             }}"
+        ));
+        let paths = [("booking.v1", "crate::a"), ("other.v1", "crate::b")];
+        let refused = markup_domain_with(&set, &files, &paths, &paths).err();
+        refused.map(|refused| refused.to_string())
+    };
+    for (command, refusal, name) in [
+        ("ReserveStock", "ShelfEmpty", "ReserveStock"),
+        ("TakeShelf", "OutOfStock", "OutOfStock"),
+    ] {
+        let taken = format!(
+            "ANGZARR_REASON_GENERATED_NAME_TAKEN name={name} first=booking.v1.{name} second=other.v1.{name}"
+        );
+        assert_eq!(returned(command, refusal), Some(taken));
+    }
+    assert_eq!(returned("TakeShelf", "ShelfEmpty"), None);
 }
 
 /// Why: a reactor whose aggregate is generated elsewhere cannot be run here. It

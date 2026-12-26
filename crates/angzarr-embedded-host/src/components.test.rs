@@ -286,7 +286,7 @@ fn with_env(mut aggregate: ComponentConfig, env: &[(&str, &str)]) -> ComponentCo
 /// `wallet`, logging its calls to `log`.
 fn policy_aggregate(log: &Path) -> ComponentConfig {
     let mut policy = with_env(
-        aggregate("table-wallet", "TableWalletPolicy", mode::SERVE),
+        aggregate("table-wallet", "table-wallet", mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
@@ -322,7 +322,7 @@ fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
         "its descriptor's sends, which the kernel holds its outputs to"
     );
     assert_eq!(policy.configured(), "table-wallet");
-    assert_eq!(policy.descriptor().name, "TableWalletPolicy");
+    assert_eq!(policy.descriptor().name, "table-wallet");
     assert!(format!("{policy:?}").contains("table-wallet"), "{policy:?}");
     assert!(
         host.handler("table-wallet").is_none(),
@@ -426,7 +426,7 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
 /// logging its calls to `log`.
 fn projector_aggregate(log: &Path) -> ComponentConfig {
     let mut projector = with_env(
-        aggregate("table-view", "TableView", mode::SERVE),
+        aggregate("table-view", "table-view", mode::SERVE),
         &[
             (KIND_ENV, kind::PROJECTOR),
             (INPUT_ENV, "table"),
@@ -476,7 +476,7 @@ fn a_projector_child_comes_up_as_a_projector_not_an_aggregate() {
     let projector = host
         .projector("table-view")
         .expect("handed back as a projector");
-    assert_eq!(projector.descriptor().name, "TableView");
+    assert_eq!(projector.descriptor().name, "table-view");
     assert_eq!(projector.sources(), ["table"]);
     assert_eq!(projector.configured(), "table-view");
     assert!(
@@ -546,7 +546,7 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
     );
     let failures = reports.failed();
     assert_eq!(outcomes(&failures), [Outcome::Tried, Outcome::DeadLettered]);
-    assert_eq!(failures[0].subscription, "TableView");
+    assert_eq!(failures[0].subscription, "table-view");
     assert!(
         failures[0].cause.to_string().contains("PROJECTOR_BROKE"),
         "{}",
@@ -656,7 +656,7 @@ fn lettered(store: &MemoryStore, key: &str, failures: u32) {
     };
     assert_eq!(
         (letter.handler.as_str(), letter.handler_kind),
-        ("TableView", angzarr_embedded::v1::ComponentKind::Projector)
+        ("table-view", angzarr_embedded::v1::ComponentKind::Projector)
     );
     assert_eq!((reason.code.as_str(), letter.failures), (key, failures));
 }
@@ -669,7 +669,7 @@ fn lettered(store: &MemoryStore, key: &str, failures: u32) {
 /// refused at start: here a `kind: policy` child that is an aggregate.
 #[test]
 fn a_child_of_another_kind_than_configured_is_refused() {
-    let mut policy = aggregate("table-wallet", "TableWalletPolicy", mode::SERVE);
+    let mut policy = aggregate("table-wallet", "table-wallet", mode::SERVE);
     policy.kind = ComponentKindConfig::Policy;
     let refused = Host::start_blocking(config(vec![policy])).err();
     assert_eq!(
@@ -708,9 +708,9 @@ fn a_reader_child_with_no_input_is_refused_under_its_key() {
             cause,
             &angzarr_embedded::Misconfigured::NoInputAggregate {
                 component: if name == "table-wallet" {
-                    "TableWalletPolicy"
+                    "table-wallet"
                 } else {
-                    "TableView"
+                    "table-view"
                 }
                 .to_string(),
                 kind: kind.to_string(),
@@ -791,7 +791,7 @@ fn a_policy_child_with_no_input_aggregate_is_refused_at_start() {
         Some(HostError::Descriptor {
             aggregate: "table-wallet".to_string(),
             cause: angzarr_embedded::Misconfigured::NoInputAggregate {
-                component: "TableWalletPolicy".to_string(),
+                component: "table-wallet".to_string(),
                 kind: "COMPONENT_KIND_POLICY".to_string(),
             },
         })
@@ -803,9 +803,10 @@ fn a_policy_child_with_no_input_aggregate_is_refused_at_start() {
 /// upcaster of the `Table` component (decision 14.155).
 fn upcaster_aggregate() -> ComponentConfig {
     let mut upcaster = with_env(
-        aggregate("table-upcaster", "Table", mode::SERVE),
+        aggregate("table", "Table", mode::SERVE),
         &[(KIND_ENV, kind::UPCASTER)],
     );
+    upcaster.name = "table-upcaster".to_string();
     upcaster.kind = ComponentKindConfig::Upcaster;
     upcaster.upcasts = Some("table".to_string());
     upcaster

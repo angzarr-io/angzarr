@@ -686,9 +686,9 @@ fn a_failed_describe_carries_the_childs_reason() {
     assert!(cause.contains("seats"), "{cause}");
 }
 
-/// A handler is named by the component its child describes, and found by
-/// the aggregate it is configured for: the two differ (`PlayerAggregate` in
-/// the aggregate `player`).
+/// A handler is named by its component, as its entry is, and found by the
+/// aggregate its child says it owns: the two differ (`PlayerAggregate` owns
+/// `player`).
 #[test]
 fn a_handler_is_named_by_its_component_and_found_by_its_aggregate() {
     let host = started(vec![aggregate("player", "PlayerAggregate", mode::SERVE)]);
@@ -698,8 +698,37 @@ fn a_handler_is_named_by_its_component_and_found_by_its_aggregate() {
     assert!(host.handler("PlayerAggregate").is_none());
     assert_eq!(
         host.shutdown_blocking(),
-        vec![("player".to_string(), ChildExit::Exited(Some(0)))]
+        vec![("PlayerAggregate".to_string(), ChildExit::Exited(Some(0)))]
     );
+}
+
+/// Why (component-options.md, component_name; child-protocol.md, section 7): an
+/// entry names its component by its one name, whatever its kind, a child's as
+/// an in-process one's. One whose child is another component would be told of,
+/// exposed and stopped as what it is not. Named by its aggregate, it is refused.
+#[test]
+fn a_child_of_another_component_than_its_entry_is_refused() {
+    use crate::config::ComponentKindConfig as Kind;
+    use coded_diagnostic::Report;
+    use fake_child::{kind, INPUT_ENV, KIND_ENV, NAME_ENV};
+    for (fake, configured, told) in [
+        ("", Kind::Aggregate, "COMPONENT_KIND_AGGREGATE"),
+        (kind::POLICY, Kind::Policy, "COMPONENT_KIND_POLICY"),
+        (kind::PROJECTOR, Kind::Projector, "COMPONENT_KIND_PROJECTOR"),
+    ] {
+        let env = [
+            (KIND_ENV, fake),
+            (INPUT_ENV, "table"),
+            (NAME_ENV, "agg-player"),
+        ];
+        let mut child = with(player(mode::SERVE), &env);
+        child.kind = configured;
+        let (started, _sockets) = start_on_the_clock(child, 0);
+        let refused = started.err().expect(told);
+        let key = "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT";
+        let why = Report::new(key).arg("component", "player");
+        assert_eq!(Report::of(&refused), why.arg("component_kind", told));
+    }
 }
 
 #[test]

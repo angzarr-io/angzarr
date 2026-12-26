@@ -12,5 +12,6 @@ own-root-holds-angzarr-options = { $root } is one of the build's own proto roots
 extern-package-listed = { $package } is named as a package whose Rust types another crate holds, but { $proto }, one of the protos to generate, is of that package: generate it here and drop its extern path, or take it from that crate and drop { $proto } from the protos
 buf = buf generate failed: { $ext_err_txt }
 uv = uv failed: { $ext_err_txt }
+reactor-left-out = the reactor { $reactor } was left out, and nothing will run it: a host config lists no reactor; run it in an application that registers its components itself
 generated-unmarked = { $path } is where a generated file goes, but it does not carry the generated marker (@generated): it was edited by hand, or written in its place, and is not overwritten
 generated-unmarked-remedy = move your changes out of it (generated files are rewritten on every run; your code goes in the files written once), then restore it or delete it so the next run writes it. A file an older angzarr-cli wrote without the marker is safe to delete

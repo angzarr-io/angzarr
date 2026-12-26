@@ -227,7 +227,10 @@ impl<'w> Waited<'w> {
             }
         };
         let head = last.plain_sequence() + 1;
-        let called = runs.call(&stream, head, self.left());
+        let Some(called) = runs.call(&stream, head, self.left()) else {
+            self.stopped(name, book);
+            return;
+        };
         let called = match self.within(called).await {
             Some(Ok(called)) => called,
             Some(Err(error)) if error.code != Code::DeadlineExceeded => {
@@ -262,7 +265,7 @@ impl<'w> Waited<'w> {
                 _ => self.keep_coded(name, book, error),
             },
             (Turned::Paused, _) => self.suspended(name, book),
-            (Turned::Unread | Turned::HubStopped, _) => {
+            (Turned::Unread, _) => {
                 self.stopped(name, book);
             }
         }

@@ -32,7 +32,7 @@ use crate::error::unavailable;
 use crate::schema::{
     Backfills, BulkLoad, DeadLetters, Events, KeepsSnapshots, Keyed, Positions, PragmaDataVersion,
     PragmaIntegrityCheck, ReactorStates, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations,
-    StoreIdentity, WireStamp,
+    StoreIdentity, WireStamp, RULES, TABLES,
 };
 use crate::Dialect;
 
@@ -807,24 +807,29 @@ pub(crate) fn schema_entries() -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(name, column)`: each table of the database's by each of its columns,
-/// and each index and trigger, its column `''`.
-pub(crate) fn schema_names() -> SelectStatement {
+/// Rows `(kind, name, text)` of what angzarr's migrations made
+/// ([`TABLES`], [`RULES`]), and of nothing that a host keeps beside it: each
+/// table (`table`) by each of its columns, and each index (`index`) and trigger
+/// (`trigger`) with the text that made it.
+pub(crate) fn schema_found() -> SelectStatement {
     let columns = Alias::new("columns");
     let of_table = Func::cust(Alias::new("pragma_table_info"))
         .arg(Expr::col((SqliteMaster::Table, SqliteMaster::Name)));
     let rules = Query::select()
-        .column(SqliteMaster::Name)
-        .expr(literal(""))
+        .columns([SqliteMaster::Type, SqliteMaster::Name, SqliteMaster::Sql])
         .from(SqliteMaster::Table)
         .cond_where(Expr::col(SqliteMaster::Type).is_in(["index", "trigger"]))
+        .cond_where(Expr::col(SqliteMaster::Name).is_in(RULES))
         .to_owned();
+    let ours = TABLES.map(|(table, _)| table);
     Query::select()
+        .column((SqliteMaster::Table, SqliteMaster::Type))
         .column((SqliteMaster::Table, SqliteMaster::Name))
         .column((columns.clone(), Alias::new("name")))
         .from(SqliteMaster::Table)
         .from_function(of_table, columns)
         .cond_where(Expr::col((SqliteMaster::Table, SqliteMaster::Type)).eq(literal("table")))
+        .cond_where(Expr::col((SqliteMaster::Table, SqliteMaster::Name)).is_in(ours))
         .union(UnionType::All, rules)
         .to_owned()
 }
@@ -886,7 +891,8 @@ fn numbered(column: SimpleExpr) -> SimpleExpr {
 
 /// Row `(version, newest)`: the store's highest migration, and the newest wire
 /// package its rows were written by; each NULL where there is none, or where
-/// the stamp took it from a damaged row.
+/// the stamp took it from a damaged row. Each column is named with its table:
+/// SQLite reads a bare quoted name of no column as a text.
 pub(crate) fn format() -> SelectStatement {
     let highest = |column: SimpleExpr, table: TableRef| {
         let select = Query::select()
@@ -897,11 +903,11 @@ pub(crate) fn format() -> SelectStatement {
     };
     Query::select()
         .expr(highest(
-            Expr::col(SqlxMigrations::Version),
+            Expr::col((SqlxMigrations::Table, SqlxMigrations::Version)),
             SqlxMigrations::Table.into_table_ref(),
         ))
         .expr(highest(
-            numbered(Expr::col(WireStamp::Newest)),
+            numbered(Expr::col((WireStamp::Table, WireStamp::Newest))),
             WireStamp::Table.into_table_ref(),
         ))
         .to_owned()

@@ -313,9 +313,8 @@ fn inherits() -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentConfig {
-    /// The component's name. An in-process aggregate's is its component name
-    /// (decision 14.50): its own name. A remote aggregate is registered as the aggregate this
-    /// names.
+    /// The component's one name (decision 14.87), which need not be the
+    /// aggregate it owns: its description says that.
     pub name: String,
     /// The language it is written in: one of the languages the application
     /// loads (`rust`, `python`, and any it adds), lowercase.
@@ -356,7 +355,7 @@ pub struct ComponentConfig {
     pub inherit_env: bool,
     /// Who may send it commands from outside the application, through the
     /// host's one listener (`CommandHandlerCoordinatorService`, routed by
-    /// `cover.aggregate`, this component's `name`): nobody (`none`, the
+    /// `cover.aggregate`, the aggregate this component owns): nobody (`none`, the
     /// default), this machine only (`loopback`) or the network (`ip`).
     /// Only an aggregate may be exposed.
     #[serde(default)]

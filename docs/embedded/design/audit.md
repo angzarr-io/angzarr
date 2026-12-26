@@ -1194,11 +1194,19 @@ event (`angzarr_embedded::log`), for whatever subscriber the application
 installs; with none, nothing is written. A stale COMMUTATIVE command
 accepted at the head is logged under `angzarr_embedded::conflict`, naming
 its stream, the mode, the expected sequence, the head and the pairs matched
-(C-1016), and nothing of it is recorded on its events. A fact not recorded
-is logged under `angzarr_embedded::fact` at each failure, naming its
-stream, its type, its `fact_id` and the reason: a client's fact its sender
-retries (C-0492, C-0786), a policy's fact held and sent again (C-0977,
-C-1051). A
+(C-1016), and nothing of it is recorded on its events. Each command and fact
+that arrives, a client's or a handler's, leaves one line (AGG-RECORD-002,
+C-1600), under `angzarr_embedded::command` or `angzarr_embedded::fact`: its
+stream, type and id, and its outcome, `accepted`, `repeated`, `refused`,
+`sequence_error`, `failed` or `unanswered`, with the sequences recorded or the
+reason. A handler's message is sent again while it fails, and each sending is an
+arrival. The line is an alert, at error, for a bug or crash of an aggregate's
+handler (then under `angzarr_embedded::handler`), and for a handler's command,
+or a compensation, to a stream that is over. A fact that any aggregate may take
+and that its target does not is told of once, when its event is handled, by an
+alert in place of its line (C-2146). An error stands in it with its code and its
+args as they are (ruling 93), but for a value out of the payload; which two args
+those are, and which arrivals leave no line, is in the module. A
 store write refused for contention (`StoreError::Conflict` on an append,
 `StoreError::PositionMoved` on a reader's mark,
 `StoreError::ReactorStateMoved` on a reactor's state: another process or call

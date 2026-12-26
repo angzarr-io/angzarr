@@ -134,6 +134,7 @@ pub(crate) enum SqliteMaster {
     Table,
     Type,
     Name,
+    Sql,
 }
 
 /// The store's wire stamp (migration 0009), one row.

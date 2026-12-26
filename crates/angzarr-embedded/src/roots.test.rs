@@ -182,6 +182,29 @@ fn assert_not_its_stream<R: std::fmt::Debug>(
     assert_eq!(arg(reason_args::KEY), key);
 }
 
+/// Why (AGG-RECORD-002): a natural key can be a person's address. Its sender, who
+/// wrote it, is answered with it; a log is read by others, and kept.
+#[test]
+fn the_key_that_a_message_holds_is_answered_and_not_logged() {
+    let (_, registry) = registered();
+    let store = MemoryStore::new();
+    let kernel = Kernel::new(Settings::new(registry));
+    let to = stream(natural("SKU-7"));
+    let book = command(to.clone(), reserve_stock("ann@example.com")).id(1);
+    let (logged, when) = (crate::testing::Logged::new(), at(10));
+    let handled = logged.during(kernel.handle_any(&store, book, &when));
+    let failure = handled.ready().expect_err("refused");
+    assert_not_its_stream(&failure, &to, RESERVE_STOCK, "ann@example.com");
+    let [line] = &logged.of(crate::log::COMMAND)[..] else {
+        panic!("one line");
+    };
+    let reason = AngzarrReason::NotItsStream.as_str_name();
+    let stream = crate::error::cover_text(&to);
+    let error = format!("{reason} input_type={RESERVE_STOCK} stream={stream}");
+    assert_eq!(line.field(crate::log::REASON), Some(reason));
+    assert_eq!(line.field(crate::log::ERROR), Some(&*error));
+}
+
 /// C-1105: a command whose natural key names another stream is refused
 /// before business code, nothing appended.
 #[test]

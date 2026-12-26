@@ -13,7 +13,9 @@
 //! (`Backups`; beside it, as `connect` makes them), then migrated,
 //! under `BEGIN IMMEDIATE`, so migrators take turns and each after the
 //! first finds nothing to do. A store refused (newer than the build, a
-//! migration failed or changed) is refused before anything is changed.
+//! migration changed, not in a form that the build knows) is refused before
+//! anything is changed, and before it is backed up: the migrations are tried
+//! first, in a transaction that is rolled back.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -32,7 +34,9 @@ use sqlx::Connection;
 
 use crate::connect::{Backer, BackupTarget, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
-use crate::error::{backup_uncreatable, migrations_pending, unavailable, Driven as _, SqlError};
+use crate::error::{
+    backup_uncreatable, migrations_pending, unavailable, Driven as _, SqlError, SQLITE_ERROR,
+};
 use crate::returns::Returns;
 use crate::schema::SqlxMigrations;
 use crate::sqlite::{empty, into_wal, opening, SqliteStore, MIGRATOR};
@@ -269,14 +273,33 @@ async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(
     vacuum_into(&mut conn, &*backer.fs, &dest).await
 }
 
+/// Refuse a store that [`run_to`] would refuse once its migrations have run,
+/// and leave it as it was: they are run in a transaction that is rolled back,
+/// before anything is made for them (a backup). A new
+/// store holds nothing to refuse.
+// @spec STORE-OPEN-002
+async fn tried(
+    conn: &mut SqliteConnection,
+    migrator: &Migrator,
+    target: u64,
+) -> Result<(), StoreError> {
+    let mut tx = conn
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(unavailable)?;
+    let planned = plan_run(&build(migrator), &ledger(&mut tx).await?, target)?;
+    if !planned.is_empty() && !empty(&mut tx).await? {
+        brought_up(&mut tx, migrator, &planned, target).await?;
+    }
+    tx.rollback().await.map_err(unavailable)
+}
+
 /// Run `migrator`'s pending migrations at or below `target` on `conn`,
 /// under `BEGIN IMMEDIATE`: the ledger is read again under the lock and
 /// planned by the port's `plan_run` (a refusal changes nothing), the store
 /// at `path` (none for one in memory) backed up first if anything is to be
-/// applied to what it holds (as `backing` says), each migration applied by sqlx's
-/// `Migrate::apply`, and a new store stamped ([`crate::stamp::backfill`]).
-/// Answers the
-/// rows added.
+/// applied to what it holds (as `backing` says), and brought up
+/// ([`brought_up`]). Answers the rows added.
 pub(crate) async fn run_to(
     conn: &mut SqliteConnection,
     backing: Option<Backing<'_>>,
@@ -300,30 +323,44 @@ pub(crate) async fn run_to(
             back_up(backing, &before).await?;
         }
     }
-    tx.ensure_migrations_table(&ledger_table())
-        .await
-        .map_err(unavailable)?;
-    for version in &planned {
-        let migration = up(migrator, *version).expect("a planned version is the build's");
-        tx.apply(&ledger_table(), migration)
-            .await
-            .map_err(unapplied)?;
-    }
-    let after = ledger(&mut tx).await?;
-    if after
-        .iter()
-        .any(|r| r.version == crate::stamp::STAMPED_FROM)
-    {
-        crate::stamp::backfill(&mut tx).await?;
-    }
-    if target >= latest(&self::build(&MIGRATOR)) {
-        crate::stamp::shape(&mut tx).await?;
-    }
+    let after = brought_up(&mut tx, migrator, &planned, target).await?;
     tx.commit().await.map_err(unavailable)?;
     Ok(after
         .into_iter()
         .filter(|r| planned.contains(&r.version))
         .collect())
+}
+
+/// The store brought up to `target` in `conn`'s transaction: each of the
+/// `planned` migrations applied by sqlx's `Migrate::apply`, a new store stamped
+/// ([`crate::stamp::backfill`]), and what came of it judged ([`known`]).
+/// Answers its ledger.
+async fn brought_up(
+    conn: &mut SqliteConnection,
+    migrator: &Migrator,
+    planned: &[u64],
+    target: u64,
+) -> Result<Vec<AppliedMigration>, StoreError> {
+    conn.ensure_migrations_table(&ledger_table())
+        .await
+        .map_err(unavailable)?;
+    for version in planned {
+        let migration = up(migrator, *version).expect("a planned version is the build's");
+        conn.apply(&ledger_table(), migration)
+            .await
+            .map_err(unapplied)?;
+    }
+    let after = ledger(&mut *conn).await?;
+    if after
+        .iter()
+        .any(|r| r.version == crate::stamp::STAMPED_FROM)
+    {
+        crate::stamp::backfill(&mut *conn).await?;
+    }
+    if target >= latest(&build(&MIGRATOR)) {
+        known(conn).await?;
+    }
+    Ok(after)
 }
 
 /// Why a migration of the build's did not run: SQLite finding no such table or
@@ -334,9 +371,6 @@ fn unapplied(error: MigrateError) -> StoreError {
         _ => unavailable(error),
     }
 }
-
-/// SQLite's result code for a statement that its schema does not allow.
-const SQLITE_ERROR: u64 = 1;
 
 /// Undo `migrator`'s applied migrations above `target` on `conn`, highest
 /// first, under `BEGIN IMMEDIATE`, as the port's `plan_undo` plans them (a
@@ -397,7 +431,7 @@ fn pending(
 
 /// The database at `path`, made if `create` and absent, in WAL, and
 /// migrated to `migrator`'s latest, and its connections: refused,
-/// untouched, if the port's `validate` refuses its ledger.
+/// it and its directory as they were, if it is unfit ([`fit`]).
 pub(crate) async fn open_writing(
     path: &Path,
     migrator: &'static Migrator,
@@ -410,31 +444,92 @@ pub(crate) async fn open_writing(
         settings,
     )
     .await?;
+    let ready = brought_up_to_date(&connections, migrator, settings).await;
+    settled(connections, ready).await
+}
+
+/// The store over `connections` in WAL and at `migrator`'s latest. Judged
+/// first ([`fit`]), and what its migrations make of it tried ([`tried`]), so a
+/// store refused is refused before anything is changed; and so the connection
+/// knows a file already in WAL is, and moving it there is a no-op that waits
+/// on no writer. A backup that cannot be made refuses the store too
+/// ([`run_to`]), so a file is moved last; a new one, which has nothing to back
+/// up, first, so that its migrations leave its log beside it.
+async fn brought_up_to_date(
+    connections: &SqliteConnections,
+    migrator: &Migrator,
+    settings: &Settings,
+) -> Result<(), StoreError> {
     let mut conn = connections.taken().await.map_err(opening)?;
-    // A read first, so the connection knows a file already in WAL is,
-    // and moving it there is a no-op that waits on no writer; and so a
-    // store refused is refused before anything is changed.
-    let found = ledger(&mut conn).await?;
-    let migrating = pending(migrator, &found, settings)?;
-    if settings.journal == Journal::Wal {
-        into_wal(&mut conn, settings.wal_attempts).await?;
+    let latest = latest(&build(migrator));
+    let migrating = !fit(&mut conn, migrator, settings).await?;
+    if empty(&mut conn).await? {
+        journaled(&mut conn, settings).await?;
     }
     if migrating {
-        let backing = backing(&connections);
-        run_to(&mut conn, backing, migrator, latest(&build(migrator))).await?;
+        tried(&mut conn, migrator, latest).await?;
+        run_to(&mut conn, backing(connections), migrator, latest).await?;
     }
-    crate::stamp::check(&mut conn).await?;
-    crate::stamp::shape(&mut conn).await?;
-    drop(conn);
-    connections.reached().await.map_err(opening)?;
-    connections.settled().await;
-    Ok(connections)
+    journaled(&mut conn, settings).await
+}
+
+/// `conn`'s file in the journal that `settings` say.
+async fn journaled(conn: &mut SqliteConnection, settings: &Settings) -> Result<(), StoreError> {
+    if settings.journal == Journal::Wal {
+        into_wal(conn, settings.wal_attempts).await?;
+    }
+    Ok(())
+}
+
+/// Whether the store that `conn` reads is one that this build reads and writes
+/// as it is, `false` with migrations to run first. Refused if the port's
+/// `validate` refuses its ledger, or, with nothing to run, its form is not
+/// [`known`].
+async fn fit(
+    conn: &mut SqliteConnection,
+    migrator: &Migrator,
+    settings: &Settings,
+) -> Result<bool, StoreError> {
+    let found = ledger(conn).await?;
+    let pending = pending(migrator, &found, settings)?;
+    if !pending {
+        known(conn).await?;
+    }
+    Ok(!pending)
+}
+
+/// Refuse a store at the build's latest that a newer wire package wrote, or whose
+/// tables are not angzarr's.
+async fn known(conn: &mut SqliteConnection) -> Result<(), StoreError> {
+    crate::stamp::check(conn).await?;
+    crate::stamp::shape(conn).await
+}
+
+/// `connections`, `ready` to be read and written with; or, their store refused,
+/// closed, so that nothing of theirs is left beside it.
+async fn settled(
+    connections: SqliteConnections,
+    ready: Result<(), StoreError>,
+) -> Result<SqliteConnections, StoreError> {
+    let ready = match ready {
+        Ok(()) => connections.reached().await.map_err(opening),
+        refused => refused,
+    };
+    match ready {
+        Ok(()) => {
+            connections.settled().await;
+            Ok(connections)
+        }
+        Err(refused) => {
+            connections.close().await;
+            Err(refused)
+        }
+    }
 }
 
 /// The database at `path`, a file there, its connections read-only;
 /// migrated first, on connections of its own, if it has migrations
-/// pending: refused, untouched, if the port's `validate`
-/// refuses its ledger.
+/// pending: refused as [`open_writing`] refuses it.
 pub(crate) async fn open_reading(
     path: &Path,
     migrator: &'static Migrator,
@@ -446,20 +541,16 @@ pub(crate) async fn open_reading(
         settings,
     )
     .await?;
-    let mut conn = connections.taken().await.map_err(opening)?;
-    let found = ledger(&mut conn).await?;
-    if pending(migrator, &found, settings)? {
-        open_writing(path, migrator, false, settings)
-            .await?
-            .close()
-            .await;
-    }
-    crate::stamp::check(&mut conn).await?;
-    crate::stamp::shape(&mut conn).await?;
-    drop(conn);
-    connections.reached().await.map_err(opening)?;
-    connections.settled().await;
-    Ok(connections)
+    let ready = async {
+        let mut conn = connections.taken().await.map_err(opening)?;
+        if !fit(&mut conn, migrator, settings).await? {
+            let brought_up = open_writing(path, migrator, false, settings).await?;
+            brought_up.close().await;
+        }
+        Ok(())
+    };
+    let ready = ready.await;
+    settled(connections, ready).await
 }
 
 impl Migrations for SqliteStore {
@@ -511,7 +602,10 @@ impl Direction {
         target: u64,
     ) -> Result<Vec<AppliedMigration>, StoreError> {
         match self {
-            Direction::Run => run_to(conn, backing, migrator, target).await,
+            Direction::Run => {
+                tried(conn, migrator, target).await?;
+                run_to(conn, backing, migrator, target).await
+            }
             Direction::Undo => undo_to(conn, backing, migrator, target).await,
         }
     }

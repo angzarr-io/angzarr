@@ -374,7 +374,9 @@ impl Handlers {
             if self.holds.has(name, stream) {
                 continue;
             }
-            let mut turned = runs.call(&key, head, Deadline::NONE);
+            let Some(mut turned) = runs.call(&key, head, Deadline::NONE) else {
+                continue;
+            };
             let mut held = pin!(self.holds.on(name, stream));
             std::future::poll_fn(|cx| match turned.as_mut().poll(cx) {
                 Poll::Ready(_) => Poll::Ready(()),

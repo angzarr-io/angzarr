@@ -60,6 +60,12 @@ pub fn spec() -> PathBuf {
 /// first, so its options (the ones the generator reads) are the spec's,
 /// then angzarr-proto's for what the spec does not hold.
 pub fn descriptors(files: &[&str]) -> Vec<u8> {
+    descriptors_of(&[], files)
+}
+
+/// [`descriptors`], reading each of `sources`, a file's name and its text, in
+/// place of a fixture.
+pub fn descriptors_of(sources: &[(&str, &str)], files: &[&str]) -> Vec<u8> {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold-test"));
     // The real filesystem over the test's directory: protoc reads it.
     let fs = file_system::Os::new(os::host(), &dir).expect("the real filesystem");
@@ -68,12 +74,19 @@ pub fn descriptors(files: &[&str]) -> Vec<u8> {
     let (codegen, source) = angzarr_codegen::CODEGEN_PROTO;
     create_dir_all(angzarr.join(codegen).parent().unwrap()).unwrap();
     write(angzarr.join(codegen), source).unwrap();
+    let own = dir.join("own");
+    create_dir_all(&own).unwrap();
+    for (file, source) in sources {
+        create_dir_all(own.join(file).parent().unwrap()).unwrap();
+        write(own.join(file), source).unwrap();
+    }
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let out: PathBuf = dir.join("set.bin");
     let protoc = std::env::var("PROTOC").unwrap_or_else(|_| "protoc".to_string());
     let status = Command::new(protoc)
         .arg("--include_imports")
         .arg(format!("--descriptor_set_out={}", out.display()))
+        .arg(format!("-I{}", own.display()))
         .arg(format!("-I{}", fixtures.display()))
         .arg(format!("-I{}", spec().display()))
         .arg(format!("-I{}", angzarr.display()))

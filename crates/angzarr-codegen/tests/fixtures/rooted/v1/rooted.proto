@@ -1,0 +1,37 @@
+// An aggregate whose inputs each name their stream by a (root) field: a natural
+// key, and a UUID.
+syntax = "proto3";
+package rooted.v1;
+import "io/angzarr/v1/options.proto";
+import "io/angzarr/v1/types.proto";
+
+message Locker {
+  option (io.angzarr.v1.component) = {
+    component_name: "locker"
+    aggregate: {aggregate: "locker"}
+  };
+  message Takes {
+    OpenLocker open_locker = 1;
+    CloseLocker close_locker = 2;
+  }
+}
+
+message OpenLocker {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    LockerOpened locker_opened = 1;
+  }
+  string number = 1 [(io.angzarr.v1.root) = true];
+}
+
+message CloseLocker {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    LockerClosed locker_closed = 1;
+  }
+  io.angzarr.v1.UUID locker = 1 [(io.angzarr.v1.root) = true];
+}
+
+message LockerOpened {}
+
+message LockerClosed {}

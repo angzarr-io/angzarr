@@ -84,7 +84,7 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
     }
     let (config, store) = (dir.join("angzarr.yaml"), dir.join("app.db"));
     let body = crate::config::stamped(&format!(
-        "component:\n  - name: player\n    kind: aggregate\n    language: python\n    \
+        "component:\n  - name: PlayerAggregate\n    kind: aggregate\n    language: python\n    \
          launch: {:?}\n    env:\n      {MODE_ENV}: {:?}\n      {NAME_ENV}: PlayerAggregate\n      \
          {AGGREGATE_ENV}: player\nstore:\n  path: {}\n",
         launch(),
@@ -541,6 +541,76 @@ mod exposure {
             assert_eq!(app.exposure(), &Exposure::new([("quiet", reach)]));
         }
     }
+
+    /// The components of the tests below, each with the aggregate it owns: one
+    /// has another aggregate's name, one is named as its own.
+    const OWNERS: [(&str, &str); 3] = [("right", "left"), ("agg-right", "right"), ("own", "own")];
+
+    /// The exposure of the application of [`OWNERS`], each exposed as `as_far`
+    /// says, in process or each a child.
+    async fn of_owners(as_far: [Expose; 3], children: bool) -> Exposure {
+        let entry = |((name, owns), expose): ((&str, &str), Expose)| match children {
+            true => ComponentConfig {
+                expose,
+                ..crate::fake_child::aggregate(owns, name, mode::SERVE)
+            },
+            false => in_process(name, expose),
+        };
+        let mut config =
+            crate::fake_child::config(OWNERS.into_iter().zip(as_far).map(entry).collect());
+        config.store.in_memory = true;
+        let register = |registry: &mut Registry| {
+            let ours = OWNERS.iter().filter(|_| !children);
+            for (name, owns) in ours {
+                let mut owner = descriptor(owns);
+                owner.name = name.to_string();
+                registry.command_handler(owns, Quiet, owner)?;
+            }
+            Ok(())
+        };
+        let app = run_config(&config, register).await.expect("the app runs");
+        let exposure = app.exposure().clone();
+        app.shutdown(std::time::Duration::ZERO).await;
+        exposure
+    }
+
+    /// Why: an entry names its component, and a caller asks for an aggregate.
+    /// One that has another component's name would be opened to the network by
+    /// that component's entry, and the one it says to open would be hidden.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_entry_exposes_the_aggregate_that_its_component_owns() {
+        let all = [
+            (Expose::None, Reach::None),
+            (Expose::Loopback, Reach::Loopback),
+            (Expose::Ip, Reach::Ip),
+        ];
+        for (left, to_left) in all {
+            for (right, to_right) in all {
+                let owned = [("left", to_left), ("right", to_right), ("own", to_left)];
+                for children in [false, true] {
+                    assert_eq!(
+                        of_owners([left, right, left], children).await,
+                        Exposure::new(owned),
+                        "children: {children}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Why: where it is not known what a component owns, nothing may be reached
+    /// by its name: an entry whose component no host has described yet.
+    #[tokio::test]
+    async fn an_entry_whose_component_is_not_known_exposes_nothing() {
+        let child = ComponentConfig {
+            expose: Expose::Ip,
+            ..crate::fake_child::aggregate("player", "player", mode::SERVE)
+        };
+        let config = crate::fake_child::config(vec![child]);
+        let languages = Languages::builtin();
+        let configured = App::from_config(&config, &languages, Host::none(), nothing);
+        assert_eq!(configured.await.unwrap().exposure, Exposure::default());
+    }
 }
 
 /// Every component is listed (owner ruling, 2026-10-31): an in-process
@@ -658,6 +728,35 @@ mod listing {
         )
         .await;
         assert!(app.is_ok(), "{:?}", app.err());
+    }
+
+    /// Why (component-options.md, component_name): an entry names a component by
+    /// its one name, as `angzarr scaffold app` writes it, also where that is not
+    /// the aggregate it owns. The aggregate's own name lists no component.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_aggregates_component_is_listed_by_its_own_name() {
+        let run = async |name: &str| {
+            let mut config = HostConfig {
+                components: vec![listed(name, ComponentKindConfig::Aggregate)],
+                ..HostConfig::default()
+            };
+            config.store.in_memory = true;
+            let register = |registry: &mut Registry| {
+                let mut owner = descriptor("left");
+                owner.name = "agg-left".to_string();
+                let meeting = Meeting(std::sync::Arc::new(Rendezvous::of(1)));
+                registry.command_handler("left", meeting, owner).map(drop)
+            };
+            run_config(&config, register).await.map(drop)
+        };
+        assert_eq!(run("agg-left").await, Ok(()));
+        assert_eq!(
+            run("left").await,
+            Err(HostError::NotRegistered {
+                aggregate: "left".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+            })
+        );
     }
 
     /// A listed in-process component nobody registered, of each kind, is
