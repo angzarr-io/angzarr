@@ -356,7 +356,8 @@ impl Host {
     /// the host chose within the start limit ([`HostError::NotServing`],
     /// whose `status` is the last it reported, or `none`, a child serving
     /// no health or exiting first included), and described, its descriptor of the kind
-    /// its `kind` says ([`HostError::KindMismatch`]; one that fails
+    /// its `kind` says ([`HostError::KindMismatch`]; one of another component
+    /// than its entry names, [`HostError::Descriptor`]; one that fails
     /// validation, a policy or projector naming no input aggregate among
     /// them, [`HostError::Descriptor`]; one that does not answer within
     /// the call timeout, [`HostError::Describe`]). An upcaster sidecar may
@@ -522,13 +523,11 @@ impl Host {
             .collect()
     }
 
-    /// The handler of the remote aggregate named `aggregate`; `None` for a
-    /// policy or a projector.
+    /// The handler of the remote aggregate named `aggregate`; `None` for the
+    /// name of a component, of any kind.
     pub fn handler(&self, aggregate: &str) -> Option<RemoteCommandHandler> {
-        self.hosted(aggregate).and_then(|hosted| match hosted {
-            Hosted::Aggregate(handler) => Some(handler.clone()),
-            _ => None,
-        })
+        let mut handlers = self.handlers().into_iter();
+        handlers.find(|handler| handler.aggregate() == aggregate)
     }
 
     /// The handler of the remote policy configured as `name` (a
@@ -566,7 +565,7 @@ impl Host {
     }
 
     /// Registers every remote component into `registry`: an aggregate's
-    /// handler as the aggregate it is configured for (the kernel then
+    /// handler as the aggregate that its component owns (the kernel then
     /// dispatches that aggregate's commands, and its policies' steps into it,
     /// through the child: `Kernel::handle_any`); a policy beside every
     /// other policy of its source; a projector of its sources; and, last, an
@@ -718,6 +717,22 @@ pub(crate) fn check_kind(
                 .to_string(),
         }),
     }
+}
+
+/// Refuses a child that describes another component than `configured`, the one
+/// its entry names ([`Misconfigured::DescriptorNotItsComponent`]).
+fn its_component(
+    configured: &str,
+    descriptor: &pb::ComponentDescriptor,
+) -> Result<(), Misconfigured> {
+    if descriptor.name == configured {
+        return Ok(());
+    }
+    let kind = angzarr_embedded::kind_of(descriptor);
+    Err(Misconfigured::DescriptorNotItsComponent {
+        component: configured.to_string(),
+        kind: kind.as_str_name().to_string(),
+    })
 }
 
 /// Whether `described`, a restarted child's descriptor, is of the same
@@ -1576,12 +1591,12 @@ impl Supervisor {
                 .await
                 .map_err(|status| described_not(&self.aggregate, &status))?;
             check_kind(&self.aggregate, self.kind, &descriptor)?;
-            angzarr_embedded::validate_descriptor(&descriptor).map_err(|cause| {
-                HostError::Descriptor {
+            angzarr_embedded::validate_descriptor(&descriptor)
+                .and_then(|()| its_component(&self.aggregate, &descriptor))
+                .map_err(|cause| HostError::Descriptor {
                     aggregate: aggregate(),
                     cause,
-                }
-            })?;
+                })?;
             Ok((channel, descriptor, watch))
         }
         .await;

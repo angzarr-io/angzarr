@@ -189,7 +189,7 @@ impl std::ops::Deref for RunApp {
 }
 
 /// An application's parts its config gives, held to it ([`App::from_config`]):
-/// its started host, its registry, who may reach each component, and its
+/// its started host, its registry, who may reach each aggregate, and its
 /// kernel's settings. [`Configured::stores`] makes the [`AppBuilder`] of it.
 pub struct Configured {
     host: Host,
@@ -411,8 +411,8 @@ impl App {
         match registered(config, languages, &host, register) {
             Ok(registry) => Ok(Configured {
                 host,
+                exposure: exposure(config, registry.catalog()),
                 registry,
-                exposure: exposure(config),
                 retry: on_retryable(&config.retry),
                 suspend_after: config.retry.suspend_after,
                 snapshots: snapshot_policy(&config.store.snapshots),
