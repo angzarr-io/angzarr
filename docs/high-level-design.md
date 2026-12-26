@@ -251,6 +251,9 @@ Business logic only answers with messages; it never calls another component. Coo
 ### The coordinator has the final say
 Business logic chooses which aggregate and root a message is for. Everything after that (delivery, sequence, storage) is the coordinator's.
 
+### angzarr's plane and the application's stay apart
+What angzarr needs to carry, order, repeat and find a message is angzarr's: ids, sequences, positions, correlation, time limits, whom to wait for, what became of a delivery. What the message says is the application's. The two never share an object, a set of names or a meaning. So no business message holds a control value, no business logic draws a conclusion from one, and in generated code what is said about sending stands in an object of its own beside the message. An author may mark a field of his own, such as the one that names the stream or those that make up a fact's id: angzarr then reads that field, and adds nothing to the message. One object for both was the alternative; it is shorter, but every name that angzarr adds can then clash with a field, and business logic comes to depend on how messages are carried.
+
 ### An edition is a what-if in the same store
 An edition begins at one point in each stream, holds only what it changed, and shows everything else as it was at that point. What follows from a change carries the edition's name and stays in it. No real reactor is ever called for it: a stand-in is, or nobody, and the application can supply the answer. A copy of the whole application was the alternative; it holds far more than was changed, and needs a deployment for each question. Now, the edition's name only has its place in every address, and a message that names one is refused, so that no program built today can take a trial for the real thing. The feature follows later, embedded and distributed ([Editions](intent/editions/editions-design.md)).
 
