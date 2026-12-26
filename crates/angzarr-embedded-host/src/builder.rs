@@ -299,6 +299,7 @@ impl<R: Stores> AppBuilder<R> {
             opened: Mutex::new(Vec::new()),
             door,
             stopping: Default::default(),
+            closed: Default::default(),
         };
         let admitted = match unknown {
             Some(component) => Err(Misconfigured::UnknownComponent { component }),

@@ -166,8 +166,9 @@ struct Beside<R>(R);
 /// ([`CodedError::panicked`]): it unwinds into no caller, and its caller
 /// tries it as it does any failure that may pass. A panicked call is not
 /// polled again. One whose destructor panics once it has answered is a crash
-/// too.
-pub(crate) async fn guarded<T, F>(call: impl FnOnce() -> F) -> Result<T, CodedError>
+/// too. One that is dropped before it has answered drops its work, whose panic is
+/// whoever drops it to catch ([`guarded`], [`crashes`]).
+pub(crate) async fn caught<T, F>(call: impl FnOnce() -> F) -> Result<T, CodedError>
 where
     F: Future<Output = Result<T, CodedError>>,
 {
@@ -182,6 +183,29 @@ where
     match crashes(work) {
         true => Err(CodedError::panicked()),
         false => answered,
+    }
+}
+
+/// [`caught`], whose panic as it is dropped unanswered goes no further: whoever
+/// asked has left.
+pub(crate) async fn guarded<T, F>(call: impl FnOnce() -> F) -> Result<T, CodedError>
+where
+    F: Future<Output = Result<T, CodedError>>,
+{
+    let mut work = Contained(Some(Box::pin(caught(call))));
+    std::future::poll_fn(|cx| match work.0.as_mut() {
+        Some(work) => work.as_mut().poll(cx),
+        None => Poll::Ready(Err(CodedError::panicked())),
+    })
+    .await
+}
+
+/// What is dropped with no panic of it going further.
+struct Contained<W>(Option<W>);
+
+impl<W> Drop for Contained<W> {
+    fn drop(&mut self) {
+        let _crashed = crashes(self.0.take());
     }
 }
 

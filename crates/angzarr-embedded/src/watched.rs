@@ -37,7 +37,7 @@ use futures_channel::oneshot;
 use super::error::{cover_text, KernelError};
 use super::failures::RuntimeMemory;
 use super::handle::Kernel;
-use super::route::{crashes, guarded};
+use super::route::{caught, crashes, guarded};
 
 /// The `cause` of `ANGZARR_REASON_HANDLER_UNAVAILABLE` for a call that ran past
 /// its limit.
@@ -156,7 +156,7 @@ where
     }
     // Made first: the limit counts from here.
     let limit = watch.time.sleep(watch.limit);
-    let work: Arc<Work<T>> = Arc::new(Mutex::new(Some(Box::pin(guarded(call)))));
+    let work: Arc<Work<T>> = Arc::new(Mutex::new(Some(Box::pin(caught(call)))));
     let (answer, answered) = oneshot::channel();
     let running = Arc::new(());
     let mut asked = Asked {

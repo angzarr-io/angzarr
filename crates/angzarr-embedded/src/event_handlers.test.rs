@@ -603,8 +603,6 @@ async fn a_call_that_waits_for_a_stopped_projector_is_answered_that_it_does_not_
     let view = Scripted::default();
     let world = World::projecting(&view);
     let handlers = world.running().await;
-    // A call under way holds the handler that it waits for.
-    let _held = world.kernel.memory().on_tasks(PROJECTOR).expect("it runs");
     handlers.shutdown(Duration::ZERO).await;
     let answered = world.commit_sync(1).await.expect("accepted");
     let why = crate::toys::why_failed(&answered.results[0]);
@@ -704,8 +702,10 @@ async fn nothing_holds_the_store_after_a_shutdown() {
     world.commit(1).await;
     handlers.shutdown(HOUR).await;
     assert_eq!(Arc::strong_count(&world.store), 1, "the test's own");
-    // Asked of a handler that has stopped, the kernel has nobody to ask.
-    assert!(world.kernel.memory().on_tasks(PROJECTOR).is_none());
+    // The kernel reaches a handler that has stopped, and hears that it has.
+    let stopped = world.kernel.memory().on_tasks(PROJECTOR).expect("known of");
+    assert!(stopped.backfill(&key(), 0).is_none());
+    assert_eq!(Arc::strong_count(&world.store), 1, "nor is it held again");
     assert_eq!(world.position(PROJECTOR), 0);
     assert_eq!(key().cover(), &account());
 }

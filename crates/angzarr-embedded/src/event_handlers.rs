@@ -165,8 +165,9 @@ pub struct OnTasks<'a> {
 /// Dropped, they stop, the steps running finished
 /// ([`EventHandlers::shutdown`]).
 pub struct EventHandlers {
-    /// None, once they are stopped.
-    running: Mutex<Vec<(String, Arc<dyn Runs>)>>,
+    /// Each, by its name. Kept once they are stopped: a call under way that comes to its wait only
+    /// then is told so ([`Runs::call`]).
+    pub(crate) running: Vec<(String, Arc<dyn Runs>)>,
     time: Arc<dyn Time>,
 }
 
@@ -268,16 +269,7 @@ impl EventHandlers {
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));
         }
-        EventHandlers {
-            running: Mutex::new(running),
-            time,
-        }
-    }
-
-    /// Each that runs, by its name.
-    pub(crate) fn running(&self) -> Vec<(String, Arc<dyn Runs>)> {
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        running.clone()
+        EventHandlers { running, time }
     }
 
     /// Wait until no handler owes anything: every event is handled, and every
@@ -286,9 +278,8 @@ impl EventHandlers {
     pub async fn quiet(&self) {
         let mut before = Vec::new();
         loop {
-            let running = self.running();
-            let mut turns = Vec::with_capacity(running.len());
-            for (_, runs) in running {
+            let mut turns = Vec::with_capacity(self.running.len());
+            for (_, runs) in &self.running {
                 turns.push(runs.quiet().await);
             }
             if turns == before {
@@ -311,13 +302,10 @@ impl EventHandlers {
             first(Box::pin(self.quiet()), self.time.sleep(within)).await;
         }
         // Whatever ended the wait, what runs now had its time.
-        let running = self.running();
-        running.iter().for_each(|(_, runs)| runs.cut());
-        for (_, runs) in running {
+        self.running.iter().for_each(|(_, runs)| runs.cut());
+        for (_, runs) in &self.running {
             runs.stop().await;
         }
-        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        running.clear();
     }
 }
 

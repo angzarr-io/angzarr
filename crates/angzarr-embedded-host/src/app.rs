@@ -84,6 +84,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
@@ -141,6 +142,8 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     pub(crate) door: Arc<Door>,
     /// Held by the stop under way.
     pub(crate) stopping: tokio::sync::Mutex<()>,
+    /// Whether a stop has closed the set, held by whoever closes it.
+    pub(crate) closed: tokio::sync::Mutex<bool>,
 }
 
 impl<R: Stores> App<R> {
@@ -240,29 +243,49 @@ impl<R: Stores> App<R> {
     /// or lazily, as [`Stores::store`] opens it, and held until
     /// [`App::shutdown`]. An open refused is the call's failure, and the
     /// next call opens again. None is opened once the application has stopped:
-    /// nobody waits for one that is being opened then, and it is let go.
+    /// nobody waits for one that is being opened then, and it is let go; the call
+    /// that was opening it has the set close it ([`App::closed_late`]).
     pub(crate) async fn open_in(&self, key: &R::Key) -> Result<Arc<Open<R::Store>>, StoreError> {
         let slot = self.slot(key);
         if let Some(open) = slot.open.get() {
             return Ok(Arc::clone(open));
         }
-        tokio::select! {
+        let asked = AtomicBool::new(false);
+        let opened = tokio::select! {
             biased;
             () = self.door.cut() => Err(gone(&self.stores.named(key))),
-            opened = self.opened_in(key, &slot) => opened,
+            opened = self.opened_in(key, &slot, &asked) => opened,
+        };
+        if opened.is_err() && self.door.is_cut() && asked.into_inner() {
+            self.closed_late().await;
+        }
+        opened
+    }
+
+    /// The set closed once more, if the stop has closed it: the store that a call
+    /// asked it for may have opened since. Before that the stop has yet to, and
+    /// other stores are in use.
+    async fn closed_late(&self) {
+        let closed = self.closed.lock().await;
+        if *closed {
+            // The stop has told its host what it closed, and nobody asks again.
+            let _ = self.stores.close_opened().await;
         }
     }
 
-    /// The store of `key` opened in `slot`, unless another call did.
+    /// The store of `key` opened in `slot`, unless another call did. Whether the
+    /// set was `asked` for it.
     async fn opened_in(
         &self,
         key: &R::Key,
         slot: &Slot<R::Store>,
+        asked: &AtomicBool,
     ) -> Result<Arc<Open<R::Store>>, StoreError> {
         let _opening = slot.opening.lock().await;
         if let Some(open) = slot.open.get() {
             return Ok(Arc::clone(open));
         }
+        asked.store(true, Ordering::Relaxed);
         let store = self.stores.store(key).await?;
         let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
         // Under the lock that a stop looks for the open ones under: it finds this
@@ -698,7 +721,9 @@ impl<R: Stores> App<R> {
         all(stopping.collect()).await;
         self.door.written().await;
         let children = self.host.shutdown().await;
+        let mut closed = self.closed.lock().await;
         let stores = self.stores.close_opened().await;
+        *closed = true;
         Shutdown { children, stores }
     }
 

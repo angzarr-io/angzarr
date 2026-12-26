@@ -15,7 +15,8 @@
 //! - A result is what the projector answered the command's last event, whoever
 //!   had it handed that event: the call listens from before it commits
 //!   ([`Listening`]), so one that the commit's own notice brings about before the
-//!   call asks is not lost. One that had handled the events before the call
+//!   call asks is not lost, and one is given as it comes, whatever later event of
+//!   the stream the projector is at. One that had handled the events before the call
 //!   is told as that: its answer is kept nowhere.
 //! - A projector that fails, that is suspended or that is not running, has its
 //!   failure as its result, `ANGZARR_REASON_SYNC_HANDLER_FAILED` with what
@@ -33,7 +34,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
@@ -113,8 +114,16 @@ pub(crate) struct Listening {
     names: Vec<String>,
     stream: Cover,
     input: Uuid,
+    heard: Mutex<Heard>,
+}
+
+/// What was heard.
+#[derive(Default)]
+struct Heard {
     /// The last of the events that each has handled, and its answer.
-    heard: Mutex<BTreeMap<String, (u64, HandlerAnswer)>>,
+    answers: BTreeMap<String, (u64, HandlerAnswer)>,
+    /// The call, once it waits.
+    waits: Option<Waker>,
 }
 
 impl Listening {
@@ -145,13 +154,25 @@ impl Listening {
             ..HandlerAnswer::default()
         };
         let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        heard.insert(handler.to_string(), (page.plain_sequence(), answer));
+        let answer = (page.plain_sequence(), answer);
+        heard.answers.insert(handler.to_string(), answer);
+        let waits = heard.waits.take();
+        drop(heard);
+        if let Some(waits) = waits {
+            waits.wake();
+        }
+    }
+
+    /// `waker` woken by the next answer that is heard.
+    fn wakes(&self, waker: &Waker) {
+        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        heard.waits = Some(waker.clone());
     }
 
     /// What `handler` answered the event at `sequence`, if it was heard.
     fn heard(&self, handler: &str, sequence: u64) -> Option<Outcome> {
         let heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        let (at, answer) = heard.get(handler)?;
+        let (at, answer) = heard.answers.get(handler)?;
         (*at == sequence).then(|| Outcome::Answered(answer.clone()))
     }
 }
@@ -315,7 +336,7 @@ impl<'w> Waited<'w> {
                 came_to: None,
             });
         }
-        self.within(&mut asking).await;
+        self.within(&mut asking, last).await;
         for Asking { name, came_to, .. } in asking {
             // What it answered these events, whoever had it handed them.
             let heard = self.listening.heard(&name, last);
@@ -325,15 +346,19 @@ impl<'w> Waited<'w> {
         }
     }
 
-    /// Wait until all of `asking` have ended, or the deadline passes. The timer
+    /// Wait until each of `asking` has ended or is heard to have answered the
+    /// event at `last`, whatever it is at since, or the deadline passes. The timer
     /// is started where one does not answer at once.
-    async fn within<F: Future>(&self, asking: &mut [Asking<F>]) {
+    async fn within<F: Future>(&self, asking: &mut [Asking<F>], last: u64) {
         let mut timer: Option<BoxFuture<'_, ()>> = None;
         std::future::poll_fn(|cx| {
+            // Before the look: what is heard after it wakes the call.
+            self.listening.wakes(cx.waker());
             // Each of them, at every turn.
-            let at_work = asking
-                .iter_mut()
-                .filter_map(|one| (!one.is_over(cx)).then_some(()));
+            let at_work = asking.iter_mut().filter_map(|one| {
+                let over = self.listening.heard(&one.name, last).is_some() || one.is_over(cx);
+                (!over).then_some(())
+            });
             if at_work.count() == 0 {
                 return Poll::Ready(());
             }
