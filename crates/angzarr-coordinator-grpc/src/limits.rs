@@ -47,7 +47,8 @@ impl Default for Limits {
 impl Limits {
     /// The first time limit of zero, by the method that sets it.
     pub(crate) fn zero(&self) -> Option<&'static str> {
-        let keepalive = self.keepalive_interval.map(|_| self.keepalive_timeout);
+        let keepalive = self.keepalive_interval;
+        let keepalive = keepalive.map(|interval| interval.min(self.keepalive_timeout));
         let limits = [
             ("request_timeout", self.request_timeout),
             ("keepalive", keepalive),

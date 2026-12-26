@@ -165,21 +165,26 @@ impl Settings {
 
     /// Bounds a SIMPLE call's wait for the projectors it names
     /// ([`Kernel::handle_sync`](crate::Kernel::handle_sync)) by `deadline`, timed on the kernel's
-    /// time; `None` waits for as long as they take. Unset, it is
+    /// time, a duration of jiff's or of Rust's own ([`TimeLimit`]). Unset, it is
     /// [`DEFAULT_SYNC_DEADLINE`](crate::DEFAULT_SYNC_DEADLINE) once the
-    /// host gives its time ([`Settings::time_with`]), and `None` without one,
-    /// whose sleeps end at once and would time out every projector that
+    /// host gives its time ([`Settings::time_with`]), and there is none without
+    /// one, whose sleeps end at once and would time out every projector that
     /// does not answer at once.
-    /// A deadline is jiff's duration or Rust's own; `None` is
-    /// `None::<TimeLimit>`, where neither says its type ([`TimeLimit`]).
-    pub fn sync_within(mut self, deadline: Option<impl Into<TimeLimit>>) -> Settings {
-        self.sync_deadline = Some(deadline.map(|deadline| deadline.into().into()));
+    pub fn sync_within(mut self, deadline: impl Into<TimeLimit>) -> Settings {
+        self.sync_deadline = Some(Some(deadline.into().into()));
+        self
+    }
+
+    /// Has a SIMPLE call wait for the projectors it names for as long as they
+    /// take, in place of [`Settings::sync_within`].
+    pub fn sync_without_limit(mut self) -> Settings {
+        self.sync_deadline = Some(None);
         self
     }
 
     /// Gives a call of business logic up once it has run for `limit`: an
     /// aggregate's, a policy's, a reactor's (its verdict and its effect
-    /// together) or a projector's; `None`, the default, waits for as long as it
+    /// together) or a projector's. Until given, it is waited for as long as it
     /// takes. Its caller is answered `ANGZARR_REASON_HANDLER_UNAVAILABLE`, to
     /// send the same again; an event handler's event is its dead letter at once.
     /// Whether the call did anything outside angzarr is not known then: it is
@@ -194,9 +199,16 @@ impl Settings {
     ///
     /// An aggregate that another process has is waited for by a limit of its own
     /// ([`Remote::limit`](crate::Remote::limit)).
-    /// A limit is taken as [`Self::sync_within`]'s deadline is.
-    pub fn logic_within(mut self, limit: Option<impl Into<TimeLimit>>) -> Settings {
-        self.logic_within = limit.map(|limit| limit.into().into());
+    pub fn logic_within(mut self, limit: impl Into<TimeLimit>) -> Settings {
+        self.logic_within = Some(limit.into().into());
+        self
+    }
+
+    /// Waits for a call of business logic for as long as it takes, in place of
+    /// [`Settings::logic_within`]. What one component is given of its own
+    /// ([`Settings::component_within`]) stays.
+    pub fn logic_without_limit(mut self) -> Settings {
+        self.logic_within = None;
         self
     }
 
@@ -205,10 +217,17 @@ impl Settings {
     pub fn component_within(
         mut self,
         component: impl Into<String>,
-        limit: Option<impl Into<TimeLimit>>,
+        limit: impl Into<TimeLimit>,
     ) -> Settings {
-        let limit = limit.map(|limit| limit.into().into());
-        self.components_within.insert(component.into(), limit);
+        let limit = limit.into().into();
+        self.components_within.insert(component.into(), Some(limit));
+        self
+    }
+
+    /// [`Settings::logic_without_limit`] of one `component` alone, in place of
+    /// [`Settings::component_within`].
+    pub fn component_without_limit(mut self, component: impl Into<String>) -> Settings {
+        self.components_within.insert(component.into(), None);
         self
     }
 

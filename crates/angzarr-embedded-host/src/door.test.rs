@@ -131,6 +131,14 @@ pub(crate) fn over<R: Stores>(
     App::builder(stores, registry, Arc::clone(clock)).spawn_on(crate::counted::current())
 }
 
+/// `app` with this limit on a call of its business logic, or told to have none.
+pub(crate) fn limited<R: Stores>(app: AppBuilder<R>, limit: Option<Duration>) -> AppBuilder<R> {
+    match limit {
+        Some(limit) => app.logic_within(limit),
+        None => app.logic_without_limit(),
+    }
+}
+
 pub(crate) type Answered = Result<Answer, Failure<std::convert::Infallible>>;
 
 /// Command `n` to `order`'s stream 1.
@@ -251,7 +259,7 @@ async fn a_call_that_outlasts_the_stop_is_cut_off_and_can_be_sent_again() {
         let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
         let store = Arc::new(MemoryStore::new());
         let app = over(Arc::clone(&store), gated(&[("order", &gate)]), &clock);
-        let app = app.logic_within(limit).start().await;
+        let app = limited(app, limit).start().await;
         let app = Arc::new(app.expect("the app starts"));
         let first = sent(&app, order(1));
         gate.came(1);

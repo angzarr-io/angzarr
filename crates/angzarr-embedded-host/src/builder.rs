@@ -134,28 +134,39 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// How long a SIMPLE call waits for the projectors it names
-    /// ([`Settings::sync_within`]; `None`, as long as they take): the
-    /// kernel's default until given. Zero is refused at start
-    /// ([`Misconfigured::ZeroLimit`]).
-    /// A deadline is jiff's duration or Rust's own; `None` is
-    /// `None::<TimeLimit>`, where neither says its type ([`TimeLimit`]).
-    pub fn sync_within(mut self, deadline: Option<impl Into<TimeLimit>>) -> AppBuilder<R> {
+    /// ([`Settings::sync_within`]), a duration of jiff's or of Rust's own
+    /// ([`TimeLimit`]): the kernel's default until given. Zero is refused at
+    /// start ([`Misconfigured::ZeroLimit`]).
+    pub fn sync_within(mut self, deadline: impl Into<TimeLimit>) -> AppBuilder<R> {
         self.settings = self.settings.sync_within(deadline);
         self
     }
 
+    /// Has a SIMPLE call wait for the projectors it names for as long as they
+    /// take ([`Settings::sync_without_limit`]).
+    pub fn sync_without_limit(mut self) -> AppBuilder<R> {
+        self.settings = self.settings.sync_without_limit();
+        self
+    }
+
     /// How long a call of business logic may take before it is given up
-    /// ([`Settings::logic_within`]; `None`, as long as it takes): 30 seconds
-    /// until given. It is timed on
+    /// ([`Settings::logic_within`]): 30 seconds until given. It is timed on
     /// the host's time and runs on the host's spawner, so a call that blocks
     /// can be given up where the spawner has another thread. It is not the limit
     /// of a component that the application's [`Host`] launched, whose calls end
     /// after its `call_timeout_ms`
     /// ([`Supervision`](crate::config::Supervision)). Zero is refused at start
     /// ([`Misconfigured::ZeroLimit`]).
-    /// A limit is taken as [`Self::sync_within`]'s deadline is.
-    pub fn logic_within(mut self, limit: Option<impl Into<TimeLimit>>) -> AppBuilder<R> {
-        self.logic_within = limit.map(|limit| limit.into().into());
+    pub fn logic_within(mut self, limit: impl Into<TimeLimit>) -> AppBuilder<R> {
+        self.logic_within = Some(limit.into().into());
+        self
+    }
+
+    /// Lets a call of business logic take as long as it takes
+    /// ([`Settings::logic_without_limit`]): not the 30 seconds that it has
+    /// until this or [`AppBuilder::logic_within`] is given.
+    pub fn logic_without_limit(mut self) -> AppBuilder<R> {
+        self.logic_within = None;
         self
     }
 
@@ -166,10 +177,17 @@ impl<R: Stores> AppBuilder<R> {
     pub fn component_within(
         mut self,
         component: impl Into<String>,
-        limit: Option<impl Into<TimeLimit>>,
+        limit: impl Into<TimeLimit>,
     ) -> AppBuilder<R> {
-        let limit = limit.map(|limit| limit.into().into());
-        self.components_within.insert(component.into(), limit);
+        let limit = limit.into().into();
+        self.components_within.insert(component.into(), Some(limit));
+        self
+    }
+
+    /// [`AppBuilder::logic_without_limit`] of one `component` alone, in place of
+    /// [`AppBuilder::component_within`], and refused at start for the same names.
+    pub fn component_without_limit(mut self, component: impl Into<String>) -> AppBuilder<R> {
+        self.components_within.insert(component.into(), None);
         self
     }
 
@@ -308,7 +326,10 @@ impl<R: Stores> AppBuilder<R> {
                 cause: Report::of(&Misconfigured::NoSpawner),
             });
         };
-        let settings = self.settings.logic_within(self.logic_within);
+        let settings = match self.logic_within {
+            Some(limit) => self.settings.logic_within(limit),
+            None => self.settings.logic_without_limit(),
+        };
         let mut settings = settings.spawn_on(Arc::new(OffWorker {
             spawn: Arc::clone(&spawn),
             may_block: self.may_block,
@@ -318,10 +339,13 @@ impl<R: Stores> AppBuilder<R> {
             settings = settings.publish_to(door.hurried(publisher));
         }
         for launched in self.host.names() {
-            settings = settings.component_within(launched, None::<TimeLimit>);
+            settings = settings.component_without_limit(launched);
         }
         for (component, limit) in self.components_within {
-            settings = settings.component_within(component, limit);
+            settings = match limit {
+                Some(limit) => settings.component_within(component, limit),
+                None => settings.component_without_limit(component),
+            };
         }
         let app = App {
             host: self.host,

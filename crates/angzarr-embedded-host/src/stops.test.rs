@@ -2,7 +2,6 @@
 //! to, and how a stop ends whatever it meets: a projector at its work, a store
 //! being opened, an earlier stop that was given up half way.
 
-use angzarr_proto::time::TimeLimit;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
@@ -28,8 +27,8 @@ use angzarr_proto_transport_distributed::v1 as wire;
 use tokio::sync::{Notify, Semaphore};
 
 use super::door_tests::{
-    applied, events, gated, goes_on, open, order, over, seconds, sent, turned, turned_away, Gate,
-    MEET, STOPPED,
+    applied, events, gated, goes_on, limited, open, order, over, seconds, sent, turned,
+    turned_away, Gate, MEET, STOPPED,
 };
 use super::tests::fixtures::{book, cover, descriptor};
 use super::App;
@@ -149,7 +148,7 @@ async fn a_caller_whose_command_is_recorded_is_told_so_by_a_stop() {
         for again in [false, true] {
             let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
             let registry = viewed(&[("audit", &open()), ("view", &gate)]);
-            let app = over(Arc::new(MemoryStore::new()), registry, &clock).logic_within(limit);
+            let app = limited(over(Arc::new(MemoryStore::new()), registry, &clock), limit);
             let app = Arc::new(app.start().await.expect("the app starts"));
             if again {
                 applied(app.handle(order(1)).await);
@@ -673,7 +672,7 @@ async fn a_destructor_that_panics_reaches_no_caller_whatever_the_limit() {
             let mut registry = Registry::new();
             let logic = Bomb(Arc::clone(&asked));
             (registry.command_handler("order", logic, descriptor("order"))).unwrap();
-            let app = over(Arc::new(MemoryStore::new()), registry, &clock).logic_within(limit);
+            let app = limited(over(Arc::new(MemoryStore::new()), registry, &clock), limit);
             let app = app.start().await.expect("the app starts");
             let mut call = Box::pin(app.handle(order(1)));
             let decides = async {
@@ -839,7 +838,7 @@ async fn a_caller_waits_for_no_event_that_came_after_its_own() {
         let registry = viewed(&[("view", &gate)]);
         let app = over(Arc::new(MemoryStore::new()), registry, &clock)
             .publish_to(broker.clone())
-            .logic_within(None::<TimeLimit>);
+            .logic_without_limit();
         let app = Arc::new(app.start().await.expect("the app starts"));
         let mut call = Box::pin(waiting(&app, 1, &["view"]));
         // In one turn it is recorded, and at the broker.

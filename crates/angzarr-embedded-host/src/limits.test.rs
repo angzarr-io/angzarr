@@ -2,7 +2,7 @@
 //! takes longer. The clock is the test's, and logic that hangs is a thread that
 //! blocks until the test lets it go.
 
-use angzarr_proto::time::{SignedDuration, TimeLimit};
+use angzarr_proto::time::SignedDuration;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -107,9 +107,12 @@ async fn a_component_is_given_up_after_its_own_limit_or_the_applications() {
         // the other's.
         for (component, how, passed) in cases {
             let clock = ManualClock::new();
-            let app = slow(&clock, &[("order", takes), ("payment", takes)])
-                .logic_within(Some(seconds(2)))
-                .component_within("payment", own);
+            let app = slow(&clock, &[("order", takes), ("payment", takes)]);
+            let app = app.logic_within(seconds(2));
+            let app = match own {
+                Some(own) => app.component_within("payment", own),
+                None => app.component_without_limit("payment"),
+            };
             let app = Arc::new(app.start().await.expect("the app starts"));
             let answered = sent(&app, &clock, component);
             clock.advance_ending(passed);
@@ -140,7 +143,7 @@ async fn without_a_word_of_a_limit_a_call_is_given_up_after_thirty_seconds() {
 async fn an_application_told_to_have_no_limit_waits_as_long_as_a_call_takes() {
     let clock = ManualClock::new();
     let takes = seconds(600);
-    let app = slow(&clock, &[("order", takes)]).logic_within(None::<TimeLimit>);
+    let app = slow(&clock, &[("order", takes)]).logic_without_limit();
     let app = Arc::new(app.start().await.expect("the app starts"));
     let order = sent(&app, &clock, "order");
     clock.advance_ending(takes);
@@ -187,10 +190,7 @@ async fn a_limit_for_a_component_that_has_none_is_refused_at_start() {
         registry.described_ingester(feed, Feed).unwrap();
         let store = Arc::new(MemoryStore::new());
         let app = App::builder(store, registry, clock).spawn_on(crate::counted::current());
-        let refused = app
-            .component_within(component, None::<TimeLimit>)
-            .start()
-            .await;
+        let refused = app.component_without_limit(component).start().await;
         let cause = match refused.err().expect("refused") {
             crate::HostError::Register { cause } => cause,
             other => panic!("{other:?}"),
@@ -206,7 +206,7 @@ async fn a_limit_for_a_component_that_has_none_is_refused_at_start() {
 /// is, by the same name: a sum that went wrong is no limit that anyone meant.
 #[tokio::test]
 async fn a_negative_limit_is_refused_as_zero_is() {
-    let negative = Some(SignedDuration::from_nanos(-1));
+    let negative = SignedDuration::from_nanos(-1);
     let app = |clock| slow(clock, &[("order", seconds(0))]);
     let clock = ManualClock::new();
     for (set, limit) in [
@@ -224,17 +224,17 @@ async fn a_negative_limit_is_refused_as_zero_is() {
 }
 
 /// Why (ruling 538): a limit of zero gives every call up almost at once, which
-/// nobody wants: whoever wants no limit says `None`. Taken, it would look like a
+/// nobody wants: whoever wants no limit says so. Taken, it would look like a
 /// component that never answers. The refusal names the limit that is to be changed.
 #[tokio::test]
 async fn a_limit_of_zero_is_refused_at_start() {
     type Set = fn(AppBuilder<Arc<MemoryStore>>) -> AppBuilder<Arc<MemoryStore>>;
-    let zero = Some(Duration::ZERO);
+    let zero = Duration::ZERO;
     let cases: [(Set, &str); 3] = [
-        (|app| app.logic_within(Some(Duration::ZERO)), "logic_within"),
-        (|app| app.sync_within(Some(Duration::ZERO)), "sync_within"),
+        (|app| app.logic_within(Duration::ZERO), "logic_within"),
+        (|app| app.sync_within(Duration::ZERO), "sync_within"),
         (
-            |app| app.component_within("order", Some(Duration::ZERO)),
+            |app| app.component_within("order", Duration::ZERO),
             "component_within(order)",
         ),
     ];
@@ -248,17 +248,12 @@ async fn a_limit_of_zero_is_refused_at_start() {
         let expected = format!("angzarr-embedded-zero-limit limit={limit}");
         assert_eq!(cause.to_string(), expected);
     }
-    // What is said last counts, and `None` is no limit.
+    // What is said last counts, and no limit is not zero.
     let clock = ManualClock::new();
     let app = slow(&clock, &[("order", seconds(0))]);
     let app = app.logic_within(zero).sync_within(zero);
     let app = app.component_within("order", zero);
-    let app = app
-        .logic_within(None::<TimeLimit>)
-        .sync_within(None::<TimeLimit>);
-    let app = app
-        .component_within("order", None::<TimeLimit>)
-        .start()
-        .await;
+    let app = app.logic_without_limit().sync_without_limit();
+    let app = app.component_without_limit("order").start().await;
     assert!(app.is_ok(), "{:?}", app.err());
 }

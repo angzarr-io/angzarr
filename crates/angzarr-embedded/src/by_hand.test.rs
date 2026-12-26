@@ -172,7 +172,7 @@ impl Host {
         settings
             .time_with(self.time.clone())
             .spawn_on(self.threads.clone())
-            .logic_within(Some(limit))
+            .logic_within(limit)
     }
 }
 

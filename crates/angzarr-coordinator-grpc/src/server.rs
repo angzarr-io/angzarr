@@ -187,15 +187,22 @@ impl Listener {
     /// [`Listener::DEFAULT_KEEPALIVE_TIMEOUT`]). A peer that is alive
     /// answers and is kept, however long it is idle; one that went silent
     /// (gone, stalled, or never speaking HTTP/2 past its preface) is closed.
-    /// `None` pings never, as tonic does by default. A `timeout` of zero beside
-    /// an interval is refused at bind ([`ListenError::ZeroLimit`]).
+    /// Zero for either is refused at bind ([`ListenError::ZeroLimit`]).
     pub fn keepalive(
         mut self,
-        interval: Option<impl Into<TimeLimit>>,
+        interval: impl Into<TimeLimit>,
         timeout: impl Into<TimeLimit>,
     ) -> Listener {
-        self.limits.keepalive_interval = interval.map(|interval| interval.into().into());
+        self.limits.keepalive_interval = Some(interval.into().into());
         self.limits.keepalive_timeout = timeout.into().into();
+        self
+    }
+
+    /// Never ping a connection, in place of [`Listener::keepalive`]: a peer that
+    /// went silent keeps it until its age has passed
+    /// ([`Listener::max_connection_age`]).
+    pub fn without_keepalive(mut self) -> Listener {
+        self.limits.keepalive_interval = None;
         self
     }
 

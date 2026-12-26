@@ -330,7 +330,7 @@ async fn a_sync_call_waits_once_and_is_answered_what_each_projector_did_by_then(
         }
         .unwrap();
     }
-    let world = World::new(registry, |settings| settings.sync_within(Some(within)));
+    let world = World::new(registry, |settings| settings.sync_within(within));
     let gate = busy(&view);
     let handlers = world.running().await;
     let began = tokio::time::Instant::now();

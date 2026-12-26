@@ -122,7 +122,8 @@
 //!   `Listener::tls_handshake_timeout`
 //!   (10 s, the `tls` feature; a client that never completes its handshake
 //!   is dropped), [`Listener::keepalive`] (an HTTP/2 PING every 60 s, the
-//!   connection closed when one goes unanswered for 20 s),
+//!   connection closed when one goes unanswered for 20 s; none
+//!   [`Listener::without_keepalive`]),
 //!   [`Listener::max_connection_age`] with its mandatory, never-zero
 //!   [`Listener::max_connection_age_grace`] (1 hour plus 30 s; tonic sends
 //!   no GOAWAY and hard-closes the connection then, cutting calls in flight;
