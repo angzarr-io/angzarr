@@ -69,11 +69,33 @@
 //!   inbox, `_INBOX.>`. Give each connection an inbox prefix of its own
 //!   (`ConnectOptions::custom_inbox_prefix`), or one reads another's answers;
 //! - **to receive**: to subscribe to the same subjects, in the queue `angzarr`;
-//!   and to publish its answers: `allow_responses`, its `expires` (two minutes
+//!   to publish and subscribe on its own inbox, where a stop hears that nothing
+//!   more can come ([`Commands::serve`]); and to publish its answers, either on
+//!   its senders' inboxes, or by `allow_responses`, its `expires` (two minutes
 //!   unless it is set) longer than a call may take.
 //!
+//! What the server forbids, it tells the client later, and the client its host
+//! (`async_nats::Event::ServerError`): a sender's call ends with its limit, and a
+//! receiver that may not listen hears nothing.
+//!
+//! **What a sender can have a receiver publish.** The one that asks names the
+//! subject of its answer. The receiver answers nothing under the command bus's
+//! own prefix, and publishes on any other that the server lets it. Under
+//! `allow_responses` that is every subject, one that its permissions `deny` too:
+//! so a sender can put an answer on a subject that is forbidden to it, an
+//! event's say. What bounds it is permission on the senders' inboxes in place of
+//! `allow_responses`: then an answer goes to an inbox or nowhere.
+//!
+//! **A connection that is lost during a call.** `allow_responses` is the
+//! connection's: a receiver whose connection is made anew before it answers may
+//! no longer answer, though within `expires`. Its sender waits out its limit and
+//! sends the message again, under the same id. Permission on the senders'
+//! inboxes has no such gap.
+//!
 //! **Size.** The server's `max_payload`, 1 MiB unless its host raises it, holds
-//! for a message and for its answer.
+//! for a message and for its answer, each with its headers. A stream's names may
+//! make a subject of 3840 bytes: a server takes a line of 4096
+//! (`max_control_line`).
 //!
 //! # The event bus
 //!

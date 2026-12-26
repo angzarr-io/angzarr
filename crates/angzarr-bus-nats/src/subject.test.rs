@@ -90,6 +90,15 @@ fn a_subject_not_ours_names_no_stream() {
     }
 }
 
+/// Why: an answer goes nowhere on the command bus, and to every inbox, one whose
+/// name begins as the prefix does among them.
+#[test]
+fn a_subject_is_under_a_prefix_by_its_whole_tokens() {
+    assert!(is_under("a.commands", "a.commands.~run._.~01.Handle"));
+    assert!(!is_under("a.commands", "a.commands-inbox.1"));
+    assert!(!is_under("a.commands", "_INBOX.1"));
+}
+
 /// Why: a receiver of one stream listens for each call of the service on it and
 /// for no other stream, and the call is the subject's last token alone, so what
 /// is before it names the stream.

@@ -8,26 +8,37 @@ use std::task::Poll;
 
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{reason_args, AngzarrReason, CommandBook, Cover, ReferenceBook};
-use angzarr_proto::CodedError;
+use angzarr_proto::{CodedError, Deadline};
 use angzarr_proto_status::{call, from_status, to_status};
 use angzarr_proto_transport_distributed::v1::{
-    CommandHandlerCoordinatorService, HandleSyncRequest, RecordSyncRequest,
+    command_handler_coordinator_service_calls as calls, CommandHandlerCoordinatorService,
+    HandleSyncRequest, RecordSyncRequest,
 };
 use async_nats::client::PublishErrorKind;
 use async_nats::connection::State;
 use async_nats::{HeaderMap, Message, Subscriber};
+use futures_util::future::{select, Either};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt as _;
 use prost::Message as _;
 use tonic::Status;
 
-use crate::commands::{Question, Reply, PREFIX, STATUS};
-use crate::sender::too_large;
+use crate::commands::{size, Question, Reply, PREFIX, STATUS, TIMEOUT};
+use crate::error::CallError;
 use crate::{subject, NatsError};
 
 /// The queue group of every receiver: the server gives each message to one of
 /// those that listen for its stream.
 const QUEUE: &str = "angzarr";
+
+/// After how many messages the server is to stop, so that it stops at once and
+/// the client does not: async-nats forgets a subscription, and what is on its way
+/// for it, as soon as it asks for its end, unless it is to end after some
+/// message. nats-server reads a number of more than nine digits as none, which is
+/// the end now (`parseSize`, `processUnsub`). Were it to read the number as it is,
+/// it would stop when [`CommandReceiver::stop`] unsubscribes, and what was on its
+/// way then would be lost.
+const NO_MORE: u64 = u64::MAX;
 
 /// The service whose calls the command bus carries.
 const SERVICE: &str = "io.angzarr.transport.distributed.v1.CommandHandlerCoordinatorService";
@@ -88,10 +99,14 @@ impl CommandReceiver {
     ///
     /// # Errors
     ///
-    /// [`NatsError::Listen`]: `prefix` is no subject's, or the client is closed.
+    /// [`NatsError::Listen`]: `prefix` is no subject's, the aggregate's name makes
+    /// a subject longer than a server takes, or the client is closed. That the
+    /// server forbids it is no error here, for the client is told later, and tells
+    /// its host (`async_nats::Event::ServerError`): what is returned then hears
+    /// nothing.
     pub async fn aggregate(&self, aggregate: &str) -> Result<Commands, NatsError> {
-        self.listen(subject::of_aggregate(&self.prefix, aggregate))
-            .await
+        let subject = subject::of_aggregate(&self.prefix, aggregate);
+        self.listen(subject.clone(), subject).await
     }
 
     /// Listens for `stream` alone. A program that holds several listens for each,
@@ -101,10 +116,19 @@ impl CommandReceiver {
     ///
     /// As [`CommandReceiver::aggregate`].
     pub async fn stream(&self, stream: &Cover) -> Result<Commands, NatsError> {
-        self.listen(subject::of_calls(&self.prefix, stream)).await
+        let longest = subject::of_call(&self.prefix, stream, calls::HANDLE_SYNC);
+        self.listen(subject::of_calls(&self.prefix, stream), longest)
+            .await
     }
 
-    async fn listen(&self, subject: String) -> Result<Commands, NatsError> {
+    /// Listens for `subject`, on which a question's subject is `longest` or more.
+    async fn listen(&self, subject: String, longest: String) -> Result<Commands, NatsError> {
+        if let Err(error) = subject::taken(longest) {
+            return Err(NatsError::Listen {
+                subject,
+                ext_err_txt: error.to_string(),
+            });
+        }
         let listening = self.client.queue_subscribe(subject.clone(), QUEUE.into());
         match listening.await {
             Ok(messages) => Ok(Commands {
@@ -138,7 +162,7 @@ impl CommandReceiver {
         // of this call, not of the receiver.
         let answered = call::answered(async {
             let question = self.question::<Q>(message)?;
-            let answer = question.put(&*self.coordinator).await?;
+            let answer = question.put(&*self.coordinator, left(message)).await?;
             let whole = answer.encode_to_vec();
             Ok((answer, whole))
         });
@@ -146,18 +170,16 @@ impl CommandReceiver {
             Ok(answered) => answered.into_inner(),
             Err(status) => return self.fail(message, &status).await,
         };
-        let size = whole.len();
-        if self.answer(message, tonic::Code::Ok, whole).await {
+        let Err(size) = self.answer(message, tonic::Code::Ok, whole).await else {
             return;
-        }
-        if let Some(short) = answer.without_events() {
-            let short = short.encode_to_vec();
-            if self.answer(message, tonic::Code::Ok, short).await {
+        };
+        for shorter in answer.shorter() {
+            let shorter = shorter.encode_to_vec();
+            if let Ok(()) = self.answer(message, tonic::Code::Ok, shorter).await {
                 return;
             }
         }
-        let status = too_large(&self.client, &message.subject, size);
-        self.fail(message, &status).await;
+        self.too_large(message, Code::OutOfRange, size).await;
     }
 
     /// What `message` asks. One of another stream than its subject's went round
@@ -180,24 +202,90 @@ impl CommandReceiver {
 
     async fn fail(&self, message: &Message, status: &Status) {
         let details = status.details().to_vec();
-        let _small = self.answer(message, status.code(), details).await;
+        if let Err(size) = self.answer(message, status.code(), details).await {
+            let code = Code::try_from(i32::from(status.code())).unwrap_or(Code::Internal);
+            self.too_large(message, code, size).await;
+        }
     }
 
-    /// `message`'s sender is answered `body` under `code`, unless that is too
-    /// large for the server: false.
-    async fn answer(&self, message: &Message, code: tonic::Code, body: Vec<u8>) -> bool {
-        // Nobody waits.
-        let Some(reply) = message.reply.clone() else {
-            return true;
+    /// `message`'s sender is told, under `code`, that its answer has `size` bytes.
+    async fn too_large(&self, message: &Message, code: Code, size: usize) {
+        let error = CallError::AnswerTooLarge {
+            subject: message.subject.to_string(),
+            size,
+            limit: self.client.max_payload(),
+        };
+        let status = to_status(&error.coded(code));
+        let told = self.answer(message, status.code(), status.details().to_vec());
+        if told.await.is_err() {
+            // The status alone, which says whether to try again.
+            let _small = self.answer(message, status.code(), Vec::new()).await;
+        }
+    }
+
+    /// `message`'s sender is answered `body` under `code`.
+    ///
+    /// # Errors
+    ///
+    /// The answer's size, which is larger than the server takes.
+    async fn answer(
+        &self,
+        message: &Message,
+        code: tonic::Code,
+        body: Vec<u8>,
+    ) -> Result<(), usize> {
+        // Nobody waits, or it is no sender of ours: an answer among the questions
+        // would be put to another stream, by this process's permissions.
+        let ours = |reply: &&async_nats::Subject| !subject::is_under(&self.prefix, reply);
+        let Some(reply) = message.reply.as_ref().filter(ours).cloned() else {
+            return Ok(());
         };
         let mut headers = HeaderMap::new();
         headers.insert(STATUS, i32::from(code).to_string());
+        let size = size(&headers, &body);
         let sent = self
             .client
             .publish_with_headers(reply, headers, body.into());
         // Any other failure is of a client that is closed: the sender's limit
         // ends its wait.
-        !matches!(sent.await, Err(error) if error.kind() == PublishErrorKind::MaxPayloadExceeded)
+        match sent.await {
+            Err(error) if error.kind() == PublishErrorKind::MaxPayloadExceeded => Err(size),
+            _ => Ok(()),
+        }
+    }
+
+    /// Listens no more, and tells whoever's message is among `messages`, or on
+    /// its way to them, that it came too late.
+    async fn stop(&self, mut messages: Subscriber) {
+        // While the server is away it is told nothing, and nothing is on its way:
+        // the client does not ask for these messages again once it is back.
+        if self.is_up() {
+            self.last(&mut messages).await;
+        }
+        if messages.unsubscribe().await.is_ok() {
+            while let Some(message) = messages.next().await {
+                self.turn_away(message).await;
+            }
+        }
+    }
+
+    /// Asks the server for no more of `messages`, and waits until all that it had
+    /// sent by then has come: until something that this client sent after that
+    /// has gone to the server and back.
+    async fn last(&self, messages: &mut Subscriber) {
+        let inbox = self.client.new_inbox();
+        let Ok(mut echo) = self.client.subscribe(inbox.clone()).await else {
+            return;
+        };
+        let _asked = messages.unsubscribe_after(NO_MORE).await;
+        let _sent = self.client.publish(inbox, "".into()).await;
+        while let Either::Right((Some(message), _)) = select(echo.next(), messages.next()).await {
+            self.turn_away(message).await;
+        }
+    }
+
+    fn is_up(&self) -> bool {
+        self.client.connection_state() == State::Connected
     }
 
     /// `message` came too late for this process: its sender is told, to send it
@@ -210,6 +298,14 @@ impl CommandReceiver {
         let stopped = CodedError::spec(AngzarrReason::ComponentStopped, [component]);
         self.fail(&message, &to_status(&stopped)).await;
     }
+}
+
+/// The time that the caller of `message` has left, as the gRPC server reads it.
+fn left(message: &Message) -> Deadline {
+    let left = message.headers.as_ref();
+    let left = left.and_then(|headers| headers.get(TIMEOUT));
+    left.and_then(|left| call::timeout(left.as_str()))
+        .map_or(Deadline::NONE, Deadline::within)
 }
 
 /// Whether `call` is the name of `Q`'s.
@@ -233,13 +329,24 @@ impl Commands {
     /// stopped. It ends once every answer is on its way.
     ///
     /// It is the host's to run, on a task of its own: nothing is taken but while
-    /// it is polled. It has no limit of its own: a host whose stop has one drops
-    /// it. It ends before `stop` only where the client is closed for good.
+    /// it is polled. It ends before `stop` only where the client is closed for
+    /// good.
+    ///
+    /// It has no limit of its own: a host whose stop has one drops it. After
+    /// `stop` it waits for the calls under way, and for one message of its own to
+    /// go to the server and back, behind which nothing more can come. That one
+    /// does not come back where the server's permissions forbid it ([the
+    /// receiver's](crate#the-command-bus)) or the connection is lost at that
+    /// moment. While the server is away it is not waited for.
     ///
     /// Stop it before the application: a call that comes after `App::shutdown`
     /// is only told so.
-    pub async fn serve(mut self, stop: impl Future<Output = ()>) {
-        let receiver = &self.receiver;
+    pub async fn serve(self, stop: impl Future<Output = ()>) {
+        let Commands {
+            receiver,
+            mut messages,
+        } = self;
+        let receiver = &receiver;
         let mut stop = pin!(stop);
         let mut calls = FuturesUnordered::new();
         loop {
@@ -249,7 +356,7 @@ impl Commands {
                     return Poll::Ready(None);
                 }
                 match calls.len() < receiver.at_once.get() {
-                    true => self.messages.poll_next_unpin(cx),
+                    true => messages.poll_next_unpin(cx),
                     false => Poll::Pending,
                 }
             });
@@ -258,17 +365,8 @@ impl Commands {
                 None => break,
             }
         }
-        let is_up = || receiver.client.connection_state() == State::Connected;
-        let late = async {
-            // Without its server there is nobody to tell.
-            if is_up() && self.messages.drain().await.is_ok() {
-                while let Some(message) = self.messages.next().await {
-                    receiver.turn_away(message).await;
-                }
-            }
-        };
-        futures_util::future::join(calls.collect::<()>(), late).await;
-        if is_up() {
+        futures_util::future::join(calls.collect::<()>(), receiver.stop(messages)).await;
+        if receiver.is_up() {
             // The answers leave the process before it ends.
             let _flushed = receiver.client.flush().await;
         }
