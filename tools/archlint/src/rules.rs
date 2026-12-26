@@ -18,7 +18,8 @@
 //!
 //! `allow` constrains edges into the workspace (workspace modules); edges to
 //! external crates are constrained only by `deny`. An edge from a module to
-//! itself is never a violation.
+//! itself is never a violation. A file with no rule, and a denied pattern that
+//! no path can match, are refused.
 
 use std::path::Path;
 
@@ -77,6 +78,9 @@ pub struct Violation<'a> {
 
 pub fn parse(text: &str) -> Result<RulesFile, String> {
     let file: RulesFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    if file.rules.is_empty() {
+        return Err("holds no rule".to_owned());
+    }
     for rule in &file.rules {
         if rule.allow.is_none() && rule.deny.is_empty() {
             return Err(format!(
@@ -87,8 +91,24 @@ pub fn parse(text: &str) -> Result<RulesFile, String> {
         if rule.from.is_empty() {
             return Err(format!("rule `{}` has an empty `from`", rule.name));
         }
+        if let Some(never) = rule.deny.iter().find(|pattern| !can_match(pattern)) {
+            return Err(format!(
+                "rule `{}` denies `{never}`, which no path can match",
+                rule.name
+            ));
+        }
     }
     Ok(file)
+}
+
+/// Whether `pattern` is one that some path could match: names and wildcards
+/// between `::`. Whether what it names exists is not known here: archlint knows
+/// no external crate's contents, so a rules file's own test shows each of its
+/// denied names refusing something.
+fn can_match(pattern: &str) -> bool {
+    let written = |c: char| c.is_alphanumeric() || "_-#*".contains(c);
+    let segments = split(pattern);
+    !segments.is_empty() && segments.iter().all(|segment| segment.chars().all(written))
 }
 
 /// The rules file at `path`, read from `fs`.

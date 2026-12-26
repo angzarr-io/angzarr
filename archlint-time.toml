@@ -1,24 +1,53 @@
 # The time is the host's (rulings 494 and 495), checked by `just archlint` over
 # every crate and tool of the workspace: no product code reads a clock or starts
 # a timer of its own. It takes a `Time` (angzarr-ports), whose one
-# implementation on the system's clock is angzarr-embedded-host's `TokioTime`.
-# Tests and benches are free (`scope = "lib"`). A file of its own, as
-# archlint.toml's rules hold for the router's crates alone.
+# implementation on the system's clock is angzarr-embedded-host's `TokioTime`;
+# those two modules are the only ones excepted. Tests and benches are free
+# (`scope = "lib"`). A file of its own, as archlint.toml's rules hold for the
+# router's crates alone. tools/archlint's scan.test.rs shows each name denied
+# here refusing a planted line.
 #
-# The check sees names, not methods: it finds `Instant::now()`, and not
-# `elapsed()` on an instant that something else made.
+# The check sees names, not methods, and not what a name brings in: so what
+# only waits through a method (`Condvar`, std's channels), and an import of a
+# whole module that holds a clock (`std::time`, `std::thread`), are denied by
+# name. `std::time::Duration` and `std::thread::spawn` are imported or written
+# as themselves.
+#
+# It does not see:
+# - a clock or a timer reached through another crate than those named here, or
+#   through a macro's expansion;
+# - `use tokio::*`, as every dependency on tokio is an edge to `tokio`;
+# - an `elapsed()` on an instant that something else made and handed over;
+# - a library that times by itself on a setting that angzarr hands it. Those are
+#   accepted [proposed], each a safeguard of the library's own on a real
+#   connection or file, which a `Time` moved by a test could not end:
+#   - tonic, on tokio's timer: a call's `grpc-timeout`, on the client's side
+#     (angzarr-proto-status's call, which so needs a runtime with its timer) and
+#     on the server's beside angzarr's own `Deadline`, and a listener's TLS handshake limit, keepalive and connection
+#     age (angzarr-coordinator-grpc's `Listener`);
+#   - sqlx: how long a call waits for one of the store's connections
+#     (`acquire_timeout`, angzarr-store-sqlite's `Settings::busy_timeout`);
+#   - SQLite: how long a write waits for another process's lock
+#     (`busy_timeout`, the same setting).
 
 [[rule]]
 name = "the-time-is-the-hosts"
 why = "product code reads no clock and starts no timer: it waits and reads on the `Time` that its host gave"
 from = ["**"]
-except = ["angzarr_embedded_host::time"]
+except = ["angzarr_ports::time", "angzarr_embedded_host::time"]
 scope = "lib"
 deny = [
-    "std::time::SystemTime::now",
+    "std",
+    "std::time",
+    "std::time::SystemTime::**",
     "std::time::Instant::**",
+    "std::time::UNIX_EPOCH",
+    "std::thread",
     "std::thread::sleep*",
     "std::thread::park_timeout*",
+    "std::sync",
+    "std::sync::Condvar::**",
+    "std::sync::mpsc::**",
     "tokio::time::**",
     "uuid::Uuid::now_*",
 ]

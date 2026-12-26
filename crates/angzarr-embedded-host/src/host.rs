@@ -58,15 +58,32 @@
 //! in-process registrations to the config's listing; by hand, in
 //! outline:
 //!
-//! ```ignore
-//! let config = config::parse(include_str!("angzarr.yaml"), "angzarr.yaml")?;
-//! let host = Host::launcher(config.clone(), socket_dir, fs).start().await?;
+//! ```
+//! # use std::{path::PathBuf, sync::Arc, time::Duration};
+//! # use angzarr_embedded::{testing::MemoryStore, Misconfigured, Registry, Spawn};
+//! # use angzarr_embedded_host::{config, App, Host, HostError, TokioTime};
+//! # async fn by_hand(
+//! #     yaml: &str,
+//! #     socket_dir: PathBuf,
+//! #     fs: Arc<dyn file_system::Fs>,
+//! #     store: Arc<MemoryStore>,
+//! #     spawn: Arc<dyn Spawn>,
+//! #     register: fn(&mut Registry) -> Result<(), Misconfigured>,
+//! #     within: Duration,
+//! # ) -> Result<(), HostError> {
+//! let config = config::parse(yaml, "angzarr.yaml")?;
+//! let languages = config::Languages::builtin();
+//! let time = TokioTime::new();
+//! let launcher = Host::launcher(config.clone(), socket_dir, fs, time.clone());
+//! let host = launcher.spawn_on(spawn.clone()).start().await?;
 //! // `register`: the generated in-process components; the App registers
 //! // every remote one with them, by its kind.
 //! let app = App::from_config(&config, &languages, host, register).await?;
-//! let app = app.stores(store).spawn_on(spawn).start().await?;
+//! let app = app.stores(store, time).spawn_on(spawn).start().await?;
 //! // ... app.handle(book, &sampled) for any aggregate;
 //! app.shutdown(within).await; // or drop it: the children are told to stop
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! The host has no runtime and no thread of its own: [`Launcher::start`]
@@ -957,8 +974,8 @@ async fn watched(
 /// §2; decision 14.80: there is no handshake line): a `Check` of its
 /// readiness sent on the socket the host chose, `socket`, until it
 /// answers SERVING (for a sidecar, `ready_at_any`, until it answers at
-/// all), every `start_poll_ms` and within the start limit, both on the clock. Refused ([`HostError::NotServing`]) when the limit passes
-/// first, or `child` exits first: `status` the last status a check
+/// all), every `start_poll_ms` and within the start limit, both on the
+/// clock. Refused ([`HostError::NotServing`]) when the limit passes first, or `child` exits first: `status` the last status a check
 /// answered, `none` for none; and at once when its health answers the name
 /// NOT_FOUND or UNIMPLEMENTED, `status` that code's name: a child that
 /// breaks the protocol, not one still starting. Its channel, which runs its tasks on `spawn`,

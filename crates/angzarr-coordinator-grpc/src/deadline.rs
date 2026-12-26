@@ -6,8 +6,8 @@
 //! the instant the deadline fell (the call's arrival plus its time, RFC 3339
 //! in UTC with a trailing `Z`; decision 14.156), and its handler is
 //! dropped. The arrival is the host's clock's, and the wait what passes on the
-//! host's time ([`Time::steady`]), whatever its clock is set to. A streaming response is timed until its headers, not over its
-//! body.
+//! host's time ([`Time::steady`]), whatever its clock is set to. A streaming
+//! response is timed until its headers, not over its body.
 //!
 //! tonic's server (0.14.9) keeps the caller's `grpc-timeout` as well, in a
 //! layer around every service that no setting of its builder removes and

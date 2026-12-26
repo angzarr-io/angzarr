@@ -5,6 +5,14 @@
 //! backups. None of them reads the wall clock, sleeps on a thread or keys
 //! a random source of its own.
 //!
+//! Three libraries under them do time by themselves, on settings that angzarr
+//! hands them, and a `Time` moves none of these: tonic, a call's
+//! `grpc-timeout` and a listener's TLS handshake, keepalive and connection
+//! age; sqlx, the wait for a connection to the SQLite store
+//! (`acquire_timeout`); and SQLite, the wait for another process's lock
+//! (`busy_timeout`). Each guards a real connection or file of the library's
+//! own, and none takes a clock.
+//!
 //! The host gives one implementation for the whole process: a tokio host
 //! one on its runtime's timer (angzarr-embedded-host's `TokioTime`), a
 //! browser one on its own timer, a test one it moves itself. [`Backoff`]

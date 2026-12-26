@@ -101,9 +101,10 @@ pub async fn run_with_languages(
 /// ([`crate::config::parse`]). Its children's sockets go in the directory
 /// `config` names (`supervision.socket_dir`), else in `socket_dir`
 /// ([`Host::launcher`]). Its host and the App are given `spawn`, the
-/// host's spawner, and `time`, the host's time, its host's other settings its defaults, and its store
-/// is opened after the config's checks pass ([`App::from_config`]): a host
-/// that brings its own store or children's output calls those itself.
+/// host's spawner, and `time`, the host's time, its host's other settings
+/// its defaults, and its store is opened after the config's checks pass
+/// ([`App::from_config`]): a host that brings its own store or children's
+/// output calls those itself.
 /// `run` is the host of the store it opens, so the [`RunApp`]'s shutdown
 /// closes it after the App's, and a refused start closes it before the
 /// refusal returns.
@@ -202,8 +203,8 @@ pub struct Configured {
 
 impl Configured {
     /// The application of these parts, its streams kept in `stores`, on
-    /// `time`, the host's ([`App::builder`]), every other setting the builder's default until set, and the host's
-    /// spawner still to be given ([`AppBuilder::spawn_on`]).
+    /// `time`, the host's ([`App::builder`]), every other setting the
+    /// builder's default until set, and the host's spawner still to be given ([`AppBuilder::spawn_on`]).
     pub fn stores<R: Stores>(self, stores: R, time: impl Time + 'static) -> AppBuilder<R> {
         App::builder(stores, self.registry, time)
             .host(self.host)

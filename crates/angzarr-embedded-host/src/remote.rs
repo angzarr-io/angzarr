@@ -147,7 +147,9 @@ impl Remote {
     /// `call` on the current child's channel, awaited on the caller's
     /// runtime until it answers or the call timeout passes on the host's
     /// time (retryable, [`causes::TIMEOUT`]). No thread is blocked: the
-    /// caller's task yields while the call is out.
+    /// caller's task yields while the call is out. The caller is on a tokio
+    /// runtime with its timer enabled: tonic times a call with a deadline on it
+    /// besides, and panics on one without.
     async fn call<T, Fut>(
         &self,
         call: impl FnOnce(String, Channel, Arc<dyn Time>) -> Fut,
