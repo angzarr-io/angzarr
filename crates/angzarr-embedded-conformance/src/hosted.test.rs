@@ -33,7 +33,7 @@ use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::v1::{Cover, EventPage};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{
-    Answer, Failure, Input, OnRetryable, Registry, Spawn, Time, Timestamp, UnixTime,
+    Answer, Failure, Input, OnRetryable, Registry, Spawn, StoreError, Time, Timestamp, UnixTime,
 };
 use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
 use angzarr_embedded_host::report::Report;
@@ -133,6 +133,8 @@ pub(crate) struct Hosted {
     /// What another writer does to the file at the App's next start, its store
     /// open and nothing else of it made.
     pub(crate) once_opened: Option<&'static str>,
+    /// What its platform says of updates to the store's file.
+    pub(crate) updates: connect::Migrate,
     file: PathBuf,
     dir: TestDir,
 }
@@ -287,10 +289,12 @@ async fn store_on(
     file: &std::path::Path,
     refuses_busy: bool,
     hangs: Option<Arc<Hold>>,
-) -> SqliteStore {
+    migrate: connect::Migrate,
+) -> Result<SqliteStore, StoreError> {
     let mut settings = connect::Settings {
         connections: 2,
         readers: 1,
+        migrate,
         ..connect::Settings::default()
     };
     if refuses_busy {
@@ -303,8 +307,14 @@ async fn store_on(
         };
         settings.options = settings.options.collation(HANGS, compared);
     }
-    let connections = connect::to_write(file, &settings).await;
-    SqliteStore::over(connections.expect("the store's file opens"))
+    let connections = connect::to_write(file, &settings).await?;
+    Ok(SqliteStore::over(connections))
+}
+
+/// The scenario's own connections to `file`, or another process's.
+async fn outside_on(file: &Path) -> SqliteStore {
+    let opened = store_on(file, false, None, connect::Migrate::Apply).await;
+    opened.expect("the store's file opens")
 }
 
 /// Waits until `holds`, or fails the scenario naming `what`.
@@ -334,15 +344,10 @@ pub(crate) struct Beside {
 }
 
 impl Beside {
-    /// One beside the App of `hosted`.
-    pub(crate) fn of(hosted: &Hosted) -> Beside {
-        Beside::on(&hosted.file)
-    }
-
     /// One on `file`.
     pub(crate) fn on(file: &Path) -> Beside {
         let runtime = runtime(1, None);
-        let store = runtime.block_on(store_on(file, false, None));
+        let store = runtime.block_on(outside_on(file));
         Beside { store, runtime }
     }
 
@@ -357,7 +362,7 @@ impl Hosted {
         let dir = TestDir::new("angzarr-conformance-app");
         let file = dir.path().join("store.db");
         let outside = runtime(1, None);
-        let seen = outside.block_on(store_on(&file, false, None));
+        let seen = outside.block_on(outside_on(&file));
         let clock = ManualClock::new();
         clock.set_ahead(NOW);
         // Something always sleeps on the clock, so a step moves it whether or
@@ -386,6 +391,7 @@ impl Hosted {
             scheduled: false,
             runs: Runs::default(),
             once_opened: None,
+            updates: connect::Migrate::Apply,
             file,
             dir,
         }
@@ -410,7 +416,7 @@ impl Hosted {
         assert!(self.running.is_none(), "it has not started");
         self.outside.block_on(async {
             self.seen.close().await.expect("closed");
-            self.seen = store_on(&file, false, None).await;
+            self.seen = outside_on(&file).await;
         });
         self.file = file;
     }
@@ -796,7 +802,7 @@ impl Coordinator {
         runtime: &Runtime,
         halted: &Arc<AtomicBool>,
         living: &Arc<AtomicUsize>,
-    ) -> Built {
+    ) -> Result<Built, StoreError> {
         let mut registry = self.registry();
         let served = (self.aggregates.keys()).map(|name| (name.clone(), Reach::Loopback));
         let exposure = Exposure::new(served);
@@ -811,9 +817,11 @@ impl Coordinator {
         };
         let logged = self.logged.clone();
         let snapshots = self.snapshots.clone();
+        let suspend_after = self.suspend_after;
         let hosted = self.hosted();
         let hangs = hosted.write_hangs.clone();
-        let opened = runtime.block_on(store_on(&hosted.file, hosted.refuses_busy, hangs));
+        let (busy, updates) = (hosted.refuses_busy, hosted.updates);
+        let opened = runtime.block_on(store_on(&hosted.file, busy, hangs, updates))?;
         let store = Arc::new(FaultyStore::new(opened));
         if let Some(statement) = hosted.once_opened.take() {
             hosted.changes(statement);
@@ -849,6 +857,10 @@ impl Coordinator {
             Some(room) => builder.calls_at_once(room),
             None => builder,
         };
+        let builder = match suspend_after {
+            Some(streams) => builder.suspend_after(streams),
+            None => builder,
+        };
         let builder = match hosted.logic_within {
             Some(limit) => builder.logic_within(Some(limit)),
             None => builder,
@@ -865,11 +877,11 @@ impl Coordinator {
             Some((component, limit)) => builder.component_within(component, limit),
             None => builder,
         };
-        Built {
+        Ok(Built {
             builder,
             store,
             alarms,
-        }
+        })
     }
 
     /// What `asked` of the conditions of an App that is built and not started,
@@ -880,6 +892,7 @@ impl Coordinator {
     {
         let runtime = runtime(1, None);
         let built = self.built(&runtime, &Arc::default(), &Arc::default());
+        let built = built.expect("the store opens");
         runtime.block_on(asked(built.builder.runtime_conditions()))
     }
 
@@ -895,10 +908,31 @@ impl Coordinator {
     /// The App started as [`Coordinator::started`] starts it, beside whatever
     /// runs on the file already.
     pub(crate) fn copy(&mut self) -> Running {
+        self.opened().expect("the store opens")
+    }
+
+    /// The program started on `file`, the store of a release before, which none of
+    /// this one has opened: it opens its store itself, as its platform says of
+    /// updates ([`Hosted::updates`]), or does not start.
+    pub(crate) fn started_on(&mut self, file: PathBuf) -> Result<(), StoreError> {
+        assert!(!self.hosted().is_running(), "it has not started");
+        self.hosted().file = file;
+        let running = self.opened()?;
+        let hosted = self.hosted();
+        hosted.running = Some(running);
+        hosted.outside.block_on(async {
+            hosted.seen.close().await.expect("closed");
+            hosted.seen = outside_on(&hosted.file).await;
+        });
+        Ok(())
+    }
+
+    /// [`Coordinator::copy`], or why its store does not open.
+    fn opened(&mut self) -> Result<Running, StoreError> {
         let runtime = runtime(2, Some(&self.logged));
         let halted = Arc::<AtomicBool>::default();
         let living = Arc::<AtomicUsize>::default();
-        let built = self.built(&runtime, &halted, &living);
+        let built = self.built(&runtime, &halted, &living)?;
         let started = runtime.block_on(built.builder.start());
         let app = Arc::new(started.expect("the App starts"));
         let lasting = living.load(Ordering::SeqCst);
@@ -907,7 +941,7 @@ impl Coordinator {
             let (clock, runs) = (&hosted.clock, hosted.runs.clone());
             Ticking::on(runtime.handle(), &alarms, &app, clock, runs)
         });
-        Running {
+        Ok(Running {
             runtime,
             app,
             store: built.store,
@@ -915,13 +949,14 @@ impl Coordinator {
             halted,
             lasting,
             living,
-        }
+        })
     }
 
     /// Why the App, its start asked for, does not start.
     pub(crate) fn refused_start(&mut self) -> HostError {
         let runtime = runtime(2, None);
         let built = self.built(&runtime, &Arc::default(), &Arc::default());
+        let built = built.expect("the store opens");
         let started = runtime.block_on(built.builder.start());
         started.err().expect("the start fails")
     }

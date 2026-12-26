@@ -1,15 +1,17 @@
 //! What a store keeps through a crash, another process and a move
 //! (store_keeping.feature), and what a delete leaves of a stream in its files
-//! (processed_state.feature, C-1812). The second process that shares the
-//! application's store is a set of connections of its own ([`Beside`]).
+//! (processed_state.feature, C-1812). A client reads as an embedded application
+//! serves it, over a connection ([`Reader`]); a second process of the application
+//! that it reads through is an App of its own on the same file, and one that
+//! writes alone is a set of connections of its own.
 
 use std::fs;
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_ports::{EventStore as _, ReadStore as _, ReadUnit as _};
+use angzarr_embedded::angzarr_ports::{tombstone, EventStore as _};
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::v1::EventPage;
-use angzarr_embedded::{Input, SnapshotPolicy};
+use angzarr_embedded::v1::{event_page, EventMeta, EventPage, Sequence};
+use angzarr_embedded::{Any, Input, SnapshotPolicy};
 use std::num::NonZeroU64;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -19,6 +21,7 @@ use crate::tests::hold::Hold;
 use crate::tests::hosted::{until, Beside, UnderWay};
 use crate::tests::moved_store::{exported, moved, noted};
 use crate::tests::policy::{bare, internal, locked};
+use crate::tests::processes::{Reader, Reading};
 use crate::tests::projecting::{inline_named, run_inline, Broken};
 use crate::tests::world::{sref, Coordinator};
 
@@ -35,7 +38,9 @@ pub(crate) struct Kept {
     sent: Option<Input>,
     /// A call that business logic hangs on, and where it hangs.
     deciding: Option<(UnderWay, Arc<Hold>)>,
-    /// What a read gave that others wrote beside.
+    /// The client's read, begun, and who reads.
+    reading: Option<(Reader, Reading)>,
+    /// What a client's read gave.
     read: Vec<EventPage>,
     /// The event as it was recorded.
     recorded: Option<EventPage>,
@@ -143,13 +148,33 @@ fn decided(w: &mut Coordinator) {
     w.settled();
 }
 
-/// A client's read of the order, in two parts, `write` between them.
+/// Events of the order at sequences 0 to `last`, and a client's read of them that
+/// has begun: each is so large that it is answered in a message of its own, of
+/// which the client has the first.
+fn begins_to_read(w: &mut Coordinator, last: u64) {
+    let order = w.order();
+    let large = Any {
+        type_url: w.type_url("order", "ItemAdded"),
+        value: vec![7; 2 << 20].into(),
+    };
+    let pages = (0..=last).map(|at| EventPage {
+        sequence: Some(Sequence::at(at)),
+        body: Some(event_page::Body::Event(large.clone())),
+        meta: Some(EventMeta {
+            correlation_id: order.root.clone(),
+            ..EventMeta::default()
+        }),
+    });
+    w.append_pages(&order, &pages.collect::<Vec<_>>());
+    let mut reader = w.reader();
+    let reading = w.hosted().block_outside(reader.begins(&order));
+    assert_eq!(reading.given(), 1, "and there is more to come");
+    w.apps.kept.reading = Some((reader, reading));
+}
+
+/// `write` made while the client reads, and what its read gives then.
 async fn read_beside(w: &mut Coordinator, write: &str) {
     let order = w.order();
-    let reader = Beside::of(w.hosted());
-    let mut read = reader.block_on(reader.store.begin_read()).expect("begun");
-    let first = reader.block_on(read.read(sref(&order), 0, Some(2)));
-    let mut pages = first.expect("read").pages;
     match write {
         "a command records events at sequences 5 and 6 on order \"order-1\"" => {
             let two = vec!["ItemAdded".to_string(), "ItemAdded".to_string()];
@@ -162,10 +187,9 @@ async fn read_beside(w: &mut Coordinator, write: &str) {
         "order \"order-1\" is deleted" => deletes(w, &order).await,
         other => panic!("no such write: {other}"),
     }
-    let rest = reader.block_on(read.read(sref(&order), 2, None));
-    pages.extend(rest.expect("read").pages);
-    reader.block_on(async { drop(read) });
-    w.apps.kept.read = pages;
+    let (reader, reading) = w.apps.kept.reading.take().expect("a read begun");
+    w.apps.kept.read = w.hosted().block_outside(reading.finished());
+    drop(reader);
 }
 
 /// Whether `bytes` hold `these`.
@@ -370,8 +394,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             sends(w);
             w.speak_of(c.text(0));
-            let last: usize = c.arg(1);
-            w.write(&w.order(), &vec!["ItemAdded"; last + 1]);
+            begins_to_read(w, c.arg(1));
             done()
         },
     ),
@@ -391,12 +414,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^a read that begins afterwards gives (?:the events at sequences 0 to (\d+)|no event, and says that order "[\w-]+" was deleted)$"#,
         |w, c| {
             let order = w.order();
+            let mut reader = w.reader();
+            let read = w.hosted().block_outside(reader.reads(&order));
             match c.text(0) {
-                "" => assert!(is_gone(w, &order), "{:?}", w.pages(&order)),
-                _ => {
-                    let all: Vec<u64> = (0..=c.arg(0)).collect();
-                    assert_eq!(sequences(&w.pages(&order)), all);
-                }
+                "" => assert!(matches!(&read[..], [mark] if tombstone::is(mark))),
+                _ => assert_eq!(sequences(&read), (0..=c.arg(0)).collect::<Vec<_>>()),
             }
             done()
         },
@@ -416,14 +438,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Box::pin(async move {
                 w.speak_of(c.text(0));
                 let order = w.order();
-                let second = Beside::of(w.hosted());
+                let second = w.copy();
+                let mut reader = w.reader_at(&second);
                 // It has read the order before, and could answer from that.
-                let before = second.block_on(second.store.read(sref(&order), 0, None));
-                assert_eq!(before.expect("read").pages, []);
+                let before = w.hosted().block_outside(reader.reads(&order));
+                assert_eq!(before, []);
                 w.record(&order, "ItemAdded", None).await;
                 assert_eq!(w.answer().delivery(), Some("APPLIED"));
-                let read = second.block_on(second.store.read(sref(&order), 0, None));
-                w.apps.kept.read = read.expect("read").pages;
+                w.apps.kept.read = w.hosted().block_outside(reader.reads(&order));
+                drop(reader);
+                second.stops();
             })
         },
     ),

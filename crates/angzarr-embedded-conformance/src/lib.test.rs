@@ -279,6 +279,10 @@ fn coordinator_contract() {
                 world.runs(tags::key(scenario));
                 Box::pin(std::future::ready(()))
             })
+            // A step blocks the one thread: a scenario that stalled beside others
+            // would run out the waits that they hold between their steps
+            // ([`hosted::SAFETY_NET`]), and fail them too.
+            .max_concurrent_scenarios(1)
             .fail_on_skipped()
             .filter_run(features(), |_, _, scenario| {
                 tags::TIER.of(scenario).is_none()

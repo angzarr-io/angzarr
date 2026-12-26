@@ -138,7 +138,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r#"^"OrderSummary" handles that event, and the application reports no condition$"#,
         |w, _| {
-            assert!(handled(w, "order-1"));
+            // A task of its own hands it on, once the disk is found to have room.
+            until("the event is handled", || handled(w, "order-1"));
             assert_eq!(held(&w.hosted().running().conditions()), []);
             done()
         },
