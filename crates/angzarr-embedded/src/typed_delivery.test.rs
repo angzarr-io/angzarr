@@ -749,6 +749,23 @@ fn a_refusal_reaches_a_caller_in_the_program_as_the_object_it_is() {
     assert_eq!(SENT.take(), HANDED_OVER);
 }
 
+/// Why: a hand-written aggregate gives its own value beside the refusal that it
+/// travels as, and nothing checks that the two say the same. What travels is
+/// the refusal, so every reader of it is given what its bytes say, in this
+/// process as in another; the value is for whoever asks for it by name.
+#[test]
+fn a_refusal_paired_with_another_value_reads_as_its_own_bytes() {
+    let (value, travels) = (command(3, root()), command(4, root()));
+    let refused = crate::rejection(value.clone(), markup::pack_message(travels));
+    let angzarr_router::error::HandlerError::Refused(refusal) = refused else {
+        panic!("a refusal: {refused:?}");
+    };
+    let refused = crate::Rejected::of(refusal.into_packed());
+    let read = refused.refusal::<Tally>().expect("a Tally");
+    assert_eq!((read.by, read.made), (4, Made::Decoded));
+    assert_eq!(refused.rejection::<Tally>(), Some(&value));
+}
+
 /// The stream that a policy sends its command to.
 fn next_root() -> Uuid {
     Uuid::from_bytes([0x5b; 16])
