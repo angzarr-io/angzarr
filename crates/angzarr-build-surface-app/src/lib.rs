@@ -4,8 +4,14 @@
 //! the generated interfaces, and the tally, declared there and written by
 //! hand on the untyped kernel traits, registered by its component name.
 
-pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/surface.v1.rs"));
+/// The wire types, their modules nested as their packages are.
+pub mod packages {
+    include!(concat!(env!("OUT_DIR"), "/angzarr-wire.rs"));
+}
+pub use packages::surface::v1 as wire;
+/// The domain layer of the alarm, a fact that any aggregate may take.
+pub mod alarms {
+    include!(concat!(env!("OUT_DIR"), "/surface.alarms.v1.domain.rs"));
 }
 pub mod domain {
     include!(concat!(env!("OUT_DIR"), "/surface.v1.domain.rs"));
@@ -20,6 +26,7 @@ include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 
 /// The carrier that the reactors book with: outside, played in memory.
 pub mod carrier;
+pub mod default_alarm_policy;
 pub mod default_balances;
 pub mod default_buy_in;
 pub mod default_buy_in_wallet_policy;
@@ -29,6 +36,8 @@ pub mod default_lamp_policy;
 pub mod default_lights;
 pub mod default_order;
 pub mod default_pot;
+pub mod default_pot_collector;
+pub mod default_pot_wallet_policy;
 pub mod default_shipment_booker;
 pub mod default_stock;
 pub mod default_wallet;

@@ -5,6 +5,7 @@ syntax = "proto3";
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
+import "surface/alarms/v1/alarms.proto";
 
 message BuyIn {
   option (io.angzarr.v1.component) = {
@@ -15,6 +16,7 @@ message BuyIn {
     StartBuyIn start_buy_in = 1;
     HoldLost hold_lost = 2;
     BuyInExpired buy_in_expired = 3;
+    surface.alarms.v1.RecordAlarm record_alarm = 4;
   }
 }
 

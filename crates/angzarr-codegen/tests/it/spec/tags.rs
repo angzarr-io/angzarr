@@ -86,6 +86,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2145#1", PENDING_CLIENT_ANSWER),
     ("C-2145#2", PENDING_CLIENT_ANSWER),
     ("C-2145#3", UNBOUND_BUILT),
+    // Built and run by angzarr-build-surface-app: its
+    // default_alarm_policy.test.rs
+    // (an_alarm_goes_to_each_aggregate_that_its_policy_names).
     ("C-2146", UNBOUND_BUILT),
     ("C-2147", UNBOUND_BUILT),
     // descriptor.feature
