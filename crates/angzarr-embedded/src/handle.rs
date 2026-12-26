@@ -1187,13 +1187,16 @@ impl<'k> Run<'k> {
         let payload_type = type_name(&delivered.payload().type_url);
         let shared = fact && turn.policy.declared().shares(payload_type);
         let mut arrival = log::Arrival::of(delivered, self.kernel.registry().catalog());
-        if shared {
-            let unlisted = self.is_unlisted(delivered).await;
-            if unlisted.inspect_err(|error| arrival.failed(error, false))? {
-                return Ok(self.passed_over(delivered, arrival));
-            }
-        }
-        let failure = match self.step(port, delivered).await {
+        let unlisted = match shared {
+            true => self.is_unlisted(port, delivered).await,
+            false => Ok(false),
+        };
+        let stepped = match unlisted {
+            Ok(true) => return Ok(self.passed_over(delivered, arrival)),
+            Ok(false) => self.step(port, delivered).await,
+            Err(error) => Err(Failure::Kernel(error)),
+        };
+        let failure = match stepped {
             Ok(taken) => {
                 arrival.taken(taken);
                 return Ok(Sent::Taken);
@@ -1229,15 +1232,25 @@ impl<'k> Run<'k> {
 
     /// Whether the aggregate of `fact` runs here and does not list its type, as
     /// its upcaster has it now: what its coordinator decides a client's fact by.
+    /// One that its stream has already is known by its id, and is not judged
+    /// (AGG-REPEAT-001).
     ///
     /// # Errors
     ///
-    /// The upcaster does not say: it is not described yet, it is away, or it is
-    /// wrong.
-    async fn is_unlisted(&self, fact: &Identified) -> Result<bool, KernelError> {
+    /// The store's; or the upcaster does not say: it is not described yet, it is
+    /// away, or it is wrong.
+    async fn is_unlisted<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        fact: &Identified,
+    ) -> Result<bool, KernelError> {
         let registry = self.kernel.registry();
         let (catalog, aggregate) = (registry.catalog(), fact.aggregate());
         if catalog.is_remote(aggregate) {
+            return Ok(false);
+        }
+        let recorded = port.find_command(fact.cover(), fact.command_id()).await;
+        if !recorded.map_err(KernelError::Store)?.is_empty() {
             return Ok(false);
         }
         let current = crate::coordinator::upcast(registry, fact).await;

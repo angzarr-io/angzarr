@@ -386,6 +386,48 @@ async fn waits(world: &World, logged: &crate::testing::Logged) {
     assert_eq!(world.stands_at(1), 0);
 }
 
+/// Why (AGG-REPEAT-001, C-2146): what a stream has recorded is known by its id,
+/// whatever its aggregate takes now. While another message of the answer fails,
+/// a release that takes the fact no more would call it lost, and an upcaster that
+/// is away would hold the event for a fact that is there already.
+#[tokio::test(start_paused = true)]
+async fn a_shared_fact_that_its_aggregate_has_already_is_not_judged_again() {
+    for released in [true, false] {
+        let (registry, described, away) = beside_a_sidecar("Note");
+        described.replace(description("Note")).expect("described");
+        let mut world = World::over(registry, 0, [answering(false, shelf_and_stock)]);
+        world.desk.answers(&cover("stock", 7), [Does::Away; 99]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
+        assert_eq!(world.recorded("shelf", 5), [1], "the shelf has its fact");
+        live.crash().await;
+
+        world.desk.answers(&cover("stock", 7), []);
+        away.store(true, Ordering::SeqCst);
+        if released {
+            // Its next release has no upcaster, and does not take the fact.
+            let mut next = World::over(
+                self::registry(not_taken()),
+                0,
+                [answering(false, shelf_and_stock)],
+            );
+            next.store = world.store;
+            world = next;
+        }
+        let live = world.started().await;
+        let logged = crate::testing::Logged::new();
+        let _here = tracing::dispatcher::set_default(&logged.dispatch());
+        let caught = world.caught_up(1).await;
+        live.quiet().await;
+        assert_eq!(caught, CatchUpOutcome::CaughtUp, "released: {released}");
+        assert_eq!(told(&logged, tracing::Level::ERROR), 0, "{released}");
+        assert_eq!(world.recorded("shelf", 5), [1], "released: {released}");
+        assert_eq!(world.recorded("stock", 7), [2], "released: {released}");
+        assert_eq!(world.stands_at(1), 1, "released: {released}");
+    }
+}
+
 // --------------------------------------------------------------- the alert
 
 /// Why (C-2146, ruling 496): nothing else is kept of a fact that nobody took, so
