@@ -1,0 +1,340 @@
+//! A call of business logic held to a limit: what is answered, what is ended,
+//! and what is remembered of one that cannot be.
+
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use angzarr_ports::{BoxFuture, Spawn};
+use angzarr_proto::CodedError;
+use angzarr_router::cpb::{self, CommandHandlerService};
+use angzarr_router::Deadline;
+
+use super::{watched, PAST_LIMIT, STILL_RUNNING};
+use crate::by_hand::{now, Hold, Host};
+use crate::toys::prelude::*;
+use crate::toys::{accepted, at, cover, nth, registry, Account, AccountCmd};
+use crate::v1::Cover;
+use crate::{Failure, Kernel, KernelError, Payload as _, Registry, Settings};
+
+const LIMIT: Duration = Duration::from_secs(30);
+const MOMENT: Duration = Duration::from_millis(1);
+
+/// A kernel on `host`, its logic given up after [`LIMIT`].
+fn kernel(host: &Host) -> Kernel {
+    Kernel::new(host.within(LIMIT, Settings::new(registry())))
+}
+
+/// `component` asked about `stream` by logic that `hold` holds.
+async fn asked(
+    kernel: &Kernel,
+    component: &str,
+    stream: &Cover,
+    hold: &Arc<Hold>,
+) -> Result<&'static str, CodedError> {
+    let (hold, about) = (Arc::clone(hold), stream.clone());
+    let call = move || async move {
+        hold.enter(&about);
+        Ok("answered")
+    };
+    watched(kernel.watch(component), stream, call).await
+}
+
+#[track_caller]
+fn unavailable(error: &CodedError, component: &str, cause: &str) {
+    assert_eq!(error.key, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
+    assert_eq!(error.args["aggregate"], component);
+    assert_eq!(error.args["cause"], cause, "which of the three it is");
+}
+
+/// Why (ruling 492; C-2306, no limit): a host that sets no limit pays for none:
+/// a task a call would be a cost, and a thread, that nobody asked for. A limit
+/// that nothing can measure, or run a call beside, is none either: a time that
+/// does not wait would give every call up at once.
+#[tokio::test]
+async fn without_a_limit_a_call_runs_in_place_and_nothing_is_spawned() {
+    let host = Host::default();
+    let bare = || Settings::new(registry());
+    let limited = || host.within(LIMIT, bare());
+    let settings = [
+        bare(),
+        host.within(LIMIT, bare()).logic_within(None),
+        limited().component_within("account", None),
+        bare()
+            .logic_within(Some(LIMIT))
+            .spawn_on(host.threads.clone()),
+        bare()
+            .logic_within(Some(LIMIT))
+            .time_with(host.time.clone()),
+    ];
+    let here = std::thread::current().id();
+    for settings in settings {
+        let kernel = Kernel::new(settings);
+        let call = move || async move { Ok(std::thread::current().id()) };
+        let ran = watched(kernel.watch("account"), &cover("account", 1), call).await;
+        assert_eq!(ran, Ok(here));
+    }
+    assert_eq!(host.threads.spawned(), 0);
+}
+
+/// Why (C-0786, C-2105): a blocked thread cannot be taken back, so whoever asked
+/// is answered at the limit and no sooner, and the stream has no second thread
+/// blocked while the first is. Every other stream, and the stream at every other
+/// component, goes on.
+#[tokio::test]
+async fn a_call_that_blocks_is_given_up_and_not_made_again_until_it_has_ended() {
+    let (host, hold) = (Host::default(), Arc::new(Hold::default()));
+    let kernel = kernel(&host);
+    let (one, other) = (cover("account", 1), cover("account", 2));
+    hold.hang([&one]);
+    let mut first = pin!(asked(&kernel, "account", &one, &hold));
+    assert!(now(first.as_mut()).await.is_none());
+    hold.asked(1).await;
+    host.time.pass(LIMIT - MOMENT);
+    assert!(now(first.as_mut()).await.is_none(), "it has its time");
+    host.time.pass(MOMENT);
+    unavailable(&first.await.unwrap_err(), "account", PAST_LIMIT);
+
+    let again = asked(&kernel, "account", &one, &hold).await;
+    unavailable(&again.unwrap_err(), "account", STILL_RUNNING);
+    assert_eq!((hold.calls(), hold.inside()), (1, 1), "logic is not asked");
+    assert_eq!(
+        asked(&kernel, "account", &other, &hold).await,
+        Ok("answered")
+    );
+
+    hold.let_go();
+    host.threads.ended();
+    assert_eq!(asked(&kernel, "account", &one, &hold).await, Ok("answered"));
+}
+
+/// Why: what still runs is one component's: another that reads the same stream
+/// is in no trouble.
+#[tokio::test]
+async fn a_call_that_still_runs_holds_up_its_own_component_alone() {
+    let (host, hold) = (Host::default(), Arc::new(Hold::default()));
+    let kernel = kernel(&host);
+    let stream = cover("account", 1);
+    hold.hang([&stream]);
+    {
+        let mut left = pin!(asked(&kernel, "account", &stream, &hold));
+        assert!(now(left.as_mut()).await.is_none());
+        hold.asked(1).await;
+    }
+    let same = asked(&kernel, "account", &stream, &hold).await;
+    unavailable(&same.unwrap_err(), "account", STILL_RUNNING);
+    let call = || async { Ok("answered") };
+    let other = watched(kernel.watch("audit"), &stream, call).await;
+    assert_eq!(other, Ok("answered"));
+    hold.let_go();
+    host.threads.ended();
+}
+
+/// An executor whose tasks go on when the test says.
+#[derive(Default)]
+struct Kept(Mutex<Vec<BoxFuture<'static, ()>>>);
+
+impl Spawn for Kept {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        self.0.lock().unwrap().push(task);
+    }
+}
+
+impl Kept {
+    /// Each task polled once; how many go on.
+    async fn turn(&self) -> usize {
+        let mut going_on = Vec::new();
+        let tasks = std::mem::take(&mut *self.0.lock().unwrap());
+        for mut task in tasks {
+            if now(task.as_mut()).await.is_none() {
+                going_on.push(task);
+            }
+        }
+        let many = going_on.len();
+        self.0.lock().unwrap().extend(going_on);
+        many
+    }
+}
+
+/// Why (fork 3): a call that only waits can be ended, so it is: at the limit, or
+/// when whoever asked leaves, begun or not. Its stream is free there and then,
+/// with no turn of the executor between, and its task ends at its next.
+#[tokio::test]
+async fn a_call_that_only_waits_is_ended_with_nothing_left_of_it() {
+    let (host, tasks) = (Host::default(), Arc::new(Kept::default()));
+    let settings = host.within(LIMIT, Settings::new(registry()));
+    let kernel = Kernel::new(settings.spawn_on(tasks.clone()));
+    let stream = cover("account", 1);
+    for (begun, at_the_limit) in [(true, true), (true, false), (false, true), (false, false)] {
+        let logic = Arc::new(());
+        let held = Arc::clone(&logic);
+        let call = move || async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+            Ok(())
+        };
+        {
+            let mut asked = pin!(watched(kernel.watch("account"), &stream, call));
+            assert!(now(asked.as_mut()).await.is_none());
+            if begun {
+                assert_eq!(tasks.turn().await, 1, "it waits");
+            }
+            if at_the_limit {
+                host.time.pass(LIMIT);
+                unavailable(&asked.await.unwrap_err(), "account", PAST_LIMIT);
+            }
+        }
+        assert_eq!(Arc::strong_count(&logic), 1, "dropped by now");
+        let call = || async { Ok(()) };
+        let mut next = pin!(watched(kernel.watch("account"), &stream, call));
+        assert!(now(next.as_mut()).await.is_none(), "made, not refused");
+        assert_eq!(tasks.turn().await, 0);
+        assert_eq!(next.await, Ok(()));
+    }
+}
+
+/// Why (C-1714): on a task of its own a panic would end the task, and whoever
+/// asked would wait for the limit. It is answered as a crash, as in place, and
+/// so is a call that the host's executor drops.
+#[tokio::test]
+async fn a_call_that_panics_or_is_dropped_is_a_crash() {
+    struct Drops;
+    impl Spawn for Drops {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            drop(task);
+        }
+    }
+    let host = Host::default();
+    let settings = host.within(LIMIT, Settings::new(registry()));
+    let dropping = Kernel::new(
+        host.within(LIMIT, Settings::new(registry()))
+            .spawn_on(Arc::new(Drops)),
+    );
+    let stream = cover("account", 1);
+    let kernel = Kernel::new(settings);
+    let panics = || async { panic!("a toy's crash") };
+    let crashed: Result<(), _> = watched(kernel.watch("account"), &stream, panics).await;
+    assert_eq!(crashed, Err(CodedError::panicked()));
+    let call = || async { Ok(()) };
+    let dropped = watched(dropping.watch("account"), &stream, call).await;
+    assert_eq!(dropped, Err(CodedError::panicked()));
+}
+
+/// Why (ctxloom's StillHeld): an application that is answered may close what its
+/// logic holds, so nothing of the call holds the logic by then.
+#[tokio::test]
+async fn whoever_is_answered_has_the_logics_last_handle() {
+    let host = Host::default();
+    let kernel = kernel(&host);
+    let logic = Arc::new(());
+    let held = Arc::clone(&logic);
+    let call = move || async move {
+        drop(held.clone());
+        Ok(())
+    };
+    let answered = watched(kernel.watch("account"), &cover("account", 1), call).await;
+    assert_eq!(answered, Ok(()));
+    assert_eq!(Arc::strong_count(&logic), 1);
+}
+
+// ------------------------------------------------------- an aggregate's call
+
+/// The account's logic, held by `hold`.
+struct Held {
+    logic: Arc<dyn CommandHandlerService>,
+    hold: Arc<Hold>,
+}
+
+impl CommandHandlerService for Held {
+    fn handle<'a>(
+        &'a self,
+        request: &'a cpb::HandleRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        let stream = request
+            .command
+            .as_ref()
+            .and_then(|book| book.cover.as_ref());
+        self.hold.enter(stream.expect("a command of a stream"));
+        self.logic.handle(request, deadline)
+    }
+
+    fn record<'a>(
+        &'a self,
+        request: &'a cpb::RecordRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        self.logic.record(request, deadline)
+    }
+}
+
+/// The toys' account alone, its logic held by `hold`.
+fn holding(hold: &Arc<Hold>) -> Registry {
+    let toys = registry();
+    let logic = Arc::clone(toys.handler("account").expect("registered"));
+    let held = Held {
+        logic,
+        hold: Arc::clone(hold),
+    };
+    let mut registry = Registry::new();
+    let descriptor = crate::toys::generated::<Account>();
+    registry
+        .command_handler("account", held, descriptor)
+        .unwrap();
+    registry
+}
+
+/// Why (C-0786, C-2123; review M2): what is the caller's to answer does not
+/// change with a limit set: accepted, and the refusal its handler made, typed.
+#[tokio::test]
+async fn an_answer_is_the_same_with_a_limit() {
+    let host = Host::default();
+    let kernel = kernel(&host);
+    let store = MemoryStore::new();
+    let handled = kernel.handle::<Account, _>(&store, nth(1), &at(1)).await;
+    accepted(handled.expect("handled"));
+    let refused = crate::toys::command(cover("account", 1), AccountCmd::Withdraw(1_000).into_any());
+    let answered = kernel.handle_any(&store, refused, &at(2)).await;
+    let refused = crate::toys::refused(answered.expect("answered"));
+    assert!(refused.rejection::<crate::toys::Refused>().is_some());
+    assert_eq!(host.threads.spawned(), 2, "each on a task of its own");
+}
+
+/// Why (C-0786): the sender is told that the same again may help, once: angzarr
+/// tries a hang no second time by itself, for that would hold the caller for as
+/// many limits more. Nothing is recorded, also when the logic answers later.
+#[tokio::test]
+async fn a_command_whose_logic_hangs_is_answered_at_the_limit_and_recorded_once_later() {
+    let (host, hold) = (Host::default(), Arc::new(Hold::default()));
+    let kernel = Kernel::new(host.within(LIMIT, Settings::new(holding(&hold))));
+    let store = MemoryStore::new();
+    let stream = cover("account", 1);
+    hold.hang([&stream]);
+    let failed = |answered: Result<crate::Answer, Failure<_>>, cause: &str| match answered {
+        Err(Failure::Kernel(KernelError::HandlerUnavailable {
+            stream: of,
+            cause: met,
+        })) => {
+            assert_eq!((*of, &*met), (cover("account", 1), cause));
+        }
+        other => panic!("unavailable, not {:?}", other.map(drop)),
+    };
+    {
+        let when = at(1);
+        let mut call = pin!(kernel.handle::<Account, _>(&store, nth(1), &when));
+        assert!(now(call.as_mut()).await.is_none());
+        hold.asked(1).await;
+        host.time.pass(LIMIT);
+        failed(call.await, PAST_LIMIT);
+    }
+    failed(
+        kernel.handle::<Account, _>(&store, nth(1), &at(2)).await,
+        STILL_RUNNING,
+    );
+    assert_eq!(hold.calls(), 1);
+    hold.let_go();
+    host.threads.ended();
+    assert_eq!(crate::toys::pages(&store, &stream), [], "nobody waited");
+    let again = kernel.handle::<Account, _>(&store, nth(1), &at(3)).await;
+    accepted(again.expect("handled"));
+}

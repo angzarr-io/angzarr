@@ -53,6 +53,10 @@ angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # application installs; the router logs through it already. No subscriber,
 # no output; it builds for wasm32-unknown-unknown.
 tracing = { workspace = true }
+# The one-shot channel a call of business logic on a task of its own answers
+# over (`watched`), as angzarr-bus answers its callers': no executor and no
+# macros, and it builds for wasm32-unknown-unknown.
+futures-channel = "0.3.32"
 # angzarr's shared SQLite store, re-exported (`angzarr_embedded::angzarr_store_sqlite`)
 # so an application pins it through angzarr-embedded, at the rev the kernel
 # is built with. Behind the `sqlite` feature, off by default: it brings

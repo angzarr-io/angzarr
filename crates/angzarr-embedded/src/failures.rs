@@ -1,14 +1,17 @@
-//! What the runtime remembers of its event handlers in memory, never in the
+//! What the runtime remembers of its components in memory, never in the
 //! store (decision 14.165).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use angzarr_proto::v1::Cover;
+
 use crate::event_handlers::Runs;
 
-/// What a runtime holds about its event handlers in memory, never in its
-/// store (decision 14.165), so a restart starts with an empty one: which run
-/// on tasks of their own.
+/// What a runtime holds about its components in memory, never in its
+/// store (decision 14.165), so a restart starts with an empty one: which event
+/// handlers run on tasks of their own, and which calls of business logic were
+/// given up and still run.
 ///
 /// One per store, shared by every kernel the application builds over that
 /// store ([`Kernel::remember_in`](crate::Kernel::remember_in)).
@@ -18,6 +21,16 @@ pub struct RuntimeMemory {
     /// ([`EventHandlers`](crate::EventHandlers)), by name. Weak: their steps
     /// run through this memory.
     on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
+    /// The calls nobody waits for any more that still run (`crate::watched`).
+    given_up: Mutex<Vec<GivenUp>>,
+}
+
+/// A call of `component`'s logic about `stream`, given up.
+struct GivenUp {
+    component: String,
+    stream: Cover,
+    /// Held by the call's task: gone, the call has ended.
+    running: Weak<()>,
 }
 
 impl std::fmt::Debug for RuntimeMemory {
@@ -43,5 +56,24 @@ impl RuntimeMemory {
     pub(crate) fn on_tasks(&self, handler: &str) -> Option<Arc<dyn Runs>> {
         let on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
         on_tasks.get(handler)?.upgrade()
+    }
+
+    /// `component`'s call about `stream` was given up, `running` for as long as
+    /// it goes on.
+    pub(crate) fn given_up(&self, component: &str, stream: &Cover, running: Weak<()>) {
+        let mut given_up = (self.given_up.lock()).unwrap_or_else(PoisonError::into_inner);
+        given_up.push(GivenUp {
+            component: component.to_string(),
+            stream: stream.clone(),
+            running,
+        });
+    }
+
+    /// Whether a call of `component` about `stream` that was given up still
+    /// runs.
+    pub(crate) fn still_runs(&self, component: &str, stream: &Cover) -> bool {
+        let mut given_up = (self.given_up.lock()).unwrap_or_else(PoisonError::into_inner);
+        given_up.retain(|call| call.running.strong_count() > 0);
+        (given_up.iter()).any(|call| call.component == component && call.stream == *stream)
     }
 }

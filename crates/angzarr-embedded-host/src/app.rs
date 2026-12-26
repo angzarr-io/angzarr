@@ -78,6 +78,7 @@
 //! App tells the handlers and the children to stop and drops its handles of
 //! the stores.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
@@ -172,6 +173,7 @@ impl<R: Stores> App<R> {
             spawn: None,
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
+            components_within: BTreeMap::new(),
         }
     }
 
@@ -720,6 +722,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "handlers.test.rs"]
 mod handlers_tests;
+
+#[cfg(test)]
+#[path = "limits.test.rs"]
+mod limits_tests;
 
 #[cfg(test)]
 #[path = "runtime_health.test.rs"]

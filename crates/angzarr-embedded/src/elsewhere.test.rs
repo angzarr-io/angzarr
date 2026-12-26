@@ -11,6 +11,7 @@ use crate::toys::Declares as _;
 use crate::Settings;
 use std::sync::{Arc, Mutex};
 
+use angzarr_proto_transport_distributed::v1 as wire;
 use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{
     self, HandleRequest, HandleResponse, ProjectRequest, ProjectResponse, RecordRequest,
@@ -734,5 +735,75 @@ fn a_message_that_was_answered_elsewhere_is_told_of_there_and_one_that_failed_he
             .ready();
         let told = logged.of(crate::log::COMMAND);
         assert_eq!(told.len(), lines, "row {at_row}: {told:?}");
+    }
+}
+
+/// A coordinator elsewhere that never answers.
+#[derive(Clone, Default)]
+struct Silent(Arc<Mutex<Vec<CommandBook>>>);
+
+impl CommandHandlerCoordinatorService for Silent {
+    crate::toys::never_called! {
+        record(ReferenceBook) -> Accepted,
+        handle_sync(wire::HandleSyncRequest) -> wire::CommandSyncResult,
+        record_sync(wire::RecordSyncRequest) -> wire::AcceptedSync,
+    }
+
+    fn handle<'a>(
+        &'a self,
+        book: &'a CommandBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        self.0.lock().unwrap().push(book.clone());
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Why (C-2308): a coordinator that is reached and does not answer holds
+/// whoever asked for ever, and nobody hears of it. It is given up after the
+/// limit, its own or the application's, and the command is sent again as after
+/// any failure that may pass: under the same id, which it may have recorded.
+#[tokio::test]
+async fn a_coordinator_elsewhere_that_does_not_answer_is_given_up_and_asked_again() {
+    use crate::by_hand::{now, Host};
+    let [usual, own] = [30, 5].map(std::time::Duration::from_secs);
+    for (sets, limit) in [(None, usual), (Some(own), own)] {
+        let host = Host::default();
+        let silent = Silent::default();
+        let mut registry = Registry::new();
+        let admin = crate::toys::Elsewhere;
+        registry.remote("bank", silent.clone(), admin).unwrap();
+        let settings = host.within(usual, Settings::new(registry));
+        let settings = match sets {
+            None => settings,
+            sets => settings.component_within("bank", sets),
+        };
+        let retry = settings.retryable();
+        let kernel = Kernel::new(settings);
+        let store = MemoryStore::new();
+        let book = command(cover("bank", 1), any("/toy.bank.v1.Pay"));
+        let when = at(1);
+        let mut call = std::pin::pin!(kernel.handle_any(&store, book, &when));
+        let moment = std::time::Duration::from_millis(1);
+        for tries in 1..=retry.max_retries as usize + 1 {
+            assert!(now(call.as_mut()).await.is_none());
+            assert_eq!(silent.0.lock().unwrap().len(), tries);
+            host.time.pass(limit - moment);
+            assert!(now(call.as_mut()).await.is_none(), "it has its time");
+            host.time.pass(moment);
+            if tries <= retry.max_retries as usize {
+                assert!(now(call.as_mut()).await.is_none());
+                host.time.pass(retry.backoff.max);
+            }
+        }
+        match call.await {
+            Err(Failure::Kernel(KernelError::HandlerUnavailable { cause, .. })) => {
+                assert_eq!(cause, "timeout");
+            }
+            other => panic!("given up, not {:?}", other.map(drop)),
+        }
+        let sent = silent.0.lock().unwrap().clone();
+        assert!(sent.iter().all(|one| *one == sent[0]), "the same command");
+        assert_eq!(host.threads.spawned(), 0, "it is waited for in place");
     }
 }

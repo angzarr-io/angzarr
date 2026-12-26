@@ -174,8 +174,8 @@ impl Projector {
     }
 
     /// Its service.
-    pub(crate) fn service(&self) -> &dyn ProjectorService {
-        &*self.service
+    pub(crate) fn service(&self) -> &Arc<dyn ProjectorService> {
+        &self.service
     }
 }
 

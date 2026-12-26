@@ -1,6 +1,7 @@
 //! What an application is built of, in one value: [`Settings`], filled once
 //! by the host's builder and shared by every kernel made over it.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +12,7 @@ use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
-use angzarr_ports::Time;
+use angzarr_ports::{Spawn, Time};
 
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
 use super::publish::Publishes;
@@ -41,6 +42,13 @@ pub struct Settings {
     /// A SIMPLE call's deadline as set ([`Settings::sync_within`]); unset,
     /// the default for its time ([`Settings::sync_deadline`]).
     sync_deadline: Option<Option<Duration>>,
+    /// How long a call of business logic may take ([`Settings::logic_within`]).
+    logic_within: Option<Duration>,
+    /// The same, of the components that have a limit of their own, by name
+    /// ([`Settings::component_within`]).
+    components_within: BTreeMap<String, Option<Duration>>,
+    /// The host's executor ([`Settings::spawn_on`]).
+    spawn: Option<Arc<dyn Spawn>>,
     snapshots: SnapshotPolicy,
     /// The streams' latest states, when the host keeps them
     /// ([`Settings::state_cache`]).
@@ -60,6 +68,9 @@ impl Settings {
             time: Arc::new(Inert),
             timed: false,
             sync_deadline: None,
+            logic_within: None,
+            components_within: BTreeMap::new(),
+            spawn: None,
             snapshots: SnapshotPolicy::default(),
             cache: None,
             publish: None,
@@ -164,6 +175,49 @@ impl Settings {
         self
     }
 
+    /// Gives a call of business logic up once it has run for `limit`: an
+    /// aggregate's, a policy's, a reactor's (its verdict and its effect
+    /// together) or a projector's; `None`, the default, waits for as long as it
+    /// takes. Its caller is answered `ANGZARR_REASON_HANDLER_UNAVAILABLE`, to
+    /// send the same again; an event handler's event is its dead letter at once.
+    /// Whether the call did anything outside angzarr is not known then: it is
+    /// made again, as after a crash. A call that still runs has the component not
+    /// asked about the same stream until it has ended.
+    ///
+    /// It takes the host's time ([`Settings::time_with`]) and its executor
+    /// ([`Settings::spawn_on`]): without either there is no limit on a component
+    /// here. With both, each such call is a task of its own. Logic that blocks
+    /// its thread keeps that thread until it ends, so the executor needs more
+    /// than one; on a single thread only a call that waits is given up.
+    ///
+    /// The same limit holds what a coordinator elsewhere
+    /// ([`Registry::remote`]) is waited for, and takes the time alone: that call
+    /// has failed as one that did not arrive, and is tried again as any that may
+    /// pass.
+    pub fn logic_within(mut self, limit: Option<Duration>) -> Settings {
+        self.logic_within = limit;
+        self
+    }
+
+    /// [`Settings::logic_within`] of one `component` alone, by the name it is
+    /// registered as; of a coordinator elsewhere, by its aggregate's.
+    pub fn component_within(
+        mut self,
+        component: impl Into<String>,
+        limit: Option<Duration>,
+    ) -> Settings {
+        self.components_within.insert(component.into(), limit);
+        self
+    }
+
+    /// Runs on `spawn`, the host's executor, each call of business logic that
+    /// has a limit ([`Settings::logic_within`]). Until given, every call runs
+    /// where it is made, and none has a limit.
+    pub fn spawn_on(mut self, spawn: Arc<dyn Spawn>) -> Settings {
+        self.spawn = Some(spawn);
+        self
+    }
+
     /// Every component the application runs.
     pub fn registry(&self) -> &Registry {
         &self.registry
@@ -213,6 +267,20 @@ impl Settings {
     pub fn sync_deadline(&self) -> Option<Duration> {
         self.sync_deadline
             .unwrap_or_else(|| self.timed.then_some(super::sync::DEFAULT_SYNC_DEADLINE))
+    }
+
+    /// How long a call of `component` may take, if there is a limit and a time
+    /// to measure it ([`Settings::component_within`],
+    /// [`Settings::logic_within`]).
+    pub(crate) fn limit_of(&self, component: &str) -> Option<Duration> {
+        let own = self.components_within.get(component);
+        let limit = own.copied().unwrap_or(self.logic_within);
+        limit.filter(|_| self.timed)
+    }
+
+    /// The host's executor ([`Settings::spawn_on`]).
+    pub(crate) fn spawner(&self) -> Option<&dyn Spawn> {
+        self.spawn.as_deref()
     }
 
     /// Where a step's committed events are published

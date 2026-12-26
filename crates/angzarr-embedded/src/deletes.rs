@@ -12,7 +12,7 @@
 //!   event with it (HANDLER-DELETE-002).
 
 use angzarr_coordinator_base::Refusal as _;
-use angzarr_ports::{tombstone, Purge};
+use angzarr_ports::{tombstone, BoxFuture, Purge};
 use angzarr_proto::v1::{
     command_cause, event_meta::Causation, AngzarrReason, CommandCause, DeleteStreamRequest,
     RequestCause,
@@ -31,6 +31,7 @@ use crate::coordinator::unknown_aggregate;
 use crate::error::cover_text;
 use crate::event_handler::coded;
 use crate::payload::type_name;
+use crate::watched::within;
 use crate::DiagnosticToWire as _;
 
 /// Whether this build can delete.
@@ -439,7 +440,10 @@ impl Run<'_> {
         let stream = delete.cover();
         let elsewhere = self.kernel.registry().remote_admin(&stream.aggregate);
         let outcome = match elsewhere {
-            Some(elsewhere) => deleted_elsewhere(elsewhere, delete).await?,
+            Some(elsewhere) => {
+                let limit = self.kernel.limit_elsewhere(&stream.aggregate);
+                deleted_elsewhere(elsewhere, delete, limit).await?
+            }
             None => {
                 let cause = (caused_by(delete), self.sampled);
                 (self.kernel.deleted(port, (stream, None), cause)).await?
@@ -467,10 +471,11 @@ fn caused_by(delete: &Identified) -> EventMeta {
 }
 
 /// `delete` handed to the coordinator that has its stream, as anyone asks for
-/// one: its id the request's.
+/// one: its id the request's. It is given up where `limit`, if any, ends first.
 async fn deleted_elsewhere(
     elsewhere: &dyn StreamAdminService,
     delete: &Identified,
+    limit: Option<BoxFuture<'_, ()>>,
 ) -> Result<Outcome, KernelError> {
     let request = DeleteStreamRequest {
         stream: Some(delete.cover().clone()),
@@ -478,7 +483,8 @@ async fn deleted_elsewhere(
         correlation_id: Some(delete.correlation_id().clone()),
         ..DeleteStreamRequest::default()
     };
-    let answered = elsewhere.delete_stream(&request, Deadline::NONE).await;
+    let asked = elsewhere.delete_stream(&request, Deadline::NONE);
+    let answered = within(limit, delete.cover(), asked).await;
     let answered = answered.map_err(|error| unrouted(delete, error))?;
     answered.outcome.ok_or_else(|| not_answered(delete.cover()))
 }

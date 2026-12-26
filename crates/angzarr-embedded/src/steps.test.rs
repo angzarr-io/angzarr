@@ -113,7 +113,8 @@ impl<D: Aggregate> Prepared<D> {
         sampled: &Sampled,
         registry: &Registry,
     ) -> Result<Vec<angzarr_proto::v1::EventPage>, Failure<Rejected>> {
-        crate::toys::ready(decide(&self.contextual, sampled, registry)).map(|decided| decided.pages)
+        crate::toys::ready(decide(&self.contextual, sampled, registry, None))
+            .map(|decided| decided.pages)
     }
 
     pub fn into_stream(self) -> Stream<D> {

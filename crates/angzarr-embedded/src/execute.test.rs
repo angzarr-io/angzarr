@@ -97,7 +97,7 @@ impl<D: Aggregate> Stream<D> {
             conflict: crate::v1::ConflictMode::Unspecified,
             window: Vec::new(),
         };
-        let pages = decide(&contextual, sampled, registry).await?.pages;
+        let pages = decide(&contextual, sampled, registry, None).await?.pages;
         let from = self.events.len();
         self.fold(&pages, registry).map_err(kernel)?;
         Ok(Executed::Applied(&self.events[from..]))

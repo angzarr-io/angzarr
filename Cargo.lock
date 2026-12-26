@@ -269,6 +269,7 @@ dependencies = [
  "angzarr-store-sqlite",
  "coded-diagnostic",
  "file-system",
+ "futures-channel",
  "os",
  "prost",
  "prost-types",

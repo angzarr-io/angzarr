@@ -522,7 +522,7 @@ pub(crate) mod fixtures {
     }
 
     /// One event, `type_url`.
-    fn decided(type_url: &str, rules_version: &str) -> HandleResponse {
+    pub fn decided(type_url: &str, rules_version: &str) -> HandleResponse {
         HandleResponse {
             answer: Some(handle_response::Answer::Accepted(Accepted {
                 events: vec![any(type_url)],

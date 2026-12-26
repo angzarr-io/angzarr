@@ -4,7 +4,9 @@
 //!
 //! - **A failure that may pass** is tried again after a backoff, as often as
 //!   the settings say ([`OnRetryable`](crate::OnRetryable)), a crash and a race
-//!   lost to its cap among them. Any other ends the tries at once.
+//!   lost to its cap among them. Any other ends the tries at once, and so does
+//!   logic in this process that hangs, the handler's or a target's
+//!   ([`super::watched`]).
 //! - **What the handler needs being away** is no failure of the event
 //!   ([`Ended::Away`]): the store, damaged and lost included, or an upcaster
 //!   that cannot be reached. The hub holds the stream and goes on by itself.
@@ -164,7 +166,8 @@ impl Tries<'_> {
         };
         let counts = !may_pass(&error) || crashed(&error);
         let retry = kernel.retryable();
-        if !may_pass(&error) || tries.get() > retry.max_retries {
+        let over = !may_pass(&error) || kernel.hangs(&error);
+        if over || tries.get() > retry.max_retries {
             let away = (self.away)(&error);
             let tried = Box::new(Tried {
                 tries,

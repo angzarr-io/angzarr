@@ -611,6 +611,11 @@ impl Host {
         Ok(())
     }
 
+    /// Its remote components' names.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        (self.aggregates.iter()).map(|component| component.name.as_str())
+    }
+
     /// Stops supervising and stops every child: closes its stdin, waits up
     /// to the shutdown grace for it to exit, and kills it if it has not.
     /// How each ended, by aggregate, in the config's order.

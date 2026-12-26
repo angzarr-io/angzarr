@@ -44,6 +44,7 @@ use super::registry::PolicyEntry;
 use super::route;
 use super::store::{Store, StoreError};
 use super::suspension;
+use super::watched::watched;
 use crate::DiagnosticToWire;
 
 /// What a handler answered a book, for the caller that waits for it.
@@ -291,9 +292,11 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             if (request.events.as_ref()).is_none_or(|book| book.pages.is_empty()) {
                 return Ok(Answered::Nothing);
             }
+            let service = Arc::clone(projector.service());
             let left = book.left(self.kernel.time().steady());
-            let work = || projector.service().project(&request, left);
-            let answered = route::guarded(work).await;
+            let work = move || async move { service.project(&request, left).await };
+            let watch = self.kernel.watch(projector.name());
+            let answered = watched(watch, attempts.stream, work).await;
             (answered.map(Answered::Projected))
                 .map_err(|error| KernelError::Router(route::from_handler(error)))
         };

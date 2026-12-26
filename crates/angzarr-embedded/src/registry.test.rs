@@ -2,6 +2,8 @@
 //! descriptor (its kind, its state's type, its rules version), looked up
 //! by `cover.aggregate`. These run.
 
+use std::sync::Arc;
+
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
@@ -780,9 +782,11 @@ fn a_policy_service_without_a_refusal_callback_is_answered_for() {
     let mut registry = registry();
     (registry.described_policy(descriptor("reacts-alone"), ReactsAlone)).unwrap();
     (registry.described_policy(descriptor("fails"), Fails)).unwrap();
-    let refused = crate::v1::RefusedCommand::default();
-    let keys: Vec<(Code, String)> = (registry.all_policies())
-        .map(|policy| ready(policy.handle_refusal(&refused)).expect_err("refused"))
+    let refused = Arc::default();
+    let kernel = crate::Kernel::new(crate::Settings::new(registry));
+    let on = (&kernel, &crate::toys::cover("account", 1));
+    let keys: Vec<(Code, String)> = (kernel.registry().all_policies())
+        .map(|policy| ready(policy.handle_refusal(&refused, on)).expect_err("refused"))
         .map(|error| (error.code, error.key))
         .collect();
     assert_eq!(
@@ -840,9 +844,11 @@ fn a_policy_elsewhere_without_a_refusal_callback_is_the_same_bug() {
         )),
     };
     registry.described_policy(descriptor, Python).unwrap();
-    let policy = registry.all_policies().next().expect("registered");
-    let refused = crate::v1::RefusedCommand::default();
-    let error = crate::toys::ready(policy.handle_refusal(&refused)).expect_err("refused");
+    let kernel = crate::Kernel::new(crate::Settings::new(registry));
+    let policy = kernel.registry().all_policies().next().expect("registered");
+    let on = (&kernel, &crate::toys::cover("account", 1));
+    let error =
+        crate::toys::ready(policy.handle_refusal(&Arc::default(), on)).expect_err("refused");
     assert_eq!(error.key, "ANGZARR_REASON_NO_REFUSAL_HANDLER");
     assert_eq!(error.code, Code::Internal);
 }

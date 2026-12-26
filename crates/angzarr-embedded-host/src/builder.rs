@@ -1,5 +1,6 @@
 //! [`AppBuilder`]: an application being built from its parts, and its start.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +19,7 @@ use crate::app::App;
 use crate::error::HostError;
 use crate::host::Host;
 use crate::open::Opening;
+use crate::spawn::OffWorker;
 use crate::stores::Stores;
 
 /// An [`App`] being built from its parts: its registry, its [`Stores`],
@@ -47,6 +49,9 @@ pub struct AppBuilder<R: Stores> {
     /// The wedge bound's multiple of the store's lock wait
     /// ([`AppBuilder::wedged_write_factor`]).
     pub(crate) wedged_write_factor: u32,
+    /// The components that have a limit of their own
+    /// ([`AppBuilder::component_within`]).
+    pub(crate) components_within: BTreeMap<String, Option<Duration>>,
 }
 
 impl<R: Stores> AppBuilder<R> {
@@ -117,6 +122,30 @@ impl<R: Stores> AppBuilder<R> {
     /// kernel's default until given.
     pub fn sync_within(mut self, deadline: Option<Duration>) -> AppBuilder<R> {
         self.settings = self.settings.sync_within(deadline);
+        self
+    }
+
+    /// How long a call of business logic may take before it is given up
+    /// ([`Settings::logic_within`]; `None`, as long as it takes). It is timed on
+    /// the host's time and runs on the host's spawner, so a call that blocks
+    /// can be given up where the spawner has another thread. It is not the limit
+    /// of a component that the application's [`Host`] launched, whose calls end
+    /// after its `call_timeout_ms`
+    /// ([`Supervision`](crate::config::Supervision)).
+    pub fn logic_within(mut self, limit: Option<Duration>) -> AppBuilder<R> {
+        self.settings = self.settings.logic_within(limit);
+        self
+    }
+
+    /// [`AppBuilder::logic_within`] of one `component` alone, by the name it is
+    /// registered as; of a coordinator elsewhere, by its aggregate's. A name that
+    /// neither is refused at start ([`Misconfigured::UnknownComponent`]).
+    pub fn component_within(
+        mut self,
+        component: impl Into<String>,
+        limit: Option<Duration>,
+    ) -> AppBuilder<R> {
+        self.components_within.insert(component.into(), limit);
         self
     }
 
@@ -196,7 +225,8 @@ impl<R: Stores> AppBuilder<R> {
     /// event arrives, or at a catch-up an operator triggers
     /// ([`App::catch_up`]).
     ///
-    /// A handler that cannot be fed (one with no aggregate to handle, or of
+    /// A limit for a component that is not there
+    /// ([`AppBuilder::component_within`]), and a handler that cannot be fed (one with no aggregate to handle, or of
     /// another application's, or a policy or reactor of one that is nowhere)
     /// fails the start with its [`Misconfigured`]
     /// ([`HostError::Register`]): no application runs with half its
@@ -207,6 +237,7 @@ impl<R: Stores> AppBuilder<R> {
     /// STARTING until all of that is done, and are cleared of it only
     /// then: an application refused at start never reports ready.
     pub async fn start(self) -> Result<App<R>, HostError> {
+        let unknown = self.unknown_component();
         let Some(spawn) = self.spawn else {
             self.conditions.set(RuntimeCondition::Stopping, None);
             self.host.shutdown().await;
@@ -215,11 +246,21 @@ impl<R: Stores> AppBuilder<R> {
                 cause: Report::of(&Misconfigured::NoSpawner),
             });
         };
+        let mut settings = self.settings.spawn_on(Arc::new(OffWorker {
+            spawn: Arc::clone(&spawn),
+            may_block: self.may_block,
+        }));
+        for launched in self.host.names() {
+            settings = settings.component_within(launched, None);
+        }
+        for (component, limit) in self.components_within {
+            settings = settings.component_within(component, limit);
+        }
         let app = App {
             host: self.host,
             may_block: self.may_block,
             opening: Opening {
-                settings: Arc::new(self.settings),
+                settings: Arc::new(settings),
                 watches: WriteWatches::new(self.conditions.clone()),
                 conditions: self.conditions,
                 wedged_write_factor: self.wedged_write_factor,
@@ -232,7 +273,11 @@ impl<R: Stores> AppBuilder<R> {
             exposure: self.exposure,
             opened: Mutex::new(Vec::new()),
         };
-        if let Err(refused) = EventHandlers::admitted(app.registry()) {
+        let admitted = match unknown {
+            Some(component) => Err(Misconfigured::UnknownComponent { component }),
+            None => EventHandlers::admitted(app.registry()),
+        };
+        if let Err(refused) = admitted {
             app.shutdown(Duration::ZERO).await;
             return Err(HostError::Register {
                 cause: Report::of(&refused),
@@ -246,6 +291,17 @@ impl<R: Stores> AppBuilder<R> {
         }
         app.opening.conditions.clear(RuntimeCondition::Starting);
         Ok(app)
+    }
+
+    /// The first component given a limit that the application neither runs nor
+    /// reaches.
+    fn unknown_component(&self) -> Option<String> {
+        let registry = self.settings.registry();
+        let known = |name: &&String| {
+            registry.kind_of(name).is_some() || registry.catalog().remotes().any(|one| one == *name)
+        };
+        let mut limited = self.components_within.keys();
+        limited.find(|name| !known(name)).cloned()
     }
 }
 

@@ -45,6 +45,8 @@
 //!    events must be declared commuting with every event of the window, or
 //!    it is ABORTED as the mismatch.
 
+use std::sync::Arc;
+
 use angzarr_proto::v1::{
     event_page, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta, EventPage, Sequence,
     Snapshot,
@@ -53,7 +55,7 @@ use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::Deadline;
 
-use angzarr_ports::{tombstone, StoreError};
+use angzarr_ports::{tombstone, BoxFuture, StoreError};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::{payload, Any};
 use angzarr_proto_transport_distributed::v1::{
@@ -71,6 +73,7 @@ use super::registry::Registry;
 use super::route::{self, Rejected};
 use super::store::{Store, StorePort};
 use super::stream::{Read, Stream};
+use super::watched::{watched, within, Watch};
 
 /// What step 3 found.
 pub(crate) enum Deduplicated {
@@ -580,11 +583,13 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
 /// kept. The router catches a handler's panic, which may
 /// pass (UNAVAILABLE, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause
 /// ANGZARR_REASON_HANDLER_PANICKED). A bug ([`route::is_handler_fault`])
-/// fails it as [`KernelError::Router`].
+/// fails it as [`KernelError::Router`]. The handler's call is held to the limit
+/// of `watch`, if any.
 pub(crate) async fn decide(
     command: &Contextual,
     sampled: &Sampled,
     registry: &Registry,
+    watch: Option<Watch<'_>>,
 ) -> Result<Decided, Failure<Rejected>> {
     let identified = &command.command;
     let aggregate = identified.aggregate();
@@ -593,8 +598,13 @@ pub(crate) async fn decide(
         .handler(aggregate)
         .ok_or_else(|| kernel(unknown_aggregate(aggregate)))?;
     let history = upcast_history(command, registry).await.map_err(kernel)?;
-    let request = handle_request(command, &history, sampled.now);
-    let answered = (request.dispatch(handler).await)
+    let request = Arc::new(handle_request(command, &history, sampled.now));
+    let answered = {
+        let (request, handler) = (Arc::clone(&request), Arc::clone(handler));
+        let call = || async move { request.dispatch(&*handler).await };
+        watched(watch, identified.cover(), call).await
+    };
+    let answered = answered
         .map_err(route::from_handler)
         .map_err(|error| failed(command, error))?;
     // The version first: the declarations an answer is checked against
@@ -747,26 +757,18 @@ impl Request {
     }
 
     /// The request through `handler`'s verb, its answer as accepted or
-    /// refused.
+    /// refused, its events encoded: a panic of that is the handler's.
     async fn dispatch(
         &self,
         handler: &dyn cpb::CommandHandlerService,
     ) -> Result<Answer, CodedError> {
-        match self {
+        let answer = match self {
             Request::Handle(request) => {
-                let work = || async {
-                    let response = handler.handle(request, Deadline::NONE).await?;
-                    if let Some(cpb::handle_response::Answer::Accepted(accepted)) = &response.answer
-                    {
-                        payload::encode(&accepted.events);
-                    }
-                    Ok(response)
-                };
-                let response = route::guarded(work).await;
+                let response = handler.handle(request, Deadline::NONE).await;
                 let response = response.map_err(|error| {
                     error.of_required(cpb::command_handler_service_calls::HANDLE)
                 })?;
-                Ok(match response.answer {
+                match response.answer {
                     Some(cpb::handle_response::Answer::Refused(refusal)) => {
                         Answer::Refused(refusal, response.rules_version)
                     }
@@ -774,21 +776,20 @@ impl Request {
                         Answer::Accepted(accepted, response.rules_version)
                     }
                     None => Answer::Accepted(cpb::Accepted::default(), response.rules_version),
-                })
+                }
             }
             Request::Record(request) => {
-                let work = || async {
-                    let response = handler.record(request, Deadline::NONE).await?;
-                    payload::encode(response.accepted.iter().flat_map(|a| &a.events));
-                    Ok(response)
-                };
-                let response = route::guarded(work).await?;
-                Ok(Answer::Accepted(
+                let response = handler.record(request, Deadline::NONE).await?;
+                Answer::Accepted(
                     response.accepted.unwrap_or_default(),
                     response.rules_version,
-                ))
+                )
             }
+        };
+        if let Answer::Accepted(accepted, _) = &answer {
+            payload::encode(&accepted.events);
         }
+        Ok(answer)
     }
 }
 
@@ -940,10 +941,12 @@ pub(crate) enum Forwarded {
 /// provenance), and its answer in the kernel's terms: its events, under
 /// their delivery; its refusal, as a local handler's; or its failure. An
 /// answer naming no stream is for the command's. The command is encoded as it
-/// leaves: a panic of that is a crash of this call.
+/// leaves: a panic of that is a crash of this call. It is given up where `limit`,
+/// if any, ends first ([`Settings::logic_within`](crate::Settings::logic_within)).
 pub(crate) async fn forward(
     elsewhere: &dyn CommandHandlerCoordinatorService,
     command: &Identified,
+    limit: Option<BoxFuture<'_, ()>>,
 ) -> Result<Forwarded, Failure<Rejected>> {
     let sending = || async {
         match command.to_remote_input() {
@@ -956,7 +959,7 @@ pub(crate) async fn forward(
             }
         }
     };
-    let answered = route::guarded(sending).await;
+    let answered = within(limit, command.cover(), route::guarded(sending)).await;
     match answered.map(|result| result.answer) {
         Ok(Some(command_result::Answer::Refused(refusal))) => {
             Err(Failure::Rejected(Rejected::of(refusal)))

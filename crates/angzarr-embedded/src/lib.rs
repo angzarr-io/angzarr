@@ -146,6 +146,7 @@ mod sync;
 pub mod testing;
 mod upcast;
 mod upcast_rules;
+mod watched;
 mod wedge;
 mod wire;
 
@@ -153,6 +154,11 @@ mod wire;
 #[cfg(test)]
 #[path = "toys.test.rs"]
 pub(crate) mod toys;
+
+/// A host moved by hand, and logic that hangs.
+#[cfg(test)]
+#[path = "by_hand.test.rs"]
+pub(crate) mod by_hand;
 
 // An aggregate and a policy written by hand, through
 // markup's public functions alone, on angzarr-embedded as a dependent sees it.

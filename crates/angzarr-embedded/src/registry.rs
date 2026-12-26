@@ -34,6 +34,7 @@ use angzarr_router::Deadline;
 use super::aggregate::{restored, Aggregate};
 use super::catalog::{aggregate_of, Catalog, Description};
 use super::error::PayloadError;
+use super::handle::Kernel;
 use super::hatch::Projector;
 use super::log;
 use super::markup::{self, AsyncProjector};
@@ -43,6 +44,7 @@ use super::reactor::Reacting;
 use super::route;
 use super::upcast::Upcaster;
 use super::upcast_rules::UpcasterDescription;
+use super::watched::watched;
 
 /// A typed [`Aggregate`]'s parts, erased.
 struct Typed {
@@ -62,7 +64,7 @@ type Factory<S> = Arc<dyn Fn() -> S + Send + Sync>;
 /// What dispatches an aggregate's inputs here.
 struct Handler {
     /// Its service.
-    dispatch: Box<dyn CommandHandlerService>,
+    dispatch: Arc<dyn CommandHandlerService>,
     /// What only a typed aggregate has: its factory.
     typed: Option<Typed>,
 }
@@ -124,23 +126,31 @@ impl PolicyEntry {
         &self.sources
     }
 
-    /// Its reaction to `req`'s book.
+    /// Its reaction to `req`'s book, an event of `stream`, held to the
+    /// policy's limit.
     pub(crate) async fn react(
         &self,
-        req: &cpb::ReactRequest,
+        req: &Arc<cpb::ReactRequest>,
+        (kernel, stream): (&Kernel, &Cover),
     ) -> Result<cpb::ReactResponse, CodedError> {
-        route::guarded(|| self.service.react(req, Deadline::NONE)).await
+        let (service, req) = (Arc::clone(&self.service), Arc::clone(req));
+        let call = || async move { service.react(&req, Deadline::NONE).await };
+        watched(kernel.watch(&self.name), stream, call).await
     }
 
-    /// Its answer to `req`, a refusal of a command it sent. One that does
+    /// Its answer to `req`, a refusal of a command it sent for an event of
+    /// `stream`, held to the policy's limit. One that does
     /// not implement `HandleRefusal` has no refusal callback, and is
     /// answered for as a [`Policy`](super::Policy) with none is:
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`.
     pub(crate) async fn handle_refusal(
         &self,
-        req: &RefusedCommand,
+        req: &Arc<RefusedCommand>,
+        (kernel, stream): (&Kernel, &Cover),
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
-        let answered = route::guarded(|| self.service.handle_refusal(req, Deadline::NONE)).await;
+        let (service, asked) = (Arc::clone(&self.service), Arc::clone(req));
+        let call = || async move { service.handle_refusal(&asked, Deadline::NONE).await };
+        let answered = watched(kernel.watch(&self.name), stream, call).await;
         answered.map_err(|error| {
             let callback = cpb::policy_service_calls::HANDLE_REFUSAL;
             super::policy::or_no_callback(error, callback, req)
@@ -261,7 +271,7 @@ impl Registry {
         let probe = Arc::clone(&fresh);
         let restores = move |any: &angzarr_proto::Any| restored(probe(), any).map(drop);
         let handler = Handler {
-            dispatch: Box::new(route::Offering(handlers(table))),
+            dispatch: Arc::new(route::Offering(handlers(table))),
             typed: Some(Typed {
                 fresh: Box::new(fresh),
                 restores: Box::new(restores),
@@ -317,7 +327,7 @@ impl Registry {
         self.catalog.no_ingester_sends(&descriptor)?;
         let description = self.catalog.list_aggregate(descriptor, Vec::new(), None)?;
         let handler = Handler {
-            dispatch: Box::new(handler),
+            dispatch: Arc::new(handler),
             typed: None,
         };
         self.handlers.insert(aggregate.to_string(), handler);
@@ -566,8 +576,8 @@ impl Registry {
     }
 
     /// `aggregate`'s handler: what the kernel dispatches its inputs through.
-    pub(crate) fn handler(&self, aggregate: &str) -> Option<&dyn CommandHandlerService> {
-        self.handlers.get(aggregate).map(|h| &*h.dispatch)
+    pub(crate) fn handler(&self, aggregate: &str) -> Option<&Arc<dyn CommandHandlerService>> {
+        self.handlers.get(aggregate).map(|h| &h.dispatch)
     }
 
     /// Register `projector`, the ONE instance of a generated projector

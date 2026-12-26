@@ -976,13 +976,15 @@ impl<'k> Run<'k> {
     ) -> Result<(Contextual, Decided), Failure<Rejected>> {
         let input = &contextual.command;
         let registry = self.kernel.registry();
+        let component = registry.catalog().component_name(input.aggregate());
+        let watch = component.as_ref().and_then(|name| self.kernel.watch(name));
         self.kernel
             .measured_by()
             .causation_depth(input.aggregate(), input.depth());
-        let mut decided = decide(&contextual, self.sampled, registry).await;
+        let mut decided = decide(&contextual, self.sampled, registry, watch).await;
         if let Some(why) = contextual.snapshot_undecoded(&decided) {
             contextual = contextual.without_its_snapshot(&why, port).await?;
-            decided = decide(&contextual, self.sampled, registry).await;
+            decided = decide(&contextual, self.sampled, registry, watch).await;
         }
         if let Err(Failure::Rejected(rejected)) = &decided {
             let command_type = super::payload::type_name(&contextual.current.type_url);
@@ -1027,9 +1029,9 @@ impl<'k> Run<'k> {
 
     /// `command`'s step, whose caller waits, failed with `failure` after
     /// `tries`: run again (`Ok`) once its backoff is waited out, `tries` one
-    /// more. One that is not, or has had all its retries, is the answer
-    /// (`Err`). A race lost at the write ([`raced`]) runs again up to the race
-    /// re-run cap; at the cap it is given up,
+    /// more. One that is not, that hangs here ([`Kernel::hangs`]), or has had all
+    /// its retries, is the answer (`Err`). A race lost at the write ([`raced`])
+    /// runs again up to the race re-run cap; at the cap it is given up,
     /// [`KernelError::RetryCapExhausted`] in its place.
     ///
     /// One that a component elsewhere sent is its sender's to try again, but for
@@ -1047,7 +1049,8 @@ impl<'k> Run<'k> {
         if let Some(refused) = raced(&failure) {
             return self.race_lost(refused, tries, command).await;
         }
-        let spent = tries.retries >= self.retry.max_retries;
+        let spent = tries.retries >= self.retry.max_retries
+            || matches!(&failure, Failure::Kernel(error) if self.kernel.hangs(error));
         if command.is_reaction() || !retried(&failure) || spent {
             return Err(failure);
         }
@@ -1071,7 +1074,8 @@ impl<'k> Run<'k> {
             .registry()
             .remote_coordinator(identified.aggregate())
         {
-            let forwarded = forward(remote, &identified).await?;
+            let limit = self.kernel.limit_elsewhere(identified.aggregate());
+            let forwarded = forward(remote, &identified, limit).await?;
             return Ok(Origin::Forwarded(forwarded));
         }
         let cover = identified.cover().clone();
@@ -1190,13 +1194,14 @@ impl<'k> Run<'k> {
     /// that runs nowhere, is left out ([`Run::tell_untaken`]).
     async fn orders(&mut self, turn: Turn<'_>) -> Result<Vec<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
-        let request = &cpb::ReactRequest {
+        let request = &Arc::new(cpb::ReactRequest {
             events: Some(event.clone()),
-        };
+        });
+        let on = (self.kernel, turn.tries.stream);
         let run = &*self;
         let catalog = run.kernel.registry().catalog();
         let reacted = || async move {
-            let answer = policy.react(request).await.map_err(handlers_own)?;
+            let answer = policy.react(request, on).await.map_err(handlers_own)?;
             let orders = checked_orders(policy, catalog, event, answer.outputs);
             let orders = orders.map_err(KernelError::Router)?;
             let to_nobody = |order: &Order| policy.declared().is_to_nobody(catalog, order);
@@ -1328,9 +1333,11 @@ impl<'k> Run<'k> {
         delivered: &Identified,
     ) -> Result<Option<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
-        let request = &refusal_request(refusal, event, delivered.to_command());
+        let request = &Arc::new(refusal_request(refusal, event, delivered.to_command()));
+        let on = (self.kernel, turn.tries.stream);
         let refused = || async move {
-            let answer = policy.handle_refusal(request).await.map_err(handlers_own)?;
+            let answer = policy.handle_refusal(request, on).await;
+            let answer = answer.map_err(handlers_own)?;
             let Some(fact) = answer.compensation else {
                 return Ok(None);
             };
