@@ -408,7 +408,9 @@ pub trait EventRead: MaybeSend + MaybeSync {
         async move { Ok(EventRead::read(self, stream, u64::MAX, None).await?.head()) }
     }
 
-    /// As [`EventStore::covers`].
+    /// As [`EventStore::covers`]; but one that reads through
+    /// `EventQueryService` answers no deleted stream, for its listing names none
+    /// (C-1220).
     fn covers(
         &self,
         aggregate: &str,
@@ -646,7 +648,7 @@ pub trait ReadUntilTime: MaybeSend + MaybeSync {
 /// every aggregate `d` holding a stream, in aggregate order; with one,
 /// `covers(aggregate)`; each cover paired with its stream's head as
 /// [`EventStore::head`] answers it (the sequence its next event takes).
-/// Answered without reading events, a delete's mark apart: its cost is per
+/// Answered without reading an event, so a damaged one hides no stream: its cost is per
 /// stream, never per event; how is the backend's.
 pub trait ListStreams: MaybeSend + MaybeSync {
     fn list_streams(

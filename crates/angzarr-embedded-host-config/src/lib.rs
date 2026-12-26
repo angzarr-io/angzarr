@@ -313,8 +313,8 @@ fn inherits() -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentConfig {
-    /// The component's name. An in-process aggregate's is its component name
-    /// (decision 14.50): its own name. A remote aggregate is registered as the aggregate this
+    /// The component's one name (decision 14.87), which need not be the
+    /// aggregate it owns. A remote aggregate is registered as the aggregate this
     /// names.
     pub name: String,
     /// The language it is written in: one of the languages the application

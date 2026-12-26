@@ -660,6 +660,35 @@ mod listing {
         assert!(app.is_ok(), "{:?}", app.err());
     }
 
+    /// Why (component-options.md, component_name): an entry names a component by
+    /// its one name, as `angzarr scaffold app` writes it, also where that is not
+    /// the aggregate it owns. The aggregate's own name lists no component.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_aggregates_component_is_listed_by_its_own_name() {
+        let run = async |name: &str| {
+            let mut config = HostConfig {
+                components: vec![listed(name, ComponentKindConfig::Aggregate)],
+                ..HostConfig::default()
+            };
+            config.store.in_memory = true;
+            let register = |registry: &mut Registry| {
+                let mut owner = descriptor("left");
+                owner.name = "agg-left".to_string();
+                let meeting = Meeting(std::sync::Arc::new(Rendezvous::of(1)));
+                registry.command_handler("left", meeting, owner).map(drop)
+            };
+            run_config(&config, register).await.map(drop)
+        };
+        assert_eq!(run("agg-left").await, Ok(()));
+        assert_eq!(
+            run("left").await,
+            Err(HostError::NotRegistered {
+                aggregate: "left".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+            })
+        );
+    }
+
     /// A listed in-process component nobody registered, of each kind, is
     /// refused by its name and kind.
     #[tokio::test(flavor = "multi_thread")]

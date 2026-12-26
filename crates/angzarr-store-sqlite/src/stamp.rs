@@ -16,11 +16,11 @@ use prost::Message;
 use sea_query::{Iden, SelectStatement};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 
 use crate::error::unavailable;
 use crate::schema::{KeepsSnapshots, ReactorStates, Snapshots};
-use crate::sqlite::SqliteDialect;
+use crate::sqlite::{SqliteDialect, MIGRATOR};
 use crate::statements::{SnapshotKey, StoredKey};
 use crate::{rows, schema, statements};
 
@@ -151,27 +151,41 @@ async fn newest_of_rows(conn: &mut SqliteConnection) -> Result<i64, StoreError> 
 }
 
 /// Refuse a store whose tables are not those that the build's migrations
-/// make: something other than angzarr has changed them. What a host adds
-/// beside them is its own.
+/// make: something other than angzarr has changed them. A table is held to its
+/// columns, whose text SQLite rewrites as one is added or dropped; an index or
+/// a trigger to the very text of the last migration that made it, which SQLite
+/// keeps ([schematab](https://www.sqlite.org/schematab.html)). What a host
+/// adds beside them is its own, and is not asked for.
 // @spec STORE-OPEN-002
 pub(crate) async fn shape(conn: &mut SqliteConnection) -> Result<(), StoreError> {
-    let (sql, values) = statements::sqlite(&statements::schema_names());
-    let found: Vec<(String, String)> = sqlx::query_as_with(sql, values)
+    let (sql, values) = statements::sqlite(&statements::schema_found());
+    let found: Vec<(String, String, String)> = sqlx::query_as_with(sql, values)
         .fetch_all(&mut *conn)
         .await
         .map_err(unavailable)?;
     let tables = schema::TABLES.iter().all(|(table, columns)| {
         let found: BTreeSet<&str> = (found.iter())
-            .filter(|(name, column)| name == table && !column.is_empty())
-            .map(|(_, column)| column.as_str())
+            .filter(|(kind, name, _)| kind == "table" && name == table)
+            .map(|(_, _, column)| column.as_str())
             .collect();
         found == columns.iter().copied().collect()
     });
-    let rules = (schema::RULES.iter()).all(|rule| found.iter().any(|(name, _)| name == rule));
+    let rules = (schema::RULES.iter()).all(|rule| {
+        (found.iter()).any(|(kind, name, text)| name == rule && as_made(kind, name, text))
+    });
     match tables && rules {
         true => Ok(()),
         false => Err(StoreError::WireUnrecognised),
     }
+}
+
+/// Whether `text` is that of the last migration that makes the index or the
+/// trigger (`kind`) `name`.
+fn as_made(kind: &str, name: &str, text: &str) -> bool {
+    let making = format!("CREATE {} {name} ", kind.to_uppercase());
+    (MIGRATOR.iter().rev())
+        .find(|migration| migration.sql.as_str().contains(&making))
+        .is_some_and(|migration| migration.sql.as_str().contains(text))
 }
 
 /// Refuse a store a newer wire package wrote, before a row is read.
@@ -207,13 +221,9 @@ async fn rewrite_snapshots<T: KeepsSnapshots>(
 }
 
 /// Re-encode every old page, snapshot and reactor's state as the current
-/// package, in one transaction, and raise the stamp's `oldest`.
+/// package and raise the stamp's `oldest`, in `conn`'s write transaction.
 pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten, StoreError> {
     let current = i64::from(WireVersion::CURRENT.0);
-    let mut tx = conn
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(unavailable)?;
     let mut done = WireRewritten {
         pages: 0,
         snapshots: 0,
@@ -221,7 +231,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
     };
     let (sql, values) = statements::sqlite(&statements::pages_not_of(current));
     let pages = sqlx::query_with(sql, values)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await
         .map_err(unavailable)?;
     for row in &pages {
@@ -235,13 +245,12 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         let page = rows::page(&cover, sequence, wire, &bytes)?;
         let key = (aggregate, edition, root);
         let rewrite = statements::rewrite_page(key, sequence, page.encode_to_vec(), current);
-        run(&mut tx, rewrite).await?;
+        run(conn, rewrite).await?;
         done.pages += 1;
     }
-    done.snapshots = rewrite_snapshots::<Snapshots>(&mut tx).await?;
-    done.reactor_states = rewrite_snapshots::<ReactorStates>(&mut tx).await?;
-    run(&mut tx, statements::raise_stamp(current)).await?;
-    tx.commit().await.map_err(unavailable)?;
+    done.snapshots = rewrite_snapshots::<Snapshots>(conn).await?;
+    done.reactor_states = rewrite_snapshots::<ReactorStates>(conn).await?;
+    run(conn, statements::raise_stamp(current)).await?;
     Ok(done)
 }
 

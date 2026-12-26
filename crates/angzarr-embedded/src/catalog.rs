@@ -219,7 +219,7 @@ impl Description {
 
 /// What `descriptor` says of `aggregate`, the one that `component` is
 /// registered for, refused as [`validate_descriptor`] refuses it, and when it
-/// describes another kind or another aggregate.
+/// describes another kind, another aggregate or another component.
 fn described(
     component: &str,
     aggregate: &str,
@@ -232,7 +232,7 @@ fn described(
             component: descriptor.name,
         });
     };
-    if aggregates.aggregate != aggregate {
+    if aggregates.aggregate != aggregate || descriptor.name != component {
         return Err(Misconfigured::DescriptorNotItsComponent {
             component: component.to_string(),
             kind: ComponentKind::Aggregate.as_str_name().to_string(),
@@ -357,7 +357,7 @@ impl Catalog {
     /// types the descriptor's and `current` (full names: a typed
     /// aggregate's Rust types'), its payloads upcast through the in-process
     /// `upcaster`, if any. Refused when the aggregate is taken (here or
-    /// remote) or a reader or an ingester has its name, as [`validate_descriptor`] refuses the descriptor, and for
+    /// remote) or another component has its component's name, as [`validate_descriptor`] refuses the descriptor, and for
     /// the first problem decision 14.155 finds in the upcaster's rules
     /// ([`Checked::refusal`](upcast_rules::Checked::refusal)); refused, nothing is listed.
     pub(crate) fn list_aggregate(
@@ -373,7 +373,7 @@ impl Catalog {
             })?
             .to_string();
         self.free(&aggregate)?;
-        self.unnamed(&aggregate)?;
+        self.unnamed(&descriptor.name)?;
         let component = descriptor.name.clone();
         let mut described = described(&component, &aggregate, descriptor)?;
         described.current.extend(current);
@@ -519,13 +519,13 @@ impl Catalog {
         }
     }
 
-    /// Refused when a component here is named `name`: an aggregate, a reader or
+    /// Refused when a component here is named `name`: an aggregate's, a reader or
     /// an ingester. Its platform knows each by its name, and a reader's
     /// position is keyed by it, so two readers of one name would share one
     /// position, each skipping the events the other handled.
     pub(crate) fn unnamed(&self, name: &str) -> Result<(), Misconfigured> {
         let ingests = |(ingester, _): &Sending| ingester == name;
-        match self.is_here(name)
+        match self.owns_as(name)
             || self.reader_kind(name).is_some()
             || self.ingesters.read().iter().any(ingests)
         {
@@ -534,6 +534,11 @@ impl Catalog {
             }),
             false => Ok(()),
         }
+    }
+
+    /// Whether a component named `name` owns an aggregate here.
+    pub(crate) fn owns_as(&self, name: &str) -> bool {
+        (self.aggregates.values()).any(|listed| listed.described().name == name)
     }
 
     /// Whether `aggregate` is handled here.
@@ -829,12 +834,11 @@ impl Catalog {
         self.remotes.iter().map(String::as_str)
     }
 
-    /// `aggregate`'s name as a component of an application, what a host's
-    /// `component` entry lists it by (decision 14.50's default
-    /// `component_name`): an aggregate's is its aggregate. `None` for an aggregate not handled
-    /// here.
+    /// The name of the component that owns `aggregate`, its descriptor's
+    /// (decision 14.87): what a host's `component` entry lists it by. `None`
+    /// for an aggregate not handled here.
     pub fn component_name(&self, aggregate: &str) -> Option<String> {
-        (self.aggregates.contains_key(aggregate)).then(|| aggregate.to_string())
+        (self.aggregates.get(aggregate)).map(|listed| listed.described().name.clone())
     }
 }
 

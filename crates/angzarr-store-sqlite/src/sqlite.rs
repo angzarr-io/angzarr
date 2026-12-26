@@ -51,8 +51,8 @@ use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{
-    another_store, bad_column, bad_identity, damaged, no_data_version, unavailable, Damage,
-    SqlError,
+    another_store, bad_column, bad_identity, damaged, no_data_version, unavailable, Damage, Driven,
+    SqlError, SQLITE_ERROR,
 };
 use crate::returns::{HandOver, Taken};
 use crate::schema::{ReactorStates, Snapshots};
@@ -311,7 +311,8 @@ impl Conn {
         self.ended(conn, done).await.map(drop)
     }
 
-    /// Refused where a newer release has brought the store to its own format:
+    /// Refused where a newer release has brought the store to its own format, one
+    /// with no ledger or stamp that this build can ask among them:
     /// asked under the write lock, so none does between this and the commit.
     /// One statement, of the newest row of the ledger and the one row of the
     /// stamp; none in memory, where nothing else reaches the store.
@@ -320,7 +321,11 @@ impl Conn {
         if self.held.held().in_memory {
             return Ok(());
         }
-        let rows = ex.rows(statements::format()).await?;
+        let asked = ex.asked(statements::format()).await;
+        let rows = asked.map_err(|error| match Driven::errno(&error) {
+            Some(SQLITE_ERROR) => StoreError::FormatChanged,
+            _ => unavailable(error),
+        })?;
         let row = rows.first().ok_or_else(no_data_version)?;
         let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
         let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;
@@ -519,7 +524,9 @@ impl SqliteStore {
     /// the current version. Reading never needs it: an old row is decoded as
     /// its own version; it is for the day a decoder is retired.
     pub async fn rewrite_to_current(&self) -> Result<crate::WireRewritten, StoreError> {
-        crate::stamp::rewrite(&mut *self.connection().await?).await
+        self.conn
+            .written(async |ex| crate::stamp::rewrite(&mut ex.conn).await)
+            .await
     }
 
     /// Whether the database file is sound: SQLite's `PRAGMA
@@ -701,7 +708,7 @@ fn primary_code(error: &sqlx::Error) -> Option<i32> {
 pub(crate) fn opening(error: sqlx::Error) -> StoreError {
     match primary_code(&error) {
         Some(code @ (SQLITE_CORRUPT | SQLITE_NOTADB)) => damaged(
-            crate::error::Driven::errno(&error).unwrap_or(code as u64),
+            Driven::errno(&error).unwrap_or(code as u64),
             error
                 .as_database_error()
                 .map_or_else(String::new, |e| e.message().to_string()),
@@ -728,8 +735,8 @@ struct Listed {
     cover: Cover,
     /// The sequence its next event takes.
     head: u64,
-    /// Whether no event is just before its last one.
-    last_alone: bool,
+    /// Whether it is a deleted one, its last event a tombstone.
+    deleted: bool,
 }
 
 /// Statements run on one connection, each counted.
@@ -755,12 +762,16 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
 
     /// The rows `statement` answers.
     async fn rows(&mut self, statement: impl SqlxBinder) -> Result<Vec<SqliteRow>, StoreError> {
+        self.asked(statement).await.map_err(unavailable)
+    }
+
+    /// The rows `statement` answers, or why SQLite answers none.
+    async fn asked(&mut self, statement: impl SqlxBinder) -> Result<Vec<SqliteRow>, sqlx::Error> {
         let (sql, values) = statements::sqlite(&statement);
         self.count();
         sqlx::query_with(sql, values)
             .fetch_all(&mut *self.conn)
             .await
-            .map_err(unavailable)
     }
 
     /// `statement` run: how many rows it changed.
@@ -863,7 +874,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// Every stream held, a deleted one too, of `aggregate` when there is one:
     /// one row at a time ([`statements::stream_after`]), a few seeks of the key
     /// per stream and no event read, so the cost is per stream (decision
-    /// 14.166).
+    /// 14.166). A deleted one is told by its sequences: a stream runs on by one
+    /// from 0 or from its latest tombstone, so a last event past 0 with none
+    /// just before it is that tombstone.
     async fn streams(&mut self, aggregate: Option<&str>) -> Result<Vec<Listed>, StoreError> {
         let mut streams = Vec::new();
         let mut after = None;
@@ -882,21 +895,10 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             streams.push(Listed {
                 cover: rows::cover::<SqliteDialect>(&domain, edition.clone(), &root)?,
                 head: head.unsigned_abs(),
-                last_alone: before_last == 0,
+                deleted: before_last == 0 && head > 1,
             });
             after = Some((domain, edition, root));
         }
-    }
-
-    /// Whether `held` is a deleted stream: its last event a tombstone. Only
-    /// that of a stream whose last event has none before it is read, which a
-    /// tombstone's never has.
-    async fn deleted(&mut self, held: &Listed) -> Result<bool, StoreError> {
-        if !held.last_alone {
-            return Ok(false);
-        }
-        let last = self.last(StreamRef::try_from(&held.cover)?).await?;
-        Ok(last.as_ref().is_some_and(tombstone::is))
     }
 
     async fn read_snapshot(
@@ -1605,14 +1607,11 @@ impl ListStreams for SqliteStore {
     /// Not one snapshot: a stream written while it lists is listed with
     /// the head it had when reached.
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
-        let mut exec = self.conn.exec().await?;
-        let mut heads = Vec::new();
-        for held in exec.streams(aggregate).await? {
-            if !exec.deleted(&held).await? {
-                heads.push((held.cover, held.head));
-            }
-        }
-        Ok(heads)
+        let held = self.conn.exec().await?.streams(aggregate).await?;
+        Ok((held.into_iter())
+            .filter(|held| !held.deleted)
+            .map(|held| (held.cover, held.head))
+            .collect())
     }
 }
 
