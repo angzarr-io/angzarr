@@ -13,11 +13,21 @@
 # name. `std::time::Duration` and `std::thread::spawn` are imported or written
 # as themselves.
 #
+# `SystemTime` is denied as a type too, and so are the names that hold it. Where
+# product code must one day name it alone (a file's time of change, a signature
+# of another crate's), put `std::time::SystemTime::now` and
+# `std::time::SystemTime::elapsed` in place of `std::time::SystemTime::**`: the
+# calls stay refused, under an alias and as `<SystemTime>::now()` too, and only
+# `elapsed()` as a method then goes unseen.
+#
 # It does not see:
 # - a clock or a timer reached through another crate than those named here, or
 #   through a macro's expansion;
-# - `use tokio::*`, as every dependency on tokio is an edge to `tokio`;
-# - an `elapsed()` on an instant that something else made and handed over;
+# - `use tokio::*` and `use uuid::*`, as every dependency on one is an edge to it;
+# - a call of another type's that takes a wait (`TcpStream`'s `connect_timeout`
+#   and `set_read_timeout`), and an `elapsed()` on an instant that something else made and handed over;
+# - code under a `cfg` that names `test` beside something else
+#   (`cfg(any(test, feature = ".."))`), which is taken for a test's;
 # - a library that times by itself on a setting that angzarr hands it. Those are
 #   accepted [proposed], each a safeguard of the library's own on a real
 #   connection or file, which a `Time` moved by a test could not end:
@@ -50,4 +60,7 @@ deny = [
     "std::sync::mpsc::**",
     "tokio::time::**",
     "uuid::Uuid::now_*",
+    "uuid::Timestamp::**",
+    "uuid::timestamp::**",
+    "uuid::v1::**",
 ]

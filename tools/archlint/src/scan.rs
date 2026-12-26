@@ -4,8 +4,9 @@
 //! and resolves them to module-level edges.
 //!
 //! Resolution follows Rust's path rules closely enough for layering:
-//! `crate`/`self`/`super` prefixes, child modules, `use` aliases and
-//! re-exports (`pub use proto::v1 as pb`), and crate names the package
+//! `crate`/`self`/`super` prefixes, child modules, aliases (`use`,
+//! `extern crate .. as`, `type`) and re-exports (`pub use proto::v1 as pb`),
+//! `<T>::name`, and crate names the package
 //! depends on. A path that names nothing resolvable (a local type, a
 //! prelude item, a generic) is not an edge.
 
@@ -251,11 +252,16 @@ impl Scanner {
             }
             match item {
                 Item::Mod(m) => self.walk_mod(root, ctx, m, scope)?,
-                Item::Use(u) => self.record_use(ctx, u, scope, true),
+                Item::Use(u) => self.record_use(ctx, u, scope),
                 other => {
+                    if let (Some((name, segs)), Some(info)) =
+                        (renamed(other), self.modules.get_mut(&ctx.module))
+                    {
+                        info.aliases.insert(name, segs);
+                    }
                     let mut c = Collector::new(ctx, scope);
                     c.visit_item(other);
-                    self.refs.extend(c.refs);
+                    self.refs.extend(c.into_refs());
                 }
             }
         }
@@ -312,17 +318,15 @@ impl Scanner {
         )
     }
 
-    /// Records a `use` item: each leaf path is a reference; at module level
-    /// each imported name also becomes an alias resolvable by later paths.
-    fn record_use(&mut self, ctx: &Ctx, u: &ItemUse, scope: Scope, module_level: bool) {
+    /// Records a module's `use` item: each leaf path is a reference, and each
+    /// imported name an alias resolvable by later paths.
+    fn record_use(&mut self, ctx: &Ctx, u: &ItemUse, scope: Scope) {
         let line = u.use_token.span.start().line;
         let mut leaves = Vec::new();
         flatten_use(&u.tree, Vec::new(), &mut leaves);
         for (segs, alias) in leaves {
-            if module_level {
-                if let (Some(alias), Some(info)) = (alias, self.modules.get_mut(&ctx.module)) {
-                    info.aliases.insert(alias, segs.clone());
-                }
+            if let (Some(alias), Some(info)) = (alias, self.modules.get_mut(&ctx.module)) {
+                info.aliases.insert(alias, segs.clone());
             }
             self.refs.push(RawRef {
                 module: ctx.module.clone(),
@@ -432,6 +436,9 @@ struct Collector {
     ctx: Ctx,
     scopes: Vec<Scope>,
     refs: Vec<RawRef>,
+    /// The names that the item gives inside itself, by a `use`, an
+    /// `extern crate` or a type's alias: the item's alone, and all of it.
+    aliases: BTreeMap<String, Vec<String>>,
 }
 
 impl Collector {
@@ -440,7 +447,21 @@ impl Collector {
             ctx: ctx.clone(),
             scopes: vec![scope],
             refs: Vec::new(),
+            aliases: BTreeMap::new(),
         }
+    }
+
+    /// What the item references, a path that begins with a name of the item's
+    /// own put as what that stands for.
+    fn into_refs(self) -> Vec<RawRef> {
+        let Collector { refs, aliases, .. } = self;
+        let named = |mut r: RawRef| {
+            if !r.leading_colon {
+                r.segs = unaliased(r.segs, &aliases);
+            }
+            r
+        };
+        refs.into_iter().map(named).collect()
     }
 
     fn scope(&self) -> Scope {
@@ -475,7 +496,7 @@ impl<'ast> Visit<'ast> for Collector {
         // A bare identifier is a local, a generic or an imported name (whose
         // `use` is already an edge) — never a module reference on its own.
         if p.segments.len() > 1 || p.leading_colon.is_some() {
-            let segs = p.segments.iter().map(|s| s.ident.to_string()).collect();
+            let segs = segments(p).collect();
             let line = p
                 .segments
                 .first()
@@ -489,14 +510,39 @@ impl<'ast> Visit<'ast> for Collector {
         let line = u.use_token.span.start().line;
         let mut leaves = Vec::new();
         flatten_use(&u.tree, Vec::new(), &mut leaves);
-        for (segs, _) in leaves {
+        for (segs, alias) in leaves {
+            if let Some(alias) = alias {
+                self.aliases.insert(alias, segs.clone());
+            }
             self.push(segs, u.leading_colon.is_some(), line);
+        }
+    }
+
+    fn visit_item_extern_crate(&mut self, e: &'ast syn::ItemExternCrate) {
+        let line = e.extern_token.span.start().line;
+        self.push(vec![crate_named(&e.ident)], false, line);
+    }
+
+    /// `<T>::name`, `T` a path, is `T::name`.
+    fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
+        let Some(of) = (e.qself.as_ref()).filter(|of| of.position == 0) else {
+            return visit::visit_expr_path(self, e);
+        };
+        if let Some(path) = plain_path(&of.ty) {
+            let segs = segments(path).chain(segments(&e.path)).collect();
+            let line = of.lt_token.span.start().line;
+            self.push(segs, path.leading_colon.is_some(), line);
+        }
+        self.visit_type(&of.ty);
+        for segment in &e.path.segments {
+            self.visit_path_segment(segment);
         }
     }
 
     fn visit_item_mod(&mut self, _: &'ast syn::ItemMod) {}
 
     fn visit_item(&mut self, i: &'ast Item) {
+        self.aliases.extend(renamed(i));
         self.with_attrs(item_attrs(i), |c| visit::visit_item(c, i));
     }
 
@@ -595,10 +641,61 @@ fn flatten_use(tree: &UseTree, prefix: Vec<String>, out: &mut Vec<(Vec<String>, 
     }
 }
 
+/// The names of `path`'s segments, in order.
+fn segments(path: &syn::Path) -> impl Iterator<Item = String> + '_ {
+    path.segments.iter().map(|s| s.ident.to_string())
+}
+
+/// `ty`, if it is written as a path alone.
+fn plain_path(ty: &syn::Type) -> Option<&syn::Path> {
+    match ty {
+        syn::Type::Path(t) if t.qself.is_none() => Some(&t.path),
+        _ => None,
+    }
+}
+
+/// The first segment of a path into the crate that an `extern crate` names.
+fn crate_named(ident: &Ident) -> String {
+    match ident.to_string().as_str() {
+        "self" => "crate".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+/// The name that `item`, no `use`, gives to what a path names, and that path: a
+/// crate that `extern crate` renames, or a type's alias.
+fn renamed(item: &Item) -> Option<(String, Vec<String>)> {
+    match item {
+        Item::ExternCrate(e) => {
+            let (_, name) = e.rename.as_ref()?;
+            Some((name.to_string(), vec![crate_named(&e.ident)]))
+        }
+        Item::Type(t) => {
+            let path = plain_path(&t.ty)?;
+            Some((t.ident.to_string(), segments(path).collect()))
+        }
+        _ => None,
+    }
+}
+
+/// `segs`, its first name put as what it stands for while it is one of
+/// `aliases`; each once, as a name may stand for a path that begins with it.
+fn unaliased(mut segs: Vec<String>, aliases: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut met = BTreeSet::new();
+    while let Some(alias) = segs.first().and_then(|first| aliases.get(first)) {
+        if !met.insert(segs[0].clone()) {
+            break;
+        }
+        segs.splice(..1, alias.iter().cloned());
+    }
+    segs
+}
+
 fn item_attrs(item: &Item) -> &[Attribute] {
     match item {
         Item::Const(i) => &i.attrs,
         Item::Enum(i) => &i.attrs,
+        Item::ExternCrate(i) => &i.attrs,
         Item::Fn(i) => &i.attrs,
         Item::ForeignMod(i) => &i.attrs,
         Item::Impl(i) => &i.attrs,
