@@ -197,6 +197,50 @@ impl Contextual {
         self.head
     }
 
+    /// The business logic's own word, in what it `decided`, that it cannot
+    /// decode the snapshot it was handed (the router's, or the same from
+    /// another process or language), when it was handed one.
+    pub(crate) fn snapshot_undecoded(
+        &self,
+        decided: &Result<Decided, Failure<Rejected>>,
+    ) -> Option<KernelError> {
+        let Err(Failure::Kernel(KernelError::Router(error))) = decided else {
+            return None;
+        };
+        let snapshot = angzarr_router::error::PayloadKind::Snapshot.as_str();
+        let undecoded = error.key == AngzarrReason::PayloadUndecodable.as_str_name()
+            && error.args.get(args::KIND).is_some_and(|k| k == snapshot);
+        (self.snapshot.is_some() && undecoded).then(|| KernelError::Router(error.clone()))
+    }
+
+    /// This command, to be decided again on its stream's events alone, `why`
+    /// being that its logic cannot decode the snapshot: that is logged
+    /// ([`log::snapshot_unread`]), the state cache forgets the stream, and its
+    /// events are read from the first, up to the head that the command was
+    /// judged at. One that landed since is met as any other is, at the write.
+    /// The stream then counts as having no stored snapshot, so a new one comes
+    /// due.
+    pub(crate) async fn without_its_snapshot<S: Store>(
+        self,
+        why: &KernelError,
+        port: &mut StorePort<'_, S>,
+    ) -> Result<Contextual, Failure<Rejected>> {
+        let stream = self.command.cover();
+        log::snapshot_unread(stream, why);
+        port.forget_state(stream);
+        let read = port.read_from(stream, 0).await;
+        let mut pages = read
+            .map_err(|error| Failure::Kernel(KernelError::Store(error)))?
+            .pages;
+        pages.retain(|page| page.plain_sequence() < self.head);
+        Ok(Contextual {
+            snapshot: None,
+            stored: None,
+            pages,
+            ..self
+        })
+    }
+
     /// The stream as this command's step left it: `upcast`, the history
     /// it was decided on as its aggregate's port answered it
     /// ([`Decided::history`]), then `written`, the events it wrote.

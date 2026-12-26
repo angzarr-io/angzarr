@@ -230,6 +230,7 @@ pub(crate) const REFUSING: &[&str] = &["test.player.v1.Refuse", "examples.blackj
 const ANSWERED: &[&str] = &[
     "test.player.v1.SitDown",
     "test.player.v1.Bet",
+    "test.player.v1.Count",
     "test.player.v1.Break",
     "test.player.v1.Die",
     "examples.blackjack.SitDown",

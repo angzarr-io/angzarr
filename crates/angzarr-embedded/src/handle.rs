@@ -858,12 +858,24 @@ impl<'k> Run<'k> {
     /// its refusal per command and refusal type (rule A13: a refusal is an
     /// OK answer, so no status metric shows it). Only a decision this
     /// kernel makes is measured; a forwarded input is its coordinator's.
-    async fn decided(&self, contextual: &Contextual) -> Result<Decided, Failure<Rejected>> {
+    /// Answered with what it was decided on: a snapshot that the logic cannot
+    /// decode is left out, and the input decided once more on the events alone
+    /// ([`Contextual::without_its_snapshot`]).
+    async fn decided<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        mut contextual: Contextual,
+    ) -> Result<(Contextual, Decided), Failure<Rejected>> {
         let input = &contextual.command;
+        let registry = self.kernel.registry();
         self.kernel
             .measured_by()
             .causation_depth(input.aggregate(), input.depth());
-        let decided = decide(contextual, self.sampled, self.kernel.registry()).await;
+        let mut decided = decide(&contextual, self.sampled, registry).await;
+        if let Some(why) = contextual.snapshot_undecoded(&decided) {
+            contextual = contextual.without_its_snapshot(&why, port).await?;
+            decided = decide(&contextual, self.sampled, registry).await;
+        }
         if let Err(Failure::Rejected(rejected)) = &decided {
             let command_type = super::payload::type_name(&contextual.current.type_url);
             let refusal_type = super::payload::type_name(&rejected.refusal_object().type_url);
@@ -871,7 +883,7 @@ impl<'k> Run<'k> {
                 .measured_by()
                 .refused(command_type, refusal_type);
         }
-        decided
+        Ok((contextual, decided?))
     }
 
     /// `command`'s step, its write `refused` for a race lost, after
@@ -967,7 +979,7 @@ impl<'k> Run<'k> {
         )
         .await?;
         let head = contextual.head();
-        let decided = self.decided(&contextual).await?;
+        let (contextual, decided) = self.decided(port, contextual).await?;
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
             port.typing(&decided.typed);
