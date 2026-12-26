@@ -326,11 +326,12 @@ impl Policy {
     /// What it answers `source` with, once it no longer hangs and what is to
     /// happen meanwhile has.
     async fn answers(&self, source: &EventBook) -> Result<Vec<cpb::Output>, CodedError> {
-        let outputs = locked(&self.script).answers(source)?;
+        let outputs = locked(&self.script).answers(source);
         let hangs = locked(&self.script).hangs.clone();
         if let Some(hold) = hangs {
             hold.block();
         }
+        let outputs = outputs?;
         let meanwhile = locked(&self.script).meanwhile.take();
         if let Some((store, stream)) = meanwhile {
             deleted_meanwhile(&store, &stream).await;

@@ -155,7 +155,7 @@ impl Spawn for Tasks {
 
 /// A runtime of `workers` threads, whose every task logs to `logged`, if it is
 /// said: what serves a connection starts tasks of its own.
-fn runtime(workers: usize, logged: Option<&Logged>) -> Runtime {
+pub(crate) fn runtime(workers: usize, logged: Option<&Logged>) -> Runtime {
     let dispatch = logged.map(Logged::dispatch);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)

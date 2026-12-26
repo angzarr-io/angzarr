@@ -9,12 +9,13 @@
 //! deduplicates and waits again are the kernel's answers, as the caller
 //! is given them.
 
+use angzarr_embedded::v1::{handler_result, Cover, EventPage};
 use angzarr_embedded::{type_name, Answer};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Refusal, Rule};
 use crate::tests::policies::quoted;
-use crate::tests::policy::Root;
+use crate::tests::policy::{locked, Root};
 use crate::tests::world::{package, Coordinator};
 
 /// The refusal OrderUnknown of the order package, naming `order` when it
@@ -78,6 +79,68 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^a (\w+) command(?: with command_id "([^"]+)")? is sent through HandleSync naming (no projectors|the projectors? .+)$"#,
         |w, c| Box::pin(async move { command_naming(w, c.arg(0), c.arg(1), c.arg(2)).await }),
     ),
+    // C-1457
+    given(
+        r#"^"(\w+)" has not yet projected the first two events of order "([\w-]+)", (which it was never given|having failed on the first, its dead letter kept, for a cause that has passed)$"#,
+        |w, c| {
+            w.caught.inline = true;
+            let order = w.cover("order", c.text(1));
+            w.speak_of(c.text(1));
+            w.write(&order, &["OrderCreated", "ItemAdded"]);
+            Box::pin(async move {
+                if c.text(2) != "which it was never given" {
+                    failed_on_the_first(w, c.text(0), &order).await;
+                }
+                assert_eq!(w.position(c.text(0), &order), 0);
+            })
+        },
+    ),
+    when(
+        r#"^a command that records a third and a fourth is sent through HandleSync naming the projector "(\w+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                let two = ["ItemAdded", "OrderConfirmed"].map(str::to_string);
+                w.business("order")
+                    .every(|answer| answer.events = Some(two.to_vec()));
+                command_naming(
+                    w,
+                    "ConfirmOrder".to_string(),
+                    String::new(),
+                    format!("\"{}\"", c.text(0)),
+                )
+                .await;
+                assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" projects the first two events, then the third and the fourth, each once$"#,
+        |w, c| {
+            let order = w.order();
+            let books = crate::tests::processed::handed(w, c.text(0), &order);
+            let pages = books.iter().flat_map(|book| &book.pages);
+            let projected: Vec<u64> = pages.map(EventPage::plain_sequence).collect();
+            assert_eq!(projected, [0, 1, 2, 3]);
+            done()
+        },
+    ),
+    then(
+        r#"^the answer is accepted, its results holding that of "(\w+)" for the fourth$"#,
+        |w, c| {
+            assert_eq!(w.answer().delivery(), Some("APPLIED"));
+            let [one] = &w.results[..] else {
+                panic!("one result: {:?}", w.results);
+            };
+            assert_eq!(one.handler, c.text(0));
+            // It keeps no entry, so its answer is that it has handled them, and
+            // not that it had before the call.
+            let outcome = &one.outcome;
+            let answered = matches!(outcome, Some(handler_result::Outcome::Answered(_)));
+            assert!(answered, "{outcome:?}");
+            assert_eq!(w.position(c.text(0), &w.order()), 4);
+            done()
+        },
+    ),
 ];
 
 fn order_aggregate(w: &mut Coordinator) {
@@ -123,7 +186,10 @@ async fn sent_through(w: &mut Coordinator, name: String, kind: String) {
         }
         _ => {
             let book = w.command(&cover, &name);
-            w.handle(book).await;
+            match w.apps.on_tasks.is_used() {
+                true => crate::tests::on_tasks::handles(w, book),
+                false => w.handle(book).await,
+            }
         }
     }
 }
@@ -181,4 +247,16 @@ async fn command_naming(w: &mut Coordinator, name: String, id: String, named: St
     w.begin();
     let id = (!id.is_empty()).then_some(id.as_str());
     command_through_handle_sync(w, &name, id, &quoted(&named)).await;
+}
+
+/// `name` told of `order`'s events and failing on the first, for a cause that
+/// then passes.
+async fn failed_on_the_first(w: &mut Coordinator, name: &str, order: &Cover) {
+    let cause = crate::tests::policy::internal("LEDGER_MISMATCH");
+    *locked(&w.projectors[name].down) = Some(cause);
+    w.hears_of(std::slice::from_ref(order)).await;
+    let letters = w.letters();
+    assert!(letters.iter().any(|one| one.handler == name), "{letters:?}");
+    *locked(&w.projectors[name].down) = None;
+    locked(&w.projectors[name].books).clear();
 }

@@ -1157,7 +1157,7 @@ impl Coordinator {
     pub(crate) async fn handle_sync(&mut self, input: impl Into<Input>, projectors: &[String]) {
         let input = input.into();
         let mut registry = self.registry();
-        if !self.configured.registered {
+        if !self.configured.registered && !self.caught.inline {
             self.register_projectors(&mut registry);
         }
         let registry = Arc::new(registry);

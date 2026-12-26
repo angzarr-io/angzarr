@@ -149,13 +149,6 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
 };
 
-/// An operator's suspending of a handler, at one stream or a whole aggregate
-/// (decision 14.163).
-const UNBOUND_SUSPENSION: Tag = Tag {
-    name: "unbound_suspension",
-    why: "the spec parks an operator's suspending of a handler (@parked): only angzarr suspends one, and an operator resumes it",
-};
-
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. No call answers how a handler
 /// stands.
@@ -184,13 +177,17 @@ const UNBOUND_RECEIVER: Tag = Tag {
     why: "event_receiver.feature's Background and steps (an order policy, a fulfillment aggregate and an order projector over an inventory aggregate) are not bound by this runner yet; angzarr-embedded's own tests hold decision 14.168's receiver rules",
 };
 
-/// Event handlers on their own tasks, fed by one hub: one stream waiting while
-/// the others go on; its start time; and HandleSync through the same entry. An
-/// App runs them so, and this runner's App too (`hosted.test.rs`); over the
-/// kernel it starts them beside one call and stops them after it.
-const UNBOUND_HANDLERS_ON_TASKS: Tag = Tag {
-    name: "unbound_handlers_on_tasks",
-    why: "it needs event handlers that keep running across a wait, a restart or a stop, as this runner's App has them; no step drives it there yet; tested in angzarr-embedded and angzarr-embedded-host",
+/// The time from which a handler that its platform gives one handles events
+/// (catch_up.feature).
+const PENDING_START_TIME: Tag = Tag {
+    name: "pending_start_time",
+    why: "not built: no handler is given a start time, so each has every event of a stream",
+};
+
+/// A store that a handler finds away between an event's commit and its handing.
+const UNBOUND_STORE_AWAY: Tag = Tag {
+    name: "unbound_store_away",
+    why: "nothing here takes the App's SQLite store away from its handlers and gives it back; held by angzarr-embedded's tries.test.rs over a store in memory",
 };
 
 /// A broker as a feed (NATS): an event settled once handled or given up, read
@@ -425,18 +422,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1215#3", UNBOUND_HANDLER_KIND),
     ("C-1217#2", UNBOUND_HANDLER_KIND),
     ("C-1217#3", UNBOUND_HANDLER_KIND),
-    ("C-2295", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-2296", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-2297", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1449", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1450", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1449", PENDING_START_TIME),
+    ("C-1450", PENDING_START_TIME),
     ("C-1476", PENDING_BROKER_FEED),
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
     ("C-0958", UNBOUND_READINESS_ADMIN),
     ("C-1218#4", PARKED),
-    ("C-1478", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1479", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
     // component_admission.feature
@@ -461,7 +453,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
     ("C-1155#3", UNBOUND_HANDLER_KIND),
-    ("C-1477", UNBOUND_HANDLERS_ON_TASKS),
     ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
     ("C-1265#2", PENDING_BROKER_FEED),
@@ -519,7 +510,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1485#4", PARKED),
     ("C-2256#3", UNBOUND_HANDLER_KIND),
     ("C-2256#4", UNBOUND_HANDLER_KIND),
-    ("C-1715", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1717#5", PARKED),
     ("C-1717#6", PARKED),
     ("C-1717#7", PARKED),
@@ -528,7 +518,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1166#5", PARKED),
     ("C-1166#6", PARKED),
     ("C-1165#4", UNBOUND_HANDLER_KIND),
-    ("C-2288", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-2288", UNBOUND_STORE_AWAY),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
     ("C-1506", PENDING_PUBLISH_OUTBOX),
@@ -538,17 +528,17 @@ const TAGGED: &[(&str, Tag)] = &[
     // handler_sources.feature
     ("C-1452", PENDING_REMOTE_FEED),
     // handler_suspension.feature
-    ("C-1176", UNBOUND_SUSPENSION),
-    ("C-1177", UNBOUND_SUSPENSION),
-    ("C-1179", UNBOUND_SUSPENSION),
-    ("C-1180", UNBOUND_SUSPENSION),
-    ("C-1183", UNBOUND_SUSPENSION),
-    ("C-1178", UNBOUND_SUSPENSION),
+    ("C-1176", PARKED),
+    ("C-1177", PARKED),
+    ("C-1179", PARKED),
+    ("C-1180", PARKED),
+    ("C-1183", PARKED),
+    ("C-1178", PARKED),
     ("C-1905#5", UNBOUND_HANDLER_KIND),
     ("C-1905#6", UNBOUND_HANDLER_KIND),
     ("C-2287#2", UNBOUND_HANDLER_KIND),
     ("C-2287#3", UNBOUND_HANDLER_KIND),
-    ("C-2282", UNBOUND_SUSPENSION),
+    ("C-2282", PARKED),
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
@@ -614,7 +604,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138#6", UNBOUND_READINESS_ADMIN),
     ("C-1138#7", UNBOUND_READINESS_ADMIN),
     ("C-2290", UNBOUND_READINESS_ADMIN),
-    ("C-1184", UNBOUND_SUSPENSION),
+    ("C-1184", PARKED),
     ("C-1501#2", UNBOUND_READINESS_ADMIN),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
@@ -692,17 +682,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0825", UNBOUND_SUBSCRIPTION),
     ("C-1220", PENDING_END),
     // sync_modes.feature
-    ("C-1474#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1474#2", PENDING_BROKER_FEED),
     ("C-1522", PENDING_SYNC_HANDLERS),
-    ("C-1457", UNBOUND_HANDLERS_ON_TASKS),
     ("C-0808", PENDING_SYNC_HANDLERS),
     ("C-1531", PENDING_SYNC_HANDLERS),
     ("C-0811", PENDING_SYNC_HANDLERS),
     ("C-1534", PENDING_SYNC_HANDLERS),
     ("C-1535", PENDING_SYNC_HANDLERS),
     ("C-0677", PENDING_SYNC_HANDLERS),
-    ("C-1458#1", UNBOUND_HANDLERS_ON_TASKS),
+    ("C-1458#1", PENDING_SYNC_HANDLERS),
     ("C-1458#2", PARKED),
     ("C-1536", PENDING_SYNC_HANDLERS),
     ("C-1537", PENDING_END),

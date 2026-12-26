@@ -104,6 +104,8 @@ mod moved_store;
 pub(crate) mod nothing_written;
 #[path = "steps/objects.test.rs"]
 pub(crate) mod objects;
+#[path = "steps/on_tasks.test.rs"]
+mod on_tasks;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
 #[path = "steps/own_database.test.rs"]
@@ -236,6 +238,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         told::STEPS,
         moved_store::STEPS,
         kept_store::STEPS,
+        on_tasks::STEPS,
         versions::STEPS,
     ])
 }

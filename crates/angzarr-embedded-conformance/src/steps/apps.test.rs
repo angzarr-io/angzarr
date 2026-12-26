@@ -57,6 +57,8 @@ pub(crate) struct Apps {
     pub(crate) kept: crate::tests::kept_store::Kept,
     /// A client's subscription at the App.
     pub(crate) subscription: Option<crate::tests::processes::Subscription>,
+    /// Handlers that go on running between the steps.
+    pub(crate) on_tasks: crate::tests::on_tasks::OnTasks,
     /// The handler that is to be told of a message, by name.
     pub(crate) told: Option<String>,
 }

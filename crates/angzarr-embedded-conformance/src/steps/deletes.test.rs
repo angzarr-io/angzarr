@@ -329,7 +329,7 @@ pub(crate) fn over(w: &Coordinator, target: &str, reason: &str) -> LoggedEvent {
 }
 
 /// The handler `name` of a `kind`, of "order".
-fn follows(w: &mut Coordinator, kind: &str, name: &str) {
+pub(crate) fn follows(w: &mut Coordinator, kind: &str, name: &str) {
     if kind == "projector" {
         w.aggregate("order");
         let projector = Projected {
