@@ -3,7 +3,7 @@
 //! (decision 14.87), the build's version as its rules version, and, in the arm
 //! of its kind (decision 14.78), what that kind has: an aggregate's name, state,
 //! commands, facts and events, an event handler's derived input aggregates, a
-//! policy's and a reactor's sends, a projector's and a reactor's entry. Types are
+//! policy's and a reactor's sends, a projector's entry. Types are
 //! named by their fully-qualified name, never a type URL (decision 14.101). The
 //! business process answers `ComponentService.Describe` with it unchanged; the
 //! coordinator validates it.
@@ -72,7 +72,7 @@ pub(crate) fn build(
 /// version, and in the arm of its kind what that kind has.
 fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
     // What its Keeps names: an aggregate's state, the type it is snapshotted
-    // as, or a projector's or a reactor's entry (decision 14.170).
+    // as, or a projector's entry (decision 14.170).
     let state = || {
         (component.state.as_ref()).map(|state| StateDescriptor {
             type_name: state.full_name().to_string(),
@@ -100,7 +100,7 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             sends: component.sends.clone(),
             shared_facts: shared_facts(component),
             idempotent: component.idempotent,
-            state: state(),
+            state: None,
         }),
     };
     ComponentDescriptor {

@@ -213,10 +213,9 @@ fn everything(kept: &[&Component], rules_version: &str, coded: bool) -> TokenStr
             ComponentKind::Aggregate => {
                 quote!(#function(registry, <#first>::default)?;)
             }
-            ComponentKind::Policy | ComponentKind::Projector => {
+            ComponentKind::Policy | ComponentKind::Projector | ComponentKind::Reactor => {
                 quote!(#function::<#first>(registry, ::core::default::Default::default())?;)
             }
-            ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
         }
     });
     // Every aggregate remote leaves the body empty: the registry is still
@@ -284,9 +283,13 @@ fn one(component: &Component, layer: &str, rules_version: &str) -> TokenStream {
                 ComponentKind::Projector => {
                     quote!(registry.projector(#descriptor, #adapter(implementation))?;)
                 }
-                ComponentKind::Aggregate | ComponentKind::Reactor => {
-                    unreachable!("no code is generated for a reactor")
+                ComponentKind::Reactor if component.idempotent => {
+                    quote!(registry.idempotent_reactor(#descriptor, #adapter(implementation))?;)
                 }
+                ComponentKind::Reactor => {
+                    quote!(registry.reactor(#descriptor, #adapter(implementation))?;)
+                }
+                ComponentKind::Aggregate => unreachable!("an aggregate's is above"),
             },
             [
                 format!(" adapter over `implementation`, an implementation of `{interface}`,"),

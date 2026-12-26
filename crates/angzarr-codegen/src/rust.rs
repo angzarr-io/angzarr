@@ -117,6 +117,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     }
     items.extend(handler_context(!package.components.is_empty()));
     items.extend(window_reexports(package));
+    items.extend(reactor_reexports(package));
     for fact in &package.shared_facts {
         items.extend(crate::decided::shared_fact(fact));
     }
@@ -127,8 +128,8 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
                 refusals.push(refusal);
             }
         }
-        // A projector decides nothing: no command or event enum.
-        if component.kind == crate::model::ComponentKind::Projector {
+        // A projector or a reactor decides nothing: no command or event enum.
+        if component.kind != crate::model::ComponentKind::Aggregate {
             continue;
         }
         let commands: Vec<MessageDescriptor> = component
@@ -482,6 +483,23 @@ fn window_reexports(package: &Package) -> TokenStream {
         /// through: `window.resolve(events)`, the one way to the
         /// `Resolved` it returns.
         pub use #root::markup::{Resolved, Window};
+    }
+}
+
+/// What a reactor's functions read, and its verdict, re-exported where `package`
+/// has a reactor; nothing otherwise.
+fn reactor_reexports(package: &Package) -> TokenStream {
+    let reactor = crate::model::ComponentKind::Reactor;
+    if package.components.iter().all(|c| c.kind != reactor) {
+        return quote!();
+    }
+    let root = root();
+    quote! {
+        /// What a reactor's function reads besides the event or the refusal: what
+        /// a policy's reads, its key, the same each time it is handed the
+        /// same, and a reactor's answer before each act: `Verdict::Deliver` to
+        /// act, `Verdict::Skip` with what an act done already would have sent.
+        pub use #root::markup::{ReactorContext, Verdict};
     }
 }
 

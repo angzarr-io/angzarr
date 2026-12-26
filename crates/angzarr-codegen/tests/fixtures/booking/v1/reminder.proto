@@ -1,0 +1,15 @@
+// A reactor of an aggregate that another file declares.
+syntax = "proto3";
+package booking.v1;
+import "booking/v1/booking.proto";
+import "io/angzarr/v1/options.proto";
+
+message OrderReminder {
+  option (io.angzarr.v1.component) = {
+    component_name: "order-reminder"
+    reactor: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+}

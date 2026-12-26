@@ -637,7 +637,13 @@ fn app_layer_into(
         tell(&mut told, wire_into(out, protos, includes)?);
         tell(&mut told, markup_domain_into(out, protos, includes, &wire)?);
     }
-    tell(&mut told, adapters_into(out, protos, includes, &remote)?);
+    // A host config lists no reactor, so its adapter would name a first
+    // implementation that the application has no module for.
+    let reactors = (names.iter()).filter(|c| c.kind == angzarr_codegen::NameKind::Reactor);
+    let left_out: Vec<&str> = (remote.iter().copied())
+        .chain(reactors.map(|c| c.name.as_str()))
+        .collect();
+    tell(&mut told, adapters_into(out, protos, includes, &left_out)?);
     tell(
         &mut told,
         descriptors_into(out, protos, includes, &remote, rules_version)?,

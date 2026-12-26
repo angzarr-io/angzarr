@@ -193,6 +193,45 @@ fn route(input: &Input) -> TokenStream {
     }
 }
 
+/// The body that answers an event `component` is handed: each it follows, read
+/// as its type in `events` (as its layer names it), and a delete and an end of a
+/// stream, by returning what `answer` writes of its method's name and of what
+/// that takes before its context; any other with nothing to do.
+fn answering(
+    component: &Component,
+    events: &[TokenStream],
+    answer: impl Fn(&str, TokenStream) -> TokenStream,
+) -> TokenStream {
+    let m = markup();
+    let reactions = component.events.iter().zip(events).map(|(e, ty)| {
+        let answer = answer(&crate::scaffold::method(e.name()), quote!(&event,));
+        quote! {
+            match event.read::<#ty>() {
+                ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
+                    return #answer;
+                }
+                ::core::result::Result::Ok(::core::option::Option::None) => {}
+                ::core::result::Result::Err(error) => {
+                    return ::core::result::Result::Err(#m::IntoBug::into_bug(#m::Report::of(&error)));
+                }
+            }
+        }
+    });
+    let ends = ENDS.map(|(event, method)| {
+        let answer = answer(method, quote!());
+        quote! {
+            if event.type_url().rsplit('/').next() == ::core::option::Option::Some(#event) {
+                return #answer;
+            }
+        }
+    });
+    quote! {
+        #(#reactions)*
+        #(#ends)*
+        ::core::result::Result::Ok(::core::option::Option::None)
+    }
+}
+
 /// A policy adapter's (`head`'s) `markup::Policy`: its source, the domain
 /// layer's type naming it (`<Aggregate>Event`), each event it reacts to decoded
 /// as its type in `events` (as its layer names it) and handed to its inherent
@@ -207,29 +246,9 @@ pub(crate) fn policy(
     refused: bool,
 ) -> TokenStream {
     let (root, m) = (root(), markup());
-    let reactions = component.events.iter().zip(events).map(|(e, ty)| {
-        let method = format_ident!("{}", crate::scaffold::method(e.name()));
-        quote! {
-            match event.read::<#ty>() {
-                ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return #m::policy_answer(
-                        Self::#method(self, &event, ctx).map_err(#m::Bug::from),
-                    );
-                }
-                ::core::result::Result::Ok(::core::option::Option::None) => {}
-                ::core::result::Result::Err(error) => {
-                    return ::core::result::Result::Err(#m::IntoBug::into_bug(#m::Report::of(&error)));
-                }
-            }
-        }
-    });
-    let ends = ENDS.map(|(event, method)| {
-        let method = ident(method);
-        quote! {
-            if event.type_url().rsplit('/').next() == ::core::option::Option::Some(#event) {
-                return #m::policy_answer(Self::#method(self, ctx).map_err(#m::Bug::from));
-            }
-        }
+    let answers = answering(component, events, |method, event| {
+        let method = format_ident!("{method}");
+        quote!(#m::policy_answer(Self::#method(self, #event ctx).map_err(#m::Bug::from)))
     });
     let callback = refused.then(|| {
         quote! {
@@ -248,11 +267,156 @@ pub(crate) fn policy(
                 event: &#m::Received<'_>,
                 ctx: &#m::PolicyContext,
             ) -> ::core::result::Result<::core::option::Option<::std::vec::Vec<#m::Output>>, #m::Bug> {
-                #(#reactions)*
-                #(#ends)*
-                ::core::result::Result::Ok(::core::option::Option::None)
+                #answers
             }
     })
+}
+
+/// A reactor adapter's (`head`'s) `ReactorService`: its act on each event it
+/// follows and on a delete and an end of a stream, read as [`policy`]'s are, and
+/// its refusal callback, when it has one; and, unless it is declared idempotent,
+/// its verdict on each.
+pub(crate) fn reactor(
+    component: &Component,
+    head: &Head,
+    events: &[TokenStream],
+    refused: bool,
+) -> TokenStream {
+    let (root, m) = (root(), markup());
+    let judged = !component.idempotent;
+    // What each function answers on any event it is handed.
+    let on_event = |name: &str, answers: TokenStream| {
+        let name = format_ident!("{name}");
+        quote! {
+            async fn #name(
+                &self,
+                event: &#m::Received<'_>,
+                ctx: &#m::ReactorContext,
+            ) -> ::core::result::Result<::core::option::Option<::std::vec::Vec<#m::Output>>, #m::Bug> {
+                #answers
+            }
+        }
+    };
+    let acts = answering(component, events, |method, event| {
+        let method = format_ident!("{method}");
+        quote!(#m::policy_answer(Self::#method(self, #event ctx).await.map_err(#m::Bug::from)))
+    });
+    let acts = on_event("on_event", acts);
+    let verdicts = judged.then(|| {
+        let verdicts = answering(component, events, |method, event| {
+            let method = format_ident!("{}", crate::scaffold::verdict_of(method));
+            quote!(Self::#method(self, #event ctx).await)
+        });
+        on_event("on_event_verdict", verdicts)
+    });
+    let inherent = head.inherent(quote! {
+        #acts
+        #verdicts
+    });
+    let react = call(
+        "react",
+        ["ReactorTrigger", "ReactorResponse"],
+        quote! {
+            let ctx = #m::ReactorContext::from(request);
+            let answer = Self::on_event(self, &request.into(), &ctx).await;
+            let outputs = answer.map_err(failed)?.unwrap_or_default();
+            let sequence = ctx.trigger().sequence.unwrap_or_default();
+            ::core::result::Result::Ok(#root::angzarr_router::cpb::ReactorResponse {
+                outputs: #root::angzarr_router::caused_by(outputs, sequence),
+                state: ::core::option::Option::None,
+            })
+        },
+    );
+    let handle_refusal = refused.then(|| {
+        call(
+            "handle_refusal",
+            ["ReactorRefusal", "HandleRefusalResponse"],
+            quote! {
+                let answer = Self::refused(self, &request.into(), &request.into()).await;
+                let compensation = answer.map_err(#m::Bug::from).map_err(failed)?;
+                ::core::result::Result::Ok(#root::angzarr_router::cpb::HandleRefusalResponse {
+                    compensation,
+                    state: ::core::option::Option::None,
+                })
+            },
+        )
+    });
+    let verdict = judged.then(|| verdict(refused));
+    let service = head.implement(
+        quote!(#root::angzarr_router::cpb::ReactorService),
+        quote! {
+            #react
+            #verdict
+            #handle_refusal
+        },
+    );
+    quote! {
+        #inherent
+
+        #service
+    }
+}
+
+/// The `Verdict` of [`reactor`]'s service. A verdict to skip brings the outputs
+/// to send; one to act, and one on what the reactor has no act for, brings none
+/// and is DELIVER.
+fn verdict(refused: bool) -> TokenStream {
+    let (root, m) = (root(), markup());
+    let cpb = quote!(#root::angzarr_router::cpb);
+    let refusal = refused.then(|| {
+        quote! {
+            ::core::option::Option::Some(#cpb::verdict_request::Cause::Refusal(request)) => {
+                let answer = Self::refused_verdict(self, &request.into(), &request.into()).await;
+                answer.map_err(#m::Bug::from)
+            }
+        }
+    });
+    call(
+        "verdict",
+        ["VerdictRequest", "VerdictResponse"],
+        quote! {
+            let answer = match &request.cause {
+                ::core::option::Option::Some(#cpb::verdict_request::Cause::Trigger(request)) => {
+                    let ctx = #m::ReactorContext::from(request);
+                    let sequence = ctx.trigger().sequence.unwrap_or_default();
+                    let answer = Self::on_event_verdict(self, &request.into(), &ctx).await;
+                    answer.map(|skip| {
+                        skip.map(|outputs| #root::angzarr_router::caused_by(outputs, sequence))
+                    })
+                }
+                #refusal
+                _ => ::core::result::Result::Ok(::core::option::Option::None),
+            };
+            let skip = answer.map_err(failed)?;
+            let verdict = match &skip {
+                ::core::option::Option::Some(_) => #cpb::ReactorVerdict::Skip,
+                ::core::option::Option::None => #cpb::ReactorVerdict::Deliver,
+            };
+            ::core::result::Result::Ok(#cpb::VerdictResponse {
+                verdict: verdict.into(),
+                outputs: skip.unwrap_or_default(),
+                state: ::core::option::Option::None,
+            })
+        },
+    )
+}
+
+/// The call `name` of a service, taking the first of `messages` as `request` and
+/// answering the second: `body`, which answers a `Bug` as `failed` has it.
+fn call(name: &str, messages: [&str; 2], body: TokenStream) -> TokenStream {
+    let (root, m) = (root(), markup());
+    let name = format_ident!("{name}");
+    let [request, response] = messages.map(|message| format_ident!("{message}"));
+    quote! {
+        fn #name<'a>(
+            &'a self,
+            request: &'a #root::angzarr_router::cpb::#request,
+            _deadline: #root::Deadline,
+        ) -> #root::BoxFuture<'a, ::core::result::Result<#root::angzarr_router::cpb::#response, #root::CodedError>> {
+            let failed = |bug: #m::Bug| #root::angzarr_router::error::map_handler_error(bug.into());
+            ::std::boxed::Box::pin(async move { #body })
+        }
+    }
 }
 
 /// A projector adapter's (`head`'s) `markup::AsyncProjector`: each event it

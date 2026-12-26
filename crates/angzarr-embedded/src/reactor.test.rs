@@ -1016,3 +1016,64 @@ fn a_reactor_without_a_verdict_is_a_fatal_bug_naming_the_call() {
     );
     assert_eq!(booker.booked(), [0u64; 0], "no effect run");
 }
+
+/// Why (rulings 463, 477): a generated reactor's author sees no message of the
+/// service: the event, all that a policy's author reads of it, the key and the
+/// refusal are read for them. One read wrongly would book under another's key,
+/// or on another's order.
+#[test]
+fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
+    use crate::markup::{ReactorContext, Received, Refused};
+    let key = crate::v1::Uuid::from_bytes([0x33; 16]);
+    let stream = cover("ledger", 9);
+    let event = AccountEvent::Deposited(5).to_any();
+    let of = EventRef {
+        stream: Some(stream.clone()),
+        sequence: Some(Sequence { sequence: 4 }),
+    };
+    let book = EventBook {
+        cover: of.stream.clone(),
+        pages: vec![crate::v1::EventPage {
+            meta: Some(crate::v1::EventMeta {
+                recorded_at: Some(at(7).now),
+                ..Default::default()
+            }),
+            sequence: of.sequence,
+            body: Some(crate::v1::event_page::Body::Event(event.clone())),
+        }],
+        ..Default::default()
+    };
+    let trigger = cpb::ReactorTrigger {
+        trigger: Some(book.clone()),
+        key: Some(key.clone()),
+        state: None,
+    };
+    let command = crate::toys::command(account(), AccountCmd::Deposit(7).to_any());
+    let refusal = cpb::ReactorRefusal {
+        refusal: Some(crate::v1::RefusedCommand {
+            command: Some(command.clone()),
+            refusal: Some(event.clone()),
+            trigger: Some(book),
+        }),
+        key: Some(key.clone()),
+        state: None,
+    };
+    for ctx in [
+        ReactorContext::from(&trigger),
+        ReactorContext::from(&refusal),
+    ] {
+        assert_eq!(*ctx.key(), key);
+        assert_eq!(*ctx.trigger(), of);
+        assert_eq!(Some(ctx.source_root()), stream.root.as_ref());
+        assert_eq!(ctx.recorded_at(), at(7).now);
+    }
+    assert_eq!(*Received::from(&trigger).any(), event);
+    let refused = Refused::from(&refusal);
+    assert_eq!(*refused.command_book(), command);
+    assert_eq!(*refused.refusal_object(), event);
+    assert_eq!(*refused.trigger(), of);
+    assert_eq!(refused.meta().recorded_at, Some(at(7).now));
+    // An answer to a trigger that names nothing is nobody's panic.
+    let empty = cpb::ReactorTrigger::default();
+    assert_eq!(Received::from(&empty).type_url(), "");
+}

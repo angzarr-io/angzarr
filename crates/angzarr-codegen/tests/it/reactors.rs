@@ -6,7 +6,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, MarkupError, ProtoError, adapters, markup_domain, register, scaffold,
+    CodegenError, MarkupError, ProtoError, Warning, adapters, markup_domain, register, scaffold,
+    skipped,
 };
 use common::*;
 
@@ -193,5 +194,43 @@ fn a_message_named_as_a_reactors_verdict_is_refused() {
             name: "Verdict".to_string(),
             component: "bad.v1.ShipmentBooker".to_string(),
         })
+    );
+}
+
+/// Why: the verdict on `OrderPlaced` and the act on an event called
+/// `OrderPlacedVerdict` would be one function, and no author could see why
+/// their generated code does not build.
+#[test]
+fn an_event_named_as_the_verdict_on_another_is_refused() {
+    let file = "bad/v1/verdict_taken.proto";
+    let refused = adapters(&descriptors(&[file]), &[file], &[]).expect_err("refused");
+    assert_eq!(
+        refused,
+        CodegenError::Proto(ProtoError::NameTaken {
+            name: "order_placed_verdict".to_string(),
+            first: "bad.v1.OrderPlaced".to_string(),
+            second: "bad.v1.OrderPlacedVerdict".to_string(),
+        })
+    );
+}
+
+/// Why: a reactor whose aggregate is generated elsewhere cannot be run here. It
+/// is left out as a policy is, and the build says so: in silence, its author
+/// would wait for acts that nobody does.
+#[test]
+fn a_reactor_without_its_aggregate_is_left_out_and_named() {
+    let files = &["booking/v1/reminder.proto"];
+    let set = descriptors(files);
+    let source = adapters(&set, files, &[]).unwrap();
+    assert!(!source.contains("OrderReminder"), "{source}");
+    let layers = markup_domain(&set, files, &[("booking.v1", "crate::wire")]).unwrap();
+    assert!(layers.iter().all(|l| !l.source.contains("ReactorContext")));
+    let skipped = skipped(&set, files).unwrap();
+    assert!(
+        skipped.contains(&Warning::PolicySkipped {
+            policy: "booking.v1.OrderReminder".to_string(),
+            aggregate: "order".to_string(),
+        }),
+        "{skipped:?}"
     );
 }

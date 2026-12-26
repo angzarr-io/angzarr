@@ -37,7 +37,8 @@ fn words_of(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Aggregate => &[TAKES, KEEPS],
         ComponentKind::Policy => &[FOLLOWS, SENDS],
         ComponentKind::Projector => &[FOLLOWS, KEEPS],
-        ComponentKind::Reactor => &[FOLLOWS, SENDS, KEEPS],
+        // Its kept state is not built (ruling 477).
+        ComponentKind::Reactor => &[FOLLOWS, SENDS],
     }
 }
 

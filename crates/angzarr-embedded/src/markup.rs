@@ -1,5 +1,5 @@
 //! What angzarr-codegen's generated adapters name: the runtime under a
-//! generated aggregate, policy and projector, each adapter implementing the
+//! generated aggregate, policy, reactor and projector, each adapter implementing the
 //! kernel's traits ([`Aggregate`], [`Routed`], [`Policy`], [`AsyncProjector`])
 //! over these functions. A hand-written component (the escape hatch,
 //! [`GeneratedDescriptors`](super::GeneratedDescriptors)) uses the same
@@ -38,6 +38,9 @@
 //! - [`Policy`], [`Commands`] and [`PolicyContext`]: a policy, its output
 //!   and its handler's context. [`Decides`] and [`Ingests`] say what an
 //!   aggregate takes, for the checks on a policy.
+//! - [`ReactorContext`] and [`Verdict`]: what a reactor's functions read, and
+//!   its answer before each act. Its adapter is angzarr-router's
+//!   `ReactorService`.
 //! - [`AsyncProjector`] and [`ProjectionContext`]: a projector, its
 //!   failure a [`Bug`] ([`IntoBug`]), fatal or retryable.
 //! - [`assert_step_idempotent`]: the test helper for a continuation step,
@@ -617,6 +620,7 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// is a [`Bug`], its event dead-lettered at once, or, marked retryable
 /// ([`Bug::retryable`]), after its few tries.
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
+pub use super::reactor::{ReactorContext, Verdict};
 
 /// One output of a policy's answer as the router carries it (decision
 /// 14.78): a root, and a payload in the arm its type declares.

@@ -36,13 +36,17 @@
 //! stream's snapshot (`angzarr_ports::Write::reactor_state`). A restart, a rebuild of that state or another
 //! component's catch-up hands it nothing its position has passed, so only
 //! a new or redelivered trigger runs an effect.
+//!
+//! What a generated reactor's author sees of this is [`ReactorContext`] and
+//! [`Verdict`]; its adapter reads them, the event and the refusal from the
+//! service's messages.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use angzarr_ports::BoxFuture;
 use angzarr_proto::ids;
 use angzarr_proto::v1::{
-    component_descriptor, ComponentDescriptor, ComponentKind, EventBook, EventRef,
+    component_descriptor, ComponentDescriptor, ComponentKind, EventBook, EventMeta, EventRef,
     ReactorDescriptor, RefusedCommand, Uuid,
 };
 use angzarr_proto::Any;
@@ -53,8 +57,102 @@ use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 
 use super::hatch::of_kind;
+use super::markup::{PolicyContext, Received};
 use super::misconfigured::Misconfigured;
-use super::policy::or_no_callback;
+use super::policy::{or_no_callback, Refused};
+
+/// What a reactor's function reads beside its event or its refusal: all that a
+/// policy's reads ([`PolicyContext`]), and the key ([`ReactorContext::key`]).
+/// For a refusal, the event is the one that the refused command came of.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReactorContext {
+    of: PolicyContext,
+    key: Uuid,
+}
+
+impl ReactorContext {
+    /// `of` under `key`: how an author's own test makes one.
+    pub fn new(of: PolicyContext, key: Uuid) -> ReactorContext {
+        ReactorContext { of, key }
+    }
+
+    /// The key to act outside with: the same each time this event, or this
+    /// refusal, is handed to this reactor, and never another's.
+    pub fn key(&self) -> &Uuid {
+        &self.key
+    }
+}
+
+impl std::ops::Deref for ReactorContext {
+    type Target = PolicyContext;
+
+    fn deref(&self) -> &PolicyContext {
+        &self.of
+    }
+}
+
+/// Whether a reactor is to act: its author's answer, before each act.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Verdict<T> {
+    /// It was not done: act.
+    Deliver,
+    /// It was done already: do not act, and send this, what the act would have.
+    Skip(T),
+}
+
+/// The event `book` hands, its first page's, and its metadata.
+fn event_of(book: Option<&EventBook>) -> (EventRef, EventMeta) {
+    let page = book.and_then(|book| book.pages.first());
+    let event = EventRef {
+        stream: book.and_then(|book| book.cover.clone()),
+        sequence: page.and_then(|page| page.sequence),
+    };
+    let meta = page.and_then(|page| page.meta.clone());
+    (event, meta.unwrap_or_default())
+}
+
+/// The context of the event `book` hands, under `key`.
+fn context_of(book: Option<&EventBook>, key: Option<&Uuid>) -> ReactorContext {
+    let (event, meta) = event_of(book);
+    let of = PolicyContext::of(event, meta);
+    ReactorContext::new(of, key.cloned().unwrap_or_default())
+}
+
+impl From<&cpb::ReactorTrigger> for ReactorContext {
+    fn from(trigger: &cpb::ReactorTrigger) -> ReactorContext {
+        context_of(trigger.trigger.as_ref(), trigger.key.as_ref())
+    }
+}
+
+impl From<&cpb::ReactorRefusal> for ReactorContext {
+    fn from(refusal: &cpb::ReactorRefusal) -> ReactorContext {
+        let refused = refusal.refusal.as_ref();
+        let trigger = refused.and_then(|refused| refused.trigger.as_ref());
+        context_of(trigger, refusal.key.as_ref())
+    }
+}
+
+/// The trigger's event, typed where the kernel holds it; of no type where it
+/// names none.
+impl<'a> From<&'a cpb::ReactorTrigger> for Received<'a> {
+    fn from(trigger: &'a cpb::ReactorTrigger) -> Received<'a> {
+        static NONE: LazyLock<Any> = LazyLock::new(Any::default);
+        let page = trigger.trigger.as_ref().and_then(|book| book.pages.first());
+        let event = page.and_then(angzarr_router::page_event).unwrap_or(&NONE);
+        let at = page.and_then(|page| page.sequence.as_ref());
+        let typed = at.and_then(|at| super::route::handed(at, &event.type_url));
+        Received::of(event, typed)
+    }
+}
+
+impl From<&cpb::ReactorRefusal> for Refused {
+    fn from(refusal: &cpb::ReactorRefusal) -> Refused {
+        let refused = refusal.refusal.clone().unwrap_or_default();
+        let (trigger, meta) = event_of(refused.trigger.as_ref());
+        let command = refused.command.unwrap_or_default();
+        Refused::new(command, refused.refusal.unwrap_or_default(), trigger, meta)
+    }
+}
 
 /// A registered reactor, as a policy's step calls it, a [`PolicyService`]:
 /// its name its descriptor's, its effects its own, and the verdict its
