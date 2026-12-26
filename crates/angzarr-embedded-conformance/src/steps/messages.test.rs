@@ -1396,7 +1396,7 @@ fn nothing_of_it(w: &mut Coordinator) {
 }
 
 /// The pages `answer` holds.
-fn pages(
+pub(crate) fn pages(
     answer: &Result<Answer, angzarr_embedded::Failure<std::convert::Infallible>>,
 ) -> Vec<angzarr_embedded::v1::EventPage> {
     let Ok(Answer::Accepted(handled)) = answer else {

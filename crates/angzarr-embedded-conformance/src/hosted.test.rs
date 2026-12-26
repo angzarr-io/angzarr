@@ -1,0 +1,487 @@
+//! The second way a scenario's world stands up its application: an
+//! [`App`], built as a host builds one, over a SQLite file, every part passed
+//! in. The scenarios of [`HOSTED`] run on it; every other one runs on the
+//! kernel over the in-memory store ([`crate::tests::world`]). A step is the
+//! same on either: the world's calls and reads go to whichever is there.
+//!
+//! - The file outlives the App: [`Hosted::stopping`] ends it in order,
+//!   [`Hosted::crash`] without a word, and the next call starts another on the
+//!   same file, from the same definitions, as a restarted process does.
+//! - The App's registry is made at its start, by the world's first call: a
+//!   step makes every message it sends before it sends the first.
+//! - The time is the scenario's ([`ManualClock`]): nothing passes but what a
+//!   step makes pass. A retry waits no time, so tries are counted, not timed.
+//! - What the App stores, a scenario reads, and what a Given holds, it writes,
+//!   over connections of its own, as another process does: the App hears
+//!   nothing of such a write.
+//! - A wait here is for something to happen, never for time to pass, and
+//!   fails the scenario after [`SAFETY_NET`].
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
+
+use angzarr_coordinator::{Exposure, Reach};
+use angzarr_embedded::angzarr_ports::faulty::At;
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::testing::{FaultyStore, Logged};
+use angzarr_embedded::Backoff;
+use angzarr_embedded::{Answer, Input, OnRetryable, Sampled, Spawn, Time, Timestamp};
+use angzarr_embedded_host::report::Report;
+use angzarr_embedded_host::{App, AppBuilder};
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::{CatchUpBehind, StreamCatchUp};
+use angzarr_store_sqlite::{connect, SqliteStore};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use sqlx::ConnectOptions as _;
+use test_dir::TestDir;
+use tokio::runtime::{Handle, Runtime};
+use tokio::task::JoinHandle;
+
+use crate::tests::clock::ManualClock;
+use crate::tests::world::Coordinator;
+
+/// The scenarios that run on an App, by ID or outline row.
+const HOSTED: &[&str] = &[
+    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1475#1", "C-1504", "C-1541#1", "C-2101",
+    "C-2102", "C-2103#1", "C-2104", "C-2251", "C-2252",
+];
+
+/// How long a wait lasts before it fails the scenario: for an application
+/// that never does what it is waited for, never the way a scenario passes.
+pub(crate) const SAFETY_NET: Duration = Duration::from_secs(20);
+
+/// What the clock reads as a scenario begins, since the epoch.
+const NOW: Duration = Duration::from_secs(1_700_000_000);
+
+/// The App's store: the file's, failing what a step says.
+pub(crate) type Store = FaultyStore<SqliteStore>;
+
+/// The application of a scenario, on its file.
+pub(crate) struct Hosted {
+    running: Option<Running>,
+    /// The scenario's own connections to the file, and what they run on.
+    seen: SqliteStore,
+    outside: Runtime,
+    /// Another writer's connection, its write begun and not ended.
+    busy: Option<SqliteConnection>,
+    pub(crate) clock: Arc<ManualClock>,
+    /// Whether a call is followed by a wait until the handlers have done all
+    /// that it led to: not where a Given has one hang or a store refuse.
+    pub(crate) settles: bool,
+    /// How long the App's store waits for another writer's lock.
+    pub(crate) busy_timeout: Duration,
+    file: PathBuf,
+    _dir: TestDir,
+}
+
+/// One run of it, from a start to its stop or crash.
+pub(crate) struct Running {
+    runtime: Runtime,
+    pub(crate) app: Arc<App<Arc<Store>>>,
+    pub(crate) store: Arc<Store>,
+    halted: Arc<AtomicBool>,
+}
+
+/// The scenario's spawner, handed to the App: its tasks run on the run's
+/// runtime, what they log is the scenario's, and once the process is halted
+/// none goes on.
+struct Tasks {
+    runtime: Handle,
+    logged: Logged,
+    halted: Arc<AtomicBool>,
+}
+
+impl Spawn for Tasks {
+    fn spawn(&self, mut task: BoxFuture<'static, ()>) {
+        let halted = Arc::clone(&self.halted);
+        let logged = self.logged.clone();
+        let running = std::future::poll_fn(move |cx| match halted.load(Ordering::SeqCst) {
+            true => Poll::Pending,
+            false => task.as_mut().poll(cx),
+        });
+        drop(
+            self.runtime
+                .spawn(async move { logged.during(running).await }),
+        );
+    }
+}
+
+/// A runtime of `workers` threads.
+fn runtime(workers: usize) -> Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()
+        .expect("a runtime")
+}
+
+/// The store on `file`, over connections of its own that wait `busy_timeout`
+/// for another writer.
+async fn store_on(file: &std::path::Path, busy_timeout: Duration) -> SqliteStore {
+    let settings = connect::Settings {
+        connections: 2,
+        readers: 1,
+        busy_timeout,
+        ..connect::Settings::default()
+    };
+    let connections = connect::to_write(file, &settings).await;
+    SqliteStore::over(connections.expect("the store's file opens"))
+}
+
+/// Waits until `holds`, or fails the scenario naming `what`.
+pub(crate) fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    for _ in 0..SAFETY_NET.as_millis() {
+        if holds() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("never happened: {what}");
+}
+
+/// [`until`], a second passing on `clock` between two looks.
+pub(crate) fn until_passing(clock: &ManualClock, what: &str, mut holds: impl FnMut() -> bool) {
+    until(what, || {
+        clock.advance(Duration::from_secs(1));
+        holds()
+    });
+}
+
+impl Hosted {
+    pub(crate) fn new() -> Hosted {
+        let dir = TestDir::new("angzarr-conformance-app");
+        let file = dir.path().join("store.db");
+        let outside = runtime(1);
+        let busy_timeout = connect::Settings::default().busy_timeout;
+        let seen = outside.block_on(store_on(&file, busy_timeout));
+        let clock = ManualClock::new();
+        clock.set_ahead(NOW);
+        // Something always sleeps on the clock, so a step moves it whether or
+        // not the App waits for anything.
+        let sleeps = Arc::clone(&clock);
+        outside.spawn(async move { Time::sleep(&*sleeps, Duration::MAX).await });
+        Hosted {
+            running: None,
+            seen,
+            outside,
+            busy: None,
+            clock,
+            settles: true,
+            busy_timeout,
+            file,
+            _dir: dir,
+        }
+    }
+
+    /// What `asked` of the file, over the scenario's own connections.
+    pub(crate) fn outside<'s, T, F>(&'s self, asked: impl FnOnce(&'s SqliteStore) -> F) -> T
+    where
+        F: Future<Output = T> + 's,
+    {
+        self.outside.block_on(asked(&self.seen))
+    }
+
+    /// `work`, on the scenario's own runtime, to its end.
+    pub(crate) fn block_outside<T>(&self, work: impl Future<Output = T>) -> T {
+        self.outside.block_on(work)
+    }
+
+    /// The run in hand.
+    pub(crate) fn running(&self) -> &Running {
+        self.running.as_ref().expect("the App runs")
+    }
+
+    /// Another writer begins a write on the file, and does not end it.
+    pub(crate) fn keep_busy(&mut self) {
+        let options = SqliteConnectOptions::new().filename(&self.file);
+        self.busy = Some(self.outside.block_on(async {
+            let mut writer = options.connect().await.expect("the file opens");
+            let begun = sqlx::query("BEGIN IMMEDIATE").execute(&mut writer).await;
+            begun.expect("no other write runs");
+            writer
+        }));
+    }
+
+    /// From here on nothing of the App goes on by itself, as at a crash: a
+    /// call still answers, for its caller runs it.
+    pub(crate) fn halt(&mut self) {
+        self.settles = false;
+        self.running().halted.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the App is ([`Hosted::halt`]).
+    pub(crate) fn halted(&self) -> bool {
+        self.running().halted.load(Ordering::SeqCst)
+    }
+
+    /// The App is stopped so just before the `nth` write from now lands.
+    pub(crate) fn halts_before_write(&mut self, nth: u32) {
+        self.settles = false;
+        let running = self.running();
+        let halted = Arc::clone(&running.halted);
+        let halts = move |_: &SqliteStore| halted.store(true, Ordering::SeqCst);
+        running.store.before_nth(At::Write, nth, halts);
+    }
+
+    /// The App asked to stop, `within` of the clock: its stop under way, to be
+    /// awaited ([`Stopping::ended`]).
+    pub(crate) fn stopping(&mut self, within: Duration) -> Stopping {
+        let running = self.running.take().expect("the App runs");
+        let app = Arc::into_inner(running.app).expect("no call is in hand");
+        let mut shutdown = Box::pin(async move {
+            app.shutdown(within).await;
+        });
+        // Begun here, so its time counts from what the clock reads now.
+        (running.runtime).block_on(std::future::poll_fn(|cx| {
+            let _under_way = shutdown.as_mut().poll(cx);
+            Poll::Ready(())
+        }));
+        self.settles = true;
+        Stopping {
+            shutdown: running.runtime.spawn(shutdown),
+            runtime: running.runtime,
+        }
+    }
+
+    /// The process ends with no stop: every task is dropped where it is, and
+    /// every connection with it.
+    pub(crate) fn crash(&mut self) {
+        let Some(running) = self.running.take() else {
+            return;
+        };
+        running.halted.store(true, Ordering::SeqCst);
+        running.runtime.shutdown_timeout(SAFETY_NET);
+        self.settles = true;
+    }
+}
+
+/// A stop under way.
+pub(crate) struct Stopping {
+    shutdown: JoinHandle<()>,
+    runtime: Runtime,
+}
+
+impl Stopping {
+    /// It has ended, and the process with it.
+    pub(crate) fn ended(self) {
+        let ended = async { tokio::time::timeout(SAFETY_NET, self.shutdown).await };
+        let ended = self.runtime.block_on(ended).expect("the stop ends");
+        ended.expect("the stop does not panic");
+        self.runtime.shutdown_timeout(SAFETY_NET);
+    }
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        self.crash();
+    }
+}
+
+impl Running {
+    /// `work`, on the run's runtime, to its end.
+    pub(crate) fn block_on<T>(&self, what: &str, work: impl Future<Output = T>) -> T {
+        let net = async { tokio::time::timeout(SAFETY_NET, work).await };
+        (self.runtime.block_on(net)).unwrap_or_else(|_| panic!("never ended: {what}"))
+    }
+
+    /// `work`, begun on the run's runtime, its end not awaited.
+    pub(crate) fn begin<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> JoinHandle<T> {
+        self.runtime.spawn(work)
+    }
+
+    /// Every stream that the handler `name` is behind on, caught up, as an
+    /// operator asks it.
+    pub(crate) fn caught_up(&self, name: &str) -> Vec<StreamCatchUp> {
+        let asked = caught_up(Arc::clone(&self.app), name.to_string());
+        self.block_on("the catch-up", asked)
+    }
+
+    /// The runtime's conditions, as its platform reads them.
+    pub(crate) fn conditions(&self) -> RuntimeConditions {
+        self.app.runtime_conditions()
+    }
+}
+
+/// `input`, handled or recorded by `app` as its caller sends it.
+pub(crate) async fn called(
+    app: Arc<App<Arc<Store>>>,
+    input: Input,
+    sampled: Sampled,
+) -> Result<Answer, angzarr_embedded::Failure<std::convert::Infallible>> {
+    match input {
+        Input::Command(book) => app.handle(book, &sampled).await,
+        Input::Fact(book) => app.record(book, &sampled).await.map(Answer::Accepted),
+    }
+}
+
+/// [`Running::caught_up`], by `app`.
+pub(crate) async fn caught_up(app: Arc<App<Arc<Store>>>, name: String) -> Vec<StreamCatchUp> {
+    let behind = Scope::Behind(CatchUpBehind { aggregate: None });
+    let asked = app.catch_up(&(), &name, behind).await;
+    let mut streams = asked.unwrap_or_else(|e| panic!("{name} is caught up: {e}"));
+    let mut caught = Vec::new();
+    while let Some(one) = streams.next().await {
+        caught.push(one.unwrap_or_else(|e| panic!("{name} is caught up: {e}")));
+    }
+    caught
+}
+
+impl Coordinator {
+    /// A process beside the scenario's, on an App of its own, with nothing in
+    /// it yet.
+    pub(crate) fn on_an_app() -> Coordinator {
+        let mut world = Coordinator::empty();
+        world.hosted = Some(Box::new(Hosted::new()));
+        world
+    }
+
+    /// The scenario of `key`, about to begin: on an App if it is of
+    /// [`HOSTED`].
+    pub(crate) fn runs(&mut self, key: Option<String>) {
+        let key = key.unwrap_or_default();
+        let id = key.split('#').next().unwrap_or_default();
+        let hosted = HOSTED.iter().any(|one| *one == key || *one == id);
+        self.hosted = hosted.then(|| Box::new(Hosted::new()));
+    }
+
+    /// The scenario's application.
+    pub(crate) fn hosted(&mut self) -> &mut Hosted {
+        self.hosted.as_mut().expect("a scenario on an App")
+    }
+
+    /// The App as its host builds it, not yet started: the world's components,
+    /// the scenario's file, clock, spawner and observers.
+    fn built(
+        &mut self,
+        runtime: &Runtime,
+        halted: &Arc<AtomicBool>,
+    ) -> (AppBuilder<Arc<Store>>, Arc<Store>) {
+        let registry = self.registry();
+        let served = (self.aggregates.keys()).map(|name| (name.clone(), Reach::Loopback));
+        let exposure = Exposure::new(served);
+        let told = Arc::clone(&self.told);
+        let retry = OnRetryable {
+            backoff: Backoff {
+                initial: Duration::ZERO,
+                max: Duration::ZERO,
+                ..self.retry.backoff
+            },
+            ..self.retry
+        };
+        let logged = self.logged.clone();
+        let snapshots = self.snapshots.clone();
+        let hosted = self.hosted();
+        let opened = runtime.block_on(store_on(&hosted.file, hosted.busy_timeout));
+        let store = Arc::new(FaultyStore::new(opened));
+        let builder = App::builder(Arc::clone(&store), registry, Arc::clone(&hosted.clock))
+            .on_retryable(retry)
+            .exposed(exposure)
+            .spawn_on(Arc::new(Tasks {
+                runtime: runtime.handle().clone(),
+                logged,
+                halted: Arc::clone(halted),
+            }))
+            .on_serve_report(move |report: &Report<'_>| {
+                let Report::Served { report, .. } = report;
+                told(report);
+            });
+        let builder = match snapshots {
+            Some(policy) => builder.snapshot_policy(policy),
+            None => builder,
+        };
+        (builder, store)
+    }
+
+    /// What `asked` of the conditions of an App that is built and not started,
+    /// on a runtime of its own.
+    pub(crate) fn unstarted<T, F>(&mut self, asked: impl FnOnce(RuntimeConditions) -> F) -> T
+    where
+        F: Future<Output = T>,
+    {
+        let runtime = runtime(1);
+        let (builder, _store) = self.built(&runtime, &Arc::default());
+        runtime.block_on(asked(builder.runtime_conditions()))
+    }
+
+    /// The App, started if it does not run.
+    pub(crate) fn started(&mut self) -> &Running {
+        if self.hosted().running.is_none() {
+            let runtime = runtime(2);
+            let halted = Arc::<AtomicBool>::default();
+            let (builder, store) = self.built(&runtime, &halted);
+            let started = runtime.block_on(builder.start());
+            self.hosted().running = Some(Running {
+                runtime,
+                app: Arc::new(started.expect("the App starts")),
+                store,
+                halted,
+            });
+        }
+        self.hosted().running()
+    }
+
+    /// The next sample, at the time on the scenario's clock.
+    pub(crate) fn sampled_now(&mut self) -> Sampled {
+        let now = Time::now(&*self.hosted().clock);
+        let now = Timestamp::from(now);
+        Sampled {
+            now,
+            ..self.next_sample()
+        }
+    }
+
+    /// `input` sent to the App, and kept with its answer, once the handlers
+    /// have done what it led to.
+    pub(crate) fn sent_to_app(&mut self, input: Input) {
+        let sampled = self.sampled_now();
+        let logged = self.logged.clone();
+        let running = self.started();
+        let call = called(Arc::clone(&running.app), input.clone(), sampled);
+        let answer = running.block_on("the call", logged.during(call));
+        self.handled.push((input, answer));
+        self.settled();
+    }
+
+    /// Every handler has done what it was told of, unless one hangs or is
+    /// held ([`Hosted::settles`]).
+    pub(crate) fn settled(&mut self) {
+        let hosted = self.hosted();
+        if hosted.settles {
+            let running = hosted.running();
+            running.block_on("the handlers' work", running.app.quiet());
+        }
+    }
+}
+
+/// Why: a scenario that sets the time speaks of what the App then stamps. A
+/// clock that the App did not read, or one that only goes forward, would leave
+/// such a scenario passing on the sender's time. The policy's command is
+/// stamped by the App itself, on its own time, each time on a stream of its
+/// own: the times of one stream never go back.
+#[test]
+fn the_app_stamps_what_the_clock_reads_set_forward_or_back() {
+    use crate::tests::apps::{records_each, sends};
+    use crate::tests::policy::{locked, Arm};
+    let mut world = Coordinator::on_an_app();
+    let policy = world.policy("OrderToInventory", "order", "inventory");
+    let hour = Duration::from_secs(3600);
+    for (item, reads) in [("a", NOW), ("b", NOW + hour), ("c", NOW - hour)] {
+        let reserve = (Arm::Command, "ReserveStock");
+        locked(&policy).reactions = vec![sends("Noted", "inventory", reserve, item)];
+        world.hosted().clock.set_ahead(reads);
+        let noted = records_each(&mut world, &[("order-1", "RecordNoted")]);
+        crate::tests::block_on(noted);
+        let pages = world.pages(&world.cover("inventory", item));
+        let meta = pages[0].meta.as_ref().expect("recorded with its meta");
+        let stamped = meta.recorded_at.expect("stamped").seconds;
+        assert_eq!(u64::try_from(stamped), Ok(reads.as_secs()), "{item}");
+    }
+}

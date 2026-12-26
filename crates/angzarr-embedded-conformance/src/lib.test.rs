@@ -1,6 +1,7 @@
 //! The coordinator-contract tier, run: every scenario of the
 //! `angzarr-project` package's `features/coordinator-contract/` that
-//! is not tagged ([`tags`]) runs against angzarr-embedded's kernel, through
+//! is not tagged ([`tags`]) runs against angzarr-embedded's kernel, or, if
+//! it is one of [`hosted`]'s, against an App on a file, through
 //! the [`world::Coordinator`] world and the step modules; one with a step
 //! that matches no binding, or a step that fails, fails the run. The
 //! tagged scenarios then run on their own, quietly, and the run lists each
@@ -25,8 +26,15 @@ mod bind;
 mod built_here;
 #[path = "business.test.rs"]
 mod business;
+// The clock a test moves itself, angzarr-embedded-host's own.
+#[path = "../../angzarr-embedded-host/src/clock.test.rs"]
+mod clock;
+#[path = "hosted.test.rs"]
+pub(crate) mod hosted;
 #[path = "policy.test.rs"]
 mod policy;
+#[path = "processes.test.rs"]
+mod processes;
 #[path = "tags.test.rs"]
 mod tags;
 #[path = "world.test.rs"]
@@ -36,8 +44,14 @@ mod world;
 mod admission;
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
+#[path = "steps/application.test.rs"]
+pub(crate) mod application;
+#[path = "steps/apps.test.rs"]
+pub(crate) mod apps;
 #[path = "steps/asked_deletes.test.rs"]
 pub(crate) mod asked_deletes;
+#[path = "steps/begun_writes.test.rs"]
+pub(crate) mod begun_writes;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
 #[path = "steps/conflict.test.rs"]
@@ -76,6 +90,8 @@ mod metrics;
 pub(crate) mod nothing_written;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
+#[path = "steps/own_database.test.rs"]
+pub(crate) mod own_database;
 #[path = "steps/policies.test.rs"]
 pub(crate) mod policies;
 #[path = "steps/policy_facts.test.rs"]
@@ -92,6 +108,8 @@ pub(crate) mod reactors;
 pub(crate) mod refusals;
 #[path = "steps/script.test.rs"]
 mod script;
+#[path = "steps/stops.test.rs"]
+pub(crate) mod stops;
 #[path = "steps/streams.test.rs"]
 mod streams;
 #[path = "steps/subscriptions.test.rs"]
@@ -146,6 +164,11 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
     bind::collection(&[
         admission::STEPS,
         answer_declarations::STEPS,
+        application::STEPS,
+        apps::STEPS,
+        begun_writes::STEPS,
+        own_database::STEPS,
+        stops::STEPS,
         catch_up::STEPS,
         conflict::STEPS,
         dead_letter_queue::STEPS,
@@ -191,6 +214,7 @@ fn coordinator_contract() {
             .with_default_cli()
             .before(|_, _, scenario, world| {
                 world.row = tags::values(scenario);
+                world.runs(tags::key(scenario));
                 Box::pin(std::future::ready(()))
             })
             .fail_on_skipped()
@@ -237,6 +261,7 @@ fn tagged_run() -> Vec<tags::Ended> {
             .with_default_cli()
             .before(|_, _, scenario, world| {
                 world.row = tags::values(scenario);
+                world.runs(tags::key(scenario));
                 Box::pin(std::future::ready(()))
             })
             .after(move |_, _, scenario, finished, _| {

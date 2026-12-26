@@ -10,7 +10,8 @@ rust-version = "1.96"
 # No library to speak of and no dependencies: the runner is src/lib.test.rs.
 # cucumber runs the spec's features; it is the router's runner
 # (angzarr-router's conformance crate), at the same version. The kernel runs
-# over angzarr-ports' MemoryStore (angzarr-embedded's `test-support`).
+# over angzarr-ports' MemoryStore (angzarr-embedded's `test-support`), and an
+# App over a SQLite file.
 [dev-dependencies]
 angzarr-project.workspace = true
 angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
@@ -35,8 +36,26 @@ angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-featu
 angzarr-proto-status = { path = "../angzarr-proto-status" }
 angzarr-reads = { path = "../angzarr-reads" }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-tonic = { version = "0.14", default-features = false, features = ["codegen"] }
+# The store of a scenario that runs on an App (src/hosted.test.rs), its file
+# under a TestDir, deleting as this runner's kernel does (`purge`).
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
+test-dir.workspace = true
+# Another writer of that file, holding its write lock (C-1189): a connection
+# of its own, which angzarr-store-sqlite gives no way to leave mid-write. At
+# that store's version and features.
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio"] }
+# `macros`: the clock a test moves (angzarr-embedded-host's clock.test.rs)
+# selects between its own time and tokio's.
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+# `transport`: what reaches a scenario's App over a connection.
+tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"] }
+# A health check, asked as a platform's probe asks it (C-1185).
+tonic-health = "0.14"
+# The channel of a scenario's App over a connection that was opened to it
+# (src/processes.test.rs): tonic makes one from tower's connector and hyper's
+# IO traits, as angzarr-embedded-host does, at its versions.
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [lints]
 workspace = true

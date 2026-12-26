@@ -268,6 +268,8 @@ pub(crate) struct Business {
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
     rules: Mutex<Vec<Rule>>,
+    /// The root whose messages it never answers.
+    hangs: Mutex<Option<angzarr_embedded::v1::Uuid>>,
     /// The root whose messages do not reach it, and how that fails.
     away: Mutex<Option<(angzarr_embedded::v1::Uuid, CodedError)>>,
 }
@@ -297,6 +299,7 @@ impl Business {
             seen: Mutex::default(),
             before: Mutex::default(),
             rules: Mutex::default(),
+            hangs: Mutex::default(),
             away: Mutex::default(),
         }
     }
@@ -315,6 +318,17 @@ impl Business {
     /// fail so.
     pub(crate) fn turns_away(&self, away: Option<(angzarr_embedded::v1::Uuid, CodedError)>) {
         *locked(&self.away) = away;
+    }
+
+    /// It never answers a message of `root`.
+    pub(crate) fn hangs_on(&self, root: angzarr_embedded::v1::Uuid) {
+        *locked(&self.hangs) = Some(root);
+    }
+
+    /// Whether it hangs on `delivered`.
+    fn hangs(&self, delivered: &Delivered) -> bool {
+        let to = delivered.cover().and_then(|cover| cover.root);
+        to.is_some() && *locked(&self.hangs) == to
     }
 
     /// How `delivered` fails, its root being away.
@@ -705,7 +719,7 @@ impl Process {
         }
         let answer = business.answer(n);
         assert!(!answer.crashes, "business code crashes here");
-        if answer.stall {
+        if answer.stall || business.hangs(&delivered) {
             std::future::pending::<()>().await;
         }
         let stream = (delivered.history())

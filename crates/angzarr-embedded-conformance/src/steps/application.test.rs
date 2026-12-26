@@ -1,0 +1,370 @@
+//! application.feature: a target in another process, reached over the
+//! connection that the platform supplies (C-2101, C-2102), the same business logic wherever it runs (C-2103)
+//! and a component in trouble beside others (C-2104), on an App. The
+//! other processes are Apps beside it ([`crate::tests::processes`]).
+
+use angzarr_embedded::{Answer, Failure, Input};
+use tokio::task::JoinHandle;
+
+use crate::tests::answer::Answered;
+use crate::tests::apps::{of_order, sends};
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::business::{recorded, rejection, Delivered, Rule};
+use crate::tests::hosted::{called, until};
+use crate::tests::policy::{bare, internal, locked, Arm, Reaction};
+use crate::tests::processes::{OpenedBy, Process, Reached};
+use crate::tests::projecting::{inline_named, run_inline, Pace};
+use crate::tests::refusals::events_of;
+use crate::tests::world::{package, Coordinator, Waits};
+
+/// A call under way: its stream's name in the scenario, and its answer.
+pub(crate) struct Call {
+    to: &'static str,
+    call: JoinHandle<Result<Answer, Failure<std::convert::Infallible>>>,
+}
+
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a policy "(\w+)" of this process, answering (\w+) with a (\w+) (command|fact) for "([\w-]+)" "([\w-]+)"$"#,
+        |w, c| {
+            let arm = match c.text(3) {
+                "fact" => Arm::Fact,
+                _ => Arm::Command,
+            };
+            let output = sends(c.text(1), c.text(4), (arm, c.text(2)), c.text(5));
+            sends_elsewhere(w, c.text(0), c.text(4), vec![output]);
+            done()
+        },
+    ),
+    given(
+        r#"^another process holds "([\w-]+)" "([\w-]+)", and the platform supplies a connection to it that (this process opened|the other process opened, which itself listens on no address)$"#,
+        |w, c| {
+            let opened = match c.text(2).starts_with("this") {
+                true => OpenedBy::This,
+                false => OpenedBy::Other,
+            };
+            held_elsewhere(w, c.text(0), &[c.text(1)], opened);
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)" "([\w-]+)" records what it decided on that message, once$"#,
+        |w, c| {
+            recorded_elsewhere(w, 0, c.text(0), c.text(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the position of "(\w+)" on order "([\w-]+)" passes the OrderPlaced event$"#,
+        |w, c| {
+            assert_eq!(w.position(c.text(0), &w.cover("order", c.text(1))), 1);
+            done()
+        },
+    ),
+    then(
+        r"^neither process opened another connection for it$",
+        |w, _| {
+            w.apps.processes[0].has_one_connection();
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" that answers (\w+) with a (\w+) command for "([\w-]+)" "([\w-]+)" and one for "[\w-]+" "([\w-]+)"$"#,
+        |w, c| {
+            let command = (Arm::Command, c.text(2));
+            let to = |root| sends(c.text(1), c.text(3), command, root);
+            let outputs = vec![to(c.text(4)), to(c.text(5))];
+            sends_elsewhere(w, c.text(0), c.text(3), outputs);
+            done()
+        },
+    ),
+    given(
+        r#"^one process holds "([\w-]+)" "([\w-]+)" and another "[\w-]+" "([\w-]+)", each over a connection that it opened to this process$"#,
+        |w, c| {
+            held_elsewhere(w, c.text(0), &[c.text(1), c.text(2)], OpenedBy::Other);
+            done()
+        },
+    ),
+    given(
+        r"^the platform says for each stream which connection leads to it$",
+        |w, _| {
+            assert!(w.apps.reached.is_some());
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)" "([\w-]+)" and "[\w-]+" "([\w-]+)" each record their own reservation, once, each in the process that holds it$"#,
+        |w, c| {
+            for (at, root) in [c.text(1), c.text(2)].into_iter().enumerate() {
+                recorded_elsewhere(w, at, c.text(0), root);
+                w.apps.processes[at].has_one_connection();
+            }
+            done()
+        },
+    ),
+    given(
+        r#"^the business logic of an "order" aggregate, a policy "OrderToInventory" and an "inventory" aggregate, the same in every row$"#,
+        |w, _| {
+            the_same_logic(w);
+            done()
+        },
+    ),
+    given(
+        r"^the platform runs it in the application's own process, over <bus and store>$",
+        |w, _| {
+            let over = w.resolve("<bus and store>");
+            assert_eq!(over, "the bus in the process and a store in a file");
+            w.started();
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends order "order-1" a CreateOrder command, an AddItem command that it refuses, and a RecordShipmentDispatch fact$"#,
+        |w, _| Box::pin(async move { the_same_messages(w).await }),
+    ),
+    then(
+        r"^the client is answered accepted, refused, and accepted$",
+        |w, _| {
+            let answers = w.answers();
+            let [Answered::Ok(_), Answered::Refused(_), Answered::Ok(_)] = &answers[..] else {
+                panic!("accepted, refused, accepted: {answers:?}");
+            };
+            done()
+        },
+    ),
+    then(
+        r#"^order "order-1" holds the OrderCreated and ShipmentDispatched events, and "inventory" what the policy's command for OrderCreated led to$"#,
+        |w, _| {
+            let order = w.cover("order", "order-1");
+            assert_eq!(events_of(w, &order), ["OrderCreated", "ShipmentDispatched"]);
+            let inventory = w.cover("inventory", "inv-7");
+            assert_eq!(events_of(w, &inventory), [recorded("ReserveStock")]);
+            done()
+        },
+    ),
+    // The other rows are other platforms, which are not built. The kernel
+    // over a store in memory, the tier's other way to run a scenario, stands
+    // for them.
+    then(
+        r"^each piece of business logic was given the same requests as in every other row$",
+        |w, _| {
+            Box::pin(async move {
+                let mut elsewhere = Coordinator::new();
+                let now = w.sampled_now().now;
+                elsewhere.clock = Some(now);
+                elsewhere.waits = std::sync::Arc::new(Waits::at(now.into()));
+                the_same_logic(&mut elsewhere);
+                the_same_messages(&mut elsewhere).await;
+                assert_eq!(given_to_each(w), given_to_each(&mut elsewhere));
+            })
+        },
+    ),
+    given(
+        r#"^aggregates "order" and "payment", and projectors "OrderSummary" and "OrderAudit" of "order", their coordinators all in one process$"#,
+        |w, _| {
+            for aggregate in ["order", "payment"] {
+                w.business(aggregate).sent("RecordNoted");
+            }
+            for projector in ["OrderSummary", "OrderAudit"] {
+                run_inline(w, projector, "order");
+            }
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" (hangs|fails INTERNAL) on every event of order "([\w-]+)"$"#,
+        |w, c| {
+            let stream = w.cover("order", c.text(2));
+            let projector = inline_named(w, c.text(0)).expect("a projector").clone();
+            match c.text(1) {
+                "hangs" => {
+                    projector.paced(Some(stream), Pace::hangs());
+                    w.hosted().settles = false;
+                }
+                _ => {
+                    let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+                    projector.sticks_on(&stream, Some(bug));
+                }
+            }
+            done()
+        },
+    ),
+    given(
+        r#"^the business logic of "([\w-]+)" hangs on every command for order "([\w-]+)"$"#,
+        |w, c| {
+            let root = w.cover("order", c.text(1)).root.expect("a root");
+            w.business(c.text(0)).hangs_on(root);
+            done()
+        },
+    ),
+    when(
+        r#"^orders "order-1" and "order-2" and payment "pay-1" are each sent a command$"#,
+        |w, _| {
+            for (aggregate, to) in [
+                ("order", "order-1"),
+                ("order", "order-2"),
+                ("payment", "pay-1"),
+            ] {
+                sent(w, aggregate, to);
+            }
+            done()
+        },
+    ),
+    then(r"^<held up>$", |w, _| {
+        match w.resolve("<held up>").as_str() {
+            r#""OrderSummary" projects nothing of order "order-1""# => {
+                let handed = inline_named(w, "OrderSummary")
+                    .expect("a projector")
+                    .handed
+                    .clone();
+                until("it is handed the event", || {
+                    !of_order(w, "order-1", &handed).is_empty()
+                });
+                nothing_projected(w);
+            }
+            other => panic!("no limit ends a call to business logic in process: {other}"),
+        }
+        done()
+    }),
+    then(r"^meanwhile <goes on>$", |w, _| {
+        let accepted: &[&str] = match w.resolve("<goes on>").starts_with("all three") {
+            true => &["order-1", "order-2", "pay-1"],
+            false => &["order-2", "pay-1"],
+        };
+        for call in std::mem::take(&mut w.apps.calls) {
+            if accepted.contains(&call.to) {
+                let answer = w.started().block_on("the call", call.call);
+                let answer = Answered::of(&answer.expect("the call ends"));
+                assert_eq!(
+                    answer.delivery(),
+                    Some("APPLIED"),
+                    "{}: {answer:?}",
+                    call.to
+                );
+            }
+        }
+        projected(w, "OrderSummary", "order-2");
+        projected(w, "OrderAudit", "order-2");
+        if accepted.contains(&"order-1") {
+            projected(w, "OrderAudit", "order-1");
+            nothing_projected(w);
+        }
+        done()
+    }),
+];
+
+/// The policy `name` of orders answers with `outputs` for `aggregate`, which no
+/// component of the App is of.
+fn sends_elsewhere(w: &mut Coordinator, name: &str, aggregate: &str, outputs: Vec<Reaction>) {
+    let policy = w.policy(name, "order", aggregate);
+    locked(&policy).reactions = outputs;
+    w.absent.insert(aggregate.to_string());
+}
+
+/// Each of `roots` of `aggregate` is held by a process of its own, which takes
+/// what the App's policy sends, over a connection opened by `opened`.
+fn held_elsewhere(w: &mut Coordinator, aggregate: &str, roots: &[&str], opened: OpenedBy) {
+    let takes = (&["ReserveStock"][..], &["RecordStockHoldRequest"][..]);
+    for root in roots {
+        let stream = w.cover(aggregate, root);
+        let process = Process::holding(w, &stream, takes, opened);
+        w.apps.processes.push(process);
+    }
+    w.apps.reached = Some(Reached::over(aggregate, &w.apps.processes));
+}
+
+/// The `at`th process was given one message, of `root`'s, and its store holds
+/// what it decided on it and nothing of any other stream; the App's holds
+/// nothing of the aggregate.
+fn recorded_elsewhere(w: &mut Coordinator, at: usize, aggregate: &str, root: &str) {
+    let stream = w.cover(aggregate, root);
+    assert_eq!(w.store_covers(aggregate), []);
+    let theirs = &mut w.apps.processes[at].world;
+    let given = theirs.business(aggregate).delivered();
+    let [given] = &given[..] else {
+        panic!("one message: {given:?}");
+    };
+    let decided = recorded(&bare(&given.payload().expect("a payload"))).to_string();
+    assert_eq!(events_of(theirs, &stream), [decided]);
+    assert_eq!(theirs.store_covers(aggregate), [stream]);
+}
+
+/// The business logic of C-2103, whatever runs it.
+fn the_same_logic(w: &mut Coordinator) {
+    let order = w.business("order");
+    order.sent("CreateOrder");
+    order.declare_fact("RecordShipmentDispatch");
+    order.declare_emits("RecordShipmentDispatch", &["ShipmentDispatched"]);
+    order.nth(3, |answer| {
+        answer.events = Some(vec!["ShipmentDispatched".to_string()]);
+    });
+    order.rule(Rule {
+        input: "AddItem".to_string(),
+        once: None,
+        refusal: rejection(&package("order"), "OrderClosed"),
+    });
+    let policy = w.policy("OrderToInventory", "order", "inventory");
+    let reserve = (Arm::Command, "ReserveStock");
+    locked(&policy).reactions = vec![sends("OrderCreated", "inventory", reserve, "inv-7")];
+}
+
+/// The client's three messages, one after another.
+async fn the_same_messages(w: &mut Coordinator) {
+    let order = w.cover("order", "order-1");
+    let create = w.command(&order, "CreateOrder");
+    let add = w.command(&order, "AddItem");
+    let dispatch = w.fact(&order, "RecordShipmentDispatch", "dispatch-1");
+    w.handle(create).await;
+    w.handle(add).await;
+    w.handle(dispatch).await;
+}
+
+/// Every request that each aggregate's business logic and the policy's were
+/// given, in order.
+fn given_to_each(
+    w: &mut Coordinator,
+) -> (
+    Vec<Delivered>,
+    Vec<Delivered>,
+    Vec<angzarr_embedded::v1::EventBook>,
+) {
+    let policy = w.policy("OrderToInventory", "order", "inventory");
+    let sources = locked(&policy).sources.clone();
+    (
+        w.business("order").delivered(),
+        w.business("inventory").delivered(),
+        sources,
+    )
+}
+
+/// A command for `aggregate` `to`, sent, its answer not awaited.
+fn sent(w: &mut Coordinator, aggregate: &str, to: &'static str) {
+    let cover = w.cover(aggregate, to);
+    let book = w.command(&cover, "RecordNoted");
+    let sampled = w.sampled_now();
+    let logged = w.logged.clone();
+    let running = w.started();
+    let call = called(
+        std::sync::Arc::clone(&running.app),
+        Input::Command(book),
+        sampled,
+    );
+    let call = running.begin(async move { logged.during(call).await });
+    w.apps.calls.push(Call { to, call });
+}
+
+/// `projector` projects the event of order `order`.
+fn projected(w: &Coordinator, projector: &str, order: &str) {
+    let projector = inline_named(w, projector).expect("a projector");
+    until("the event is projected", || {
+        of_order(w, order, &projector.projected) == ["Noted"]
+    });
+}
+
+/// "OrderSummary" projected nothing of the order it is in trouble on.
+fn nothing_projected(w: &Coordinator) {
+    let projector = inline_named(w, "OrderSummary").expect("a projector");
+    let projected = of_order(w, "order-1", &projector.projected);
+    assert_eq!(projected, Vec::<String>::new());
+}

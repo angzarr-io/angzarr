@@ -1,0 +1,322 @@
+//! runtime_health.feature's runtime before its start (C-1185) and its stop
+//! (C-1504), as its platform sees them.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use angzarr_coordinator_grpc::{BoundEndpoint, Listener, RuntimeReadiness, Server};
+use angzarr_embedded::angzarr_ports::runtime_readiness::{LIVENESS_SERVICE, READINESS_SERVICE};
+use angzarr_embedded::v1::{
+    event_page, Cover, EventMeta, EventPage, RuntimeCondition, Sequence, Uuid,
+};
+use angzarr_embedded::{Any, EventStore, StreamRef, Write};
+use angzarr_embedded_host::{TokioSpawn, TokioTime};
+use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
+use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminServiceServer;
+use angzarr_proto_transport_distributed::v1::GetRuntimeReadinessRequest;
+use tonic::transport::{Channel, Endpoint};
+use tonic_health::pb::health_check_response::ServingStatus;
+use tonic_health::pb::health_client::HealthClient;
+use tonic_health::pb::HealthCheckRequest;
+
+use crate::tests::apps::{handed, of_order, records_each, INSTANCES};
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::hosted::{until, Store};
+use crate::tests::policy::locked;
+use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
+use crate::tests::world::Coordinator;
+
+/// The scenario's projector.
+const NAME: &str = "OrderSummary";
+
+/// How many other orders' events wait at the stop: many times what the
+/// projector gets through before it ends. Not the scenario's fifty thousand,
+/// which take a quarter of a minute to record.
+const WAITING: u32 = 2_000;
+
+/// What the stopped projector had done of orders "order-1" and "order-2", and
+/// how long the stop took on the clock, of how long it was given.
+#[derive(Default)]
+pub(crate) struct Stop {
+    handled: Vec<Vec<String>>,
+    handed: Vec<usize>,
+    took: Duration,
+    within: Duration,
+}
+
+/// What a runtime's platform is answered: its liveness, its readiness and its
+/// overall status, and its conditions.
+pub(crate) struct Health {
+    statuses: [ServingStatus; 3],
+    conditions: Vec<RuntimeCondition>,
+}
+
+/// The two orders the scenario speaks of.
+const ORDERS: [&str; 2] = ["order-1", "order-2"];
+
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r"^a runtime that has bound its listener and has not yet started$",
+        |w, _| {
+            w.aggregate("order");
+            done()
+        },
+    ),
+    when(r"^its health is asked$", |w, _| {
+        w.apps.health = Some(w.unstarted(health_of));
+        done()
+    }),
+    then(r"^its liveness is serving$", |w, _| {
+        assert_eq!(health(w).statuses[0], ServingStatus::Serving);
+        done()
+    }),
+    then(
+        r"^its readiness and its overall status are not serving$",
+        |w, _| {
+            assert_eq!(health(w).statuses[1..], [ServingStatus::NotServing; 2]);
+            done()
+        },
+    ),
+    then(r"^its runtime readiness reports starting$", |w, _| {
+        assert_eq!(health(w).conditions, [RuntimeCondition::Starting]);
+        done()
+    }),
+    given(
+        r#"^a runtime whose projector "OrderSummary", fed in process, is handling an event of order "order-1", the next event of that order waiting and each taking a second, and an event of order "order-2", which it does not finish though its deadline is an hour away, and has events of fifty thousand others still waiting$"#,
+        |w, _| Box::pin(async move { busy(w).await }),
+    ),
+    when(
+        r"^its platform asks it to stop (within ten seconds|at once)$",
+        |w, c| {
+            match c.text(0) {
+                "at once" => stops_at_once(w),
+                _ => stops_within_ten_seconds(w),
+            }
+            done()
+        },
+    ),
+    then(
+        r#"^"OrderSummary" has handled (both events of order "order-1"|none of these events), and what still runs at the end of that time is cut off$"#,
+        |w, c| {
+            let of_first: &[&str] = match c.text(0).starts_with("both") {
+                true => &["First", "Second"],
+                false => &[],
+            };
+            assert_eq!(w.apps.stop.handled[0], of_first);
+            assert_eq!(w.apps.stop.handled[1], Vec::<String>::new());
+            done()
+        },
+    ),
+    then(
+        r"^the stop ends within that time or, asked at once, within seconds$",
+        |w, _| {
+            assert_eq!(w.apps.stop.took, w.apps.stop.within);
+            done()
+        },
+    ),
+    when(
+        r#"^the runtime starts again, and orders "([\w-]+)" and "([\w-]+)" each record one event more$"#,
+        |w, c| {
+            Box::pin(async move {
+                locked(&projector(w).paces).clear();
+                let more = [(c.text(0), "RecordLater"), (c.text(1), "RecordLater")];
+                records_each(w, &more).await;
+            })
+        },
+    ),
+    then(
+        r#"^"OrderSummary" is handed what it had not handled of these two orders, the new events last, each order's in sequence$"#,
+        |w, _| {
+            for (at, order) in ORDERS.into_iter().enumerate() {
+                let mut all = recorded(order).to_vec();
+                all.push("Later");
+                let left = &all[w.apps.stop.handled[at].len()..];
+                assert_eq!(handed_since(w, at), left, "{order}");
+            }
+            done()
+        },
+    ),
+    then(
+        r"^it is not handed again an event it had handled$",
+        |w, _| {
+            for (at, handled) in w.apps.stop.handled.iter().enumerate() {
+                let again = handed_since(w, at);
+                assert!(!again.iter().any(|e| handled.contains(e)), "{again:?}");
+            }
+            done()
+        },
+    ),
+];
+
+/// The events of `order` before the stop.
+fn recorded(order: &str) -> &'static [&'static str] {
+    match order {
+        "order-1" => &["First", "Second"],
+        _ => &["First"],
+    }
+}
+
+fn projector(w: &Coordinator) -> &Projecting {
+    inline_named(w, NAME).expect("the projector")
+}
+
+/// The events of the `at`th order handed since the stop.
+fn handed_since(w: &Coordinator, at: usize) -> Vec<String> {
+    handed(w, NAME, ORDERS[at])[w.apps.stop.handed[at]..].to_vec()
+}
+
+/// The Given: the projector takes a second of the clock over each event of
+/// "order-1", and never finishes one of any other order.
+async fn busy(w: &mut Coordinator) {
+    let first = w.cover("order", "order-1");
+    let clock = Arc::clone(&w.hosted().clock);
+    let projector = run_inline(w, NAME, "order");
+    let second = Duration::from_secs(1);
+    projector.paced(Some(first), Pace::Takes(clock, second));
+    projector.paced(None, Pace::hangs());
+    let projector = projector.clone();
+    w.hosted().settles = false;
+    // Declared before the App starts: it is sent once the first is handled.
+    w.business("order").sent("RecordSecond");
+    records_each(w, &[("order-1", "RecordFirst"), ("order-2", "RecordFirst")]).await;
+    until("both orders' events are handled", || {
+        locked(&projector.handed).len() == 2
+    });
+    records_each(w, &[("order-1", "RecordSecond")]).await;
+    let url = w.type_url("order", "Waiting");
+    let running = w.started();
+    let store = Arc::clone(&running.store);
+    let waiting = running.begin(async move { others_recorded(&store, &url).await });
+    let recorded = async { waiting.await.expect("the others' events are recorded") };
+    running.block_on("the others' events", recorded);
+    until("as many are handled as are at once", || {
+        locked(&projector.handed).len() == INSTANCES
+    });
+}
+
+/// One event of each of [`WAITING`] other orders, recorded by the App's store,
+/// which tells the App's handlers.
+async fn others_recorded(store: &Store, type_url: &str) {
+    let page = EventPage {
+        sequence: Some(Sequence::at(0)),
+        body: Some(event_page::Body::Event(Any {
+            type_url: type_url.to_string(),
+            value: Default::default(),
+        })),
+        meta: Some(EventMeta {
+            correlation_id: Some(Uuid::from_bytes([7; 16])),
+            ..EventMeta::default()
+        }),
+    };
+    for n in 0..WAITING {
+        let mut root = [0x5a; 16];
+        root[..4].copy_from_slice(&n.to_be_bytes());
+        let cover = Cover {
+            aggregate: "order".to_string(),
+            root: Some(Uuid::from_bytes(root)),
+            edition: None,
+        };
+        let stream = StreamRef::try_from(&cover).expect("a stream");
+        let write = Write::append("order", stream, 0, std::slice::from_ref(&page));
+        store.write(write).await.expect("recorded");
+    }
+}
+
+/// What the projector had done, kept as the stop begins to be told of.
+fn keep(w: &mut Coordinator, within: Duration, took: Duration) {
+    let done = projector(w).clone();
+    let handled = ORDERS.map(|order| of_order(w, order, &done.projected));
+    let handed = ORDERS.map(|order| handed(w, NAME, order).len());
+    w.apps.stop = Stop {
+        handled: handled.to_vec(),
+        handed: handed.to_vec(),
+        took,
+        within,
+    };
+}
+
+/// A stop that is given no time: none passes.
+fn stops_at_once(w: &mut Coordinator) {
+    let clock = Arc::clone(&w.hosted().clock);
+    let asked = clock.elapsed();
+    w.hosted().stopping(Duration::ZERO).ended();
+    keep(w, Duration::ZERO, clock.elapsed() - asked);
+}
+
+/// A stop within ten seconds. A second passes, which ends the event of
+/// "order-1" in hand, and its instance takes what is next; if that is the
+/// other event of "order-1", another second does the same. Then the rest of the
+/// ten passes.
+fn stops_within_ten_seconds(w: &mut Coordinator) {
+    let within = Duration::from_secs(10);
+    let second = Duration::from_secs(1);
+    let clock = Arc::clone(&w.hosted().clock);
+    let handed = Arc::clone(&projector(w).handed);
+    let first = w.cover("order", "order-1");
+    let next = || {
+        until("its instance takes what is next", || {
+            locked(&handed).len() > INSTANCES
+        });
+        locked(&handed)[INSTANCES].clone()
+    };
+    let asked = clock.elapsed();
+    let stopping = w.hosted().stopping(within);
+    clock.advance_ending(second);
+    if next() == (first, "Second".to_string()) {
+        clock.advance_ending(second);
+        until("the other event is handled", || {
+            locked(&handed).len() > INSTANCES + 1
+        });
+    }
+    clock.advance_ending(within - (clock.elapsed() - asked));
+    stopping.ended();
+    keep(w, within, clock.elapsed() - asked);
+}
+
+/// The scenario's answers.
+fn health(w: &Coordinator) -> &Health {
+    w.apps.health.as_ref().expect("its health was asked")
+}
+
+/// The health of a runtime whose conditions are `conditions`, asked over a
+/// connection to its listener, as a probe asks it.
+async fn health_of(
+    conditions: angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions,
+) -> Health {
+    let readiness = ReadinessAdminServiceServer::new(RuntimeReadiness::new(conditions.clone()));
+    let spawn = Arc::new(TokioSpawn::current());
+    let running = Server::builder(spawn, Arc::new(TokioTime::new()))
+        .runtime(conditions)
+        .add_service(readiness)
+        .listen(Listener::tcp("127.0.0.1:0".parse().expect("an address")))
+        .bind()
+        .await
+        .expect("the listener is bound");
+    let [BoundEndpoint::Tcp { addr, .. }] = running.bound().endpoints() else {
+        panic!("one listener");
+    };
+    let endpoint = Endpoint::from_shared(format!("http://{addr}")).expect("an address");
+    let channel = endpoint.connect().await.expect("the platform connects");
+    let statuses = [
+        status_of(&channel, LIVENESS_SERVICE).await,
+        status_of(&channel, READINESS_SERVICE).await,
+        status_of(&channel, "").await,
+    ];
+    let asked = GetRuntimeReadinessRequest {};
+    let mut admin = ReadinessAdminServiceClient::new(channel);
+    let readiness = admin.get_runtime_readiness(asked).await.expect("answered");
+    let conditions = readiness.into_inner().conditions().collect();
+    Health {
+        statuses,
+        conditions,
+    }
+}
+
+/// `service`'s status, as a health check answers it.
+async fn status_of(channel: &Channel, service: &str) -> ServingStatus {
+    let service = service.to_string();
+    let mut client = HealthClient::new(channel.clone());
+    let answered = client.check(HealthCheckRequest { service }).await;
+    answered.expect("answered").into_inner().status()
+}

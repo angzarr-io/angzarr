@@ -94,6 +94,8 @@ pub(crate) struct Script {
     pub(crate) translation: Option<Translation>,
     /// Every handled source failing so.
     pub(crate) fails: Option<CodedError>,
+    /// How it fails its first tries, each once, the last of these first.
+    pub(crate) fails_first: Vec<CodedError>,
     /// The events, by stream and bare type name, it fails on with its bug.
     pub(crate) fails_on: Vec<(angzarr_embedded::v1::Cover, String)>,
     /// The bare names of what it lists in its sends, when a scenario names
@@ -178,6 +180,9 @@ impl Script {
         self.sources.push(source.clone());
         if let Some(fails) = &self.fails {
             return Err(fails.clone());
+        }
+        if let Some(first) = self.fails_first.pop() {
+            return Err(first);
         }
         if let Some(failure) = own_failure(self, source) {
             return Err(failure);

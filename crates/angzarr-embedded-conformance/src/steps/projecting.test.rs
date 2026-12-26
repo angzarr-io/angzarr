@@ -1,6 +1,7 @@
 //! A projector the scenario's kernel runs beside a call.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
@@ -9,6 +10,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, Cover, ProjectorDescriptor};
 
+use crate::tests::clock::ManualClock;
 use crate::tests::policy::internal;
 use crate::tests::world::Coordinator;
 
@@ -30,6 +32,45 @@ pub(crate) struct Projecting {
     pub(crate) stuck: Arc<Mutex<Vec<(Cover, CodedError)>>>,
     /// The type of event it breaks on, on whatever stream, and how.
     pub(crate) broken: Arc<Mutex<Option<(String, Broken)>>>,
+    /// The streams whose events it takes time over, or every other one's
+    /// (none), the first that fits.
+    pub(crate) paces: Arc<Mutex<Paces>>,
+}
+
+/// A projector's pace on a stream, or on every other one (none).
+pub(crate) type Paces = Vec<(Option<Cover>, Pace)>;
+
+/// How long a projector is about each event of a stream.
+#[derive(Clone)]
+pub(crate) enum Pace {
+    /// So long on the scenario's clock.
+    Takes(Arc<ManualClock>, Duration),
+    /// Until this is opened: for good, where no step does.
+    Until(Arc<tokio::sync::watch::Sender<bool>>),
+}
+
+impl Pace {
+    /// One that hangs until a step opens it.
+    pub(crate) fn hangs() -> Pace {
+        Pace::Until(Arc::new(tokio::sync::watch::channel(false).0))
+    }
+
+    /// One that hung goes on, and hangs no more.
+    pub(crate) fn open(&self) {
+        if let Pace::Until(open) = self {
+            open.send_replace(true);
+        }
+    }
+
+    async fn passes(&self) {
+        match self {
+            Pace::Takes(clock, span) => angzarr_embedded::Time::sleep(&**clock, *span).await,
+            Pace::Until(open) => {
+                let mut opened = open.subscribe();
+                let _open = opened.wait_for(|open| *open).await;
+            }
+        }
+    }
 }
 
 /// How a projector breaks on an event.
@@ -50,6 +91,7 @@ impl Projecting {
             every: Arc::default(),
             stuck: Arc::default(),
             broken: Arc::default(),
+            paces: Arc::default(),
         }
     }
 
@@ -106,6 +148,18 @@ impl Projecting {
 }
 
 impl Projecting {
+    /// It is `pace` about each event of `stream`, or of every other one's.
+    pub(crate) fn paced(&self, stream: Option<Cover>, pace: Pace) {
+        self.paces.lock().unwrap().push((stream, pace));
+    }
+
+    /// Its pace on `stream`, if it takes any time over it.
+    fn pace(&self, stream: &Cover) -> Option<Pace> {
+        (self.paces.lock().unwrap().iter())
+            .find(|(of, _)| of.as_ref().is_none_or(|of| of == stream))
+            .map(|(_, pace)| pace.clone())
+    }
+
     /// It fails on every event of `stream` with `why`, and on none with none.
     pub(crate) fn sticks_on(&self, stream: &Cover, why: Option<CodedError>) {
         let mut stuck = self.stuck.lock().unwrap();
@@ -134,6 +188,9 @@ impl ProjectorService for Projecting {
             let events = event_names(&book).into_iter();
             let events: Vec<_> = events.map(|event| (stream.clone(), event)).collect();
             self.handed.lock().unwrap().extend(events.clone());
+            if let Some(pace) = self.pace(&stream) {
+                pace.passes().await;
+            }
             if let Some(failure) = self.failure(&book) {
                 return Err(failure);
             }

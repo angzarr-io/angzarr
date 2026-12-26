@@ -143,31 +143,29 @@ const UNBOUND_COMPONENT_TASKS: Tag = Tag {
 /// the App's (`App::runtime_conditions`, set by its start, its shutdown and
 /// its calls' store outcomes) and the statuses angzarr-coordinator-grpc's
 /// `Server::runtime` serves from them, each proved by those crates' own
-/// tests (`tests/it/runtime_health.rs`, `runtime_health.test.rs`);
-/// this runner drives the kernel over a store and binds no
-/// App, listener or health service.
+/// tests (`tests/it/runtime_health.rs`, `runtime_health.test.rs`). C-1185
+/// and C-1189 are bound, on an App; no step drives these on one yet.
 const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health",
-    why: "a runtime's health statuses and runtime readiness (decision 14.164) are an App's served by a bound listener, proved by angzarr-coordinator-grpc's and angzarr-embedded-host's own tests; this runner drives the kernel and binds neither",
+    why: "a runtime's health statuses and runtime readiness (decision 14.164) are an App's served by a bound listener, proved by angzarr-coordinator-grpc's and angzarr-embedded-host's own tests; no step here drives it on this runner's App yet",
 };
 
 /// What decision 14.164 asks of an App beyond reporting its conditions
 /// that is built: the test write that finds a refused write's store takes
 /// writes again (C-1188: `Observed::recover`, a task of the App's), which
 /// leaves nothing in the store (angzarr-store-sqlite's
-/// `probe_write.test.rs`) and backs off until work lands (C-1503), no new
-/// delivery while unwritable (C-1190: `EventHandlers`), a stuck
+/// `probe_write.test.rs`) and backs off until work lands (C-1503), a stuck
 /// handler that never drains the runtime (C-1195), and a store damaged alerted and conditioned
 /// by the App's store (`Observed`) and never dead-lettered for, its step
 /// held to be run again (C-1192:
 /// `handle_retries.test.rs`, `served.test.rs`), each proved by
 /// angzarr-embedded's and angzarr-embedded-host's own tests
 /// (`recover.test.rs`, `observed.test.rs`, `app.test.rs`,
-/// `handlers.test.rs`); this runner drives the kernel over a store and
-/// binds no App, meter or alert.
+/// `handlers.test.rs`). C-1190, no new delivery while unwritable, is bound, on
+/// an App; no step drives these on one yet.
 const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_app_runtime_health",
-    why: "decision 14.164's test write after a refused one, delivery pause while unwritable, undrained runtime beside a stuck handler and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
+    why: "decision 14.164's test write after a refused one, undrained runtime beside a stuck handler and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; no step here drives it on this runner's App yet",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -216,11 +214,11 @@ const UNBOUND_RECEIVER: Tag = Tag {
 
 /// Event handlers on their own tasks, fed by one hub: one stream waiting while
 /// the others go on; its start time; and HandleSync through the same entry. An
-/// App runs them so; this runner starts them beside one call and stops them
-/// after it.
+/// App runs them so, and this runner's App too (`hosted.test.rs`); over the
+/// kernel it starts them beside one call and stops them after it.
 const UNBOUND_HANDLERS_ON_TASKS: Tag = Tag {
     name: "unbound_handlers_on_tasks",
-    why: "this runner starts the event handlers beside one call and stops them after it, so no step keeps one running across a wait, a restart or a stop; tested in angzarr-embedded and angzarr-embedded-host",
+    why: "it needs event handlers that keep running across a wait, a restart or a stop, as this runner's App has them; no step drives it there yet; tested in angzarr-embedded and angzarr-embedded-host",
 };
 
 /// A broker as a feed (NATS): an event settled once handled or given up, read
@@ -357,10 +355,10 @@ const NO_REFUSED_WRITE: Tag = Tag {
 };
 
 /// What a platform hands an application, how its parts reach each other, and
-/// what keeps it from starting: an App's, which this runner does not start.
+/// what keeps it from starting: an App's.
 const UNBOUND_APPLICATION: Tag = Tag {
     name: "unbound_application",
-    why: "an App's: what its host hands it, its components on their own tasks and its start; this runner drives the kernel, and no step starts an App",
+    why: "an App's: what its host hands it, the threads its hung calls take and what refuses its start; no step drives it on this runner's App yet",
 };
 
 /// Messages between components of one program, as objects.
@@ -401,6 +399,27 @@ const DIVERGENCE_PUT_BACK_ALONE: Tag = Tag {
     why: "its last line, in the specification pinned here, still has the order's next event handed over by the put-back; C-1159 and ruling 455 have a put-back give the failed event alone, and the later ones come with the stream's next event or a backfill, as the specification's own later revision says",
 };
 
+/// A call is its caller's future: dropped, whatever of it had not ended ends.
+/// angzarr-store-sqlite rolls a write back whose `COMMIT` had not begun.
+const PENDING_BEGUN_WRITE: Tag = Tag {
+    name: "pending_begun_write",
+    why: "not built: nothing completes the write of a call that its caller drops once the store was handed it; unless its COMMIT had begun, the store rolls it back, so nothing is persisted, and the resend is decided anew",
+};
+
+/// No time limit ends a call to an aggregate's business logic (rulings 492
+/// and 494).
+const PENDING_TIME_LIMITS: Tag = Tag {
+    name: "pending_time_limits",
+    why: "not built: no time limit ends a call to an aggregate's business logic in process, so whoever sent the command that hangs waits for as long as it does, and is told nothing",
+};
+
+/// A stream with more to hand goes behind every stream that already waits
+/// (angzarr-bus's `Lanes`), at a stop as before one.
+const DIVERGENCE_LONGEST_WAITING_FIRST: Tag = Tag {
+    name: "divergence_longest_waiting_first",
+    why: "its second event of order-1 is to be handled within the ten seconds of the stop, while events of many other orders wait: the bus gives the freed instance to the stream that has waited longest, so order-1's next event comes after theirs, and is cut off unless they are all handled in that time",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -416,10 +435,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1089#8", UNBOUND),
     // application.feature
     ("C-2100", UNBOUND_APPLICATION),
-    ("C-2101", UNBOUND_APPLICATION),
-    ("C-2102", UNBOUND_APPLICATION),
-    ("C-2103", UNBOUND_APPLICATION),
-    ("C-2104", UNBOUND_APPLICATION),
+    ("C-2103#2", PARKED),
+    ("C-2103#3", PARKED),
+    ("C-2103#4", PARKED),
+    ("C-2103#5", PARKED),
+    ("C-2103#6", PARKED),
+    ("C-2104#3", PENDING_TIME_LIMITS),
+    ("C-2104#4", PARKED),
+    ("C-2104#5", PARKED),
     ("C-2105", UNBOUND_APPLICATION),
     ("C-2106", UNBOUND_APPLICATION),
     ("C-2107", UNBOUND_APPLICATION),
@@ -460,7 +483,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
-    ("C-1125", UNBOUND_COMPONENT_TASKS),
+    ("C-1125#1", UNBOUND_COMPONENT_TASKS),
+    ("C-1125#2", PENDING_BEGUN_WRITE),
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
     ("C-1721", PENDING_MESSAGE_IDS),
@@ -474,7 +498,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1266#1", PENDING_BROKER_FEED),
     ("C-1266#2", PENDING_BROKER_FEED),
     ("C-1266#3", UNBOUND),
-    ("C-1475#1", UNBOUND_HANDLERS_ON_TASKS),
     ("C-1475#2", PENDING_REMOTE_FEED),
     ("C-1475#3", PENDING_BROKER_FEED),
     ("C-1483", PENDING_BROKER_FEED),
@@ -512,7 +535,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2123", UNBOUND),
     ("C-1456", PENDING_REACTOR_STATE),
     ("C-1519", PENDING_REMOTE_FEED),
-    ("C-2251", UNBOUND),
     ("C-1485#1", UNBOUND),
     ("C-1485#2", UNBOUND),
     ("C-1485#3", PARKED),
@@ -564,14 +586,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1726", DIVERGENCE_PUT_BACK_ALONE),
     // policy_refusal.feature
     ("C-0979#3", PENDING_REACTOR_STATE),
-    ("C-2252", UNBOUND),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1811", UNBOUND_STORE_KEEPING),
     ("C-1812", UNBOUND_STORE_KEEPING),
     ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
-    ("C-1276", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
     ("C-1701", PENDING_ENTRIES),
     ("C-2261", NO_CLOUDEVENTS),
@@ -620,14 +640,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0519", UNBOUND),
     ("C-1435#1", STATE_ALWAYS_BYTES),
     // runtime_health.feature
-    ("C-1185", UNBOUND_RUNTIME_HEALTH),
     ("C-1186", UNBOUND_RUNTIME_HEALTH),
     ("C-2294", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
-    ("C-1504", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1541#1", UNBOUND_HANDLERS_ON_TASKS),
+    // At once (#2) it is bound.
+    ("C-1504#1", DIVERGENCE_LONGEST_WAITING_FIRST),
     ("C-1541#2", PARKED),
     ("C-1541#3", PARKED),
     ("C-1548#2", PENDING_END),
@@ -657,9 +676,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2122", UNBOUND),
     // store_failure.feature
     ("C-1187", UNBOUND_RUNTIME_HEALTH),
-    ("C-1189", UNBOUND_RUNTIME_HEALTH),
     ("C-2268", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1190", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1188", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-2269", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1503", UNBOUND_APP_RUNTIME_HEALTH),

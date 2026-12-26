@@ -71,7 +71,7 @@ fn named_policy<'w>(w: &'w Coordinator, name: &str) -> &'w crate::tests::world::
 }
 
 /// The buy-in that is deleted while its hold is refused.
-const BUY_IN: &str = "the-buy-in";
+pub(crate) const BUY_IN: &str = "the-buy-in";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -369,7 +369,7 @@ fn receives_refusal(
 }
 
 /// The bare types of the events `cover` recorded since the first when.
-fn events_of(w: &Coordinator, cover: &Cover) -> Vec<String> {
+pub(crate) fn events_of(w: &Coordinator, cover: &Cover) -> Vec<String> {
     (w.persisted(cover).iter())
         .filter_map(angzarr_embedded::angzarr_router::page_event)
         .map(bare)

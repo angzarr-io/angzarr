@@ -43,6 +43,21 @@ use crate::tests::business::{Business, Process};
 use crate::tests::policy::{Policy, Script, DELETE};
 use crate::tests::upcasting::Sidecar;
 
+/// What `$asked` of the scenario's store answers: its App's file, if it runs
+/// on one, else the kernel's in-memory store.
+macro_rules! stored {
+    ($world:expr, $store:ident => $asked:expr) => {
+        match &$world.hosted {
+            Some(hosted) => hosted.outside(|$store| $asked),
+            None => {
+                let $store = &$world.store;
+                $asked.ready()
+            }
+        }
+        .expect("the store answers")
+    };
+}
+
 /// An aggregate as its descriptor registers it, and the business process
 /// behind it.
 pub(crate) struct Aggregate {
@@ -54,10 +69,15 @@ pub(crate) struct Aggregate {
 
 /// The waits the kernel backs off with, kept, each over at once; every
 /// jitter draw 0.5, so each wait is its backoff, moved neither way.
-#[derive(Default)]
-pub(crate) struct Waits(Mutex<Vec<Duration>>);
+pub(crate) struct Waits(Mutex<Vec<Duration>>, angzarr_embedded::UnixTime);
 
 impl Waits {
+    /// Waits whose clock stands at `now`; at the epoch, where a scenario says
+    /// nothing of the time.
+    pub(crate) fn at(now: angzarr_embedded::UnixTime) -> Waits {
+        Waits(Mutex::default(), now)
+    }
+
     pub(crate) fn waited(&self) -> Vec<Duration> {
         self.0
             .lock()
@@ -83,7 +103,7 @@ impl Time for Waits {
     }
 
     fn now(&self) -> angzarr_embedded::UnixTime {
-        angzarr_embedded::UnixTime::EPOCH
+        self.1
     }
 
     fn steady(&self) -> Duration {
@@ -96,6 +116,11 @@ impl Time for Waits {
 #[world(init = Self::new)]
 pub(crate) struct Coordinator {
     pub(crate) store: MemoryStore,
+    /// What a scenario on an App keeps between its steps. Before the App, so
+    /// dropped before it: what a step holds the App with is let go first.
+    pub(crate) apps: Box<crate::tests::apps::Apps>,
+    /// The App that the scenario runs on in place of the kernel, if it does.
+    pub(crate) hosted: Option<Box<crate::tests::hosted::Hosted>>,
     /// The writes that the last When made, where a Then speaks of them.
     pub(crate) writes: Vec<WriteRecord>,
     /// How the store refuses the next write that holds a snapshot, if it does.
@@ -131,7 +156,7 @@ pub(crate) struct Coordinator {
     /// a host's observer sees it.
     failed: std::sync::Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
     /// The observer telling [`Coordinator::failed`].
-    told: angzarr_embedded::Telling,
+    pub(crate) told: angzarr_embedded::Telling,
     pub(crate) policies: Vec<PolicyDef>,
     /// The order, and its event, that a scenario's handler fails on.
     pub(crate) trigger: Option<(String, String)>,
@@ -514,13 +539,15 @@ impl Coordinator {
         world
     }
 
-    fn empty() -> Coordinator {
+    pub(crate) fn empty() -> Coordinator {
         let failed = std::sync::Arc::<Mutex<Vec<_>>>::default();
         let told = failed.clone();
         let suspended = Arc::<Mutex<Vec<String>>>::default();
         let alerted = suspended.clone();
         Coordinator {
             store: MemoryStore::new(),
+            hosted: None,
+            apps: Default::default(),
             writes: Vec::new(),
             snapshot_refused: None,
             snapshots: Some(SnapshotPolicy::every(NonZeroU64::MIN)),
@@ -528,7 +555,7 @@ impl Coordinator {
             built_here: None,
             retry: OnRetryable::default(),
             suspend_after: None,
-            waits: Arc::new(Waits::default()),
+            waits: Arc::new(Waits::at(angzarr_embedded::UnixTime::EPOCH)),
             pending: Vec::new(),
             handled: Vec::new(),
             baseline: None,
@@ -710,7 +737,7 @@ impl Coordinator {
     /// Events of the types `names` appended to `cover`, at its head, as a
     /// command of the past recorded them.
     pub(crate) fn write(&mut self, cover: &Cover, names: &[&str]) {
-        let head = futures_head(&self.store, cover);
+        let head = self.head(cover);
         let pages: Vec<EventPage> = (head..)
             .zip(names)
             .map(|(sequence, name)| EventPage {
@@ -733,7 +760,7 @@ impl Coordinator {
     /// One event of the type `name` written to `cover` at its head, as a
     /// given's are, recorded with `meta`.
     pub(crate) fn write_recorded(&mut self, cover: &Cover, name: &str, meta: EventMeta) {
-        let head = futures_head(&self.store, cover);
+        let head = self.head(cover);
         let page = EventPage {
             sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::Event(Any {
@@ -747,20 +774,18 @@ impl Coordinator {
 
     /// `pages` appended to `cover` at its head, as a given's are.
     pub(crate) fn append_pages(&mut self, cover: &Cover, pages: &[EventPage]) {
-        let head = futures_head(&self.store, cover);
+        let head = self.head(cover);
         self.append(cover, head, pages);
     }
 
+    /// `cover`'s stream's next sequence, past its tombstones.
+    fn head(&self, cover: &Cover) -> u64 {
+        stored!(self, store => store.head(sref(cover))).next_sequence
+    }
+
     fn append(&mut self, cover: &Cover, head: u64, pages: &[EventPage]) {
-        self.store
-            .write(Write::append(
-                sref(cover).aggregate,
-                sref(cover),
-                head,
-                pages,
-            ))
-            .ready()
-            .expect("the given events are written");
+        let write = Write::append(sref(cover).aggregate, sref(cover), head, pages);
+        stored!(self, store => store.write(write));
     }
 
     /// A snapshot of `cover` at `sequence`, its state's type URL
@@ -780,32 +805,21 @@ impl Coordinator {
             }),
             rules_version: rules_version.to_string(),
         };
-        let head = self.store.head(sref(cover)).ready().expect("the head");
-        let mut write = Write::append("given", sref(cover), head.next_sequence, &[]);
+        let mut write = Write::append("given", sref(cover), self.head(cover), &[]);
         if let Some(append) = write.events.as_mut() {
             append.snapshot = Some(&snapshot);
         }
-        self.store
-            .write(write)
-            .ready()
-            .expect("the given snapshot is written");
+        stored!(self, store => store.write(write));
     }
 
     /// `cover`'s pages as stored.
     pub(crate) fn pages(&self, cover: &Cover) -> Vec<EventPage> {
-        self.store
-            .read(sref(cover), 0, None)
-            .ready()
-            .expect("the in-memory store reads")
-            .pages
+        stored!(self, store => store.read(sref(cover), 0, None)).pages
     }
 
     /// The stored snapshot of `cover`.
     pub(crate) fn stored_snapshot(&self, cover: &Cover) -> Option<Snapshot> {
-        self.store
-            .read_snapshot(sref(cover))
-            .ready()
-            .expect("the in-memory store reads")
+        stored!(self, store => store.read_snapshot(sref(cover)))
     }
 
     /// The policy `name`'s position on `cover`: the next sequence it has
@@ -815,18 +829,12 @@ impl Coordinator {
             handler: name,
             stream: sref(cover),
         };
-        self.store
-            .position(key)
-            .ready()
-            .expect("the in-memory store reads")
+        stored!(self, store => store.position(key))
     }
 
     /// Every stream of `aggregate` the store holds.
     pub(crate) fn store_covers(&self, aggregate: &str) -> Vec<Cover> {
-        self.store
-            .covers(aggregate)
-            .ready()
-            .expect("the in-memory store lists its streams")
+        stored!(self, store => store.covers(aggregate))
     }
 
     /// The pages appended to `cover` since the first when, except the
@@ -922,7 +930,13 @@ impl Coordinator {
         if self.caught.inline || self.configured.registered {
             self.register_projectors(&mut registry);
         }
+        if let Some(reached) = &self.apps.reached {
+            reached.register(&mut registry);
+        }
         self.reactors.register(&mut registry);
+        if let Some(projector) = &self.apps.own_database {
+            projector.register(&mut registry);
+        }
         for def in &self.policies {
             let (descriptor, policy) = self.policy_parts(&def.name);
             let registered = match def.reactor {
@@ -1059,12 +1073,7 @@ impl Coordinator {
         let covers: Vec<Cover> = self
             .aggregates
             .keys()
-            .flat_map(|aggregate| {
-                self.store
-                    .covers(aggregate)
-                    .ready()
-                    .expect("the in-memory store lists its streams")
-            })
+            .flat_map(|aggregate| self.store_covers(aggregate))
             .collect();
         let baseline = covers
             .iter()
@@ -1079,6 +1088,9 @@ impl Coordinator {
     /// `input`, handled (a command) or recorded (a fact) by the kernel as
     /// its caller sends it, and kept with its answer.
     pub(crate) async fn handle(&mut self, input: impl Into<Input>) {
+        if self.hosted.is_some() {
+            return self.sent_to_app(input.into());
+        }
         let store = FaultyStore::new(self.store.clone());
         if let Some(refused) = self.snapshot_refused.take() {
             store.fail_snapshot_write_with(1, refused);
@@ -1245,6 +1257,12 @@ impl Coordinator {
             .map(|def| def.name.clone())
             .chain(self.projecting.iter().map(|p| p.name.clone()))
             .collect();
+        if self.hosted.is_some() {
+            let running = self.started();
+            return (names.iter())
+                .flat_map(|name| running.caught_up(name))
+                .collect();
+        }
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
         let mut caught = Vec::new();
@@ -1296,8 +1314,7 @@ impl Coordinator {
 
     /// Every dead letter the store holds.
     pub(crate) fn letters(&self) -> Vec<Letter> {
-        let letters = self.store.letters(None, None, None, usize::MAX).ready();
-        letters.expect("the in-memory store reads")
+        stored!(self, store => store.letters(None, None, None, usize::MAX))
     }
 
     /// The reasons alerted on: an event given up or held for a while, as the
@@ -1343,12 +1360,4 @@ pub(crate) fn cause_of(
         Some(Causation::Request(cause)) => (cause.request_id.clone(), None),
         None => (None, None),
     }
-}
-
-/// `cover`'s stream's next sequence, past its tombstones.
-fn futures_head(store: &impl angzarr_embedded::EventStore, cover: &Cover) -> u64 {
-    angzarr_embedded::EventStore::head(store, sref(cover))
-        .ready()
-        .expect("the in-memory store")
-        .next_sequence
 }

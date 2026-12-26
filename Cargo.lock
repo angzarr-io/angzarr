@@ -307,11 +307,17 @@ dependencies = [
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
  "angzarr-scenario-tags",
+ "angzarr-store-sqlite",
  "cucumber",
  "file-system",
+ "hyper-util",
  "os",
+ "sqlx",
+ "test-dir",
  "tokio",
  "tonic",
+ "tonic-health",
+ "tower",
 ]
 
 [[package]]
