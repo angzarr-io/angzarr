@@ -40,6 +40,8 @@ angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distr
 # under a TestDir, deleting as this runner's kernel does (`purge`).
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
 test-dir.workspace = true
+# An import that is refused (C-1816).
+angzarr-store-transfer = { path = "../angzarr-store-transfer" }
 # Another writer of that file, holding its write lock (C-1189): a connection
 # of its own, which angzarr-store-sqlite gives no way to leave mid-write. At
 # that store's version and features.

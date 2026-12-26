@@ -685,7 +685,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1210", UNBOUND),
     ("C-1814", UNBOUND_STORE_KEEPING),
     ("C-2267", UNBOUND_STORE_KEEPING),
-    ("C-1816", PENDING_STORE_REASONS),
     // subscriptions.feature
     ("C-1516", UNBOUND_SUBSCRIPTION),
     ("C-0956", UNBOUND_SUBSCRIPTION),

@@ -175,7 +175,7 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
         ),
         (
             StoreError::MigrationsPending { pending: 2 },
-            code!("store-migrations-pending"),
+            "ANGZARR_REASON_STORE_UPDATE_NEEDED",
             Invalid,
         ),
         (
@@ -260,7 +260,7 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
         ),
         (
             StoreError::ImportTargetNotEmpty,
-            code!("store-import-target-not-empty"),
+            "ANGZARR_REASON_IMPORT_REFUSED",
             Invalid,
         ),
         (
@@ -689,9 +689,10 @@ fn a_failure_to_answer_names_its_class_and_each_other_class_has_its_own_args() {
         StoreError::Lost { cause: io() }.args(),
         vec![("cause", Arg::Cause(io()))]
     );
+    assert_eq!(StoreError::MigrationsPending { pending: 3 }.args(), vec![]);
     assert_eq!(
-        StoreError::MigrationsPending { pending: 3 }.args(),
-        vec![("pending", Arg::Uint(3))]
+        StoreError::ImportTargetNotEmpty.args(),
+        vec![("check", Arg::Str("store-not-empty".to_string()))]
     );
     assert_eq!(
         StoreError::BackupUncreatable {

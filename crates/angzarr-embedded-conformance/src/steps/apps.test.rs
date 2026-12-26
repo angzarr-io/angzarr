@@ -20,6 +20,8 @@ use crate::tests::world::Coordinator;
 /// What a scenario on an App keeps between its steps.
 #[derive(Default)]
 pub(crate) struct Apps {
+    /// An import, where the scenario is of one.
+    pub(crate) transfer: crate::tests::store_transfer::Transfer,
     /// The projector with a database of its own, if it has one.
     pub(crate) own_database: Option<crate::tests::own_database::OwnDatabase>,
     /// The call whose write has begun.

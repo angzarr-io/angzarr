@@ -76,9 +76,9 @@ fn failure_rows() -> Vec<Row> {
         ),
         row(
             StoreError::MigrationsPending { pending: 2 },
-            "angzarr-ports-store-migrations-pending",
+            "ANGZARR_REASON_STORE_UPDATE_NEEDED",
             Code::FailedPrecondition,
-            [("pending", "2")],
+            [],
         ),
         row(
             StoreError::BackupUncreatable {
@@ -218,9 +218,9 @@ fn import_rows() -> Vec<Row> {
     vec![
         row(
             StoreError::ImportTargetNotEmpty,
-            "angzarr-ports-store-import-target-not-empty",
+            "ANGZARR_REASON_IMPORT_REFUSED",
             Code::FailedPrecondition,
-            [],
+            [("check", "store-not-empty")],
         ),
         row(
             StoreError::import_duplicate_row(cover(), "position", "h"),
