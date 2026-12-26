@@ -42,6 +42,14 @@
 //! - **none saved twice**: a step's write lands only over the position as it was
 //!   read, so one that another copy or a person overtook changes nothing.
 //!
+//! The limit, 1 MiB for each handler, counts bytes as they are written. An event
+//! made in this process, or decoded by one of its handlers, has its object in
+//! memory besides, one for all the handlers, and it is not counted. Mostly the
+//! object is a few times its bytes. It has no such bound: a nested message with
+//! nothing set is written as two bytes and is a whole struct in memory, 24 bytes
+//! for each string or list in it. Events that are lists of empty messages with
+//! ten strings each fill the limit with about 120 MiB of objects.
+//!
 //! A tombstone takes the events that wait before it. A stream deleted while a
 //! turn of it begins, before the hub was told, may have such an event given once
 //! more, as it may where the delete lands a moment after a read. No letter of it
