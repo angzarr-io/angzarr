@@ -18,7 +18,7 @@ use angzarr_embedded::v1::{
     DeliveryOutcome, EventBook, EventDescriptor, EventPage, FactDescriptor, FactOrigin, FactPage,
     ProjectorDescriptor, ReferenceBook, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Registry};
+use angzarr_embedded::{Any, Misconfigured, Registry};
 use angzarr_embedded_host::{App, TokioSpawn};
 
 use super::{failed, ServedApp};
@@ -182,15 +182,25 @@ pub(crate) fn table_registry() -> Registry {
 /// all, registered.
 pub(crate) fn tables(aggregates: &[&str]) -> Registry {
     let mut registry = Registry::new();
-    for aggregate in aggregates {
-        registry
-            .command_handler(aggregate, Table, descriptor_of(aggregate))
-            .expect("registers");
+    let own: Vec<_> = aggregates.iter().map(|named| (*named, *named)).collect();
+    register(&mut registry, &own).expect("registers");
+    registry
+}
+
+/// `owners`, each a component and the aggregate it owns, a table of its own, and
+/// their projector of them all, registered in `registry`.
+pub(crate) fn register(
+    registry: &mut Registry,
+    owners: &[(&str, &str)],
+) -> Result<(), Misconfigured> {
+    for (component, aggregate) in owners {
+        let mut owner = descriptor_of(aggregate);
+        owner.name = component.to_string();
+        registry.command_handler(aggregate, Table, owner)?;
     }
-    registry
-        .described_projector(summary_descriptor(aggregates), Summary)
-        .expect("registers");
-    registry
+    let aggregates: Vec<_> = owners.iter().map(|(_, aggregate)| *aggregate).collect();
+    registry.described_projector(summary_descriptor(&aggregates), Summary)?;
+    Ok(())
 }
 
 /// The table on `store`, exposed to loopback, with its projector.

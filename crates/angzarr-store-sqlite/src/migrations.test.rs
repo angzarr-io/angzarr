@@ -827,6 +827,8 @@ async fn a_refused_store_and_its_directory_stay_as_they_were() {
         (12, "DROP TRIGGER events_wire_newest", unrecognised),
         (current, "DROP TRIGGER events_wire_newest", unrecognised),
         (current, "UPDATE wire_stamp SET newest = 2", newer),
+        (12, "DELETE FROM wire_stamp", unrecognised),
+        (current, "DELETE FROM wire_stamp", unrecognised),
     ] {
         for journal in ["PRAGMA journal_mode = WAL", "PRAGMA journal_mode = DELETE"] {
             let path = database();
@@ -843,15 +845,51 @@ async fn a_refused_store_and_its_directory_stay_as_they_were() {
             assert!(before == directory_of(&path), "{unfit}, {journal}, {level}");
             let read = crate::test_database::open_existing(&path).await.map(drop);
             assert_eq!(read, refused, "{unfit}, {journal}, from {level}");
-            // SQLite keeps an empty log beside a file in WAL that a connection
-            // which may not write it was the last to close.
-            let mut after = directory_of(&path);
-            after.retain(|name, _| !name.ends_with("-shm"));
-            after.retain(|name, log| !(name.ends_with("-wal") && log.is_empty()));
+            let after = read_of(&path);
             assert_eq!(names(&before), names(&after), "{unfit}, read");
             assert!(before == after, "{unfit}, {journal}, {level}, read");
         }
     }
+}
+
+/// Why (STORE-OPEN-002, C-1194): a backup that its host wants and that cannot be
+/// made refuses the store as any fault does. Moved to another journal first, a
+/// file could be opened no more where that journal cannot be held.
+#[tokio::test]
+async fn a_store_that_cannot_be_backed_up_stays_as_it_was() {
+    use crate::connect::{to_read, to_write, Backup, Settings};
+    use crate::test_database::{real, settings};
+    use sqlx::Connection;
+    for journal in ["PRAGMA journal_mode = WAL", "PRAGMA journal_mode = DELETE"] {
+        let path = database();
+        let mut conn = shipped_to(&path, 12).await;
+        sqlx::query(journal).execute(&mut conn).await.unwrap();
+        conn.close().await.unwrap();
+        let before = directory_of(&path);
+        let settings = Settings {
+            backups: Backup::Into(path.with_file_name("missing")),
+            ..settings()
+        };
+        let written = to_write(&path, &settings).await.map(drop);
+        let code = written.as_ref().map_err(angzarr_ports::StoreError::code);
+        assert_eq!(code, Err("angzarr-ports-store-backup-uncreatable"));
+        assert_eq!(names(&before), names(&directory_of(&path)), "{journal}");
+        assert!(before == directory_of(&path), "{journal}");
+        let read = to_read(&real(), &path, &settings).await.map(drop);
+        let code = read.as_ref().map_err(angzarr_ports::StoreError::code);
+        assert_eq!(code, Err("angzarr-ports-store-backup-uncreatable"));
+        assert!(before == read_of(&path), "{journal}, read");
+    }
+}
+
+/// [`directory_of`] a store opened to read: without the empty log that SQLite
+/// keeps beside a file in WAL that a connection which may not write it was the
+/// last to close.
+fn read_of(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut after = directory_of(path);
+    after.retain(|name, _| !name.ends_with("-shm"));
+    after.retain(|name, log| !(name.ends_with("-wal") && log.is_empty()));
+    after
 }
 
 /// The names in a directory's `files`.
