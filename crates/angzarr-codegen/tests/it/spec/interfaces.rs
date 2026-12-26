@@ -482,7 +482,7 @@ fn client_answer(w: &mut Generator, message: String, refusals: String) {
     });
     let answer = answer.expect("the answer's type");
     let refused = format!(",{message}Refuses,>");
-    let accepted = "::angzarr_embedded::Answer<::angzarr_embedded::Done<";
+    let accepted = "::angzarr_embedded::Answer<::angzarr_embedded::Accepted<";
     assert!(
         answer.starts_with(accepted) && answer.ends_with(&refused),
         "{answer}"

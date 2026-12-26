@@ -12,7 +12,7 @@ use quote::{format_ident, quote};
 
 use crate::common::{emits_name, message_name, root_type_name};
 use crate::model::{Component, Input, Root};
-use crate::rust::{ident, prost_field, root};
+use crate::rust::{Member, ident, prost_field, root};
 
 /// Every input's emits enum, the aggregate's root type and each input's
 /// sending impls.
@@ -33,6 +33,22 @@ pub(crate) fn shared_fact(fact: &prost_reflect::MessageDescriptor) -> TokenStrea
     let ty = ident(fact.name());
     let root = root();
     quote!(impl #root::markup::SharedFact for #ty {})
+}
+
+/// Each event that an input of `component` may record, an arm beside `Each` and, for
+/// a command, `Then`.
+pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
+    component.inputs.iter().flat_map(|input| {
+        input.emits.iter().map(|event| Member {
+            declared: event.full_name().to_string(),
+            name: message_name(event),
+            item: emits_name(component, input),
+            own: match input.fact {
+                true => &["Each"],
+                false => &["Each", "Then"],
+            },
+        })
+    })
 }
 
 /// What `input`'s decision returns: one variant per event its `emits`

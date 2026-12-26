@@ -14,7 +14,7 @@ use angzarr_embedded::angzarr_ports::faulty::{At, Fault};
 use angzarr_embedded::log;
 use angzarr_embedded::markup::AggregateRoot as _;
 use angzarr_embedded::v1::{fact_page, Cover, Uuid};
-use angzarr_embedded::{Done, Input, KernelError, Time as _, Timestamp};
+use angzarr_embedded::{Accepted, Input, KernelError, Time as _, Timestamp};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::subscribe_request::Target;
 use angzarr_proto_transport_distributed::v1::AggregateFrom;
@@ -788,7 +788,7 @@ fn speaks_of(w: &mut Coordinator, target: &Cover, alarm: &str) {
 /// many events the scheduler recorded.
 fn asks<F>(w: &mut Coordinator, call: impl FnOnce(SchedulerAggregateClient, Uuid) -> F) -> usize
 where
-    F: std::future::Future<Output = Result<Done<SchedulerAggregateEvent>, KernelError>>,
+    F: std::future::Future<Output = Result<Accepted<SchedulerAggregateEvent>, KernelError>>,
 {
     w.apps.alarms.sent += 1;
     let mut id = [0x5c; 16];

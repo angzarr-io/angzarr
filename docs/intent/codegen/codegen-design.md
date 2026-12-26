@@ -125,9 +125,17 @@ cannot be marked so: its caller gives the id. A sensitive field cannot be a part
 the hash. Changing the marks of a released type is a break: a copy sent before and one sent after would count as two.
 
 **The typed client** gives a caller one function for each command and fact. Where no field of the message is marked as its stream's, the caller names the root. He gives the id and a time
-limit, and may state a sequence for a command. In a language without named arguments, such as Rust, the function gives a
+limit. In a language without named arguments, such as Rust, the function gives a
 builder: one step for each field, then the sending. A field that is missing is an error that names it, and nothing is
 sent.
+
+**The message and its sending are two objects.** The builder holds the message's fields alone. What a caller says about
+the sending is in a second one, the same for every message: the id and the time limit, and, if he wants them, a
+sequence for a command, a correlation and the handlers to wait for. Where the id and the limit are all, he gives them
+directly.
+
+**A name that the generated code has itself** is refused, with an error that names the author's field, message or event:
+nothing is renamed silently.
 
 **We prefer builders where a language has no named arguments.** Every value then stands beside its name, so two of the
 same type cannot be swapped unseen, and a message's fields may be reordered. A language with named arguments, such as
@@ -137,6 +145,9 @@ them, in the form that is usual there.
 **The answer.** A command's answer is accepted, with its events, or refused, with one of the
 refusals declared for it. A caller may name handlers of any kind to wait for, and is given what each answered, or its
 error.
+
+An accepted answer can come without its events, where they are too large for what carries it. Asking for them is then an
+error that says so, and never an empty list, which means that nothing was recorded.
 
 **Sensitive values** *(planned)*. In the generated code a marked field is a `Sealed`, whose shape is Sealing's. One is made only
 from the value and its subject's id together, and the id has a type of its own. So logic or a caller that names no
@@ -232,6 +243,7 @@ or the start, says is missing.
 | Generated wiring for each component | A router library in each language | Nothing written by hand drifts between languages. The cost: more generated lines. |
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
 | A sensitive field keeps its own type, and is marked *(planned)* | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
+| A clashing name is refused | An underscore after it | The author sees his own names everywhere. The cost: he renames a field that another language would have allowed. |
 | A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |

@@ -19,14 +19,14 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_c
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     Accepted, AcceptedSync, CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
-use angzarr_embedded::markup::{AggregateRoot as _, type_url_of};
+use angzarr_embedded::markup::{AggregateRoot as _, decode_message, type_url_of};
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::diagnostic_arg::Value;
 use angzarr_embedded::v1::handler_result::Outcome;
-use angzarr_embedded::v1::{CommandBook, Cover, DeliveryOutcome, HandlerResult, ReferenceBook, Uuid};
+use angzarr_embedded::v1::{command_page, Sequence, CommandBook, Cover, DeliveryOutcome, HandlerResult, ReferenceBook, Uuid};
 use angzarr_embedded::{
     CodedError, CommandHandlerCoordinatorService, Deadline,
-    KernelError, Recovery, Registry, Remote, Time, UnixTime,
+    KernelError, Recovery, Registry, Remote, SendOptions, Time, UnixTime,
 };
 use angzarr_embedded_host::{App, Exposure, Reach, RemoteCoordinator, TokioSpawn, TokioTime};
 use angzarr_proto::v1::AngzarrReason::HandlerUnavailable;
@@ -351,14 +351,14 @@ async fn a_command_is_accepted_once_or_refused_by_type() {
         let wallet = program.opened(id(1)).await;
         for delivery in [DeliveryOutcome::Applied, DeliveryOutcome::Duplicate] {
             let hold = wallet.hold().wallet(id(1)).cents(30);
-            let HoldAnswer::Accepted(done) = hold.send(id(2), LIMIT).await.unwrap() else {
+            let HoldAnswer::Accepted(accepted) = hold.send(id(2), LIMIT).await.unwrap() else {
                 panic!("it has 100")
             };
             assert_eq!(
-                done.events().unwrap(),
+                accepted.events().unwrap(),
                 [WalletEvent::Held(Held { cents: 30 })]
             );
-            assert_eq!(done.delivery(), delivery);
+            assert_eq!(accepted.delivery(), delivery);
         }
         let hold = wallet.hold().wallet(id(1)).cents(80);
         match hold.send(id(3), LIMIT).await.unwrap() {
@@ -386,12 +386,12 @@ async fn a_fact_is_recorded_once() {
         let wallet = program.wallet();
         for delivery in [DeliveryOutcome::Applied, DeliveryOutcome::Duplicate] {
             let gift = wallet.gift(WalletRoot::of(id(1))).cents(5);
-            let done = gift.send("gift-1", LIMIT).await.unwrap();
+            let accepted = gift.send("gift-1", LIMIT).await.unwrap();
             assert!(matches!(
-                &done.events().unwrap()[..],
+                &accepted.events().unwrap()[..],
                 [WalletEvent::Deposited(Deposited { cents: 5, .. })]
             ));
-            assert_eq!(done.delivery(), delivery);
+            assert_eq!(accepted.delivery(), delivery);
         }
         let market = program.market();
         let sale = |till: u32, cents| {
@@ -403,12 +403,12 @@ async fn a_fact_is_recorded_once() {
             (7, 6, DeliveryOutcome::Duplicate, 5),
             (8, 6, DeliveryOutcome::Applied, 6),
         ] {
-            let done = sale(till, cents).await.unwrap();
+            let accepted = sale(till, cents).await.unwrap();
             assert_eq!(
-                done.events().unwrap(),
+                accepted.events().unwrap(),
                 [MarketEvent::SaleRecorded(SaleRecorded { cents: recorded })]
             );
-            assert_eq!(done.delivery(), delivery);
+            assert_eq!(accepted.delivery(), delivery);
         }
     })
     .await;
@@ -422,7 +422,8 @@ async fn a_sequence_gone_by_is_answered_as_the_command_declares() {
     of_both(async |program: Program| {
         let wallet = program.opened(id(1)).await;
         let hold = || wallet.hold().wallet(id(1)).cents(1);
-        let stale = hold().expected_sequence(1).send(id(2), LIMIT).await;
+        let on = |n, head| SendOptions::new(id(n), LIMIT).expected_sequence(head);
+        let stale = hold().send_with(on(2, 1)).await;
         let (key, _) = told(&stale.unwrap_err());
         assert_eq!(key, "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH");
         assert!(
@@ -436,7 +437,7 @@ async fn a_sequence_gone_by_is_answered_as_the_command_declares() {
 
         let note = || wallet.note(WalletRoot::of(id(1)));
         for (n, head) in [(4, 3), (5, 3)] {
-            let noted = note().expected_sequence(head).send(id(n), LIMIT).await;
+            let noted = note().send_with(on(n, head)).await;
             assert!(noted.unwrap().accepted().is_some(), "notes commute");
         }
     })
@@ -450,11 +451,16 @@ async fn the_handlers_named_are_waited_for() {
     of_both(async |program: Program| {
         let wallet = program.opened(id(1)).await;
         let gift = || wallet.gift(WalletRoot::of(id(1))).cents(5);
-        let gifted = gift().wait_for(["projector-balances"]).send("one", LIMIT);
-        let gifted = gifted.await.unwrap();
+        let waiting = SendOptions::new("one", LIMIT).wait_for(["projector-balances"]);
+        let gifted = gift().send_with(waiting).await.unwrap();
         let hold = wallet.hold().wallet(id(1)).cents(5);
-        let held = hold.wait_for(["projector-balances"]).send(id(2), LIMIT);
-        let held = held.await.unwrap().accepted().expect("it has 105");
+        let waiting = SendOptions::new(id(2), LIMIT).wait_for(["projector-balances"]);
+        let held = hold
+            .send_with(waiting)
+            .await
+            .unwrap()
+            .accepted()
+            .expect("it has 105");
         for results in [gifted.results(), held.results()] {
             let [result] = results else {
                 panic!("one was named: {results:?}")
@@ -462,8 +468,9 @@ async fn the_handlers_named_are_waited_for() {
             assert_eq!(result.handler, "projector-balances");
             assert!(!matches!(result.outcome, None | Some(Outcome::Failed(_))));
         }
-        let nobody = gift().wait_for(["projector-of-none"]).send("two", LIMIT);
-        let (key, args) = told(&nobody.await.unwrap_err());
+        let nobody = SendOptions::new("two", LIMIT).wait_for(["projector-of-none"]);
+        let nobody = gift().send_with(nobody).await;
+        let (key, args) = told(&nobody.unwrap_err());
         assert_eq!(key, "ANGZARR_REASON_SYNC_HANDLER_NOT_SUBSCRIBED");
         assert!(
             args.iter().any(|(_, value)| value == "projector-of-none"),
@@ -482,8 +489,8 @@ async fn a_handler_that_fails_is_told_of_beside_what_was_recorded() {
         program.port.fail.store(true, Ordering::SeqCst);
         let wallet = program.opened(id(1)).await;
         let gift = wallet.gift(WalletRoot::of(id(1))).cents(5);
-        let gifted = gift.wait_for(["projector-balances"]).send("one", LIMIT);
-        let gifted = gifted.await.expect("recorded");
+        let waiting = SendOptions::new("one", LIMIT).wait_for(["projector-balances"]);
+        let gifted = gift.send_with(waiting).await.expect("recorded");
         let deposited = gifted.events().unwrap();
         assert!(matches!(
             &deposited[..],
@@ -491,8 +498,13 @@ async fn a_handler_that_fails_is_told_of_beside_what_was_recorded() {
         ));
 
         let hold = wallet.hold().wallet(id(1)).cents(5);
-        let held = hold.wait_for(["projector-balances"]).send(id(2), LIMIT);
-        let held = held.await.expect("recorded").accepted().expect("accepted");
+        let waiting = SendOptions::new(id(2), LIMIT).wait_for(["projector-balances"]);
+        let held = hold
+            .send_with(waiting)
+            .await
+            .expect("recorded")
+            .accepted()
+            .expect("accepted");
         assert_eq!(
             held.events().unwrap(),
             [WalletEvent::Held(Held { cents: 5 })]
@@ -521,7 +533,7 @@ async fn a_handler_that_fails_is_told_of_beside_what_was_recorded() {
 async fn a_field_that_must_be_there_is_named_and_nothing_is_sent() {
     of_both(async |program: Program| {
         let market = program.market();
-        let short = market.restock(MarketRoot::of(id(1))).call("a").send_(true);
+        let short = market.restock(MarketRoot::of(id(1))).call("a");
         let missing = short.send(id(1), LIMIT).await.unwrap_err();
         let (key, args) = told(&missing);
         assert_eq!(key, "angzarr-embedded-wire-missing");
@@ -536,24 +548,104 @@ async fn a_field_that_must_be_there_is_named_and_nothing_is_sent() {
         assert_eq!(missing.recovery(), Recovery::Business);
         assert_eq!(program.calls.asked(), 0);
 
-        let restock = market.restock(MarketRoot::of(id(1))).call("a").send_(true);
-        let restock = restock
-            .expected_sequence_(1)
-            .correlation_id_("c")
-            .wait_for_(2);
-        let done = restock
-            .note("n".to_string())
-            .send(id(1), LIMIT)
-            .await
-            .unwrap();
+        let restock = market.restock(MarketRoot::of(id(1))).call("a");
+        let restock = restock.expected_sequence(1).correlation_id("c").wait_for(2);
+        let accepted = restock.note("n".to_string()).send(id(1), LIMIT).await;
         let restocked = Restocked {
             call: "a".to_string(),
             note: Some("n".to_string()),
             ..Restocked::default()
         };
-        assert_eq!(done.events().unwrap(), [MarketEvent::Restocked(restocked)]);
+        let restocked = [MarketEvent::Restocked(restocked)];
+        assert_eq!(accepted.unwrap().events().unwrap(), restocked);
     })
     .await;
+}
+
+/// A coordinator that keeps the command it is given, and answers that nothing was
+/// recorded.
+#[derive(Default)]
+struct Keeping(Mutex<Vec<CommandBook>>);
+
+impl CommandHandlerCoordinatorService for Keeping {
+    fn handle<'a>(
+        &'a self,
+        book: &'a CommandBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        self.0.lock().unwrap().push(book.clone());
+        Box::pin(std::future::ready(Ok(CommandResult::default())))
+    }
+
+    fn handle_sync<'a>(
+        &'a self,
+        request: &'a HandleSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandSyncResult, CodedError>> {
+        assert_eq!(request.handlers, ["projector-shelves"]);
+        let book = request.command.clone().expect("a command");
+        self.0.lock().unwrap().push(book);
+        Box::pin(std::future::ready(Ok(CommandSyncResult::default())))
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a ReferenceBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
+        unreachable!("a restocking is a command")
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        _: &'a RecordSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
+        unreachable!("a restocking is a command")
+    }
+}
+
+/// Why (rulings 533, 534): what a message says is its author's, and what is said
+/// about its sending angzarr's. A message with fields of the same names says its
+/// own, sent either way, and neither is ever taken for the other.
+#[tokio::test]
+async fn a_field_is_never_taken_for_what_is_said_about_the_sending() {
+    let keeping = Arc::<Keeping>::default();
+    let market = MarketClient::new(Arc::clone(&keeping));
+    let restock = || {
+        let restock = market.restock(MarketRoot::of(id(1))).call("a");
+        restock.expected_sequence(1).correlation_id("c").wait_for(2)
+    };
+    restock().send(id(1), LIMIT).await.unwrap();
+    let options = SendOptions::new(id(1), LIMIT)
+        .expected_sequence(7)
+        .correlation_id(id(9))
+        .wait_for(["projector-shelves"]);
+    restock().send_with(options).await.unwrap();
+
+    let sent = keeping.0.lock().unwrap().clone();
+    let said = sent.into_iter().map(|book| {
+        let page = book.page.expect("a page");
+        let payload = page.payload.expect("a payload");
+        let message = decode_message::<Restock>(&payload).expect("reads");
+        let message = message.expect("a restocking");
+        let own = (
+            message.expected_sequence,
+            message.correlation_id.clone(),
+            message.wait_for,
+        );
+        assert_eq!(own, (1, "c".to_string(), 2));
+        let Some(command_page::Provenance::Client(client)) = page.provenance else {
+            panic!("a client's")
+        };
+        let expected = client
+            .handling
+            .and_then(|handling| handling.expected_sequence);
+        (expected, page.correlation_id)
+    });
+    let said: Vec<_> = said.collect();
+    let about = (Some(Sequence::at(7)), Some(id(9)));
+    assert_eq!(said, [(None, None), about]);
 }
 
 /// Why (test 11, C-2145): an empty name would put every such message on one
@@ -707,9 +799,9 @@ async fn a_fact_known_by_its_parts_goes_through_an_application_to_another() {
         sale.till(till).cents(cents).send(None, LIMIT)
     };
     for (till, cents, recorded) in [(7, 5, 5), (7, 6, 5), (8, 6, 6)] {
-        let done = sale(till, cents).await.expect("recorded there");
+        let accepted = sale(till, cents).await.expect("recorded there");
         assert_eq!(
-            done.events().unwrap(),
+            accepted.events().unwrap(),
             [MarketEvent::SaleRecorded(SaleRecorded { cents: recorded })]
         );
     }

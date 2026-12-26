@@ -6,6 +6,7 @@
 
 descriptors = the descriptor set does not decode: { $ext_err_txt }
 file-not-in-set = { $file } is not in the descriptor set
+member-taken = { $declared } would generate the name { $name } in { $item }, which has that name itself: rename it
 no-wire-path = no Rust path is given for the prost types of package { $package }
 unparsable-path = the Rust path { $path } given for package { $package } does not parse as a Rust path
 no-domain-path = { $message } holds types of package { $package }, but no Rust path is given for its domain layer

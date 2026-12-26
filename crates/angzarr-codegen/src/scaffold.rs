@@ -32,7 +32,7 @@ use quote::{format_ident, quote};
 use crate::common::{message_name, refusal_choice_name, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, Component, ComponentKind, Input, owner};
-use crate::rust::{ident, prost_type, root};
+use crate::rust::{Member, ident, prost_type, root};
 use crate::{Generated, generate};
 
 /// One file of a scaffold.
@@ -550,6 +550,21 @@ fn aggregate_methods(
         .chain(folds)
         .chain(snapshot_methods(component, paths)?)
         .collect())
+}
+
+/// Each decision of `component`, beside its snapshots where it has them
+/// ([`snapshot_methods`]).
+pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
+    let own: &[&str] = match component.state {
+        Some(_) => &["snapshot", "restore"],
+        None => &[],
+    };
+    component.inputs.iter().map(move |input| Member {
+        declared: input.message.full_name().to_string(),
+        name: method(input.message.name()),
+        item: component.name.clone(),
+        own,
+    })
 }
 
 /// An aggregate's snapshots, over its declared state's domain type (decision
@@ -2196,6 +2211,7 @@ pub fn markup_domain_with(
     for package in packages.values() {
         crate::rust::names_that_compile(package)?;
         crate::rust::one_item_of_each_name(package)?;
+        crate::rust::members_apart(package)?;
     }
     generate(packages, wire, domain, crate::rust::markup_package)
 }

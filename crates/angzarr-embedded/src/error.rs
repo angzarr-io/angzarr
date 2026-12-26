@@ -136,6 +136,12 @@ pub enum KernelError {
         sequence: u64,
         reason: Report,
     },
+    /// A call on `stream` was accepted, and its answer came without the events:
+    /// they were too large for what carried it. What was recorded stands, and is
+    /// read from the stream; the same call again is answered the same way.
+    EventsNotSentBack {
+        stream: Box<Cover>,
+    },
     Replay(ReplayError),
     /// The store's own error, angzarr-ports' (codes `angzarr-ports-*`). On
     /// the wire ([`KernelError::as_coded`]) a store that could not answer
@@ -286,7 +292,8 @@ impl Diagnostic for UpcasterUndescribed {
 /// handler's bug (a status of the bug class: INTERNAL, UNKNOWN,
 /// DATA_LOSS), the router's own error on malformed input, a discontinuous
 /// append, a key of the wrong aggregate, a chain too deep, unknown rules, a log
-/// that does not replay, an event the store cannot read back.
+/// that does not replay, an event the store cannot read back, an answer too large
+/// for what carries it.
 pub use angzarr_ports::Recovery;
 
 /// What a status means for a retry (decisions 14.37, 14.42): the
@@ -384,6 +391,7 @@ impl KernelError {
             KernelError::BeforeSnapshot { .. } => Own(code!("before-snapshot")),
             KernelError::UnregisteredAggregate { .. } => Spec(K::AggregateNotRegistered),
             KernelError::Unreadable { .. } => Own(code!("unreadable")),
+            KernelError::EventsNotSentBack { .. } => Own(code!("events-not-sent-back")),
             KernelError::Malformed(m) => Wrapped(m.code()),
             KernelError::Replay(error) => Wrapped(error.code()),
             KernelError::Store(error) => Wrapped(error.code()),
@@ -416,6 +424,7 @@ impl KernelError {
             | KernelError::BeforeSnapshot { .. }
             | KernelError::UnregisteredAggregate { .. }
             | KernelError::Unreadable { .. }
+            | KernelError::EventsNotSentBack { .. }
             | KernelError::Replay(_) => Recovery::Bug,
         }
     }
@@ -520,6 +529,7 @@ impl KernelError {
             | KernelError::WrongAggregate { stream, .. }
             | KernelError::BeforeSnapshot { stream, .. }
             | KernelError::Unreadable { stream, .. }
+            | KernelError::EventsNotSentBack { stream }
             | KernelError::HandlerUnavailable { stream, .. } => Some(stream),
             KernelError::Malformed(_)
             | KernelError::SyncNoProjectors
@@ -602,7 +612,7 @@ impl KernelError {
                 args.extend(text.map(|text| (args::EXT_ERR_TXT, text.into())));
                 args
             }
-            KernelError::SyncNoProjectors => Vec::new(),
+            KernelError::SyncNoProjectors | KernelError::EventsNotSentBack { .. } => Vec::new(),
             KernelError::SyncProjectorNotSubscribed {
                 aggregate,
                 projector,

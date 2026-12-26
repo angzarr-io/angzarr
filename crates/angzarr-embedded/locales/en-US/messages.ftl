@@ -58,6 +58,7 @@ replay-incomplete-meta = event { $sequence }'s metadata lacks a well-formed { $f
 replay-wrong-aggregate = a { $found } log was given to the { $expected } aggregate's code
 
 unreadable = event { $sequence } of stream { $stream } cannot be replayed: { $reason }
+events-not-sent-back = the call on stream { $stream } was accepted, and its answer came without the events, too large for what carried it: what was recorded stands, so read it from the stream
 
 payload-unknown-type = no decoder for the type { $type_url }
 payload-decode = a payload of type { $type_url } does not decode

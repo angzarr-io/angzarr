@@ -19,6 +19,7 @@ use proc_macro2::{TokenStream, TokenTree};
 /// for a reactor, the service that it implements and what answers it in
 /// angzarr-router.
 const ALLOWED: &[&str] = &[
+    "angzarr_embedded::Accepted",
     "angzarr_embedded::Aggregate",
     "angzarr_embedded::Answer",
     "angzarr_embedded::Any",
@@ -26,7 +27,6 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::CodedError",
     "angzarr_embedded::CommandHandlerCoordinatorService",
     "angzarr_embedded::Deadline",
-    "angzarr_embedded::Done",
     "angzarr_embedded::GeneratedDescriptors::descriptor",
     "angzarr_embedded::KernelError",
     "angzarr_embedded::Misconfigured",
@@ -35,6 +35,8 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::PayloadError",
     "angzarr_embedded::PayloadError::UnknownType",
     "angzarr_embedded::Registry",
+    "angzarr_embedded::SendOptions",
+    "angzarr_embedded::SendOptions::new",
     "angzarr_embedded::State",
     "angzarr_embedded::Timestamp",
     "angzarr_embedded::WireError",
