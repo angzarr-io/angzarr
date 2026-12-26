@@ -43,8 +43,8 @@ fn invalid(error: ReadError) -> Invalid {
 
 /// A read from a sequence answers the pages from it, in order, cut into
 /// books of the limit's size; every book carries the stream's cover and the
-/// head as read (not the last page of the book: a client's resume point is
-/// its own last sequence plus one).
+/// sequence after the last event of the whole answer (not of the book: a
+/// client's resume point is its own last sequence plus one).
 #[test]
 fn events_from_a_sequence_return_pages_in_order_and_chunk_by_size() {
     let handle = player(5);
@@ -63,7 +63,7 @@ fn events_from_a_sequence_return_pages_in_order_and_chunk_by_size() {
         assert_eq!(
             book.next_sequence,
             Some(Sequence::at(5)),
-            "the head as read"
+            "after the last event of the answer"
         );
         assert!(book.snapshot.is_none(), "no snapshots");
     }
@@ -128,30 +128,34 @@ fn an_absent_stream_reads_as_empty_at_zero() {
 }
 
 /// Each selection answers its own pages: a range, a set, as of a sequence,
-/// all; a selection that keeps nothing of a stream that has pages is the
-/// empty book at the head.
+/// all; and its next sequence is the one after the last of them, whatever more
+/// the stream has (C-2121). A selection that keeps nothing of a stream that has
+/// pages is the empty book at the head.
 #[test]
 fn each_selection_answers_its_pages_of_a_stream() {
     let handle = player(6);
     let reads = reads_over(&handle);
-    let read = |select| {
+    let read = |select, next| {
         let books = block_on(reads.events(&query(cover("player", 1), select))).unwrap();
         assert_eq!(books.len(), 1);
-        assert_eq!(books[0].next_sequence, Some(Sequence::at(6)));
+        assert_eq!(books[0].next_sequence, Some(Sequence::at(next)));
         sequences(&books[0])
     };
-    assert_eq!(read(Select::All), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(read(Select::All, 6), [0, 1, 2, 3, 4, 5]);
     assert_eq!(
-        read(Select::Range {
-            from: 1,
-            to: Some(3)
-        }),
+        read(
+            Select::Range {
+                from: 1,
+                to: Some(3)
+            },
+            3
+        ),
         [1, 2]
     );
-    assert_eq!(read(Select::Sequences([4, 1, 77].into())), [1, 4]);
-    assert_eq!(read(Select::AsOfSequence(2)), [0, 1, 2]);
-    assert_eq!(read(Select::AsOfSequence(u64::MAX)), [0, 1, 2, 3, 4, 5]);
-    assert_eq!(read(Select::Sequences([77].into())), Vec::<u64>::new());
+    assert_eq!(read(Select::Sequences([4, 1, 77].into()), 5), [1, 4]);
+    assert_eq!(read(Select::AsOfSequence(2), 3), [0, 1, 2]);
+    assert_eq!(read(Select::AsOfSequence(u64::MAX), 6), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(read(Select::Sequences([77].into()), 6), Vec::<u64>::new());
 }
 
 /// As of a time reads the stream and cuts it at the time, or, with a time
@@ -163,7 +167,7 @@ fn as_of_a_time_is_cut_from_a_read_or_asked_of_the_time_port() {
     let books =
         block_on(reads_over(&handle).events(&query(cover("player", 1), at.clone()))).unwrap();
     assert_eq!(sequences(&books[0]), [0, 1, 2]);
-    assert_eq!(books[0].next_sequence, Some(Sequence::at(6)));
+    assert_eq!(books[0].next_sequence, Some(Sequence::at(3)));
     assert_eq!(handle.calls(), 1);
 
     let clock = Arc::new(Clock {
@@ -178,14 +182,14 @@ fn as_of_a_time_is_cut_from_a_read_or_asked_of_the_time_port() {
     )
     .unwrap();
     assert_eq!(sequences(&books[0]), [0, 1, 2]);
-    assert_eq!(books[0].next_sequence, Some(Sequence::at(6)));
+    assert_eq!(books[0].next_sequence, Some(Sequence::at(3)));
     assert_eq!(clock.asked.load(Ordering::SeqCst), 1);
     assert_eq!(handle.calls(), before, "the port answered, no stream read");
 }
 
 /// One read of the store per request: a page another process appends while
 /// the books are being cut is in none of them, and every book names the
-/// same head, the one read. The write lands right after the read answers.
+/// same next sequence, that of the read. The write lands right after the read answers.
 #[test]
 fn a_write_during_the_read_does_not_tear_the_books() {
     let handle = player(3);

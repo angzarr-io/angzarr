@@ -70,9 +70,11 @@ impl<S: ReadPorts> Reads<S> {
         &self.store
     }
 
-    /// GetEvents: the books `query` selects, each within the limits: at
-    /// least one, empty at the head when the stream holds nothing selected,
-    /// and empty at 0 when it is absent.
+    /// GetEvents: the books `query` selects, each within the limits. All carry
+    /// the one next sequence: the one after the last event selected (C-2121),
+    /// whatever more the stream has. There is at least one: when the stream
+    /// holds nothing selected it is empty, and its next sequence is the
+    /// stream's head, 0 for an absent stream.
     pub async fn events(&self, query: &Query) -> Result<Vec<EventBook>, ReadError> {
         Ok(self.books(self.stream(query).await?))
     }
@@ -87,9 +89,9 @@ impl<S: ReadPorts> Reads<S> {
         head: u64,
     ) -> Result<Vec<EventBook>, ReadError> {
         Ok(self.books(Stream {
+            next_sequence: next_after(&pages, head),
             pages: self.upcast(&stream.aggregate, pages).await?,
             cover: stream.clone(),
-            next_sequence: head,
         }))
     }
 
@@ -144,9 +146,9 @@ impl<S: ReadPorts> Reads<S> {
         let mut pages = slice.pages;
         pages.retain(|page| select.keeps(page));
         Ok(Stream {
+            next_sequence: next_after(&pages, slice.next_sequence),
             pages: self.upcast(stream.aggregate, pages).await?,
             cover,
-            next_sequence: slice.next_sequence,
         })
     }
 
@@ -163,8 +165,8 @@ impl<S: ReadPorts> Reads<S> {
         }
     }
 
-    /// `stream`'s books: its pages cut within the limits, one empty book at
-    /// its head when there is none.
+    /// `stream`'s books: its pages cut within the limits, one empty book
+    /// when there is none.
     fn books(&self, stream: Stream) -> Vec<EventBook> {
         let Stream {
             cover,
@@ -191,8 +193,14 @@ impl<S: ReadPorts> Reads<S> {
     }
 }
 
-/// One stream as read, or as written: its pages as selected and upcast, and its
-/// head.
+/// The next sequence of an answer of `pages`, as stored, of a stream whose head
+/// is `head`: the one after the last of them, or, with none, the head.
+fn next_after(pages: &[EventPage], head: u64) -> u64 {
+    pages.last().map_or(head, |last| last.plain_sequence() + 1)
+}
+
+/// One stream as read, or as written: its pages as selected and upcast, and the
+/// answer's next sequence ([`next_after`]).
 struct Stream {
     cover: Cover,
     pages: Vec<EventPage>,

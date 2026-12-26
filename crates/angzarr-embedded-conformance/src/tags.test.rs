@@ -200,12 +200,6 @@ const PENDING_FROM_TIME: Tag = Tag {
     why: "not built: a query from a time is answered UNIMPLEMENTED",
 };
 
-/// Where a partial read's answer says that it stops.
-const PENDING_NEXT_OF_ANSWER: Tag = Tag {
-    name: "pending_next_of_answer",
-    why: "not as worded: a read of a part of a stream answers with the stream's own next sequence, not the one after the last event that it was given",
-};
-
 /// Which stored event its upcaster could not bring up to date.
 const PENDING_UPCAST_NAMES_EVENT: Tag = Tag {
     name: "pending_upcast_names_event",
@@ -650,9 +644,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1537", PENDING_END),
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature
-    ("C-2121#3", PENDING_NEXT_OF_ANSWER),
-    ("C-2121#4", PENDING_NEXT_OF_ANSWER),
-    ("C-2121#5", PENDING_NEXT_OF_ANSWER),
     ("C-2121#6", PENDING_FROM_TIME),
     ("C-2254", PENDING_UPCAST_NAMES_EVENT),
     ("C-0402", NO_QUERY_SNAPSHOT),
