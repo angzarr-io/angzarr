@@ -110,6 +110,36 @@ impl coded_diagnostic::Diagnostic for OutputOfAnotherEvent {
     }
 }
 
+/// A refusal callback's compensation of a type that the aggregate whose event
+/// caused the refused command takes as no fact: its sender's bug, the cause of
+/// its ANGZARR_REASON_UNHANDLED_HANDLER_ERROR.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CompensationNoFactOf {
+    /// The aggregate of the trigger's stream.
+    pub(crate) aggregate: String,
+    /// The compensation's type, a full name.
+    pub(crate) payload_type: String,
+}
+
+impl std::fmt::Display for CompensationNoFactOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for CompensationNoFactOf {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("compensation-no-fact-of")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![
+            ("aggregate", self.aggregate.as_str().into()),
+            ("payload_type", self.payload_type.as_str().into()),
+        ]
+    }
+}
+
 /// What an event handler's outputs are held to: its name, its `sends`
 /// (decision 14.126), the full names of the commands and facts it may
 /// send.
@@ -778,10 +808,11 @@ impl Places {
 /// stamped as [`answered`] stamps React's outputs, but its id derived from the
 /// refused command's ([`callback_output_id`]; decision 14.145), so it never
 /// shares an id with an output of React's. One of a type that the handler's
-/// `sends` do not list (`ANGZARR_REASON_UNDECLARED_OUTPUT`) is the handler's
-/// bug.
+/// `sends` do not list (`ANGZARR_REASON_UNDECLARED_OUTPUT`), or that is no fact
+/// of the trigger's aggregate ([`CompensationNoFactOf`]), is the handler's bug.
 pub(crate) fn compensation(
     declared: Declared<'_>,
+    catalog: &Catalog,
     refused: &Uuid,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
     fact: Any,
@@ -790,6 +821,15 @@ pub(crate) fn compensation(
     let payload_type = type_name(&fact.type_url).to_string();
     angzarr_coordinator_base::rules::output(declared.name, declared.sends, &payload_type)
         .map_err(super::route::verdict)?;
+    if !catalog.takes_fact(&cover.aggregate, &payload_type) {
+        let aggregate = cover.aggregate;
+        let foreign = CompensationNoFactOf {
+            aggregate,
+            payload_type,
+        };
+        let foreign = foreign.to_wire();
+        return Err(CodedError::bug(&foreign.code, foreign.flat_args()));
+    }
     let id = |placed: Placed<'_>| callback_output_id(refused, declared.name, placed).ok();
     let addressed = vec![(cover, OutputBody::Fact(fact))];
     Ok(stamped(

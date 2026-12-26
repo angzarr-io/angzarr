@@ -1055,7 +1055,9 @@ impl<'k> Run<'k> {
         };
         for fact in self.handle_refusal(turn, &refusal, &delivered).await? {
             let fact = fact.identify(self.sampled);
-            self.delivered(port, turn, &fact).await?;
+            if let Sent::Over(failure) = self.delivered(port, turn, &fact).await? {
+                log::compensation_not_recorded(&fact, &failure);
+            }
         }
         Ok(())
     }
@@ -1152,8 +1154,9 @@ impl<'k> Run<'k> {
                 return Ok(Vec::new());
             };
             let (trigger, meta) = &trigger_of(event);
+            let catalog = self.kernel.registry().catalog();
             let refused = delivered.command_id();
-            let orders = compensation(policy.declared(), refused, (trigger, meta), fact);
+            let orders = compensation(policy.declared(), catalog, refused, (trigger, meta), fact);
             self.sound(orders.map_err(KernelError::Router)?)
         };
         turn.tries.trying(refused).await
