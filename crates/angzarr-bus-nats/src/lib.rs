@@ -45,7 +45,9 @@
 //! let receiver = CommandReceiver::new(nats, app);
 //! let commands = receiver.stream(&run).await?;
 //! let serving = tokio::spawn(commands.serve(stop));
-//! # let _ended = serving.await;
+//! // After `stop`: once the calls under way are answered, and at most 10 seconds
+//! // more, whatever becomes of NATS. Then the application is shut down.
+//! let _ended = serving.await;
 //! # Ok(())
 //! # }
 //! ```

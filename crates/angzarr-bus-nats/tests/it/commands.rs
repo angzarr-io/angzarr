@@ -27,12 +27,13 @@ use angzarr_proto_transport_distributed::v1::{
     command_result, command_sync_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService,
     CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
+use async_nats::connection::State;
 use async_nats::{Client, ConnectOptions};
 use futures_util::{FutureExt as _, StreamExt as _};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch, Semaphore};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::server::NatsServer;
 use crate::world::{soon, stream_of, World};
@@ -49,6 +50,8 @@ enum Does {
     Fails(CodedError),
     /// Accepts, once a permit is there.
     Waits(Arc<Semaphore>),
+    /// The same, and this is what is recorded.
+    WaitsToRecord(Arc<Semaphore>, Any),
     Panics,
     /// Accepts, and its handlers made this of it.
     Results(Vec<HandlerResult>),
@@ -121,6 +124,7 @@ impl Desk {
         let stream = cover.expect("a stream");
         let root = stream.root.as_ref().expect("a root").value[0];
         self.given.send_modify(|given| given.push(root));
+        let mut event = any("/desk.Noted", vec![root]);
         let waits = {
             let does = self.does.lock().unwrap_or_else(PoisonError::into_inner);
             match does.get(&root) {
@@ -129,12 +133,16 @@ impl Desk {
                 Some(Does::Fails(error)) => return Err(error.clone()),
                 Some(Does::Panics) => panic!("the desk's fault"),
                 Some(Does::Waits(gate)) => Some(Arc::clone(gate)),
+                Some(Does::WaitsToRecord(gate, instead)) => {
+                    event = instead.clone();
+                    Some(Arc::clone(gate))
+                }
             }
         };
         if let Some(gate) = waits {
             gate.acquire().await.expect("a permit").forget();
         }
-        let accepted = recorded(stream, any("/desk.Noted", vec![root]));
+        let accepted = recorded(stream, event);
         Ok(command_result::Answer::Accepted(accepted))
     }
 
@@ -804,36 +812,84 @@ async fn a_stop_answers_what_is_under_way_and_takes_no_more() {
     assert_eq!(service.given(), [1]);
 }
 
-/// The server reached over a line on which what the server sends can be held back.
+/// The server reached over a line that can be held, each way, and cut for good.
 struct Line {
     url: String,
+    /// Whether what the server sends comes.
     flows: watch::Sender<bool>,
+    /// Whether what the client sends is taken.
+    taken: watch::Sender<bool>,
+    pumps: AbortHandle,
 }
+
+/// What comes `from`, on `to`, while `open`.
+async fn pump(mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin, open: Open) {
+    let mut open = open;
+    let mut bytes = [0; 4096];
+    loop {
+        let _open = open.wait_for(|open| *open).await.map(drop);
+        let Ok(read @ 1..) = from.read(&mut bytes).await else {
+            return;
+        };
+        let _open = open.wait_for(|open| *open).await.map(drop);
+        if to.write_all(&bytes[..read]).await.is_err() {
+            return;
+        }
+    }
+}
+
+type Open = watch::Receiver<bool>;
 
 impl Line {
     async fn to(server: &NatsServer) -> Line {
         let door = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let url = format!("nats://{}", door.local_addr().expect("bound"));
         let to = server.url().trim_start_matches("nats://").to_string();
-        let (flows, mut flowing) = watch::channel(true);
-        tokio::spawn(async move {
+        let ((flows, flowing), (taken, taking)) = (watch::channel(true), watch::channel(true));
+        let pumps = tokio::spawn(async move {
             let (client, _) = door.accept().await.expect("accepted");
+            drop(door);
             let server = TcpStream::connect(to).await.expect("connected");
-            let (mut from_client, mut to_client) = client.into_split();
-            let (mut from_server, mut to_server) = server.into_split();
-            tokio::spawn(async move {
-                let _ended = tokio::io::copy(&mut from_client, &mut to_server).await;
-            });
-            let mut bytes = [0; 4096];
-            while let Ok(read @ 1..) = from_server.read(&mut bytes).await {
-                let _open = flowing.wait_for(|flows| *flows).await.map(drop);
-                if to_client.write_all(&bytes[..read]).await.is_err() {
-                    return;
-                }
-            }
+            let (from_client, to_client) = client.into_split();
+            let (from_server, to_server) = server.into_split();
+            tokio::join!(
+                pump(from_client, to_server, taking),
+                pump(from_server, to_client, flowing)
+            );
         });
-        Line { url, flows }
+        Line {
+            url,
+            flows,
+            taken,
+            pumps: pumps.abort_handle(),
+        }
     }
+
+    /// The connection is lost, and no other can be made.
+    fn cut(&self) {
+        self.pumps.abort();
+    }
+}
+
+/// Nobody listens for the stream of `root` any more, as the server of `client`
+/// has it.
+async fn unheard(client: &Client, root: u8) {
+    let root = format!("{root:02x}").repeat(16);
+    let subject = format!("angzarr-commands.~desk._.~{root}.Handle");
+    let nobody = async {
+        loop {
+            let asked = async_nats::Request::new().timeout(None);
+            let mut asked = Box::pin(client.send_request(subject.clone(), asked));
+            tokio::select! {
+                answer = &mut asked => match answer {
+                    Err(_) => return,
+                    Ok(_) => continue,
+                },
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+    };
+    soon(nobody).await;
 }
 
 /// Why (C-2304): what the server had given this program when it heard that it
@@ -858,21 +914,7 @@ async fn a_stop_loses_no_message_that_is_on_its_way() {
     // The server has routed them, and then hears of the stop.
     round_trip(&here).await;
     serving.stop.send(()).expect("it serves");
-    let nobody = async {
-        let subject = "angzarr-commands.~desk._.~03.Handle";
-        loop {
-            let asked = async_nats::Request::new().timeout(None);
-            let mut asked = Box::pin(here.send_request(subject, asked));
-            tokio::select! {
-                answer = &mut asked => match answer {
-                    Err(_) => return,
-                    Ok(_) => continue,
-                },
-                () = tokio::time::sleep(Duration::from_millis(20)) => {}
-            }
-        }
-    };
-    soon(nobody).await;
+    unheard(&here, 3).await;
     // The client of the program that stops goes on with other work.
     for _ in 0..3 {
         there.flush().await.expect("its server is there");
@@ -924,6 +966,103 @@ async fn a_stop_ends_while_the_server_is_away() {
     let serving = served(&world.client, &Desk::new()).await;
     world.server_dies().await;
     serving.stop.send(()).expect("it serves");
+    soon(serving.ended).await.expect("it ends");
+}
+
+/// Why: NATS goes down while a program stops, as when a computer shuts down. What
+/// tells the stop that nothing more can come is then lost, and comes no more when
+/// NATS is back. A stop that waited for it kept the program until it was killed,
+/// its store not closed.
+#[tokio::test]
+async fn a_stop_ends_though_the_connection_is_lost_while_it_listens_for_the_last() {
+    let server = NatsServer::start();
+    let line = Line::to(&server).await;
+    let there = async_nats::connect(&line.url).await.expect("connected");
+    let serving = served(&there, &Desk::new()).await;
+
+    line.flows.send_replace(false);
+    serving.stop.send(()).expect("it serves");
+    // The server has heard of the stop, and what it says to that is on the line.
+    unheard(&client(&server).await, 1).await;
+    line.cut();
+    // From here on time passes as soon as nothing else happens.
+    tokio::time::pause();
+    soon(serving.ended).await.expect("it ends");
+}
+
+/// Why: a server that hangs, or a network that swallows what it is given, takes
+/// nothing and says nothing, and the connection still counts as up. The answers
+/// under way fill it and cannot leave: a program that waited for that would not
+/// stop either.
+#[tokio::test]
+async fn a_stop_ends_though_the_server_takes_nothing_more() {
+    const CALLS: u8 = 24;
+    let server = NatsServer::start();
+    let line = Line::to(&server).await;
+    let here = client(&server).await;
+    let there = async_nats::connect(&line.url).await.expect("connected");
+    let service = Desk::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let large = any("/desk.Large", vec![0; 1000 * 1000]);
+    for root in 1..=CALLS {
+        service.on(root, Does::WaitsToRecord(Arc::clone(&gate), large.clone()));
+    }
+    let serving = served(&there, &service).await;
+    let sender = sender(&here);
+    let books: Vec<_> = (1..=CALLS).map(command).collect();
+    let mut under_way = Vec::new();
+    for book in &books {
+        under_way.push(begun(handled(&sender, book)).await);
+    }
+    service.is_given(CALLS.into()).await;
+
+    line.taken.send_replace(false);
+    gate.add_permits(CALLS.into());
+    serving.stop.send(()).expect("it serves");
+    tokio::time::pause();
+    soon(serving.ended).await.expect("it ends");
+    assert_eq!(there.connection_state(), State::Connected);
+}
+
+/// Why: a program whose permissions leave out its own inbox can never hear that
+/// nothing more can come. It must stop all the same, and answer what it has
+/// accepted.
+#[tokio::test]
+async fn a_stop_ends_where_the_server_forbids_it_to_hear_the_last() {
+    let settings = r#"authorization { users: [
+      { user: desk, password: d, permissions: {
+        subscribe: ["angzarr-commands.~desk.> angzarr"] } }
+      { user: one, password: o } ] }"#;
+    let server = NatsServer::set_to(settings);
+    let connect = |user: &'static str, password: &str| {
+        let options = ConnectOptions::with_user_and_password(user.into(), password.into());
+        let url = server.url().to_string();
+        async move { options.connect(url).await.expect("connected") }
+    };
+    let (there, one) = (connect("desk", "d").await, connect("one", "o").await);
+    let service = Desk::new();
+    let gate = Arc::new(Semaphore::new(0));
+    service.on(1, Does::Waits(Arc::clone(&gate)));
+    let receiver = CommandReceiver::new(there.clone(), Arc::clone(&service));
+    let serving = Serving::of(receiver.aggregate(DESK).await.expect("it listens"));
+    there.flush().await.expect("its server is there");
+    let sender = sender(&one);
+    let heard = async {
+        while handled(&sender, &command(2)).await.is_err() {
+            tokio::task::yield_now().await;
+        }
+    };
+    soon(heard).await;
+    let book = command(1);
+    let under_way = begun(handled(&sender, &book)).await;
+    service.is_given(2).await;
+
+    serving.stop.send(()).expect("it serves");
+    unheard(&one, 1).await;
+    gate.add_permits(1);
+    let answer = soon(under_way).await.expect("answered");
+    assert!(matches!(answer, command_result::Answer::Accepted(_)));
+    tokio::time::pause();
     soon(serving.ended).await.expect("it ends");
 }
 
