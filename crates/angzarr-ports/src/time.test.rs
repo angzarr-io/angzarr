@@ -117,6 +117,10 @@ impl Time for Recorded {
         UnixTime::from(self.stamp)
     }
 
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }

@@ -24,6 +24,10 @@ impl Time for Kept {
         UnixTime::EPOCH
     }
 
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
+
     fn draw(&self) -> f64 {
         0.0
     }

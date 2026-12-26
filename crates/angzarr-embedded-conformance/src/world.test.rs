@@ -84,6 +84,10 @@ impl Time for Waits {
     fn now(&self) -> angzarr_embedded::UnixTime {
         angzarr_embedded::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// The world: one coordinator, its store and its aggregates.

@@ -134,6 +134,10 @@ impl Time for Instant {
     fn now(&self) -> angzarr_embedded::UnixTime {
         angzarr_embedded::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// The host's timer, its waits held until the test opens it, then over
@@ -176,6 +180,10 @@ impl Time for Gated {
 
     fn now(&self) -> angzarr_embedded::UnixTime {
         angzarr_embedded::UnixTime::EPOCH
+    }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
     }
 }
 

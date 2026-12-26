@@ -371,6 +371,10 @@ impl Time for AtOnce {
     fn now(&self) -> angzarr_embedded::UnixTime {
         angzarr_embedded::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// The database file both processes share, in a directory of the test's

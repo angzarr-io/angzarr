@@ -142,6 +142,10 @@ impl Time for Rounds {
         self.1.now()
     }
 
+    fn steady(&self) -> Duration {
+        self.1.steady()
+    }
+
     fn draw(&self) -> f64 {
         self.1.draw()
     }

@@ -126,6 +126,10 @@ impl crate::Time for Waits {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// Why: the kernel hands the store port its own seams, so a publish the

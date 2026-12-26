@@ -164,6 +164,10 @@ impl angzarr_ports::Time for Passed {
         self.0
     }
 
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }
@@ -198,6 +202,10 @@ impl angzarr_ports::Time for Leaps {
     fn now(&self) -> angzarr_ports::UnixTime {
         let read = self.read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         angzarr_ports::UnixTime::from_since_epoch(LONG * read)
+    }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
     }
 
     fn draw(&self) -> f64 {

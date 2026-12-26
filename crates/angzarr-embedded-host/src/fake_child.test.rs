@@ -1149,6 +1149,10 @@ impl angzarr_embedded::Time for Virtual {
         angzarr_embedded::UnixTime::from(*self.now.lock().unwrap())
     }
 
+    fn steady(&self) -> std::time::Duration {
+        self.now().since_epoch()
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }

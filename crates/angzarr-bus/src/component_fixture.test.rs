@@ -354,6 +354,10 @@ impl Time for ManualTime {
         UnixTime::from_since_epoch(START + state.passed - state.set_back)
     }
 
+    fn steady(&self) -> Duration {
+        locked(&self.state).passed
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }

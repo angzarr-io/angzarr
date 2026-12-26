@@ -2342,4 +2342,8 @@ impl crate::Time for Clock {
         let seconds = u64::try_from(seconds).unwrap_or_default();
         crate::UnixTime::from_since_epoch(std::time::Duration::from_secs(seconds))
     }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }

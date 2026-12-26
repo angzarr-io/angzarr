@@ -1992,6 +1992,10 @@ impl crate::Time for Waits {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// A policy's step whose write fails once with `error` is reloaded and

@@ -283,6 +283,10 @@ impl Time for Waits {
     fn now(&self) -> angzarr_embedded::UnixTime {
         angzarr_embedded::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// Two retries, 10 ms doubling, no jitter.

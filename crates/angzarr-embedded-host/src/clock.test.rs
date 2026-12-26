@@ -114,6 +114,10 @@ impl angzarr_embedded::Time for ManualClock {
         angzarr_embedded::UnixTime::from_since_epoch(self.elapsed() + *self.ahead.lock().unwrap())
     }
 
+    fn steady(&self) -> Duration {
+        self.elapsed()
+    }
+
     fn draw(&self) -> f64 {
         self.draw
     }

@@ -569,6 +569,10 @@ impl crate::Time for StoppedWhileWaiting {
         crate::UnixTime::EPOCH
     }
 
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn sleep(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
         self.0.lock().unwrap().stop.as_ref().unwrap().fire();
         Box::pin(std::future::pending())

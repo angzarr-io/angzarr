@@ -63,6 +63,10 @@ impl Time for Held {
         self.0.now()
     }
 
+    fn steady(&self) -> Duration {
+        self.0.steady()
+    }
+
     fn draw(&self) -> f64 {
         self.0.draw()
     }

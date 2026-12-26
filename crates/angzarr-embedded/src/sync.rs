@@ -43,7 +43,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
-use angzarr_ports::{BoxFuture, StoreError, Time, UnixTime};
+use angzarr_ports::{BoxFuture, StoreError, Time};
 use angzarr_proto::v1::handler_result::Outcome;
 use angzarr_proto::v1::{
     AlreadyHandled, AngzarrReason, Cover, EventBook, HandlerAnswer, HandlerResult,
@@ -142,8 +142,9 @@ pub(crate) struct Waited<'w> {
     wait: &'w dyn Time,
     /// Started the first time a named projector does not answer at once.
     timer: Option<BoxFuture<'w, ()>>,
-    /// When the first projector on tasks of its own was asked.
-    began: Option<UnixTime>,
+    /// When the first projector on tasks of its own was asked
+    /// ([`Time::steady`]).
+    began: Option<Duration>,
     answered: BTreeMap<String, Outcome>,
     failed: Option<Missed>,
 }
@@ -286,9 +287,9 @@ impl<'w> Waited<'w> {
         let Some(deadline) = self.deadline else {
             return Deadline::NONE;
         };
-        let now = self.wait.now();
+        let now = self.wait.steady();
         let began = *self.began.get_or_insert(now);
-        Deadline::within(deadline.saturating_sub(now.duration_since(began)))
+        Deadline::within(deadline.saturating_sub(now.saturating_sub(began)))
     }
 
     /// The named projector `name` is past the call's events, so is handed

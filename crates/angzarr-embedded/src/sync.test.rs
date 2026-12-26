@@ -251,6 +251,10 @@ impl crate::Time for Timer {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 #[test]
@@ -939,6 +943,10 @@ impl crate::Time for SetForward {
     fn now(&self) -> crate::UnixTime {
         let hours = self.0.load(std::sync::atomic::Ordering::SeqCst);
         crate::UnixTime::from_since_epoch(Duration::from_secs(3_600 * hours))
+    }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
     }
 }
 

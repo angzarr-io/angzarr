@@ -18,28 +18,27 @@ type Draw = dyn Fn() -> f64 + Send + Sync;
 /// runtime with its time driver enabled, as every [`App`](crate::App)
 /// call and every supervisor is.
 ///
-/// Its clock is the wall clock read once, when it is made, moved on by
-/// tokio's since: monotonic, so a supervisor's grace never runs backwards
-/// when the system clock is set, and paused with the runtime's clock. Its
+/// Its instant ([`Time::now`]) is the system's clock's at each reading. What
+/// has passed on it ([`Time::steady`]) is tokio's count since it was made, the
+/// one its sleeps end on: a system clock that is set moves neither, a runtime
+/// whose clock is paused pauses both, and whether they go on while the
+/// computer sleeps is the operating system's (on Linux they do not). Its
+/// clones count from the same moment. Its
 /// jitter is drawn by [`hasher_draw`] unless the host hands its own
 /// randomness ([`TokioTime::drawing`]).
 #[derive(Clone)]
 pub struct TokioTime {
     draw: Option<Arc<Draw>>,
-    /// The wall clock when it was made, and tokio's instant then.
-    origin: (UnixTime, tokio::time::Instant),
+    /// Tokio's instant when it was made.
+    made: tokio::time::Instant,
 }
 
 impl TokioTime {
-    /// On the runtime's timer, its clock the wall clock from now, its
-    /// draws [`hasher_draw`]'s.
+    /// On the runtime's timer and the system's clock, its draws [`hasher_draw`]'s.
     pub fn new() -> TokioTime {
         TokioTime {
             draw: None,
-            origin: (
-                UnixTime::from(SystemTime::now()),
-                tokio::time::Instant::now(),
-            ),
+            made: tokio::time::Instant::now(),
         }
     }
 
@@ -62,7 +61,7 @@ impl Default for TokioTime {
 impl std::fmt::Debug for TokioTime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokioTime")
-            .field("origin", &self.origin.0)
+            .field("made", &self.made)
             .field("host_draw", &self.draw.is_some())
             .finish()
     }
@@ -81,8 +80,11 @@ impl Time for TokioTime {
     }
 
     fn now(&self) -> UnixTime {
-        let (wall, at) = self.origin;
-        wall.checked_add(at.elapsed()).unwrap_or(wall)
+        UnixTime::from(SystemTime::now())
+    }
+
+    fn steady(&self) -> Duration {
+        self.made.elapsed()
     }
 
     fn draw(&self) -> f64 {

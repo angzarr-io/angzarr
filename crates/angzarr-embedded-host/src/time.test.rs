@@ -1,6 +1,6 @@
 //! The App's default [`Time`]: on the host's tokio timer, with no thread of
-//! its own, its randomness the host's when handed, its clock the wall
-//! clock moved on by tokio's.
+//! its own, its randomness the host's when handed, its instants the system
+//! clock's, and what has passed on it tokio's count.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -107,18 +107,18 @@ fn a_wait_polled_first_after_its_delay_is_done_at_once() {
     });
 }
 
-/// Why: a supervisor measures a child's grace, and the App stamps each
-/// step, on the host's clock: it moves on with the runtime's (so a paused
-/// test runtime moves it exactly), never backwards when the system clock
-/// is set.
+/// Why: a supervisor measures a child's grace, and a call its deadline, by
+/// what has passed on the host's time: tokio's count, the one its sleeps end
+/// on, so a paused test runtime moves both exactly, and a system clock that is
+/// set neither. A clone goes on counting from the same moment.
 #[test]
-fn the_clock_moves_on_with_the_runtimes() {
+fn what_has_passed_is_what_the_runtime_has_counted() {
     let runtime = paused();
     runtime.block_on(async {
         let time = TokioTime::new();
-        let before = time.now();
         tokio::time::advance(Duration::from_secs(7)).await;
-        assert_eq!(time.now().duration_since(before), Duration::from_secs(7));
+        assert_eq!(time.steady(), Duration::from_secs(7));
+        assert_eq!(time.clone().steady(), Duration::from_secs(7));
     });
 }
 

@@ -116,6 +116,10 @@ impl crate::Time for Released {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// Two retries, from 10 ms, doubling, at most 1 s apart, each wait moved

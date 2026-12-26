@@ -41,6 +41,12 @@ impl Time for Tokio {
         std::time::SystemTime::now().into()
     }
 
+    fn steady(&self) -> Duration {
+        static STARTED: std::sync::LazyLock<tokio::time::Instant> =
+            std::sync::LazyLock::new(tokio::time::Instant::now);
+        STARTED.elapsed()
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }

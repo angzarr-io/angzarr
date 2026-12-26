@@ -102,6 +102,10 @@ impl Time for Soon {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::from(clock())
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// The instant the steps and their letters are stamped with.

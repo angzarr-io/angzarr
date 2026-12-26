@@ -32,9 +32,20 @@ pub trait Time: MaybeSend + MaybeSync {
     /// count is one that never ends.
     fn sleep(&self, after: Duration) -> BoxFuture<'_, ()>;
 
-    /// The instant now, as the host's clock reads it: what a step is
-    /// recorded at, a UUIDv7 is minted from, and a backup is named for.
+    /// The instant now, as the computer's clock reads it at this reading: what
+    /// a step is recorded at, a UUIDv7 is minted from, and a backup is named
+    /// for. That clock is set, by an operator, NTP or a sleep of the computer,
+    /// so the difference of two readings is not the time between them:
+    /// [`Time::steady`] is for that.
     fn now(&self) -> UnixTime;
+
+    /// The time passed since a moment of the host's choosing, the same one at
+    /// every reading of this `Time`: it never goes back and never jumps,
+    /// whatever the computer's clock is set to. The difference of two readings
+    /// is how long something took, and a deadline counted from now is this
+    /// reading plus its span. A reading says nothing beside one of another
+    /// `Time`, and is never recorded.
+    fn steady(&self) -> Duration;
 
     /// A draw uniform in `[0, 1)`: the jitter's randomness, and a minted
     /// id's.
@@ -57,6 +68,10 @@ impl<T: Time + ?Sized> Time for &T {
         (**self).now()
     }
 
+    fn steady(&self) -> Duration {
+        (**self).steady()
+    }
+
     fn draw(&self) -> f64 {
         (**self).draw()
     }
@@ -72,13 +87,17 @@ impl<T: Time + ?Sized> Time for std::sync::Arc<T> {
         (**self).now()
     }
 
+    fn steady(&self) -> Duration {
+        (**self).steady()
+    }
+
     fn draw(&self) -> f64 {
         (**self).draw()
     }
 }
 
 /// The time of a part given none: every sleep ends at once, the clock
-/// stands at the Unix epoch, and every draw is 0.5, which moves no jitter.
+/// stands at the Unix epoch, no time passes, and every draw is 0.5, which moves no jitter.
 /// What the embedded kernel runs on until its host gives its own
 /// (`Settings::time_with`): it waits for nothing, so a retry runs at once
 /// and no call is timed out, and it never starts a thread, reads the wall
@@ -93,6 +112,10 @@ impl Time for Inert {
 
     fn now(&self) -> UnixTime {
         UnixTime::EPOCH
+    }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
     }
 
     fn draw(&self) -> f64 {

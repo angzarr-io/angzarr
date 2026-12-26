@@ -30,7 +30,7 @@ use tonic_health::pb::HealthCheckRequest;
 
 use crate::config::Supervision;
 use angzarr_embedded::angzarr_ports::BoxFuture;
-use angzarr_embedded::{Backoff, Time, UnixTime};
+use angzarr_embedded::{Backoff, Time};
 
 /// What the supervisor does with a child whose health it has just seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,25 +158,21 @@ pub(crate) fn restart_delay(supervision: &Supervision, attempt: u32, draw: f64) 
     Duration::from_millis((delay.as_secs_f64() * 1_000.0).round() as u64)
 }
 
-/// What a supervisor's checks run on: the host's time, read as the time
-/// since the clock was made.
+/// What a supervisor's checks run on: the host's time, read as what has
+/// passed on it, so that a computer's clock that is set moves no check.
 #[derive(Clone)]
 pub(crate) struct Clock {
     time: Arc<dyn Time>,
-    started: UnixTime,
 }
 
 impl Clock {
-    /// `time`'s clock, from now.
     pub(crate) fn of(time: Arc<dyn Time>) -> Clock {
-        let started = time.now();
-        Clock { time, started }
+        Clock { time }
     }
 
-    /// The time since the clock started (none, should the host's clock
-    /// stand before it).
+    /// What has passed on the host's time ([`Time::steady`]).
     pub(crate) fn now(&self) -> Duration {
-        self.time.now().duration_since(self.started)
+        self.time.steady()
     }
 
     /// Ends once `duration` has passed on the clock, counted from now.

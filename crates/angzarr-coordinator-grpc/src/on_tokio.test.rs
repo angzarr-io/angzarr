@@ -40,6 +40,10 @@ impl Time for OnTokio {
         angzarr_ports::UnixTime::from(self.wall + self.origin.elapsed())
     }
 
+    fn steady(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }

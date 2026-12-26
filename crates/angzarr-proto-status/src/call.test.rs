@@ -32,6 +32,10 @@ impl Time for Told {
         NOW
     }
 
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }

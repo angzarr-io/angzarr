@@ -41,6 +41,10 @@ impl Time for OnTokio {
             .expect("a test's clock stays in range")
     }
 
+    fn steady(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }

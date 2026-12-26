@@ -123,6 +123,10 @@ impl Time for Elapsed {
         angzarr_ports::UnixTime::EPOCH
     }
 
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
+
     fn draw(&self) -> f64 {
         0.5
     }
@@ -440,6 +444,10 @@ impl Time for ByHand {
 
     fn now(&self) -> angzarr_ports::UnixTime {
         angzarr_ports::UnixTime::EPOCH
+    }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
     }
 
     fn draw(&self) -> f64 {

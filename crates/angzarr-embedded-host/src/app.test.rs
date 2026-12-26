@@ -921,6 +921,10 @@ mod parts {
             ))
         }
 
+        fn steady(&self) -> Duration {
+            Duration::ZERO
+        }
+
         fn draw(&self) -> f64 {
             0.375
         }
@@ -1768,6 +1772,10 @@ mod wedge {
 
         fn now(&self) -> angzarr_embedded::UnixTime {
             angzarr_embedded::UnixTime::EPOCH
+        }
+
+        fn steady(&self) -> Duration {
+            Duration::ZERO
         }
 
         fn draw(&self) -> f64 {

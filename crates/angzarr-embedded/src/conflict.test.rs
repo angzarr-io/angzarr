@@ -317,6 +317,10 @@ impl crate::Time for AtOnce {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// `book` handled by a kernel over `registry` and `store`, its window cap

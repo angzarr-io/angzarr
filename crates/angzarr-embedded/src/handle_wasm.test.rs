@@ -42,6 +42,10 @@ impl Time for BrowserTimer {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// The settings take the browser's timer, and the kernel over them, with a

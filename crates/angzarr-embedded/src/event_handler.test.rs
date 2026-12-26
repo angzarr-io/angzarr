@@ -180,6 +180,10 @@ impl crate::Time for Clock {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// A second, then doubling to a minute.

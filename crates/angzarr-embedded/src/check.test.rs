@@ -665,6 +665,10 @@ impl Time for At {
         crate::UnixTime::from_since_epoch(std::time::Duration::from_millis(self.millis))
     }
 
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn draw(&self) -> f64 {
         self.draw
     }
@@ -712,6 +716,10 @@ fn a_sample_at_the_epoch_of_a_nan_draw_is_the_epoch() {
         }
         fn now(&self) -> crate::UnixTime {
             crate::UnixTime::EPOCH
+        }
+
+        fn steady(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
         }
         fn draw(&self) -> f64 {
             f64::NAN

@@ -288,6 +288,10 @@ impl Time for Waits {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// The kernel's backoffs before its first `n` re-runs, jitter drawn 0.5.

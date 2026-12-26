@@ -88,6 +88,10 @@ impl Time for AtOnce {
     fn now(&self) -> crate::UnixTime {
         crate::UnixTime::EPOCH
     }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// Why: the watch runs on the host's spawner, maybe on one thread beside
