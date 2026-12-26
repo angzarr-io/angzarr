@@ -985,7 +985,8 @@ impl ListStreams for MemoryStore {
         Ok(data
             .streams
             .iter()
-            .filter(|(k, log)| !log.is_empty() && aggregate.is_none_or(|d| k.0 == d))
+            .filter(|(k, _)| aggregate.is_none_or(|d| k.0 == d))
+            .filter(|(_, log)| log.last().is_some_and(|last| !tombstone::is(last)))
             .map(|(k, log)| (cover(k), log.len() as u64))
             .collect())
     }

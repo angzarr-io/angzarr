@@ -253,14 +253,20 @@ fn a_delete_nothing_is_written_for_fails_its_policys_catch_up() {
     assert_eq!(code, "angzarr-router-answer-unwritten");
 }
 
-/// A store whose listing and positions are lost for good, or damaged.
+/// A store whose streams and positions are lost for good, or damaged.
 struct Broken(fn() -> crate::StoreError);
 
-impl angzarr_ports::ListStreams for Broken {
-    async fn list_streams(
+impl angzarr_ports::EventRead for Broken {
+    async fn read(
         &self,
-        _aggregate: Option<&str>,
-    ) -> Result<Vec<(crate::v1::Cover, u64)>, crate::StoreError> {
+        _stream: crate::StreamRef<'_>,
+        _from: u64,
+        _to: Option<u64>,
+    ) -> Result<angzarr_ports::Slice, crate::StoreError> {
+        Err((self.0)())
+    }
+
+    async fn covers(&self, _aggregate: &str) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
         Err((self.0)())
     }
 }

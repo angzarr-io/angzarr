@@ -221,52 +221,37 @@ pub(crate) fn until(stream: StreamRef<'_>, until: &Timestamp) -> SelectStatement
         .to_owned()
 }
 
-/// Rows `(edition, root)` of `aggregate`'s streams holding a row,
-/// main first (`''` sorts first), then by edition, each by root.
-pub(crate) fn covers(aggregate: &str) -> SelectStatement {
-    Query::select()
-        .distinct()
-        .columns([Events::Edition, Events::Root])
-        .from(Events::Table)
-        .cond_where(Expr::col(Events::Domain).eq(aggregate))
-        .order_by_columns(ascending([Events::Edition, Events::Root]))
-        .to_owned()
-}
-
-/// Row `(domain, edition, root, next_sequence)` of the first stream after
-/// `after` (from the first when `None`), of `aggregate` when there is one,
-/// in the key's order: by aggregate, then main first, then edition and
-/// root. One seek of the key for the stream and one for its last sequence
-/// (SQLite's min/max optimization over the key's prefix), so listing every
+/// Row `(domain, edition, root, next_sequence, before_last)` of the first
+/// stream after `after` (from the first when `None`), of `aggregate` when there
+/// is one, in the key's order: by aggregate, then main first (`''` sorts
+/// first), then edition and root. `before_last` counts the row just before its
+/// last: none where the last is its first, or a tombstone, whose events went.
+/// One seek of the key for the stream and one for each of the two (SQLite's
+/// min/max optimization over the key's prefix), so listing every
 /// stream with its head, one such row at a time, costs per stream and never
 /// per event (decision 14.166).
 pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -> SelectStatement {
     let listed = Alias::new("s");
     let at = |column: Events| Expr::col((listed.clone(), column));
-    let last = Query::select()
-        .expr(Func::max(Expr::col((Events::Table, Events::Sequence))))
-        .from(Events::Table)
-        .cond_where(
-            Cond::all()
-                .add(
-                    Expr::col((Events::Table, Events::Domain))
-                        .equals((listed.clone(), Events::Domain)),
-                )
-                .add(
-                    Expr::col((Events::Table, Events::Edition))
-                        .equals((listed.clone(), Events::Edition)),
-                )
-                .add(
-                    Expr::col((Events::Table, Events::Root)).equals((listed.clone(), Events::Root)),
-                ),
-        )
-        .to_owned();
+    let sequence = || Expr::col((Events::Table, Events::Sequence));
+    let of_stream = |answered: SimpleExpr| {
+        let mut select = Query::select();
+        select.expr(answered).from(Events::Table);
+        for column in Events::KEY {
+            select.and_where(Expr::col((Events::Table, column)).equals((listed.clone(), column)));
+        }
+        select
+    };
+    let last = of_stream(Func::max(sequence()).into());
+    let mut before_last = of_stream(Func::count(sequence()).into());
+    before_last.and_where(sequence().eq(scalar(last.clone()).sub(1)));
     let mut select = Query::select();
     select
         .expr(at(Events::Domain))
         .expr(at(Events::Edition))
         .expr(at(Events::Root))
         .expr(scalar(last).add(1))
+        .expr(scalar(before_last))
         .from_as(Events::Table, listed.clone());
     if let Some(aggregate) = aggregate {
         select.and_where(at(Events::Domain).eq(aggregate));

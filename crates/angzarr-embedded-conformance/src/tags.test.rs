@@ -276,12 +276,6 @@ const PENDING_DELETE_PREVIEW: Tag = Tag {
     why: "not built: no call answers what a delete of a stream would take",
 };
 
-/// The listing of an aggregate's streams without its deleted ones.
-const PENDING_DELETED_UNLISTED: Tag = Tag {
-    name: "pending_deleted_unlisted",
-    why: "piece H4: a deleted stream is listed, for it holds the mark that it was deleted",
-};
-
 /// One log line for each arrival of a client's message.
 const PENDING_ARRIVAL_LOG: Tag = Tag {
     name: "pending_arrival_log",
@@ -707,7 +701,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0824", UNBOUND_SUBSCRIPTION),
     ("C-0825", UNBOUND_SUBSCRIPTION),
     ("C-2120", UNBOUND),
-    ("C-1220", PENDING_DELETED_UNLISTED),
+    ("C-1220", PENDING_END),
     // sync_modes.feature
     ("C-0985#2", UNBOUND),
     ("C-0985#5", UNBOUND),
