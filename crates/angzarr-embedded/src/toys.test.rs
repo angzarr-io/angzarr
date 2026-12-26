@@ -2266,11 +2266,10 @@ pub struct Contended {
 }
 
 impl Contended {
-    /// A refusal at `level`: `component`'s write on `stream`, expecting
+    /// A refusal at warn: `component`'s write on `stream`, expecting
     /// `expected` where the store held `actual`, refused with the store's
     /// `reason` (its code) and come to `outcome`.
-    pub fn at(
-        level: tracing::Level,
+    pub fn warned(
         component: &str,
         stream: &Cover,
         (expected, actual): (u64, u64),
@@ -2278,7 +2277,7 @@ impl Contended {
         outcome: &str,
     ) -> Contended {
         Contended {
-            level,
+            level: tracing::Level::WARN,
             component: component.to_string(),
             stream: crate::error::cover_text(stream),
             expected,

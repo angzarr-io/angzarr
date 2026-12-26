@@ -345,14 +345,7 @@ async fn a_step_another_instance_did_first_leaves_nothing_but_a_warning() {
         assert_eq!(letters(store.inner()), [], "{name}");
         assert_eq!(ledger_records(store.inner()), recorded, "{name}");
         let code = "angzarr-ports-store-position-moved";
-        let covered = Contended::at(
-            tracing::Level::WARN,
-            name,
-            &account,
-            (1, 3),
-            code,
-            "covered",
-        );
+        let covered = Contended::warned(name, &account, (1, 3), code, "covered");
         assert_eq!(crate::toys::contended(&logged), [covered]);
     }
 }
