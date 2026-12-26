@@ -1053,8 +1053,10 @@ async fn left_beside(path: &std::path::Path, fs: Weak<dyn Fs>) -> (u64, usize) {
     let ledger = super::ledger(&mut tx).await.unwrap();
     tx.rollback().await.unwrap();
     conn.close().await.unwrap();
-    let left = directory_of(path);
-    let backups = left.keys().filter(|name| name.contains(".pre-12-"));
+    // Their names alone: a connection that closes takes its log with it.
+    let left = (crate::test_database::real().read_dir(path.parent().unwrap())).unwrap();
+    let names = left.iter().map(|entry| entry.name.to_string_lossy());
+    let backups = names.filter(|name| name.contains(".pre-12-"));
     (ledger.last().unwrap().version, backups.count())
 }
 
