@@ -31,6 +31,8 @@ struct GivenUp {
     stream: Cover,
     /// Held by the call's task: gone, the call has ended.
     running: Weak<()>,
+    /// The sequence of the event that waits for it with its dead letter kept.
+    letter: Option<u64>,
 }
 
 impl std::fmt::Debug for RuntimeMemory {
@@ -66,14 +68,42 @@ impl RuntimeMemory {
             component: component.to_string(),
             stream: stream.clone(),
             running,
+            letter: None,
         });
     }
 
     /// Whether a call of `component` about `stream` that was given up still
     /// runs.
     pub(crate) fn still_runs(&self, component: &str, stream: &Cover) -> bool {
+        self.of_call(component, stream, |_| ()).is_some()
+    }
+
+    /// The letter of `stream`'s event at `sequence` was kept: until a call of
+    /// `component` that still runs about it has ended, that says it all
+    /// ([`RuntimeMemory::has_letter`]).
+    pub(crate) fn letter_kept(&self, component: &str, stream: &Cover, sequence: u64) {
+        self.of_call(component, stream, |call| call.letter = Some(sequence));
+    }
+
+    /// Whether `stream`'s event at `sequence` has its letter, and waits for a call
+    /// of `component` that still runs.
+    pub(crate) fn has_letter(&self, component: &str, stream: &Cover, sequence: u64) -> bool {
+        let letter = self.of_call(component, stream, |call| call.letter);
+        letter.flatten() == Some(sequence)
+    }
+
+    /// What `told` says of the call of `component` about `stream` that was given
+    /// up and still runs, if there is one: no second is made meanwhile.
+    fn of_call<T>(
+        &self,
+        component: &str,
+        stream: &Cover,
+        told: impl FnOnce(&mut GivenUp) -> T,
+    ) -> Option<T> {
         let mut given_up = (self.given_up.lock()).unwrap_or_else(PoisonError::into_inner);
         given_up.retain(|call| call.running.strong_count() > 0);
-        (given_up.iter()).any(|call| call.component == component && call.stream == *stream)
+        let mut calls = given_up.iter_mut();
+        let call = calls.find(|call| call.component == component && call.stream == *stream)?;
+        Some(told(call))
     }
 }

@@ -196,7 +196,7 @@ pub(crate) const RETRY: Backoff = Backoff {
 
 /// What a handler told its host of: each failure's stream, and what became of
 /// it.
-type Heard = Arc<Mutex<Vec<(Cover, Outcome)>>>;
+pub(crate) type Heard = Arc<Mutex<Vec<(Cover, Outcome)>>>;
 
 /// An application over a store: its kernel, and its handlers' hubs.
 pub(crate) struct World {
@@ -239,12 +239,12 @@ impl World {
     }
 
     /// `name` started on its hub.
-    fn hub(&self, name: &str) -> Hub<EventHandler<MemoryStore>> {
+    pub(crate) fn hub(&self, name: &str) -> Hub<EventHandler<MemoryStore>> {
         self.telling_hub(name, &Heard::default())
     }
 
     /// [`World::hub`], what it tells of each failure kept in `told`.
-    fn telling_hub(&self, name: &str, told: &Heard) -> Hub<EventHandler<MemoryStore>> {
+    pub(crate) fn telling_hub(&self, name: &str, told: &Heard) -> Hub<EventHandler<MemoryStore>> {
         let handlers = EventHandler::all(&self.kernel, &self.store);
         let mut handlers = handlers.into_iter();
         let handler = handlers.find(|one| one.name() == name).expect("registered");
@@ -378,11 +378,11 @@ async fn no_step_begins_while_the_store_takes_no_writes() {
 
 // --------------------------------------------------------------- a caller
 
-/// Why: a projector in another process works on for a caller that has gone,
-/// unless it is told how long the caller waits. The store's own notice has
-/// nobody waiting, and must not be cut short.
+/// Why (C-0677): how long a caller waits says nothing of how long the projector
+/// may take. Told of the caller's time, one in another process would end its
+/// work with the caller's wait.
 #[tokio::test(start_paused = true)]
-async fn a_projector_is_given_the_time_its_caller_waits() {
+async fn a_projector_is_not_held_to_the_time_its_caller_waits() {
     let view = Scripted::default();
     let world = World::projecting(&view);
     world.commit(1).await;
@@ -394,7 +394,7 @@ async fn a_projector_is_given_the_time_its_caller_waits() {
     world.commit(2).await;
     hub.quiet().await;
     let given = view.0.lock().unwrap().given.clone();
-    assert_eq!(given, [Some(Duration::from_secs(5)), None]);
+    assert_eq!(given, [None, None]);
 }
 
 /// Why: a caller that waits for its read model is given what the projector

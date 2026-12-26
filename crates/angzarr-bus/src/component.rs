@@ -262,14 +262,9 @@ impl<Req> Asked<Req> {
     /// a service it asks. No time once that has come; no bound where the caller
     /// set none.
     pub fn left(&self, now: Duration) -> Deadline {
-        left(self.deadline, now)
+        let left = self.deadline.map(|ends| ends.saturating_sub(now));
+        left.map_or(Deadline::NONE, Deadline::within)
     }
-}
-
-/// The time left at `now` until `deadline`; no bound where there is none.
-pub(crate) fn left(deadline: Option<Duration>, now: Duration) -> Deadline {
-    let left = deadline.map(|ends| ends.saturating_sub(now));
-    left.map_or(Deadline::NONE, Deadline::within)
 }
 
 /// Whether a call is still cancelled by its caller leaving.

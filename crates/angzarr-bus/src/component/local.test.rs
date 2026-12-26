@@ -514,8 +514,8 @@ fn a_clock_set_back_does_not_lengthen_the_time_a_step_has_left() {
     rig.time.set_back(3600 * second);
 
     let (_, ends) = rig.gated.last_asked();
-    let left = super::super::left(ends, rig.time.steady());
-    assert_eq!(left, Deadline::within(second * 3 / 4));
+    let left = ends.map(|ends| ends - rig.time.steady());
+    assert_eq!(left, Some(second * 3 / 4));
 }
 
 /// Why: a cancelled step is dropped where it stands, and what it holds may

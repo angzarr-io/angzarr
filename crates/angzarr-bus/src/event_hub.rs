@@ -115,7 +115,6 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use angzarr_ports::{
     Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Spawn, StoreError, Time,
@@ -244,9 +243,6 @@ pub struct Book {
     position: u64,
     /// The position once every page is handled.
     next: u64,
-    /// When the caller that waits for it stops waiting ([`Time::steady`]);
-    /// none, nobody does.
-    deadline: Option<Duration>,
     /// What a caller that leaves may still cut short.
     cancellation: Cancellation,
     /// Closed as the step's write begins: what is told of from then on is after
@@ -257,12 +253,11 @@ pub struct Book {
 }
 
 impl Book {
-    /// The time left at `now`, what has passed on the hub's own time
-    /// ([`Time::steady`]), until the caller that waits for it stops waiting
-    /// ([`Hub::call`]): what the step gives a service it asks. No bound where
-    /// nobody waits.
-    pub fn left(&self, now: Duration) -> Deadline {
-        component::left(self.deadline, now)
+    /// The step is begun: a caller that leaves from here on ([`Hub::call`]) does
+    /// not cut it short. His time is his own and says nothing of how long the
+    /// handler may take.
+    pub fn begun(&self) {
+        self.cancellation.close();
     }
 
     /// The position once every page is handled.
@@ -392,8 +387,9 @@ impl<H: Handler> Hub<H> {
     /// who asks again in the moment in which that turn is being closed hears its
     /// failure once more. One a suspension keeps the handler from is answered
     /// [`Turned::Paused`] at once. A caller that leaves, or whose `deadline`
-    /// passes, cuts the step short unless its write has begun; the events stay
-    /// owed, and so does what the store has past them.
+    /// passes, cuts the step short unless the handler says that it has begun
+    /// ([`Book::begun`]), or its write has; the events stay owed, and so does what
+    /// the store has past them.
     ///
     /// # Errors
     ///

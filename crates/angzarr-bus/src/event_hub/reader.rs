@@ -97,8 +97,6 @@ struct Task {
     look: bool,
     /// How many attempts in a row have failed before this one.
     failures: u32,
-    /// When its caller stops waiting ([`Time::steady`]); none, nobody waits.
-    deadline: Option<Duration>,
     /// Closed before the step writes anything.
     cancellation: Cancellation,
 }
@@ -284,7 +282,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             pages,
             position,
             next: whole,
-            deadline: task.deadline,
             cancellation: task.cancellation.clone(),
             writing,
             deleted,
@@ -401,7 +398,6 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 told: behind.head,
                 look: behind.look,
                 failures: failures(behind.hold),
-                deadline: None,
                 // Nobody waits for it, so nobody leaves.
                 cancellation: Cancellation::default(),
             };
@@ -418,8 +414,8 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 head,
                 look,
                 hold,
-                deadline,
                 cancellation,
+                ..
             } = asked;
             let stream = match StreamKey::try_from(&stream) {
                 Ok(stream) => stream,
@@ -440,7 +436,6 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 told: head.max(request.head),
                 look,
                 failures: failures(hold),
-                deadline,
                 cancellation,
             };
             let (ended, answer) = self.through(&stream, &task).await;

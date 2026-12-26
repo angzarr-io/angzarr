@@ -17,6 +17,10 @@
 //! - **What the handler needs being away** (the store, an upcaster) is no
 //!   failure of the event: the hub holds the stream and goes on by itself, for
 //!   as long as it takes. No letter is written, and the host is told each time.
+//! - **An event whose handling runs past its limit** is the dead letter at once.
+//!   While the call that was given up still runs, the handler is handed nothing of
+//!   the stream, and whoever has it looked at again is told so. A caller's own
+//!   deadline ends his wait alone.
 //! - **While the store takes no writes** (`UNWRITABLE`) no step begins
 //!   ([`EventHandler::paused_by`]).
 //!
@@ -31,6 +35,7 @@ use angzarr_ports::{tombstone, BoxFuture, FailedEvent, Purge, Write};
 use angzarr_proto::v1::{ComponentKind, Cover, EventPage};
 use angzarr_router::cpb::ProjectResponse;
 use angzarr_router::error::{Code, CodedError};
+use angzarr_router::Deadline;
 use coded_diagnostic::{code, Diagnostic};
 
 use super::attempts::{Attempts, Ended, Tried};
@@ -204,6 +209,17 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         }
     }
 
+    /// What `book` comes to while the call that left its event `page` a letter
+    /// still runs: nothing is tried, and nothing is written.
+    fn held_by_a_call(&self, book: &Book, page: &EventPage) -> Option<Handled<Answered>> {
+        let watch = self.kernel.watch(self.name())?;
+        let runs = watch.has_letter(book.stream.cover(), page.plain_sequence())?;
+        Some(match book.mark(book.next()) {
+            Some(_) => Handled::Stopped(runs),
+            None => Handled::Moved,
+        })
+    }
+
     /// The position saved past `book`, with nothing else in the write: false
     /// where another instance moved it first, or `book`'s stream was deleted.
     async fn passed(&self, book: &Book) -> Result<bool, KernelError> {
@@ -263,6 +279,9 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         };
         match self.store.write(write).await {
             Ok(written) => {
+                if let Some(watch) = self.kernel.watch(self.name()) {
+                    watch.letter_kept(attempts.stream, attempts.sequence);
+                }
                 attempts.tell(&tried.error, Outcome::DeadLettered);
                 if let (true, Some(told)) = (written.suspended, &self.told) {
                     let subscription = self.name();
@@ -293,8 +312,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                 return Ok(Answered::Nothing);
             }
             let service = Arc::clone(projector.service());
-            let left = book.left(self.kernel.time().steady());
-            let work = move || async move { service.project(&request, left).await };
+            let work = move || async move { service.project(&request, Deadline::NONE).await };
             let watch = self.kernel.watch(projector.name());
             let answered = watched(watch, attempts.stream, work).await;
             (answered.map(Answered::Projected))
@@ -354,9 +372,13 @@ impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
                 return Handled::Away(self.coded(&full), 1);
             }
             // One event a call.
-            match book.pages.first() {
-                Some(page) => self.stepped(&book, page).await,
-                None => Handled::Moved,
+            let Some(page) = book.pages.first() else {
+                return Handled::Moved;
+            };
+            book.begun();
+            match self.held_by_a_call(&book, page) {
+                Some(held) => held,
+                None => self.stepped(&book, page).await,
             }
         })
     }
@@ -419,3 +441,7 @@ pub(crate) fn coded(error: &KernelError) -> CodedError {
 #[cfg(test)]
 #[path = "event_handler.test.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "hangs.test.rs"]
+mod hangs_tests;
