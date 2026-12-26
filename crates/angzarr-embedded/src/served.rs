@@ -85,3 +85,8 @@ mod answered_deletes_tests;
 #[cfg(test)]
 #[path = "tries.test.rs"]
 mod tries_tests;
+
+// A fact that any aggregate may take.
+#[cfg(test)]
+#[path = "shared_facts.test.rs"]
+mod shared_facts_tests;
