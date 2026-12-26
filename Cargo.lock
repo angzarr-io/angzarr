@@ -313,6 +313,7 @@ dependencies = [
  "file-system",
  "hyper-util",
  "os",
+ "prost",
  "sqlx",
  "test-dir",
  "tokio",

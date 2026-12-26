@@ -18,6 +18,9 @@ use crate::tests::world::Coordinator;
 /// What a scenario on an App keeps between its steps.
 #[derive(Default)]
 pub(crate) struct Apps {
+    /// The components written in Rust, whose messages count what is done to
+    /// them.
+    pub(crate) objects: crate::tests::objects::Objects,
     /// An import, where the scenario is of one.
     pub(crate) transfer: crate::tests::store_transfer::Transfer,
     /// The projector with a database of its own, if it has one.

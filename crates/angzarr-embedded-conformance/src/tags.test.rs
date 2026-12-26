@@ -333,12 +333,6 @@ const UNBOUND_APPLICATION: Tag = Tag {
     why: "an App's: what its host hands it, the threads its hung calls take and what refuses its start; no step drives it on this runner's App yet",
 };
 
-/// Messages between components of one program, as objects.
-const PENDING_OBJECTS_IN_PROCESS: Tag = Tag {
-    name: "pending_objects_in_process",
-    why: "not built (ruling 385): in one process a payload still travels as its encoded bytes, and each component decodes them",
-};
-
 /// What a store on disk keeps, through a crash, another process, an export.
 const UNBOUND_STORE_KEEPING: Tag = Tag {
     name: "unbound_store_keeping",
@@ -434,9 +428,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2106#4", UNBOUND_APPLICATION),
     ("C-2107", UNBOUND_APPLICATION),
     ("C-2108", PENDING_STORE_REASONS),
-    ("C-2109", PENDING_OBJECTS_IN_PROCESS),
-    ("C-2110", PENDING_OBJECTS_IN_PROCESS),
-    ("C-2111", PENDING_OBJECTS_IN_PROCESS),
     // catch_up.feature
     ("C-0994", UNBOUND),
     ("C-2295", UNBOUND_HANDLERS_ON_TASKS),

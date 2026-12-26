@@ -933,6 +933,7 @@ impl Coordinator {
         if let Some(reached) = &self.apps.reached {
             reached.register(&mut registry);
         }
+        self.apps.objects.register(&mut registry);
         self.reactors.register(&mut registry);
         if let Some(projector) = &self.apps.own_database {
             projector.register(&mut registry);

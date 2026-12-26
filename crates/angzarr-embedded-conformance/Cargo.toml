@@ -40,6 +40,9 @@ angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distr
 # under a TestDir, deleting as this runner's kernel does (`purge`).
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
 test-dir.workspace = true
+# The messages of the components written in Rust (src/steps/objects.test.rs), as
+# an application that writes its own has them.
+prost.workspace = true
 # An import that is refused (C-1816).
 angzarr-store-transfer = { path = "../angzarr-store-transfer" }
 # Another writer of that file, holding its write lock (C-1189): a connection

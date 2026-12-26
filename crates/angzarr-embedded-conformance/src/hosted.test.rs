@@ -47,7 +47,7 @@ use crate::tests::world::Coordinator;
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
     "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1475#1", "C-1504", "C-1541#1", "C-1810",
-    "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2106", "C-2251",
+    "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2106", "C-2109", "C-2110", "C-2111", "C-2251",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application

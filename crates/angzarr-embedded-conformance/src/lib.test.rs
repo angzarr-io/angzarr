@@ -88,6 +88,8 @@ pub(crate) mod messages;
 mod metrics;
 #[path = "steps/nothing_written.test.rs"]
 pub(crate) mod nothing_written;
+#[path = "steps/objects.test.rs"]
+pub(crate) mod objects;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
 #[path = "steps/own_database.test.rs"]
@@ -190,6 +192,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         ingesters::STEPS,
         messages::STEPS,
         metrics::STEPS,
+        objects::STEPS,
         outcomes::STEPS,
         policies::STEPS,
         policy_facts::STEPS,
