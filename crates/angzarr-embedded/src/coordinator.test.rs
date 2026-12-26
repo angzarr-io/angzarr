@@ -1021,9 +1021,9 @@ mod snapshot {
     }
 
     /// Under a policy of every three events, the snapshot a write's state
-    /// offers is written once the stream has gained three events since the
-    /// snapshot its load started from, or since its start; the others are
-    /// not, and the one stored stays.
+    /// offers is written once the stream has gained three events since its
+    /// stored snapshot, or since its start; the others are not, and the one
+    /// stored stays.
     #[test]
     fn a_snapshot_is_written_once_its_stream_gains_the_policys_events() {
         let written = written_under(

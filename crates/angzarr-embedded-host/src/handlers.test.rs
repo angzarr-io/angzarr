@@ -488,7 +488,7 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
 /// more would try it at once and an hour less would hold it for an hour. What
 /// is recorded follows the clock all the same.
 #[tokio::test]
-async fn a_clock_set_forward_and_back_moves_no_held_event() {
+async fn a_clock_set_forward_and_back_changes_no_wait_between_tries() {
     const HOUR: Duration = Duration::from_secs(3_600);
     const TICK: Duration = Duration::from_millis(1);
     let clock = crate::clock::ManualClock::new();

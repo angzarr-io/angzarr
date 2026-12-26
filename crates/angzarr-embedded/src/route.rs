@@ -32,10 +32,8 @@ use angzarr_router::error::{Code, CodedError, HandlerError, Refusal};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
 use angzarr_router::{Deadline, PageContext};
 use coded_diagnostic::{Arg, Diagnostic, Report};
-use prost::Message as _;
 
-use super::aggregate::{Aggregate, State};
-use super::error::PayloadError;
+use super::aggregate::{restored, Aggregate, State};
 use super::payload::{type_name, Payload};
 
 /// An aggregate's typed refusal of a command, as its caller receives it
@@ -453,21 +451,7 @@ pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
         })
         .with_state_type(&anchor)
         .with_state_codec(
-            move |any| {
-                if type_name(&any.type_url) != anchor {
-                    return Err(Box::new(PayloadError::UnknownType {
-                        type_url: any.type_url.clone(),
-                    }));
-                }
-                let wire =
-                    S::Anchor::decode(any.value.clone()).map_err(|error| PayloadError::Decode {
-                        type_url: any.type_url.clone(),
-                        error,
-                    })?;
-                let mut restored = restore_fresh();
-                restored.restore(wire).map_err(Box::new)?;
-                Ok(restored)
-            },
+            move |any| Ok(restored(restore_fresh(), any)?),
             |state: &S| {
                 state
                     .snapshot()

@@ -398,8 +398,8 @@ pub(crate) fn snapshot_unread(stream: &Cover, why: &dyn Diagnostic) {
 
 /// `component`'s write `refused` for contention (a [`StoreError::Conflict`],
 /// a [`StoreError::PositionMoved`] or a [`StoreError::ReactorStateMoved`],
-/// or a cascade that is one first; any other refusal logs nothing), its step come to `lost`: at error when
-/// given up, at warn otherwise.
+/// or a cascade that is one first; any other refusal logs nothing), its step
+/// come to `lost`: at error when given up, at warn otherwise.
 pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
     let (stream, expected, actual) = match refused.first() {
         StoreError::Conflict {

@@ -663,10 +663,12 @@ impl Registry {
     /// for a typed aggregate, its state restores it ([`State::restore`]), so
     /// a snapshot its state does not restore (a state that takes no
     /// snapshots restores none) is logged ([`log::snapshot_unread`]) and not
-    /// offered: the stream is replayed from its first event. Any other aggregate listed here (one a hand-written
-    /// handler takes, in this process or a child's) is held to the
-    /// catalog's rules alone; one not listed here (a remote aggregate, an
-    /// unknown one) has no usable snapshot.
+    /// offered: the stream is replayed from its first event. Any other
+    /// aggregate listed here (one a hand-written handler takes, in this process
+    /// or a child's) is held to the catalog's rules alone: whether its state is
+    /// one that it decodes, its logic says
+    /// (`Contextual::snapshot_undecoded`). One not listed here (a remote
+    /// aggregate, an unknown one) has no usable snapshot.
     pub(crate) fn snapshot_usable(
         &self,
         stream: &Cover,

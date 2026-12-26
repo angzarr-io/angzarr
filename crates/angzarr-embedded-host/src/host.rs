@@ -975,11 +975,12 @@ async fn watched(
 /// readiness sent on the socket the host chose, `socket`, until it
 /// answers SERVING (for a sidecar, `ready_at_any`, until it answers at
 /// all), every `start_poll_ms` and within the start limit, both on the
-/// clock. Refused ([`HostError::NotServing`]) when the limit passes first, or `child` exits first: `status` the last status a check
-/// answered, `none` for none; and at once when its health answers the name
-/// NOT_FOUND or UNIMPLEMENTED, `status` that code's name: a child that
-/// breaks the protocol, not one still starting. Its channel, which runs its tasks on `spawn`,
-/// the host's spawner, and the status its check answered.
+/// clock. Refused ([`HostError::NotServing`]) when the limit passes first, or
+/// `child` exits first: `status` the last status a check answered, `none` for
+/// none; and at once when its health answers the name NOT_FOUND or
+/// UNIMPLEMENTED, `status` that code's name: a child that breaks the protocol,
+/// not one still starting. Its channel, which runs its tasks on `spawn`, the
+/// host's spawner, and the status its check answered.
 async fn ready(
     component: &str,
     child: &mut Child,

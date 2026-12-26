@@ -33,8 +33,9 @@
 #   connection or file, which a `Time` moved by a test could not end:
 #   - tonic, on tokio's timer: a call's `grpc-timeout`, on the client's side
 #     (angzarr-proto-status's call, which so needs a runtime with its timer) and
-#     on the server's beside angzarr's own `Deadline`, and a listener's TLS handshake limit, keepalive and connection
-#     age (angzarr-coordinator-grpc's `Listener`);
+#     on the server's beside angzarr's own `Deadline`, and a listener's TLS
+#     handshake limit, keepalive and connection age (angzarr-coordinator-grpc's
+#     `Listener`);
 #   - sqlx: how long a call waits for one of the store's connections
 #     (`acquire_timeout`, angzarr-store-sqlite's `Settings::busy_timeout`);
 #   - SQLite: how long a write waits for another process's lock

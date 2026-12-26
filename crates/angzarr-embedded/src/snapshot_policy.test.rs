@@ -1,6 +1,6 @@
 //! The snapshot storage policy's frequency: every 100 events by default,
-//! every N events for every aggregate or for one, counted from the snapshot the
-//! load started from, or from the stream's start.
+//! every N events for every aggregate or for one, counted from the stream's
+//! stored snapshot, or from its start.
 
 use std::num::NonZeroU64;
 
