@@ -87,6 +87,8 @@ pub(crate) struct Hosted {
     /// its name.
     pub(crate) logic_within: Option<Duration>,
     pub(crate) component_within: Option<(String, Option<Duration>)>,
+    /// How long the platform waits for a coordinator elsewhere, if it says.
+    pub(crate) elsewhere_within: Option<Duration>,
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
     /// Whether the App contains the scheduler (angzarr-scheduler), its list in
@@ -222,6 +224,7 @@ impl Hosted {
             room: None,
             logic_within: None,
             component_within: None,
+            elsewhere_within: None,
             next_hangs: None,
             scheduled: false,
             file,

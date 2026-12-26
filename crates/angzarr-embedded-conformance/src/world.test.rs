@@ -919,7 +919,10 @@ impl Coordinator {
         self.register_aggregates(&mut registry);
         for (aggregate, remote) in &self.remotes {
             registry
-                .remote(aggregate, remote.clone(), remote.clone())
+                .remote(
+                    aggregate,
+                    angzarr_embedded::Remote::new(remote.clone()).deletes(remote.clone()),
+                )
                 .unwrap_or_else(|e| panic!("{aggregate} registers remote: {e}"));
         }
         for (aggregate, sidecar) in &self.sidecars {
@@ -932,7 +935,8 @@ impl Coordinator {
             self.register_projectors(&mut registry);
         }
         if let Some(reached) = &self.apps.reached {
-            reached.register(&mut registry);
+            let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
+            reached.register(&mut registry, within);
         }
         self.apps.objects.register(&mut registry);
         self.reactors.register(&mut registry);

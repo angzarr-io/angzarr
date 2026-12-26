@@ -10,6 +10,7 @@ use angzarr_embedded::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, DeliveryOutcome,
     FactOrigin, FactPage, ReferenceBook, Uuid,
 };
+use angzarr_embedded::Remote;
 use angzarr_embedded::{BoxFuture, Failure, Handled, KernelError, OnRetryable, Recovery, Registry};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Export;
@@ -43,7 +44,7 @@ async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     let port = RemoteCoordinator::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
     let client = StreamAdminServiceClient::with_interceptor(channel, bearer);
     let streams = RemoteStreams::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
-    (registry.remote(AGGREGATE, port, streams)).expect("routes");
+    (registry.remote(AGGREGATE, Remote::new(port).deletes(streams))).expect("routes");
     App::builder(
         Arc::new(MemoryStore::new()),
         registry,

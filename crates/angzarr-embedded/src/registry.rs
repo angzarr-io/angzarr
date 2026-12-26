@@ -20,9 +20,6 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::{ComponentDescriptor, Cover};
 use angzarr_proto::v1::{ComponentKind, ReactorDescriptor, RefusedCommand};
-use angzarr_proto_transport_distributed::v1::{
-    CommandHandlerCoordinatorService, StreamAdminService,
-};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb::{
     self, CommandHandlerService, IngesterService, PolicyService, ProjectorService, ReactorService,
@@ -41,6 +38,7 @@ use super::markup::{self, AsyncProjector};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
 use super::reactor::Reacting;
+use super::remote::Remote;
 use super::route;
 use super::upcast::Upcaster;
 use super::upcast_rules::UpcasterDescription;
@@ -177,7 +175,7 @@ pub struct Registry {
     handlers: BTreeMap<String, Handler>,
     /// The aggregates whose streams a coordinator elsewhere owns, by name
     /// ([`Registry::remote`]): never one of `handlers`.
-    remotes: BTreeMap<String, Elsewhere>,
+    remotes: BTreeMap<String, Remote>,
     /// The registered policies, in registration order: the one list.
     policies: Vec<PolicyEntry>,
     projectors: Vec<ProjectorEntry>,
@@ -712,8 +710,7 @@ impl Registry {
         }
     }
 
-    /// Route `aggregate` to `coordinator`, a coordinator elsewhere that owns
-    /// its streams, on angzarr's `CommandHandlerCoordinatorService`: every
+    /// Route `aggregate` to `remote`, the process that has its streams: every
     /// command naming it, the application's and every policy step's, is
     /// checked and identified here (its id fixed before it leaves, so a
     /// retry is deduplicated there), then handed to it (`Handle`, or
@@ -723,44 +720,17 @@ impl Registry {
     /// policy or projector here handles
     /// ([`Misconfigured::RemoteSource`]), whichever registered first: a
     /// remote aggregate stays remote, its events never here.
-    ///
-    /// `admin` is that process's `StreamAdminService`: a delete of one of its
-    /// streams that a policy or a reactor here answers goes to it.
-    pub fn remote(
-        &mut self,
-        aggregate: &str,
-        coordinator: impl CommandHandlerCoordinatorService + 'static,
-        admin: impl StreamAdminService + 'static,
-    ) -> Result<&mut Self, Misconfigured> {
+    pub fn remote(&mut self, aggregate: &str, remote: Remote) -> Result<&mut Self, Misconfigured> {
         self.catalog.list_remote(aggregate)?;
-        let elsewhere = Elsewhere {
-            coordinator: Box::new(coordinator),
-            admin: Box::new(admin),
-        };
-        self.remotes.insert(aggregate.to_string(), elsewhere);
+        self.remotes.insert(aggregate.to_string(), remote);
         Ok(self)
     }
 
-    /// The coordinator elsewhere that owns `aggregate`'s streams
-    /// ([`Registry::remote`]); `None` for one handled here, or unknown.
-    pub(crate) fn remote_coordinator(
-        &self,
-        aggregate: &str,
-    ) -> Option<&dyn CommandHandlerCoordinatorService> {
-        (self.remotes.get(aggregate)).map(|elsewhere| &*elsewhere.coordinator)
+    /// The process that has `aggregate`'s streams ([`Registry::remote`]);
+    /// `None` for one handled here, or unknown.
+    pub(crate) fn elsewhere(&self, aggregate: &str) -> Option<&Remote> {
+        self.remotes.get(aggregate)
     }
-
-    /// What deletes `aggregate`'s streams, where it is elsewhere
-    /// ([`Registry::remote`]).
-    pub(crate) fn remote_admin(&self, aggregate: &str) -> Option<&dyn StreamAdminService> {
-        (self.remotes.get(aggregate)).map(|elsewhere| &*elsewhere.admin)
-    }
-}
-
-/// The process that has an aggregate's streams, as it is called.
-struct Elsewhere {
-    coordinator: Box<dyn CommandHandlerCoordinatorService>,
-    admin: Box<dyn StreamAdminService>,
 }
 
 /// What [`Registry::check`] did not check.

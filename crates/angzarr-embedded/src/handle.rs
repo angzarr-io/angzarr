@@ -1069,13 +1069,9 @@ impl<'k> Run<'k> {
         port: &mut StorePort<'_, S>,
         identified: Identified,
     ) -> Result<Origin, Failure<Rejected>> {
-        if let Some(remote) = self
-            .kernel
-            .registry()
-            .remote_coordinator(identified.aggregate())
-        {
-            let limit = self.kernel.limit_elsewhere(identified.aggregate());
-            let forwarded = forward(remote, &identified, limit).await?;
+        if let Some(remote) = (self.kernel.registry()).elsewhere(identified.aggregate()) {
+            let limit = self.kernel.limit_elsewhere(remote);
+            let forwarded = forward(&*remote.coordinator, &identified, limit).await?;
             return Ok(Origin::Forwarded(forwarded));
         }
         let cover = identified.cover().clone();

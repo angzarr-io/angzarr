@@ -11,6 +11,7 @@
 //! so a handler sees whether it was handed the value made or a decoded copy; and
 //! the message counts what is done to it.
 
+use crate::Remote;
 use crate::Settings;
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -856,7 +857,7 @@ impl CommandHandlerCoordinatorService for Far {
 /// `registry` with its `far` aggregate at `far`.
 fn with_far(mut registry: Registry, far: &Far) -> Registry {
     registry
-        .remote("far", far.clone(), crate::toys::Elsewhere)
+        .remote("far", Remote::new(far.clone()))
         .expect("it is routed");
     registry
 }

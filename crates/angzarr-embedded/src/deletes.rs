@@ -220,12 +220,15 @@ async fn purged<S: Store + Purge>(
 
 /// Why a delete is not to be done as it is asked for: a caller's fault, or a
 /// handler's bug.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Undeletable {
     /// A field of the request, or of the output that holds it, is at fault.
     Malformed { field: &'static str },
     /// It names handlers whose answers are to be waited for.
     WaitsUnwritten,
+    /// Its stream's aggregate is another process's, and nothing was given that
+    /// deletes there ([`Remote::deletes`](crate::Remote::deletes)).
+    NotGiven { aggregate: String },
 }
 
 impl std::fmt::Display for Undeletable {
@@ -239,6 +242,7 @@ impl Diagnostic for Undeletable {
         match self {
             Undeletable::Malformed { .. } => code!("malformed-delete"),
             Undeletable::WaitsUnwritten => code!("delete-waits-unwritten"),
+            Undeletable::NotGiven { .. } => code!("deletes-elsewhere-not-given"),
         }
     }
 
@@ -246,6 +250,7 @@ impl Diagnostic for Undeletable {
         match self {
             Undeletable::Malformed { field } => vec![("field", (*field).into())],
             Undeletable::WaitsUnwritten => Vec::new(),
+            Undeletable::NotGiven { aggregate } => vec![("aggregate", aggregate.as_str().into())],
         }
     }
 }
@@ -441,11 +446,11 @@ impl Run<'_> {
         delete: &Identified,
     ) -> Result<(), KernelError> {
         let stream = delete.cover();
-        let elsewhere = self.kernel.registry().remote_admin(&stream.aggregate);
-        let outcome = match elsewhere {
-            Some(elsewhere) => {
-                let limit = self.kernel.limit_elsewhere(&stream.aggregate);
-                deleted_elsewhere(elsewhere, delete, limit).await?
+        let outcome = match self.kernel.registry().elsewhere(&stream.aggregate) {
+            Some(remote) => {
+                let admin = (remote.admin.as_deref()).ok_or_else(|| not_given(stream))?;
+                let limit = self.kernel.limit_elsewhere(remote);
+                deleted_elsewhere(admin, delete, limit).await?
             }
             None => {
                 let cause = (caused_by(delete), self.now);
@@ -498,6 +503,14 @@ fn unrouted(delete: &Identified, error: CodedError) -> KernelError {
         Failure::Kernel(error) => error,
         Failure::Rejected(rejected) => undeclared(&rejected),
     }
+}
+
+/// `stream` is another process's, and the application did not say what deletes
+/// there: no other try finds out.
+fn not_given(stream: &Cover) -> KernelError {
+    let aggregate = stream.aggregate.clone();
+    let undeletable = Undeletable::NotGiven { aggregate }.to_wire();
+    KernelError::Router(CodedError::from_diagnostic(Code::Internal, &undeletable))
 }
 
 /// The coordinator of `stream` answered neither that it is deleted nor that

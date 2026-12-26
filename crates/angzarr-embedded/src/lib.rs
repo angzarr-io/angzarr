@@ -132,6 +132,7 @@ mod publish;
 mod reactor;
 mod recover;
 mod registry;
+mod remote;
 mod root;
 mod route;
 mod settings;
@@ -268,6 +269,7 @@ pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{no_refusal_handler, CommandTarget, EventSource, Order, Policy, Refused};
 pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
+pub use remote::Remote;
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use settings::{Settings, DEFAULT_SUSPEND_AFTER};
 pub use snapshot_policy::SnapshotPolicy;
@@ -370,6 +372,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         field: "handlers",
     }));
     samples.push(Box::new(handle::deletes::Undeletable::WaitsUnwritten));
+    samples.push(Box::new(handle::deletes::Undeletable::NotGiven {
+        aggregate: "order".to_string(),
+    }));
     samples.push(Box::new(sync::Stopped::of("bookkeeping", &sample_stream())));
     // The escape hatch's refusals, under their spec keys (decision
     // 14.157): a hand-written component's descriptor not found,

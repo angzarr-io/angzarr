@@ -12,6 +12,7 @@ use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, PolicyDescriptor};
 use angzarr_embedded::Registry;
+use angzarr_embedded::Remote;
 use angzarr_embedded::{BoxFuture, DeadLetterStore as _};
 use angzarr_embedded_host::{App, RemoteStreams, TokioSpawn, TokioTime};
 use angzarr_proto::{CodedError, Deadline};
@@ -73,7 +74,8 @@ async fn a_policys_command_is_tried_by_its_sender_alone() {
     let client = Client::new(TABLE, client, Arc::new(TokioTime::new()));
     let streams = StreamAdminServiceClient::new(channel);
     let streams = RemoteStreams::new(TABLE, streams, Arc::new(TokioTime::new()));
-    sending.remote(TABLE, client, streams).unwrap();
+    let there = Remote::new(client).deletes(streams);
+    sending.remote(TABLE, there).unwrap();
     let ushers =
         PolicyDispatch::new("ushers")
             .sending([SEAT])

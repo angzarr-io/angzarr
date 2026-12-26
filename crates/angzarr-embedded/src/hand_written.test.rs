@@ -824,7 +824,7 @@ fn a_policy_targets_a_remote_aggregate_by_its_command_set_alone() {
         .aggregate::<Counter>(Counter::descriptor(), Counter::default)
         .unwrap();
     registry
-        .remote(Bank::AGGREGATE, bank.clone(), crate::toys::Elsewhere)
+        .remote(Bank::AGGREGATE, angzarr_embedded::Remote::new(bank.clone()))
         .unwrap();
     registry.policy(BankBumps::descriptor(), BankBumps).unwrap();
     let registry = Arc::new(registry);

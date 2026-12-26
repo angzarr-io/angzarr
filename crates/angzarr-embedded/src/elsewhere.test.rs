@@ -8,6 +8,7 @@
 //! what the test gave it.
 
 use crate::toys::Declares as _;
+use crate::Remote;
 use crate::Settings;
 use std::sync::{Arc, Mutex};
 
@@ -208,7 +209,7 @@ fn registry_with(coordinator: &FakeCoordinator) -> Registry {
         .command_handler("till", Till, till_descriptor())
         .unwrap();
     registry
-        .remote("bank", coordinator.clone(), crate::toys::Elsewhere)
+        .remote("bank", Remote::new(coordinator.clone()))
         .unwrap();
     registry
 }
@@ -224,13 +225,13 @@ fn deposit(n: u128) -> CommandBook {
 /// The registry resolves each name to where it is handled: a local
 /// handler, a remote coordinator, or nothing.
 #[test]
-fn an_aggregate_resolves_to_a_local_handler_or_a_remote_coordinator() {
+fn an_aggregate_resolves_to_a_local_handler_or_a_elsewhere() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let registry = registry_with(&coordinator);
-    assert!(registry.handler("till").is_some() && registry.remote_coordinator("till").is_none());
-    assert!(registry.handler("bank").is_none() && registry.remote_coordinator("bank").is_some());
+    assert!(registry.handler("till").is_some() && registry.elsewhere("till").is_none());
+    assert!(registry.handler("bank").is_none() && registry.elsewhere("bank").is_some());
     assert!(registry.handler("nowhere").is_none());
-    assert!(registry.remote_coordinator("nowhere").is_none());
+    assert!(registry.elsewhere("nowhere").is_none());
 }
 
 /// One aggregate is handled in one place: routing an aggregate registered here
@@ -246,13 +247,13 @@ fn an_aggregate_is_either_local_or_remote_never_both() {
     };
     assert_eq!(
         registry
-            .remote("till", coordinator.clone(), crate::toys::Elsewhere)
+            .remote("till", Remote::new(coordinator.clone()))
             .err(),
         taken("till")
     );
     assert_eq!(
         registry
-            .remote("bank", coordinator.clone(), crate::toys::Elsewhere)
+            .remote("bank", Remote::new(coordinator.clone()))
             .err(),
         taken("bank")
     );
@@ -573,7 +574,7 @@ fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused(
         .unwrap();
     assert_eq!(
         registry
-            .remote("bank", coordinator.clone(), crate::toys::Elsewhere)
+            .remote("bank", Remote::new(coordinator.clone()))
             .err(),
         Some(Misconfigured::RemoteSource {
             aggregate: "bank".to_string(),
@@ -582,7 +583,7 @@ fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused(
     );
     assert_eq!(
         registry
-            .remote("ledger", coordinator.clone(), crate::toys::Elsewhere)
+            .remote("ledger", Remote::new(coordinator.clone()))
             .err(),
         Some(Misconfigured::RemoteSource {
             aggregate: "ledger".to_string(),
@@ -590,12 +591,9 @@ fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused(
         })
     );
     assert!(registry
-        .remote("vault", coordinator.clone(), crate::toys::Elsewhere)
+        .remote("vault", Remote::new(coordinator.clone()))
         .is_ok());
-    assert!(
-        registry.remote_coordinator("bank").is_none(),
-        "not routed remote"
-    );
+    assert!(registry.elsewhere("bank").is_none(), "not routed remote");
 }
 
 /// Remote defaults are the remote coordinator's (owner ruling): a command the
@@ -764,23 +762,24 @@ impl CommandHandlerCoordinatorService for Silent {
 
 /// Why (C-2308): a coordinator that is reached and does not answer holds
 /// whoever asked for ever, and nobody hears of it. It is given up after the
-/// limit, its own or the application's, and the command is sent again as after
+/// limit, 30 seconds unless its application says, and the command is sent again as after
 /// any failure that may pass: under the same id, which it may have recorded.
 #[tokio::test]
 async fn a_coordinator_elsewhere_that_does_not_answer_is_given_up_and_asked_again() {
     use crate::by_hand::{now, Host};
-    let [usual, own] = [30, 5].map(std::time::Duration::from_secs);
+    let [usual, own, hour] = [30, 5, 3_600].map(std::time::Duration::from_secs);
     for (sets, limit) in [(None, usual), (Some(own), own)] {
         let host = Host::default();
         let silent = Silent::default();
         let mut registry = Registry::new();
-        let admin = crate::toys::Elsewhere;
-        registry.remote("bank", silent.clone(), admin).unwrap();
-        let settings = host.within(usual, Settings::new(registry));
-        let settings = match sets {
-            None => settings,
-            sets => settings.component_within("bank", sets),
+        let bank = Remote::new(silent.clone());
+        let bank = match sets {
+            None => bank,
+            Some(limit) => bank.limit(limit),
         };
+        registry.remote("bank", bank).unwrap();
+        // The limit of the application's own logic is not the coordinator's.
+        let settings = host.within(hour, Settings::new(registry));
         let retry = settings.retryable();
         let kernel = Kernel::new(settings);
         let store = MemoryStore::new();

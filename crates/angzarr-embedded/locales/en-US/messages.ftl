@@ -46,6 +46,7 @@ output-of-another-event = an output names { $named } as its cause, not the event
 reactor-state-not-kept = reactor { $component } declares a state, and no reactor's state is kept yet: declare none
 policy-output-no-body = an output holds neither a command nor a fact
 malformed-delete = the delete is malformed in its { $field }
+deletes-elsewhere-not-given = another process has the aggregate { $aggregate }, and the application did not say what deletes its streams there
 delete-waits-unwritten = a delete that names handlers to wait for is not built: name none
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }

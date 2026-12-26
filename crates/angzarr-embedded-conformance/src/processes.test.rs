@@ -22,6 +22,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, ReferenceBook, Uuid};
 use angzarr_embedded::Registry;
+use angzarr_embedded::Remote;
 use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn};
 use angzarr_embedded_serve::{edge, reads, serve, ServedApp};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
@@ -146,9 +147,15 @@ impl Reached {
         }
     }
 
-    /// The aggregate registered as held elsewhere.
-    pub(crate) fn register(&self, registry: &mut Registry) {
-        let registered = registry.remote(&self.aggregate, self.clone(), self.clone());
+    /// The aggregate registered as held elsewhere, which is waited for `within`,
+    /// if the platform says.
+    pub(crate) fn register(&self, registry: &mut Registry, within: Option<Duration>) {
+        let remote = Remote::new(self.clone()).deletes(self.clone());
+        let remote = match within {
+            Some(limit) => remote.limit(limit),
+            None => remote,
+        };
+        let registered = registry.remote(&self.aggregate, remote);
         registered.unwrap_or_else(|e| panic!("{} registers remote: {e}", self.aggregate));
     }
 

@@ -190,17 +190,15 @@ impl Settings {
     /// its thread keeps that thread until it ends, so the executor needs more
     /// than one; on a single thread only a call that waits is given up.
     ///
-    /// The same limit holds what a coordinator elsewhere
-    /// ([`Registry::remote`]) is waited for, and takes the time alone: that call
-    /// has failed as one that did not arrive, and is tried again as any that may
-    /// pass.
+    /// An aggregate that another process has is waited for by a limit of its own
+    /// ([`Remote::limit`](crate::Remote::limit)).
     pub fn logic_within(mut self, limit: Option<Duration>) -> Settings {
         self.logic_within = limit;
         self
     }
 
     /// [`Settings::logic_within`] of one `component` alone, by the name it is
-    /// registered as; of a coordinator elsewhere, by its aggregate's.
+    /// registered as.
     pub fn component_within(
         mut self,
         component: impl Into<String>,
@@ -276,6 +274,11 @@ impl Settings {
         let own = self.components_within.get(component);
         let limit = own.copied().unwrap_or(self.logic_within);
         limit.filter(|_| self.timed)
+    }
+
+    /// Whether the host gave its time ([`Settings::time_with`]).
+    pub(crate) fn is_timed(&self) -> bool {
+        self.timed
     }
 
     /// The host's executor ([`Settings::spawn_on`]).

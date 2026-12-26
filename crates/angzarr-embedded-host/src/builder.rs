@@ -146,8 +146,7 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// [`AppBuilder::logic_within`] of one `component` alone, by the name it is
-    /// registered as; of a coordinator elsewhere, by its aggregate's. A name that
-    /// neither is refused at start ([`Misconfigured::UnknownComponent`]).
+    /// registered as. A name that nothing here has is refused at start ([`Misconfigured::UnknownComponent`]).
     pub fn component_within(
         mut self,
         component: impl Into<String>,
@@ -312,15 +311,13 @@ impl<R: Stores> AppBuilder<R> {
         Ok(app)
     }
 
-    /// The first component given a limit that the application neither runs nor
-    /// reaches.
+    /// The first component given a limit that the application does not run.
     fn unknown_component(&self) -> Option<String> {
         let registry = self.settings.registry();
-        let known = |name: &&String| {
-            registry.kind_of(name).is_some() || registry.catalog().remotes().any(|one| one == *name)
-        };
         let mut limited = self.components_within.keys();
-        limited.find(|name| !known(name)).cloned()
+        limited
+            .find(|name| registry.kind_of(name).is_none())
+            .cloned()
     }
 }
 

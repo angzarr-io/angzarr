@@ -486,7 +486,7 @@ is awaited.
 **The routing seam.** An aggregate is handled here, by the pipeline above
 over the kernel's store, through its handler (in this process or a
 child's); or it is remote, a
-`CommandHandlerCoordinatorService`, a coordinator elsewhere that owns the aggregate's streams:
+`CommandHandlerCoordinatorService`, a coordinator elsewhere that owns the aggregate's streams (`Registry::remote`), waited for 30 seconds unless its `Remote::limit` says:
 a command goes to its `handle` and a fact to its `record`, a client's or
 a reaction's alike, each with its provenance. An aggregate is one or the other, never both
 (`Misconfigured::DuplicateComponent`). An input for a remote aggregate, the

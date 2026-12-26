@@ -438,7 +438,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^the platform (says nothing of|sets at 5 seconds) how long that coordinator may take, and the coordinator does not answer$",
         |w, c| {
             if let Some(limit) = span(c.text(0)) {
-                w.hosted().component_within = Some(("inventory".to_string(), Some(limit)));
+                w.hosted().elsewhere_within = Some(limit);
             }
             let away = w.apps.processes[0].world.business("inventory");
             away.every(|answer| answer.stall = true);

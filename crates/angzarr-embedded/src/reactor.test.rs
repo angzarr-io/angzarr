@@ -3,6 +3,7 @@
 //! and on tasks alike, a verdict taken before every effect, its outputs
 //! keyed by their reaction ids, and nothing it handled handed again.
 
+use crate::Remote;
 use crate::Settings;
 use std::sync::{Arc, Mutex};
 
@@ -193,7 +194,7 @@ fn an_aggregate_a_reactor_reads_is_refused_as_remote() {
     }
     held.reactor(reading, Booker::delivering()).unwrap();
     assert_eq!(
-        held.remote("bank", crate::toys::Elsewhere, crate::toys::Elsewhere)
+        held.remote("bank", Remote::new(crate::toys::Elsewhere))
             .err(),
         Some(Misconfigured::RemoteSource {
             aggregate: "bank".to_string(),
