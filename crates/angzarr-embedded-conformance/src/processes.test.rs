@@ -8,6 +8,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use angzarr_coordinator::{Allowlist, Arrival, BodyKind};
 use angzarr_coordinator_grpc::{Listener, Running, Server};
@@ -21,7 +22,7 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, ReferenceBook, Uuid};
 use angzarr_embedded::Registry;
-use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn};
 use angzarr_embedded_serve::{edge, reads, serve, ServedApp};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use hyper_util::rt::TokioIo;
@@ -211,11 +212,50 @@ impl StreamAdminService for Reached {
     }
 }
 
+/// A client of the scenario's App, over a connection to it.
+pub(crate) struct Client {
+    _served: Running,
+    channel: Channel,
+}
+
+impl Client {
+    /// `book`, sent by `runs`' App's process with a deadline `within` of now:
+    /// what it is answered, if it fails.
+    pub(crate) fn sends(
+        &self,
+        runs: &crate::tests::hosted::Running,
+        book: CommandBook,
+        within: Duration,
+    ) -> tokio::task::JoinHandle<Result<(), tonic::Status>> {
+        let mut client = CommandHandlerCoordinatorServiceClient::new(self.channel.clone());
+        let mut request = tonic::Request::new(book);
+        request.set_timeout(within);
+        runs.begin(async move { client.handle(request).await.map(drop) })
+    }
+}
+
 impl Coordinator {
+    /// A client of the App that may send `aggregate` the command `command`.
+    pub(crate) fn client(&mut self, aggregate: &str, command: &str) -> Client {
+        let allowed = Allowlist::none();
+        let allowed = allowed.send(
+            BodyKind::Command,
+            self.business(aggregate).type_url(command),
+        );
+        let (ours, theirs) = self.hosted().block_outside(connected());
+        let served = self.served_over(theirs, allowed);
+        let channel = channel_over(ours, Arc::default());
+        Client {
+            _served: served,
+            channel: self.hosted().block_outside(channel),
+        }
+    }
+
     /// The App, started, served over `end` alone to who may send what
     /// `allowed` lists.
     fn served_over(&mut self, end: TcpStream, allowed: Allowlist) -> Running {
         let sampled = self.sampled_now();
+        let time = Arc::clone(&self.hosted().clock);
         let running = self.started();
         let app = Arc::clone(&running.app);
         let store = Arc::clone(&running.store);
@@ -223,7 +263,6 @@ impl Coordinator {
             let spawn = Arc::new(TokioSpawn::current());
             let read = reads(store, app.exposure().clone(), &app);
             let commands = ServedApp::new(app, move || sampled.clone());
-            let time = Arc::new(TokioTime::new());
             let edge = edge(
                 commands,
                 read,

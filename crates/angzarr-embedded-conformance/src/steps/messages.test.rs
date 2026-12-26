@@ -31,9 +31,9 @@ pub(crate) struct Said {
     /// The copies being decided at one moment.
     copies: Vec<Input>,
     /// What the message, the query or the subscription was refused with.
-    told: Option<Answered>,
+    pub(crate) told: Option<Answered>,
     /// How often the order's business logic had been asked.
-    asked: usize,
+    pub(crate) asked: usize,
     /// How many events its stream held.
     held: usize,
 }
@@ -569,6 +569,36 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2123
+    given(
+        r#"^the business logic of "order", in the application's own process, (.+?),? on every AddItem command$"#,
+        |w, c| {
+            fails_so(w, c.text(0));
+            done()
+        },
+    ),
+    when(r"^a client sends an AddItem command$", |w, _| {
+        Box::pin(async move {
+            let order = w.order();
+            let command = message(w, "a client's AddItem command", &order, None);
+            sends(w, command).await;
+        })
+    }),
+    then(
+        r"^the client is told that sending the same again <may help>$",
+        |w, _| {
+            tells(w, w.row["may help"] == "may help");
+            done()
+        },
+    ),
+    then(r"^nothing is recorded$", |w, _| {
+        nothing_recorded(w);
+        if let Some(hold) = w.apps.hangs.take() {
+            w.hosted().running().lets_go(&hold);
+            nothing_recorded(w);
+        }
+        done()
+    }),
     when(
         r"^a client sends an AddItem command (once|twice)$",
         |w, c| {
@@ -1230,6 +1260,37 @@ fn faulty_command(page: &mut angzarr_embedded::v1::CommandPage, type_url: &str, 
     }
 }
 
+/// The order's business logic fails as `words` say, on every message.
+fn fails_so(w: &mut Coordinator, words: &str) {
+    let order = w.business("order");
+    let may_pass = CodedError {
+        code: Code::Unavailable,
+        ..CodedError::bug("LEDGER_OFFLINE", [])
+    };
+    let refuse = |answer: &mut crate::tests::business::Answer, error: CodedError| {
+        answer.refuse = Some(error.into())
+    };
+    match words {
+        "fails, saying that this may pass" => {
+            order.every(|answer| refuse(answer, may_pass));
+        }
+        "crashes, that process living on" => order.every(|answer| answer.crashes = true),
+        "hangs past the time that the platform allows" => {
+            let hold = order.hangs_on(Vec::new());
+            w.hosted().next_hangs = Some(std::sync::Arc::clone(&hold));
+            w.apps.hangs = Some(hold);
+        }
+        "fails, and does not say that this may pass" => {
+            order.every(|answer| refuse(answer, CodedError::bug("LEDGER_BROKEN", [])));
+        }
+        "answers with an event that it did not declare" => {
+            order.declare_emits("AddItem", &["ItemAdded"]);
+            order.every(|answer| answer.events = Some(vec!["ItemMislaid".to_string()]));
+        }
+        other => panic!("how it fails: {other}"),
+    }
+}
+
 /// The trouble a scenario puts the aggregate in, or its end (`None`).
 fn troubled(w: &mut Coordinator, trouble: Option<&str>) {
     let own = |code: &str| CodedError {
@@ -1252,9 +1313,10 @@ fn troubled(w: &mut Coordinator, trouble: Option<&str>) {
             w.sidecar("order").down = true;
             return;
         }
-        Some(other) => panic!("not brought about here: {other}"),
+        Some(other) => return crate::tests::admission::troubled(w, other),
     };
     if trouble.is_none() {
+        crate::tests::admission::passes(w);
         w.sidecar("order").down = false;
     }
     let refuse = refuse.map(Into::into);

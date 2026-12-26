@@ -24,6 +24,7 @@ use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{type_name, Any};
 
 use crate::tests::business::deleted_meanwhile;
+use crate::tests::hold::Hold;
 use crate::tests::world::{package, root as root_of};
 
 /// The full name of a delete, as a sender lists it.
@@ -110,6 +111,8 @@ pub(crate) struct Script {
     pub(crate) done: bool,
     /// A stream that is deleted before its next answer, in this store.
     pub(crate) meanwhile: Option<(MemoryStore, Cover)>,
+    /// Where it hangs before each answer.
+    pub(crate) hangs: Option<Arc<Hold>>,
     /// Every trigger it was handed, one event each.
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
@@ -320,6 +323,10 @@ impl PolicyService for Policy {
         Box::pin(async move {
             let source = request.events.clone().unwrap_or_default();
             let outputs = locked(&self.script).answers(&source)?;
+            let hangs = locked(&self.script).hangs.clone();
+            if let Some(hold) = hangs {
+                hold.block();
+            }
             let meanwhile = locked(&self.script).meanwhile.take();
             if let Some((store, stream)) = meanwhile {
                 deleted_meanwhile(&store, &stream).await;

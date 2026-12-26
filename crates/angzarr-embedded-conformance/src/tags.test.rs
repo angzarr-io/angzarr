@@ -66,11 +66,11 @@ const UNBOUND_ROUTER: Tag = Tag {
 };
 
 /// The host's component discovery (a child described once serving, its
-/// descriptor validated) and a component's serving status drive a child
+/// descriptor validated), a component's serving status and a stop's end of it drive a child
 /// process: no binding runs one here yet. The host's own tests pin them.
 const UNBOUND_HOST: Tag = Tag {
     name: "unbound_host",
-    why: "the host's: a child's discovery and serving status; no binding runs a child process yet",
+    why: "the host's: a child's discovery, its serving status and its end at a stop; no binding runs a child process yet",
 };
 
 /// The embedded runtime takes a component's shape (its name, kind and
@@ -107,21 +107,6 @@ const UNBOUND: Tag = Tag {
 const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     name: "unbound_wire_versioning",
     why: "the stamp, the update at an open and its refusals are angzarr-store-sqlite's, under its own tests; no binding here makes the store of an earlier release",
-};
-
-/// A component's admission (decision 14.156): its bounded inbox, shedding
-/// a call that finds it full (`ANGZARR_REASON_COMPONENT_BUSY`), its stop,
-/// serving what it accepted and refusing what comes after
-/// (`ANGZARR_REASON_COMPONENT_STOPPED`) and a caller's deadline
-/// (`ANGZARR_REASON_DEADLINE_PASSED`), are the local dispatcher's, slice
-/// S2 of components on their own tasks (task gloomy-widget), which the
-/// components are served through from S4 and S5. Until then a call is its
-/// caller's own future, run in process: it has no inbox to fill, no stop
-/// to find and no deadline. A call dropped before its write begins is bound
-/// (C-1124#2).
-const UNBOUND_COMPONENT_TASKS: Tag = Tag {
-    name: "unbound_component_tasks",
-    why: "the inbox, the stop and the caller's deadline are the local dispatcher's (slice S2 of components on their own tasks, gloomy-widget), which components are served through from S4 and S5: until then a call is its caller's own future, with no inbox, no stop and no deadline",
 };
 
 /// A runtime's own liveness and readiness (decision 14.164) asked of its
@@ -274,12 +259,12 @@ const PENDING_MESSAGE_IDS: Tag = Tag {
 };
 
 /// What becomes of a handler that goes on failing: its letter's event put back
-/// by itself once it is old enough; no second call while one hangs; a handler
+/// by itself once it is old enough; a handler
 /// suspended everywhere once too many of its streams have stopped; and events
 /// left unhandled, with no letter, while its own process is away.
 const PENDING_HOLDS: Tag = Tag {
     name: "pending_handler_holds",
-    why: "not built: a letter's event put back by its age, no second call while one hangs, and no letter while the handler's own process is away",
+    why: "not built: a letter's event put back by its age, and no letter while the handler's own process is away",
 };
 
 /// A projector's entry for a stream, kept by the platform: looked up, made
@@ -324,7 +309,7 @@ const NO_REFUSED_WRITE: Tag = Tag {
 /// what keeps it from starting: an App's.
 const UNBOUND_APPLICATION: Tag = Tag {
     name: "unbound_application",
-    why: "an App's: what its host hands it, the threads its hung calls take and what refuses its start; no step drives it on this runner's App yet",
+    why: "an App's: what its host hands it and what refuses its start; no step drives it on this runner's App yet",
 };
 
 /// What a store on disk keeps, through a crash, another process, an export.
@@ -351,20 +336,6 @@ const PENDING_STORE_REASONS: Tag = Tag {
 const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
     name: "pending_current_types_go_on",
     why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
-};
-
-/// A call served over gRPC ends at its caller's deadline, dropped where it is,
-/// which leaves a begun write as a caller's own drop does (C-1125#2, bound).
-const PENDING_BEGUN_WRITE: Tag = Tag {
-    name: "pending_begun_write",
-    why: "a caller's deadline is kept by the server that its call is served by, and no step here serves this runner's App; the write of a call that is dropped is completed whoever drops it, which C-1125#2 holds",
-};
-
-/// No time limit ends a call to an aggregate's business logic (rulings 492
-/// and 494).
-const PENDING_TIME_LIMITS: Tag = Tag {
-    name: "pending_time_limits",
-    why: "not built: no time limit ends a call to an aggregate's business logic in process, so whoever sent the command that hangs waits for as long as it does, and is told nothing",
 };
 
 /// A stream with more to hand goes behind every stream that already waits
@@ -413,10 +384,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2103#4", PARKED),
     ("C-2103#5", PARKED),
     ("C-2103#6", PARKED),
-    ("C-2104#3", PENDING_TIME_LIMITS),
     ("C-2104#4", PARKED),
     ("C-2104#5", PARKED),
-    ("C-2105", UNBOUND_APPLICATION),
     ("C-2106#3", UNBOUND_APPLICATION),
     ("C-2106#4", UNBOUND_APPLICATION),
     ("C-2107", UNBOUND_APPLICATION),
@@ -438,11 +407,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1532", PENDING_BROKER_FEED),
     // component_admission.feature
     ("C-1199", UNBOUND_RUNTIME_HEALTH),
-    ("C-1120", UNBOUND_COMPONENT_TASKS),
     ("C-2272", PENDING_SCHEDULER),
-    ("C-2112", UNBOUND_COMPONENT_TASKS),
-    ("C-2113", UNBOUND_COMPONENT_TASKS),
-    ("C-2114", UNBOUND_COMPONENT_TASKS),
+    ("C-2114", UNBOUND_HOST),
     // component_discovery.feature
     ("C-0561", UNBOUND_HOST),
     ("C-0562", UNBOUND_HOST),
@@ -454,7 +420,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     // concurrency.feature
     ("C-0728#6", PENDING_END),
-    ("C-1125#1", PENDING_BEGUN_WRITE),
     ("C-1719", PENDING_MESSAGE_IDS),
     ("C-1720", PENDING_MESSAGE_IDS),
     ("C-1721", PENDING_MESSAGE_IDS),
@@ -485,14 +450,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0682", UNBOUND_ROUTER),
     ("C-0965", UNBOUND),
     ("C-0786#2", UNBOUND),
-    ("C-0786#3", UNBOUND_COMPONENT_TASKS),
-    ("C-0786#4", UNBOUND_COMPONENT_TASKS),
-    ("C-0786#5", UNBOUND_COMPONENT_TASKS),
-    ("C-0786#6", UNBOUND_COMPONENT_TASKS),
     ("C-0786#7", NO_REFUSED_WRITE),
     ("C-0786#8", UNBOUND),
     ("C-0786#9", UNBOUND),
-    ("C-1124#1", UNBOUND_COMPONENT_TASKS),
     ("C-1530", UNBOUND),
     ("C-0518", UNBOUND),
     ("C-2280#1", PENDING_END),
@@ -501,14 +461,18 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1600#9", PARKED),
     ("C-2260#1", PENDING_MESSAGE_IDS),
     // handler_failure.feature
-    ("C-2123", UNBOUND),
+    ("C-2123#6", PARKED),
+    ("C-2123#7", PARKED),
+    ("C-2123#8", PARKED),
+    ("C-2123#9", PARKED),
+    ("C-2123#10", PARKED),
+    ("C-2123#11", PARKED),
     ("C-1456", PENDING_ENTRIES),
     ("C-1519", PENDING_REMOTE_FEED),
     ("C-1485#1", UNBOUND),
     ("C-1485#2", UNBOUND),
     ("C-1485#3", PARKED),
     ("C-1715", UNBOUND_HANDLERS_ON_TASKS),
-    ("C-1538", PENDING_HOLDS),
     ("C-1717#5", PARKED),
     ("C-1717#6", PARKED),
     ("C-1166#4", PARKED),

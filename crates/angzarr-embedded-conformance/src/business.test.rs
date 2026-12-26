@@ -25,6 +25,7 @@ use angzarr_embedded::{Any, EventStore, Input, Purge as _, StreamRef, Timestamp,
 
 use angzarr_embedded::v1::RootKind;
 
+use crate::tests::hold::Hold;
 use crate::tests::policy::{bare, locked};
 
 /// Another write that lands while a delivery is decided: after the
@@ -268,8 +269,9 @@ pub(crate) struct Business {
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
     rules: Mutex<Vec<Rule>>,
-    /// The root whose messages it never answers.
-    hangs: Mutex<Option<angzarr_embedded::v1::Uuid>>,
+    /// The roots whose messages it hangs on, every one where none is named, and
+    /// where.
+    hangs: Mutex<Option<(Vec<angzarr_embedded::v1::Uuid>, Arc<Hold>)>>,
     /// The root whose messages do not reach it, and how that fails.
     away: Mutex<Option<(angzarr_embedded::v1::Uuid, CodedError)>>,
 }
@@ -320,15 +322,20 @@ impl Business {
         *locked(&self.away) = away;
     }
 
-    /// It never answers a message of `root`.
-    pub(crate) fn hangs_on(&self, root: angzarr_embedded::v1::Uuid) {
-        *locked(&self.hangs) = Some(root);
+    /// It hangs on every message of `roots`, of any root where none is named,
+    /// until a step lets go of what is returned.
+    pub(crate) fn hangs_on(&self, roots: Vec<angzarr_embedded::v1::Uuid>) -> Arc<Hold> {
+        let hold = Arc::<Hold>::default();
+        *locked(&self.hangs) = Some((roots, Arc::clone(&hold)));
+        hold
     }
 
-    /// Whether it hangs on `delivered`.
-    fn hangs(&self, delivered: &Delivered) -> bool {
-        let to = delivered.cover().and_then(|cover| cover.root);
-        to.is_some() && *locked(&self.hangs) == to
+    /// Where it hangs on `delivered`, if it does.
+    fn hangs(&self, delivered: &Delivered) -> Option<Arc<Hold>> {
+        let hangs = locked(&self.hangs);
+        let (roots, hold) = hangs.as_ref()?;
+        let to = delivered.cover()?.root?;
+        (roots.is_empty() || roots.contains(&to)).then(|| Arc::clone(hold))
     }
 
     /// How `delivered` fails, its root being away.
@@ -719,8 +726,11 @@ impl Process {
         }
         let answer = business.answer(n);
         assert!(!answer.crashes, "business code crashes here");
-        if answer.stall || business.hangs(&delivered) {
+        if answer.stall {
             std::future::pending::<()>().await;
+        }
+        if let Some(hold) = business.hangs(&delivered) {
+            hold.block();
         }
         let stream = (delivered.history())
             .and_then(|events| events.cover.clone())

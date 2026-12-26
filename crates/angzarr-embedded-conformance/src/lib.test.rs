@@ -29,6 +29,8 @@ mod business;
 // The clock a test moves itself, angzarr-embedded-host's own.
 #[path = "../../angzarr-embedded-host/src/clock.test.rs"]
 mod clock;
+#[path = "hold.test.rs"]
+mod hold;
 #[path = "hosted.test.rs"]
 pub(crate) mod hosted;
 #[path = "policy.test.rs"]

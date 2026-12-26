@@ -6,12 +6,17 @@
 //! A restart is a fresh memory and a resume, as a host's
 //! start runs one.
 
+use std::sync::Arc;
+
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::Cover;
 
+use crate::tests::apps::{handed, of_order, records_each};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::hold::Hold;
+use crate::tests::hosted::{until, until_passing};
 use crate::tests::policy::{internal, locked};
-use crate::tests::projecting::{event_names, inline_named, run_inline};
+use crate::tests::projecting::{event_names, inline_named, run_inline, Pace};
 use crate::tests::world::Coordinator;
 
 /// The events, by stream and bare type name, the policy `name` was handed.
@@ -275,6 +280,69 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         assert!(gives(letter, c.text(0)), "{letter:?}");
         done()
     }),
+    // C-1538
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)", in the application's own process, whose call for the (\w+) event of order "([\w-]+)" runs on past its deadline$"#,
+        |w, c| {
+            Box::pin(async move { runs_on(w, c.text(0), c.text(1), (c.text(3), c.text(2))).await })
+        },
+    ),
+    then(
+        r#"^a dead letter says so at once, an alert is raised, and "(\w+)" is not called a second time$"#,
+        |w, c| {
+            still_hangs(w, c.text(0));
+            done()
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" records (\w+) while that call runs$"#,
+        |w, c| {
+            Box::pin(async move {
+                records_each(w, &[(c.text(0), &format!("Record{}", c.text(1)))]).await;
+                assert_eq!(w.apps.hangs.as_ref().expect("it hangs").blocked(), 1);
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed nothing of order "[\w-]+", and the dead letter is as it was$"#,
+        |w, c| {
+            still_hangs(w, c.text(0));
+            done()
+        },
+    ),
+    then(
+        r"^meanwhile it projects the events of other orders$",
+        |w, _| {
+            Box::pin(async move {
+                records_each(w, &[("order-2", "RecordOrderPlaced")]).await;
+                let projected = Arc::clone(&w.projecting[0].projected);
+                until("another order's event is projected", || {
+                    of_order(w, "order-2", &projected) == ["OrderPlaced"]
+                });
+            })
+        },
+    ),
+    when(
+        r#"^that call has ended, and order "([\w-]+)" records (\w+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                let hold = w.apps.hangs.take().expect("it hangs");
+                w.hosted().running().lets_go(&hold);
+                w.hosted().settles = true;
+                records_each(w, &[(c.text(0), &format!("Record{}", c.text(1)))]).await;
+            })
+        },
+    ),
+    // Its first call for the first event, which was given up, counts for nothing.
+    then(
+        r#"^"(\w+)" projects (\w+), (\w+) and (\w+) of it, in that order$"#,
+        |w, c| {
+            let handed = handed(w, c.text(0), "order-1");
+            assert_eq!(handed[1..], [c.text(1), c.text(2), c.text(3)]);
+            assert!(w.letters().is_empty(), "{:?}", w.letters());
+            done()
+        },
+    ),
     when(
         r#"^an? (\w+) event for "([\w-]+)" is delivered to the projector$"#,
         |w, c| Box::pin(async move { delivered_to_projector(w, c.arg(0), c.arg(1)).await }),
@@ -382,3 +450,40 @@ async fn delivered_to_projector(w: &mut Coordinator, event: String, order: Strin
 }
 
 // ------------------------------------------- an output its destination fails
+
+// ------------------------------------------- a call that hangs
+
+/// The projector `name` of `aggregate` is still in its call for the `event` of
+/// `order`, which was given up.
+async fn runs_on(w: &mut Coordinator, name: &str, aggregate: &str, (order, event): (&str, &str)) {
+    let stream = w.cover(aggregate, order);
+    let hold = Arc::<Hold>::default();
+    run_inline(w, name, aggregate).paced(Some(stream), Pace::Blocks(Arc::clone(&hold)));
+    let records = format!("Record{event}");
+    for command in [&records, "RecordOrderConfirmed", "RecordOrderShipped"] {
+        w.business(aggregate).sent(command);
+    }
+    w.hosted().settles = false;
+    records_each(w, &[(order, &records)]).await;
+    hold.blocks(1);
+    let clock = Arc::clone(&w.hosted().clock);
+    until_passing(&clock, "the call is given up", || !w.letters().is_empty());
+    w.apps.hangs = Some(hold);
+}
+
+/// The projector `name` was called for the first event of order "order-1" and
+/// for no other of it, and that has one dead letter and one alert.
+fn still_hangs(w: &mut Coordinator, name: &str) {
+    let running = w.hosted().running();
+    running.block_on("the handlers' work", running.app.quiet());
+    assert_eq!(handed(w, name, "order-1"), ["OrderPlaced"]);
+    let letters = w.letters();
+    let [letter] = &letters[..] else {
+        panic!("one letter: {letters:?}");
+    };
+    assert_eq!(
+        (event_of(letter).as_str(), letter.failures),
+        ("OrderPlaced", 1)
+    );
+    assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
+}

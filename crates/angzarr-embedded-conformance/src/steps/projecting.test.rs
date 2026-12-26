@@ -12,6 +12,7 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, Cover, ProjectorDescriptor};
 
 use crate::tests::clock::ManualClock;
+use crate::tests::hold::Hold;
 use crate::tests::policy::internal;
 use crate::tests::world::Coordinator;
 
@@ -50,6 +51,8 @@ pub(crate) enum Pace {
     Takes(Arc<ManualClock>, Duration),
     /// Until this is opened: for good, where no step does.
     Until(Arc<tokio::sync::watch::Sender<bool>>),
+    /// As long as this blocks its thread.
+    Blocks(Arc<Hold>),
 }
 
 impl Pace {
@@ -72,6 +75,7 @@ impl Pace {
                 let mut opened = open.subscribe();
                 let _open = opened.wait_for(|open| *open).await;
             }
+            Pace::Blocks(hold) => hold.block(),
         }
     }
 }

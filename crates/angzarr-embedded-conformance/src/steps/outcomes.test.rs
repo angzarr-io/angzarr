@@ -181,6 +181,9 @@ pub(crate) fn answered_with_reason(
     if rest.contains("with no wait before it") {
         assert!(w.waits.waited().is_empty(), "{:?}", w.waits.waited());
     }
+    if rest.contains("its command records nothing") {
+        crate::tests::admission::recorded_nothing(w);
+    }
 }
 
 fn nothing_dead_lettered(w: &mut Coordinator) {

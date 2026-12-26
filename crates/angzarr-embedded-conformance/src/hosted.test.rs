@@ -18,8 +18,9 @@
 //!   fails the scenario after [`SAFETY_NET`].
 
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -30,7 +31,7 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::Backoff;
-use angzarr_embedded::{Answer, Input, OnRetryable, Sampled, Spawn, Time, Timestamp};
+use angzarr_embedded::{Answer, Failure, Input, OnRetryable, Sampled, Spawn, Time, Timestamp};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -43,12 +44,15 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 
 use crate::tests::clock::ManualClock;
+use crate::tests::hold::Hold;
 use crate::tests::world::Coordinator;
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
-    "C-1125", "C-1185", "C-1189", "C-1190", "C-1276", "C-1475#1", "C-1504", "C-1541#1", "C-1810",
-    "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2106", "C-2109", "C-2110", "C-2111", "C-2251",
+    "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-1120", "C-1124#1", "C-1125", "C-1185",
+    "C-1189", "C-1190", "C-1276", "C-1475#1", "C-1504", "C-1538", "C-1541#1", "C-1810", "C-2101",
+    "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112",
+    "C-2113", "C-2123", "C-2251",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -76,6 +80,10 @@ pub(crate) struct Hosted {
     /// Whether the App's store refuses a write at once while another writer
     /// has the file, in place of waiting for its turn.
     pub(crate) refuses_busy: bool,
+    /// How many calls the App lets into an aggregate at once, if a Given says.
+    pub(crate) room: Option<NonZeroUsize>,
+    /// Where business logic hangs on the next message ([`Coordinator::hung`]).
+    pub(crate) next_hangs: Option<Arc<Hold>>,
     file: PathBuf,
     _dir: TestDir,
 }
@@ -86,6 +94,10 @@ pub(crate) struct Running {
     pub(crate) app: Arc<App<Arc<Store>>>,
     pub(crate) store: Arc<Store>,
     halted: Arc<AtomicBool>,
+    /// The App's tasks that have not ended, and how many those were that run for
+    /// as long as it does.
+    living: Arc<AtomicUsize>,
+    lasting: usize,
 }
 
 /// The scenario's spawner, handed to the App: its tasks run on the run's
@@ -95,6 +107,16 @@ struct Tasks {
     runtime: Handle,
     logged: Logged,
     halted: Arc<AtomicBool>,
+    living: Arc<AtomicUsize>,
+}
+
+/// A task that has not ended.
+struct Living(Arc<AtomicUsize>);
+
+impl Drop for Living {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Spawn for Tasks {
@@ -105,10 +127,13 @@ impl Spawn for Tasks {
             true => Poll::Pending,
             false => task.as_mut().poll(cx),
         });
-        drop(
-            self.runtime
-                .spawn(async move { logged.during(running).await }),
-        );
+        self.living.fetch_add(1, Ordering::SeqCst);
+        let living = Living(Arc::clone(&self.living));
+        drop(self.runtime.spawn(async move {
+            // Dropped after the task, and what that held.
+            let _living = living;
+            logged.during(running).await;
+        }));
     }
 }
 
@@ -177,6 +202,8 @@ impl Hosted {
             clock,
             settles: true,
             refuses_busy: false,
+            room: None,
+            next_hangs: None,
             file,
             _dir: dir,
         }
@@ -238,18 +265,9 @@ impl Hosted {
     /// awaited ([`Stopping::ended`]).
     pub(crate) fn stopping(&mut self, within: Duration) -> Stopping {
         let running = self.running.take().expect("the App runs");
-        let app = Arc::into_inner(running.app).expect("no call is in hand");
-        let mut shutdown = Box::pin(async move {
-            app.shutdown(within).await;
-        });
-        // Begun here, so its time counts from what the clock reads now.
-        (running.runtime).block_on(std::future::poll_fn(|cx| {
-            let _under_way = shutdown.as_mut().poll(cx);
-            Poll::Ready(())
-        }));
         self.settles = true;
         Stopping {
-            shutdown: running.runtime.spawn(shutdown),
+            shutdown: running.stopping(within),
             runtime: running.runtime,
         }
     }
@@ -277,6 +295,9 @@ fn ends(runtime: Runtime) -> bool {
     runtime.shutdown_timeout(SAFETY_NET);
     begun.elapsed() < SAFETY_NET
 }
+
+/// A call under way.
+pub(crate) type UnderWay = JoinHandle<Result<Answer, Failure<std::convert::Infallible>>>;
 
 /// A stop under way.
 pub(crate) struct Stopping {
@@ -320,6 +341,37 @@ impl Running {
         self.runtime.spawn(work)
     }
 
+    /// The App asked to stop, `within` of the clock, its stop under way.
+    pub(crate) fn stopping(&self, within: Duration) -> JoinHandle<()> {
+        let app = Arc::clone(&self.app);
+        let mut shutdown = Box::pin(async move {
+            app.shutdown(within).await;
+        });
+        // Begun here, so its time counts from what the clock reads now.
+        (self.runtime).block_on(std::future::poll_fn(|cx| {
+            let _under_way = shutdown.as_mut().poll(cx);
+            Poll::Ready(())
+        }));
+        self.begin(shutdown)
+    }
+
+    /// The calls that `hold` blocks, let go, and ended: none of the App's tasks
+    /// is left but those that last.
+    pub(crate) fn lets_go(&self, hold: &Hold) {
+        hold.let_go();
+        until("the calls that hung have ended", || {
+            self.living.load(Ordering::SeqCst) == self.lasting
+        });
+    }
+
+    /// `calls` of the App's tasks run beside those that last.
+    #[track_caller]
+    pub(crate) fn has_running(&self, calls: usize) {
+        let running = || self.living.load(Ordering::SeqCst) - self.lasting;
+        until("a call that was answered has ended", || running() <= calls);
+        assert_eq!(running(), calls);
+    }
+
     /// Every stream that the handler `name` is behind on, caught up, as an
     /// operator asks it.
     pub(crate) fn caught_up(&self, name: &str) -> Vec<StreamCatchUp> {
@@ -338,7 +390,7 @@ pub(crate) async fn called(
     app: Arc<App<Arc<Store>>>,
     input: Input,
     sampled: Sampled,
-) -> Result<Answer, angzarr_embedded::Failure<std::convert::Infallible>> {
+) -> Result<Answer, Failure<std::convert::Infallible>> {
     match input {
         Input::Command(book) => app.handle(book, &sampled).await,
         Input::Fact(book) => app.record(book, &sampled).await.map(Answer::Accepted),
@@ -386,6 +438,7 @@ impl Coordinator {
         &mut self,
         runtime: &Runtime,
         halted: &Arc<AtomicBool>,
+        living: &Arc<AtomicUsize>,
     ) -> (AppBuilder<Arc<Store>>, Arc<Store>) {
         let registry = self.registry();
         let served = (self.aggregates.keys()).map(|name| (name.clone(), Reach::Loopback));
@@ -411,6 +464,7 @@ impl Coordinator {
                 runtime: runtime.handle().clone(),
                 logged,
                 halted: Arc::clone(halted),
+                living: Arc::clone(living),
             }))
             .on_serve_report(move |report: &Report<'_>| {
                 let Report::Served { report, .. } = report;
@@ -418,6 +472,10 @@ impl Coordinator {
             });
         let builder = match snapshots {
             Some(policy) => builder.snapshot_policy(policy),
+            None => builder,
+        };
+        let builder = match hosted.room {
+            Some(room) => builder.calls_at_once(room),
             None => builder,
         };
         (builder, store)
@@ -430,7 +488,7 @@ impl Coordinator {
         F: Future<Output = T>,
     {
         let runtime = runtime(1);
-        let (builder, _store) = self.built(&runtime, &Arc::default());
+        let (builder, _store) = self.built(&runtime, &Arc::default(), &Arc::default());
         runtime.block_on(asked(builder.runtime_conditions()))
     }
 
@@ -439,13 +497,16 @@ impl Coordinator {
         if self.hosted().running.is_none() {
             let runtime = runtime(2);
             let halted = Arc::<AtomicBool>::default();
-            let (builder, store) = self.built(&runtime, &halted);
+            let living = Arc::<AtomicUsize>::default();
+            let (builder, store) = self.built(&runtime, &halted, &living);
             let started = runtime.block_on(builder.start());
             self.hosted().running = Some(Running {
                 runtime,
                 app: Arc::new(started.expect("the App starts")),
                 store,
                 halted,
+                lasting: living.load(Ordering::SeqCst),
+                living,
             });
         }
         self.hosted().running()
@@ -454,7 +515,7 @@ impl Coordinator {
     /// Why the App, its start asked for, does not start.
     pub(crate) fn refused_start(&mut self) -> HostError {
         let runtime = runtime(2);
-        let (builder, _store) = self.built(&runtime, &Arc::default());
+        let (builder, _store) = self.built(&runtime, &Arc::default(), &Arc::default());
         let started = runtime.block_on(builder.start());
         started.err().expect("the start fails")
     }
@@ -469,9 +530,33 @@ impl Coordinator {
         }
     }
 
+    /// `input` sent to the App, its answer not awaited.
+    pub(crate) fn begun(&mut self, input: Input) -> UnderWay {
+        let sampled = self.sampled_now();
+        let logged = self.logged.clone();
+        let running = self.started();
+        let call = called(Arc::clone(&running.app), input, sampled);
+        running.begin(async move { logged.during(call).await })
+    }
+
+    /// `input` sent to the App, whose business logic hangs on it, so that `hold`
+    /// blocks `many` calls, and kept with its answer: time passes until it has
+    /// one.
+    pub(crate) fn hung(&mut self, input: Input, (hold, many): (&Hold, usize)) {
+        let call = self.begun(input.clone());
+        hold.blocks(many);
+        let clock = Arc::clone(&self.hosted().clock);
+        until_passing(&clock, "the call is given up", || call.is_finished());
+        let answer = self.hosted().running().block_on("the call", call);
+        self.handled.push((input, answer.expect("the call ends")));
+    }
+
     /// `input` sent to the App, and kept with its answer, once the handlers
     /// have done what it led to.
     pub(crate) fn sent_to_app(&mut self, input: Input) {
+        if let Some(hold) = self.hosted().next_hangs.take() {
+            return self.hung(input, (&hold, 1));
+        }
         let sampled = self.sampled_now();
         let logged = self.logged.clone();
         let running = self.started();

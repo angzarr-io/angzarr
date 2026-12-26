@@ -5,15 +5,14 @@
 
 use angzarr_embedded::angzarr_ports::ListStreams as _;
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic as _, Report};
-use angzarr_embedded::{Answer, Failure, Input};
+use angzarr_embedded::Input;
 use angzarr_embedded_host::HostError;
-use tokio::task::JoinHandle;
 
-use crate::tests::answer::Answered;
+use crate::tests::answer::{status, Answered};
 use crate::tests::apps::{of_order, sends};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Delivered, Rule};
-use crate::tests::hosted::{called, until};
+use crate::tests::hosted::{until, until_passing, UnderWay};
 use crate::tests::policy::{bare, internal, locked, Arm, Reaction};
 use crate::tests::processes::{OpenedBy, Process, Reached};
 use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
@@ -23,7 +22,7 @@ use crate::tests::world::{package, Coordinator, Waits};
 /// A call under way: its stream's name in the scenario, and its answer.
 pub(crate) struct Call {
     to: &'static str,
-    call: JoinHandle<Result<Answer, Failure<std::convert::Infallible>>>,
+    call: UnderWay,
 }
 
 /// This module's steps, bound.
@@ -260,7 +259,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the business logic of "([\w-]+)" hangs on every command for order "([\w-]+)"$"#,
         |w, c| {
             let root = w.cover("order", c.text(1)).root.expect("a root");
-            w.business(c.text(0)).hangs_on(root);
+            w.apps.hangs = Some(w.business(c.text(0)).hangs_on(vec![root]));
             done()
         },
     ),
@@ -277,6 +276,91 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r#"^the business logic of "order", in the application's own process, has hung on a command for each of the orders "([\w-]+)", "([\w-]+)" and "([\w-]+)", past the time that the platform allows$"#,
+        |w, c| {
+            let orders = [c.text(0), c.text(1), c.text(2)].map(|to| w.cover("order", to));
+            let roots = orders
+                .iter()
+                .map(|order| order.root.clone().expect("a root"));
+            let hold = w.business("order").hangs_on(roots.collect());
+            for (at, order) in orders.iter().enumerate() {
+                let command = w.command(order, "AddItem");
+                w.hung(command.into(), (&hold, at + 1));
+            }
+            w.apps.hangs = Some(hold);
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends each of these three orders two more AddItem commands, and order "([\w-]+)" one$"#,
+        |w, c| {
+            Box::pin(async move {
+                let hung: Vec<_> = w.handled.iter().map(|(input, _)| input.clone()).collect();
+                for input in hung.iter().chain(&hung) {
+                    let cover = input.cover().expect("a cover").clone();
+                    let again = w.command(&cover, "AddItem");
+                    w.handle(again).await;
+                }
+                let cover = w.cover("order", c.text(0));
+                let other = w.command(&cover, "AddItem");
+                w.handle(other).await;
+            })
+        },
+    ),
+    then(r#"^order "([\w-]+)" accepts its command$"#, |w, c| {
+        let (input, _) = w.handled.last().expect("a command");
+        assert_eq!(input.cover(), Some(&w.cover("order", c.text(0))));
+        assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+        done()
+    }),
+    then(
+        r"^the other six are each answered UNAVAILABLE with reason ANGZARR_REASON_HANDLER_UNAVAILABLE, which tells the client that sending the same again may help, and business logic is not given them$",
+        |w, _| {
+            for (_, answer) in &w.handled[3..9] {
+                let answer = Answered::of(answer);
+                assert_eq!(answer.status(), Some(status("UNAVAILABLE")), "{answer:?}");
+                let reason = Some("ANGZARR_REASON_HANDLER_UNAVAILABLE");
+                assert_eq!(answer.reason(), reason, "{answer:?}");
+            }
+            // The three that hang, and the other order's.
+            assert_eq!(w.business("order").delivered().len(), 4);
+            done()
+        },
+    ),
+    then(
+        r"^three of the threads that the platform gave are taken by calls that hang, and no more$",
+        |w, _| {
+            assert_eq!(w.apps.hangs.as_ref().expect("they hang").blocked(), 3);
+            w.hosted().running().has_running(3);
+            done()
+        },
+    ),
+    when(
+        r"^these three calls have ended, and the client sends the six commands again$",
+        |w, _| {
+            Box::pin(async move {
+                let hold = w.apps.hangs.take().expect("they hang");
+                w.hosted().running().lets_go(&hold);
+                let six = w.handled[3..9].iter().map(|(input, _)| input.clone());
+                for input in six.collect::<Vec<_>>() {
+                    w.handle(input).await;
+                }
+            })
+        },
+    ),
+    then(
+        r"^each is accepted, and no thread is still taken$",
+        |w, _| {
+            let answers = w.answers();
+            assert_eq!(answers.len(), 16);
+            for answer in &answers[10..] {
+                assert_eq!(answer.delivery(), Some("APPLIED"), "{answer:?}");
+            }
+            w.hosted().running().has_running(0);
+            done()
+        },
+    ),
     then(r"^<held up>$", |w, _| {
         match w.resolve("<held up>").as_str() {
             r#""OrderSummary" projects nothing of order "order-1""# => {
@@ -289,7 +373,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 });
                 nothing_projected(w);
             }
-            other => panic!("no limit ends a call to business logic in process: {other}"),
+            r#"whoever sent the command for order "order-1" is told to try again"# => {
+                told_to_try_again(w);
+            }
+            other => panic!("who is held up: {other}"),
         }
         done()
     }),
@@ -315,6 +402,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         if accepted.contains(&"order-1") {
             projected(w, "OrderAudit", "order-1");
             nothing_projected(w);
+        }
+        if let Some(hold) = w.apps.hangs.take() {
+            w.hosted().running().lets_go(&hold);
         }
         done()
     }),
@@ -408,15 +498,7 @@ fn given_to_each(
 fn sent(w: &mut Coordinator, aggregate: &str, to: &'static str) {
     let cover = w.cover(aggregate, to);
     let book = w.command(&cover, "RecordNoted");
-    let sampled = w.sampled_now();
-    let logged = w.logged.clone();
-    let running = w.started();
-    let call = called(
-        std::sync::Arc::clone(&running.app),
-        Input::Command(book),
-        sampled,
-    );
-    let call = running.begin(async move { logged.during(call).await });
+    let call = w.begun(Input::Command(book));
     w.apps.calls.push(Call { to, call });
 }
 
@@ -433,4 +515,23 @@ fn nothing_projected(w: &Coordinator) {
     let projector = inline_named(w, "OrderSummary").expect("a projector");
     let projected = of_order(w, "order-1", &projector.projected);
     assert_eq!(projected, Vec::<String>::new());
+}
+
+/// The command for order "order-1", whose business logic hangs, is answered that
+/// it may be sent again, once the others have been answered and handled, and more
+/// time has passed.
+fn told_to_try_again(w: &mut Coordinator) {
+    let calls = std::mem::take(&mut w.apps.calls);
+    let (hung, others): (Vec<_>, Vec<_>) = calls.into_iter().partition(|c| c.to == "order-1");
+    until("the others are answered", || {
+        others.iter().all(|call| call.call.is_finished())
+    });
+    w.apps.calls = others;
+    w.settled();
+    let [hung] = <[Call; 1]>::try_from(hung).ok().expect("one call to it");
+    let clock = std::sync::Arc::clone(&w.hosted().clock);
+    until_passing(&clock, "its sender is answered", || hung.call.is_finished());
+    let answer = w.hosted().running().block_on("the call", hung.call);
+    let answer = Answered::of(&answer.expect("the call ends"));
+    assert_eq!(answer.status(), Some(status("UNAVAILABLE")), "{answer:?}");
 }

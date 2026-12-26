@@ -36,6 +36,12 @@ pub(crate) struct Apps {
     pub(crate) reached: Option<crate::tests::processes::Reached>,
     /// Why its platform is told that it does not start.
     pub(crate) refused: Option<Report>,
+    /// Where business logic hangs, if it does.
+    pub(crate) hangs: Option<std::sync::Arc<crate::tests::hold::Hold>>,
+    /// A stop under way.
+    pub(crate) stopping: Option<tokio::task::JoinHandle<()>>,
+    /// A call under way, of a first caller.
+    pub(crate) first: Option<crate::tests::hosted::UnderWay>,
     /// Calls under way at once, each by its stream.
     pub(crate) calls: Vec<crate::tests::application::Call>,
 }
