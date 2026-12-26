@@ -8,10 +8,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_router::aggregate::Emit;
+use angzarr_embedded::angzarr_router::aggregate::{Emit, FactEmit};
 use angzarr_embedded::angzarr_router::PageContext;
 use angzarr_embedded::coded_diagnostic::Report;
-use angzarr_embedded::v1::{ComponentDescriptor, Sequence};
+use angzarr_embedded::v1::ComponentDescriptor;
 use angzarr_embedded::{
     markup, Aggregate, Any, Decoder, NotSnapshotted, Payload, PayloadError, Registry, State,
     Upcaster,
@@ -26,21 +26,31 @@ pub(crate) struct BuiltHere {
     decided: Arc<Mutex<Vec<u64>>>,
     /// Its release does not declare OrderNoteAdded.
     without_notes: bool,
+    /// How many events it records for each message beside the one.
+    more: usize,
 }
 
-/// How many events it was built from.
-#[derive(Clone, Default)]
-struct Built(Sequence);
+/// Its state: how many events it was built from.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub(crate) struct OrderState {
+    #[prost(uint64, tag = "1")]
+    pub(crate) events: u64,
+}
 
-impl State for Built {
-    type Anchor = Sequence;
+impl ::prost::Name for OrderState {
+    const NAME: &'static str = "OrderState";
+    const PACKAGE: &'static str = "orders.v1";
+}
 
-    fn snapshot(&self) -> Option<Sequence> {
-        Some(self.0)
+impl State for OrderState {
+    type Anchor = OrderState;
+
+    fn snapshot(&self) -> Option<OrderState> {
+        Some(self.clone())
     }
 
-    fn restore(&mut self, anchor: Sequence) -> Result<(), Report> {
-        self.0 = anchor;
+    fn restore(&mut self, anchor: OrderState) -> Result<(), Report> {
+        *self = anchor;
         Ok(())
     }
 }
@@ -64,7 +74,7 @@ impl<const NOTES: bool> Payload for AnyEvent<NOTES> {
             type_url: format!("/{}", BuiltHere::state_type()),
             value: any.value.clone(),
         };
-        let read = Decoder::new().on::<Sequence>(|content| content);
+        let read = Decoder::new().on::<OrderState>(|content| content);
         let type_url = any.type_url.clone();
         read.decode(&content).map_err(|error| match error {
             PayloadError::Decode { error, .. } => PayloadError::Decode { type_url, error },
@@ -81,15 +91,15 @@ impl<const NOTES: bool> Payload for AnyEvent<NOTES> {
 struct Order<const NOTES: bool>;
 
 impl<const NOTES: bool> Aggregate for Order<NOTES> {
-    type State = Built;
+    type State = OrderState;
     type Command = std::convert::Infallible;
     type Fact = std::convert::Infallible;
     type Event = AnyEvent<NOTES>;
     type Rejection = NotSnapshotted;
     const NAME: &'static str = "order";
 
-    fn apply(state: &mut Built, _: &AnyEvent<NOTES>, _: &PageContext<'_>) {
-        state.0.sequence += 1;
+    fn apply(state: &mut OrderState, _: &AnyEvent<NOTES>, _: &PageContext<'_>) {
+        state.events += 1;
     }
 }
 
@@ -102,9 +112,17 @@ impl BuiltHere {
         }
     }
 
+    /// It, recording two events for each message.
+    pub(crate) fn recording_two() -> BuiltHere {
+        BuiltHere {
+            more: 1,
+            ..BuiltHere::default()
+        }
+    }
+
     /// The state's type, by its full name.
     pub(crate) fn state_type() -> String {
-        markup::state_descriptor::<Sequence>().type_name
+        markup::state_descriptor::<OrderState>().type_name
     }
 
     /// How many events each command was decided on, in order.
@@ -113,7 +131,7 @@ impl BuiltHere {
     }
 
     /// Itself registered in `registry` as `descriptor` declares it: an AddItem
-    /// adds one item.
+    /// adds an item, and so does a RecordItemDelivery.
     pub(crate) fn register(&self, registry: &mut Registry, descriptor: ComponentDescriptor) {
         match self.without_notes {
             true => self.registers::<false>(registry, descriptor),
@@ -128,17 +146,25 @@ impl BuiltHere {
     ) {
         let decided = Arc::clone(&self.decided);
         let named = |bare: &str| format!("{}{bare}", package("order"));
-        let added = Any {
-            type_url: format!("/{}", named("ItemAdded")),
-            value: Default::default(),
+        let events = |bare: &str| {
+            let event = Any {
+                type_url: format!("/{}", named(bare)),
+                value: Default::default(),
+            };
+            vec![event; 1 + self.more]
         };
+        let (added, delivered) = (events("ItemAdded"), events("ItemDelivery"));
         let none = Upcaster::new("none", "order");
         registry
             .register::<Order<NOTES>>(descriptor, none, |table| {
-                table.on_command(&named("AddItem"), move |_, state, _| {
-                    locked(&decided).push(state.0.sequence);
-                    Ok(Emit::of([added.clone()]))
-                })
+                table
+                    .on_command(&named("AddItem"), move |_, state, _| {
+                        locked(&decided).push(state.events);
+                        Ok(Emit::of(added.clone()))
+                    })
+                    .on_fact(&named("RecordItemDelivery"), move |_, _, _| {
+                        Ok(FactEmit::of(delivered.clone()))
+                    })
             })
             .expect("the order aggregate registers");
     }

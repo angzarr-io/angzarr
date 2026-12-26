@@ -43,6 +43,8 @@ pub(crate) struct Dlq {
     alerted: usize,
     /// The pages of the last listing, or why it was refused.
     listed: Option<Result<Vec<Vec<AngzarrDeadLetter>>, CodedError>>,
+    /// What each of many like listings answered.
+    pub(crate) every: Vec<Vec<AngzarrDeadLetter>>,
     /// What was told of each letter put back last, or why it was refused.
     told: Option<Result<Vec<ReplayedDeadLetter>, CodedError>>,
 }
@@ -132,6 +134,17 @@ async fn lists(w: &mut Coordinator, mut request: ListDeadLettersRequest) {
         }
     };
     w.dlq.listed = Some(listed);
+}
+
+/// The dead letters of `handler` listed, its answer kept beside those before.
+pub(crate) async fn lists_of(w: &mut Coordinator, handler: &str) {
+    let request = ListDeadLettersRequest {
+        handler: handler.to_string(),
+        ..ListDeadLettersRequest::default()
+    };
+    lists(w, request).await;
+    let listed = w.dlq.listed().into_iter().cloned().collect();
+    w.dlq.every.push(listed);
 }
 
 /// The letters `which` names, put back, and all that leads to.

@@ -48,7 +48,11 @@ pub(crate) struct Queried {
     /// the times its events were recorded at are given.
     untimed: Option<(Cover, u64)>,
     /// The last query's answer: its books, or the status it was refused.
-    answered: Option<Result<Vec<EventBook>, Status>>,
+    pub(crate) answered: Option<Result<Vec<EventBook>, Status>>,
+    /// The books that it was given before any status.
+    pub(crate) given: Vec<EventBook>,
+    /// What the platform loaded from the application that it runs.
+    pub(crate) loaded: Vec<EventPage>,
     /// The status the last command sent to the query server was refused.
     refused: Option<Status>,
 }
@@ -100,7 +104,7 @@ fn read_half(w: &World, runtime: &Runtime, aggregate: &str) -> ServedReads<Memor
 
 /// GetEvents of the pages of `cover` that `selection` selects, from a
 /// client allowed to read events: what it is answered, kept.
-fn query_of(w: &mut World, cover: Cover, selection: Option<query::Selection>) {
+pub(crate) fn query_of(w: &mut World, cover: Cover, selection: Option<query::Selection>) {
     let runtime = runtime();
     let served = read_half(w, &runtime, &cover.aggregate);
     let answered = runtime.block_on(async {
@@ -117,9 +121,13 @@ fn query_of(w: &mut World, cover: Cover, selection: Option<query::Selection>) {
             selection,
         });
         let books = edge.get_events(request).await?.into_inner();
-        books.collect::<Result<Vec<EventBook>, Status>>().await
+        Ok(books.collect::<Vec<Result<EventBook, Status>>>().await)
     });
-    w.queried.answered = Some(answered);
+    let each: Vec<Result<EventBook, Status>> =
+        answered.unwrap_or_else(|refused| vec![Err(refused)]);
+    let given = each.iter().map_while(|book| book.as_ref().ok());
+    w.queried.given = given.cloned().collect();
+    w.queried.answered = Some(each.into_iter().collect());
 }
 
 /// What a query of all events of `cover` is refused with.
@@ -130,7 +138,7 @@ pub(crate) fn refused_query(w: &mut World, cover: Cover) -> Answered {
 }
 
 /// The last query's books.
-fn books(w: &World) -> &[EventBook] {
+pub(crate) fn books(w: &World) -> &[EventBook] {
     match w.queried.answered.as_ref().expect("a query") {
         Ok(books) => books,
         Err(status) => panic!("the query was refused: {status:?}"),
@@ -138,7 +146,7 @@ fn books(w: &World) -> &[EventBook] {
 }
 
 /// The last query's pages, in order.
-fn pages(w: &World) -> Vec<EventPage> {
+pub(crate) fn pages(w: &World) -> Vec<EventPage> {
     (books(w).iter())
         .flat_map(|book| book.pages.clone())
         .collect()
@@ -150,7 +158,7 @@ fn sequences(w: &World) -> Vec<u64> {
 }
 
 /// A temporal query of `point`.
-fn as_of(point: PointInTime) -> Option<query::Selection> {
+pub(crate) fn as_of(point: PointInTime) -> Option<query::Selection> {
     Some(query::Selection::Temporal(TemporalQuery {
         point_in_time: Some(point),
     }))
@@ -339,7 +347,7 @@ fn recorded_minutes_apart(w: &mut World, start: String) {
 
 /// A snapshot the registered aggregate could start from: its state type,
 /// its rules version.
-fn aggregate_snapshot(w: &mut World, at: u64) {
+pub(crate) fn aggregate_snapshot(w: &mut World, at: u64) {
     let cover = w.order();
     let order = w.aggregate("order");
     let (state, version) = (order.state_type.clone(), order.rules_version.clone());

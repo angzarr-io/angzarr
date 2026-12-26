@@ -49,6 +49,14 @@ pub(crate) struct Apps {
     pub(crate) calls: Vec<crate::tests::application::Call>,
     /// The handler that names some events, whose table is the router's.
     pub(crate) listed: Option<crate::tests::listed_events::Listed>,
+    /// What reading a stream must leave as it was.
+    pub(crate) before: Option<crate::tests::reads::Before>,
+    /// What a store held that was then exported.
+    pub(crate) moved: crate::tests::moved_store::Moved,
+    /// A client's subscription at the App.
+    pub(crate) subscription: Option<crate::tests::processes::Subscription>,
+    /// The handler that is to be told of a message, by name.
+    pub(crate) told: Option<String>,
 }
 
 /// How many streams one handler handles at once (angzarr-embedded's

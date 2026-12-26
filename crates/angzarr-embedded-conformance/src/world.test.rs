@@ -810,9 +810,14 @@ impl Coordinator {
             }),
             rules_version: rules_version.to_string(),
         };
+        self.keep_snapshot(cover, &snapshot);
+    }
+
+    /// `snapshot`, kept of `cover`.
+    pub(crate) fn keep_snapshot(&mut self, cover: &Cover, snapshot: &Snapshot) {
         let mut write = Write::append("given", sref(cover), self.head(cover), &[]);
         if let Some(append) = write.events.as_mut() {
-            append.snapshot = Some(&snapshot);
+            append.snapshot = Some(snapshot);
         }
         stored!(self, store => store.write(write));
     }

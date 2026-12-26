@@ -25,6 +25,7 @@ use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Delivered, Rule};
 use crate::tests::policy::{bare, internal, locked};
+use crate::tests::projecting::run_inline;
 use crate::tests::world::{package, Coordinator};
 
 /// How a sidecar keys its answer to a stream's pages (decisions 14.96 and
@@ -39,6 +40,10 @@ pub(crate) enum Keying {
     InOrder(Vec<u64>),
     /// An extra entry for this sequence, which was not asked.
     Extra(u64),
+    /// These entries alone, each a sequence and a type, whatever was asked.
+    Exactly(Vec<(u64, String)>),
+    /// Each page by its sequence, but for this one.
+    Without(u64),
 }
 
 /// What is wrong with a sidecar's description (C-1114), each a check of
@@ -203,6 +208,20 @@ impl Sidecar {
                         .iter()
                         .filter_map(|s| by(*s))
                         .map(|(s, e)| keyed(s, &e))
+                        .collect(),
+                    Keying::Exactly(entries) => (entries.iter())
+                        .map(|(s, name)| (s, name, events[0].1.type_url.rsplit_once('.')))
+                        .map(|(s, name, url)| cpb::Upcasted {
+                            key: Some(upcasted::Key::Sequence(Sequence::at(*s))),
+                            payload: Some(Any {
+                                type_url: format!("{}.{name}", url.expect("a type").0),
+                                value: Default::default(),
+                            }),
+                        })
+                        .collect(),
+                    Keying::Without(one) => (events.iter())
+                        .filter(|(s, _)| s != one)
+                        .map(|(s, e)| keyed(*s, e))
                         .collect(),
                     _ => events.iter().map(|(s, e)| keyed(*s, e)).collect(),
                 };
@@ -526,6 +545,94 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
+    // C-1003
+    given(
+        r#"^the "(\w+)" upcaster takes (\w+)V1 and (\w+)V1$"#,
+        |w, c| {
+            for current in [c.text(1), c.text(2)] {
+                let (name, old) = (c.arg(0), format!("{current}V1"));
+                sidecar_upcasts(w, name, old, current.to_string(), String::new());
+            }
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" has a stored (\w+) event at sequence 0, and an? (\w+)(?: event)? at sequence 1$"#,
+        |w, c| {
+            stored_old_event(w, c.arg(0), c.arg(1));
+            also_stored(w, c.arg(0), c.arg(2), 1, String::new());
+            done()
+        },
+    ),
+    given(r"^for these two the upcaster gives (.+)$", |w, c| {
+        let entries: &[(u64, &str)] = match c.text(0) {
+            "an OrderPlaced and a PaymentRequested for sequence 0, and an OrderNoted for 1" => &[
+                (0, "OrderPlaced"),
+                (0, "PaymentRequested"),
+                (1, "OrderNoted"),
+            ],
+            "one OrderPlaced for both" => &[(0, "OrderPlaced")],
+            "an OrderPlaced for sequence 0, and nothing for sequence 1" => &[(0, "OrderPlaced")],
+            other => panic!("no such answer: {other}"),
+        };
+        let entries = entries.iter().map(|(at, name)| (*at, name.to_string()));
+        w.sidecar("order").keying = Keying::Exactly(entries.collect());
+        done()
+    }),
+    then(
+        r"^the call fails INTERNAL as the upcaster's error, an alert is raised, business logic is not asked, and nothing is recorded$",
+        |w, _| {
+            let answer = w.answer();
+            assert_eq!(answer.status(), Some(status("INTERNAL")), "{answer:?}");
+            let theirs = answer.arg("error");
+            assert_eq!(theirs, Some("angzarr-embedded-upcast-answer-keys"));
+            assert_eq!(w.alerts(), [answer.reason().expect("a reason")]);
+            assert_eq!(w.business("order").delivered().len(), 0);
+            assert_eq!(w.persisted(&w.order()), []);
+            done()
+        },
+    ),
+    // C-0586
+    given(
+        r#"^a projector "(\w+)" subscribed to "order", whose upcaster runs <upcaster runs>$"#,
+        |w, c| {
+            w.holds_for("upcaster runs", "in the application's own process");
+            run_inline(w, c.text(0), "order");
+            done()
+        },
+    ),
+    when(
+        r#"^the projector (catches up on|fills a gap in) order "([\w-]+)"'s stored history from sequence 0$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(1));
+                if c.text(0) == "catches up on" {
+                    w.begin();
+                    w.catch_up_all().await;
+                    return;
+                }
+                // It is told of the event after the one it never had.
+                w.record(&order, "OrderConfirmed", None).await;
+            })
+        },
+    ),
+    then(
+        r"^the projector receives an (\w+) event at sequence 0$",
+        |w, c| {
+            let order = w.order();
+            let first = w.projecting[0].handed.lock().unwrap().first().cloned();
+            assert_eq!(first, Some((order.clone(), c.arg(0))));
+            let end = w.pages(&order).len() as u64;
+            assert_eq!(w.position(&w.projecting[0].name, &order), end);
+            done()
+        },
+    ),
+    then(r"^the projector is never given an (\w+) event$", |w, c| {
+        let handed = w.projecting[0].handed.lock().unwrap().clone();
+        assert_eq!(handed.len(), w.pages(&w.order()).len(), "each, once");
+        assert!(handed.iter().all(|(_, event)| event != c.text(0)));
+        done()
+    }),
     then(
         r"^the upcaster is given that payload alone, with no page and no sequence, and its answer is marked as having no sequence$",
         |w, _| {

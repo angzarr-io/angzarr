@@ -2,13 +2,16 @@
 //! answer, stamped on what the answer produced, and the rule by which a
 //! stored snapshot is offered with a delivery.
 
+use std::num::NonZeroU64;
+
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::v1::event_page;
-use angzarr_embedded::{log, SnapshotPolicy, StoreError};
+use angzarr_embedded::{log, Input, SnapshotPolicy, StoreError};
+use prost::Message as _;
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::built_here::BuiltHere;
+use crate::tests::built_here::{BuiltHere, OrderState};
 use crate::tests::policy::locked;
 use crate::tests::world::{root, Coordinator};
 
@@ -169,6 +172,59 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             events_at(w, c.arg(0), 0, c.arg(1));
             saves_snapshot(w, c.text(0), 0);
+            done()
+        },
+    ),
+    // C-0519
+    given(
+        r#"^a snapshot of order "([\w-]+)" is due with its next events, and its last event is at sequence (\d+)$"#,
+        |w, c| {
+            let last: u64 = c.arg(1);
+            w.built_here = Some(BuiltHere::recording_two());
+            // Not with those that it has.
+            w.snapshots = Some(SnapshotPolicy::every(
+                NonZeroU64::MIN.saturating_add(last + 1),
+            ));
+            events_at(w, c.arg(0), 0, last);
+            done()
+        },
+    ),
+    when(
+        r"^an? (\w+) (command|fact) records two events on it$",
+        |w, c| {
+            Box::pin(async move {
+                let order = w.order();
+                let input: Input = match c.text(1) {
+                    "command" => w.command(&order, c.text(0)).into(),
+                    _ => {
+                        w.business("order").declare_fact(c.text(0));
+                        w.fact(&order, c.text(0), "delivery-1").into()
+                    }
+                };
+                w.handle(input).await;
+                assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
+            })
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" has a snapshot at sequence (\d+), holding the state that all its events give$"#,
+        |w, c| {
+            let cover = w.cover("order", c.text(0));
+            let stored = w.stored_snapshot(&cover).expect("a snapshot");
+            assert_eq!(stored.plain_sequence(), c.arg::<u64>(1));
+            let state = stored.state.expect("a state");
+            let state = OrderState::decode(&state.value[..]).expect("its state");
+            assert_eq!(state.events, w.pages(&cover).len() as u64);
+            done()
+        },
+    ),
+    then(
+        r#"^the snapshot names the state's type, (\w+), and rules version "([^"]+)"$"#,
+        |w, c| {
+            let stored = w.stored_snapshot(&w.order()).expect("a snapshot");
+            let state = stored.state.expect("a state");
+            assert_eq!(state.type_url, format!("/orders.v1.{}", c.text(0)));
+            assert_eq!(stored.rules_version, c.text(1));
             done()
         },
     ),

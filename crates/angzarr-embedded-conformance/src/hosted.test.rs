@@ -53,10 +53,10 @@ use crate::tests::world::Coordinator;
 const HOSTED: &[&str] = &[
     "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
     "C-0838", "C-0880", "C-0965", "C-1120", "C-1124#1", "C-1125", "C-1185", "C-1189", "C-1190",
-    "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1504", "C-1538", "C-1530", "C-1541#1", "C-1727",
-    "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106", "C-2109",
-    "C-2110", "C-2111", "C-2112", "C-2113", "C-2123", "C-2251", "C-2264", "C-2306", "C-2307",
-    "C-2308",
+    "C-1210", "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1504", "C-1538", "C-1530",
+    "C-1541#1", "C-1727", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105",
+    "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251",
+    "C-2264", "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -328,6 +328,9 @@ impl Hosted {
     /// Whether the run, if there is one, ended as at a [`Hosted::crash`].
     fn ends(&mut self) -> bool {
         self.settles = true;
+        // A connection that a task still held goes back to its pool as the task
+        // is dropped, which a runtime does.
+        let _entered = self.outside.enter();
         self.running.take().is_none_or(|running| {
             running.halted.store(true, Ordering::SeqCst);
             ends(running.runtime)

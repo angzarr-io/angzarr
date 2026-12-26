@@ -96,6 +96,8 @@ pub(crate) mod listed_events;
 pub(crate) mod messages;
 #[path = "steps/metrics.test.rs"]
 mod metrics;
+#[path = "steps/moved_store.test.rs"]
+mod moved_store;
 #[path = "steps/nothing_written.test.rs"]
 pub(crate) mod nothing_written;
 #[path = "steps/objects.test.rs"]
@@ -116,6 +118,8 @@ pub(crate) mod projecting;
 pub(crate) mod queries;
 #[path = "steps/reactors.test.rs"]
 pub(crate) mod reactors;
+#[path = "steps/reads.test.rs"]
+pub(crate) mod reads;
 #[path = "steps/refusals.test.rs"]
 pub(crate) mod refusals;
 #[path = "steps/scheduler.test.rs"]
@@ -134,6 +138,8 @@ pub(crate) mod subscriptions;
 pub(crate) mod suspension;
 #[path = "steps/sync_modes.test.rs"]
 pub(crate) mod sync_modes;
+#[path = "steps/told.test.rs"]
+mod told;
 #[path = "steps/upcasting.test.rs"]
 mod upcasting;
 #[path = "steps/versions.test.rs"]
@@ -215,6 +221,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         processed::STEPS,
         queries::STEPS,
         reactors::STEPS,
+        reads::STEPS,
         refusals::STEPS,
         scheduler::STEPS,
         script::STEPS,
@@ -224,6 +231,8 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         sync_modes::STEPS,
         upcasting::STEPS,
         store_transfer::STEPS,
+        told::STEPS,
+        moved_store::STEPS,
         versions::STEPS,
     ])
 }

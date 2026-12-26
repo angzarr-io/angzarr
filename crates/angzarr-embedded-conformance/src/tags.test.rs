@@ -95,9 +95,10 @@ const UNBOUND_FOLD: Tag = Tag {
     why: "the fold is business code's (angzarr-router's Rebuilder), and this tier's scripted business code folds no state but the count of its events",
 };
 
-const UNBOUND: Tag = Tag {
-    name: "unbound",
-    why: "no step binding drives it yet",
+/// A message sent to the root that its `(root)` field gives.
+const UNBOUND_ROOT_FIELD: Tag = Tag {
+    name: "unbound_root_field",
+    why: "the root is worked out from the field by the code generated for the message's type, and this runner's policies answer with messages that have none; held by angzarr-embedded's outputs.test.rs",
 };
 
 /// Wire versioning (decision 14.113) is a persistent store's and the spec's:
@@ -249,6 +250,18 @@ const STATE_ALWAYS_BYTES: Tag = Tag {
 const PENDING_FROM_TIME: Tag = Tag {
     name: "pending_from_time",
     why: "not built: a query from a time is answered UNIMPLEMENTED",
+};
+
+/// Where a partial read's answer says that it stops.
+const PENDING_NEXT_OF_ANSWER: Tag = Tag {
+    name: "pending_next_of_answer",
+    why: "not as worded: a read of a part of a stream answers with the stream's own next sequence, not the one after the last event that it was given",
+};
+
+/// Which stored event its upcaster could not bring up to date.
+const PENDING_UPCAST_NAMES_EVENT: Tag = Tag {
+    name: "pending_upcast_names_event",
+    why: "not built: an upcaster's failure names the stream and the types, not the sequence of the event it failed at",
 };
 
 /// A client's message that nothing identifies, refused; and a fact's id made
@@ -523,10 +536,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1466", PENDING_ENTRIES),
     ("C-1053", PENDING_END),
     // policy_addressing.feature
-    ("C-0656#3", UNBOUND),
+    ("C-0656#3", UNBOUND_ROOT_FIELD),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
-    ("C-1494#2", UNBOUND),
     ("C-1494#3", PENDING_COMMAND_BUS),
     ("C-1487#1", PENDING_END),
     ("C-1487#2", PENDING_END),
@@ -585,7 +597,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1138#7", UNBOUND_READINESS_ADMIN),
     ("C-2290", UNBOUND_READINESS_ADMIN),
     ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1501#1", UNBOUND),
     ("C-1501#2", UNBOUND_READINESS_ADMIN),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
@@ -594,7 +605,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1529", UNBOUND_READINESS_ADMIN),
     ("C-1152", UNBOUND_READINESS_ADMIN),
     // rules_version.feature
-    ("C-0519", UNBOUND),
     ("C-1435#1", STATE_ALWAYS_BYTES),
     // runtime_health.feature
     ("C-1186", UNBOUND_RUNTIME_HEALTH),
@@ -626,11 +636,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1934", PENDING_SCHEDULER),
     // state_building.feature
     ("C-0283", UNBOUND_FOLD),
-    ("C-1003", UNBOUND),
     ("C-0293#2", UNBOUND_FOLD),
     ("C-0293#3", UNBOUND_FOLD),
     ("C-0288#1", UNBOUND_FOLD),
-    ("C-2122", UNBOUND),
     // store_failure.feature
     ("C-1187", UNBOUND_RUNTIME_HEALTH),
     ("C-2268", UNBOUND_APP_RUNTIME_HEALTH),
@@ -651,13 +659,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1803#3", UNBOUND_STORE_KEEPING),
     ("C-1803#4", UNBOUND_STORE_KEEPING),
     ("C-1803#5", PARKED),
-    ("C-1520", UNBOUND),
+    ("C-1520", PENDING_REMOTE_FEED),
     ("C-0569#2", PENDING_OLDER_SNAPSHOT),
     ("C-1804", UNBOUND_STORE_KEEPING),
     ("C-1805", UNBOUND_STORE_KEEPING),
     ("C-1806", UNBOUND_STORE_KEEPING),
     // store_transfer.feature
-    ("C-1210", UNBOUND),
+    ("C-1210#3", PENDING_ENTRIES),
+    ("C-1210#7", PENDING_ENTRIES),
     ("C-1814", UNBOUND_STORE_KEEPING),
     ("C-2267", UNBOUND_STORE_KEEPING),
     // subscriptions.feature
@@ -668,7 +677,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0953", UNBOUND_SUBSCRIPTION),
     ("C-0824", UNBOUND_SUBSCRIPTION),
     ("C-0825", UNBOUND_SUBSCRIPTION),
-    ("C-2120", UNBOUND),
     ("C-1220", PENDING_END),
     // sync_modes.feature
     ("C-1474#1", UNBOUND_HANDLERS_ON_TASKS),
@@ -687,21 +695,19 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1537", PENDING_END),
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature
-    ("C-2121#1", UNBOUND),
-    ("C-2121#2", UNBOUND),
-    ("C-2121#3", UNBOUND),
-    ("C-2121#4", UNBOUND),
-    ("C-2121#5", UNBOUND),
+    ("C-2121#3", PENDING_NEXT_OF_ANSWER),
+    ("C-2121#4", PENDING_NEXT_OF_ANSWER),
+    ("C-2121#5", PENDING_NEXT_OF_ANSWER),
     ("C-2121#6", PENDING_FROM_TIME),
-    ("C-2121#7", UNBOUND),
-    ("C-2121#8", UNBOUND),
-    ("C-2254", UNBOUND),
-    ("C-2273", UNBOUND),
+    ("C-2254", PENDING_UPCAST_NAMES_EVENT),
     ("C-0402", NO_QUERY_SNAPSHOT),
     ("C-0404", NO_QUERY_SNAPSHOT),
     ("C-0405", NO_QUERY_SNAPSHOT),
     // upcasting.feature
-    ("C-0586", UNBOUND),
+    ("C-0586#3", PENDING_ENTRIES),
+    ("C-0586#4", PARKED),
+    ("C-0586#5", PARKED),
+    ("C-0586#6", PARKED),
     ("C-0681", PARKED),
     ("C-1114", PENDING_CURRENT_TYPES_GO_ON),
     // wire_versioning.feature
