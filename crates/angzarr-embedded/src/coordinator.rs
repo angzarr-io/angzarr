@@ -931,7 +931,7 @@ pub(crate) mod steps;
 
 /// What a remote coordinator's answer came to: the events it persisted for
 /// the command's stream (perhaps none), or the ones it had already, a
-/// duplicate.
+/// duplicate; a book of no stream where the answer came without them.
 pub(crate) enum Forwarded {
     Applied(EventBook),
     Duplicate(EventBook),
@@ -941,8 +941,8 @@ pub(crate) enum Forwarded {
 /// its stream (a command by `Handle`, a fact by `Record`, either
 /// provenance), and its answer in the kernel's terms: its events, under
 /// their delivery; its refusal, as a local handler's; or its failure. An
-/// answer naming no stream is for the command's. The command is encoded as it
-/// leaves: a panic of that is a crash of this call. It is given up where `limit`,
+/// answer whose events name no stream is for the command's. The command is
+/// encoded as it leaves: a panic of that is a crash of this call. It is given up where `limit`,
 /// if any, ends first ([`Remote::limit`](crate::Remote::limit)).
 pub(crate) async fn forward(
     elsewhere: &dyn CommandHandlerCoordinatorService,
@@ -969,13 +969,17 @@ pub(crate) async fn forward(
             // An answer with neither arm is accepted with nothing.
             let accepted = match answer {
                 Some(command_result::Answer::Accepted(accepted)) => accepted,
-                _ => Accepted::default(),
+                _ => Accepted {
+                    events: Some(EventBook::default()),
+                    ..Accepted::default()
+                },
             };
             let delivery = accepted.delivery();
-            let mut events = accepted.events.unwrap_or_default();
-            if events.cover.is_none() {
-                events.cover = Some(command.cover().clone());
-            }
+            let of_the_stream = |mut events: EventBook| {
+                events.cover.get_or_insert_with(|| command.cover().clone());
+                events
+            };
+            let events = accepted.events.map(of_the_stream).unwrap_or_default();
             Ok(match delivery {
                 DeliveryOutcome::Duplicate => Forwarded::Duplicate(events),
                 _ => Forwarded::Applied(events),

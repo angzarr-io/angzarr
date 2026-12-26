@@ -105,7 +105,8 @@ pub enum Handled {
     /// (possibly nothing: a decision with no events).
     Applied(Recorded),
     /// Step 3 found the command's events already on its stream: these, in
-    /// sequence order. No business code of it ran and nothing was written.
+    /// sequence order. No business code of it ran and nothing was written. A
+    /// book of no stream where they are missing ([`Handled::events_left_out`]).
     Duplicate(EventBook),
 }
 
@@ -124,6 +125,16 @@ impl Handled {
         match self {
             Handled::Applied(recorded) => recorded.books.clone(),
             Handled::Duplicate(book) => vec![book.clone()],
+        }
+    }
+
+    /// Whether the events that the call recorded are missing here: its aggregate is
+    /// remote, and its coordinator's answer came without them. What was recorded
+    /// stands. False where nothing was recorded.
+    pub fn events_left_out(&self) -> bool {
+        match self {
+            Handled::Applied(recorded) => recorded.left_out,
+            Handled::Duplicate(book) => book.cover.is_none(),
         }
     }
 
@@ -159,6 +170,8 @@ pub struct Recorded {
     /// Each step's events, one book per step that wrote any, in the order
     /// written.
     pub(crate) steps: Vec<EventBook>,
+    /// Whether the call's events are missing ([`Handled::events_left_out`]).
+    pub(crate) left_out: bool,
 }
 
 impl Recorded {

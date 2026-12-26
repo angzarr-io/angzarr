@@ -36,7 +36,7 @@ pub(crate) fn shared_fact(fact: &prost_reflect::MessageDescriptor) -> TokenStrea
 }
 
 /// Each event that an input of `component` may record, an arm beside `Each` and, for
-/// a command, `Then`.
+/// a command, `Then`, over its state `S`.
 pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
     component.inputs.iter().flat_map(|input| {
         input.emits.iter().map(|event| Member {
@@ -45,7 +45,7 @@ pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
             item: emits_name(component, input),
             own: match input.fact {
                 true => &["Each"],
-                false => &["Each", "Then"],
+                false => &["Each", "Then", "S"],
             },
         })
     })
