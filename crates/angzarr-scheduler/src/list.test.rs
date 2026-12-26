@@ -239,10 +239,7 @@ async fn a_table_that_cannot_be_written_fails_under_its_code() {
         assert!(text.contains(part), "{part}: {text}");
     }
     pool.close().await;
-    let refused = AlarmList::on(pool, LIST)
-        .await
-        .err()
-        .expect("a closed pool");
+    let refused = AlarmList::on(pool, LIST).await.expect_err("a closed pool");
     assert!(matches!(&refused, SchedulerError::List { list, .. } if list == LIST));
 }
 

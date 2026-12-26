@@ -59,6 +59,7 @@ mod descriptors {
     include!(concat!(env!("OUT_DIR"), "/angzarr-descriptors.rs"));
 }
 
+mod clock;
 mod delivery;
 mod error;
 mod list;
@@ -66,9 +67,10 @@ mod outputs;
 mod register;
 mod scheduler;
 
+pub use clock::Clock;
 pub use error::SchedulerError;
 pub use outputs::AlarmOutputs;
-pub use register::{register, register_with_list};
+pub use register::{Alarms, register, register_with_list};
 pub use scheduler::scheduler_of;
 
 /// This crate's en-US messages, its name first: the text of
