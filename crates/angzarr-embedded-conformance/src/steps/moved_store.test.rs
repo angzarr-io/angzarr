@@ -4,8 +4,8 @@
 
 use angzarr_embedded::angzarr_ports::{RuntimeStore as _, Suspended, Suspension};
 use angzarr_embedded::v1::{
-    command_cause, event_meta, event_page, ClientCause, CommandCause, EventMeta, EventPage,
-    Sequence, Snapshot,
+    command_cause, event_meta, event_page, ClientCause, CommandBook, CommandCause, EventMeta,
+    EventPage, Sequence, Snapshot,
 };
 use angzarr_embedded::{Any, Letter, SnapshotPolicy};
 use angzarr_store_transfer::{descriptor_pool, export, import};
@@ -62,14 +62,22 @@ fn descriptors() -> Vec<u8> {
     FileDescriptorSet { file: vec![file] }.encode_to_vec()
 }
 
+/// What a message holds whose one text is `note`.
+fn content(note: &str) -> Vec<u8> {
+    let length = u8::try_from(note.len()).expect("short");
+    [&[0x0a, length], note.as_bytes()].concat()
+}
+
+/// `book`, its message holding `note`.
+pub(crate) fn noted(mut book: CommandBook, note: &str) -> CommandBook {
+    let page = book.page.as_mut().expect("a page");
+    page.payload.as_mut().expect("a payload").value = content(note).into();
+    book
+}
+
 /// The event `name` at `sequence`, with a content, a cause and a time of its own.
 fn told(sequence: u64, name: &str) -> EventPage {
     let note = format!("note {sequence}");
-    let content = [
-        &[0x0a, u8::try_from(note.len()).expect("short")],
-        note.as_bytes(),
-    ]
-    .concat();
     let cause = CommandCause {
         command_id: Some(root(&note)),
         provenance: Some(command_cause::Provenance::Client(ClientCause {})),
@@ -78,7 +86,7 @@ fn told(sequence: u64, name: &str) -> EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
             type_url: format!("/orders.v1.{name}"),
-            value: content.into(),
+            value: content(&note).into(),
         })),
         meta: Some(EventMeta {
             correlation_id: Some(root("order-1")),
@@ -161,9 +169,18 @@ fn snapshotted(w: &mut Coordinator) {
     w.keep_snapshot(&order, &snapshot);
 }
 
+/// The export of the store of `hosted`.
+pub(crate) fn exported(hosted: &Hosted) -> Vec<u8> {
+    let pool = descriptor_pool(&[&descriptors()]).expect("the application's descriptors");
+    let mut file = Vec::new();
+    let exported = hosted.outside(|store| export(store, &pool, &mut file));
+    exported.expect("exported");
+    file
+}
+
 /// The store exported, and imported into the empty one that the application
 /// then runs on.
-fn moved(w: &mut Coordinator) {
+pub(crate) fn moved(w: &mut Coordinator) {
     w.apps.moved = Moved {
         letters: w.letters(),
     };
@@ -174,9 +191,7 @@ fn moved(w: &mut Coordinator) {
     let pool = descriptor_pool(&[&descriptors()]).expect("the application's descriptors");
     let mut first = std::mem::replace(w.hosted(), Hosted::new());
     first.crash();
-    let mut file = Vec::new();
-    let exported = first.outside(|store| export(store, &pool, &mut file));
-    exported.expect("exported");
+    let file = exported(&first);
     // Nothing is left of the first.
     drop(first);
     let imported = (w.hosted()).outside(|store| import(store, &pool, file.as_slice()));

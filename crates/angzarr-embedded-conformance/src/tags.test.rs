@@ -319,10 +319,29 @@ const UNBOUND_APPLICATION: Tag = Tag {
     why: "an App's: what its host hands it and what refuses its start; no step drives it on this runner's App yet",
 };
 
-/// What a store on disk keeps, through a crash, another process, an export.
-const UNBOUND_STORE_KEEPING: Tag = Tag {
-    name: "unbound_store_keeping",
-    why: "a store on disk's: held by angzarr-ports' conformance suite and by angzarr-store-sqlite's and angzarr-store-transfer's tests; this runner's store is in memory",
+/// A policy's answer to an event whose stream another process deleted
+/// meanwhile.
+const CONTRADICTED: Tag = Tag {
+    name: "unbound_contradicted",
+    why: "it says that nothing of the answer is sent, and C-1464, which the code meets, that its command is sent all the same: the owner's to decide",
+};
+
+/// A machine that loses its power.
+const UNBOUND_POWER_LOSS: Tag = Tag {
+    name: "unbound_power_loss",
+    why: "a step ends the application's process, never the machine's power, and what the system had not written yet then stays; held by SQLite, which the store leaves at synchronous=FULL",
+};
+
+/// An export with a write in the middle of it.
+const UNBOUND_EXPORT_MOMENT: Tag = Tag {
+    name: "unbound_export_moment",
+    why: "an export is read whole, in one read of the store, before a line of it is written, so no step can write in the middle of it; held by angzarr-store-sqlite's sqlite.test.rs",
+};
+
+/// What an export leaves out, told to whoever asked for it.
+const PENDING_EXPORT_SAYS: Tag = Tag {
+    name: "pending_export_says",
+    why: "not built: an export says nothing of the tables that a projector keeps for itself in the store's file, which it does not hold",
 };
 
 /// A store keeps the snapshot that was written last. The kernel writes one with
@@ -547,8 +566,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2299", PENDING_COMPENSATED_ONCE),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
-    ("C-1811", UNBOUND_STORE_KEEPING),
-    ("C-1812", UNBOUND_STORE_KEEPING),
+    ("C-1811", PENDING_ENTRIES),
     ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
     ("C-0841", NO_CLOUDEVENTS),
@@ -649,26 +667,21 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1192", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1193", UNBOUND_APP_RUNTIME_HEALTH),
     // store_keeping.feature
-    ("C-1800", UNBOUND_STORE_KEEPING),
-    ("C-1801", UNBOUND_STORE_KEEPING),
-    ("C-1802#1", UNBOUND_STORE_KEEPING),
-    ("C-1802#2", UNBOUND_STORE_KEEPING),
+    ("C-1800#2", UNBOUND_POWER_LOSS),
+    ("C-1800#3", UNBOUND_POWER_LOSS),
+    ("C-1801#2", PENDING_END),
     ("C-1802#3", PARKED),
-    ("C-1803#1", UNBOUND_STORE_KEEPING),
-    ("C-1803#2", UNBOUND_STORE_KEEPING),
-    ("C-1803#3", UNBOUND_STORE_KEEPING),
-    ("C-1803#4", UNBOUND_STORE_KEEPING),
+    ("C-1803#2", PENDING_ENTRIES),
+    ("C-1803#3", CONTRADICTED),
+    ("C-1803#4", PENDING_ENTRIES),
     ("C-1803#5", PARKED),
     ("C-1520", PENDING_REMOTE_FEED),
     ("C-0569#2", PENDING_OLDER_SNAPSHOT),
-    ("C-1804", UNBOUND_STORE_KEEPING),
-    ("C-1805", UNBOUND_STORE_KEEPING),
-    ("C-1806", UNBOUND_STORE_KEEPING),
     // store_transfer.feature
     ("C-1210#3", PENDING_ENTRIES),
     ("C-1210#7", PENDING_ENTRIES),
-    ("C-1814", UNBOUND_STORE_KEEPING),
-    ("C-2267", UNBOUND_STORE_KEEPING),
+    ("C-1814", UNBOUND_EXPORT_MOMENT),
+    ("C-2267", PENDING_EXPORT_SAYS),
     // subscriptions.feature
     ("C-1516", UNBOUND_SUBSCRIPTION),
     ("C-0956", UNBOUND_SUBSCRIPTION),

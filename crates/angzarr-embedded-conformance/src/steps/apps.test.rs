@@ -53,6 +53,8 @@ pub(crate) struct Apps {
     pub(crate) before: Option<crate::tests::reads::Before>,
     /// What a store held that was then exported.
     pub(crate) moved: crate::tests::moved_store::Moved,
+    /// What the store_keeping scenarios hold between their steps.
+    pub(crate) kept: crate::tests::kept_store::Kept,
     /// A client's subscription at the App.
     pub(crate) subscription: Option<crate::tests::processes::Subscription>,
     /// The handler that is to be told of a message, by name.

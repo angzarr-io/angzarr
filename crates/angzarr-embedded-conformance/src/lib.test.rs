@@ -88,6 +88,8 @@ mod handler_kinds;
 mod history;
 #[path = "steps/ingesters.test.rs"]
 mod ingesters;
+#[path = "steps/kept_store.test.rs"]
+mod kept_store;
 #[path = "steps/late_copies.test.rs"]
 pub(crate) mod late_copies;
 #[path = "steps/listed_events.test.rs"]
@@ -233,6 +235,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         store_transfer::STEPS,
         told::STEPS,
         moved_store::STEPS,
+        kept_store::STEPS,
         versions::STEPS,
     ])
 }

@@ -19,7 +19,7 @@
 
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
@@ -40,7 +40,7 @@ use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, StreamCatchUp};
 use angzarr_store_sqlite::{connect, SqliteStore};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::ConnectOptions as _;
+use sqlx::{ConnectOptions as _, Connection as _};
 use test_dir::TestDir;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
@@ -54,9 +54,10 @@ const HOSTED: &[&str] = &[
     "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
     "C-0838", "C-0880", "C-0965", "C-1120", "C-1124#1", "C-1125", "C-1185", "C-1189", "C-1190",
     "C-1210", "C-1276", "C-1435", "C-1475#1", "C-1485", "C-1494#2", "C-1504", "C-1538", "C-1530",
-    "C-1541#1", "C-1727", "C-1810", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105",
-    "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251",
-    "C-2264", "C-2306", "C-2307", "C-2308",
+    "C-1541#1", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805", "C-1806",
+    "C-1810", "C-1812", "C-1816", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106",
+    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251", "C-2264",
+    "C-2306", "C-2307", "C-2308",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -77,6 +78,8 @@ pub(crate) struct Hosted {
     outside: Runtime,
     /// Another writer's connection, its write begun and not ended.
     busy: Option<SqliteConnection>,
+    /// Another reader's connection, its read begun and not ended.
+    reader: Option<SqliteConnection>,
     pub(crate) clock: Arc<ManualClock>,
     /// Whether a call is followed by a wait until the handlers have done all
     /// that it led to: not where a Given has one hang or a store refuse.
@@ -210,6 +213,40 @@ pub(crate) fn until_passing(clock: &ManualClock, what: &str, mut holds: impl FnM
     });
 }
 
+/// A second process that shares the store of the first: connections of its own
+/// to the file, of which the first hears nothing.
+pub(crate) struct Beside {
+    pub(crate) store: SqliteStore,
+    runtime: Runtime,
+}
+
+impl Beside {
+    /// One beside the App of `hosted`.
+    pub(crate) fn of(hosted: &Hosted) -> Beside {
+        Beside::on(&hosted.file)
+    }
+
+    /// One on `file`.
+    pub(crate) fn on(file: &Path) -> Beside {
+        let runtime = runtime(1, None);
+        let store = runtime.block_on(store_on(file, false));
+        Beside { store, runtime }
+    }
+
+    /// `work`, by the second process, to its end.
+    pub(crate) fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
+        self.runtime.block_on(work)
+    }
+}
+
+impl Drop for Beside {
+    /// Its connections closed while its runtime still runs: a delete leaves one
+    /// that is given back by the next call or by a close.
+    fn drop(&mut self) {
+        let _closed = self.runtime.block_on(self.store.close());
+    }
+}
+
 impl Hosted {
     pub(crate) fn new() -> Hosted {
         let dir = TestDir::new("angzarr-conformance-app");
@@ -227,6 +264,7 @@ impl Hosted {
             seen,
             outside,
             busy: None,
+            reader: None,
             clock,
             settles: true,
             refuses_busy: false,
@@ -270,18 +308,74 @@ impl Hosted {
         }));
     }
 
-    /// The store fails at the event at `sequence` of any stream, with the rows
-    /// that the same statement put before it still there, until it is undone.
-    pub(crate) fn fails_at_sequence(&self, sequence: u64) {
+    /// The file of the App's store.
+    pub(crate) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// `statement`, run on the file by another process.
+    fn runs(&self, statement: String) {
         let options = SqliteConnectOptions::new().filename(&self.file);
         self.outside.block_on(async {
             let mut other = options.connect().await.expect("the file opens");
-            let fails = format!(
-                "CREATE TRIGGER fails_midway BEFORE INSERT ON events WHEN NEW.sequence = {sequence} \
-                 BEGIN SELECT RAISE(FAIL, 'midway'); END"
-            );
-            let added = sqlx::raw_sql(sqlx::AssertSqlSafe(fails)).execute(&mut other).await;
-            added.expect("the trigger is added");
+            let run = sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+                .execute(&mut other)
+                .await;
+            run.expect("the statement runs");
+        });
+    }
+
+    /// The store fails at the event at `sequence` of any stream, with the rows
+    /// that the same statement put before it still there, until it is undone
+    /// ([`Hosted::fails_no_more`]).
+    pub(crate) fn fails_at_sequence(&self, sequence: u64) {
+        self.fails_midway(&format!(
+            "BEFORE INSERT ON events WHEN NEW.sequence = {sequence}"
+        ));
+    }
+
+    /// The store fails at `moment` of a write, as SQL words a trigger's, with
+    /// what the write did before it still there, until it is undone.
+    pub(crate) fn fails_midway(&self, moment: &str) {
+        self.runs(format!(
+            "CREATE TRIGGER fails_midway {moment} BEGIN SELECT RAISE(FAIL, 'midway'); END"
+        ));
+    }
+
+    /// The store takes every write whole again.
+    pub(crate) fn fails_no_more(&self) {
+        self.runs("DROP TRIGGER fails_midway".to_string());
+    }
+
+    /// A backup copy of the file, beside it.
+    pub(crate) fn backed_up(&self) -> PathBuf {
+        let copy = self.file.with_file_name("backup.db");
+        self.runs(format!("VACUUM INTO '{}'", copy.display()));
+        copy
+    }
+
+    /// Another process begins a read of the file, and does not end it.
+    pub(crate) fn is_read_beside(&mut self) {
+        let options = SqliteConnectOptions::new().filename(&self.file);
+        self.reader = Some(self.outside.block_on(async {
+            let mut reader = options.connect().await.expect("the file opens");
+            // The read fixes its moment: a transaction alone does not.
+            let begun = sqlx::raw_sql("BEGIN; SELECT count(*) FROM events");
+            begun.execute(&mut reader).await.expect("it reads");
+            reader
+        }));
+    }
+
+    /// Every connection to the file is closed: the App's, whose process ends,
+    /// the other reader's and the scenario's.
+    pub(crate) fn closes(&mut self) {
+        self.crash();
+        let reader = self.reader.take();
+        self.outside.block_on(async {
+            if let Some(reader) = reader {
+                reader.close().await.expect("closed");
+            }
+            self.seen.close().await.expect("closed");
         });
     }
 
