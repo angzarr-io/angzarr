@@ -8,7 +8,7 @@
 # by the recipe (`ignored_needs_host`).
 #
 # Every action is pinned to a commit, its release in the comment; every tool
-# to a version.
+# to a version (.devcontainer/Containerfile, by scripts/tool-versions.sh).
 
 name: ignored-tests
 
@@ -23,12 +23,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
-  TOOLS: just@1.40.0,cargo-nextest@0.9.146
-  MOLD_VERSION: '2.42.1'
-  UV_VERSION: '0.13.1'
-  # requires-python ">=3.11": the floor of the projects the generator writes
-  # and of the client they pin.
-  PYTHON_FLOOR: '3.11'
 
 jobs:
   ignored:
@@ -43,6 +37,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: The tools' versions (.devcontainer/Containerfile)
+        run: scripts/tool-versions.sh >> "$GITHUB_ENV"
       - name: Toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: Install mold (.cargo/config.toml links the Linux builds with -fuse-ld=mold)
@@ -50,17 +46,19 @@ jobs:
         with:
           mold-version: ${{ env.MOLD_VERSION }}
           make-default: false
-      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, protoc 3.21.12 by checksum
+      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, by checksum
+        with:
+          version: ${{ env.PROTOC_VERSION }}
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: ${{ env.TOOLS }}
+          tool: just@${{ env.JUST_VERSION }},cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       # uv, and UV_PYTHON set to the floor (uv fetches that Python): angzarr-codegen's
       # test_the_generated_project_runs_its_tests_against_the_pinned_client.
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           version: ${{ env.UV_VERSION }}
-          python-version: ${{ env.PYTHON_FLOOR }}
+          python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: false
       - run: just test-ignored
       - name: The gate's log

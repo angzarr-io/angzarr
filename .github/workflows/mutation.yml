@@ -8,7 +8,7 @@
 # GitHub's 360 minutes.
 #
 # Every action is pinned to a commit, its release in the comment; every tool
-# to a version.
+# to a version (.devcontainer/Containerfile, by scripts/tool-versions.sh).
 
 name: mutation
 
@@ -28,12 +28,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
-  TOOLS: just@1.40.0,cargo-nextest@0.9.146
-  # Cherenkov, debugger-driven mutation testing, pinned by full commit; it
-  # drives gdb (14 or later; ubuntu-24.04 ships 15).
+  # Cherenkov, debugger-driven mutation testing, pinned by full commit
+  # (CHERENKOV_REV, with the tools' versions); it drives gdb (14 or later;
+  # ubuntu-24.04 ships 15).
   CHERENKOV_GIT: https://github.com/benjaminabbitt/cherenkov
-  CHERENKOV_REV: 7fb8aaecd0e4684d2928c622a4d35bb38ba6c234
-  MOLD_VERSION: '2.42.1'
 
 jobs:
   # A job's `if` cannot read the matrix, so the matrix is chosen here: every
@@ -92,6 +90,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tools' versions (.devcontainer/Containerfile)
+        run: scripts/tool-versions.sh >> "$GITHUB_ENV"
       - name: Toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: Install mold
@@ -99,10 +99,12 @@ jobs:
         with:
           mold-version: ${{ env.MOLD_VERSION }}
           make-default: false
-      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, protoc 3.21.12 by checksum
+      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, by checksum
+        with:
+          version: ${{ env.PROTOC_VERSION }}
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: ${{ env.TOOLS }}
+          tool: just@${{ env.JUST_VERSION }},cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Install gdb and Cherenkov
         run: |

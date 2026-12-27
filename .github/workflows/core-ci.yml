@@ -11,6 +11,7 @@ on:
       - 'proto/**'
       - 'Cargo.lock'
       - 'just/core.just'
+      - '.devcontainer/Containerfile'
       - 'crates/angzarr-proto*/**'
       - 'crates/angzarr-ports/**'
       - 'crates/angzarr-bus/**'
@@ -28,14 +29,9 @@ permissions:
   packages: read
 
 # Every action is pinned to a commit, its release in the comment; every tool
-# to a version. mold: .cargo/config.toml links the Linux builds with
+# to a version (.devcontainer/Containerfile, by scripts/tool-versions.sh). mold: .cargo/config.toml links the Linux builds with
 # `-fuse-ld=mold`, which a hosted runner does not have, so each job that
 # compiles installs it.
-env:
-  MOLD_VERSION: '2.42.1'
-  PROTOC_VERSION: '21.12'
-  JUST_VERSION: '1.40.0'
-  CARGO_DENY_VERSION: '0.20.2'
 
 jobs:
   # Every check of every shared crate (`just check-shared-crates`: each
@@ -48,6 +44,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: The tools' versions (.devcontainer/Containerfile)
+        run: scripts/tool-versions.sh >> "$GITHUB_ENV"
 
       - name: Install just
         uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
@@ -71,7 +70,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22'
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Cache cargo
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
