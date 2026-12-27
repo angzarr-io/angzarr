@@ -97,7 +97,7 @@ pub async fn run_with_languages(
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
 /// than a file: built in code, or read by the caller
-/// ([`crate::config::parse`]). Its children's sockets go in the directory
+/// ([`crate::config::read`]). Its children's sockets go in the directory
 /// `config` names (`supervision.socket_dir`), else in `socket_dir`
 /// ([`Host::launcher`]). Its host and the App are given `spawn`, the
 /// host's spawner, and `time`, the host's time, its host's other settings

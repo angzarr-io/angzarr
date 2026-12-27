@@ -213,7 +213,7 @@ pub async fn probe(
     };
     let mut up = match supervisor.come_up(stopped.as_mut()).await {
         Ok(up) => up,
-        Err(refused) => {
+        Err((refused, _)) => {
             let failed = failed_at(&refused);
             for step in STEPS.into_iter().take_while(|step| *step != failed) {
                 ran(step, Ok(()));

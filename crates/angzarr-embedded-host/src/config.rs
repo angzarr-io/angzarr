@@ -45,7 +45,10 @@ use crate::error::HostError;
 /// `text`, a config's YAML, read strictly through the [`loader`]: one that
 /// does not load is refused as [`HostError::ConfigInvalid`], naming `path`
 /// and, as its cause, the reader's error (its code, the source, and for a
-/// decode the key path: `component[1].kind`, `retry.retries`).
+/// decode the key path: `component[1].kind`, `retry.retries`). A text has no
+/// folder: a child's relative `dir`, and a `launch` program that is a relative
+/// path, are the process's working directory's until the caller places them
+/// ([`HostConfig::in_folder`]). A config in a file is [`read`], which does.
 pub fn parse(text: &str, path: &str) -> Result<HostConfig, HostError> {
     let invalid = |cause: Report| HostError::ConfigInvalid {
         path: path.to_string(),

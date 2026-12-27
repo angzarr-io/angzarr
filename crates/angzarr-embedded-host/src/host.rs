@@ -63,7 +63,7 @@
 //! # use angzarr_embedded::{testing::MemoryStore, Misconfigured, Registry, Spawn};
 //! # use angzarr_embedded_host::{config, App, Host, HostError, TokioTime};
 //! # async fn by_hand(
-//! #     yaml: &str,
+//! #     path: PathBuf,
 //! #     socket_dir: PathBuf,
 //! #     fs: Arc<dyn file_system::Fs>,
 //! #     store: Arc<MemoryStore>,
@@ -71,7 +71,7 @@
 //! #     register: fn(&mut Registry) -> Result<(), Misconfigured>,
 //! #     within: Duration,
 //! # ) -> Result<(), HostError> {
-//! let config = config::parse(yaml, "angzarr.yaml")?;
+//! let config = config::read(&*fs, &path)?;
 //! let languages = config::Languages::builtin();
 //! let time = TokioTime::new();
 //! let launcher = Host::launcher(config.clone(), socket_dir, fs, time.clone());
@@ -1210,13 +1210,18 @@ impl Supervisor {
         let mut vitals = Vitals::new(&self.supervision);
         loop {
             // A stop already told is heeded before a child is launched
-            // (C-1203): the launch is the first poll of `come_up`.
-            let started = tokio::select! {
-                biased;
-                _ = &mut stop => return ChildExit::NotRunning,
-                started = self.come_up(std::future::pending()) => started,
+            // (C-1203); one told as it starts stops it as any child.
+            if stop.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+                return ChildExit::NotRunning;
+            }
+            let mut stopped = false;
+            let told = async {
+                let _ = (&mut stop).await;
+                stopped = true;
             };
+            let started = self.come_up(told).await;
             let started = match started {
+                Err((_, exit)) if stopped => return exit,
                 // Every child is registered by its descriptor before it is
                 // published: a restarted one is described again (C-0563).
                 Ok(mut child) => match self.registered_by(&child.descriptor, up.is_some()) {
@@ -1226,7 +1231,7 @@ impl Supervisor {
                         Err(error)
                     }
                 },
-                Err(error) => Err(error),
+                Err((error, _)) => Err(error),
             };
             match started {
                 Ok(mut child) => {
@@ -1581,16 +1586,16 @@ impl Supervisor {
     /// `env` and `ANGZARR_SOCKET`, beside the host's own only when its
     /// launch inherits it. On a failure the child, if one started, is
     /// stopped ([`Supervisor::stop_child`]'s three steps) and reaped, and
-    /// its socket file removed, before the error is returned. `stopped` ending
-    /// first is such a failure ([`HostError::ProbeStopped`]).
-    pub(crate) async fn come_up(&self, stopped: impl Future<Output = ()>) -> Result<Up, HostError> {
+    /// its socket file removed, before the error is returned, with how the
+    /// child ended. `stopped` ending first is such a failure
+    /// ([`HostError::ProbeStopped`]); it is awaited only once the child is
+    /// launched.
+    pub(crate) async fn come_up(
+        &self,
+        stopped: impl Future<Output = ()>,
+    ) -> Result<Up, (HostError, ChildExit)> {
         let aggregate = || self.aggregate.clone();
-        let unstarted = |e: std::io::Error| HostError::Spawn {
-            aggregate: aggregate(),
-            program: self.launch.program.clone(),
-            kind: format!("{:?}", e.kind()),
-            ext_err_txt: e.to_string(),
-        };
+        let unstarted = |e| (self.unstarted(&e), ChildExit::NotRunning);
         let socket =
             SocketFile::fresh(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
         let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
@@ -1677,10 +1682,17 @@ impl Supervisor {
             }),
             // Refused, it is stopped as any child is (child-protocol.md
             // §7), never killed outright.
-            Err(error) => {
-                self.stop_process(&mut child, stdin).await;
-                Err(error)
-            }
+            Err(error) => Err((error, self.stop_process(&mut child, stdin).await)),
+        }
+    }
+
+    /// No child started, `e` the reason ([`HostError::Spawn`]).
+    fn unstarted(&self, e: &std::io::Error) -> HostError {
+        HostError::Spawn {
+            aggregate: self.aggregate.clone(),
+            program: self.launch.program.clone(),
+            kind: format!("{:?}", e.kind()),
+            ext_err_txt: e.to_string(),
         }
     }
 }

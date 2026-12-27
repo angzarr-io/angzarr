@@ -178,7 +178,8 @@ impl HostConfig {
         })
     }
 
-    /// This config, as one read from a file in `folder`: each component's
+    /// This config, as one read from a file in `folder`, which a config's text
+    /// ([`HostConfig::from_yaml`]) does not name: each component's
     /// relative `dir`, and its `launch`'s program when that is a relative path
     /// (`./serve.sh`, not `uv`, which is `PATH`'s to find), taken from there. So
     /// a config names the same children whatever directory reads it.
@@ -360,8 +361,9 @@ pub struct ComponentConfig {
     pub upcasts: Option<String>,
     /// The command that starts its child, program first. Overrides the
     /// language's default (and its `entry`) entirely. A program that is a
-    /// relative path is taken from the config file's folder
-    /// ([`HostConfig::in_folder`]); its arguments pass as they are.
+    /// relative path is taken from the config file's folder by a host that
+    /// reads the file, from the working directory in a config parsed from
+    /// text ([`HostConfig::in_folder`]); its arguments pass as they are.
     #[serde(default)]
     pub launch: Option<Vec<String>>,
     /// The arguments after the language's default launch command: the
@@ -369,8 +371,10 @@ pub struct ComponentConfig {
     /// Unused when `launch` is given.
     #[serde(default)]
     pub entry: Vec<String>,
-    /// The child's working directory, a relative one from the config file's
-    /// folder ([`HostConfig::in_folder`]); the application's when absent.
+    /// The child's working directory; the application's when absent. A
+    /// relative one is taken from the config file's folder by a host that
+    /// reads the file, from the working directory in a config parsed from
+    /// text ([`HostConfig::in_folder`]).
     #[serde(default)]
     pub dir: Option<PathBuf>,
     /// Environment variables set for the child, beside `ANGZARR_SOCKET`,

@@ -1164,6 +1164,42 @@ fn a_childs_stop_graces_are_waited_on_the_hosts_time() {
     );
 }
 
+/// C-1203 (child-protocol.md section 5): a host told to stop while a child
+/// is still starting stops it as it stops any child, its stdin's end first,
+/// and answers how it ended: one killed outright keeps what it opened, and
+/// its host would say that none ran. The stop is told as the supervisor
+/// hears the child's first NOT_SERVING, so the child has started and is not
+/// up, and it never comes up.
+#[test]
+fn a_child_stopped_as_it_starts_ends_on_its_stdins_end() {
+    let sockets = for_sockets("angzarr-stop-starting");
+    let mark = sockets.join("mark");
+    let mut supervisor = fake_supervisor(&sockets);
+    let not_serving = fake_child::health::NOT_SERVING;
+    supervisor.launch.env.extend([
+        (fake_child::HEALTH_ENV.to_string(), not_serving.to_string()),
+        (
+            fake_child::EOF_MARK_ENV.to_string(),
+            mark.to_str().unwrap().to_string(),
+        ),
+    ]);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let stop = std::sync::Mutex::new(Some(stop));
+    supervisor.observer = Arc::new(move |_: &str, event: &SupervisorEvent<'_>| {
+        if matches!(event, SupervisorEvent::Starting(_)) {
+            if let Some(stop) = stop.lock().unwrap().take() {
+                stop.send(()).expect("the supervisor awaits its stop");
+            }
+        }
+        Box::pin(std::future::ready(()))
+    });
+    let (up, _came_up) = tokio::sync::oneshot::channel();
+    let ended = supervisor.run(stopped, up).awaited();
+    assert_eq!(ended, ChildExit::Exited(Some(0)));
+    let marked = crate::disk::read_to_string(&mark).expect("its stdin ended first");
+    assert_eq!(marked.lines().count(), 1, "the one child");
+}
+
 /// A child's socket file goes with it however its supervision ends: a
 /// child brought up and dropped (its supervision cancelled, or its
 /// runtime dropped, mid-way) leaves none behind.
