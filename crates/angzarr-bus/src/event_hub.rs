@@ -89,7 +89,10 @@
 //! remembers, in memory alone, when its stream's next try is due, and a message that
 //! comes sooner and is nothing new is asked for again for the time left, and no turn is
 //! made for it. An event that is new causes a try at once, and so do a backfill, a put
-//! back and a caller.
+//! back and a caller. While a stream is held because what the handler needs is away, every
+//! message of it is given back so, a new one too: the hub tries again by itself. So a
+//! message keeps a place in the [`Prefetch`] only for as long as its stream has a turn
+//! or is due for one, and a stream that waits takes none from another.
 //!
 //! So what a crash loses is an event that is not handled, whose
 //! teller keeps nothing. A commit's teller keeps nothing, so that event waits
@@ -110,7 +113,12 @@
 //! A copy holds no more messages than its [`Prefetch`], and what is beyond it is there
 //! for the others. Copies of two releases may read different aggregates, and the
 //! consumer brings either copy what both read together: a message that a copy does not
-//! read it asks for again, until one that does is brought it.
+//! read it asks for again, until one that does is brought it. What the consumer has is
+//! what the copy that opened its feed last reads. **So an old copy that opens its feed
+//! again in the middle of a rollout**, being restarted or its feed having failed, takes
+//! the newer copies' aggregate away from the consumer until one of them opens its own
+//! again. What is published for that aggregate meanwhile no copy is brought: each such
+//! event waits for its stream's next one, or for a backfill.
 //!
 //! # A synchronous call
 //!

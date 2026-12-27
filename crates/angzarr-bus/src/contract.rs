@@ -403,6 +403,30 @@ pub async fn a_full_prefetch_goes_on_once_some_are_given_back(broker: impl Broke
     copy.answer(ticket, Answer::Done).await;
 }
 
+/// Why (ruling 633): a full copy that nothing is brought for is already waiting for its
+/// next message when an answer makes room. Not woken by it, the feed would wait for
+/// ever, with work for it at the broker.
+pub async fn a_full_copy_that_waits_is_brought_more_once_there_is_room(broker: impl Broker) {
+    let copy = copy(&broker, Prefetch(NonZeroUsize::MIN)).await;
+    broker.publish(&ledger(1), &event(0)).await;
+    broker.publish(&ledger(1), &event(1)).await;
+    let (_, page, ticket) = soon(&broker, "the first", told(&copy)).await;
+    assert_eq!(page, event(0));
+
+    let mut next = pin!(told(&copy));
+    let time = broker.time();
+    let mut waits = time.sleep(SOON / 10);
+    poll_fn(|cx| {
+        assert!(next.as_mut().poll(cx).is_pending(), "it has no room");
+        waits.as_mut().poll(cx)
+    })
+    .await;
+    copy.answer(ticket, Answer::Done).await;
+    let (_, page, ticket) = soon(&broker, "the next, once there is room", next).await;
+    assert_eq!(page, event(1));
+    copy.answer(ticket, Answer::Done).await;
+}
+
 /// Why (C-1483): bytes that the broker damaged say nothing of the event, so they are
 /// told as what they are, with the event's name, and asked for again. Dropped, the
 /// event would be missing until the next of its stream; told as a notice, its try would
@@ -465,6 +489,7 @@ macro_rules! bus_contract {
             what_a_copy_holds_is_given_to_no_other,
             a_copy_that_comes_later_is_given_the_backlog_past_the_firsts_prefetch,
             a_full_prefetch_goes_on_once_some_are_given_back,
+            a_full_copy_that_waits_is_brought_more_once_there_is_room,
             a_damaged_copy_says_whose_it_is_and_comes_again,
             a_stream_with_many_waiting_events_stops_no_other,
         );
@@ -473,6 +498,7 @@ macro_rules! bus_contract {
         $crate::bus_contract!(@each [$(#[$t])+], $f;
             an_event_that_failed_is_handled_when_the_broker_brings_it_again,
             a_suspended_streams_event_is_handled_once_it_goes_on,
+            streams_that_are_held_leave_room_for_another,
             a_damaged_copy_fails_nothing_and_its_event_comes_with_the_next,
             a_copy_given_a_later_event_first_handles_the_one_another_is_at,
             an_event_that_failed_in_one_copy_and_was_handled_by_another_leaves_no_letter,

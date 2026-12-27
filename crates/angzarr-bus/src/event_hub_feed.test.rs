@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_ports::StoreError;
+use angzarr_ports::{SignedDuration, StoreError};
 use angzarr_proto::v1::Cover;
 
 use super::fixture::{key, ledger, Broker, Disk, Does, World, LATER, UNREAD};
@@ -152,8 +152,8 @@ fn a_burst_on_one_stream_leaves_no_message_unanswered() {
 
 /// Why: nothing says of a stream that is held that its events are owed, so
 /// none of its messages may be answered done: a crash would lose the event.
-/// Each is asked for again after the delay the stream is held for, and answered
-/// once its event is handled.
+/// Each is asked for again after the delay the stream is held for, one that comes
+/// sooner too, and done once it comes and its event is handled.
 #[test]
 fn a_held_streams_messages_are_asked_for_again() {
     let mut world = World::new();
@@ -168,8 +168,11 @@ fn a_held_streams_messages_are_asked_for_again() {
 
     broker.send_again();
     world.run();
-    assert_eq!(broker.answers().len(), 2, "held: its next attempt says");
+    let all = [(0, again), (1, again), (0, again), (1, again)];
+    assert_eq!(broker.answers(), all);
     world.pass(SECOND);
+    broker.send_again();
+    world.run();
     assert_eq!(broker.unanswered(), []);
     assert_eq!(world.disk.position(1), 2);
 }
@@ -340,10 +343,13 @@ fn a_handler_whose_store_is_full_answers_nothing_done() {
 
     broker.send_again();
     world.run();
-    assert_eq!(broker.answers().len(), 1, "held: no answer yet");
+    let again = Answer::Again(TimeLimit::from(SECOND).into());
+    assert_eq!(broker.answers(), [(0, again), (0, again)]);
     world.disk.faulty.refuse_writes(None);
     world.pass(SECOND);
     assert_eq!(world.disk.position(1), 1);
+    broker.send_again();
+    world.run();
     assert_eq!(broker.unanswered(), []);
 }
 
@@ -406,7 +412,10 @@ fn a_thousand_messages_that_wait_cause_one_try_a_pause() {
     let gate = world.ledger.waits_on(2);
     published(&world, &broker, 2, 1);
     world.run();
-    published(&world, &broker, 1, 1_000);
+    world.disk.commit(1, 1_000);
+    for sequence in 0..1_000 {
+        broker.publish_whole(1, sequence);
+    }
     world.run();
     drop(gate);
     world.run();
@@ -426,6 +435,36 @@ fn a_thousand_messages_that_wait_cause_one_try_a_pause() {
     world.run();
     let left = TimeLimit::from(PAUSE * 3 / 4).into();
     assert_eq!(broker.answers().last(), Some(&(4, Answer::Again(left))));
+}
+
+/// Why (ruling 633): a stream that is held, here for an event that the store does not
+/// have, can have more events than a copy may hold messages. Kept for the whole hold,
+/// they would take every place, and no other stream would be brought its own. Each is
+/// given back as it comes, a new one too, to come once the hold is over.
+#[test]
+fn what_comes_for_a_held_stream_is_given_back_at_once() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    broker.publish_whole(1, 1);
+    world.run();
+    let quarter = Duration::from_millis(250);
+    world.pass(quarter);
+    broker.publish_whole(1, 2);
+    broker.bring_again(0);
+    world.run();
+    let after = |millis| Answer::Again(SignedDuration::from_millis(millis));
+    let given_back = [(0, after(1_000)), (1, after(750)), (0, after(750))];
+    assert_eq!(broker.answers(), given_back);
+
+    world.disk.commit(1, 3);
+    world.pass(quarter * 3);
+    assert_eq!(world.disk.position(1), 3, "with no message to say so");
+    broker.bring_again(0);
+    broker.bring_again(1);
+    world.run();
+    assert_eq!(broker.unanswered(), []);
 }
 
 /// Why (ruling 634): the pause is for what has waited already. An event that is new

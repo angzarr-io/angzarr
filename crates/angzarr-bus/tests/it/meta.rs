@@ -75,6 +75,10 @@ caught! {
     a_full_prefetch_goes_on_once_some_are_given_back {
         GivenBackIsHeld: "never came: another stream's event, once there is room",
     }
+    a_full_copy_that_waits_is_brought_more_once_there_is_room {
+        NotWoken: "never came: the next, once there is room",
+        NoPrefetch: "it has no room",
+    }
     a_damaged_copy_says_whose_it_is_and_comes_again {
         DropsDamaged: "never came: the damaged copy",
         DamagedAsNotice: "it cannot be read",
@@ -91,6 +95,9 @@ caught! {
     }
     a_suspended_streams_event_is_handled_once_it_goes_on {
         NeverAgain: "never came: the event, brought again",
+    }
+    streams_that_are_held_leave_room_for_another {
+        GivenBackIsHeld: "never came: the event of the stream that is not held",
     }
     a_damaged_copy_fails_nothing_and_its_event_comes_with_the_next {
         DropsDamaged: "never came: the damaged copy, and again",

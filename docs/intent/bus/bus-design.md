@@ -328,7 +328,12 @@ NATS has no DLQ of its own: past its limit of deliveries it drops the event for 
 The costs: events stand on the broker's DLQ that never failed themselves, and a long suspension or outage fills that DLQ, since each time one is brought counts.
 
 **How much one copy holds** *(planned)*. At most 256 of a broker's events that are not finished, unless the platform says otherwise: the *prefetch*, one
-setting, the same for every broker. The rest is there for the other copies. The cost: if all 256 wait behind failed events, that copy takes nothing new until some have gone back.
+setting, the same for every broker. The rest is there for the other copies. An event whose stream is not tried yet goes back to the
+broker at once, so streams that wait take no places from the others. The cost: they are brought and sent back again each pause.
+
+**An old copy that connects again during a release** *(planned)* sets what the broker brings to what the old release reads. If the new one reads an
+aggregate more, its copies are not brought that aggregate's events until one of them connects again. What was recorded in between waits for its stream's
+next event, or a backfill.
 
 ## A handler asked again
 

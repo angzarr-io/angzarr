@@ -23,9 +23,9 @@
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
 //! event is saved. So while an instance has a stream its messages wait, and how the
 //! turn ended says which are done; a turn that handled nothing sends all of them
-//! back ([`Roots::end`]). After one that gave an event up it remembers when the next
-//! try is due, so that the messages which come back sooner cause none
-//! ([`Roots::pause`]).
+//! back ([`Roots::end`]). After such a turn it remembers when the next try is due: a
+//! message that comes sooner is given back at once, and keeps no place among those that
+//! its feed may hold ([`Roots::pause`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -34,6 +34,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::{tombstone, Touched};
+use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 
 use super::reader::Ended;
@@ -45,13 +46,40 @@ use crate::component::Cancellation;
 /// its turn.
 const KEPT: usize = 1 << 20;
 
-/// A stream that stopped, a broker keeping its events: what has waited so far causes
-/// no try before the next is due. Lost with the process, it costs one try.
+/// A stream that a broker keeps the events of, and that waits for its next try. Lost
+/// with the process, it costs one try.
 struct Pause {
-    /// The head that the turn which stopped let go up to: an event past it is new.
+    /// The furthest head let go by a turn that stopped: an event past it is new.
     head: u64,
-    /// When the next try is due, by [`Time::steady`](angzarr_ports::Time::steady).
+    /// Where the handler stood, if that is known: past it, the stream goes on.
+    at: Option<u64>,
+    /// When the next try is due, by [`Time::steady`](angzarr_ports::Time::steady), and
+    /// how long that was from when it was set.
     due: Duration,
+    delay: Duration,
+    /// What the handler needs is away, and the hub itself tries again when it is due.
+    held: bool,
+}
+
+/// How a message is answered that comes while its stream waits for its next try.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Early {
+    /// How long until then.
+    pub(super) left: Duration,
+    /// The stream is held: it is told of the event all the same, for that try.
+    pub(super) held: bool,
+}
+
+impl Pause {
+    /// What is left of it at `now`, the handler being at `next`. A turn that handled
+    /// nothing, a caller's whose event was handled before, changes nothing.
+    fn gone_on(self, next: u64, now: Duration) -> Option<Pause> {
+        if self.at.is_some_and(|at| next <= at) {
+            return Some(self);
+        }
+        let due = self.due.min(now);
+        (next < self.head).then_some(Pause { due, ..self })
+    }
 }
 
 /// One stream.
@@ -87,7 +115,7 @@ pub(super) struct Roots<T> {
     /// come (there was no room for them, or they may not be stored), from its first
     /// event on.
     unseen: HashMap<StreamKey, Range<u64>>,
-    /// Each stream that stopped, until its next turn or its try is due.
+    /// Each stream that waits for its next try, or was let go further than it has come.
     pauses: HashMap<StreamKey, Pause>,
     /// A broker brings the events ([`Roots::came`]).
     brokered: bool,
@@ -260,18 +288,46 @@ impl<T> Roots<T> {
         self.root(stream).tickets.insert(head, ticket);
     }
 
-    /// How long a broker's message of `stream`, which has events up to `head`, is to
-    /// wait yet at `now`, if no turn is to be made for it: the stream stopped, and this
-    /// is nothing new ([`Pause`]).
-    pub(super) fn pause(
-        &mut self,
-        stream: &StreamKey,
-        head: u64,
-        now: Duration,
-    ) -> Option<Duration> {
-        let Pause { head: old, due } = self.pauses.get(stream)?;
-        let left = due.saturating_sub(now);
-        (head <= *old && !left.is_zero()).then_some(left)
+    /// Whether a broker's message of `stream`, which has events up to `head`, is given
+    /// back at `now`, and how: the stream is held, or it stopped and this is nothing new
+    /// ([`Pause`]). Never for longer than the delay, whatever the clock says.
+    pub(super) fn pause(&self, stream: &StreamKey, head: u64, now: Duration) -> Option<Early> {
+        let pause = self.pauses.get(stream)?;
+        let (left, held) = (pause.due.saturating_sub(now).min(pause.delay), pause.held);
+        let waits = held || head <= pause.head;
+        (waits && !left.is_zero()).then_some(Early { left, held })
+    }
+
+    /// A turn on `stream` ended so at `now`: when the next try is due, `later` if it
+    /// stopped. Once the stream goes on nothing is waited for, and what was let go of
+    /// it is still nothing new.
+    fn rests(&mut self, stream: &StreamKey, how: &Ended, now: Duration, later: Duration) {
+        // One that nobody asked for a whole delay after it was due: another copy has it.
+        (self.pauses).retain(|_, pause| pause.due.saturating_add(pause.delay) > now);
+        let before = self.pauses.remove(stream);
+        let head = before.as_ref().map_or(0, |pause| pause.head);
+        let waits = |head, at, delay, held| Pause {
+            head,
+            at,
+            due: now.saturating_add(delay),
+            delay,
+            held,
+        };
+        let pause = match how {
+            Ended::Stopped { let_go, .. } => {
+                let head = head.max(let_go.end);
+                Some(waits(head, Some(let_go.start), later, false))
+            }
+            Ended::Away { at, after, .. } => {
+                let after = TimeLimit::from(*after).into();
+                Some(waits(head, *at, after, true))
+            }
+            Ended::Paused { .. } => before,
+            Ended::At { next, .. } => before.and_then(|pause| pause.gone_on(*next, now)),
+        };
+        pause.into_iter().for_each(|pause| {
+            self.pauses.insert(stream.clone(), pause);
+        });
     }
 
     /// An instance has `stream` from now on.
@@ -300,12 +356,8 @@ impl<T> Roots<T> {
         now: Duration,
         later: Duration,
     ) -> Vec<T> {
-        self.pauses.remove(stream);
-        if let (true, Ended::Stopped { let_go, .. }) = (self.brokered, how) {
-            let (head, due) = (let_go.end, now.saturating_add(later));
-            // One whose stream another copy goes on with is asked for by nobody.
-            self.pauses.retain(|_, pause| pause.due > now);
-            self.pauses.insert(stream.clone(), Pause { head, due });
+        if self.brokered {
+            self.rests(stream, how, now, later);
         }
         if let Ended::At { next, .. } = how {
             self.passed(stream, *next);

@@ -14,6 +14,7 @@ use coded_diagnostic::Diagnostic;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use super::reader::{locked, Mail, Reply, Through};
+use super::roots::Early;
 use super::{Called, Handler, Positions, StreamKey};
 use crate::component::Notices;
 use crate::{Fired, RetryPolicy, Stop};
@@ -194,7 +195,8 @@ impl<H: Handler> Taker<H> {
     }
 
     /// Take `notice` in, at once. Its ticket is kept before the stream is told
-    /// of, so that the turn which that brings finds it.
+    /// of, so that the turn which that brings finds it. While the stream waits for its
+    /// next try the ticket is not kept, or streams that wait would have every place.
     fn take<T: MaybeSend + 'static>(
         &self,
         notice: Notice<T>,
@@ -217,12 +219,16 @@ impl<H: Handler> Taker<H> {
         }
         if let Some(due) = due {
             let mut mail = locked(&self.mail);
-            if let Some(left) = mail.pause(&stream, head, self.time.steady()) {
-                drop(mail);
-                due.give(Answer::Again(TimeLimit::from(left).into()));
-                return;
+            match mail.pause(&stream, head, self.time.steady()) {
+                Some(Early { left, held }) => {
+                    drop(mail);
+                    due.give(Answer::Again(TimeLimit::from(left).into()));
+                    if !held {
+                        return;
+                    }
+                }
+                None => mail.came(&stream, head, due),
             }
-            mail.came(&stream, head, due);
         }
         let named = stream.cover().clone();
         let touched = match pages.is_empty() {

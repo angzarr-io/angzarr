@@ -2,6 +2,7 @@
 //! with no store and no executor.
 
 use angzarr_proto::time::TimeLimit;
+use std::ops::Range;
 use std::time::Duration;
 
 use angzarr_ports::Touched;
@@ -10,7 +11,7 @@ use angzarr_proto::CodedError;
 
 use super::super::fixture::{event, key, ledger};
 use super::super::reader::Ended;
-use super::{Roots, KEPT};
+use super::{Early, Roots, KEPT};
 
 /// When a turn ends, and how long a stream that stopped then waits.
 const NOW: Duration = Duration::from_secs(5);
@@ -313,34 +314,82 @@ fn a_save_whose_events_did_not_come_is_remembered_until_the_handler_is_past_it()
     assert!(roots.unseen.is_empty());
 }
 
-/// Why (ruling 634): the pause is remembered for what had come, and for as long as it
-/// lasts: a stream whose next turn ends otherwise goes on, and one that another
-/// copy went on with is dropped once its time has passed, or there would be an entry
-/// for each stream that ever stopped.
+/// A turn of the stream of `root` that ended so at `now`, a broker having told of it.
+fn ends(roots: &mut Roots<char>, root: u8, ended: &Ended, now: Duration) {
+    roots.came(&key(root), 1, 'a');
+    roots.begin(&key(root));
+    roots.end(&key(root), ended, now, LATER);
+}
+
+/// As the first turn that stopped, but over `let_go`.
+fn stopped_over(let_go: Range<u64>) -> Ended {
+    let error = CodedError::panicked();
+    Ended::Stopped { let_go, error }
+}
+
+/// Why (ruling 634): what had come waits for the next try, and what is new does not. A
+/// clock that is set back must not make the wait longer than the delay.
 #[test]
-fn a_pause_is_for_what_had_come_and_ends_with_the_next_turn_or_its_time() {
+fn a_stream_that_stopped_gives_back_what_had_come_until_its_next_try() {
     let mut roots = Roots::new();
-    let stop = |roots: &mut Roots<char>, root: u8, now: Duration| {
-        roots.came(&key(root), 1, 'a');
-        roots.begin(&key(root));
-        roots.end(&key(root), &stopped(), now, LATER);
-    };
-    stop(&mut roots, 1, NOW);
+    ends(&mut roots, 1, &stopped(), NOW);
     let second = Duration::from_secs(1);
-    assert_eq!(roots.pause(&key(1), 1, NOW + second), Some(LATER - second));
+    let left = |left| Some(Early { left, held: false });
+    assert_eq!(roots.pause(&key(1), 1, NOW + second), left(LATER - second));
+    assert_eq!(roots.pause(&key(1), 1, NOW - second), left(LATER));
     assert_eq!(roots.pause(&key(1), 2, NOW + second), None, "it is new");
     assert_eq!(roots.pause(&key(1), 1, NOW + LATER), None, "it is due");
     assert_eq!(roots.pause(&key(2), 1, NOW), None, "another stream's");
-    for ended in [at(1), away(Duration::ZERO), Ended::Paused { at: 0 }] {
-        stop(&mut roots, 1, NOW);
-        roots.begin(&key(1));
-        roots.end(&key(1), &ended, NOW, LATER);
-        assert_eq!(roots.pause(&key(1), 1, NOW), None, "{ended:?}");
-    }
+}
 
-    stop(&mut roots, 1, NOW);
-    stop(&mut roots, 2, NOW + LATER);
+/// Why (ruling 634): the next try is caused by one message, often that of the event
+/// itself, and lets go no further than it. What waits behind it is not new for that.
+/// Nor is it once the handler is past the event and stops at a later one.
+#[test]
+fn what_was_let_go_once_is_never_new_again() {
+    let mut roots = Roots::new();
+    let left = |left| Some(Early { left, held: false });
+    ends(&mut roots, 1, &stopped_over(0..9), NOW);
+    ends(&mut roots, 1, &stopped_over(0..1), NOW + LATER);
+    assert_eq!(roots.pause(&key(1), 9, NOW + LATER), left(LATER));
+    ends(&mut roots, 1, &at(1), NOW + LATER);
+    assert_eq!(roots.pause(&key(1), 9, NOW + LATER), None, "it goes on");
+    ends(&mut roots, 1, &stopped_over(1..2), NOW + LATER);
+    assert_eq!(roots.pause(&key(1), 9, NOW + LATER), left(LATER));
+    assert_eq!(roots.pause(&key(1), 10, NOW + LATER), None, "it is new");
+}
+
+/// Why (ruling 633): a held stream has its next try of its own, so an event that is new
+/// can cause none and would only take a place. A turn that handled nothing, as of a
+/// caller whose event was handled before, leaves the stream held.
+#[test]
+fn a_held_stream_gives_back_whatever_comes_until_its_next_try() {
+    let mut roots = Roots::new();
+    let held = Some(Early {
+        left: LATER,
+        held: true,
+    });
+    ends(&mut roots, 1, &away(LATER), NOW);
+    assert_eq!(roots.pause(&key(1), 99, NOW), held);
+    ends(&mut roots, 1, &at(0), NOW);
+    assert_eq!(roots.pause(&key(1), 99, NOW), held);
+    assert_eq!(roots.pause(&key(1), 99, NOW + LATER), None, "it is due");
+    ends(&mut roots, 1, &at(1), NOW);
+    assert_eq!(roots.pause(&key(1), 99, NOW), None, "it goes on");
+}
+
+/// Why: another copy can go on with a stream that stopped here, and this one hears of it
+/// never again. There would be an entry for each stream that ever stopped.
+#[test]
+fn a_pause_that_nobody_asks_for_is_forgotten() {
+    let mut roots = Roots::new();
+    ends(&mut roots, 1, &stopped(), NOW);
+    ends(&mut roots, 2, &stopped(), NOW + LATER);
+    assert_eq!(roots.pauses.len(), 2, "its messages may be on their way");
+    ends(&mut roots, 2, &stopped(), NOW + 2 * LATER);
     assert_eq!(roots.pauses.len(), 1);
+    ends(&mut roots, 2, &at(1), NOW + 2 * LATER);
+    assert!(roots.pauses.is_empty(), "the stream went on");
 }
 
 /// Why: another copy may handle an event that this one was handed, and this one hears

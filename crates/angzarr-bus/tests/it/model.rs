@@ -52,6 +52,8 @@ pub enum Flaw {
     /// A copy is sent all there is, or what it gave back counts as with it.
     NoPrefetch,
     GivenBackIsHeld,
+    /// A copy that waits hears nothing of an answer that made room.
+    NotWoken,
     /// Its consumer has what the first copy reads, whatever a later one does.
     KeepsItsScope,
 }
@@ -351,7 +353,9 @@ impl Feed for Copy {
             message.with = message.with.filter(|_| has(Flaw::Broadcast));
         }
         drop(state);
-        self.broker.changed.notify_waiters();
+        if !has(Flaw::NotWoken) {
+            self.broker.changed.notify_waiters();
+        }
         Ok(())
     }
 

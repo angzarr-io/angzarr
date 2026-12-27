@@ -43,6 +43,16 @@ enum Does {
     Fails,
 }
 
+/// Streams that are held, whatever the copy does with others: an event of the first is
+/// always given up, and the second is suspended.
+const STOPPED: u8 = 101;
+const SUSPENDED: u8 = 102;
+
+/// Whether `stream` is the ledger of `root`.
+fn is(stream: &StreamKey, root: u8) -> bool {
+    *stream.cover() == ledger(root)
+}
+
 /// What a copy did, and is to do.
 struct Told {
     store: Arc<MemoryStore>,
@@ -127,9 +137,9 @@ impl Handler for Noted {
         false
     }
 
-    fn paused<'a>(&'a self, _: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
+    fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
         self.told.looked.fetch_add(1, Ordering::SeqCst);
-        let paused = self.told.paused.load(Ordering::SeqCst);
+        let paused = self.told.paused.load(Ordering::SeqCst) || is(stream, SUSPENDED);
         Box::pin(std::future::ready(Ok(paused)))
     }
 
@@ -144,7 +154,7 @@ impl Handler for Noted {
                 Does::Waits => Poll::Pending,
                 does => Poll::Ready(does),
             });
-            if does.await == Does::Fails {
+            if does.await == Does::Fails || is(&book.stream, STOPPED) {
                 return told.gives_up(&book).await;
             }
             let next = book.next();
@@ -233,6 +243,8 @@ struct World<B> {
     broker: B,
     store: Arc<MemoryStore>,
     head: u64,
+    /// How long a stream that is held waits for its next try.
+    delay: SignedDuration,
 }
 
 impl<B: Broker> World<B> {
@@ -241,6 +253,7 @@ impl<B: Broker> World<B> {
             broker,
             store: Arc::new(MemoryStore::new()),
             head: 0,
+            delay: SignedDuration::from_secs(1),
         }
     }
 
@@ -261,7 +274,6 @@ impl<B: Broker> World<B> {
             brought: AtomicU32::default(),
             done: AtomicU32::default(),
         });
-        let second = SignedDuration::from_secs(1);
         let parts = Parts {
             handler: Arc::new(Noted {
                 told: Arc::clone(&told),
@@ -272,9 +284,9 @@ impl<B: Broker> World<B> {
             commits: CommitSignal::new().follow(),
             instances: NonZeroUsize::MIN,
             retry: Backoff {
-                initial: second,
+                initial: self.delay,
                 multiplier: 1.0,
-                max: second,
+                max: self.delay,
                 jitter: 0.0,
             },
         };
@@ -412,6 +424,33 @@ pub async fn a_suspended_streams_event_is_handled_once_it_goes_on(broker: impl B
     copy.told.paused.store(false, Ordering::SeqCst);
     let what = "the event, brought again";
     world.until(what, &[&copy], || world.position() == 1).await;
+}
+
+/// Why (rulings 633, 634): three streams are held, each for a reason of its own and with
+/// more events than a copy may hold: one is stopped, one is suspended, and one misses an
+/// event that the store does not have yet. If what is held kept its places, or came
+/// back before what is new, a stream with nothing wrong would wait for as long as they
+/// do. They are held for an hour: each message is taken once, and then the other's.
+pub async fn streams_that_are_held_leave_room_for_another(broker: impl Broker) {
+    const MISSING: u8 = 103;
+    const EACH: u64 = 300;
+    let mut world = World::new(broker);
+    world.delay = SignedDuration::from_hours(1);
+    let stopped = StreamKey::try_from(&ledger(STOPPED)).expect("a stream");
+    let pages: Vec<EventPage> = (0..=EACH).map(event).collect();
+    let write = Write::append(AGGREGATE, stopped.at(), 0, &pages);
+    world.store.write(write).await.expect("committed");
+    for root in [MISSING, STOPPED, SUSPENDED] {
+        for page in &pages[1..] {
+            world.broker.publish(&ledger(root), page).await;
+        }
+    }
+    world.publish().await;
+    let copy = world.copy(Does::Handles).await;
+    let what = "the event of the stream that is not held";
+    world.until(what, &[&copy], || world.position() == 1).await;
+    let brought = u64::from(copy.told.brought.load(Ordering::SeqCst));
+    assert!(brought <= 3 * EACH + 1, "again, and too soon: {brought}");
 }
 
 /// Why (C-1483): a copy that the broker damaged is no failure of its event. Nothing is

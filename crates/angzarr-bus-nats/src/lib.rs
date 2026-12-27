@@ -419,10 +419,17 @@ impl NatsTransport {
     /// Where the server has no such consumer, one is made that begins with
     /// everything the stream still holds; the handler's positions drop what it
     /// has handled. Where it has, the consumer keeps its place and is brought
-    /// to the settings ([`Settings`], and `scope`). What it does not bring, being before that place, is read
-    /// from the store when its stream next has an event, as any gap is: a
-    /// message dropped at a limit the consumer had, or one of an aggregate that
-    /// is new in `scope`.
+    /// to the settings ([`Settings`], and `scope`). What it does not bring, being before
+    /// that place, is read from the store when its stream next has an event, as any gap
+    /// is: a message dropped at a limit the consumer had, or one of an aggregate that is
+    /// new in `scope`.
+    ///
+    /// **In a rollout the last to call this says what the consumer brings, to all
+    /// copies.** An old copy that opens its feed again after a new one did narrows it to
+    /// its own `scope`. What is published for the new aggregate from then on, until a new
+    /// copy opens its feed again, is brought to none: it waits for its stream's next event
+    /// after that, or for a backfill. So once the last old copy is gone, a new one opens
+    /// its feed again, if an old one did meanwhile.
     ///
     /// Once this returns, what is published is delivered, if the handler comes to
     /// it while the stream [still holds it](crate#what-a-handler-can-miss).
