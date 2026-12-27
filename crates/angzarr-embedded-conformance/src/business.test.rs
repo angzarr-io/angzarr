@@ -6,6 +6,7 @@
 //! event per input, the state returned with it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
@@ -278,6 +279,8 @@ pub(crate) struct Business {
     hangs: Mutex<Option<(Vec<angzarr_embedded::v1::Uuid>, Arc<Hold>)>>,
     /// How long it is about each message, on whose clock.
     takes: Mutex<Option<(Arc<ManualClock>, Duration)>>,
+    /// For how many messages that time was begun to count.
+    begun: AtomicUsize,
     /// The root whose messages do not reach it, and how that fails.
     away: Mutex<Option<(angzarr_embedded::v1::Uuid, CodedError)>>,
 }
@@ -310,6 +313,7 @@ impl Business {
             rules: Mutex::default(),
             hangs: Mutex::default(),
             takes: Mutex::default(),
+            begun: AtomicUsize::new(0),
             away: Mutex::default(),
         }
     }
@@ -341,6 +345,13 @@ impl Business {
     /// It answers each message once `span` has passed on `clock`.
     pub(crate) fn takes(&self, clock: &Arc<ManualClock>, span: Duration) {
         *locked(&self.takes) = Some((Arc::clone(clock), span));
+    }
+
+    /// How many messages it was asked and [takes its time](Business::takes) over,
+    /// the time of each counting from what the clock read then, as does the limit
+    /// that it is held to.
+    pub(crate) fn begun(&self) -> usize {
+        self.begun.load(Ordering::SeqCst)
     }
 
     /// Where it hangs on `delivered`, if it does.
@@ -762,12 +773,16 @@ impl Process {
             std::future::pending::<()>().await;
         }
         let takes = locked(&business.takes).clone();
-        if let Some((clock, span)) = takes {
-            angzarr_embedded::Time::sleep(&*clock, span).await;
-        }
-        if let Some(hold) = business.hangs(&delivered) {
-            hold.block();
-        }
+        let slept = async {
+            if let Some((clock, span)) = takes {
+                let slept = angzarr_embedded::Time::sleep(&*clock, span);
+                business.begun.fetch_add(1, Ordering::SeqCst);
+                slept.await;
+            }
+        };
+        let hangs = business.hangs(&delivered);
+        // Of one that does both, the sleep is on the clock while it hangs.
+        tokio::join!(slept, async { hangs.iter().for_each(|hold| hold.block()) });
         let stream = (delivered.history())
             .and_then(|events| events.cover.clone())
             .unwrap_or_default();

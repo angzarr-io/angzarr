@@ -16,7 +16,7 @@ use cucumber::codegen::Regex;
 use crate::tests::answer::{status, Answered};
 use crate::tests::apps::{of_order, sends};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::business::{recorded, rejection, Delivered, Rule};
+use crate::tests::business::{recorded, rejection, Business, Delivered, Rule};
 use crate::tests::command_buses::takes_from_a_bus;
 use crate::tests::hosted::{until, until_passing, UnderWay};
 use crate::tests::policy::{bare, internal, locked, Arm, Reaction};
@@ -703,15 +703,24 @@ fn takes_its_time(w: &mut Coordinator, aggregates: &[&str], takes: &str) {
     }
 }
 
-/// A command to `aggregate` `to`, answered once `passes` has passed: something of
-/// the call waits for no longer than that, and the clock goes no further.
+/// A command to `aggregate` `to`, answered once `passes` has passed.
 fn answered_after(w: &mut Coordinator, (aggregate, to): (&str, &str), passes: Duration) {
     let cover = w.cover(aggregate, to);
     let command = Input::from(w.command(&cover, "RecordNoted"));
+    let business = w.business(aggregate);
+    let earlier = business.begun();
     let call = w.begun(command.clone());
-    w.hosted().clock.advance_ending(passes);
+    until("the time of the call counts", || counts(&business, earlier));
+    w.hosted().clock.advance(passes);
     let answer = w.hosted().running().block_on("the call", call);
     w.handled.push((command, answer.expect("the call ends")));
+}
+
+/// Whether the time of the call that `business` is asked next, once `earlier` were
+/// begun, counts by now. Its logic says so itself: what sleeps on the clock may be
+/// left of a call that was given up.
+fn counts(business: &Business, earlier: usize) -> bool {
+    business.begun() > earlier
 }
 
 /// `answer` is what `words` say, whatever they say of the time.
@@ -733,4 +742,28 @@ fn sent_elsewhere(w: &mut Coordinator) -> Vec<Option<Uuid>> {
         other => panic!("a command: {other:?}"),
     };
     given.iter().map(id).collect()
+}
+
+/// Why: a call that was given up while a thread worked on it sleeps on for a moment
+/// after its answer is out. Were its sleep taken for the next call's, the time would
+/// pass before that call's began to count, which then never ended, in a run now and
+/// then. Here the first call is held in that moment.
+#[test]
+fn what_an_earlier_call_still_sleeps_is_not_taken_for_the_next_ones() {
+    let (short, long) = (Duration::from_secs(2), Duration::from_secs(600));
+    let mut w = Coordinator::on_an_app();
+    takes_its_time(&mut w, &["order", "payment"], "10 minutes");
+    w.hosted().logic_within = Some(short);
+    w.hosted().component_within = Some(("payment".into(), None));
+    let hold = w.business("order").hangs_on(Vec::new());
+    answered_after(&mut w, ("order", "order-1"), short);
+    answered(&w.answer(), "UNAVAILABLE");
+    hold.blocks(1);
+    let clock = std::sync::Arc::clone(&w.hosted().clock);
+    assert_eq!(clock.wakes().first(), Some(&long), "it sleeps on");
+    let payment = w.business("payment");
+    assert!(!counts(&payment, 0), "nobody asked it yet");
+    answered_after(&mut w, ("payment", "pay-1"), long);
+    answered(&w.answer(), "accepted");
+    hold.let_go();
 }
