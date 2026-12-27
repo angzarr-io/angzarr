@@ -58,8 +58,10 @@ If this call fails, the whole event is handled again later.
 **That stream is the [saga log](../../prior-art.md#saga-log).** A target records nothing when it refuses, so a command sent again after a crash might be
 accepted, after its refusal was compensated. So before a coordinator sends a command again, it looks in the stream of the event for the
 compensation of that command, by its id. If it is there, the command is not sent, and the handler is not asked. If it is not
-there, nobody has acted on a refusal, and the command may be decided afresh. An event that came with its message looks
-nothing up. What stays: a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
+there, nobody has acted on a refusal, and the command may be decided afresh. On the in-process bus, an event that came with its message looks
+nothing up. For a handler fed by a broker it always looks, also for an event read from the store, since another copy of the handler may have been given it before *(planned)*; the cost is one read
+at the aggregate of the event for each command sent. What stays: if two copies handle one event, the second may look before the first one's compensation is saved, and
+send the command afterwards; if the target then accepts what it refused the first, both stand; a handler that compensated with nothing, or whose aggregate recorded nothing for the fact, may see the command accepted the second time;
 a copy of a command that was delayed on its way is decided when it arrives; and if the event's stream is over by then, the compensation records
 nothing, which is logged and alerted (Bus).
 
@@ -71,8 +73,23 @@ rejected fact, one that needs a new value for a shredded subject; the event that
 logic is asked for a **verdict**: is this already done ([intent and reconciliation](../../prior-art.md#write-ahead-intent))? It answers *deliver*, and is told to act; or *skip*, already done,
 perhaps with messages. The author writes one verdict for each event that the reactor follows, and one for a refusal.
 If asking fails, nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
-may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile.
-So the act is handed an [idempotency key](../../prior-art.md#idempotency-key), the same for every try of one event, by which the outside can recognise it.
+may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile. So the act is handed an [idempotency key](../../prior-art.md#idempotency-key), the same for every try of one event, by which the outside can recognise it.
+
+**Of several copies of a reactor, one acts** *(planned)*. Two copies can come to one event at the same time (Bus). Both would hear
+that nothing was done yet, and both would act. So a copy first records its **start** beside the reactor's position in that stream: the
+event's sequence and the time. The write holds only if the position still stands before the event and no other start is open. This is the intent of
+[intent and reconciliation](../../prior-art.md#write-ahead-intent), and the verdict the reconciliation. Only then is the verdict asked for, and
+after it the act done. The position's own write closes the start.
+- **A copy that finds a start open** asks for no verdict and does nothing. It has the broker bring the event again, which counts as no try.
+- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try asks for the verdict as always.
+- **An act that gave no answer**, because its call was given up at the limit or broke off, keeps its start until that is too old, for this copy too. It may
+  still be going on outside, and the next verdict should see how it ended. The cost: that long a wait for the stream, each time.
+- **A copy that died** leaves its start open. Once it is older than the limits of the verdict and the act together and ten seconds more, 70 seconds unless the platform sets other limits, another copy replaces it, again
+  only if nobody was faster, and asks for the verdict. A copy still at work, as on the messages after its act, renews its start. The time is the store's, so the copies' clocks need not agree `[proposed]`.
+
+A reactor that is declared idempotent records no start, and neither does one in a single program, where there is never a second copy. The cost: one
+small write more before each act, and after a copy's death its event waits until the start is too old. What stays: a copy that was held up for longer than
+that time and then goes on may still act beside its successor; the idempotency key is for that.
 
 **The verdict on a delete or an end may be left out**, and is then *deliver*, since most reactors do nothing outside for one. The cost: an author
 who does act outside on a delete, and forgets its verdict, may do that act twice after a crash.
@@ -132,7 +149,8 @@ An author still writes a policy where an event needs translating, another root, 
 ## Reading a projector
 **The projector keeps its read model itself**, in tables or files, and answers its own readers. The
 position is saved after its answer, so an event can come twice, but never go missing. The projector saves each event's
-sequence with its rows, and so an event given twice changes nothing. A caller who waits for it is told only that it is done.
+sequence with its rows, in one transaction, and writes only if the sequence saved for the stream is lower than the event's. So an event given twice changes nothing,
+and neither does a slow copy that comes late *(planned)*. A caller who waits for it is told only that it is done.
 
 **Publishing** is output one way: a projector answers with messages for the outside, and its coordinator hands them to the
 publisher that the platform supplies. It is best that a projector keeps a model or publishes, not both: a model made anew then never sends out
@@ -188,6 +206,7 @@ cut off, hears only when an operator has it brought up to date, since the stream
 | angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up. The position is saved after the answer, so an event may come twice but is never lost |
 | What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a [process manager](../../prior-art.md#process-manager), a [saga](../../prior-art.md#saga)) | Such a kind sends on a decision that is not saved yet; after a crash or a failure it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
 | Wrapped events are a policy, run by the coordinator of the aggregate that is fed *(planned)* | A way into the aggregate of their own | Order, tries, dead letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
+| Of several copies of a reactor, only the one that recorded its start acts *(planned)* | Leave it to the idempotency key; bind each stream to a copy; ask for a verdict only where a start is found open | Not every outside system knows a key, and two payments are real harm. A stream bound to a copy waits for that copy, and has to be moved at every change. A verdict left out saves a question, but a store that was restored from an older copy knows nothing of the acts done since, and only the outside does |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
 | A handler's delete goes last, a policy's of its own stream too | Send it with the other messages | The delete would take the rest of the answer with it. The cost: while the target cannot be reached, or cannot delete, the handler waits on that stream |
 | What a reactor has to remember is a fact | angzarr keeps a state for each reactor and stream | An aggregate records it already, in order, where all can read it. The cost: a message, and an event more |

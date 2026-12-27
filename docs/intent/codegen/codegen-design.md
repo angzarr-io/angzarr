@@ -162,9 +162,9 @@ from the value and its subject's id together, and the id has a type of its own. 
 subject does not build, or, in a language not checked before it runs, is refused by the coordinator.
 
 **The marks go into the description** *(planned)*, for every message that the component takes, records, sends or keeps as its state: by
-the field's number, and for a field inside another message by the path of numbers down to it `[proposed]`. From these
-the coordinator finds a marked field that was filled in directly, also when the logic was written without the generator
-but hands over the generated description. A message inside a field that may hold any type is not covered, since nothing
+the field's number, and for a field inside another message by the path of numbers down to it `[proposed]`. They tell
+the coordinator that the component needs a key store. That a marked field is empty in the message the library checks, by the same marks; logic written without
+it has no such check (Sealing). A message inside a field that may hold any type is not covered, since nothing
 tells of its mark.
 
 A mark *(planned)* is refused on a root, on anything below a map's value, inside another marked value, in a refusal, and in a type
@@ -204,7 +204,7 @@ It is small: only what is the same in every generated file, or what a caller of 
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.
 
 **An id is never random**, and the library makes none. For a command it is a required argument. So it is for a fact,
-unless its type marks the parts of its id: then a caller may leave the id out, and the target's coordinator makes it
+unless its type marks the parts of its id: then a caller may leave the id out, and the library makes it
 from them. So a message can always be sent again, by the caller or by gRPC, and is not done twice. The text
 beside each generated function says: use the outside system's id if there is one. A sequence that the caller left out is
 not added either, since it would be judged as if chosen.
