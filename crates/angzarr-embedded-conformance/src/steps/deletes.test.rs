@@ -13,6 +13,7 @@ use angzarr_embedded::{log, type_name, CommandBookExt as _, Input};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Delivered;
 use crate::tests::catch_up::started;
+use crate::tests::ended_streams::ends;
 use crate::tests::handler_deletes::delete_on;
 use crate::tests::policies::{arm_of, last_policy, of_its_rows_kind, reaction};
 use crate::tests::policy::{bare, locked, Reaction, Root};
@@ -137,12 +138,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1487
     given(
-        r#"^the "inventory" stream "([\w-]+)" is over: it was deleted$"#,
+        r#"^the "inventory" stream "([\w-]+)" is over: it was (ended|deleted)$"#,
         |w, c| {
             Box::pin(async move {
                 let stock = w.cover("inventory", c.text(0));
                 w.write(&stock, &["StockAdded"]);
-                deletes(w, &stock).await;
+                match c.text(1) {
+                    "ended" => ends(w, &stock).await,
+                    _ => deletes(w, &stock).await,
+                }
             })
         },
     ),
@@ -175,7 +179,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^the fact is only logged, and nothing is dead-lettered$",
         |w, _| {
-            over(w, log::FACT, "ANGZARR_REASON_STREAM_PURGED");
+            let reason = match w.apps.ended {
+                Some(_) => "ANGZARR_REASON_STREAM_ENDED",
+                None => "ANGZARR_REASON_STREAM_PURGED",
+            };
+            over(w, log::FACT, reason);
             assert_eq!(w.alerts(), [] as [&str; 0]);
             done()
         },
@@ -375,7 +383,7 @@ fn kept(w: &Coordinator) -> Vec<String> {
 }
 
 /// The events the handler was handed, by bare type and sequence, in order.
-fn handed(w: &Coordinator) -> Vec<(String, u64)> {
+pub(crate) fn handed(w: &Coordinator) -> Vec<(String, u64)> {
     let sources = match w.projectors.values().next() {
         Some(projected) => locked(&projected.books).clone(),
         None => locked(&w.policies.last().expect("a policy").script)

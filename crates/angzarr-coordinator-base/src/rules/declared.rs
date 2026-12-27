@@ -8,6 +8,9 @@ use angzarr_proto::v1::AngzarrReason;
 
 use crate::rules::Verdict;
 
+/// The type of what ends a stream, `StreamEnded`.
+const ENDED: &str = "io.angzarr.v1.StreamEnded";
+
 /// What components' descriptors declare, by aggregate and full type names:
 /// the runtime's registry of them answers.
 pub trait Declarations {
@@ -58,6 +61,9 @@ pub fn refusal<D: Declarations + ?Sized>(
 /// on `aggregate`: each one its input's emits declares, or the handler's bug,
 /// `ANGZARR_REASON_UNDECLARED_EVENT` naming the component, the input and the
 /// first undeclared event (decision 14.146): an empty emits records nothing.
+/// The end of the stream (`StreamEnded`) needs no declaration, and comes last:
+/// an event after it is the handler's bug,
+/// `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST` (decision 14.177).
 pub fn events<'e, D: Declarations + ?Sized>(
     declarations: &D,
     aggregate: &str,
@@ -65,13 +71,20 @@ pub fn events<'e, D: Declarations + ?Sized>(
     fact: bool,
     answered: impl IntoIterator<Item = &'e str>,
 ) -> Result<(), Verdict> {
+    let mut answered: Vec<&str> = answered.into_iter().collect();
+    answered.pop_if(|last| *last == ENDED);
+    // The end is in no emits: asked of it, the declarations name the component.
+    let (reason, judged) = match answered.contains(&ENDED) {
+        true => (AngzarrReason::TerminalEventNotLast, vec![ENDED]),
+        false => (AngzarrReason::UndeclaredEvent, answered),
+    };
     let Some((component, event_type)) =
-        declarations.undeclared_event(aggregate, input_type, fact, answered)
+        declarations.undeclared_event(aggregate, input_type, fact, judged)
     else {
         return Ok(());
     };
     Err(Verdict::of(
-        AngzarrReason::UndeclaredEvent,
+        reason,
         [
             (args::COMPONENT, component),
             (args::INPUT_TYPE, input_type.to_string()),

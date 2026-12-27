@@ -65,8 +65,8 @@ A platform whose database is set to answer sooner gives this up knowingly. So do
 A read shows the store as it was at one moment: each write whole or not at all, and every one that was answered before the read began. A handler that
 is told of an event must find it. So a copy that lags behind, such as a read replica, cannot serve as the store. A long read holds up no writer.
 
-A deleted stream reads as its mark, so nobody takes the gap for lost events. Whether a stream has ended or was deleted is asked of the store, not
-worked out from what was read: a snapshot may cover the end.
+A deleted stream reads as its mark, so nobody takes the gap for lost events. An ended one reads with its end last: no snapshot covers an end, so
+whoever reads from a snapshot on meets it.
 
 ## Choosing and moving the store
 The platform opens the connections and hands them in. The store is an interface ([ports and adapters](../../prior-art.md#ports-and-adapters)), and others are added as they are needed: [SQLite](../../prior-art.md#sqlite) is the first, and

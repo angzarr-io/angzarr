@@ -106,6 +106,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::post_emits(next)),
                         )
                 }
+                PostEmits::AndEnd(events) => {
+                    Self::post_emits(*events).and_end().into_answer()
+                }
                 PostEmits::Then(first, step) => {
                     Self::post_emits(*first)
                         .then(move |
@@ -128,6 +131,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::open_emits(next)),
                         )
+                }
+                OpenEmits::AndEnd(events) => {
+                    Self::open_emits(*events).and_end().into_answer()
                 }
                 OpenEmits::Then(first, step) => {
                     Self::open_emits(*first)
@@ -154,6 +160,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::four_emits(next)),
                         )
                 }
+                FourEmits::AndEnd(events) => {
+                    Self::four_emits(*events).and_end().into_answer()
+                }
                 FourEmits::Then(first, step) => {
                     Self::four_emits(*first)
                         .then(move |
@@ -175,6 +184,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::maybe_emits(next)),
                         )
+                }
+                MaybeEmits::AndEnd(events) => {
+                    Self::maybe_emits(*events).and_end().into_answer()
                 }
                 MaybeEmits::Then(first, step) => {
                     Self::maybe_emits(*first)
@@ -199,6 +211,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::maybe_both_emits(next)),
                         )
                 }
+                MaybeBothEmits::AndEnd(events) => {
+                    Self::maybe_both_emits(*events).and_end().into_answer()
+                }
                 MaybeBothEmits::Then(first, step) => {
                     Self::maybe_both_emits(*first)
                         .then(move |
@@ -222,6 +237,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::batch_emits(next)),
                         )
                 }
+                BatchEmits::AndEnd(events) => {
+                    Self::batch_emits(*events).and_end().into_answer()
+                }
                 BatchEmits::Then(first, step) => {
                     Self::batch_emits(*first)
                         .then(move |
@@ -239,6 +257,9 @@ pub mod adapters {
                 RawEmits::Each(all) => {
                     all.into_iter()
                         .fold(Emit::none(), |emit, next| emit.and(Self::raw_emits(next)))
+                }
+                RawEmits::AndEnd(events) => {
+                    Self::raw_emits(*events).and_end().into_answer()
                 }
                 RawEmits::Then(first, step) => {
                     Self::raw_emits(*first)
@@ -265,6 +286,17 @@ pub mod adapters {
                 ArrivedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::arrived_emits).collect()
                 }
+                ArrivedEmits::AndEnd(events) => {
+                    Self::arrived_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
+                }
             }
         }
         /// A fact's events, packed, in order.
@@ -278,6 +310,17 @@ pub mod adapters {
                 }
                 SweptEmits::Each(all) => {
                     all.into_iter().flat_map(Self::swept_emits).collect()
+                }
+                SweptEmits::AndEnd(events) => {
+                    Self::swept_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
                 }
             }
         }
@@ -463,6 +506,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::run_audit_emits(next)),
                         )
+                }
+                RunAuditEmits::AndEnd(events) => {
+                    Self::run_audit_emits(*events).and_end().into_answer()
                 }
                 RunAuditEmits::Then(first, step) => {
                     Self::run_audit_emits(*first)

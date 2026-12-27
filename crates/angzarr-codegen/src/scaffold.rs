@@ -1625,6 +1625,10 @@ fn steps(component: &Component) -> TokenStream {
                         match emits {
                             #(#emits::#events(event) => ::std::vec![#root::markup::pack_message(event)],)*
                             #emits::Each(all) => all.into_iter().flat_map(Self::#convert).collect(),
+                            #emits::AndEnd(events) => Self::#convert(*events)
+                                .into_iter()
+                                .chain([#root::pack(&#root::v1::StreamEnded {})])
+                                .collect(),
                         }
                     }
                 };
@@ -1638,6 +1642,7 @@ fn steps(component: &Component) -> TokenStream {
                         #emits::Each(all) => all
                             .into_iter()
                             .fold(Emit::none(), |emit, next| emit.and(Self::#convert(next))),
+                        #emits::AndEnd(events) => Self::#convert(*events).and_end().into_answer(),
                         #emits::Then(first, step) => Self::#convert(*first).then(
                             move |this: &Self, ctx: &Context| -> ::core::result::Result<Emit<Self>, #failed> {
                                 step.run(&this.0, ctx).map(Self::#convert)

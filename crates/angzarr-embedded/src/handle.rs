@@ -652,7 +652,7 @@ impl Kernel {
         let identified = checked.identify();
         // From before the write: a handler may be done with its events before
         // the call asks.
-        let listening = Listening::to(&names, &identified);
+        let listening = Listening::to(&names, (identified.cover(), identified.command_id()));
         self.memory.listens(&listening);
         let mut waited = Waited::new(listening, self.sync_deadline(), self.time());
         let handled = self
@@ -1543,6 +1543,10 @@ fn handlers_own(error: angzarr_router::error::CodedError) -> KernelError {
 // A stream's delete.
 #[path = "deletes.rs"]
 pub(crate) mod deletes;
+
+// A stream's end.
+#[path = "ends.rs"]
+pub(crate) mod ends;
 
 // The steps of policies.
 #[path = "served.rs"]

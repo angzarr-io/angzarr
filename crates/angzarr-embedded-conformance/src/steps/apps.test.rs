@@ -22,6 +22,8 @@ pub(crate) struct Apps {
     /// The components written in Rust, whose messages count what is done to
     /// them.
     pub(crate) objects: crate::tests::objects::Objects,
+    /// What the last request to end a stream was answered.
+    pub(crate) ended: crate::tests::ended_streams::Answered,
     /// An import, where the scenario is of one.
     pub(crate) transfer: crate::tests::store_transfer::Transfer,
     /// The projector with a database of its own, if it has one.

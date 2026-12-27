@@ -55,13 +55,16 @@ fn test_an_emits_enum_holds_exactly_its_inputs_emits() {
     let source = interface();
     // Four emits four types; Maybe one; Raw none: only the structural arms.
     for expected in [
-        "pub enum FourEmits<S> { Posted(Posted), Noted(Noted), Cleared(Cleared), Closed(Closed), Each(Vec<FourEmits<S>>), Then(",
-        "pub enum MaybeEmits<S> { Posted(Posted), Each(Vec<MaybeEmits<S>>), Then(",
-        "pub enum RawEmits<S> { Each(Vec<RawEmits<S>>), Then(",
+        "pub enum FourEmits<S> { Posted(Posted), Noted(Noted), Cleared(Cleared), Closed(Closed), Each(Vec<FourEmits<S>>), AndEnd(::std::boxed::Box<FourEmits<S>>), Then(",
+        "pub enum MaybeEmits<S> { Posted(Posted), Each(Vec<MaybeEmits<S>>), AndEnd(::std::boxed::Box<MaybeEmits<S>>), Then(",
+        "pub enum RawEmits<S> { Each(Vec<RawEmits<S>>), AndEnd(::std::boxed::Box<RawEmits<S>>), Then(",
         // A fact's has no step.
-        "pub enum ArrivedEmits { Posted(Posted), Noted(Noted), Each(Vec<ArrivedEmits>), }",
+        "pub enum ArrivedEmits { Posted(Posted), Noted(Noted), Each(Vec<ArrivedEmits>), AndEnd(::std::boxed::Box<ArrivedEmits>), }",
         // A step fails as its command does.
         "Then(::std::boxed::Box<BatchEmits<S>>, ::angzarr_embedded::markup::Continuation<S, BatchEmits<S>, PostRefused>)",
+        // Every input's may end the stream, and nothing is added to that.
+        "pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RawEmits<S>> {",
+        "pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<ArrivedEmits> {",
         // Each converts from its events, and none is an empty `Each`.
         "impl<S> From<Cleared> for FourEmits<S>",
         "pub fn none() -> Self { MaybeEmits::Each(Vec::new()) }",

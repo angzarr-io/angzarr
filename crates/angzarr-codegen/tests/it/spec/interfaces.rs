@@ -399,10 +399,10 @@ fn answers(w: &mut Generator, message: &str) -> String {
     let declared = w.last_input.clone().expect("an input");
     let declared = w.untaken(&declared).emits.clone();
     let mut wanted: Vec<String> = declared.iter().map(|e| short(e).to_string()).collect();
-    // A list, and a command's continuation, each of the same.
+    // A list, its end and a command's continuation, each of the same.
     wanted.push("Each".to_string());
     let mut offered = variants(&file, &emits);
-    offered.retain(|variant| variant != "Then");
+    offered.retain(|variant| variant != "Then" && variant != "AndEnd");
     assert_eq!(offered, wanted);
     let source = w.interfaces().domain.replace([' ', '\n'], "");
     assert!(source.contains(&format!("Each(Vec<{emits}")), "{emits}");

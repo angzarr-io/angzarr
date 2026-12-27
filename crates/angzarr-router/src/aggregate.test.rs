@@ -740,3 +740,45 @@ fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
         .expect("idempotent");
     assert_eq!(*seen.lock().unwrap(), vec![7, 8]);
 }
+
+/// Why (C-1334): an aggregate ends its stream with the last event of its answer.
+/// The end is not its state's to fold: handed on, an aggregate would have to know
+/// an event that it never declared. It is answered in its place, and it counts.
+#[test]
+fn an_end_among_the_answered_events_is_not_folded() {
+    let ended = || Any::from_msg(&pb::StreamEnded {}).expect("packed");
+    let pages = Arc::new(Mutex::new(Vec::new()));
+    let folded = Arc::clone(&pages);
+    let batched = fresh_rebuilder().with_fold(move |_: &mut TestState, pages, _| {
+        let events = pages
+            .iter()
+            .filter(|page| crate::stream_event(page).is_some());
+        folded
+            .lock()
+            .unwrap()
+            .extend(events.map(|page| page.plain_sequence()));
+        Ok(())
+    });
+    let applied = Applied::default();
+    for rebuilder in [recording(applied.clone()), batched] {
+        let resp = AggregateDispatch::new("bumps", "bumps", rebuilder)
+            .on_command("test.Bump", move |_, _state: &TestState, _| {
+                let end = Emit::of([ended()]).then(|_, _| Ok(Emit::of([cover_any("c")])));
+                Ok(Emit::of([cover_any("a")]).then(move |_, _| Ok(end)))
+            })
+            .handle(&command_for(typed("test.Bump", "a")))
+            .expect("handled");
+        let types: Vec<_> = accepted(&resp)
+            .events
+            .iter()
+            .map(|one| &one.type_url)
+            .collect();
+        assert_eq!(types.len(), 3);
+        assert_eq!(types[1], &ended().type_url);
+    }
+    let applied: Vec<_> = applied.lock().unwrap().iter().map(|one| one.1).collect();
+    assert_eq!(
+        (applied, &*pages.lock().unwrap()),
+        (vec![0, 2], &vec![0, 2])
+    );
+}

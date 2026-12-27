@@ -78,7 +78,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid};
+use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, StreamEnded, Uuid};
 use angzarr_proto::{payload, Any};
 use angzarr_router::cpb;
 use angzarr_router::error::{HandlerError, PayloadKind};
@@ -240,12 +240,54 @@ type Step<A> = Box<dyn FnOnce(&A, &Context) -> Result<Emit<A>, Failed<TypedRefus
 /// no step cap: a step that always continues never ends, so a step must be
 /// idempotent on its own result ([`assert_step_idempotent`]).
 ///
+/// [`Emit::and_end`] ends the stream after them.
+///
 /// A continuation is the only way a later event is decided from the state
 /// after an earlier one. Applying an event never sets off processing: an
 /// applier only assigns state.
 pub struct Emit<A: Aggregate> {
     events: Vec<A::Event>,
+    /// The stream ends after `events`.
+    ends: bool,
     next: Option<Step<A>>,
+}
+
+/// An answer that ends its stream, after which nothing is added to it: what a
+/// generated `and_end()`, and [`Emit::and_end`], makes of the answer `E`. It is
+/// that answer again by [`Into`], as a handler returns it:
+///
+/// ```
+/// # use angzarr_embedded::markup::{Emit, Ended};
+/// # use angzarr_embedded::Aggregate;
+/// # fn answered<A: Aggregate>(retired: Emit<A>) -> Ended<Emit<A>> {
+/// retired.and_end()
+/// # }
+/// ```
+///
+/// ```compile_fail
+/// # use angzarr_embedded::markup::{Emit, Ended};
+/// # use angzarr_embedded::Aggregate;
+/// # fn answered<A: Aggregate>(retired: Emit<A>, more: Emit<A>) -> Emit<A> {
+/// retired.and_end().and(more)
+/// # }
+/// ```
+///
+/// An event added to the answer that it is again is the handler's bug,
+/// `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST`, and nothing is recorded.
+#[derive(Clone, Debug, PartialEq)]
+#[must_use = "an end that is not answered ends nothing"]
+pub struct Ended<E>(E);
+
+impl<E> Ended<E> {
+    /// `answer`, which says itself that it ends the stream.
+    pub fn of(answer: E) -> Ended<E> {
+        Ended(answer)
+    }
+
+    /// The answer.
+    pub fn into_answer(self) -> E {
+        self.0
+    }
 }
 
 impl<A: Aggregate> Emit<A> {
@@ -278,15 +320,24 @@ impl<A: Aggregate> Emit<A> {
     /// These events, then `next`'s, applied after them, its continuation
     /// after this one's.
     pub fn and(self, next: Emit<A>) -> Emit<A> {
-        if self.next.is_none() {
+        if self.next.is_none() && !self.ends {
             let mut events = self.events;
             events.extend(next.events);
-            return Emit {
-                events,
-                next: next.next,
-            };
+            return Emit { events, ..next };
         }
         self.push(Box::new(move |_, _| Ok(next)))
+    }
+
+    // @spec AGG-OVER-001
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is not
+    /// reopened.
+    pub fn and_end(self) -> Ended<Emit<A>> {
+        let end = Emit {
+            ends: true,
+            ..Emit::none()
+        };
+        Ended(self.and(end))
     }
 
     /// `step` after this emit's continuation, if it has one, else as it.
@@ -298,8 +349,8 @@ impl<A: Aggregate> Emit<A> {
             }
         };
         Emit {
-            events: self.events,
             next: Some(next),
+            ..self
         }
     }
 }
@@ -311,6 +362,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Emit")
             .field("events", &self.events)
+            .field("ends", &self.ends)
             .field("then", &self.next.is_some())
             .finish()
     }
@@ -323,7 +375,8 @@ where
 ///   in order;
 /// - `Option<T>`: one or none;
 /// - `Vec<T>`: any number of one type;
-/// - an [`Emit`]: events and a continuation.
+/// - an [`Emit`]: events and a continuation;
+/// - one [`Ended`]: these, and then the stream's end.
 ///
 /// A variable list of different types is not a shape (deferred).
 pub trait Emits<A: Aggregate> {
@@ -337,9 +390,19 @@ impl<A: Aggregate> Emits<A> for Emit<A> {
     }
 }
 
+impl<A: Aggregate> Emits<A> for Ended<Emit<A>> {
+    fn into_emit(self) -> Emit<A> {
+        self.0
+    }
+}
+
 /// These events, with no continuation.
 fn emitted<A: Aggregate>(events: Vec<A::Event>) -> Emit<A> {
-    Emit { events, next: None }
+    Emit {
+        events,
+        ends: false,
+        next: None,
+    }
 }
 
 impl<A: Aggregate, T: DomainMessage + Into<A::Event>> Emits<A> for T {
@@ -1342,8 +1405,9 @@ fn routed<A>(emit: Emit<A>) -> angzarr_router::aggregate::Emit<A>
 where
     A: Aggregate<State = A>,
 {
-    let Emit { events, next } = emit;
+    let Emit { events, ends, next } = emit;
     let events = events.into_iter().map(super::Payload::into_any);
+    let events = events.chain(ends.then(|| super::pack(&StreamEnded {})));
     let emitted = angzarr_router::aggregate::Emit::of(events);
     match next {
         None => emitted,

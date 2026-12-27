@@ -234,7 +234,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 /// The handler `name` of the order's events, a reactor if `reactor`, sending to
 /// `output` beside the order: its script, with nothing in it.
-fn follows(w: &mut Coordinator, name: &str, reactor: bool, output: &str) -> Arc<Mutex<Script>> {
+pub(crate) fn follows(
+    w: &mut Coordinator,
+    name: &str,
+    reactor: bool,
+    output: &str,
+) -> Arc<Mutex<Script>> {
     w.reactors.forget(name);
     let script = w.policy(name, "order", output);
     let def = w.policies.iter_mut().find(|def| def.name == name);
@@ -253,7 +258,7 @@ pub(crate) fn follows_the_order(w: &mut Coordinator, name: &str, reactor: bool) 
     );
 }
 
-fn script_of(w: &Coordinator, name: &str) -> Arc<Mutex<Script>> {
+pub(crate) fn script_of(w: &Coordinator, name: &str) -> Arc<Mutex<Script>> {
     let def = w.policies.iter().find(|def| def.name == name);
     Arc::clone(&def.unwrap_or_else(|| panic!("a handler {name}")).script)
 }

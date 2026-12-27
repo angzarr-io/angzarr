@@ -398,7 +398,8 @@ impl<S> Rebuilder<S> {
     /// with the `meta` its coordinator will stamp
     /// ([`crate::context::CommandContext::event_meta`]), so an applier sees
     /// at decide time what replay hands it (the answered events stay
-    /// payloads only). A failure is a handler bug naming the input's own
+    /// payloads only). The stream's end is persisted apart from its
+    /// events, so no applier is handed it. A failure is a handler bug naming the input's own
     /// event ([`PageOrigin::Emitted`]).
     pub fn apply_emitted(
         &self,
@@ -412,7 +413,12 @@ impl<S> Rebuilder<S> {
             .iter()
             .zip(next_sequence..)
             .map(|(event, sequence)| pb::EventPage {
-                body: Some(pb::event_page::Body::Event(event.clone())),
+                body: Some(match crate::is_end(event) {
+                    true => pb::event_page::Body::MetaEvent(pb::MetaEvent {
+                        kind: Some(pb::meta_event::Kind::Ended(pb::StreamEnded {})),
+                    }),
+                    false => pb::event_page::Body::Event(event.clone()),
+                }),
                 meta: Some(meta.clone()),
                 sequence: Some(pb::Sequence::at(sequence)),
             })

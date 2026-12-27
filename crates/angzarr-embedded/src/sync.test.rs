@@ -809,7 +809,8 @@ impl Runs for Past {
 /// What a call of deposit 3 that names `named` listens for.
 fn listening(named: &[&str]) -> Arc<Listening> {
     let checked = crate::check::check(deposit(3, 25), registry().catalog()).expect("sound");
-    Listening::to(&names(named), &checked.identify())
+    let input = checked.identify();
+    Listening::to(&names(named), (input.cover(), input.command_id()))
 }
 
 /// The event that deposit 3 recorded on account 1, its first.

@@ -146,7 +146,7 @@ pub(crate) struct Coordinator {
     /// Every input handled, with its answer, in order: a fact's is
     /// accepted or the call's failure.
     pub(crate) handled: Vec<(Input, Result<Answer, Failure<Infallible>>)>,
-    /// Each stream's length when the first when began: what the givens
+    /// Each stream's next sequence when the first when began: what the givens
     /// wrote.
     baseline: Option<BTreeMap<String, u64>>,
     /// The order stream the scenario speaks of, when it names none.
@@ -1110,7 +1110,11 @@ impl Coordinator {
             .collect();
         let baseline = covers
             .iter()
-            .map(|cover| (key(cover), self.pages(cover).len() as u64))
+            .map(|cover| {
+                let last = self.pages(cover).pop();
+                let next = last.map_or(0, |last| last.plain_sequence() + 1);
+                (key(cover), next)
+            })
             .collect();
         self.baseline = Some(baseline);
         for aggregate in self.aggregates.values() {

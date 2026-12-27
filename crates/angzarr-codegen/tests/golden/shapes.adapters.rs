@@ -49,6 +49,9 @@ pub mod adapters {
                                 |emit, next| emit.and(Self::list_item_emits(next)),
                             )
                     }
+                    ListItemEmits::AndEnd(events) => {
+                        Self::list_item_emits(*events).and_end().into_answer()
+                    }
                     ListItemEmits::Then(first, step) => {
                         Self::list_item_emits(*first)
                             .then(move |
@@ -152,6 +155,9 @@ pub mod adapters {
                                 Emit::none(),
                                 |emit, next| emit.and(Self::place_order_emits(next)),
                             )
+                    }
+                    PlaceOrderEmits::AndEnd(events) => {
+                        Self::place_order_emits(*events).and_end().into_answer()
                     }
                     PlaceOrderEmits::Then(first, step) => {
                         Self::place_order_emits(*first)

@@ -13,6 +13,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection};
 use crate::tests::catch_up::{asks_stream, catches_up_behind};
 use crate::tests::deletes::is_gone;
+use crate::tests::ended_streams::ended_untold;
 use crate::tests::failed_messages::from_orders;
 use crate::tests::handler_failure::handed_to;
 use crate::tests::policies::{also_sends, last_policy, of_its_rows_kind, reaction, reacts, Header};
@@ -249,11 +250,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^order "([\w-]+)" was deleted, and the runtime crashed before telling "\w+"$"#,
+        r#"^order "([\w-]+)" was (ended|deleted), and the runtime crashed before telling "\w+"$"#,
         |w, c| {
             Box::pin(async move {
                 let order = w.cover("order", c.text(0));
-                deleted_untold(w, &order).await;
+                match c.text(1) {
+                    "ended" => ended_untold(w, &order).await,
+                    _ => deleted_untold(w, &order).await,
+                }
             })
         },
     ),
@@ -264,10 +268,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^an operator asks for "(\w+)" to be caught up on order "([\w-]+)"$"#,
         |w, c| Box::pin(async move { asks_stream(w, c.arg(0), c.arg(1)).await }),
     ),
+    when(
+        r#"^an operator asks for "(\w+)" to be caught up on every stream$"#,
+        |w, c| Box::pin(async move { catches_up_behind(w, c.text(0)).await }),
+    ),
     then(
-        r#"^"(\w+)" is told, once, that order "[\w-]+" was deleted$"#,
+        r#"^"(\w+)" is told, once, that order "[\w-]+" was (ended|deleted)$"#,
         |w, c| {
-            assert_eq!(events(w, c.text(0)), [("StreamDeleted".to_string(), 2)]);
+            let over = match c.text(1) {
+                "ended" => "StreamEnded",
+                _ => "StreamDeleted",
+            };
+            assert_eq!(events(w, c.text(0)), [(over.to_string(), 2)]);
             done()
         },
     ),

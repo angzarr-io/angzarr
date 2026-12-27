@@ -711,11 +711,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for WalletRoot {
         &self.0
     }
 }
-/// What `Deposit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Deposit` does. All of it is one decision, committed in one write.
+/// What `Deposit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Deposit` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum DepositEmits<S> {
     Deposited(Deposited),
     Each(Vec<DepositEmits<S>>),
+    AndEnd(::std::boxed::Box<DepositEmits<S>>),
     Then(
         ::std::boxed::Box<DepositEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, DepositEmits<S>, DepositRefused>,
@@ -750,6 +751,21 @@ impl<S> DepositEmits<S> {
         DepositEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> DepositEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<DepositEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            DepositEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<DepositEmits<S>>> for DepositEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<DepositEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Deposit {
     const AGGREGATE: &'static str = "wallet";
     const FACT: bool = false;
@@ -757,11 +773,12 @@ impl ::angzarr_embedded::markup::Sendable for Deposit {
 impl ::angzarr_embedded::markup::Unrooted for Deposit {
     type Root = WalletRoot;
 }
-/// What `Hold`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Hold` does. All of it is one decision, committed in one write.
+/// What `Hold`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Hold` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum HoldEmits<S> {
     Held(Held),
     Each(Vec<HoldEmits<S>>),
+    AndEnd(::std::boxed::Box<HoldEmits<S>>),
     Then(
         ::std::boxed::Box<HoldEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, HoldEmits<S>, InsufficientFunds>,
@@ -796,6 +813,21 @@ impl<S> HoldEmits<S> {
         HoldEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> HoldEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<HoldEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            HoldEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<HoldEmits<S>>> for HoldEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<HoldEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Hold {
     const AGGREGATE: &'static str = "wallet";
     const FACT: bool = false;
@@ -803,11 +835,12 @@ impl ::angzarr_embedded::markup::Sendable for Hold {
 impl ::angzarr_embedded::markup::Unrooted for Hold {
     type Root = WalletRoot;
 }
-/// What `CaptureHeld` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `CaptureHeld` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CaptureHeldEmits {
     Captured(Captured),
     Each(Vec<CaptureHeldEmits>),
+    AndEnd(::std::boxed::Box<CaptureHeldEmits>),
 }
 impl From<Captured> for CaptureHeldEmits {
     fn from(value: Captured) -> Self {
@@ -824,6 +857,21 @@ impl CaptureHeldEmits {
         CaptureHeldEmits::Each(vec![self, next.into()])
     }
 }
+impl CaptureHeldEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<CaptureHeldEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            CaptureHeldEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<CaptureHeldEmits>> for CaptureHeldEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<CaptureHeldEmits>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for CaptureHeld {
     const AGGREGATE: &'static str = "wallet";
     const FACT: bool = true;
@@ -831,11 +879,12 @@ impl ::angzarr_embedded::markup::Sendable for CaptureHeld {
 impl ::angzarr_embedded::markup::Unrooted for CaptureHeld {
     type Root = WalletRoot;
 }
-/// What `RefundCaptured` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `RefundCaptured` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RefundCapturedEmits {
     Refunded(Refunded),
     Each(Vec<RefundCapturedEmits>),
+    AndEnd(::std::boxed::Box<RefundCapturedEmits>),
 }
 impl From<Refunded> for RefundCapturedEmits {
     fn from(value: Refunded) -> Self {
@@ -850,6 +899,22 @@ impl RefundCapturedEmits {
     /// These events, then `next`'s.
     pub fn and(self, next: impl Into<RefundCapturedEmits>) -> Self {
         RefundCapturedEmits::Each(vec![self, next.into()])
+    }
+}
+impl RefundCapturedEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RefundCapturedEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            RefundCapturedEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<RefundCapturedEmits>>
+for RefundCapturedEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<RefundCapturedEmits>) -> Self {
+        ended.into_answer()
     }
 }
 impl ::angzarr_embedded::markup::Sendable for RefundCaptured {
@@ -1030,11 +1095,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for BuyInRoot {
         &self.0
     }
 }
-/// What `RecordSeatRequested` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `RecordSeatRequested` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecordSeatRequestedEmits {
     BuyInStarted(BuyInStarted),
     Each(Vec<RecordSeatRequestedEmits>),
+    AndEnd(::std::boxed::Box<RecordSeatRequestedEmits>),
 }
 impl From<BuyInStarted> for RecordSeatRequestedEmits {
     fn from(value: BuyInStarted) -> Self {
@@ -1051,6 +1117,22 @@ impl RecordSeatRequestedEmits {
         RecordSeatRequestedEmits::Each(vec![self, next.into()])
     }
 }
+impl RecordSeatRequestedEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RecordSeatRequestedEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            RecordSeatRequestedEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<RecordSeatRequestedEmits>>
+for RecordSeatRequestedEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<RecordSeatRequestedEmits>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for RecordSeatRequested {
     const AGGREGATE: &'static str = "buyin";
     const FACT: bool = true;
@@ -1058,11 +1140,12 @@ impl ::angzarr_embedded::markup::Sendable for RecordSeatRequested {
 impl ::angzarr_embedded::markup::Unrooted for RecordSeatRequested {
     type Root = BuyInRoot;
 }
-/// What `RecordHeld` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `RecordHeld` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecordHeldEmits {
     BuyInHeld(BuyInHeld),
     Each(Vec<RecordHeldEmits>),
+    AndEnd(::std::boxed::Box<RecordHeldEmits>),
 }
 impl From<BuyInHeld> for RecordHeldEmits {
     fn from(value: BuyInHeld) -> Self {
@@ -1079,6 +1162,21 @@ impl RecordHeldEmits {
         RecordHeldEmits::Each(vec![self, next.into()])
     }
 }
+impl RecordHeldEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RecordHeldEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            RecordHeldEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<RecordHeldEmits>> for RecordHeldEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<RecordHeldEmits>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for RecordHeld {
     const AGGREGATE: &'static str = "buyin";
     const FACT: bool = true;
@@ -1086,11 +1184,12 @@ impl ::angzarr_embedded::markup::Sendable for RecordHeld {
 impl ::angzarr_embedded::markup::Unrooted for RecordHeld {
     type Root = BuyInRoot;
 }
-/// What `RecordHoldRefused` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `RecordHoldRefused` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecordHoldRefusedEmits {
     BuyInFailed(BuyInFailed),
     Each(Vec<RecordHoldRefusedEmits>),
+    AndEnd(::std::boxed::Box<RecordHoldRefusedEmits>),
 }
 impl From<BuyInFailed> for RecordHoldRefusedEmits {
     fn from(value: BuyInFailed) -> Self {
@@ -1105,6 +1204,22 @@ impl RecordHoldRefusedEmits {
     /// These events, then `next`'s.
     pub fn and(self, next: impl Into<RecordHoldRefusedEmits>) -> Self {
         RecordHoldRefusedEmits::Each(vec![self, next.into()])
+    }
+}
+impl RecordHoldRefusedEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RecordHoldRefusedEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            RecordHoldRefusedEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<RecordHoldRefusedEmits>>
+for RecordHoldRefusedEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<RecordHoldRefusedEmits>) -> Self {
+        ended.into_answer()
     }
 }
 impl ::angzarr_embedded::markup::Sendable for RecordHoldRefused {
@@ -1329,11 +1444,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for TableRoot {
         &self.0
     }
 }
-/// What `JoinTable`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `JoinTable` does. All of it is one decision, committed in one write.
+/// What `JoinTable`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `JoinTable` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum JoinTableEmits<S> {
     SeatRequested(SeatRequested),
     Each(Vec<JoinTableEmits<S>>),
+    AndEnd(::std::boxed::Box<JoinTableEmits<S>>),
     Then(
         ::std::boxed::Box<JoinTableEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, JoinTableEmits<S>, TableFull>,
@@ -1368,6 +1484,22 @@ impl<S> JoinTableEmits<S> {
         JoinTableEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> JoinTableEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<JoinTableEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            JoinTableEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<JoinTableEmits<S>>>
+for JoinTableEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<JoinTableEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for JoinTable {
     const AGGREGATE: &'static str = "table";
     const FACT: bool = false;
@@ -1375,11 +1507,12 @@ impl ::angzarr_embedded::markup::Sendable for JoinTable {
 impl ::angzarr_embedded::markup::Unrooted for JoinTable {
     type Root = TableRoot;
 }
-/// What `SeatPlayer`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `SeatPlayer` does. All of it is one decision, committed in one write.
+/// What `SeatPlayer`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `SeatPlayer` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum SeatPlayerEmits<S> {
     Seated(Seated),
     Each(Vec<SeatPlayerEmits<S>>),
+    AndEnd(::std::boxed::Box<SeatPlayerEmits<S>>),
     Then(
         ::std::boxed::Box<SeatPlayerEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, SeatPlayerEmits<S>, TableFull>,
@@ -1412,6 +1545,22 @@ impl<S> SeatPlayerEmits<S> {
             ctx: &Context|
         step(state, ctx).map(Into::into));
         SeatPlayerEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl<S> SeatPlayerEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<SeatPlayerEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            SeatPlayerEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<SeatPlayerEmits<S>>>
+for SeatPlayerEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<SeatPlayerEmits<S>>) -> Self {
+        ended.into_answer()
     }
 }
 impl ::angzarr_embedded::markup::Sendable for SeatPlayer {

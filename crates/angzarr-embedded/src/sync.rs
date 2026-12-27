@@ -56,7 +56,6 @@ use angzarr_router::Deadline;
 
 use super::answer::Handled;
 use super::attempts::reason;
-use super::check::Identified;
 use super::error::{cover_text, KernelError};
 use super::event_handler::{coded, Answered};
 use super::event_handlers::Runs;
@@ -147,15 +146,15 @@ pub(crate) struct Told {
 }
 
 impl Listening {
-    /// To `names` handling the events of `input`.
-    pub(crate) fn to(names: &[String], input: &Identified) -> Arc<Listening> {
+    /// To `names` handling the events of `input`, by its id, on `stream`.
+    pub(crate) fn to(names: &[String], (stream, input): (&Cover, &Uuid)) -> Arc<Listening> {
         let heard = Heard {
-            inputs: vec![input.command_id().clone()],
+            inputs: vec![input.clone()],
             ..Heard::default()
         };
         Arc::new(Listening {
             names: names.to_vec(),
-            stream: input.cover().clone(),
+            stream: stream.clone(),
             heard: Mutex::new(heard),
         })
     }

@@ -107,17 +107,18 @@ use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
 };
 use angzarr_embedded::{
-    catch_up_unopened, delete_unopened, known_edition, list_dead_letters, put_back_unopened,
-    resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore, Failure, Handled, Kernel,
-    KernelError, Observed, PutBack, Registry, Settings, StateCache, StoreError, StreamRef,
-    Suspension, Time, TimeLimit,
+    catch_up_unopened, delete_unopened, end_unopened, known_edition, list_dead_letters,
+    put_back_unopened, resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore,
+    Failure, Handled, Kernel, KernelError, Observed, PutBack, Registry, Settings, StateCache,
+    StoreError, StreamRef, Suspension, Time, TimeLimit,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::{
-    DeleteStreamResponse, ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest,
+    DeleteStreamResponse, EndStreamRequest, EndStreamResponse, ListDeadLettersRequest,
+    ListDeadLettersResponse, ResumeSuspensionRequest,
 };
 use angzarr_store_sqlite::SqliteStore;
 
@@ -411,6 +412,23 @@ impl<R: Stores> App<R> {
             open.kernel.delete_stream(&store, &asked).await
         };
         let unopened = |cause| delete_unopened(request, cause);
+        let refusals = (std::convert::identity as fn(CodedError) -> _, unopened);
+        self.passed(key, request.stream.as_ref(), call, refusals)
+            .await
+    }
+
+    /// The one stream that `request` names ended, in the store of `key`
+    /// ([`Kernel::end_stream`]): it keeps its events and takes no other.
+    pub async fn end_stream(
+        &self,
+        key: &R::Key,
+        request: &EndStreamRequest,
+    ) -> Result<EndStreamResponse, CodedError> {
+        let asked = request.clone();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.end_stream(&store, &asked).await
+        };
+        let unopened = |cause| end_unopened(request, cause);
         let refusals = (std::convert::identity as fn(CodedError) -> _, unopened);
         self.passed(key, request.stream.as_ref(), call, refusals)
             .await

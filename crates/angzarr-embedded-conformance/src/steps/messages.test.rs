@@ -105,7 +105,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 w.said.message = Some(message.clone());
                 w.handle(message).await;
                 assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
-                since(w, &cover, c.text(2));
+                since(w, &cover, c.text(2)).await;
             })
         },
     ),
@@ -1246,9 +1246,10 @@ fn content(message: &mut Input, bytes: Vec<u8>) {
 }
 
 /// What came of `cover`'s stream between the message and its repeat.
-fn since(w: &mut Coordinator, cover: &Cover, what: &str) {
+async fn since(w: &mut Coordinator, cover: &Cover, what: &str) {
     match what {
         "nothing else happened" => {}
+        "the stream was ended" => crate::tests::ended_streams::ends(w, cover).await,
         "the stream has moved on to sequence 7" => w.write(cover, &["OrderNoteAdded"; 4]),
         "an event of a type that this release does not know was recorded at sequence 4" => {
             w.write(cover, &["later.v9.Unheard"]);
@@ -1641,7 +1642,7 @@ fn moved(w: &Coordinator, expected: &str, actual: &str) {
 
 /// The last call failed `code`, for `reason` if one is named, its args
 /// those `naming` says: a field that is wrong, or `name "value"`.
-fn fails(w: &Coordinator, code: &str, reason: &str, naming: &str) {
+pub(crate) fn fails(w: &Coordinator, code: &str, reason: &str, naming: &str) {
     let answer = w.answer();
     assert_eq!(answer.status(), Some(status(code)), "{answer:?}");
     if !reason.is_empty() {

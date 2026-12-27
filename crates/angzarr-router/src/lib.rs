@@ -117,6 +117,12 @@ pub fn stream_event(page: &pb::EventPage) -> Option<&Any> {
     }
 }
 
+/// Whether `event`, of an aggregate's answer, ends its stream.
+fn is_end(event: &Any) -> bool {
+    use prost::Name;
+    type_name_from_url(&event.type_url) == pb::StreamEnded::full_name()
+}
+
 /// How a handler with no function for the delete or the end of a stream
 /// answers `event`, when it is one: UNIMPLEMENTED,
 /// `angzarr-router-answer-unwritten` naming its type (event-receivers.md §2.2:

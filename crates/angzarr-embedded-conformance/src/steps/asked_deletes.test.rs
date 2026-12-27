@@ -1,10 +1,12 @@
 //! A person's request that a stream is deleted (`Kernel::delete_stream`): what
-//! it answers and leaves (C-1722, C-2281), what its mark carries (C-2280), and
-//! what a caller who waits for a handler is told of one (C-1550).
+//! it answers and leaves (C-1722, C-2281), what its mark carries (C-2280, each an
+//! end's too), and what a caller who waits for a handler is told of one (C-1550).
 
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    delete_stream_response::Outcome, EndStreamRequest,
+};
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::v1::{handler_result, Cover, DeleteStreamRequest, EventMeta, Sequence};
@@ -13,6 +15,7 @@ use angzarr_embedded::{Answer, Input};
 use crate::tests::answer::Answered;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::deletes::{deletes, is_gone};
+use crate::tests::ended_streams::{self, ends};
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
 use crate::tests::processed::Midway;
@@ -31,7 +34,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(r"^the application is a delete build$", |_, _| done()),
     // C-1722
     given(
-        r#"^"player" "([\w-]+)" (holds events to sequence 4|was deleted before|was deleted when its next event was to be 5|never existed), and "player" "([\w-]+)" holds events$"#,
+        r#"^"player" "([\w-]+)" (holds events to sequence 4|was ended|was deleted before|was deleted when its next event was to be 5|never existed), and "player" "([\w-]+)" holds events$"#,
         |w, c| {
             Box::pin(async move {
                 let (asked, other) = (w.cover("player", c.text(0)), w.cover("player", c.text(2)));
@@ -41,6 +44,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     w.store = angzarr_embedded::testing::MemoryStore::default();
                     w.write(&other, &["Played"]);
                     return;
+                }
+                if c.text(1) == "was ended" {
+                    ends(w, &asked).await;
                 }
                 if c.text(1).starts_with("was deleted") {
                     deletes(w, &asked).await;
@@ -95,37 +101,45 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the application is a delete build, and a policy "(\w+)" follows "order"$"#,
         |w, c| {
             w.business("inventory").declare_fact(CLOSED);
-            let told = Reaction {
-                arm: Arm::Fact,
-                ..reaction(
-                    "StreamDeleted",
-                    "inventory",
-                    CLOSED,
-                    Root::Named(STOCK.to_string()),
-                )
-            };
             let script = w.policy(c.text(0), "order", "inventory");
-            locked(&script).reactions.push(told);
+            for over in ["StreamEnded", "StreamDeleted"] {
+                let stock = Root::Named(STOCK.to_string());
+                locked(&script).reactions.push(Reaction {
+                    arm: Arm::Fact,
+                    ..reaction(over, "inventory", CLOSED, stock)
+                });
+            }
             let order = w.order();
             w.write(&order, &["OrderPlaced"]);
             done()
         },
     ),
     when(
-        r#"^a person asks for order "([\w-]+)" to be deleted, by a request (?:with id "([^"]+)" and (?:correlation "([^"]+)"|no correlation)|without an id)$"#,
+        r#"^a person asks for order "([\w-]+)" to be (ended|deleted), by a request (?:with id "([^"]+)" and (?:correlation "([^"]+)"|no correlation)|without an id)$"#,
         |w, c| {
             let id = |text: &str| text.parse().ok();
+            let (request_id, correlation_id) = (id(c.text(2)), id(c.text(3)));
+            let stream = Some(w.cover("order", c.text(0)));
+            if c.text(1) == "ended" {
+                let request = EndStreamRequest {
+                    stream,
+                    request_id,
+                    correlation_id,
+                    ..EndStreamRequest::default()
+                };
+                return Box::pin(async move { ended_streams::asks(w, &request).await });
+            }
             let request = DeleteStreamRequest {
-                stream: Some(w.cover("order", c.text(0))),
-                request_id: id(c.text(1)),
-                correlation_id: id(c.text(2)),
+                stream,
+                request_id,
+                correlation_id,
                 ..DeleteStreamRequest::default()
             };
             Box::pin(async move { asks(w, &request).await })
         },
     ),
     then(
-        r"^the delete names that request as its cause, and no version of the business logic$",
+        r"^the (?:end|delete) names that request as its cause, and no version of the business logic$",
         |w, _| {
             let meta = the_marks(w);
             let request = "0192f3a4-5b6c-7d8e-9f01-23456789ab03";
@@ -159,7 +173,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^the call fails INVALID_ARGUMENT, naming the request_id field$",
         |w, _| {
-            let refused = w.deleted.clone().expect("asked").expect_err("refused");
+            let refused = ended_streams::refused(w);
             assert_eq!(refused.code, Code::InvalidArgument);
             let names = |value: &String| value == "request_id";
             assert!(refused.args.values().any(names), "{refused:?}");
@@ -235,11 +249,12 @@ pub(crate) async fn asks(w: &mut Coordinator, request: &DeleteStreamRequest) {
     w.deleted = Some(answered);
 }
 
-/// The meta of the mark that the order's delete left.
+/// The meta of the order's end, or of the mark that its delete left.
 fn the_marks(w: &Coordinator) -> EventMeta {
     let order = w.order();
-    assert!(is_gone(w, &order));
-    let mark = w.pages(&order).remove(0);
+    let mark = w.pages(&order).pop().expect("a mark");
+    let over = page_event(&mark).map(bare);
+    assert!(is_gone(w, &order) || over.as_deref() == Some("StreamEnded"));
     mark.meta.expect("a meta")
 }
 

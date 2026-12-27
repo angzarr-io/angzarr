@@ -306,6 +306,7 @@ impl<D: Aggregate> Then<D> {
     }
 
     /// The events the decision recorded on the stream, or the failure.
+    /// Its stream's end is none of `D`'s: [`handled`](Self::handled) has it.
     /// Panics on a refusal and on a duplicate.
     #[track_caller]
     pub fn result(self) -> Result<Vec<D::Event>, Failure<Infallible>> {
@@ -320,7 +321,7 @@ impl<D: Aggregate> Then<D> {
             .filter(|book| book.cover.as_ref() == Some(&self.cover))
             .flat_map(|book| &book.pages);
         Ok(pages
-            .filter_map(angzarr_router::page_event)
+            .filter_map(angzarr_router::stream_event)
             .map(|any| D::Event::from_any(any).expect("a recorded event decodes"))
             .collect())
     }

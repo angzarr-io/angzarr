@@ -119,6 +119,29 @@ pub(crate) const STEPS: &[Binding<World>] = &[
             done()
         },
     ),
+    // C-1220
+    given(
+        r#"^order "([\w-]+)" has events at sequences 0 and 1, and was then ended$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(0));
+                w.write(&order, &["Happened", "Happened"]);
+                crate::tests::ended_streams::ends(w, &order).await;
+            })
+        },
+    ),
+    given(r#"^order "([\w-]+)" was deleted$"#, |w, c| {
+        Box::pin(async move {
+            let order = w.cover("order", c.text(0));
+            w.write(&order, &["Happened"]);
+            crate::tests::deletes::deletes(w, &order).await;
+        })
+    }),
+    then(r#"^there is no entry for order "([\w-]+)"$"#, |w, c| {
+        let order = w.cover("order", c.text(0));
+        assert!(!listed_covers(w).contains(&order));
+        done()
+    }),
     given(r#"^payment "([\w-]+)" has events$"#, |w, c| {
         payment_has_events(w, c.arg(0));
         done()
