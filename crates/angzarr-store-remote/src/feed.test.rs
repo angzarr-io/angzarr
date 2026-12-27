@@ -1,6 +1,8 @@
 //! What the feed asks of a scripted writer, and what it makes of each answer.
 
-use angzarr_bus::event_hub::{Feed, StreamKey};
+use std::convert::Infallible;
+
+use angzarr_bus::event_hub::{Brought, Feed, Notice, StreamKey};
 use angzarr_ports::contract::page;
 use angzarr_proto::v1::{Cover, EventBook, Sequence, Uuid};
 use angzarr_proto_transport_distributed::v1::AggregateFrom;
@@ -42,6 +44,14 @@ async fn soon<T>(waited: impl std::future::Future<Output = T>) -> T {
     came.expect("in time")
 }
 
+/// The next notice that `feed` brings.
+async fn noticed(feed: &SubscribeFeed) -> Notice<Infallible> {
+    match soon(feed.next()).await.expect("a notice") {
+        Brought::Notice(notice) => notice,
+        Brought::Unreadable(unreadable) => match unreadable.ticket {},
+    }
+}
+
 /// Why (ruling 77): a handler that connects asks for no history, however much it
 /// has missed: a thousand handlers coming back at once would bring the writer
 /// down. It names its aggregate and nothing it knows.
@@ -65,7 +75,7 @@ async fn it_subscribes_to_its_aggregate_and_asks_for_no_history() {
 #[tokio::test]
 async fn one_event_is_told_of_with_its_page() {
     let feed = fed(vec![book(session(1), 4..5)], Then::Hold).await;
-    let notice = soon(feed.next()).await.expect("a notice");
+    let notice = noticed(&feed).await;
     assert_eq!(notice.stream, StreamKey::try_from(&session(1)).unwrap());
     assert_eq!(notice.head, 5);
     assert_eq!(notice.pages, [page(4, 1)]);
@@ -77,7 +87,7 @@ async fn one_event_is_told_of_with_its_page() {
 #[tokio::test]
 async fn several_events_are_one_notice_with_them_all() {
     let feed = fed(vec![book(session(1), 4..9)], Then::Hold).await;
-    let notice = soon(feed.next()).await.expect("a notice");
+    let notice = noticed(&feed).await;
     assert_eq!(notice.head, 9);
     let sequences = notice.pages.iter().map(|page| page.plain_sequence());
     assert_eq!(sequences.collect::<Vec<_>>(), [4, 5, 6, 7, 8]);
@@ -94,7 +104,7 @@ async fn a_book_without_pages_is_told_of_as_its_stream_and_head() {
         ..book(session(1), 0..0)
     };
     let feed = fed(vec![untranslatable, book(session(2), 0..1)], Then::Hold).await;
-    let notice = soon(feed.next()).await.expect("a notice");
+    let notice = noticed(&feed).await;
     assert_eq!(notice.stream, StreamKey::try_from(&session(1)).unwrap());
     assert_eq!((notice.head, notice.pages), (7, vec![]));
 }

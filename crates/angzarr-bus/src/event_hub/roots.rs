@@ -21,15 +21,9 @@
 //! entry that can stay on a stream at rest, until the stream has grown that far.
 //!
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
-//! event is saved, or the dead letter of an event before it is. So while an instance has a
-//! stream its messages wait, and how the turn ended says which are answered
-//! ([`Roots::end`]). One that comes during the turn waits for the next, which
-//! being told of the stream brings: the dead letter may be gone by then, and a
-//! crash before the message's own event would leave nothing that brings it.
-//!
-//! A message that does not say its head ([`Notice::head`](super::Notice::head))
-//! stands for all its stream has: it is answered by a turn that began after it
-//! came and reached the end of the store.
+//! event is saved. So while an instance has a stream its messages wait, and how the
+//! turn ended says which are done; a turn that handled nothing sends all of them
+//! back ([`Roots::end`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -48,17 +42,11 @@ use crate::component::Cancellation;
 /// its turn.
 const KEPT: usize = 1 << 20;
 
-/// Where the ticket of a message that does not say its head is kept: after every
-/// one that does.
-const UNNUMBERED: u64 = u64::MAX;
-
 /// One stream.
 struct Root<T> {
     /// Each message not answered, by the head it told of: the ticket of its
     /// last delivery.
     tickets: BTreeMap<u64, T>,
-    /// Those that first came while an instance has the stream.
-    since: BTreeMap<u64, T>,
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
     pages: BTreeMap<u64, Arc<EventPage>>,
@@ -75,13 +63,6 @@ struct Root<T> {
     running: bool,
 }
 
-impl<T> Root<T> {
-    /// Whether a message waits.
-    fn awaited(&self) -> bool {
-        !self.tickets.is_empty() || !self.since.is_empty()
-    }
-}
-
 /// See the module.
 pub(super) struct Roots<T> {
     roots: HashMap<StreamKey, Root<T>>,
@@ -94,6 +75,8 @@ pub(super) struct Roots<T> {
     /// come (there was no room for them, or they may not be stored), from its first
     /// event on.
     unseen: HashMap<StreamKey, Range<u64>>,
+    /// A broker brings the events ([`Roots::came`]).
+    brokered: bool,
 }
 
 impl<T> Roots<T> {
@@ -103,6 +86,7 @@ impl<T> Roots<T> {
             kept: 0,
             handed: HashMap::new(),
             unseen: HashMap::new(),
+            brokered: false,
         }
     }
 
@@ -187,23 +171,21 @@ impl<T> Roots<T> {
     }
 
     /// The handler stands at `position` of `stream`, and is to be given what
-    /// follows: the first event that waits there, if one does, and whether
-    /// somebody told of the stream who is to have it read to its end. An event a
+    /// follows: the first event that waits there, if one does. An event a
     /// purge deleted is not missing: its tombstone stands for it.
-    pub(super) fn waiting(&mut self, stream: &StreamKey, position: u64) -> (Option<u64>, bool) {
+    pub(super) fn waiting(&mut self, stream: &StreamKey, position: u64) -> Option<u64> {
         self.passed(stream, position);
         self.stands(stream, position);
-        let root = self.root(stream);
-        let first = root.pages.first_key_value();
-        let first = first.map(|(sequence, page)| match tombstone::is(page) {
+        let first = self.root(stream).pages.first_key_value();
+        first.map(|(sequence, page)| match tombstone::is(page) {
             true => position,
             false => *sequence,
-        });
-        (first, root.tickets.contains_key(&UNNUMBERED))
+        })
     }
 
-    /// The handler is about to be handed `events` of `stream`: whether it has been
-    /// handed the first of them before. That is remembered for as long as it is
+    /// The handler is about to be handed `events` of `stream`: whether it may have been
+    /// handed the first of them before. Of a broker's event that is always so: another
+    /// copy may have had it. What this hub handed is remembered for as long as it is
     /// not past them, though nothing else is kept of the stream: they may come
     /// again from anywhere. So it is one number for each stream that holds it
     /// up, a dead letter's among them.
@@ -211,7 +193,7 @@ impl<T> Roots<T> {
         let handed = self.handed.entry(stream.clone()).or_default();
         let before = events.start < *handed;
         *handed = events.end.max(*handed);
-        before
+        before || self.brokered
     }
 
     /// The handler stands at `position` of `stream`: nothing that it was handed
@@ -253,30 +235,16 @@ impl<T> Roots<T> {
         self.root(stream).before
     }
 
-    /// A message came: `stream` has events up to `head`. Its `ticket` is kept,
-    /// in place of the one of an earlier delivery.
+    /// A broker's message came: `stream` has events up to `head`. Its `ticket` is
+    /// kept, in place of the one of an earlier delivery.
     pub(super) fn came(&mut self, stream: &StreamKey, head: u64, ticket: T) {
-        let root = self.root(stream);
-        let head = match head {
-            0 => UNNUMBERED,
-            head => head,
-        };
-        // One that waited when the turn began is the turn's, sent again or not;
-        // which is not known of one that names no event.
-        let again = head != UNNUMBERED && root.tickets.contains_key(&head);
-        let tickets = match root.running && !again {
-            true => &mut root.since,
-            false => &mut root.tickets,
-        };
-        tickets.insert(head, ticket);
+        self.brokered = true;
+        self.root(stream).tickets.insert(head, ticket);
     }
 
     /// An instance has `stream` from now on.
     pub(super) fn begin(&mut self, stream: &StreamKey) {
-        let root = self.root(stream);
-        root.running = true;
-        let since = std::mem::take(&mut root.since);
-        root.tickets.extend(since);
+        self.root(stream).running = true;
     }
 
     /// A step on `stream` begins. Its events go up to what is given at least: what
@@ -299,20 +267,7 @@ impl<T> Roots<T> {
         }
         let root = self.root(stream);
         let waiting = match how {
-            Ended::At { next, end } => {
-                let whole = root.tickets.remove(&UNNUMBERED);
-                let since = std::mem::take(&mut root.since);
-                root.tickets.extend(since);
-                let mut waiting = root.tickets.split_off(&(next + 1));
-                // Nobody looked, or there is more: it waits on.
-                let ended = end.is_some_and(|end| *next >= end);
-                match (whole, ended) {
-                    (Some(whole), true) => root.tickets.extend([(UNNUMBERED, whole)]),
-                    (Some(whole), false) => drop(waiting.entry(UNNUMBERED).or_insert(whole)),
-                    (None, _) => {}
-                }
-                waiting
-            }
+            Ended::At { next, .. } => root.tickets.split_off(&(next + 1)),
             Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => BTreeMap::new(),
         };
         let answered = std::mem::replace(&mut root.tickets, waiting);
@@ -335,7 +290,9 @@ impl<T> Roots<T> {
     pub(super) fn stopped(&mut self, stream: &StreamKey, let_go: &Range<u64>) -> bool {
         self.passed(stream, let_go.end);
         self.settle(stream);
-        self.roots.get(stream).is_some_and(Root::awaited)
+        self.roots
+            .get(stream)
+            .is_some_and(|root| !root.tickets.is_empty())
     }
 
     /// Forget `stream` if nothing is kept of it.
@@ -343,7 +300,7 @@ impl<T> Roots<T> {
         let empty = self
             .roots
             .get(stream)
-            .is_some_and(|root| !root.awaited() && root.pages.is_empty() && !root.running);
+            .is_some_and(|root| root.tickets.is_empty() && root.pages.is_empty() && !root.running);
         if empty {
             self.roots.remove(stream);
         }
@@ -353,7 +310,6 @@ impl<T> Roots<T> {
         let root = self.roots.entry(stream.clone());
         root.or_insert_with(|| Root {
             tickets: BTreeMap::new(),
-            since: BTreeMap::new(),
             pages: BTreeMap::new(),
             told: 0,
             before: 0,

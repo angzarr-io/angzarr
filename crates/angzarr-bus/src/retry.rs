@@ -40,6 +40,12 @@ impl RetryPolicy {
     pub(crate) fn after(&self, attempt: u32, draw: f64) -> SignedDuration {
         self.backoff.delay(attempt, draw).max(Self::MIN_DELAY)
     }
+
+    /// The curve's longest delay, `draw` as of [`RetryPolicy::after`]: for what waits
+    /// for a person, and not for something to pass.
+    pub(crate) fn longest(&self, draw: f64) -> SignedDuration {
+        self.after(u32::MAX, draw)
+    }
 }
 
 #[cfg(test)]

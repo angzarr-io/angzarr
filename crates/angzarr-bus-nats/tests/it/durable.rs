@@ -5,15 +5,15 @@
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::time::{Duration, Instant};
 
-use angzarr_bus::event_hub::{Answer, Feed as _};
+use angzarr_bus::event_hub::{Answer, Brought, Feed as _};
 use angzarr_bus::Scope;
 use angzarr_bus_nats::{NatsError, Settings};
-use angzarr_ports::{Cause, StoreError, Why};
+use angzarr_ports::{Cause, StoreError};
 use async_nats::jetstream::consumer::{pull, AckPolicy};
 use async_nats::jetstream::AckKind;
 use futures_util::StreamExt as _;
 
-use crate::world::{ended, ledger, soon, stream_of, World, CONSUMER, HELD, LEDGER};
+use crate::world::{ended, soon, stream_of, time, World, CONSUMER, HELD, LEDGER};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -45,14 +45,14 @@ impl Acks {
     }
 }
 
-/// Why: "done" tells the server to forget the message, so it may be said only
-/// once the store says the same: the position is past the event, or the letter
-/// of an event before it is kept. Root 1 is still being handled and root 2's
-/// event was given up: 2 is answered, under its letter, and 1 is not, until its
-/// position is saved. (Each answer is held to the store as it is given, in
-/// every test here: `Watched`.) What reaches the server is JetStream's own ack.
+/// Why (BUS-FEED-003, C-1476): "done" tells the server to forget the message, so it
+/// may be said only once the store says that the event is handled. Root 1 is still
+/// being handled and root 2's event was given up: the server hears nothing of 1 until
+/// its position is saved, and is asked for 2 again, though a dead letter is kept.
+/// (Each answer is held to the store as it is given, in every test here:
+/// `Watched`.) What reaches the server is JetStream's own ack.
 #[tokio::test]
-async fn a_message_is_answered_done_only_after_its_position_or_a_letter_is_saved() {
+async fn a_message_is_answered_done_only_after_its_event_is_handled() {
     let world = World::new(Settings::default()).await;
     let mut acks = Acks::of(&world).await;
     let (_process, _attached) = world.attached(HELD).await;
@@ -61,7 +61,8 @@ async fn a_message_is_answered_done_only_after_its_position_or_a_letter_is_saved
     world.until(|seen| !seen.books.is_empty()).await;
     world.fails_on(2);
     world.write(2, 1).await;
-    assert_eq!(acks.next().await, (2, "+ACK".to_string()));
+    let (sequence, says) = acks.next().await;
+    assert_eq!((sequence, says.starts_with("-NAK")), (2, true), "{says}");
     assert!(world.letter(2).await.is_some());
     assert_eq!((world.position(1).await, world.position(2).await), (0, 0));
 
@@ -70,14 +71,12 @@ async fn a_message_is_answered_done_only_after_its_position_or_a_letter_is_saved
     assert_eq!(world.position(1).await, 1);
 }
 
-/// Why: 9.3's crash. The answer is no part of the handler's write, so a
+/// Why (C-2369): the answer is no part of the handler's write, so a
 /// process can die between them, whether the write was a position or a letter,
 /// or before any write. The server sends all three again. The first is known by
 /// its position and not handed again; the second has the event given up handed
-/// again; the third is handled at last. None is lost, and each is then answered.
-/// Sent again they carry no event: handled by the copy in the message, the
-/// second would take its letter away with no look at the store, and with it all
-/// that said the events after it are owed.
+/// again; the third is handled at last. None is lost, and each is then done.
+/// And each book says that its event may be one handed before (ruling 617).
 #[tokio::test]
 async fn a_process_that_dies_before_its_answer_loses_nothing_and_repeats_nothing() {
     let world = World::new(impatient()).await;
@@ -99,75 +98,37 @@ async fn a_process_that_dies_before_its_answer_loses_nothing_and_repeats_nothing
         .until(|seen| (1..=3).all(|root| seen.done(root) == [1]))
         .await;
     assert_eq!(seen.books_of(1), [0], "handled once");
-    let (first, again) = seen.carried.split_at(3);
-    assert_eq!(first, [true; 3]);
-    assert!(again.len() >= 3 && again.iter().all(|carried| !carried));
+    assert!(seen.again.iter().all(|again| *again), "{:?}", seen.again);
     for root in 1..=3 {
         assert_eq!(world.position(root).await, 1);
     }
 }
 
-/// Why (ruling 528, C-2252): what a handler did for an event that a crash cut off
-/// is looked for in the store only where the event may be one handed before, so
-/// a message sent again must say so, and one that comes for the first time must
-/// not: that would be a read for each event.
+/// Why (B2): what the window is for, and what the crate says of a full one. More
+/// events wait behind the one that fails than it has places: the server brings nothing
+/// new, so another stream's event does not come, and nobody is told. What the
+/// server brought before comes again all the same, or the stream could never go on;
+/// once the event is handled every place is free.
 #[tokio::test]
-async fn an_event_whose_message_is_sent_again_says_that_it_may_be_again() {
-    let world = World::new(impatient()).await;
-    let (process, _attached) = world.attached(HELD).await;
-    let _gate = world.waits_on(1);
-    world.write(1, 1).await;
-    let first = world.until(|seen| !seen.again.is_empty()).await;
-    assert_eq!(first.again, [false], "it came");
-    process.dies().await;
-
-    let (_process, _attached) = world.attached(HELD).await;
-    let seen = world.until(|seen| seen.done(1) == [1]).await;
-    assert_eq!(seen.again, [false, true], "it was read");
-}
-
-/// Why: B2. The server stops sending once a window's worth of messages is
-/// unanswered, for every stream. A root whose event fails for an hour, with
-/// more events than the window has, must not stop another's: its messages are
-/// answered, under the letter.
-#[tokio::test]
-async fn a_root_with_an_event_given_up_does_not_fill_the_window() {
+async fn a_full_window_stops_every_stream_until_the_event_that_failed_is_handled() {
     let settings = Settings {
         window: 4,
         ..Settings::default()
     };
     let world = World::new(settings).await;
-    let (_process, _attached) = world.attached(HELD).await;
-    (0..20).for_each(|_| world.fails_on(1));
-    world.write(1, 20).await;
+    let (_process, _attached) = world.attached(SECOND).await;
+    (0..100).for_each(|_| world.fails_on(1));
+    world.write(1, 4).await;
     world.write(2, 1).await;
-    let seen = world.until(|seen| !seen.done(2).is_empty()).await;
-    assert_eq!(seen.books_of(2), [0]);
-    assert_eq!(world.position(1).await, 0, "it failed throughout");
-}
+    world.until(|seen| seen.came.contains(&(1, 4))).await;
+    let came = world.until(|seen| seen.came_of(1) >= 3 * 4).await;
+    assert_eq!(came.came_of(2), 0);
+    let consumer = world.consumer().await;
+    assert_eq!((consumer.num_ack_pending, consumer.num_pending), (4, 1));
 
-/// Why: B3. A handler that takes longer than the ack wait has its messages sent
-/// again, each time as a new delivery. They must neither be handed again nor
-/// pile up in the hub, for as long as the handler takes: one is kept for each
-/// message, and one more while it replaces the last. The answer goes to the
-/// last delivery, and the server is content with it.
-#[tokio::test]
-async fn a_slow_handlers_messages_are_redelivered_without_growing_the_hub() {
-    let settings = Settings {
-        ack_wait: SignedDuration::from_millis(200),
-        ..Settings::default()
-    };
-    let world = World::new(settings).await;
-    let (_process, _attached) = world.attached(HELD).await;
-    let gate = world.waits_on(1);
-    world.write(1, 1).await;
-    world.until(|seen| !seen.books.is_empty()).await;
-    world.write(1, 2).await;
-    world.until(|seen| seen.came_of(1) >= 3 * 5).await;
-    drop(gate);
-    let seen = world.until(|seen| seen.done(1) == [1, 2, 3]).await;
-    assert!(seen.most <= 3 + 1, "it held {} deliveries", seen.most);
-    assert_eq!(seen.books_of(1), [0, 1, 2], "each handed once");
+    world.handles(1);
+    let all = world.until(|seen| seen.done(2) == [1] && seen.done(1) == [1, 2, 3, 4]);
+    all.await;
 }
 
 /// Why: a server is restarted, for an upgrade or by a crash. The client connects
@@ -239,86 +200,61 @@ async fn a_consumer_that_is_there_is_brought_to_the_settings() {
     assert_eq!(seen.books_of(1), [0, 1, 2], "it is read from the store");
 }
 
-/// Why: ruling 44. What a message carries is a convenience: one whose body does
-/// not decode still names its stream and sequence, and the store has the event.
-/// Root 1's is good there, and is handled. Root 2's is not: that is a failure
-/// like any other, which leaves its letter and stops the root, and nothing else.
-/// Root 3's message does not even say its sequence, and its stream is read.
+/// Why (C-1483): bytes that a message has lost are not its event's, which is whole in
+/// the store. Nothing is handed for them, no letter is written and no try is counted;
+/// the server is asked for the message again, and the operator can see it. The
+/// next event of the stream has the first read, and the damaged copy, which still says
+/// whose it is, is done when it comes again. One on the feed's own subjects that
+/// names no stream of ours is asked for as well.
 #[tokio::test]
-async fn an_undecodable_event_stops_its_root_like_any_failure() {
-    let world = World::new(Settings::default()).await;
-    let (_process, _attached) = world.attached(HELD).await;
-    world.commit(1, 1).await;
-    world.commit_unknown(2).await;
-    world.commit(3, 1).await;
-    let garbled = |root: u8, id: bool| {
-        let world = &world;
-        async move {
-            let subject = format!("angzarr.~{LEDGER}._.~{}", format!("{root:02x}").repeat(16));
-            let mut message = async_nats::jetstream::message::PublishMessage::build()
-                .payload(vec![0xff, 0xff].into());
-            if id {
-                message = message.message_id(format!("{subject}:0"));
-            }
-            let sent = world.operator().send_publish(subject, message).await;
-            sent.expect("sent").await.expect("stored");
-        }
-    };
-    garbled(1, true).await;
-    garbled(2, true).await;
-    garbled(3, false).await;
-    world.write(4, 1).await;
-    let seen = world
-        .until(|seen| {
-            let done = |root| !seen.done(root).is_empty();
-            done(1) && done(2) && done(3) && done(4)
-        })
-        .await;
-    assert_eq!(seen.carried, [false, false, false, true]);
-    for root in [1, 3, 4] {
-        assert_eq!(world.position(root).await, 1, "root {root}");
-    }
-    let letter = world.letter(2).await.expect("a letter");
-    let Why::Reason(why) = letter.latest.why else {
-        panic!("a reason");
-    };
-    assert_eq!(
-        (world.position(2).await, why.code.as_str()),
-        (0, "undecodable")
-    );
-}
-
-/// Why: another writer's message on the feed's own subjects names no stream of
-/// ours, nor does one that names an edition (ruling 417), so there is nothing to hold and nobody to tell but the operator. Left
-/// unanswered it would come again for ever, and hold a place in the window.
-#[tokio::test]
-async fn a_message_that_names_no_stream_is_terminated_and_logged() {
-    let world = World::new(Settings::default()).await;
+async fn a_copy_that_cannot_be_read_is_asked_for_again_and_logged() {
+    let world = World::new(impatient()).await;
     let mut acks = Acks::of(&world).await;
+    let mut garbled = Vec::new();
+    world.commit(1, 1).await;
     // A root of one byte is no stream's.
-    let malformed = format!("angzarr.~{LEDGER}._.~07");
-    let edition = format!("angzarr.~{LEDGER}.~what-if.~{}", "01".repeat(16));
-    let subjects = [malformed, edition];
-    for subject in &subjects {
-        let sent = world.operator().publish(subject.clone(), "?".into()).await;
-        sent.expect("sent").await.expect("stored");
+    for (root, id) in [("01".repeat(16), true), ("07".to_string(), false)] {
+        let subject = format!("angzarr.~{LEDGER}._.~{root}");
+        let mut message = async_nats::jetstream::message::PublishMessage::build()
+            .payload(vec![0xff, 0xff].into());
+        if id {
+            message = message.message_id(format!("{subject}:0"));
+        }
+        let operator = world.operator();
+        let sent = operator.send_publish(subject.clone(), message);
+        sent.await.expect("sent").await.expect("stored");
+        garbled.push(subject);
     }
-    world.write(1, 1).await;
     let feed = world.feed().await;
     let logged = angzarr_embedded::testing::Logged::new();
-    let told = logged.during(soon(feed.next())).await.expect("told");
-    assert_eq!(told.stream.cover(), &ledger(1), "the message after it");
-    for sequence in [1, 2] {
-        assert_eq!(acks.next().await, (sequence, "+TERM".to_string()));
+    for _ in &garbled {
+        let brought = logged.during(soon(feed.next())).await.expect("brought");
+        assert!(matches!(brought, Brought::Unreadable(_)));
     }
-    let terminated = logged.of(angzarr_bus_nats::TERMINATED);
-    assert_eq!(terminated.len(), 2, "{terminated:?}");
+    drop(feed);
+    let unreadable = logged.of(angzarr_bus_nats::UNREADABLE);
     let stream = &world.transport.settings().stream;
-    for (event, subject) in terminated.iter().zip(&subjects) {
+    for (event, subject) in unreadable.iter().zip(&garbled) {
         assert_eq!(event.level.to_string(), "WARN");
         assert_eq!(event.field("subject"), Some(subject.as_str()));
         assert_eq!(event.field("stream"), Some(stream.as_str()));
     }
+    assert_eq!(unreadable.len(), 2, "{unreadable:?}");
+
+    let (_process, _attached) = world.attached(SECOND).await;
+    let mut asked = std::collections::BTreeSet::new();
+    while asked.len() < 2 {
+        let (sequence, says) = acks.next().await;
+        assert!(says.starts_with("-NAK"), "{says}");
+        asked.insert(sequence);
+    }
+    let seen = world.seen.borrow().clone();
+    assert!(seen.books.is_empty(), "{:?}", seen.books);
+    assert_eq!(world.letter(1).await, None);
+
+    world.write(1, 1).await;
+    let seen = world.until(|seen| seen.done(1) == [1, 2]).await;
+    assert_eq!(seen.books_of(1), [0, 1]);
 }
 
 /// Why: ruling 43. What was published while a handler was away is kept for it
@@ -385,10 +321,12 @@ async fn a_feed_brings_every_aggregate_of_its_scope_and_no_other() {
         sent.expect("published");
     }
     let scope = Scope::of(LEDGER, &["till"]);
-    let feed = world.transport.feed("two", &scope).await;
+    let feed = world.transport.feed("two", &scope, time()).await;
     let feed = feed.map_err(|error| error.to_string()).expect("opened");
     for stream in &streams[1..] {
-        let told = soon(feed.next()).await.expect("told");
+        let Brought::Notice(told) = soon(feed.next()).await.expect("told") else {
+            panic!("it can be read");
+        };
         assert_eq!(told.stream.cover(), stream);
     }
 }
@@ -407,13 +345,13 @@ async fn a_removal_the_server_did_not_answer_is_an_error() {
     );
 }
 
-/// Why: ruling 43. The host removes a session's consumer when it ends. Removed
+/// Why: ruling 43. The host removes the consumer of a component that is no more. Removed
 /// by mistake, or while it is still attached, the attachment says so and the
 /// host opens it again: a new consumer brings all the stream still holds, and
 /// the positions drop what was handled. Removing one that is gone is no error,
 /// for the server may have removed it first.
 #[tokio::test]
-async fn a_durable_consumer_is_removed_with_its_session() {
+async fn a_durable_consumer_is_removed_with_its_component() {
     let world = World::new(Settings::default()).await;
     let (process, attached) = world.attached(HELD).await;
     world.write(1, 1).await;
@@ -432,7 +370,7 @@ async fn a_durable_consumer_is_removed_with_its_session() {
     assert_eq!(seen.books_of(1), [0, 1], "and was not handed again");
 }
 
-/// Why: ruling 43. A session that never returns must not leave its consumer on
+/// Why: ruling 43. A component that is never started again must not leave its consumer on
 /// the server for ever, so it goes once nobody has asked it for messages for
 /// the host's time; and one that is attached is in use, however quiet its
 /// streams are, and stays. The second consumer here is left after the first
@@ -448,7 +386,7 @@ async fn an_idle_consumer_goes_and_an_attached_one_stays() {
     let subject = format!("$JS.EVENT.ADVISORY.CONSUMER.DELETED.{}.*", settings.stream);
     let mut removals = world.client.subscribe(subject).await.expect("subscribed");
     let scope = Scope::aggregate(LEDGER);
-    let left = world.transport.feed("left", &scope).await;
+    let left = world.transport.feed("left", &scope, time()).await;
     left.map(|_| ()).expect("opened");
 
     let removed = soon(removals.next()).await.expect("connected");
@@ -518,7 +456,7 @@ async fn a_name_the_server_cannot_take_is_refused() {
     let world = World::new(Settings::default()).await;
     let scope = Scope::aggregate(LEDGER);
     for name in ["", "two.parts", "a b", "any*", "rest>"] {
-        let opened = world.transport.feed(name, &scope).await;
+        let opened = world.transport.feed(name, &scope, time()).await;
         let refused = opened.err().expect("refused");
         assert!(
             matches!(&refused, NatsError::Consumer { subscription, .. } if subscription == name),

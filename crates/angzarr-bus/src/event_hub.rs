@@ -77,16 +77,29 @@
 //!
 //! # When a message is answered
 //!
-//! [`Answer::Done`] is given once the position past the event is saved, or the
-//! dead letter of an event before it; never sooner. One that comes while an instance
-//! has its stream waits for the stream's next turn. Of a stream that is held
-//! nothing is saved, so its messages are answered [`Answer::Again`] at each
-//! attempt that fails. That rests on the store read being the authoritative one
-//! ([`Events`]).
+//! [`Answer::Done`] is given once the position past the event is saved, and never
+//! sooner; one that comes again after that is done at once. While an instance has a
+//! stream its messages wait. A turn that ends with nothing handled asks for all of
+//! them again ([`Answer::Again`]): after the delay the stream is held for, where
+//! what the handler needs is away, and after the longest delay of the curve, where
+//! an event was given up or the handler is paused. Each time one comes again the
+//! event the handler stands at is tried first, whatever its dead letter says.
 //!
-//! What a crash loses follows: an event neither handled nor given up, whose
+//! So what a crash loses is an event that is not handled, whose
 //! teller keeps nothing. A commit's teller keeps nothing, so that event waits
-//! for its stream's next one, or for a person.
+//! for its stream's next one, or for a person. A broker keeps it.
+//!
+//! # Several copies
+//!
+//! Hubs of one handler in several processes share its events, each fed by the same
+//! consumer of a broker, over one position store ([competing consumers]). None
+//! knows of another. What decides is that a step's write lands only over the
+//! position as it was read ([`Book::mark`]): the copy that comes second drops its
+//! work ([`Handled::Moved`]), reads the position and goes on from there, and its
+//! message is done if the other handled the event. A copy that is brought a later
+//! event finds those before it missing, and hands them first, though another copy
+//! may be at one of them. So an event can be handed to two copies at once; what is
+//! saved of it is saved once, and in order.
 //!
 //! # A synchronous call
 //!
@@ -111,8 +124,9 @@
 //!
 //! [`Hub::stop`] ends the handler: the steps that run finish, and no other
 //! begins. Nothing is written for what is left. Its messages go unanswered, so
-//! their feed brings them again.
+//! their feed brings them again, to another copy if there is one.
 //!
+//! [competing consumers]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#competing-consumers
 //! [`component`]: crate::component
 //!
 //! [sequential convoy]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#sequential-convoy
@@ -143,7 +157,7 @@ use crate::{RetryPolicy, StopHandle};
 const MISSING: &str = coded_diagnostic::code!("predecessor-missing");
 
 pub use events::Events;
-pub use feed::{Answer, Feed, Notice};
+pub use feed::{Answer, Brought, Feed, Notice, Unreadable};
 pub use key::StreamKey;
 pub use positions::{positions_of, Positions};
 pub use publisher::Publisher;
@@ -274,24 +288,20 @@ pub struct Book {
 
 impl Book {
     /// Whether its first event may have been handed to the handler before: it
-    /// was read from the store, as what a crash cut off is, or this hub has
-    /// handed it already. An event that came with its message and was never
-    /// handed here says no, and so has nothing to be looked up for.
+    /// was read from the store, as what a crash cut off is, this hub has
+    /// handed it already, or a broker brings this hub its events ([`Notice::ticket`]):
+    /// then another copy of the handler may have had it, whatever this one knows. An
+    /// event that came otherwise, with its message, and was never handed here says
+    /// no, and so has nothing to be looked up for.
     ///
     /// It is what the hub remembers, and nothing is written for it. So an event
     /// that nobody has seen may say yes, a stream's old one that is new to its
     /// handler among them.
     ///
-    /// And it may wrongly say no, where the hub that handed the event is another
-    /// than the one that is asked, and the event comes to this one with its message:
-    /// - **behind a broker** ([`Feed`]): a hub reads from the store an event whose
-    ///   message is still on its way, hands it out, and its process dies there. The
-    ///   next one's hub is given that message first;
-    /// - **with two hubs of one handler on one store**: one was cut off in the event,
-    ///   and the other had it from memory.
-    ///
-    /// Who relies on it to send nothing twice then sends twice. A hub alone on its
-    /// store, told by that store's own commits, says no such no.
+    /// And it may wrongly say no where two hubs of one handler are told by the
+    /// commits of one store: one was cut off in the event, and the other had it from
+    /// memory. Who relies on it to send nothing twice then sends twice. Copies of a
+    /// handler share a broker's feed, and not a store's commits.
     pub fn may_be_again(&self) -> bool {
         self.again
     }
@@ -368,14 +378,15 @@ where
     S: EventRead + 'static,
 {
     let mail: Arc<Mail> = Arc::new(Mutex::new(Roots::new()));
+    let retry = RetryPolicy {
+        backoff: parts.retry,
+    };
     let reader = Reader {
         handler: Arc::clone(&parts.handler),
-        positions: parts.positions,
+        positions: Arc::clone(&parts.positions),
         events: parts.events,
         mail: Arc::clone(&mail),
-        retry: RetryPolicy {
-            backoff: parts.retry,
-        },
+        retry,
         time: Arc::clone(&time),
     };
     let limits = Limits {
@@ -387,9 +398,12 @@ where
     let step = Arc::new(reader);
     let (stop, stopped) = crate::stop();
     Hub {
-        running: component::start(name, step, parts.commits, limits, spawn, time),
+        running: component::start(name, step, parts.commits, limits, spawn, Arc::clone(&time)),
         handler: parts.handler,
+        positions: parts.positions,
         mail,
+        retry,
+        time,
         feeds: LetGo(stop),
         stopped,
     }
@@ -399,7 +413,10 @@ where
 pub struct Hub<H: Handler> {
     running: Running<Through, Called<H::Answer>>,
     handler: Arc<H>,
+    positions: Arc<dyn Positions>,
     mail: Arc<Mail>,
+    retry: RetryPolicy,
+    time: Arc<dyn Time>,
     /// Ends the attachments' taking, at a stop and when the hub is dropped.
     feeds: LetGo,
     /// What each attachment takes messages until.
@@ -539,8 +556,11 @@ impl<H: Handler> Hub<H> {
     ) -> impl Future<Output = Result<(), F::Error>> + MaybeSend + 'static {
         let taker = Taker {
             handler: Arc::clone(&self.handler),
+            positions: Arc::clone(&self.positions),
             mail: Arc::clone(&self.mail),
             notices: self.running.notices(),
+            retry: self.retry,
+            time: Arc::clone(&self.time),
         };
         attached(feed, taker, self.stopped.clone())
     }
@@ -578,6 +598,10 @@ mod events_tests;
 #[cfg(test)]
 #[path = "event_hub_feed.test.rs"]
 mod feed_tests;
+
+#[cfg(test)]
+#[path = "event_hub_copies.test.rs"]
+mod copies_tests;
 
 #[cfg(test)]
 #[path = "event_hub_call.test.rs"]

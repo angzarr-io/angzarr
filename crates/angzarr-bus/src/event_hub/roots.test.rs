@@ -10,7 +10,6 @@ use angzarr_proto::CodedError;
 
 use super::super::fixture::{event, key, ledger};
 use super::super::reader::Ended;
-use super::super::Answer;
 use super::{Roots, KEPT};
 
 /// A message of root 1 that told of `head`, its ticket its name.
@@ -20,8 +19,7 @@ fn came(roots: &mut Roots<char>, head: u64, ticket: char) {
 
 /// The position is `next`, and nothing is left.
 fn at(next: u64) -> Ended {
-    let end = Some(next);
-    Ended::At { next, end }
+    Ended::At { next, end: next }
 }
 
 fn away(after: Duration) -> Ended {
@@ -41,7 +39,7 @@ fn stopped() -> Ended {
     }
 }
 
-/// Why: a position past the event is one half of the promise. The messages it
+/// Why: a position past the event is what the broker is promised. The messages it
 /// passed are answered, and one it did not is kept for the next turn.
 #[test]
 fn a_position_answers_the_messages_it_passed() {
@@ -54,21 +52,17 @@ fn a_position_answers_the_messages_it_passed() {
     assert_eq!(roots.end(&key(1), &at(3)), ['b']);
 }
 
-/// Why: the letter of an event given up is the other half. It answers what
-/// waited, whatever head that told of; and not what comes during the turn,
-/// which the next one, brought by it, answers: that one may remove the letter.
+/// Why: a turn that handled nothing sends every message back, those that came
+/// while it ran among them. Kept, one would have the event that failed tried again
+/// at once, or stay in the broker's window for as long as a suspension lasts.
 #[test]
-fn a_letter_answers_what_came_before_its_turn() {
-    for ended in [stopped(), Ended::Paused { at: 0 }] {
+fn a_turn_that_handled_nothing_keeps_no_message() {
+    for ended in [stopped(), Ended::Paused { at: 0 }, away(Duration::ZERO)] {
         let mut roots = Roots::new();
         came(&mut roots, 9, 'a');
         roots.begin(&key(1));
         came(&mut roots, 11, 'b');
-        assert_eq!(roots.end(&key(1), &ended), ['a']);
-        roots.begin(&key(1));
-        assert_eq!(roots.end(&key(1), &at(10)), Vec::<char>::new());
-        roots.begin(&key(1));
-        assert_eq!(roots.end(&key(1), &at(11)), ['b']);
+        assert_eq!(roots.end(&key(1), &ended), ['a', 'b']);
         assert!(roots.roots.is_empty());
     }
 }
@@ -99,25 +93,10 @@ fn a_message_sent_again_during_its_turn_takes_the_place_of_the_last() {
     came(&mut roots, 1, 'b');
     came(&mut roots, 1, 'c');
     let root = &roots.roots[&key(1)];
-    assert_eq!((root.tickets.len(), root.since.len()), (1, 0));
+    assert_eq!(root.tickets.len(), 1);
     let stopped = stopped();
     assert_eq!(roots.end(&key(1), &stopped), ['c']);
     assert!(roots.roots.is_empty());
-}
-
-/// Why: with nothing saved nothing is done: the messages are sent back, to
-/// come again after the delay the stream is held for.
-#[test]
-fn a_turn_that_saved_nothing_sends_its_messages_back() {
-    let after = Duration::from_secs(4);
-    let mut roots = Roots::new();
-    came(&mut roots, 1, 'a');
-    roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), &away(after)), ['a']);
-    assert_eq!(
-        away(after).answer(),
-        Answer::Again(TimeLimit::from(after).into())
-    );
 }
 
 /// Why: a turn that did not end, its caller gone or its task dropped, says
@@ -174,13 +153,13 @@ fn events_wait_in_order_in_one_entry_and_leave_nothing() {
         roots.told(&key(1), &wrote(1, told));
     }
     assert_eq!(roots.roots.len(), 1);
-    assert_eq!(roots.waiting(&key(1), 3), (Some(4), false));
+    assert_eq!(roots.waiting(&key(1), 3), Some(4));
     assert_eq!(run(&mut roots, 4), [4]);
-    assert_eq!(roots.waiting(&key(1), 6), (Some(6), false));
+    assert_eq!(roots.waiting(&key(1), 6), Some(6));
     assert_eq!(run(&mut roots, 6), [6, 7]);
     assert_eq!(run(&mut roots, 6), [6, 7], "kept: an attempt may fail");
-    assert_eq!(roots.waiting(&key(1), 8), (Some(9), false), "8 is missing");
-    assert_eq!(roots.waiting(&key(1), 10), (None, false));
+    assert_eq!(roots.waiting(&key(1), 8), Some(9), "8 is missing");
+    assert_eq!(roots.waiting(&key(1), 10), None);
     assert_eq!(roots.kept, 0);
     roots.begin(&key(1));
     assert!(roots.end(&key(1), &at(10)).is_empty());
@@ -217,7 +196,7 @@ fn a_tombstone_takes_the_events_that_wait_before_it() {
     let tombstone = angzarr_ports::tombstone::page(7, Default::default());
     roots.told(&key(1), &Touched::wrote(ledger(1), &[tombstone]));
     roots.told(&key(1), &wrote(1, 8..9));
-    assert_eq!(roots.waiting(&key(1), 5), (Some(5), false), "none missing");
+    assert_eq!(roots.waiting(&key(1), 5), Some(5), "none missing");
     assert_eq!(run(&mut roots, 5), [7, 8]);
 }
 
@@ -239,23 +218,15 @@ fn events_past_the_byte_limit_are_not_kept() {
     roots.told(&key(1), &large(1));
     roots.told(&key(2), &large(2));
     roots.came(&key(2), 1, 'a');
-    assert_eq!(
-        roots.waiting(&key(1), 0),
-        (Some(0), false),
-        "told of twice, once"
-    );
-    assert_eq!(
-        roots.waiting(&key(2), 0),
-        (None, false),
-        "no room beside it"
-    );
+    assert_eq!(roots.waiting(&key(1), 0), Some(0), "told of twice, once");
+    assert_eq!(roots.waiting(&key(2), 0), None, "no room beside it");
     assert_eq!(roots.end(&key(2), &at(1)), ['a']);
     roots.waiting(&key(1), 1);
     roots.told(&key(3), &large(3));
-    assert_eq!(roots.waiting(&key(3), 0), (Some(0), false));
+    assert_eq!(roots.waiting(&key(3), 0), Some(0));
     roots.let_go(&key(3));
     roots.told(&key(2), &large(2));
-    assert_eq!(roots.waiting(&key(2), 0), (Some(0), false));
+    assert_eq!(roots.waiting(&key(2), 0), Some(0));
 }
 
 /// Why: a stream that is handled is told of again only when it is written, which

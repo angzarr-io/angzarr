@@ -1,55 +1,76 @@
 //! [`Feed`]: what brings a hub events from outside its process.
 
+use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use angzarr_ports::{MaybeSend, MaybeSync, SignedDuration, Touched};
+use angzarr_ports::{MaybeSend, MaybeSync, SignedDuration, Time, Touched};
 use angzarr_proto::v1::EventPage;
 use coded_diagnostic::Diagnostic;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use super::reader::{locked, Mail, Reply, Through};
-use super::{Called, Handler, StreamKey};
+use super::{Called, Handler, Positions, StreamKey};
 use crate::component::Notices;
-use crate::{Fired, Stop};
+use crate::{Fired, RetryPolicy, Stop};
+
+/// What a feed brings next.
+#[derive(Debug)]
+pub enum Brought<T> {
+    /// Word of a stream's events.
+    Notice(Notice<T>),
+    /// A copy too damaged to read.
+    Unreadable(Unreadable<T>),
+}
 
 /// One message a feed brings: a stream has events up to `head`.
 #[derive(Debug)]
 pub struct Notice<T> {
     /// The stream.
     pub stream: StreamKey,
-    /// The stream's head as the message says it: one past its event. 0 where
-    /// the message does not say: it is answered once the stream was read to
-    /// its end.
+    /// The stream's head as the message says it: one past its event.
     pub head: u64,
-    /// The events the message carried, in order, the last at `head - 1`. They
+    /// The events the message carried, in order, the last at `head - 1`, whether
+    /// it comes for the first time or again. They
     /// are handed as they are, with no look at the store; so they are the events
-    /// the store has, not a guess at them. None where it carried none, or one
-    /// that does not decode, or where the message was sent before: the events
-    /// after it may have been answered since, under the dead letter of this one, and
-    /// only the store still says that they are owed. The stream is then looked at
-    /// in the store.
+    /// the store has, not a guess at them. None where it carries none: the stream
+    /// is then looked at in the store.
     pub pages: Vec<EventPage>,
     /// What the message is answered by; none where the feed expects no
-    /// answer. The hub keeps one for each event not yet answered: a message
+    /// answer, as one from the one process that commits the events. A feed with
+    /// tickets is a broker's: an event of it may have been handed to another copy
+    /// of the handler ([`Book::may_be_again`](super::Book::may_be_again)). The hub keeps one for each event not yet answered: a message
     /// brought again replaces the ticket of its earlier delivery, which is
     /// dropped with no answer. So a feed that hands tickets out bounds how
     /// many messages are unanswered at once, as a broker's window does.
     pub ticket: Option<T>,
 }
 
+/// A message whose event cannot be read. It says nothing of the event, which may be
+/// whole in the store: nothing is handed for it, and nothing has failed.
+#[derive(Debug)]
+pub struct Unreadable<T> {
+    /// The event it is a copy of, by its stream and sequence; none where that
+    /// cannot be read either.
+    pub event: Option<(StreamKey, u64)>,
+    /// What it is answered by.
+    pub ticket: T,
+}
+
 /// What a message is answered.
+// @spec BUS-FEED-003
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// The event is the store's to bring now: the handler's position is past
-    /// it, or the dead letter of the event the handler stands at is kept. Never
-    /// sooner. Or the handler is paused on the stream, or does not read it, or
-    /// the stream names an edition, which nobody knows.
+    /// The event is handled: the handler's position is past it. Never sooner, so
+    /// a broker may forget it. Or the handler does not read its stream, and is
+    /// owed nothing.
     Done,
-    /// Nothing in the store says that it is owed: bring it again after this
-    /// long. The hub goes on trying meanwhile.
+    /// Anything else: bring it again after this long. The event failed, or waits
+    /// behind one that did, dead letter or not; the handler is paused on its
+    /// stream; what the handler needs is away; the copy cannot be read; or its
+    /// stream names an edition, which nobody knows.
     Again(SignedDuration),
 }
 
@@ -62,7 +83,9 @@ pub enum Answer {
 /// - **It tells of what can be read.** Every event it tells of can already be
 ///   read from the store the handler reads ([`Events`](super::Events)).
 /// - **An answer may be late, and may never come**: a message left unanswered
-///   when the connection ends is the feed's to bring again.
+///   when the connection ends is the feed's to bring again, to whichever copy of
+///   the handler is there. A broker that would sooner give it to another copy
+///   is kept from it ([`Feed::keep`]).
 /// - **A failure ends the attachment** ([`Hub::attach`](super::Hub::attach)),
 ///   which answers it; the hub goes on with what it was told, and the host
 ///   attaches a new connection when it will.
@@ -74,7 +97,7 @@ pub trait Feed: MaybeSend + MaybeSync {
 
     /// The next message; it waits for one, and never says that there is none.
     /// Its future may be dropped: a message it was about to give comes again.
-    fn next(&self) -> impl Future<Output = Result<Notice<Self::Ticket>, Self::Error>> + MaybeSend;
+    fn next(&self) -> impl Future<Output = Result<Brought<Self::Ticket>, Self::Error>> + MaybeSend;
 
     /// Answer the message `ticket` is of. No message is taken while it runs, so
     /// it hands the answer over and does not wait for the other side.
@@ -83,13 +106,25 @@ pub trait Feed: MaybeSend + MaybeSync {
         ticket: Self::Ticket,
         answer: Answer,
     ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend;
+
+    /// Keep the broker from giving another copy what this one has not answered: it
+    /// works on it, or it waits for its turn. Run beside the other two for as long
+    /// as the attachment lasts, the steps that finish after a stop included. For a
+    /// broker that gives a message away once it had no answer for some time, and can
+    /// be told to go on waiting; no other has to be told anything.
+    fn keep(&self) -> impl Future<Output = Result<Infallible, Self::Error>> + MaybeSend {
+        std::future::pending()
+    }
 }
 
 /// What takes a feed's messages in.
 pub(super) struct Taker<H: Handler> {
     pub(super) handler: Arc<H>,
+    pub(super) positions: Arc<dyn Positions>,
     pub(super) mail: Arc<Mail>,
     pub(super) notices: Notices<Through, Called<H::Answer>>,
+    pub(super) retry: RetryPolicy,
+    pub(super) time: Arc<dyn Time>,
 }
 
 /// A message's ticket, and its feed's own list of what to answer.
@@ -106,6 +141,37 @@ impl<T: MaybeSend> Reply for Due<T> {
 }
 
 impl<H: Handler> Taker<H> {
+    /// How long a message waits that no turn is made for.
+    fn later(&self) -> SignedDuration {
+        self.retry.longest(self.time.draw())
+    }
+
+    /// What a message of `stream` is answered whatever it holds.
+    fn unwanted(&self, stream: &StreamKey) -> Option<Answer> {
+        let named = stream.cover();
+        match named.unknown_edition() {
+            Some(_) => Some(Answer::Again(self.later())),
+            None => (!self.handler.wants(named)).then_some(Answer::Done),
+        }
+    }
+
+    /// What a copy of `event` is answered that cannot be read. Its event may have
+    /// been handled all the same, read from the store or brought whole by another
+    /// copy.
+    async fn unreadable(&self, event: Option<(StreamKey, u64)>) -> Answer {
+        let again = Answer::Again(self.later());
+        let Some((stream, sequence)) = event else {
+            return again;
+        };
+        if let Some(answer) = self.unwanted(&stream) {
+            return answer;
+        }
+        match self.positions.position(&stream).await {
+            Ok(next) if next > sequence => Answer::Done,
+            _ => again,
+        }
+    }
+
     /// Take `notice` in, at once. Its ticket is kept before the stream is told
     /// of, so that the turn which that brings finds it.
     fn take<T: MaybeSend + 'static>(
@@ -123,9 +189,8 @@ impl<H: Handler> Taker<H> {
             let answers = answers.clone();
             Box::new(Due { ticket, answers })
         });
-        let named = stream.cover();
-        if named.unknown_edition().is_some() || !self.handler.wants(named) {
-            due.into_iter().for_each(|due| due.give(Answer::Done));
+        if let Some(answer) = self.unwanted(&stream) {
+            due.into_iter().for_each(|due| due.give(answer));
             return;
         }
         if let Some(due) = due {
@@ -150,8 +215,8 @@ enum Heard<N, T> {
     Came(N),
 }
 
-/// `feed`'s messages given to `taker` until `stop`, and answered until the
-/// last turn has ended.
+/// `feed`'s messages given to `taker` until `stop`, and answered and kept until
+/// the last turn has ended.
 pub(super) async fn attached<F: Feed, H: Handler>(
     feed: F,
     taker: Taker<H>,
@@ -160,8 +225,23 @@ pub(super) async fn attached<F: Feed, H: Handler>(
 where
     F::Ticket: 'static,
 {
+    let mut keep = pin!(feed.keep());
+    let mut served = pin!(served(&feed, taker, stop));
+    poll_fn(|cx| match keep.as_mut().poll(cx) {
+        Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+        Poll::Pending => served.as_mut().poll(cx),
+    })
+    .await
+}
+
+/// `feed`'s messages given to `taker` until `stop`, and answered until the last
+/// turn has ended.
+async fn served<F: Feed, H: Handler>(feed: &F, taker: Taker<H>, stop: Stop) -> Result<(), F::Error>
+where
+    F::Ticket: 'static,
+{
     let (answers, mut due) = mpsc::unbounded();
-    taking(&feed, taker, answers, &mut due, stop).await?;
+    taking(feed, taker, answers, &mut due, stop).await?;
     // It ends once the hub keeps no message any more, answered or not. What
     // was not the feed brings to the next start.
     while let Ok((ticket, answer)) = due.recv().await {
@@ -187,15 +267,21 @@ where
         let mut next = pin!(feed.next());
         // One `next` for as long as it takes: an answer given meanwhile does
         // not start it again.
-        let notice = loop {
+        let brought = loop {
             let heard = poll_fn(|cx| heard(cx, &mut fired, due, next.as_mut()));
             match heard.await {
                 Heard::Stop => return Ok(()),
                 Heard::Due(ticket, answer) => feed.answer(ticket, answer).await?,
-                Heard::Came(notice) => break notice?,
+                Heard::Came(brought) => break brought?,
             }
         };
-        taker.take(notice, &answers);
+        match brought {
+            Brought::Notice(notice) => taker.take(notice, &answers),
+            Brought::Unreadable(Unreadable { event, ticket }) => {
+                let answer = taker.unreadable(event).await;
+                feed.answer(ticket, answer).await?;
+            }
+        }
         aside().await;
     }
 }

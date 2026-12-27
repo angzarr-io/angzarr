@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use angzarr_bus::component::Deadline;
 use angzarr_bus::event_hub::{
-    positions_of, start, Answer, Book, Events, Feed, Handled, Handler, Hub, Notice, Parts,
+    positions_of, start, Answer, Book, Brought, Events, Feed, Handled, Handler, Hub, Parts,
     StreamKey, Turned,
 };
 use angzarr_coordinator_grpc::Follow;
@@ -447,10 +447,10 @@ impl Feed for Heard {
     type Ticket = <SubscribeFeed as Feed>::Ticket;
     type Error = StoreError;
 
-    async fn next(&self) -> Result<Notice<Self::Ticket>, StoreError> {
-        let notice = self.feed.next().await?;
+    async fn next(&self) -> Result<Brought<Self::Ticket>, StoreError> {
+        let brought = self.feed.next().await?;
         let _ = self.heard.send(());
-        Ok(notice)
+        Ok(brought)
     }
 
     async fn answer(&self, ticket: Self::Ticket, answer: Answer) -> Result<(), StoreError> {
