@@ -17,7 +17,7 @@ use angzarr_ports::{SignedDuration, TimeLimit};
 pub(crate) struct Limits {
     #[cfg(feature = "tls")]
     pub(crate) tls_handshake_timeout: Duration,
-    pub(crate) keepalive_interval: Option<Duration>,
+    pub(crate) keepalive_interval: Duration,
     pub(crate) keepalive_timeout: Duration,
     pub(crate) max_connection_age: Duration,
     pub(crate) max_connection_age_grace: Duration,
@@ -31,7 +31,7 @@ impl Default for Limits {
         Limits {
             #[cfg(feature = "tls")]
             tls_handshake_timeout: held(crate::Listener::DEFAULT_TLS_HANDSHAKE_TIMEOUT),
-            keepalive_interval: Some(held(crate::Listener::DEFAULT_KEEPALIVE_INTERVAL)),
+            keepalive_interval: held(crate::Listener::DEFAULT_KEEPALIVE_INTERVAL),
             keepalive_timeout: held(crate::Listener::DEFAULT_KEEPALIVE_TIMEOUT),
             max_connection_age: held(crate::Listener::DEFAULT_MAX_CONNECTION_AGE),
             max_connection_age_grace: held(crate::Listener::DEFAULT_MAX_CONNECTION_AGE_GRACE),
@@ -47,8 +47,7 @@ impl Default for Limits {
 impl Limits {
     /// The first time limit of zero, by the method that sets it.
     pub(crate) fn zero(&self) -> Option<&'static str> {
-        let keepalive = self.keepalive_interval;
-        let keepalive = keepalive.map(|interval| interval.min(self.keepalive_timeout));
+        let keepalive = Some(self.keepalive_interval.min(self.keepalive_timeout));
         let limits = [
             ("request_timeout", self.request_timeout),
             ("keepalive", keepalive),
@@ -68,7 +67,7 @@ impl Limits {
     pub(crate) fn apply(&self, builder: tonic::transport::Server) -> tonic::transport::Server {
         builder
             .max_concurrent_streams(self.max_concurrent_streams.get())
-            .http2_keepalive_interval(self.keepalive_interval)
+            .http2_keepalive_interval(Some(self.keepalive_interval))
             .http2_keepalive_timeout(Some(self.keepalive_timeout))
             .max_connection_age(self.max_connection_age)
             .max_connection_age_grace(self.max_connection_age_grace)

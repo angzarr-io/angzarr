@@ -12,7 +12,7 @@ use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, ReferenceBook};
 use angzarr_embedded::{
     Answer, CodedError, CommandHandlerCoordinatorService, Deadline, Failure, Handled, HandledSync,
-    KernelError, Time, TimeLimit,
+    KernelError, Time, TimeLimit, Timestamp,
 };
 use angzarr_proto_transport_distributed::v1::{
     command_result, command_sync_result, Accepted, AcceptedSync, CommandResult, CommandSyncResult,
@@ -80,7 +80,12 @@ async fn within<T>(
     let timed = deadline
         .span()
         .map(|span| Duration::from(TimeLimit::from(span)))
-        .map(|span| (time.sleep(span), time.falls(span)));
+        .map(|span| {
+            (
+                time.sleep(span),
+                time.now().checked_add(span).unwrap_or(Timestamp::MAX),
+            )
+        });
     let mut call = std::pin::pin!(call);
     let Some((mut timer, fell)) = timed else {
         return call.await.map_err(|failure| failed(&failure));

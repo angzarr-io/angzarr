@@ -3,9 +3,9 @@
 //! its type URL and its bytes as they are stored, for either of two reasons:
 //!
 //! - its value does not decode as its type;
-//! - it decodes, and holds a value that proto3's JSON has no form for: an instant
-//!   before the year 0001 (jiff's first is of -9999), or a duration past 10,000
-//!   years.
+//! - it decodes, and holds a value that proto3's JSON has no form for, such as an
+//!   instant before the year 0001 (jiff's first is of -9999) or a duration past
+//!   10,000 years.
 //!
 //! So the export neither fails nor drops the row, and an import lands it byte
 //! for byte. The key names the first reason and stands for both: whoever reads

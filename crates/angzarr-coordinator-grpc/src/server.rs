@@ -193,16 +193,8 @@ impl Listener {
         interval: impl Into<TimeLimit>,
         timeout: impl Into<TimeLimit>,
     ) -> Listener {
-        self.limits.keepalive_interval = Some(interval.into().into());
+        self.limits.keepalive_interval = interval.into().into();
         self.limits.keepalive_timeout = timeout.into().into();
-        self
-    }
-
-    /// Never ping a connection, in place of [`Listener::keepalive`]: a peer that
-    /// went silent keeps it until its age has passed
-    /// ([`Listener::max_connection_age`]).
-    pub fn without_keepalive(mut self) -> Listener {
-        self.limits.keepalive_interval = None;
         self
     }
 

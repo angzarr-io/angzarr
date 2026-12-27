@@ -90,13 +90,6 @@ pub trait Time: MaybeSend + MaybeSync {
     /// `Time`, and is never recorded.
     fn steady(&self) -> Duration;
 
-    /// The instant at which a limit of `within` counted from now falls, for whoever
-    /// is told of it: the last there is, for one past that. What ends the limit is
-    /// a [`Time::sleep`] of it, never this clock reaching the instant.
-    fn falls(&self, within: Duration) -> Timestamp {
-        (self.now().checked_add(within)).unwrap_or(Timestamp::MAX)
-    }
-
     /// A draw uniform in `[0, 1)`: the jitter's randomness.
     fn draw(&self) -> f64;
 

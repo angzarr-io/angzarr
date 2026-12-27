@@ -1538,15 +1538,18 @@ async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
     migrated.await.unwrap();
 
     let impatient = crate::connect::Settings {
-        busy_timeout: SignedDuration::ZERO,
+        busy_timeout: SignedDuration::from_millis(100),
         ..crate::test_database::settings()
     };
     let refused = crate::connect::to_read(&real(), &path, &impatient).await;
-    let refused = refused.map(drop).unwrap_err();
-    assert!(
-        matches!(refused, StoreError::Unavailable { .. }),
-        "at the lock: {refused:?}"
-    );
+    // SQLite's own word (SQLITE_BUSY): the lock was reached, not a pool that gave
+    // up before it asked.
+    match refused.map(drop).unwrap_err() {
+        StoreError::Unavailable { cause, .. } => {
+            assert_eq!(cause.args, sqlite_said(5, "database is locked"));
+        }
+        other => panic!("at the lock: {other:?}"),
+    }
     let (read, ()) = tokio::join!(open_existing(&path), async {
         // Whichever of the two is first, the read opens it.
         pause(Duration::from_millis(50)).await;

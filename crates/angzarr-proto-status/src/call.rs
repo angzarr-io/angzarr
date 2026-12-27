@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use angzarr_ports::{BoxFuture, MaybeSend};
 use angzarr_proto::google::rpc::Code;
-use angzarr_proto::time::{SignedDuration, TimeLimit};
+use angzarr_proto::time::{SignedDuration, TimeLimit, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_proto::{CodedError, Deadline};
 use tonic::{Request, Response, Status};
@@ -78,7 +78,7 @@ where
 {
     let timed = (deadline.span()).map(|span| {
         let span = Duration::from(TimeLimit::from(span));
-        (span, time.falls(span))
+        (span, time.now().checked_add(span).unwrap_or(Timestamp::MAX))
     });
     let mut request = Request::new(request.clone());
     let Some((span, fell)) = timed else {

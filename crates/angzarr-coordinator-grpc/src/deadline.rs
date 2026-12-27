@@ -72,7 +72,11 @@ where
         let Some(within) = within else {
             return Box::pin(answer);
         };
-        let fell = self.time.falls(within);
+        let fell = self
+            .time
+            .now()
+            .checked_add(within)
+            .unwrap_or(Timestamp::MAX);
         cut_at(answer, Arc::clone(&self.time), (within, fell))
     }
 }

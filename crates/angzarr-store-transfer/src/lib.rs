@@ -92,8 +92,8 @@
 //! re-encode to its own bytes (prost drops a field it does not know: the
 //! row would lose it), an `Any` whose type no descriptor names, and a
 //! message holding a field its descriptor does not know, at any depth.
-//! An `Any` whose bytes do not decode as its type is no refusal: it is
-//! written raw.
+//! An `Any` whose bytes do not decode as its type, or that holds a value which
+//! JSON has no form for, is no refusal: it is written raw.
 //! Business payloads are expanded through the descriptors the app gives
 //! ([`descriptor_pool`]), so the app's `FileDescriptorSet` is part of an
 //! export (D3 (a)).

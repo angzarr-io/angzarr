@@ -191,7 +191,7 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> LocalClient<Req, Resp>
         let reach = Arc::clone(&self.reach);
         let timed = deadline.span().map(|span| {
             let span = Duration::from(TimeLimit::from(span));
-            let fell = reach.time.falls(span);
+            let fell = reach.time.now().checked_add(span).unwrap_or(Timestamp::MAX);
             let ends = reach.time.steady().saturating_add(span);
             (fell, ends, Timer::start(Arc::clone(&reach.time), span))
         });

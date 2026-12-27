@@ -42,7 +42,7 @@ fn a_listener_starts_at_the_defaults() {
     let expected = Limits {
         #[cfg(feature = "tls")]
         tls_handshake_timeout: Duration::from_secs(10),
-        keepalive_interval: Some(Duration::from_secs(60)),
+        keepalive_interval: Duration::from_secs(60),
         keepalive_timeout: Duration::from_secs(20),
         max_connection_age: Duration::from_secs(3600),
         max_connection_age_grace: Duration::from_secs(30),
@@ -98,13 +98,11 @@ fn each_setter_sets_its_limit_alone() {
     assert_eq!(
         set,
         Limits {
-            keepalive_interval: Some(Duration::from_millis(5)),
+            keepalive_interval: Duration::from_millis(5),
             keepalive_timeout: Duration::from_millis(6),
             ..defaults.clone()
         }
     );
-    let set = base().without_keepalive().limits;
-    assert_eq!(set.keepalive_interval, None);
 
     let set = base().max_connection_age(Duration::from_millis(8)).limits;
     assert_eq!(
