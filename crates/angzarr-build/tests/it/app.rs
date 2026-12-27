@@ -1,7 +1,7 @@
-//! The file side of `angzarr scaffold app`: the host config and the driver
-//! written once and never overwritten, build.rs and main.rs rewritten every
-//! run from the protos and the host config on disk, a refused config
-//! writing nothing; and `app`, the one call the generated build.rs makes.
+//! The file side of `angzarr scaffold app`: the host config, main.rs, the
+//! driver and each in-process component's first implementation written once
+//! and never overwritten, build.rs rewritten every run from the protos and
+//! the host config on disk, a refused config writing nothing; and `app`, the one call the generated build.rs makes.
 
 use std::path::Path;
 
@@ -117,16 +117,68 @@ fn read(root: &Path, path: &str) -> String {
     crate::disk::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+/// The implementations a run wrote, by file name under `src`.
+fn implementations(root: &Path, done: &[Scaffolded]) -> Vec<String> {
+    actions(root, done)
+        .into_iter()
+        .filter_map(|(path, _)| path.strip_prefix("src/default_").map(str::to_string))
+        .collect()
+}
+
+/// One run writes a project that builds: main.rs declares a module for each
+/// in-process component, so a run that left their files to a second command
+/// would leave a project that does not compile.
 #[test]
-fn scaffolding_an_app_writes_its_config_build_script_main_and_driver() {
+fn scaffolding_an_app_writes_its_startup_and_each_module_its_main_declares() {
     let root = empty_dir();
-    assert_eq!(
-        actions(&root, &scaffold(&root, SHOP, &seed())),
-        all("created")
-    );
+    let done = actions(&root, &scaffold(&root, BUYIN, &seed()));
+    assert!(done.iter().all(|(_, action)| *action == "created"));
     for path in APP_FILES {
-        assert!(crate::disk::exists(root.join(path)), "{path}");
+        assert!(done.iter().any(|(written, _)| written == path), "{path}");
     }
+    let main = read(&root, "src/main.rs");
+    let declared: Vec<String> = main
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod ")?.strip_suffix(';'))
+        .map(|module| format!("src/{module}.rs"))
+        .collect();
+    assert!(declared.len() > 2, "{main}");
+    for path in &declared {
+        assert!(done.iter().any(|(written, _)| written == path), "{path}");
+    }
+    let sources = done.iter().filter(|(path, _)| path.starts_with("src/"));
+    assert_eq!(
+        sources.count(),
+        declared.len() + 1,
+        "main.rs and its modules"
+    );
+}
+
+/// A component that a child process serves has no module in main.rs, so no
+/// Rust file is written for it: it would be a file nothing compiles.
+#[test]
+fn scaffolding_an_app_writes_no_implementation_of_a_childs_component() {
+    let root = empty_dir();
+    let remote = AppSeed {
+        languages: vec![("wallet".to_string(), "python".to_string())],
+        ..seed()
+    };
+    let written = implementations(&root, &scaffold(&root, BUYIN, &remote));
+    assert!(written.contains(&"buy_in.rs".to_string()), "{written:?}");
+    assert!(!written.contains(&"wallet.rs".to_string()), "{written:?}");
+}
+
+/// A first implementation is the user's to rename or delete: a run over an
+/// application that has its main.rs does not bring it back, which nothing
+/// would compile.
+#[test]
+fn rescaffolding_an_app_does_not_bring_back_an_implementation_its_author_deleted() {
+    let root = empty_dir();
+    scaffold(&root, BUYIN, &seed());
+    crate::disk::remove_file(root.join("src/default_wallet.rs")).unwrap();
+    let done = scaffold(&root, BUYIN, &seed());
+    assert_eq!(implementations(&root, &done), Vec::<String>::new());
+    assert!(!crate::disk::exists(root.join("src/default_wallet.rs")));
 }
 
 #[test]

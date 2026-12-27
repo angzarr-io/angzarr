@@ -1,6 +1,8 @@
 # Messages for this crate's diagnostics. Each id is a diagnostic's code
 # without the crate's name, which the build prefixes
-# (coded_diagnostic::build); the variables are its args.
+# (coded_diagnostic::build); the variables are its args. An id that ends in
+# `-fix` is what the user can do about the diagnostic of the id before it: a
+# command line looks it up by that name.
 
 no-out-dir = OUT_DIR is unset: run this from a build script
 out-dir-not-absolute = the output directory is "{ $path }", not an absolute path (Cargo's OUT_DIR is absolute): a relative one would write the generated files into the working directory
@@ -14,4 +16,4 @@ buf = buf generate failed: { $ext_err_txt }
 uv = uv failed: { $ext_err_txt }
 reactor-left-out = the reactor { $reactor } was left out, and nothing will run it: a host config lists no reactor; run it in an application that registers its components itself
 generated-unmarked = { $path } is where a generated file goes, but it does not carry the generated marker (@generated): it was edited by hand, or written in its place, and is not overwritten
-generated-unmarked-remedy = move your changes out of it (generated files are rewritten on every run; your code goes in the files written once), then restore it or delete it so the next run writes it. A file an older angzarr-cli wrote without the marker is safe to delete
+generated-unmarked-fix = move your changes out of it (generated files are rewritten on every run; your code goes in the files written once), then restore it or delete it so the next run writes it

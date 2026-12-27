@@ -694,8 +694,12 @@ fn packages(names: &[angzarr_codegen::ComponentName]) -> Vec<String> {
 /// `angzarr_codegen::app`) under `root`, the crate root: `angzarr.yaml`,
 /// `Cargo.toml`, `src/main.rs` and `src/driver.rs` written once from `seed`
 /// and the user's from then on; `build.rs` the CLI's, rewritten from the
-/// protos and the `angzarr.yaml` and `Cargo.toml` on disk on every run. A
-/// config with lints is refused and nothing is written.
+/// protos and the `angzarr.yaml` and `Cargo.toml` on disk on every run. With
+/// a new `src/main.rs` comes the first implementation of each component it
+/// declares a module for, as [`scaffold_into`] writes it, so the project
+/// builds; an application that has its main is not given them again, since
+/// one that its author deleted cannot be told from a new one. A config with
+/// lints is refused and nothing is written.
 pub fn app_scaffold_into(
     fs: &dyn Fs,
     root: &Path,
@@ -713,9 +717,38 @@ pub fn app_scaffold_into(
     let config = on_disk("angzarr.yaml")?;
     let manifest = on_disk("Cargo.toml")?;
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    let files = angzarr_codegen::app(&bytes, protos, seed, config.as_deref(), manifest.as_deref())
-        .map_err(BuildError::Codegen)?;
+    let mut files =
+        angzarr_codegen::app(&bytes, protos, seed, config.as_deref(), manifest.as_deref())
+            .map_err(BuildError::Codegen)?;
+    if !exists(fs, &root.join("src/main.rs"))? {
+        let first = implementations(&bytes, protos, &files).map_err(BuildError::Codegen)?;
+        files.extend(first);
+    }
     write_scaffold(fs, root, files, Existing::Keep)
+}
+
+/// The first implementation of each component that the host config among
+/// `startup`, an application's startup files, runs in process: under `src`,
+/// where the startup's main.rs declares its module.
+fn implementations(
+    descriptor_set: &[u8],
+    protos: &[&str],
+    startup: &[angzarr_codegen::ScaffoldFile],
+) -> Result<Vec<angzarr_codegen::ScaffoldFile>, angzarr_codegen::CodegenError> {
+    let mut in_process = Vec::new();
+    for config in (startup.iter()).filter(|f| f.path == angzarr_codegen::HOST_CONFIG) {
+        in_process.extend(angzarr_codegen::in_process_components(&config.source)?);
+    }
+    let names = angzarr_codegen::component_names(descriptor_set, protos)?;
+    let listed = |component: &str| {
+        (names.iter()).any(|n| n.component == component && in_process.contains(&n.name))
+    };
+    let mut files = angzarr_codegen::scaffold(descriptor_set, protos)?;
+    files.retain(|file| listed(&file.component));
+    for file in &mut files {
+        file.path = format!("src/{}", file.path);
+    }
+    Ok(files)
 }
 
 /// The lints of the host config at `config` against the components
@@ -1567,20 +1600,6 @@ impl Diagnostic for BuildError {
     }
 }
 
-impl BuildError {
-    /// What the user can do about it, a coded message, when there is
-    /// something: a generated path holding an unmarked file is restored or
-    /// deleted, so the next run writes it.
-    pub fn remedy(&self) -> Option<coded_diagnostic::Report> {
-        match self {
-            BuildError::GeneratedUnmarked { .. } => Some(coded_diagnostic::Report::new(code!(
-                "generated-unmarked-remedy"
-            ))),
-            _ => None,
-        }
-    }
-}
-
 /// One value of every error and warning this crate defines, for the catalog
 /// test: a generator's refusal is the generator's (`angzarr_codegen`'s samples).
 pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
@@ -1588,12 +1607,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
         .into_iter()
         .map(|e| Box::new(e) as Box<dyn Diagnostic>)
         .collect();
-    samples.extend(
-        error_samples()
-            .iter()
-            .filter_map(BuildError::remedy)
-            .map(|r| Box::new(r) as Box<dyn Diagnostic>),
-    );
+    samples.push(Box::new(coded_diagnostic::Report::new(code!(
+        "generated-unmarked-fix"
+    ))));
     samples.push(Box::new(reactor_left_out("x")));
     samples
 }
