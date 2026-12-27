@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use angzarr_proto::v1::{Cover, EventPage};
 
-use crate::event_handler::Answered;
 use crate::event_handlers::Runs;
 use crate::sync::Listening;
 
@@ -71,18 +70,17 @@ impl RuntimeMemory {
         all.push(Arc::downgrade(listening));
     }
 
-    /// `handler` has handled `stream`'s event `page`, and answered it this.
-    pub(crate) fn handled(
+    /// The calls that wait for what `handler` makes of `stream`'s event `page`.
+    pub(crate) fn hearers(
         &self,
         handler: &str,
         stream: &Cover,
         page: &EventPage,
-        answer: &Answered,
-    ) {
+    ) -> Vec<Arc<Listening>> {
         let all = (self.listening.lock()).unwrap_or_else(PoisonError::into_inner);
-        for listening in all.iter().filter_map(Weak::upgrade) {
-            listening.hear(handler, stream, page, answer);
-        }
+        (all.iter().filter_map(Weak::upgrade))
+            .filter(|listening| listening.awaits(handler, stream, page))
+            .collect()
     }
 
     /// `component`'s call about `stream` was given up, `running` for as long as

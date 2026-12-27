@@ -93,8 +93,13 @@ impl<I> SendOptions<I> {
         }
     }
 
-    /// It is answered once each of `handlers`, by name, has handled its events.
-    /// Said again, it replaces the handlers named before.
+    /// It is answered once each of `handlers`, by name and of any kind, has handled
+    /// its events. Said again, it replaces the handlers named before.
+    ///
+    /// This is strongly advised against for routine use, though it is sometimes
+    /// warranted: it gives up much of what the framework is for, slows the caller
+    /// and raises the load. What it costs is under *A caller who waits*, in the
+    /// bus's design (`docs/intent/bus/bus-design.md`).
     pub fn wait_for(self, handlers: impl IntoIterator<Item = impl Into<String>>) -> SendOptions<I> {
         let handlers = handlers.into_iter().map(Into::into).collect();
         SendOptions { handlers, ..self }

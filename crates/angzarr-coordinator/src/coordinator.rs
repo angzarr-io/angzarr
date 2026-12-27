@@ -301,13 +301,10 @@ mod commands {
         pub async fn handle_sync(
             &self,
             book: CommandBook,
-            projectors: Vec<String>,
+            handlers: Vec<String>,
         ) -> Result<Answer<Synced>, C::Failure> {
             let book = self.admit("handle_sync", book).await?;
-            self.coordinator
-                .commands
-                .handle_sync(book, projectors)
-                .await
+            self.coordinator.commands.handle_sync(book, handlers).await
         }
 
         /// The fact, through the gate, to the endpoint's `record`.
@@ -320,13 +317,10 @@ mod commands {
         pub async fn record_sync(
             &self,
             book: ReferenceBook,
-            projectors: Vec<String>,
+            handlers: Vec<String>,
         ) -> Result<Synced, C::Failure> {
             let book = self.admit_fact("record_sync", book).await?;
-            self.coordinator
-                .commands
-                .record_sync(book, projectors)
-                .await
+            self.coordinator.commands.record_sync(book, handlers).await
         }
 
         /// The gate's order for a command sent by `operation`: still

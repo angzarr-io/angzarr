@@ -119,6 +119,8 @@ pub(crate) mod messages;
 mod metrics;
 #[path = "steps/moved_store.test.rs"]
 mod moved_store;
+#[path = "steps/named_handlers.test.rs"]
+pub(crate) mod named_handlers;
 #[path = "steps/nothing_written.test.rs"]
 pub(crate) mod nothing_written;
 #[path = "steps/objects.test.rs"]
@@ -264,6 +266,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         subscriptions::STEPS,
         suspension::STEPS,
         sync_modes::STEPS,
+        named_handlers::STEPS,
         upcasting::STEPS,
         store_transfer::STEPS,
         told::STEPS,

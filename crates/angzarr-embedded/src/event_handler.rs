@@ -55,6 +55,7 @@ use super::registry::PolicyEntry;
 use super::route;
 use super::store::{Store, StoreError};
 use super::suspension;
+use super::sync::Told;
 use super::watched::watched;
 use crate::DiagnosticToWire;
 
@@ -280,8 +281,9 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                         true => Answered::Deleted,
                         false => answer,
                     };
-                    let stream = book.stream.cover();
-                    (self.kernel.memory()).handled(self.name(), stream, page, &answer);
+                    if answer == Answered::Projected {
+                        self.told_projected(book.stream.cover(), page);
+                    }
                     return Handled::To { next, answer };
                 }
             },
@@ -289,6 +291,14 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         match ended {
             Ended::Away(tried) => Handled::Away(coded(&tried.error), tried.tries.get()),
             Ended::Failed(tried) => self.given_up(book, page, (&attempts, *tried)).await,
+        }
+    }
+
+    /// The synchronous calls that wait for what the projector makes of `stream`'s
+    /// event `page` are told that it is done.
+    fn told_projected(&self, stream: &Cover, page: &EventPage) {
+        for call in (self.kernel.memory()).hearers(self.name(), stream, page) {
+            call.hear(self.name(), page.plain_sequence(), Told::default());
         }
     }
 

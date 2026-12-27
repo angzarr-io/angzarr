@@ -398,6 +398,12 @@ impl Reactors {
         !self.reactors.is_empty()
     }
 
+    /// The reactor `name` taken back: a step declares it anew, as its scenario
+    /// has it act.
+    pub(crate) fn forget(&mut self, name: &str) {
+        self.reactors.retain(|def| def.name != name);
+    }
+
     /// Every reactor of the scenario registered into `registry` by its
     /// descriptor: its effects its instance's, its verdict its own unless
     /// it is declared idempotent.

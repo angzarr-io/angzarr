@@ -161,6 +161,13 @@ pub(crate) struct Reacting {
     verdict: Arc<dyn cpb::ReactorService>,
 }
 
+/// What a policy or a reactor answered an event.
+pub(crate) struct Reaction {
+    pub(crate) outputs: Vec<cpb::Output>,
+    /// A reactor's: it found its act done (SKIP).
+    pub(crate) already_done: bool,
+}
+
 /// The verdict of a reactor declared idempotent: DELIVER,
 /// answered at once, in place of `ReactorService.Verdict`. Every effect of
 /// such a reactor tolerates running again, so every delivery runs it. It
@@ -250,7 +257,10 @@ impl PolicyService for Reacting {
         req: &'a cpb::ReactRequest,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        Box::pin(self.reacted(req))
+        Box::pin(async move {
+            let outputs = self.reacted(req).await?.outputs;
+            Ok(cpb::ReactResponse { outputs })
+        })
     }
 
     fn handle_refusal<'a>(
@@ -267,17 +277,22 @@ impl Reacting {
     /// (`ReactorService.React`) on DELIVER, or the verdict's outputs on SKIP.
     /// An event of an edition is refused before either
     /// ([`angzarr_router::known_edition`]).
-    async fn reacted(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+    pub(crate) async fn reacted(&self, req: &cpb::ReactRequest) -> Result<Reaction, CodedError> {
         angzarr_router::known_edition([req.events.as_ref().and_then(|b| b.cover.as_ref())])?;
         let trigger = cpb::ReactorTrigger {
             key: trigger_key(req.events.as_ref(), &self.name),
             trigger: req.events.clone(),
         };
-        let outputs = match self.judged(Cause::Trigger(trigger.clone())).await? {
+        let skipped = self.judged(Cause::Trigger(trigger.clone())).await?;
+        let already_done = skipped.is_some();
+        let outputs = match skipped {
             Some(outputs) => outputs,
             None => self.effects.react(&trigger, Deadline::NONE).await?.outputs,
         };
-        Ok(cpb::ReactResponse { outputs })
+        Ok(Reaction {
+            outputs,
+            already_done,
+        })
     }
 
     /// The verdict on the refusal `req`, then its effect

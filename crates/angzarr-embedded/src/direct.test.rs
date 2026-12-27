@@ -260,6 +260,8 @@ pub(super) struct Rule {
     never_told: bool,
     /// Registered as a reactor, a verdict before each effect.
     reactor: bool,
+    /// A reactor's: its verdict finds its act done, whatever it is asked.
+    done: bool,
     /// How often its verdict was asked.
     pub(super) verdicts: Shared<u32>,
 }
@@ -305,6 +307,7 @@ impl Rule {
             until: Shared::default(),
             never_told: false,
             reactor: false,
+            done: false,
             verdicts: Shared::default(),
         }
     }
@@ -347,6 +350,15 @@ impl Rule {
         Rule {
             reactor: true,
             ..self
+        }
+    }
+
+    /// It, as a reactor that finds its act done, and answers with what it would
+    /// have sent.
+    pub(super) fn done_before(self) -> Rule {
+        Rule {
+            done: true,
+            ..self.reactor()
         }
     }
 
@@ -456,13 +468,25 @@ impl cpb::ReactorService for Rule {
 
     fn verdict<'a>(
         &'a self,
-        _: &'a cpb::VerdictRequest,
+        req: &'a cpb::VerdictRequest,
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
         *self.verdicts.lock().unwrap() += 1;
-        Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
-            verdict: cpb::ReactorVerdict::Deliver.into(),
-            ..Default::default()
+        let trigger = match &req.cause {
+            Some(cpb::verdict_request::Cause::Trigger(trigger)) if self.done => trigger,
+            _ => {
+                return Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
+                    verdict: cpb::ReactorVerdict::Deliver.into(),
+                    ..Default::default()
+                })))
+            }
+        };
+        let skipped = self.reacts_to(trigger.trigger.as_ref());
+        Box::pin(std::future::ready(skipped.map(|outputs| {
+            cpb::VerdictResponse {
+                verdict: cpb::ReactorVerdict::Skip.into(),
+                outputs,
+            }
         })))
     }
 }
@@ -716,14 +740,29 @@ impl World {
     pub(super) async fn records_and_waits(&self, n: u128, value: u64) -> handler_result::Outcome {
         let book = CommandBook::command(cover("order", n), message("order", "Do", value))
             .with_id(crate::toys::another_id());
-        let (names, when) = ([PROJECTOR.to_string()], at(n as i64));
+        let [outcome] = self.waits_for([PROJECTOR], (book, at(n as i64))).await;
+        outcome
+    }
+
+    /// `book`, a command, sent at `when` by a caller who waits for `named`: what
+    /// of each he is told.
+    pub(super) async fn waits_for<const N: usize>(
+        &self,
+        named: [&str; N],
+        (book, when): (CommandBook, crate::Timestamp),
+    ) -> [handler_result::Outcome; N] {
+        let names = named.map(str::to_string);
         let handled = (self.kernel).handle_sync(&*self.store, book, &names, when);
         let handled = tokio::time::timeout(HOUR, handled).await.expect("answered");
-        let accepted = handled.expect("projected").accepted().expect("accepted");
-        let [result] = &accepted.results[..] else {
-            panic!("one: {:?}", accepted.results);
-        };
-        result.outcome.clone().expect("an outcome")
+        let accepted = handled.expect("handled").accepted().expect("accepted");
+        let results = accepted.results.into_iter().zip(named);
+        let outcomes: Vec<_> = results
+            .map(|(result, name)| {
+                assert_eq!(result.handler, name);
+                result.outcome.expect("an outcome")
+            })
+            .collect();
+        outcomes.try_into().expect("one of each")
     }
 
     /// The value of each event of `aggregate`'s stream `n`.

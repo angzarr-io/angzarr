@@ -163,19 +163,19 @@ impl Settings {
         self
     }
 
-    /// Bounds a SIMPLE call's wait for the projectors it names
+    /// Bounds a SIMPLE call's wait for the handlers it names
     /// ([`Kernel::handle_sync`](crate::Kernel::handle_sync)) by `deadline`, timed on the kernel's
     /// time, a duration of jiff's or of Rust's own ([`TimeLimit`]). Unset, it is
     /// [`DEFAULT_SYNC_DEADLINE`](crate::DEFAULT_SYNC_DEADLINE) once the
     /// host gives its time ([`Settings::time_with`]), and there is none without
-    /// one, whose sleeps end at once and would time out every projector that
+    /// one, whose sleeps end at once and would time out every handler that
     /// does not answer at once.
     pub fn sync_within(mut self, deadline: impl Into<TimeLimit>) -> Settings {
         self.sync_deadline = Some(Some(deadline.into().into()));
         self
     }
 
-    /// Has a SIMPLE call wait for the projectors it names for as long as they
+    /// Has a SIMPLE call wait for the handlers it names for as long as they
     /// take, in place of [`Settings::sync_within`].
     pub fn sync_without_limit(mut self) -> Settings {
         self.sync_deadline = Some(None);
@@ -283,7 +283,7 @@ impl Settings {
         self.suspend_after
     }
 
-    /// How long a SIMPLE call waits for the projectors it names
+    /// How long a SIMPLE call waits for the handlers it names
     /// ([`Settings::sync_within`]).
     pub fn sync_deadline(&self) -> Option<SignedDuration> {
         self.sync_deadline

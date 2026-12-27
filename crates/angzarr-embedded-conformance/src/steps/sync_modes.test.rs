@@ -19,6 +19,7 @@ use angzarr_embedded::{type_name, Answer, Input};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Refusal, Rule};
 use crate::tests::messages::{marked, since_sent};
+use crate::tests::named_handlers::{follows_the_order, handled};
 use crate::tests::own_database::OwnDatabase;
 use crate::tests::policies::quoted;
 use crate::tests::policy::{locked, Root};
@@ -83,7 +84,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     when(
-        r#"^a (\w+) command(?: with command_id "([^"]+)")? is sent through HandleSync naming (no projectors|the projectors? .+)$"#,
+        r#"^a (\w+) command(?: with command_id "([^"]+)")? is sent through HandleSync naming (.+)$"#,
         |w, c| Box::pin(async move { command_naming(w, c.arg(0), c.arg(1), c.arg(2)).await }),
     ),
     // C-0808
@@ -306,14 +307,17 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // C-0811
     given(
-        r#"^a CreateOrder command sent through HandleSync naming the projector "(\w+)" recorded its OrderCreated event, and (the call answered its error (\w+), for a cause that passes while the repeated call waits|it has handled the event)$"#,
+        r#"^a CreateOrder command sent through HandleSync naming the (projector|policy|reactor) "(\w+)" recorded its OrderCreated event, and (the call answered its error (\w+), for a cause that passes while the repeated call waits|it has handled the event)$"#,
         |w, c| {
-            let (name, code): (String, String) = (c.arg(0), c.arg(2));
+            if c.text(0) != "projector" {
+                follows_the_order(w, c.text(1), c.text(0) == "reactor");
+            }
+            let (name, code): (String, String) = (c.arg(1), c.arg(3));
             Box::pin(async move { was_sent(w, name, &code).await })
         },
     ),
     when(
-        r#"^the caller sends the command again with the same command_id through HandleSync naming the projector "(\w+)"$"#,
+        r#"^the caller sends the command again with the same command_id through HandleSync naming the (?:projector|policy|reactor) "(\w+)"$"#,
         |w, c| Box::pin(async move { sent_again(w, c.arg(0)).await }),
     ),
     then(
@@ -325,7 +329,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the answer is accepted, holding that event with delivery DUPLICATE, and for the projector "(\w+)" (what it answered once it had handled the event|that it had already handled it, without its result)$"#,
+        r#"^the answer is accepted, holding that event with delivery DUPLICATE, and for the (?:projector|policy|reactor) "(\w+)" (what it answered once it had handled the event|that it had already handled it, without its result)$"#,
         |w, c| {
             accepted_holding(w, "OrderCreated".to_string(), "DUPLICATE".to_string());
             let expected = match c.text(1).starts_with("what it answered") {
@@ -337,9 +341,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the projector "(\w+)" handled the event once in all$"#,
+        r#"^the (?:projector|policy|reactor) "(\w+)" handled the event once in all$"#,
         |w, c| {
-            assert_eq!(*locked(&w.projectors[c.text(0)].handled), 1);
+            assert_eq!(handled(w, c.text(0)), 1);
             assert_eq!(w.position(c.text(0), &w.order()), 1);
             done()
         },
@@ -400,7 +404,7 @@ async fn sent_through(w: &mut Coordinator, name: String, kind: String) {
 /// The answer holds the decision's events on the input's stream (the
 /// chain's reactions are on others); in process no handler's
 /// result is answered with Handle or Record (a `Handled`, never a `HandledSync`).
-fn accepted_holding(w: &mut Coordinator, event: String, delivery: String) {
+pub(crate) fn accepted_holding(w: &mut Coordinator, event: String, delivery: String) {
     let (_, result) = w.handled.last().expect("an input was handled");
     let Ok(Answer::Accepted(handled)) = result else {
         panic!("accepted, not {result:?}");
@@ -446,7 +450,7 @@ async fn command_through_handle_sync(
     w.handle_sync(book, projectors).await;
 }
 
-async fn command_naming(w: &mut Coordinator, name: String, id: String, named: String) {
+pub(crate) async fn command_naming(w: &mut Coordinator, name: String, id: String, named: String) {
     w.begin();
     let id = (!id.is_empty()).then_some(id.as_str());
     command_through_handle_sync(w, &name, id, &quoted(&named)).await;
@@ -465,12 +469,12 @@ async fn failed_on_the_first(w: &mut Coordinator, name: &str, order: &Cover) {
 }
 
 /// What the scenario's projectors answer an event they handle.
-fn answered() -> Outcome {
+pub(crate) fn answered() -> Outcome {
     Outcome::Answered(HandlerAnswer::default())
 }
 
 /// The one result of the last call, which is `projector`'s.
-fn result<'w>(w: &'w Coordinator, projector: &str) -> &'w Outcome {
+pub(crate) fn result<'w>(w: &'w Coordinator, projector: &str) -> &'w Outcome {
     let [one] = &w.results[..] else {
         panic!("one result: {:?}", w.results);
     };
@@ -479,7 +483,7 @@ fn result<'w>(w: &'w Coordinator, projector: &str) -> &'w Outcome {
 }
 
 /// The one result of the last call that is `projector`'s.
-fn result_of<'w>(w: &'w Coordinator, projector: &str) -> &'w Outcome {
+pub(crate) fn result_of<'w>(w: &'w Coordinator, projector: &str) -> &'w Outcome {
     let mut its = (w.results.iter()).filter(|one| one.handler == projector);
     let (Some(one), None) = (its.next(), its.next()) else {
         panic!("one result of {projector}: {:?}", w.results);
@@ -526,8 +530,8 @@ fn goes_straight_on(w: &mut Coordinator, projector: String) {
 /// CreateOrder sent through HandleSync naming `projector`, which fails it if the
 /// call is answered with `code`, and handles it if with none.
 async fn was_sent(w: &mut Coordinator, projector: String, code: &str) {
-    let down = Arc::clone(&w.projectors[&projector].down);
     if !code.is_empty() {
+        let down = Arc::clone(&w.projectors[&projector].down);
         *locked(&down) = Some(CodedError {
             code: Code::Unavailable,
             ..CodedError::bug("VIEW_OFFLINE", [])
@@ -539,7 +543,10 @@ async fn was_sent(w: &mut Coordinator, projector: String, code: &str) {
     accepted_holding(w, "OrderCreated".to_string(), "APPLIED".to_string());
     match result(w, &projector) {
         Outcome::Failed(error) => assert_eq!(error.code, code),
-        other => assert_eq!((other, code), (&answered(), "")),
+        other => assert!(
+            matches!((other, code), (Outcome::Answered(_), "")),
+            "{other:?}"
+        ),
     }
     marked(w, &sent.into());
 }
@@ -547,11 +554,12 @@ async fn was_sent(w: &mut Coordinator, projector: String, code: &str) {
 /// That command sent again. What the projector fails for passes once the call
 /// has it handed the event, before it answers that.
 async fn sent_again(w: &mut Coordinator, projector: String) {
-    let Projected { down, pauses, .. } = w.projectors[&projector].clone();
     let sent = w.said.message.clone().expect("the command");
-    if locked(&down).is_none() {
+    let failing = w.projectors.get(&projector).cloned();
+    let failing = failing.filter(|projected| locked(&projected.down).is_some());
+    let Some(Projected { down, pauses, .. }) = failing else {
         return w.handle_sync(sent, &[projector]).await;
-    }
+    };
     let held = Arc::<Midway>::default();
     *locked(&pauses) = Some(Arc::clone(&held));
     let passes = async {

@@ -1,39 +1,45 @@
 //! The SIMPLE command mode: a command handled as [`Kernel::handle_any`]
-//! handles it, answered only once each projector the caller names has
-//! projected its events
+//! handles it, answered only once each handler the caller names, of any kind,
+//! has handled its events
 //! ([`Kernel::handle_sync`]; angzarr's `HandleSync`,
 //! docs/design/command-handling.md §10).
 //!
-//! The call commits, then asks the projectors it names, all at once, to have
+//! The call commits, then asks the handlers it names, all at once, to have
 //! handled the command's events, and waits. Each runs on tasks of its own
 //! ([`EventHandlers`](super::EventHandlers)): one behind is handed the events
 //! between first, in the stream's one turn.
 //!
-//! - What it answers is the command's outcome and, for each named projector, a
+//! - What it answers is the command's outcome and, for each named handler, a
 //!   [`HandlerResult`] of its own. A command that is recorded is answered as
-//!   accepted, whatever the projectors made of it.
-//! - A result says that the projector has handled the command's last event, whoever
-//!   had it handed that event: the call listens from before it commits
-//!   ([`Listening`]), so one that the commit's own notice brings about before the
-//!   call asks is not lost, and one is given as it comes, whatever later event of
-//!   the stream the projector is at. One that had handled the events before the call
-//!   is told as that.
-//! - A projector that fails, that is suspended or that is not running, has its
+//!   accepted, whatever the handlers made of it.
+//! - A result is what the handler made of the events, whoever had it handed
+//!   them: the call listens from before it commits ([`Listening`]), so what the
+//!   commit's own notice brings about before the call asks is not lost. One that
+//!   had handled the events before the call is told as that.
+//! - **The wait follows what comes back to the same stream** (BUS-CALL-001): a
+//!   named handler's message to it is waited for, and so is what the named
+//!   handlers make of the events that it records. A message to another stream is
+//!   told as it was decided, before it is answered. So what a handler has yet to
+//!   make of an event that came back is not waited for once it has sent to
+//!   another stream: it is handed that event only when the other has answered.
+//! - A handler that fails, that is suspended or that is not running, has its
 //!   failure as its result, `ANGZARR_REASON_SYNC_HANDLER_FAILED` with what
 //!   failed as its cause. Its own tries and its dead letter are as for any event.
 //!   The caller may send the command again under the same id: a DUPLICATE, which
-//!   waits for the named projectors again.
+//!   waits for the named handlers again.
 //! - The call waits once, for them all, no longer than the kernel's deadline
 //!   ([`Settings::sync_within`]), timed on the kernel's
 //!   [`Time`](angzarr_ports::Time). One still at work by then has not answered
-//!   ([`watched::late`]), and works on.
+//!   ([`watched::late`]), and works on. Where that is one that keeps sending to
+//!   the stream, the others are told by what they had handled by then (C-1536).
 //!
-//! The projectors not named run as after [`Kernel::handle_any`].
+//! The handlers not named run as after [`Kernel::handle_any`]. What a handler
+//! answers is put together only while a caller waits for it ([`Hearers`]).
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -42,8 +48,9 @@ use angzarr_ports::{BoxFuture, SignedDuration, StoreError, StreamRef, Time, Time
 use angzarr_proto::v1::handler_result::Outcome;
 use angzarr_proto::v1::{
     reason_args, AlreadyHandled, AngzarrReason, Cover, EventBook, EventPage, HandlerAnswer,
-    HandlerResult, Uuid,
+    HandlerResult, SentMessage, Uuid,
 };
+use angzarr_proto::Any;
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 
@@ -62,39 +69,39 @@ use super::handle::Kernel;
 #[cfg(doc)]
 use super::settings::Settings;
 
-/// How long a SIMPLE call waits, by default, for the projectors it names:
+/// How long a SIMPLE call waits, by default, for the handlers it names:
 /// thirty seconds from when it asks them, where one does not answer at once.
 pub const DEFAULT_SYNC_DEADLINE: SignedDuration = SignedDuration::from_secs(30);
 
 /// What [`Kernel::handle_sync`] answers: the command's outcome, as
 /// [`Kernel::handle_any`] answers it (its events and its delivery, APPLIED
-/// or DUPLICATE), and each named projector's [`HandlerResult`], one per name,
+/// or DUPLICATE), and each named handler's [`HandlerResult`], one per name,
 /// in the order first named.
 pub struct HandledSync {
     pub handled: Handled,
     pub results: Vec<HandlerResult>,
 }
 
-/// The projectors `projectors` names, each once, in the order first named,
+/// The handlers that `handlers` names, each once, in the order first named,
 /// for a command to `aggregate`: refused, before anything runs, when it names
 /// none ([`KernelError::SyncNoProjectors`]) or names one `registry` does
 /// not run for `aggregate`'s events, an unknown name included
 /// ([`KernelError::SyncProjectorNotSubscribed`]).
 pub(crate) fn named(
-    projectors: &[String],
+    handlers: &[String],
     aggregate: &str,
     registry: &Registry,
 ) -> Result<Vec<String>, KernelError> {
-    if projectors.is_empty() {
+    if handlers.is_empty() {
         return Err(KernelError::SyncNoProjectors);
     }
+    let follows = |sources: &[String]| sources.iter().any(|source| source == aggregate);
     let mut names: Vec<String> = Vec::new();
-    for name in projectors {
-        let subscribed = registry
-            .projectors()
-            .iter()
-            .any(|entry| &entry.name == name && entry.sources.iter().any(|s| s == aggregate));
-        if !subscribed {
+    for name in handlers {
+        let projects = (registry.projectors().iter())
+            .any(|entry| &entry.name == name && follows(&entry.sources));
+        let reacts = (registry.policy_named(name)).is_some_and(|entry| follows(entry.sources()));
+        if !projects && !reacts {
             return Err(KernelError::SyncProjectorNotSubscribed {
                 aggregate: aggregate.to_string(),
                 projector: name.clone(),
@@ -107,50 +114,74 @@ pub(crate) fn named(
     Ok(names)
 }
 
-/// What a SIMPLE call hears of its command's events, from before they are
-/// committed: that each projector it names has handled them, whoever had it
-/// handed them.
+/// What a SIMPLE call hears of its events, from before they are committed: what
+/// each handler it names made of them, whoever had it handed them.
 pub(crate) struct Listening {
     names: Vec<String>,
     stream: Cover,
-    input: Uuid,
     heard: Mutex<Heard>,
 }
 
 /// What was heard.
 #[derive(Default)]
 struct Heard {
-    /// The last of the events that each has handled.
-    handled: BTreeMap<String, u64>,
+    /// What the call's events are caused by: its own input, and each message that
+    /// a named handler sent back to the stream.
+    inputs: Vec<Uuid>,
+    /// The events that those messages recorded, each with who sent for it.
+    back: Vec<(String, u64)>,
+    /// What each handler made of each event, by its sequence.
+    told: BTreeMap<String, BTreeMap<u64, Told>>,
     /// The call, once it waits.
     waits: Option<Waker>,
+}
+
+/// What a handler made of one event.
+#[derive(Default)]
+pub(crate) struct Told {
+    answer: HandlerAnswer,
+    /// The events that it had recorded on the same stream.
+    back: Vec<u64>,
+    /// It sent something that is not waited for.
+    away: bool,
 }
 
 impl Listening {
     /// To `names` handling the events of `input`.
     pub(crate) fn to(names: &[String], input: &Identified) -> Arc<Listening> {
+        let heard = Heard {
+            inputs: vec![input.command_id().clone()],
+            ..Heard::default()
+        };
         Arc::new(Listening {
             names: names.to_vec(),
             stream: input.cover().clone(),
-            input: input.command_id().clone(),
-            heard: Mutex::default(),
+            heard: Mutex::new(heard),
         })
     }
 
-    /// `handler` has handled `stream`'s event `page`, its position saved, and
-    /// answered it this.
-    pub(crate) fn hear(&self, handler: &str, stream: &Cover, page: &EventPage, told: &Answered) {
-        if *told != Answered::Projected {
-            return;
-        }
-        let causation = page.meta.as_ref().and_then(|meta| meta.causation.as_ref());
-        let ours = causation.and_then(|cause| cause.input_id()) == Some(&self.input);
+    fn lock(&self) -> MutexGuard<'_, Heard> {
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether it waits for what `handler` makes of `stream`'s event `page`.
+    pub(crate) fn awaits(&self, handler: &str, stream: &Cover, page: &EventPage) -> bool {
+        let Some(input) = input_of(page) else {
+            return false;
+        };
         let [own, handled] = [&self.stream, stream].map(|one| StreamRef::try_from(one).ok());
-        if !ours || own != handled || !self.names.iter().any(|name| name == handler) {
-            return;
-        }
-        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        (heard.handled).insert(handler.to_string(), page.plain_sequence());
+        own == handled
+            && self.names.iter().any(|name| name == handler)
+            && self.lock().inputs.contains(input)
+    }
+
+    /// `handler` has handled the event at `sequence`, and this is what it `told`.
+    pub(crate) fn hear(&self, handler: &str, sequence: u64, told: Told) {
+        let mut heard = self.lock();
+        let back = told.back.iter().map(|at| (handler.to_string(), *at));
+        heard.back.extend(back);
+        let of_it = heard.told.entry(handler.to_string()).or_default();
+        of_it.insert(sequence, told);
         let waits = heard.waits.take();
         drop(heard);
         if let Some(waits) = waits {
@@ -158,25 +189,163 @@ impl Listening {
         }
     }
 
-    /// `waker` woken by the next answer that is heard.
-    fn wakes(&self, waker: &Waker) {
-        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        heard.waits = Some(waker.clone());
+    /// The call recorded `pages`. A fact's id may be known only by them: where its
+    /// aggregate is elsewhere, its coordinator there makes it.
+    fn recorded(&self, pages: &[EventPage]) {
+        let mut heard = self.lock();
+        for input in pages.iter().filter_map(input_of) {
+            if !heard.inputs.contains(input) {
+                heard.inputs.push(input.clone());
+            }
+        }
     }
 
-    /// That `handler` has handled the event at `sequence`, if it was heard.
-    fn heard(&self, handler: &str, sequence: u64) -> Option<Outcome> {
-        let heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        (heard.handled.get(handler) == Some(&sequence)).then(done)
+    /// `waker` woken by the next answer that is heard.
+    fn wakes(&self, waker: &Waker) {
+        self.lock().waits = Some(waker.clone());
+    }
+
+    /// The first event that `handler`, past those below `past`, has not answered.
+    fn next(&self, handler: &str, past: u64) -> u64 {
+        let heard = self.lock();
+        let answered = heard
+            .told
+            .get(handler)
+            .and_then(|told| told.last_key_value());
+        answered.map_or(past, |(at, _)| past.max(at + 1))
+    }
+
+    // @spec BUS-CALL-001
+    /// The last event that `handler`, past those below `past`, has yet to answer:
+    /// the call's own, whose last is at `last`, and what came back, unless it is
+    /// not waited for that long (see the module).
+    fn owes(&self, handler: &str, past: u64, last: u64) -> Option<u64> {
+        let next = self.next(handler, past);
+        let heard = self.lock();
+        let told = heard.told.get(handler);
+        let away = told.is_some_and(|told| told.values().any(|one| one.away));
+        let back = heard.back.iter().map(|(_, at)| *at).max();
+        let until = back.filter(|_| !away).map_or(last, |back| back.max(last));
+        (until >= next).then_some(until)
+    }
+
+    /// Whether `handler` had anything recorded on the stream.
+    fn sent_back(&self, handler: &str) -> bool {
+        self.lock().back.iter().any(|(by, _)| by == handler)
+    }
+
+    /// All that `handler` made of the events, if it was heard of the call's own,
+    /// whose last is at `last`. It found
+    /// its act already done if it did at one of them, and sent nothing for any
+    /// that it acted on.
+    fn answer(&self, handler: &str, last: u64) -> Option<HandlerAnswer> {
+        let mut heard = self.lock();
+        let told = heard.told.remove(handler)?;
+        if !told.contains_key(&last) {
+            return None;
+        }
+        let told: Vec<_> = (told.into_values()).map(|told| told.answer).collect();
+        let acted = |one: &HandlerAnswer| !one.already_done && !one.sent.is_empty();
+        Some(HandlerAnswer {
+            already_done: told.iter().any(|one| one.already_done) && !told.iter().any(acted),
+            sent: told.into_iter().flat_map(|one| one.sent).collect(),
+        })
     }
 }
 
-/// A projector's result: it is done, and says no more.
+/// The id of the input that `page` is caused by.
+fn input_of(page: &EventPage) -> Option<&Uuid> {
+    page.meta.as_ref()?.causation.as_ref()?.input_id()
+}
+
+/// Who waits for what a policy or a reactor makes of the event in hand, and what
+/// that is so far.
+pub(crate) struct Hearers {
+    by: Vec<Arc<Listening>>,
+    handler: String,
+    sequence: u64,
+    told: Told,
+    /// What the message in hand recorded.
+    recorded: Vec<EventPage>,
+}
+
+impl Hearers {
+    /// `by`, of what `handler` makes of the event at `sequence`; none, if nobody
+    /// waits for it.
+    pub(crate) fn of(by: Vec<Arc<Listening>>, (handler, sequence): (&str, u64)) -> Option<Hearers> {
+        (!by.is_empty()).then(|| Hearers {
+            by,
+            handler: handler.to_string(),
+            sequence,
+            told: Told::default(),
+            recorded: Vec::new(),
+        })
+    }
+
+    /// Whether the handler, a reactor, found its act done.
+    pub(crate) fn already_done(&mut self, already_done: bool) {
+        self.told.answer.already_done = already_done;
+    }
+
+    /// The message `id`, about to be sent back to the stream: they wait for what
+    /// it records too, which a handler may be handed before the target's answer
+    /// is here.
+    pub(crate) fn follow(&mut self, id: &Uuid) {
+        self.recorded.clear();
+        for one in &self.by {
+            one.lock().inputs.push(id.clone());
+        }
+    }
+
+    /// The message in hand recorded `pages`.
+    pub(crate) fn recorded(&mut self, pages: Vec<EventPage>) {
+        self.recorded = pages;
+    }
+
+    /// The message in hand, `payload` to the stream `cover`, was answered:
+    /// `refused` so, or it recorded what it did.
+    pub(crate) fn answered(&mut self, (cover, payload): (&Cover, &Any), refused: Option<Any>) {
+        let recorded = std::mem::take(&mut self.recorded);
+        let at = recorded.iter().map(EventPage::plain_sequence);
+        self.told.back.extend(at);
+        self.told.answer.sent.push(SentMessage {
+            cover: Some(cover.clone()),
+            payload: Some(payload.clone()),
+            recorded,
+            refused,
+        });
+    }
+
+    /// `payload` is to be sent to the stream `cover`, and nobody waits for its
+    /// answer.
+    pub(crate) fn decided(&mut self, (cover, payload): (&Cover, &Any)) {
+        self.told.away = true;
+        self.told.answer.sent.push(SentMessage {
+            cover: Some(cover.clone()),
+            payload: Some(payload.clone()),
+            ..SentMessage::default()
+        });
+    }
+
+    /// They are told.
+    pub(crate) fn tell(self) {
+        for one in &self.by {
+            let told = Told {
+                answer: self.told.answer.clone(),
+                back: self.told.back.clone(),
+                away: self.told.away,
+            };
+            one.hear(&self.handler, self.sequence, told);
+        }
+    }
+}
+
+/// A handler's result: it is done, and says no more.
 fn done() -> Outcome {
     Outcome::Answered(HandlerAnswer::default())
 }
 
-/// A SIMPLE call's wait for the projectors it names.
+/// A SIMPLE call's wait for the handlers it names.
 pub(crate) struct Waited<'w> {
     names: Vec<String>,
     deadline: Option<Duration>,
@@ -205,18 +374,18 @@ fn handed_nothing(handler: &str, stream: &Cover) -> Outcome {
     failed(handler, stream, cause)
 }
 
-/// What a named projector is asked of: the events of `stream` below `head`.
+/// What a named handler is asked of: the events of `stream` below `head`.
 struct Events<'b> {
     stream: &'b Cover,
     head: u64,
 }
 
 impl Events<'_> {
-    /// The projector `name`, that runs as `runs`, asked to have handled them, and
+    /// The handler `name`, that runs as `runs`, asked to have handled them, and
     /// what it made of the last; none, the time passed.
     ///
     /// It has not handled them if the stream was deleted first, whatever it
-    /// makes of the delete: `gone` says whether it was, asked where the projector
+    /// makes of the delete: `gone` says whether it was, asked where the handler
     /// is past more than them and nobody saw what it was handed, and where it
     /// failed.
     async fn asked_of(
@@ -257,38 +426,94 @@ impl Events<'_> {
         })
     }
 
-    /// The store could not say what the projector `name` has handled.
+    /// The store could not say what the handler `name` has handled.
     fn unread(&self, name: &str, error: StoreError) -> Outcome {
         failed(name, self.stream, coded(&KernelError::Store(error)))
     }
 
-    /// The stream was deleted before the projector was handed them.
+    /// The stream was deleted before the handler was handed them.
     fn deleted(&self) -> Outcome {
         Outcome::Failed(reason(&super::coordinator::purged(self.stream)))
     }
 }
 
-/// One projector asked: what it came to once it has.
-struct Asking<F: Future> {
-    name: String,
-    asked: Pin<Box<F>>,
-    came_to: Option<F::Output>,
+/// One handler asked for the events below `head`, again for each that came back
+/// since.
+struct Asking<'n, F> {
+    name: &'n str,
+    head: u64,
+    /// None: it is not asked, or has not answered in time.
+    asked: Option<Pin<Box<F>>>,
+    /// What it is past, as it was answered.
+    past: u64,
+    /// What it came to: answered the call itself, or failed.
+    came_to: Option<Outcome>,
 }
 
-impl<F: Future> Asking<F> {
-    /// Whether it has ended by now.
-    fn is_over(&mut self, cx: &mut Context<'_>) -> bool {
-        if self.came_to.is_none() {
-            if let Poll::Ready(came_to) = self.asked.as_mut().poll(cx) {
-                self.came_to = Some(came_to);
+impl<F: Future<Output = Option<Outcome>>> Asking<'_, F> {
+    /// Whether it is over, for all that `listening` waits for by now, `last` the
+    /// last of the call's own. `ask` asks it for the events below a head.
+    fn is_over(
+        &mut self,
+        cx: &mut Context<'_>,
+        (listening, last): (&Listening, u64),
+        ask: impl Fn(&str, u64) -> F,
+    ) -> bool {
+        while let Some(until) = self.owes(listening, last) {
+            if until >= self.head {
+                self.head = until + 1;
+                self.asked = Some(Box::pin(ask(self.name, self.head)));
+            }
+            let Some(asked) = self.asked.as_mut() else {
+                return true;
+            };
+            let Poll::Ready(came_to) = asked.as_mut().poll(cx) else {
+                return false;
+            };
+            self.asked = None;
+            match came_to {
+                Some(Outcome::AlreadyHandled(_)) => self.past = self.head,
+                Some(came_to) => {
+                    self.past = self.head;
+                    self.came_to = Some(came_to);
+                }
+                None => {}
             }
         }
-        self.came_to.is_some()
+        true
+    }
+
+    /// [`Listening::owes`]; none of one that failed.
+    fn owes(&self, listening: &Listening, last: u64) -> Option<u64> {
+        match self.came_to {
+            Some(Outcome::Failed(_)) => None,
+            _ => listening.owes(self.name, self.past, last),
+        }
+    }
+
+    // @spec BUS-CALL-002
+    /// Its result, once the wait is over; `exchanging`, where another keeps
+    /// sending to the stream.
+    fn result(
+        self,
+        (listening, stream, last): (&Listening, &Cover, u64),
+        exchanging: bool,
+    ) -> Outcome {
+        let owes = self.owes(listening, last).is_some();
+        let owes_own = listening.next(self.name, self.past) <= last;
+        if owes && (owes_own || !exchanging || listening.sent_back(self.name)) {
+            return failed(self.name, stream, watched::late(self.name, stream));
+        }
+        let heard = listening.answer(self.name, last).map(Outcome::Answered);
+        match self.came_to {
+            Some(Outcome::Failed(failed)) => Outcome::Failed(failed),
+            came_to => (heard.or(came_to)).unwrap_or(Outcome::AlreadyHandled(AlreadyHandled {})),
+        }
     }
 }
 
 impl<'w> Waited<'w> {
-    /// For the projectors that `listening` names.
+    /// For the handlers that `listening` names.
     pub(crate) fn new(
         listening: Arc<Listening>,
         deadline: Option<SignedDuration>,
@@ -303,9 +528,10 @@ impl<'w> Waited<'w> {
         }
     }
 
-    /// Every named projector asked to have handled `book`, what the call
-    /// recorded, and waited for within the deadline. `running` says how each
-    /// runs, and `gone` whether the stream was deleted.
+    /// Every named handler asked to have handled `book`, what the call
+    /// recorded, and what comes back to its stream, and waited for within the
+    /// deadline. `running` says how each runs, and `gone` whether the stream was
+    /// deleted.
     pub(crate) async fn on<G>(
         &mut self,
         book: &EventBook,
@@ -318,39 +544,51 @@ impl<'w> Waited<'w> {
             return;
         };
         let last = last.plain_sequence();
-        let head = last + 1;
-        let events = Events { stream, head };
+        self.listening.recorded(&book.pages);
         let within = self.deadline.map_or(Deadline::NONE, Deadline::within);
-        let mut asking = Vec::with_capacity(self.names.len());
-        for name in &self.names {
-            let asked = events.asked_of(name, running(name), within, gone());
-            asking.push(Asking {
-                name: name.clone(),
-                asked: Box::pin(asked),
-                came_to: None,
-            });
-        }
-        self.within(&mut asking, last).await;
-        for Asking { name, came_to, .. } in asking {
-            // What it answered these events, whoever had it handed them.
-            let heard = self.listening.heard(&name, last);
-            let result = (heard.or(came_to.flatten()))
-                .unwrap_or_else(|| failed(&name, stream, watched::late(&name, stream)));
+        let ask = |name: &str, head| {
+            let (name, runs, gone) = (name.to_string(), running(name), gone());
+            async move {
+                Events { stream, head }
+                    .asked_of(&name, runs, within, gone)
+                    .await
+            }
+        };
+        let asking = self.names.iter().map(|name| Asking {
+            name,
+            head: 0,
+            asked: None,
+            past: 0,
+            came_to: None,
+        });
+        let mut asking: Vec<_> = asking.collect();
+        self.within(&mut asking, last, ask).await;
+        let listening = &*self.listening;
+        let exchanges = |one: &Asking<'_, _>| {
+            one.owes(listening, last).is_some() && listening.sent_back(one.name)
+        };
+        let exchanging = asking.iter().any(exchanges);
+        for one in asking {
+            let name = one.name.to_string();
+            let result = one.result((listening, stream, last), exchanging);
             self.results.insert(name, result);
         }
     }
 
-    /// Wait until each of `asking` has ended or is heard to have answered the
-    /// event at `last`, whatever it is at since, or the deadline passes. The timer
-    /// is started where one does not answer at once.
-    async fn within<F: Future>(&self, asking: &mut [Asking<F>], last: u64) {
+    /// Wait until each of `asking` is over ([`Asking::is_over`]), or the deadline
+    /// passes. The timer is started where one does not answer at once.
+    async fn within<F>(&self, asking: &mut [Asking<'_, F>], last: u64, ask: impl Fn(&str, u64) -> F)
+    where
+        F: Future<Output = Option<Outcome>>,
+    {
         let mut timer: Option<BoxFuture<'_, ()>> = None;
         std::future::poll_fn(|cx| {
             // Before the look: what is heard after it wakes the call.
             self.listening.wakes(cx.waker());
             // Each of them, at every turn.
+            let awaited = (&*self.listening, last);
             let at_work = asking.iter_mut().filter_map(|one| {
-                let over = self.listening.heard(&one.name, last).is_some() || one.is_over(cx);
+                let over = one.is_over(cx, awaited, &ask);
                 (!over).then_some(())
             });
             if at_work.count() == 0 {
@@ -365,7 +603,7 @@ impl<'w> Waited<'w> {
         .await;
     }
 
-    /// Each named projector's result, in the order named. Where the call
+    /// Each named handler's result, in the order named. Where the call
     /// recorded nothing, there was nothing to do.
     pub(crate) fn finish(mut self) -> Vec<HandlerResult> {
         let nothing = || Outcome::Answered(HandlerAnswer::default());
@@ -378,7 +616,7 @@ impl<'w> Waited<'w> {
     }
 }
 
-/// Why a named projector was handed nothing of a stream: it is suspended, or
+/// Why a named handler was handed nothing of a stream: it is suspended, or
 /// does not run.
 #[derive(Debug)]
 pub(crate) struct Stopped {

@@ -221,13 +221,13 @@ impl Attended {
         &self,
         store: &S,
         book: CommandBook,
-        projectors: &[String],
+        handlers: &[String],
         now: Timestamp,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.handle_sync(store, book, projectors, now);
+        let call = self.kernel.handle_sync(store, book, handlers, now);
         self.during(store, call).await
     }
 
@@ -236,13 +236,13 @@ impl Attended {
         &self,
         store: &S,
         book: ReferenceBook,
-        projectors: &[String],
+        handlers: &[String],
         now: Timestamp,
     ) -> Result<HandledSync, Failure<Infallible>>
     where
         S: Store + Purge + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.record_sync(store, book, projectors, now);
+        let call = self.kernel.record_sync(store, book, handlers, now);
         self.during(store, call).await
     }
 

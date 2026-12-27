@@ -217,12 +217,6 @@ const UNBOUND_ONE_STREAM: Tag = Tag {
     why: "no host says how many streams a handler handles at once: each handles eight (angzarr-embedded's event_handlers.rs)",
 };
 
-/// A synchronous call's wait for a handler that is not a projector.
-const PENDING_SYNC_HANDLERS: Tag = Tag {
-    name: "pending_sync_handlers",
-    why: "not built: a synchronous call names projectors alone, and refuses the name of a policy or a reactor",
-};
-
 /// What the spec parks (`@parked`): nothing is built for it until it is needed.
 const PARKED: Tag = Tag {
     name: "unsupported_parked",
@@ -500,17 +494,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1474#2", PENDING_BROKER_FEED),
     ("C-1522#1", UNBOUND_ONE_STREAM),
     ("C-1522#2", PARKED),
-    ("C-0811#3", PENDING_SYNC_HANDLERS),
-    ("C-0811#4", PENDING_SYNC_HANDLERS),
-    ("C-1534#1", PENDING_SYNC_HANDLERS),
-    ("C-1534#2", PENDING_SYNC_HANDLERS),
-    ("C-1534#3", PENDING_SYNC_HANDLERS),
-    ("C-1534#4", PENDING_SYNC_HANDLERS),
-    ("C-1534#5", PENDING_SYNC_HANDLERS),
-    ("C-1535", PENDING_SYNC_HANDLERS),
-    ("C-0677", PENDING_SYNC_HANDLERS),
     ("C-1458#2", PARKED),
-    ("C-1536", PENDING_SYNC_HANDLERS),
     ("C-1537", PENDING_END),
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature

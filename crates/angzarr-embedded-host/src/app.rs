@@ -585,17 +585,17 @@ impl<R: Stores> App<R> {
         self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
-    /// [`App::handle_in`], answered once each projector `projectors` names
-    /// has projected the events ([`Kernel::handle_sync`]): SIMPLE, angzarr's
+    /// [`App::handle_in`], answered once each handler `handlers` names,
+    /// of any kind, has handled the events ([`Kernel::handle_sync`]): SIMPLE, angzarr's
     /// `HandleSync`. A refused command waits for nothing.
     pub async fn handle_sync_in(
         &self,
         key: &R::Key,
         book: CommandBook,
-        projectors: &[String],
+        handlers: &[String],
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
         let (cover, now) = (book.cover.clone(), self.now());
-        let named = projectors.to_vec();
+        let named = handlers.to_vec();
         let call = |open: Arc<Open<R::Store>>, store| async move {
             let handled = (open.kernel).handle_sync(&store, book, &named, now);
             handled.await
@@ -603,16 +603,16 @@ impl<R: Stores> App<R> {
         self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
-    /// [`App::record_in`], answered once each projector `projectors` names
-    /// has projected the events ([`Kernel::record_sync`]).
+    /// [`App::record_in`], answered once each handler `handlers` names,
+    /// of any kind, has handled the events ([`Kernel::record_sync`]).
     pub async fn record_sync_in(
         &self,
         key: &R::Key,
         book: ReferenceBook,
-        projectors: &[String],
+        handlers: &[String],
     ) -> Result<HandledSync, Failure<Infallible>> {
         let (cover, now) = (book.cover.clone(), self.now());
-        let named = projectors.to_vec();
+        let named = handlers.to_vec();
         let call = |open: Arc<Open<R::Store>>, store| async move {
             let recorded = (open.kernel).record_sync(&store, book, &named, now);
             recorded.await
@@ -876,18 +876,18 @@ impl<R: Stores<Key = ()>> App<R> {
     pub async fn handle_sync(
         &self,
         book: CommandBook,
-        projectors: &[String],
+        handlers: &[String],
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        self.handle_sync_in(&(), book, projectors).await
+        self.handle_sync_in(&(), book, handlers).await
     }
 
     /// [`App::record_sync_in`] the one store.
     pub async fn record_sync(
         &self,
         book: ReferenceBook,
-        projectors: &[String],
+        handlers: &[String],
     ) -> Result<HandledSync, Failure<Infallible>> {
-        self.record_sync_in(&(), book, projectors).await
+        self.record_sync_in(&(), book, handlers).await
     }
 
     /// [`App::purge_in`] the one store: without the `purge` feature,

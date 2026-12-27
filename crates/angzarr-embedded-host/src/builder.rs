@@ -133,7 +133,7 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// How long a SIMPLE call waits for the projectors it names
+    /// How long a SIMPLE call waits for the handlers it names
     /// ([`Settings::sync_within`]), a duration of jiff's or of Rust's own
     /// ([`TimeLimit`]): the kernel's default until given. Zero is refused at
     /// start ([`Misconfigured::ZeroLimit`]).
@@ -142,7 +142,7 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// Has a SIMPLE call wait for the projectors it names for as long as they
+    /// Has a SIMPLE call wait for the handlers it names for as long as they
     /// take ([`Settings::sync_without_limit`]).
     pub fn sync_without_limit(mut self) -> AppBuilder<R> {
         self.settings = self.settings.sync_without_limit();
