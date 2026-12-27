@@ -336,6 +336,41 @@ fn a_relative_dir_and_program_are_taken_from_the_configs_folder() {
     );
 }
 
+/// One rule for every path in the file (ruling 632): the store's, named or
+/// left out, and the sockets' directory count from its folder too, so an
+/// application started from another directory finds its events. They are paths
+/// of the host's filesystem, which places them itself: placed on the disk
+/// here, they would be placed twice.
+#[test]
+fn a_relative_store_and_socket_dir_are_taken_from_the_configs_folder() {
+    let fs = file_system::Rooted::temp().unwrap();
+    let folder = std::path::Path::new("/shop");
+    fs.create_dir_all(folder, os::Mode::DIR).unwrap();
+    let path = folder.join("angzarr.yaml");
+    let cases = [
+        ("", "/shop/angzarr.db", None),
+        (
+            "store: {path: data/app.db}\nsupervision: {socket_dir: run}\n",
+            "/shop/data/app.db",
+            Some("/shop/run"),
+        ),
+        (
+            "store: {path: /data/app.db}\nsupervision: {socket_dir: /run}\n",
+            "/data/app.db",
+            Some("/run"),
+        ),
+    ];
+    for (body, store, sockets) in cases {
+        let perms = file_system::Perms::Exact(os::Mode::FILE);
+        fs.write_atomic(&path, stamped(body).as_bytes(), perms)
+            .unwrap();
+        let config = read(&fs, &path).unwrap();
+        assert_eq!(config.store.path, std::path::Path::new(store), "{body}");
+        let named = config.supervision.socket_dir.as_deref();
+        assert_eq!(named, sockets.map(std::path::Path::new), "{body}");
+    }
+}
+
 /// The spec's message for a config that does not load names its path alone, so
 /// the reader's error goes beside it: what a user mends.
 #[test]

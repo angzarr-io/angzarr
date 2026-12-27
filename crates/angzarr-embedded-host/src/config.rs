@@ -46,8 +46,8 @@ use crate::error::HostError;
 /// does not load is refused as [`HostError::ConfigInvalid`], naming `path`
 /// and, as its cause, the reader's error (its code, the source, and for a
 /// decode the key path: `component[1].kind`, `retry.retries`). A text has no
-/// folder: a child's relative `dir`, and a `launch` program that is a relative
-/// path, are the process's working directory's until the caller places them
+/// folder: a relative path in it is the working directory's until the caller
+/// places it
 /// ([`HostConfig::in_folder`]). A config in a file is [`read`], which does.
 pub fn parse(text: &str, path: &str) -> Result<HostConfig, HostError> {
     let invalid = |cause: Report| HostError::ConfigInvalid {
@@ -105,7 +105,7 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>>
 
 /// The config file at `path`, read strictly ([`parse`]) on `fs`, the
 /// host's filesystem: refused as [`HostError::ConfigUnreadable`] when it
-/// cannot be read. Its children are placed from its folder
+/// cannot be read. Its relative paths are taken from its folder
 /// ([`HostConfig::in_folder`]).
 pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError> {
     let unreadable = |e: std::io::Error| HostError::ConfigUnreadable {
@@ -117,9 +117,9 @@ pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError
     let config = parse(&text, &path.display().to_string())?;
     // A child is started by the system, which places a path itself.
     let on_disk = fs.real_path(path).map_err(unreadable)?;
-    Ok(match on_disk.parent() {
-        Some(folder) => config.in_folder(folder),
-        None => config,
+    Ok(match (path.parent(), on_disk.parent()) {
+        (Some(folder), Some(on_disk)) => config.in_folder(folder, on_disk),
+        _ => config,
     })
 }
 

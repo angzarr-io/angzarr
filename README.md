@@ -147,6 +147,13 @@ angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.
 angzarr probe cart --config till/angzarr.yaml --command /shop.v1.AddLine
 ```
 
+A relative path in `angzarr.yaml` counts from the file's own folder, whatever
+directory the application is started from: the database (`store.path`, by default
+`angzarr.db`), the sockets' directory, a component's `dir` and its `launch`
+program. A database that was made in another folder is not found there, and the
+application begins an empty one: move the database beside the file, or name where
+it is. A path on the command line counts from the working directory.
+
 Files that are yours are written once. The answer is text on a terminal and JSON
 elsewhere (`--format`); a line that is refused exits 48, a failure 32.
 `angzarr help <command>` has the rest.

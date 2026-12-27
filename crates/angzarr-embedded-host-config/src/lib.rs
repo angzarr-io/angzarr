@@ -103,6 +103,9 @@
 //!   application loads ([`Languages`]: the built-in ones, and its own),
 //!   which this schema cannot know: angzarr-embedded-host checks it. Where a
 //!   component runs is its language's to say ([`Language::placement`]).
+//! - **Paths.** Every relative path in the file (`store.path`,
+//!   `supervision.socket_dir`, a component's `dir` and its `launch`'s program)
+//!   counts from the file's own folder ([`HostConfig::in_folder`]).
 //!
 //! A component's `kind` is required, with no default: `aggregate` (a
 //! child serves `CommandHandlerService`), `policy` (`PolicyService`), `projector`
@@ -112,7 +115,7 @@
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use angzarr_yaml::versioned::{LoadError, Loader, Migrations};
 use serde::Deserialize;
@@ -179,19 +182,27 @@ impl HostConfig {
     }
 
     /// This config, as one read from a file in `folder`, which a config's text
-    /// ([`HostConfig::from_yaml`]) does not name: each component's
-    /// relative `dir`, and its `launch`'s program when that is a relative path
-    /// (`./serve.sh`, not `uv`, which is `PATH`'s to find), taken from there. So
-    /// a config names the same children whatever directory reads it.
-    pub fn in_folder(mut self, folder: &std::path::Path) -> HostConfig {
+    /// ([`HostConfig::from_yaml`]) does not name: every relative path in it
+    /// taken from there, so a config names the same store and children whatever
+    /// directory it is read from. They are `store.path`,
+    /// `supervision.socket_dir`, each component's `dir`, and its `launch`'s
+    /// program when that is a relative path (`./serve.sh`, not `uv`, which is
+    /// `PATH`'s to find). `folder` is the host's filesystem's path, which that
+    /// filesystem places for the store and the sockets; `on_disk` is where it
+    /// places it (`file_system::Fs::real_path`), for the children, which the
+    /// system starts. An absolute path stays as it is.
+    pub fn in_folder(mut self, folder: &Path, on_disk: &Path) -> HostConfig {
+        self.store.path = folder.join(&self.store.path);
+        if let Some(dir) = &mut self.supervision.socket_dir {
+            *dir = folder.join(&*dir);
+        }
         for component in &mut self.components {
             if let Some(dir) = &mut component.dir {
-                // An absolute one stays as it is.
-                *dir = folder.join(&*dir);
+                *dir = on_disk.join(&*dir);
             }
             let launch = component.launch.iter_mut();
             for program in launch.filter_map(|launch| launch.first_mut()) {
-                *program = placed(folder, program);
+                *program = placed(on_disk, program);
             }
         }
         self
@@ -200,8 +211,8 @@ impl HostConfig {
 
 /// `program` as [`HostConfig::in_folder`] takes it from `folder`: as it is when
 /// it names no directory, and where `folder` is no text a config could hold.
-fn placed(folder: &std::path::Path, program: &str) -> String {
-    let on_path = std::path::Path::new(program).components().count() < 2;
+fn placed(folder: &Path, program: &str) -> String {
+    let on_path = Path::new(program).components().count() < 2;
     let from_folder = folder.join(program).into_os_string().into_string();
     match from_folder {
         Ok(placed) if !on_path => placed,
@@ -272,8 +283,12 @@ impl Default for RetryConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct StoreConfig {
-    /// The SQLite file, created when absent; relative to the working
-    /// directory. `angzarr.db` by default.
+    /// The SQLite file, created when absent. `angzarr.db` by default. A
+    /// relative path, the default included, is taken from the config file's
+    /// folder by a host that reads the file, from the working directory in a
+    /// config parsed from text ([`HostConfig::in_folder`]). A database that was
+    /// made in another folder is not found there, and an empty one is begun:
+    /// move it beside the config, or name it here.
     pub path: PathBuf,
     /// An in-memory SQLite store instead, gone when the application ends;
     /// `path` is then unused.
@@ -514,7 +529,8 @@ pub struct Supervision {
     /// the one the application's host gives the library (the generated
     /// `main.rs`: `$XDG_RUNTIME_DIR` if it is set, absolute and short
     /// enough, else `/tmp`; never `$TMPDIR`, which may be deep). Named
-    /// here, it overrides that one. A Unix socket's path is at most 103
+    /// here, it overrides that one, a relative path taken as `store.path` is.
+    /// A Unix socket's path is at most 103
     /// bytes, so the host refuses a directory too long to hold its socket
     /// names.
     pub socket_dir: Option<PathBuf>,
