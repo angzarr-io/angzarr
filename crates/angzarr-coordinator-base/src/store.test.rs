@@ -125,17 +125,6 @@ fn race_rows() -> Vec<Row> {
                 ("actual", "2"),
             ],
         ),
-        row(
-            StoreError::reactor_state_moved("mailer", cover(), 1, 2),
-            "angzarr-ports-store-reactor-state-moved",
-            Code::Aborted,
-            [
-                ("reactor", "mailer"),
-                ("stream", &stream),
-                ("expected", "1"),
-                ("actual", "2"),
-            ],
-        ),
     ]
 }
 

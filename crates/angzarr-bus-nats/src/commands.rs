@@ -152,7 +152,6 @@ fn bare(result: &HandlerResult) -> HandlerResult {
     let mut result = result.clone();
     match &mut result.outcome {
         Some(handler_result::Outcome::Answered(answer)) => {
-            answer.state = None;
             answer.sent.clear();
         }
         Some(handler_result::Outcome::Failed(why)) => why.typed_args.clear(),

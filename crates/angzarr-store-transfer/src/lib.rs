@@ -16,29 +16,23 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 11, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 12, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
-//! | `reactorState` | `{"reactorState": {"cover": Cover, "reactor": "...", "state": Snapshot}}` | reactor's state on a stream |
 //! | `deadLetter` | `{"deadLetter": {"cover": Cover, "id": "N", "handler": "...", "handlerKind": ComponentKind, "event": EventPage, "failures": n, "first": Failure, "latest": Failure, "counts": b, "passes": b}}`, a `Failure` being `{"at": Timestamp, "why": {"reason": Diagnostic} or {"transport": Any}}` | dead letter |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "edition": "...", "component": "...", "since": Timestamp}}`, `root` absent for the whole aggregate, `edition` for main, and `aggregate` empty for the whole handler | suspension in place |
-//! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "reactorStates": "n", "deadLetters": "n"}]}}` | file, last line |
+//! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
 //! - **The rows are in the store's [`Export`](angzarr_ports::Export) order**: one stream at a
 //!   time, in `StreamRef`'s order (main before its editions), each its
-//!   pages by sequence, its snapshot, its positions by handler, its
-//!   reactors' states by reactor, its dead letters by handler; then the suspensions, in their order. The order
+//!   pages by sequence, its snapshot, its positions by handler, its dead letters by handler; then the suspensions, in their order. The order
 //!   across streams orders nothing.
 //! - **A dead letter keeps its id** (decision 14.162): its `id` is the
 //!   one its store gave it; a store landing the file keeps it and gives a dead letter kept
 //!   later an id above it, and a file whose dead letters repeat an id is
 //!   refused. One that counts towards suspending its handler goes on counting
 //!   where it lands, and one whose failure can pass can pass there.
-//! - **A reactor's state crosses with its position** (spec 14.181): what
-//!   the reactor keeps on a stream it reacts to, which no other row gives
-//!   again. It is no snapshot of the stream, and its record says whose it
-//!   is.
 //! - **A payload that has no JSON is written raw** (the owner's
 //!   ruling): an `Any` of a type the pool names whose bytes do not decode
 //!   as it, that holds a value proto3's JSON has no form for (an instant
@@ -123,7 +117,7 @@ pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes and reads: a header's
 /// `schema_version`.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

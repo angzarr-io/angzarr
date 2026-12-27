@@ -24,7 +24,7 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 ## What an author declares
 | About | Declared | Needed because |
 |---|---|---|
-| **A component** | its name, its kind, and the message that holds its state, if angzarr is to keep it (a snapshot; or a projector's or reactor's entry *(planned)*; a reactor that must remember declares one) | the name keeps its position in each stream |
+| **A component** | its name and its kind; for an aggregate also the message that holds its state, if angzarr is to keep a snapshot of it | the name keeps its position in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets | its coordinator checks every answer against this |
 | **An event** | only which events it does not conflict with, if any ([conflict detection](../../prior-art.md#conflict-detection)) | its coordinator can then stack commands |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | the generated code passes over all other events, and its coordinator refuses to send other messages |
@@ -42,7 +42,7 @@ message PlayerTablePolicy {
 ```
 
 The other fixed words are `Takes` for an aggregate, `Emits` for a command or fact, `Refuses` for a command, and `Keeps` for
-a state and `CommutesWith` for an event. A component's declaration stands in a file of its own, in the same package, since
+an aggregate's state and `CommutesWith` for an event. A component's declaration stands in a file of its own, in the same package, since
 files may not import each other in a circle.
 
 An event says neither who records it nor who follows it, so a reaction is added without touching the aggregate. Everything
@@ -62,8 +62,7 @@ A message nested more than about 100 deep, which only one of a type that contain
 read back. Such an event is stored, and its stream then takes no command; angzarr does not check it. So write a tree flat, as
 a list whose entries name their parent.
 
-A projector that declares a state answers that state. One that declares none may answer messages to publish instead, so
-nobody has to declare what it publishes. An ingester is not designed yet.
+A projector may answer messages to publish, and nobody has to declare what it publishes. An ingester is not designed yet.
 
 An [upcaster](../../prior-art.md#upcasting) is not declared: only its code knows which old types it takes, and it says so itself when asked. Its author
 registers a function for each old type with the client library, and that function's shape gives exactly one message,
@@ -160,7 +159,7 @@ error that says so, and never an empty list, which means that nothing was record
 from the value and its subject's id together, and the id has a type of its own. So logic or a caller that names no
 subject does not build, or, in a language not checked before it runs, is refused by the coordinator.
 
-**The marks go into the description** *(planned)*, for every message that the component takes, records, sends or has kept for it: by
+**The marks go into the description** *(planned)*, for every message that the component takes, records, sends or keeps as its state: by
 the field's number, and for a field inside another message by the path of numbers down to it `[proposed]`. From these
 the coordinator finds a marked field that was filled in directly, also when the logic was written without the generator
 but hands over the generated description. A message inside a field that may hold any type is not covered, since nothing

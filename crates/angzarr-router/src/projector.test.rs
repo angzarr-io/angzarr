@@ -2,7 +2,7 @@
 //! dispatch (engine.go ProjectorDispatch.Dispatch + features/projector.go):
 //! one instance folds every declared page (C-0086), undeclared aggregates fold
 //! nothing but still finish (C-0032), unhandled event types are skipped
-//! (C-0031). The answer is the projection payload alone (decision 14.78).
+//! (C-0031). The answer is what the finisher publishes, and no state (ruling 562).
 
 use angzarr_proto::time::{Timestamp, WireTime};
 use std::sync::{Arc, Mutex};
@@ -47,7 +47,6 @@ fn run(aggregate: &str, pages: Vec<pb::EventPage>) -> pb::EventBook {
 fn project(events: pb::EventBook) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
         events: Some(events),
-        state: None,
     }
 }
 
@@ -56,7 +55,7 @@ fn book(aggregate: &str, pages: Vec<pb::EventPage>) -> cpb::ProjectRequest {
     project(run(aggregate, pages))
 }
 
-/// A projection payload carrying `count`, as the counting finishers answer.
+/// A published payload carrying `count`, as the counting finishers answer.
 fn counted(count: usize) -> Any {
     Any {
         type_url: type_url("test.Count"),
@@ -66,7 +65,9 @@ fn counted(count: usize) -> Any {
 
 /// The count a counting finisher answered.
 fn count(answer: &cpb::ProjectResponse) -> u64 {
-    let payload = answer.state.as_ref().expect("an entry");
+    let [payload] = &answer.publish[..] else {
+        panic!("one payload published: {answer:?}");
+    };
     String::from_utf8(payload.value.to_vec())
         .unwrap()
         .parse()
@@ -83,7 +84,7 @@ fn counting_projector(aggregates: Option<&[&str]>) -> ProjectorDispatch<Folded> 
     if let Some(ds) = aggregates {
         d = d.for_aggregates(ds.iter().copied());
     }
-    d.finish(|p, _events| Ok(counted(p.entries.len())))
+    d.finish(|p, _events| Ok(vec![counted(p.entries.len())]))
 }
 
 fn cover_pages(aggregate: &str, n: usize) -> Vec<pb::EventPage> {
@@ -143,7 +144,7 @@ fn a_meta_event_page_is_skipped() {
 #[test]
 fn undeclared_aggregate_folds_nothing_but_finishes() {
     // for_aggregates("order") with a run in "inventory": no page folds
-    // (C-0032), but Finish still runs and answers its projection.
+    // (C-0032), but Finish still runs.
     let proj = counting_projector(Some(&["order"]))
         .dispatch(&book("inventory", cover_pages("inventory", 3)))
         .expect("dispatch");
@@ -199,25 +200,19 @@ fn a_run_with_no_cover_is_read_with_an_empty_cover() {
     assert_eq!(count(&proj), 0, "no run");
 }
 
-// Decision 14.78: without a finisher there is no payload to answer; the
-// answer says only that the run is done.
+// Without a finisher nothing is published: the answer says only that the run
+// is done.
 #[test]
-fn no_finish_answers_no_entry() {
+fn no_finish_publishes_nothing() {
     let proj = ProjectorDispatch::new("write-model", Folded::default)
         .on_event(&cover_full_name(), fold_cover)
         .dispatch(&book("order", cover_pages("order", 3)))
         .expect("dispatch");
-    assert_eq!(
-        proj,
-        cpb::ProjectResponse {
-            state: None,
-            publish: Vec::new()
-        }
-    );
+    assert_eq!(proj, cpb::ProjectResponse::default());
 }
 
 #[test]
-fn finish_answers_its_payload_seeing_the_run() {
+fn finish_publishes_seeing_the_run() {
     let proj = ProjectorDispatch::new("write-model", Folded::default)
         .on_event(&cover_full_name(), fold_cover)
         .finish(|p, events| {
@@ -225,11 +220,11 @@ fn finish_answers_its_payload_seeing_the_run() {
                 events.cover.as_ref().map(|c| c.aggregate.as_str()),
                 Some("order")
             );
-            Ok(cover_any(&p.entries.join(",")))
+            Ok(vec![cover_any(&p.entries.join(","))])
         })
         .dispatch(&book("order", cover_pages("order", 2)))
         .expect("dispatch");
-    assert_eq!(proj.state, Some(cover_any("order,order")));
+    assert_eq!(proj.publish, [cover_any("order,order")]);
 }
 
 #[test]

@@ -222,18 +222,6 @@ message LedgerView {
     Posted posted = 1;
     Audited audited = 2;
   }
-  message Keeps {
-    LedgerViewEntry entry = 1;
-  }
-}
-
-message LedgerViewEntry {
-  int64 seen = 1;
-  map<string, LedgerViewRow> rows = 2;
-}
-
-message LedgerViewRow {
-  int64 posted = 1;
 }
 
 // A second projector of the ledger, which an application may write by hand

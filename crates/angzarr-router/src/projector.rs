@@ -3,10 +3,10 @@
 //! `ProjectorService.Project` (decision 14.78): one projection instance
 //! per delivery folds every declared event page of one stream's run in
 //! order (the instance is reused across pages — spec C-0086), then an
-//! optional Finish packs it into the answer's entry
-//! (`ProjectResponse.state`): the coordinator marks the run only on
-//! this affirmative answer (decision 14.97). Without a Finish the answer
-//! carries none. Unlike the aggregate there is no prior-state
+//! optional Finish answers what the projector publishes
+//! (`ProjectResponse.publish`), nothing without one: the coordinator marks
+//! the run only on this affirmative answer (decision 14.97). The instance ends
+//! with the call: a projector's read model is its own. Unlike the aggregate there is no prior-state
 //! rebuild, no snapshot, and no refusal path: an event with no registered
 //! handler is skipped with a warn; a run whose cover carries an undeclared
 //! aggregate never folds, though Finish still runs. There is no wildcard
@@ -39,10 +39,9 @@ pub use crate::PageContext;
 pub type EventFn<P> =
     Box<dyn for<'a> Fn(&mut P, &Any, &PageContext<'a>) -> Result<(), HandlerError> + Send + Sync>;
 
-/// Packs the folded projection instance into the answer's entry. When
-/// absent, the answer carries none.
+/// What the projector publishes of the run it folded; nothing when absent.
 pub type FinishFn<P> =
-    Box<dyn Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError> + Send + Sync>;
+    Box<dyn Fn(&mut P, &pb::EventBook) -> Result<Vec<Any>, HandlerError> + Send + Sync>;
 
 /// The dispatch table for one projector component.
 pub struct ProjectorDispatch<P> {
@@ -99,14 +98,11 @@ impl<P> ProjectorDispatch<P> {
         self
     }
 
-    /// Registers the finisher that packs the folded instance into the
-    /// answer's entry. Without it the answer carries none.
+    /// Registers the finisher, answering what the projector publishes of the
+    /// run it folded.
     pub fn finish(
         mut self,
-        thunk: impl Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError>
-            + Send
-            + Sync
-            + 'static,
+        thunk: impl Fn(&mut P, &pb::EventBook) -> Result<Vec<Any>, HandlerError> + Send + Sync + 'static,
     ) -> Self {
         self.finish = Some(Box::new(thunk));
         self
@@ -123,8 +119,8 @@ impl<P> ProjectorDispatch<P> {
     }
 
     /// `ProjectorService.Project`: folds every page of the request's run
-    /// into one projection instance, then runs the finisher, answering its
-    /// payload (none without one). An undeclared aggregate folds nothing but
+    /// into one projection instance, then runs the finisher, answering what
+    /// it publishes (nothing without one). An undeclared aggregate folds nothing but
     /// still finishes; an event type with no thunk is skipped, but for the
     /// stream's delete and its end, which fail UNIMPLEMENTED. It guards no envelope
     /// (decision 14.42) but a named edition: a request with no
@@ -183,14 +179,11 @@ impl<P> ProjectorDispatch<P> {
             }
         }
 
-        let state = match self.finish.as_ref() {
-            Some(finish) => Some(call_handler(|| finish(&mut projection, events))?),
-            None => None,
+        let publish = match self.finish.as_ref() {
+            Some(finish) => call_handler(|| finish(&mut projection, events))?,
+            None => Vec::new(),
         };
-        Ok(cpb::ProjectResponse {
-            state,
-            ..cpb::ProjectResponse::default()
-        })
+        Ok(cpb::ProjectResponse { publish })
     }
 }
 

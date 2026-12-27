@@ -151,8 +151,7 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
             "ProjectResponse",
         ),
         ("UpcasterService.Upcast", "UpcastRequest", "UpcastResponse"),
-        // Decisions 14.173 and 14.181: a reactor's verdicts and effects,
-        // each answer with the state it keeps.
+        // Decision 14.173: a reactor's verdicts and effects.
         (
             "ReactorService.Verdict",
             "VerdictRequest",

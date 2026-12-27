@@ -523,7 +523,6 @@ impl Def {
                     .map(|effect| full_name(&effect.output_aggregate, &effect.output))
                     .collect(),
                 idempotent: self.idempotent,
-                state: None,
                 shared_facts: Vec::new(),
             })),
         }
@@ -660,10 +659,7 @@ impl ReactorService for Instance {
                     seen.records.push(key.clone());
                 }
             }
-            Ok(cpb::ReactorResponse {
-                state: None,
-                outputs,
-            })
+            Ok(cpb::ReactorResponse { outputs })
         })
     }
 
@@ -756,7 +752,6 @@ fn verdict(verdict: cpb::ReactorVerdict) -> cpb::VerdictResponse {
     cpb::VerdictResponse {
         verdict: verdict.into(),
         outputs: Vec::new(),
-        state: None,
     }
 }
 
@@ -765,7 +760,6 @@ fn skip(outputs: Vec<cpb::Output>) -> Result<cpb::VerdictResponse, CodedError> {
     Ok(cpb::VerdictResponse {
         verdict: cpb::ReactorVerdict::Skip.into(),
         outputs,
-        state: None,
     })
 }
 

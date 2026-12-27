@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::{tombstone, EventStore as _};
 use angzarr_embedded::angzarr_router::page_event;
+use angzarr_embedded::testing::mark;
 use angzarr_embedded::v1::{event_page, EventMeta, EventPage, Sequence};
-use angzarr_embedded::{Any, Input, SnapshotPolicy};
+use angzarr_embedded::{Any, Input, Letter, SnapshotPolicy};
 use std::num::NonZeroU64;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -22,7 +23,7 @@ use crate::tests::hosted::{until, Beside, UnderWay};
 use crate::tests::moved_store::{exported, moved, noted};
 use crate::tests::policy::{bare, internal, locked};
 use crate::tests::processes::{Reader, Reading};
-use crate::tests::projecting::{inline_named, run_inline, Broken};
+use crate::tests::projecting::{inline_named, run_inline, Broken, Pace};
 use crate::tests::world::{sref, Coordinator};
 
 /// The projector of these scenarios.
@@ -38,6 +39,10 @@ pub(crate) struct Kept {
     sent: Option<Input>,
     /// A call that business logic hangs on, and where it hangs.
     deciding: Option<(UnderWay, Arc<Hold>)>,
+    /// Where the projector hangs on an event.
+    handling: Option<Arc<Hold>>,
+    /// The dead letters before a delete that a crash cut off.
+    letters: Vec<Letter>,
     /// The client's read, begun, and who reads.
     reading: Option<(Reader, Reading)>,
     /// What a client's read gave.
@@ -146,6 +151,75 @@ fn decided(w: &mut Coordinator) {
     let answer = w.hosted().running().block_on("the call", call);
     assert!(answer.expect("the call ends").is_ok());
     w.settled();
+}
+
+/// The App's projector handling the event at sequence 3 of the order.
+async fn is_handling(w: &mut Coordinator) {
+    sends(w);
+    let order = w.order();
+    w.write(&order, &["OrderPlaced", "ItemAdded", "ItemAdded"]);
+    run_inline(w, SUMMARY, "order");
+    w.started().caught_up(SUMMARY);
+    let hold = Arc::<Hold>::default();
+    let projector = inline_named(w, SUMMARY).expect("the projector");
+    projector.paced(None, Pace::Blocks(Arc::clone(&hold)));
+    w.hosted().settles = false;
+    w.record(&order, "OrderNoted", None).await;
+    hold.blocks(1);
+    w.apps.kept.handling = Some(hold);
+}
+
+/// Another process saves that the projector has handled the order up to `next`,
+/// and then the projector answers.
+fn handled_elsewhere(w: &mut Coordinator, next: u64) {
+    let order = w.order();
+    let marked = (w.hosted()).outside(|store| mark(store, SUMMARY, sref(&order), next));
+    marked.expect("saved");
+    let hold = w.apps.kept.handling.take().expect("a projector at work");
+    hold.let_go();
+    w.hosted().settles = true;
+    w.settled();
+    let projector = inline_named(w, SUMMARY).expect("the projector");
+    locked(&projector.handed).clear();
+}
+
+/// The order holds events, a snapshot, and a dead letter of the projector for the
+/// last of them.
+async fn holds_each(w: &mut Coordinator, order: &str) {
+    sends(w);
+    w.speak_of(order);
+    let order = w.order();
+    w.write(&order, &["OrderPlaced", "ItemAdded", "ItemAdded"]);
+    let (state, version) = {
+        let order = w.aggregate("order");
+        (order.state_type.clone(), order.rules_version.clone())
+    };
+    w.snapshot(&order, 1, &format!("/{state}"), &version);
+    let fails = Broken::Fails(internal("LEDGER_BROKEN"));
+    let projector = run_inline(w, SUMMARY, "order");
+    *locked(&projector.broken) = Some(("OrderNoted".to_string(), fails));
+    w.record(&order, "OrderNoted", None).await;
+    w.apps.kept.letters = w.letters();
+    assert_eq!(w.apps.kept.letters.len(), 1);
+}
+
+/// The order's delete, cut off with all but its last removal made, and the next
+/// process.
+fn crashes_deleting(w: &mut Coordinator) {
+    let order = w.order();
+    let head = w.pages(&order).len() as u64;
+    w.hosted().fails_midway("AFTER DELETE ON dead_letters");
+    let (_, request) = w.next_sample();
+    let running = w.started();
+    let purged = running.app.purge(&order, head, &request);
+    let purged = running.block_on("the delete", purged);
+    assert!(purged.is_err(), "it was cut off");
+    w.hosted().settles = false;
+    w.hosted().crash();
+    w.hosted().fails_no_more();
+    let projector = inline_named(w, SUMMARY).expect("the projector");
+    locked(&projector.handed).clear();
+    w.started();
 }
 
 /// Events of the order at sequences 0 to `last`, and a client's read of them that
@@ -362,6 +436,17 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r#"^two processes of one application share a store, SQLite, and in the first the projector "OrderSummary" is handling the event at sequence 3 of order "order-1"$"#,
+        |w, _| Box::pin(async move { is_handling(w).await }),
+    ),
+    when(
+        r#"^the second saves that "OrderSummary" has handled that event, and the first then answers$"#,
+        |w, _| {
+            handled_elsewhere(w, 4);
+            done()
+        },
+    ),
     when(
         r#"^the second records a fourth event on order "([\w-]+)", and the first then answers$"#,
         |w, c| {
@@ -372,11 +457,30 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(r"^nothing of that answer is saved or sent$", |w, _| {
-        // What was decided on three events would be the fourth.
         let pages = w.pages(&w.order());
+        if inline_named(w, SUMMARY).is_some() {
+            // The projector's: its position is the other's, and no letter says
+            // that it failed.
+            assert_eq!(w.position(SUMMARY, &w.order()), pages.len() as u64);
+            assert_eq!(w.letters(), []);
+            return done();
+        }
+        // What was decided on three events would be the fourth.
         assert_eq!(types(&pages)[3..], ["OrderNoted", "ItemAdded"]);
         done()
     }),
+    then(
+        r#"^"(\w+)" is handed the event at sequence (\d+) as the next one$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.order();
+                w.record(&order, "ItemAdded", None).await;
+                assert_eq!(w.pages(&order).len(), c.arg::<usize>(1) + 1);
+                let next = (order, "ItemAdded".to_string());
+                assert_eq!(handed_to(w, c.text(0)), [next]);
+            })
+        },
+    ),
     then(
         r"^the command is decided again, on all (\d+) events$",
         |w, c| {
@@ -386,6 +490,41 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 .map(|one| one.history().map(|book| book.pages.len()));
             assert_eq!(on.collect::<Vec<_>>(), [Some(3), Some(c.arg(0))]);
             done()
+        },
+    ),
+    // C-1811
+    given(
+        r#"^order "([\w-]+)" holds events and a snapshot, and the store holds a dead letter for it$"#,
+        |w, c| Box::pin(async move { holds_each(w, c.text(0)).await }),
+    ),
+    when(
+        r#"^the application crashes while the delete of order "[\w-]+" is being saved, and starts again$"#,
+        |w, _| {
+            crashes_deleting(w);
+            done()
+        },
+    ),
+    then(
+        r"^the events, the snapshot and the dead letter are all there$",
+        |w, _| {
+            let order = w.order();
+            assert_eq!(sequences(&w.pages(&order)), [0, 1, 2, 3]);
+            assert!(w.stored_snapshot(&order).is_some());
+            assert_eq!(w.letters(), w.apps.kept.letters);
+            done()
+        },
+    ),
+    then(
+        r#"^no handler is told of a delete, and order "([\w-]+)" takes the next command$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(0));
+                w.record(&order, "ItemAdded", None).await;
+                assert_eq!(w.answer().delivery(), Some("APPLIED"));
+                let handed = handed_to(w, SUMMARY);
+                let told = handed.iter().any(|(_, event)| event == "StreamDeleted");
+                assert!(!told, "{handed:?}");
+            })
         },
     ),
     // C-1804

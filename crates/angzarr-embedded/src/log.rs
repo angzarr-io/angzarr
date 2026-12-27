@@ -60,12 +60,11 @@
 //!   unreachable until a description passes.
 //!
 //! - a store write refused for contention: another write moved the
-//!   stream's length ([`StoreError::Conflict`]), the reader's position
-//!   ([`StoreError::PositionMoved`]) or the reactor's state
-//!   ([`StoreError::ReactorStateMoved`]) between the step's read and its
+//!   stream's length ([`StoreError::Conflict`]) or the reader's position
+//!   ([`StoreError::PositionMoved`]) between the step's read and its
 //!   write, as when two processes run the same component on one store.
 //!   Logged under [`CONTENTION`] at each refusal, naming the component that
-//!   lost, the stream, the sequence it expected (of a state, the version),
+//!   lost, the stream, the sequence it expected,
 //!   the one the store holds, the refusal's code and what became of the
 //!   step (`covered`: another
 //!   instance did it and this one's result is discarded; `rerun`: run again
@@ -254,8 +253,7 @@ pub const SIDECAR: &str = "sidecar";
 /// The field naming an aggregate.
 pub const AGGREGATE: &str = "aggregate";
 /// The field naming what the store held where a refused write expected
-/// [`EXPECTED`]: the stream's length, the reader's position, or the
-/// version of the reactor's state.
+/// [`EXPECTED`]: the stream's length or the reader's position.
 pub const ACTUAL: &str = "actual";
 /// The field naming what became of a step whose write was refused
 /// (`covered`, `rerun` or `given_up`), of an event
@@ -783,8 +781,8 @@ pub(crate) fn snapshot_unread(stream: &Cover, why: &dyn Diagnostic) {
     );
 }
 
-/// `component`'s write `refused` for contention (a [`StoreError::Conflict`],
-/// a [`StoreError::PositionMoved`] or a [`StoreError::ReactorStateMoved`],
+/// `component`'s write `refused` for contention (a [`StoreError::Conflict`]
+/// or a [`StoreError::PositionMoved`],
 /// or a cascade that is one first; any other refusal logs nothing), its step
 /// come to `lost`: at error when given up, at warn otherwise.
 pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
@@ -795,12 +793,6 @@ pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
             actual,
         }
         | StoreError::PositionMoved {
-            stream,
-            expected,
-            actual,
-            ..
-        }
-        | StoreError::ReactorStateMoved {
             stream,
             expected,
             actual,

@@ -8,7 +8,7 @@ use angzarr_ports::SignedDuration;
 use sqlx::sqlite::SqlitePool;
 
 use angzarr_ports::contract::{append, main_stream, page, put_snapshot, snapshot};
-use angzarr_ports::{EventStore, Recovery, StoreError, Write};
+use angzarr_ports::{Recovery, StoreError};
 
 use super::{
     in_memory, to_read, to_write, Journal, Settings, BUSY_TIMEOUT, CONNECTIONS, READERS,
@@ -148,43 +148,27 @@ async fn the_hosts_options_cannot_turn_secure_delete_off() {
     }
 }
 
-/// Why: a snapshot and a reactor's state are replaced at almost every step,
-/// in every build, and hold what the events said. What a replacement drops
+/// Why: a snapshot is replaced at almost every step, in every build, and holds
+/// what the events said. What a replacement drops
 /// is a delete as a purge's is: left in the file, it is out of reach of any
 /// purge after it, which finds only the row that is there. Closed, the
 /// store has no log, so the file alone tells. Each marker ends a row longer
 /// than a page: in an overflow page, which the shorter row after it frees.
 #[tokio::test]
-async fn a_replaced_snapshot_and_reactors_state_are_not_in_the_closed_file() {
-    const OLD: [&str; 2] = ["replaced-snapshot-bytes", "replaced-state-bytes"];
+async fn a_replaced_snapshot_is_not_in_the_closed_file() {
+    const OLD: &str = "replaced-snapshot-bytes";
     let path = database();
     let store = open(&path).await.unwrap();
     let s = main_stream("tasks", 1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let long = "x".repeat(10_000);
-    let replaced = [(&*long, OLD), ("", ["new-snapshot", "new-state"])];
-    for (expected, (before, [kept, state])) in (0..).zip(replaced) {
-        let rules = |marker: &str| format!("{before}{marker}");
-        put_snapshot(&store, s, &snapshot(0, &rules(kept)))
-            .await
-            .unwrap();
-        let landed = [kept, state];
-        let state = snapshot(0, &rules(state));
-        let step = Write {
-            reactor_state: Some(angzarr_ports::StateWrite {
-                stream: s,
-                expected,
-                state: &state,
-            }),
-            ..Write::by("mailer")
-        };
-        store.write(step).await.unwrap();
-        let written = landed.map(|marker| holding(&path, marker).len());
-        assert!(!written.contains(&0), "written: {written:?}");
+    for (before, marker) in [(&*long, OLD), ("", "new-snapshot")] {
+        let rules = format!("{before}{marker}");
+        put_snapshot(&store, s, &snapshot(0, &rules)).await.unwrap();
+        assert!(!holding(&path, marker).is_empty(), "written: {marker}");
     }
     store.close().await.unwrap();
-    let nowhere: [Vec<String>; 2] = Default::default();
-    assert_eq!(OLD.map(|marker| holding(&path, marker)), nowhere);
+    assert_eq!(holding(&path, OLD), Vec::<String>::new());
 }
 
 /// Why: WAL is the store's default because a reader then waits on no

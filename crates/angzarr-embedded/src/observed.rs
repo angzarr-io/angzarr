@@ -23,8 +23,8 @@
 //! an operator's repair) mends them.
 //!
 //! **What clears UNWRITABLE** (decision 14.200) is a write that reached the
-//! medium, and nothing else. Not a race lost (a conflict, a position or a
-//! reactor's state moved, an entry no longer pending): the store refuses
+//! medium, and nothing else. Not a race lost (a conflict, a position
+//! moved, an entry no longer pending): the store refuses
 //! it on what it read, before it writes a byte. Nor a write that may have
 //! changed nothing (an append of no page, a clear of no entry, a feed's
 //! cursor kept again), which a store answers well on a full disk. So that
@@ -213,8 +213,7 @@ fn contended(error: &StoreError) -> bool {
 fn work(write: &Write<'_>) -> Landed {
     let changes = write.events.is_some_and(|events| !events.pages.is_empty())
         || write.marks.iter().any(|mark| mark.next != mark.expected)
-        || write.failure.is_some()
-        || write.reactor_state.is_some();
+        || write.failure.is_some();
     match changes {
         true => Landed::Work,
         false => Landed::Nothing,
@@ -298,13 +297,6 @@ impl<S: EventStore> EventStore for Observed<S> {
 impl<S: SnapshotStore> SnapshotStore for Observed<S> {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.answered(self.store.read_snapshot(stream).await)
-    }
-
-    async fn read_reactor_state(
-        &self,
-        key: PositionKey<'_>,
-    ) -> Result<angzarr_ports::ReactorState, StoreError> {
-        self.answered(self.store.read_reactor_state(key).await)
     }
 }
 

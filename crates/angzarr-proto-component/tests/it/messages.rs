@@ -6,7 +6,7 @@
 
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventBook,
-    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Snapshot, Uuid,
+    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Uuid,
 };
 use angzarr_proto_component::v1::{
     handle_response, output, upcast_request, upcasted, Accepted, HandleRefusalResponse,
@@ -172,9 +172,9 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
 
 /// Decisions 14.140 and 14.151: HandleRefusal is handed core's
 /// RefusedCommand, the trigger, the command and its refusal, and answers its
-/// compensation, one fact, with the state a reactor keeps.
+/// compensation, one fact, and nothing that anybody keeps (ruling 561).
 #[test]
-fn handle_refusal_takes_a_refusal_and_answers_a_compensation_and_state() {
+fn handle_refusal_takes_a_refusal_and_answers_a_compensation() {
     let refused = RefusedCommand {
         trigger: Some(events()),
         command: Some(command()),
@@ -184,32 +184,24 @@ fn handle_refusal_takes_a_refusal_and_answers_a_compensation_and_state() {
     assert_eq!(tags(&refused), [ld(1), ld(2), ld(3)]);
     let answer = HandleRefusalResponse {
         compensation: Some(any("/player.v1.MoveRefused")),
-        state: Some(any("/player.v1.Kept")),
     };
     round_trip(&answer);
-    assert_eq!(tags(&answer), [ld(1), ld(2)]);
+    assert_eq!(tags(&answer), [ld(1)]);
 }
 
-/// A projector is handed its entry with the event, and answers a new one, or
-/// what it publishes.
+/// Ruling 562: a projector is handed the event alone and answers what it
+/// publishes; neither message carries its state.
 #[test]
-fn project_takes_an_event_and_its_entry_and_answers_an_entry_or_what_it_publishes() {
+fn project_takes_an_event_and_answers_what_it_publishes() {
     let request = ProjectRequest {
         events: Some(events()),
-        state: Some(Snapshot::default()),
     };
     round_trip(&request);
-    assert_eq!(tags(&request), [ld(1), ld(2)]);
-    let kept = ProjectResponse {
-        state: Some(any("/ledger.v1.WalletLedger")),
-        ..ProjectResponse::default()
-    };
-    assert_eq!(tags(&kept), [ld(1)]);
+    assert_eq!(tags(&request), [ld(1)]);
     let published = ProjectResponse {
         publish: vec![any("/io.cloudevents.v1.CloudEvent")],
-        ..ProjectResponse::default()
     };
-    assert_eq!(tags(&published), [ld(2)]);
+    assert_eq!(tags(&published), [ld(1)]);
 }
 
 /// Decisions 14.96 and 14.97: a stream's pages are answered by

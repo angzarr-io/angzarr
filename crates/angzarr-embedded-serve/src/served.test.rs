@@ -166,7 +166,6 @@ pub(crate) fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: aggregates.iter().map(|a| a.to_string()).collect(),
-            state: None,
         })),
     }
 }

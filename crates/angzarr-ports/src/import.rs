@@ -22,14 +22,13 @@ pub struct PlannedStream {
 }
 
 /// What an import lands, checked: each stream's pages; each stream's
-/// snapshot; each handler's position on a stream, above 0; each reactor's
-/// state on a stream; each dead letter; each suspension, in its order; and their counts.
+/// snapshot; each handler's position on a stream, above 0; each dead
+/// letter; each suspension, in its order; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ImportPlan {
     pub streams: Vec<PlannedStream>,
     pub snapshots: Vec<(Cover, Snapshot)>,
     pub positions: Vec<(Cover, String, u64)>,
-    pub reactor_states: Vec<(Cover, String, Snapshot)>,
     pub dead_letters: Vec<Letter>,
     pub suspensions: Vec<Suspended>,
     pub imported: Imported,
@@ -48,12 +47,12 @@ impl ImportPlan {
 /// - pages run on by one from 0 or from the stream's latest
 ///   tombstone; below that tombstone a purge leaves only earlier
 ///   tombstones, at rising sequences ([`StoreError::Discontinuous`] otherwise);
-/// - a position or a reactor's state is its handler's record and only
+/// - a position is its handler's record and only
 ///   refers to a stream, which another store may hold: it is held to none
 ///   of the pages;
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
-/// - a stream has one snapshot, a handler one position on it, a reactor
-///   one state, a handler one dead letter on it, an id one dead letter, a suspension one
+/// - a stream has one snapshot, a handler one position and one dead letter on it, an id one dead
+///   letter, a suspension one
 ///   row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
 ///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]).
@@ -62,7 +61,6 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         mut pages,
         snapshots,
         mut positions,
-        reactor_states,
         letters,
         suspensions,
         ids: _,
@@ -76,14 +74,12 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     let mut streams: BTreeSet<&Key> = pages.keys().collect();
     streams.extend(snapshots.keys());
     streams.extend(positions.keys().map(|(k, _)| k));
-    streams.extend(reactor_states.keys().map(|(k, _)| k));
     streams.extend(letters.keys().map(|(k, _)| k));
     let imported = Imported {
         streams: streams.len() as u64,
         pages: pages.values().map(|run| run.len() as u64).sum(),
         snapshots: snapshots.len() as u64,
         positions: positions.len() as u64,
-        reactor_states: reactor_states.len() as u64,
         dead_letters: letters.len() as u64,
         suspensions: suspensions.len() as u64,
     };
@@ -100,9 +96,6 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         positions: (positions.into_iter())
             .map(|((k, handler), next)| (cover(&k), handler, next))
             .collect(),
-        reactor_states: (reactor_states.into_iter())
-            .map(|((k, reactor), state)| (cover(&k), reactor, state))
-            .collect(),
         dead_letters: letters.into_values().collect(),
         suspensions: (suspensions.into_iter())
             .map(|(suspension, since)| Suspended { suspension, since })
@@ -116,7 +109,6 @@ struct Gathered {
     pages: BTreeMap<Key, Vec<EventPage>>,
     snapshots: BTreeMap<Key, Snapshot>,
     positions: BTreeMap<(Key, String), u64>,
-    reactor_states: BTreeMap<(Key, String), Snapshot>,
     letters: BTreeMap<(Key, String), Letter>,
     suspensions: BTreeMap<Suspension, Timestamp>,
     ids: BTreeSet<LetterId>,
@@ -124,13 +116,12 @@ struct Gathered {
 
 impl Gathered {
     /// `rows` gathered, refused [`StoreError::ImportDuplicateRow`] at the
-    /// second row of a snapshot, position, reactor's state or dead letter.
+    /// second row of a snapshot, position or dead letter.
     fn of(rows: &[ImportRow]) -> Result<Gathered, StoreError> {
         let mut gathered = Gathered {
             pages: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             positions: BTreeMap::new(),
-            reactor_states: BTreeMap::new(),
             letters: BTreeMap::new(),
             suspensions: BTreeMap::new(),
             ids: BTreeSet::new(),
@@ -173,16 +164,6 @@ impl Gathered {
                 let place = (key(StreamRef::try_from(stream)?), handler.clone());
                 if self.positions.insert(place, *next).is_some() {
                     return twice(stream, "position", handler);
-                }
-            }
-            ImportRow::ReactorState {
-                stream,
-                reactor,
-                state,
-            } => {
-                let place = (key(StreamRef::try_from(stream)?), reactor.clone());
-                if self.reactor_states.insert(place, state.clone()).is_some() {
-                    return twice(stream, "reactor-state", reactor);
                 }
             }
             ImportRow::DeadLetter(letter) => {

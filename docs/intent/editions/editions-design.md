@@ -46,8 +46,7 @@ calls that, by the same contract. If none was, nobody is called, and angzarr sho
 events. The application can then send the answer into the edition itself, as the reactor would have. What an answer
 means in the business is the application's to say.
 
-**Read models.** What angzarr keeps for a projector, it keeps for each edition. A projector with its own storage gets
-a stand-in with another storage, filled when somebody asks for it `[proposed]`.
+**Read models.** A projector gets a stand-in with another storage, filled when somebody asks for it `[proposed]`.
 
 **The end.** An edition can be deleted for good, in every build, since a trial is not a record of what happened.
 angzarr offers no "accept": the application sends the commands it wants to the real history, where they are decided

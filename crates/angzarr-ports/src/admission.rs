@@ -3,8 +3,7 @@
 //!
 //! 1. its events run on from their stream's head;
 //! 2. each mark replaces the position it expects;
-//! 3. its reactor's state replaces the version it expects;
-//! 4. the event it failed on is where its owner stands, its marks made, and
+//! 3. the event it failed on is where its owner stands, its marks made, and
 //!    no purge has deleted it.
 //!
 //! These are the owner's records and only refer to a stream, which another
@@ -18,7 +17,7 @@
 //! which costs less than a fact fetched for nothing.
 //!
 //! Two stages, because a store lands the first's rows before the second
-//! moves a position: [`lands`] (1), then [`Landing::moves`] (2 to 4),
+//! moves a position: [`lands`] (1), then [`Landing::moves`] (2 and 3),
 //! which only an admitted [`Landing`] has. A store may fetch a fact by
 //! doing what it asks about (moving the position), as
 //! long as a refusal undoes it.
@@ -26,7 +25,7 @@
 use angzarr_proto::v1::{EventPage, Sequence};
 
 use crate::error::StoreError;
-use crate::store::{Append, FailedEvent, Mark, StateWrite, Write};
+use crate::store::{Append, FailedEvent, Mark, Write};
 use crate::stream::StreamRef;
 use crate::tombstone;
 
@@ -39,9 +38,6 @@ pub enum Need<'a> {
     /// Where the owner is on this mark's stream, the marks before it in the
     /// write made: next in [`Facts::positions`].
     Position(&'a Mark<'a>),
-    /// The version of the owner's state on this one's stream, 0 while none
-    /// is kept: [`Facts::state_version`].
-    StateVersion(StateWrite<'a>),
     /// Where the owner is on this one's stream once the write's marks are
     /// made: [`Facts::standing`].
     Standing(FailedEvent<'a>),
@@ -55,7 +51,6 @@ pub enum Need<'a> {
 pub struct Facts {
     pub length: Option<u64>,
     pub positions: Vec<u64>,
-    pub state_version: Option<u64>,
     pub standing: Option<u64>,
     pub purged: Option<u64>,
 }
@@ -96,7 +91,7 @@ impl<'a> Landing<'a> {
         (self.write.events).map(|events| events.expected + events.pages.len() as u64)
     }
 
-    /// Judge the write's marks, its reactor's state and its failure: all
+    /// Judge the write's marks and its failure: all
     /// that is left to admit.
     pub fn moves(&self, facts: &Facts) -> Result<(), Halt<'a>> {
         let owner = self.write.owner;
@@ -105,15 +100,6 @@ impl<'a> Landing<'a> {
             if actual != mark.expected {
                 let (stream, expected) = (mark.stream, mark.expected);
                 return Err(StoreError::position_moved(owner, stream, expected, actual).into());
-            }
-        }
-        if let Some(kept) = self.write.reactor_state {
-            let actual = known(facts.state_version, Need::StateVersion(kept))?;
-            if actual != kept.expected {
-                let (stream, expected) = (kept.stream, kept.expected);
-                return Err(
-                    StoreError::reactor_state_moved(owner, stream, expected, actual).into(),
-                );
             }
         }
         match self.write.failure {

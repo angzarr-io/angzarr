@@ -1,5 +1,5 @@
-//! A stream's delete: its events, its snapshot and what its handlers kept for
-//! it go in one write, and only the mark stays
+//! A stream's delete: its events, its snapshot and the dead letters of its
+//! events go in one write, and only the mark stays
 //! ([`tombstone`](angzarr_ports::tombstone)), which its handlers are handed as
 //! any event. The mark's meta says what the delete was asked by.
 //!

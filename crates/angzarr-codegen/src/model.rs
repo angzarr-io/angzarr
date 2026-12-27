@@ -134,9 +134,9 @@ pub(crate) struct Component {
     /// The message its declaration is on, whose package holds its commands
     /// and refusals.
     pub marker: MessageDescriptor,
-    /// What its Keeps names: the message an aggregate's events fold into and
-    /// that it is snapshotted as (decision 14.170), or a projector's
-    /// entry; of any package. `None` for one that declares none.
+    /// What an aggregate's Keeps names: the message its events fold into and
+    /// that it is snapshotted as (decision 14.170), of any package. `None` for
+    /// one that declares none, and for every other kind.
     pub state: Option<MessageDescriptor>,
     pub kind: ComponentKind,
     /// What the generated names stand on: its interface (the domain layer's
@@ -425,7 +425,7 @@ pub(crate) fn build_markup(
         let events = (c.events.iter())
             .filter(|e| aggregate || e.package_name() == own || !emitted(e))
             .cloned();
-        (c.state.iter().filter(|_| aggregate).cloned())
+        (c.state.iter().cloned())
             .chain(
                 (c.inputs.iter().filter(|input| c.at_home(input)))
                     .flat_map(|i| std::iter::once(&i.message).chain(&i.refuses))
@@ -572,7 +572,6 @@ fn packages(
         }
         hold(&mut packages, reach);
         if let Some(state) = (component.state.as_ref())
-            .filter(|_| component.kind == ComponentKind::Aggregate)
             .filter(|state| state.package_name() != component.marker.package_name())
         {
             let states = &mut (packages.entry(state.package_name().to_string()))

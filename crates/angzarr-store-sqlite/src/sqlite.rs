@@ -36,10 +36,10 @@ use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
     EventStore, Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported,
-    Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReactorState,
-    ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration, Slice, SnapshotStore,
-    StateWrite, StoreError, StoredInstant, StreamRef, Suspended, Suspension, TimeLimit, Timestamp,
-    Touched, Uuid, Watch, WireStamp, Write, Written,
+    Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReadStore,
+    ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration, Slice, SnapshotStore, StoreError,
+    StoredInstant, StreamRef, Suspended, Suspension, TimeLimit, Timestamp, Touched, Uuid, Watch,
+    WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use sea_query_sqlx::SqlxBinder;
@@ -54,7 +54,6 @@ use crate::error::{
     Damage, Driven, SqlError,
 };
 use crate::returns::{HandOver, Taken};
-use crate::schema::{ReactorStates, Snapshots};
 use crate::statements::StoredKey;
 use crate::{rows, statements, Dialect, Integrity};
 
@@ -506,8 +505,7 @@ impl SqliteStore {
     }
 
     /// Every snapshot removed: snapshots are a cache, so the next load of each
-    /// stream replays it whole and a later write stores a fresh one. No
-    /// reactor's state is: it is a record, not a cache. How many were
+    /// stream replays it whole and a later write stores a fresh one. How many were
     /// removed.
     pub async fn purge_snapshots(&self) -> Result<u64, StoreError> {
         self.conn
@@ -515,7 +513,7 @@ impl SqliteStore {
             .await
     }
 
-    /// Re-encode every page, snapshot and reactor's state an older wire
+    /// Re-encode every page and snapshot an older wire
     /// package wrote as the current one, in one transaction, and raise the stamp's `oldest` to
     /// the current version. Reading never needs it: an old row is decoded as
     /// its own version; it is for the day a decoder is retired.
@@ -901,32 +899,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         &mut self,
         stream: StreamRef<'_>,
     ) -> Result<Option<Snapshot>, StoreError> {
-        let key = statements::snapshot_key(stream);
-        let rows = self.rows(statements::snapshot_of::<Snapshots>(key)).await?;
+        let rows = self.rows(statements::snapshot_of(stream)).await?;
         let kept = rows.first().map(|row| stored_snapshot(stream, row));
         kept.transpose()
-    }
-
-    async fn read_reactor_state(
-        &mut self,
-        key: PositionKey<'_>,
-    ) -> Result<ReactorState, StoreError> {
-        let of = statements::reactor_key(key);
-        let rows = self.rows(statements::reactor_state(of)).await?;
-        let Some(row) = rows.first() else {
-            return Ok(ReactorState::default());
-        };
-        Ok(ReactorState {
-            version: state_version(key.stream, row)?,
-            state: Some(stored_snapshot(key.stream, row)?),
-        })
-    }
-
-    /// The version `key`'s state is at, 0 while none is kept.
-    async fn reactor_state_version(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
-        let of = statements::reactor_key(key);
-        let rows = self.rows(statements::reactor_state(of)).await?;
-        (rows.first()).map_or(Ok(0), |row| state_version(key.stream, row))
     }
 
     /// The fact of `owner`'s write the admission rule needs next, added to
@@ -943,13 +918,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 facts.length = Some(self.head(stream).await?.next_sequence);
             }
             Need::Position(mark) => facts.positions.push(self.put_position(owner, mark).await?),
-            Need::StateVersion(kept) => {
-                let of = PositionKey {
-                    handler: owner,
-                    stream: kept.stream,
-                };
-                facts.state_version = Some(self.reactor_state_version(of).await?);
-            }
             Need::Standing(failed) => {
                 let of = PositionKey {
                     handler: owner,
@@ -1000,8 +968,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn land(&mut self, append: Append<'_>) -> Result<(), StoreError> {
         self.insert(append.stream, append.pages).await?;
         if let Some(snapshot) = append.snapshot {
-            let key = statements::snapshot_key(append.stream);
-            self.execute(statements::upsert_snapshot::<Snapshots>(key, snapshot)?)
+            self.execute(statements::upsert_snapshot(append.stream, snapshot)?)
                 .await?;
         }
         if !append.pages.is_empty() {
@@ -1019,11 +986,10 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(last.map(EventPage::plain_sequence))
     }
 
-    /// The write's positions moved, its reactor's state on a stream and the
-    /// event its owner failed on, all admitted ([`Landing::moves`]): a
-    /// position moved has taken the owner's dead letter there with it (migration
-    /// 0023's triggers), one forgotten takes its state too, and the state and
-    /// the failure the write carries land after. Whether the failure suspended
+    /// The write's positions moved and the event its owner failed on, all
+    /// admitted ([`Landing::moves`]): a position moved has taken the owner's dead
+    /// letter there with it (migration 0023's triggers), and the failure the
+    /// write carries lands after. Whether the failure suspended
     /// the owner.
     async fn put_marks(
         &mut self,
@@ -1037,22 +1003,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 Err(Halt::Needs(need)) => self.learn(write.owner, need, facts).await?,
                 Err(Halt::Refused(refused)) => return Err(refused),
             }
-        }
-        for mark in write.marks.iter().filter(|mark| mark.forgets()) {
-            let forgotten = PositionKey {
-                handler: write.owner,
-                stream: mark.stream,
-            };
-            self.execute(statements::delete_reactor_state(forgotten))
-                .await?;
-        }
-        if let Some(StateWrite { stream, state, .. }) = write.reactor_state {
-            let key = statements::reactor_key(PositionKey {
-                handler: write.owner,
-                stream,
-            });
-            self.execute(statements::upsert_snapshot::<ReactorStates>(key, state)?)
-                .await?;
         }
         match &write.failure {
             Some(failed) => self.put_failure(write.owner, failed).await,
@@ -1177,7 +1127,7 @@ impl EventStore for SqliteStore {
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted and its snapshot replaced, the
-    /// positions and the reactor's state upserted, and the event its owner
+    /// positions upserted, and the event its owner
     /// failed on kept as its dead letter, the owner suspended if it is one too
     /// many. Nothing is held open
     /// after it returns; a failure lands nothing.
@@ -1277,10 +1227,6 @@ impl SnapshotStore for SqliteStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.conn.exec().await?.read_snapshot(stream).await
     }
-
-    async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
-        self.conn.exec().await?.read_reactor_state(key).await
-    }
 }
 
 impl PositionStore for SqliteStore {
@@ -1339,12 +1285,7 @@ impl angzarr_ports::Purge for SqliteStore {
                     ))
                     .await?
                 };
-                ex.execute(statements::delete_snapshots_of::<Snapshots>(stream))
-                    .await?;
-                // Every reactor's state on it goes: it is made of its events
-                // (spec 14.181).
-                ex.execute(statements::delete_snapshots_of::<ReactorStates>(stream))
-                    .await?;
+                ex.execute(statements::delete_snapshot_of(stream)).await?;
                 // The positions on it stay: they are its drivers' record of what
                 // their handlers processed, which a purge never touches (14.68).
                 // The dead letters on it go: each holds one of its events whole.
@@ -1696,7 +1637,7 @@ fn letter_row(row: &SqliteRow) -> Result<rows::LetterRow, Cause> {
     })
 }
 
-/// The snapshot in a `(snapshot, wire, ..)` row on `stream`, decoded as the
+/// The snapshot in a `(snapshot, wire)` row on `stream`, decoded as the
 /// wire version that wrote it; unreadable, naming the column, where one holds
 /// no value that the store writes.
 fn stored_snapshot(stream: StreamRef<'_>, row: &SqliteRow) -> Result<Snapshot, StoreError> {
@@ -1705,24 +1646,16 @@ fn stored_snapshot(stream: StreamRef<'_>, row: &SqliteRow) -> Result<Snapshot, S
     rows::snapshot(&stream.to_cover(), wire, &bytes)
 }
 
-/// The version in a `(state, wire, version)` row on `stream`; unreadable as
-/// [`stored_snapshot`] is.
-fn state_version(stream: StreamRef<'_>, row: &SqliteRow) -> Result<u64, StoreError> {
-    let version: Result<i64, Cause> = column(row, 2);
-    let version = version.map_err(|cause| StoreError::unreadable(stream, 0, cause))?;
-    Ok(version.unsigned_abs())
-}
-
 /// The snapshot bytes of a row of `statements::export_snapshots`, on
 /// `stream`, as the current version writes them.
 fn exported_snapshot(stream: &Cover, row: &SqliteRow) -> Result<Vec<u8>, StoreError> {
-    let stored: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-    let wire: i64 = row.try_get(5).map_err(unavailable)?;
+    let stored: Vec<u8> = row.try_get(3).map_err(unavailable)?;
+    let wire: i64 = row.try_get(4).map_err(unavailable)?;
     rows::current_snapshot(stream, wire, stored)
 }
 
 /// Each stream's export rows, gathered table by table: a stream's pages
-/// first, then its snapshot, its positions, its reactors' states and its
+/// first, then its snapshot, its positions and its
 /// dead letters, as the tables are read in that order.
 #[derive(Default)]
 struct Gathered(BTreeMap<StoredKey, Vec<ExportRow>>);
@@ -1752,7 +1685,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// Land a checked import plan into this transaction: refused
     /// [`StoreError::ImportTargetNotEmpty`] if the store holds a row; its
     /// streams' pages under migration 0011's bulk-load mark, each stream
-    /// touched once; then its snapshots, positions, reactors' states, dead
+    /// touched once; then its snapshots, positions, dead
     /// letters and suspensions.
     async fn land_import(&mut self, plan: &ImportPlan) -> Result<(), StoreError> {
         if !self.rows(statements::holds_any_row()).await?.is_empty() {
@@ -1770,16 +1703,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         }
         self.execute(statements::bulk_load_end()).await?;
         for (stream, snapshot) in &plan.snapshots {
-            let key = statements::snapshot_key(StreamRef::try_from(stream)?);
-            self.execute(statements::upsert_snapshot::<Snapshots>(key, snapshot)?)
-                .await?;
-        }
-        for (stream, reactor, state) in &plan.reactor_states {
-            let key = statements::reactor_key(PositionKey {
-                handler: reactor,
-                stream: StreamRef::try_from(stream)?,
-            });
-            self.execute(statements::upsert_snapshot::<ReactorStates>(key, state)?)
+            let stream = StreamRef::try_from(stream)?;
+            self.execute(statements::upsert_snapshot(stream, snapshot)?)
                 .await?;
         }
         for (stream, handler, next) in &plan.positions {
@@ -1834,7 +1759,7 @@ impl Export for SqliteStore {
     /// writer), so on a store opened by
     /// [`to_read`](crate::connect::to_read) too; gathered by
     /// stream in the key's order, then the suspensions in their order. Pages,
-    /// snapshots, reactors' states and dead letters are given as their columns hold them.
+    /// snapshots and dead letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
         self.conn
             .moment(async |moment| {
@@ -1850,9 +1775,7 @@ impl Export for SqliteStore {
                         sequence: sequence.unsigned_abs(),
                     })
                 })?;
-                let snapshots = moment
-                    .rows(statements::export_snapshots::<Snapshots>())
-                    .await?;
+                let snapshots = moment.rows(statements::export_snapshots()).await?;
                 gathered.add(snapshots, |stream, row| {
                     let stored = exported_snapshot(&stream, row)?;
                     Ok(ExportRow::Snapshot { stream, stored })
@@ -1863,16 +1786,6 @@ impl Export for SqliteStore {
                         stream,
                         handler: row.try_get(3).map_err(unavailable)?,
                         next: stored_position(row, 4)?,
-                    })
-                })?;
-                let states = moment
-                    .rows(statements::export_snapshots::<ReactorStates>())
-                    .await?;
-                gathered.add(states, |stream, row| {
-                    Ok(ExportRow::ReactorState {
-                        reactor: row.try_get(3).map_err(unavailable)?,
-                        stored: exported_snapshot(&stream, row)?,
-                        stream,
                     })
                 })?;
                 let letters = moment.rows(statements::export_dead_letters()).await?;

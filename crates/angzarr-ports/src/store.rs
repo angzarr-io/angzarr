@@ -8,8 +8,8 @@
 //! **There is no unit of work** (the owner's ruling: there is
 //! no cross-stream unit, and a step-scoped one is "just write").
 //! A handling step makes ONE atomic [`EventStore::write`]: optionally one
-//! stream's events at an expected length, with the step's positions,
-//! its reactor's state and the event it failed on, landing together or
+//! stream's events at an expected length, with the step's positions
+//! and the event it failed on, landing together or
 //! not at all. No transaction is held open; a race is caught by the expected length ([`StoreError::Conflict`]).
 //! A step's dedup lookups ([`EventStore::find_command`]) come before its
 //! write; its snapshot, when one is due, is in it ([`Append::snapshot`]).
@@ -47,9 +47,7 @@ use crate::time::{Timestamp, WireTime};
 /// **Conditional marks.** Each [`Mark`] states the position it expects to
 /// replace; a stored position that differs refuses the whole write
 /// [`StoreError::PositionMoved`], so a stale or duplicate instance of a
-/// component never moves a position it did not read. A reactor's state
-/// states the version it replaces the same way ([`StateWrite`],
-/// [`StoreError::ReactorStateMoved`]).
+/// component never moves a position it did not read.
 ///
 /// **Judged by one rule.** A write wrong in two ways is refused for the
 /// same one by every store: [`crate::admission`] says in what order.
@@ -70,51 +68,6 @@ pub struct Write<'a> {
     /// letters (no [`DeadLetterStore`]) lands the rest of the write and drops
     /// it: the writer has it already.
     pub failure: Option<FailedEvent<'a>>,
-    /// The owner's state (a reactor's) on a stream it reacts to, as the
-    /// step leaves it: it replaces the one kept for the owner on that
-    /// stream ([`SnapshotStore::read_reactor_state`]), landing with the
-    /// rest of the step or not at all. The step need not mark the stream: a
-    /// refusal's answer marks none, and clears its entry instead (spec
-    /// 14.181). It is not the stream's own snapshot, and, as a mark, only
-    /// refers to the stream, which need not be one this store holds. `None`
-    /// leaves the one kept as it is.
-    pub reactor_state: Option<StateWrite<'a>>,
-}
-
-/// A write's owner's state (a reactor's) replaced: on `stream`, from the
-/// version its owner read ([`ReactorState::version`]; 0 when none is
-/// kept) to `state`. Landed only if the stored version is still
-/// `expected` ([`StoreError::ReactorStateMoved`] otherwise): a refusal's
-/// answer moves no position, so nothing else tells two live copies apart
-/// that both read one state. Judged as the write finds the store, before a
-/// [`Mark`] of the same write forgets the state, and after its marks: a
-/// step another copy did whole is refused for its position.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct StateWrite<'a> {
-    pub stream: StreamRef<'a>,
-    pub expected: u64,
-    pub state: &'a Snapshot,
-}
-
-/// A reactor's state on a stream, as a store reads it.
-#[derive(Clone, PartialEq, Debug, Default)]
-pub struct ReactorState {
-    /// How many times it was written since none was kept: 0 while none is,
-    /// 1 at its first write, then one more at each. A removal (a purge of
-    /// the stream, the position there forgotten) deletes the state and its
-    /// version with it, so the next written is at 1 again; an imported one
-    /// is at 1.
-    ///
-    /// **Accepted risk.** A writer that read the state before a removal is
-    /// refused while none is kept, and while the new one's version is not
-    /// the one it read. Once the new count reaches that number the late
-    /// write lands, and replaces the new state unnoticed. It takes a writer
-    /// slower than the removal and every write since; refusing it would
-    /// take a row kept for each state removed, and a removal leaves nothing
-    /// behind.
-    pub version: u64,
-    /// The state; `None` while none is kept.
-    pub state: Option<Snapshot>,
 }
 
 /// A write's owner failed on the event at `position` of `stream`, where it
@@ -173,10 +126,7 @@ pub struct Append<'a> {
 /// One of a write's owner's positions moved: on `stream`, from `expected`
 /// (the position as the owner read it; 0 when none was written) to `next`.
 /// Landed only if the stored position is still `expected`
-/// ([`StoreError::PositionMoved`] otherwise). `next` 0 forgets it, and with
-/// it the owner's state on the stream ([`Write::reactor_state`]), which is
-/// of what it did below that position; one the same write carries lands
-/// after.
+/// ([`StoreError::PositionMoved`] otherwise). `next` 0 forgets it.
 ///
 /// A mark that moves the position takes the owner's dead letter on the stream
 /// with it ([`Letter`]), in the same write: the dead letter is there exactly as
@@ -189,13 +139,6 @@ pub struct Mark<'a> {
 }
 
 impl Mark<'_> {
-    /// Whether it forgets the position, and with it the owner's state on
-    /// the stream: it puts the owner back at the start. One that leaves it at
-    /// 0, where it was, forgets nothing.
-    pub fn forgets(&self) -> bool {
-        self.next == 0 && self.expected > 0
-    }
-
     /// Whether it moves the position, forward or back.
     pub fn moves(&self) -> bool {
         self.next != self.expected
@@ -210,7 +153,6 @@ impl<'a> Write<'a> {
             events: None,
             marks: &[],
             failure: None,
-            reactor_state: None,
         }
     }
 
@@ -265,18 +207,16 @@ pub struct Written {
 /// differing in any part are two streams, each reading its own events, and
 /// one with none reads empty.
 ///
-/// A handler's position, its dead letter and a reactor's state
-/// are its own records and only refer to a stream, which another store may
-/// hold: none is refused for the events this store has.
+/// A handler's position and its dead letter are its own records and only refer
+/// to a stream, which another store may hold: neither is refused for the events
+/// this store has.
 pub trait EventStore: MaybeSend + MaybeSync {
     /// Land `write` at once, or none of it. Refused, writing nothing: its
     /// stream not at `expected` ([`StoreError::Conflict`]); pages whose
     /// sequences do not run on from `expected`
     /// ([`StoreError::Discontinuous`]); a mark whose stored position is not
     /// the one it expects, or a failure at another place than the owner's
-    /// ([`StoreError::PositionMoved`]); a reactor's
-    /// state whose stored version is not the one it expects
-    /// ([`StoreError::ReactorStateMoved`]); more than the store takes at once
+    /// ([`StoreError::PositionMoved`]); more than the store takes at once
     /// ([`StoreError::TooLarge`]). An empty page
     /// list checks `expected` and writes no event; a snapshot it carries
     /// lands ([`Append::snapshot`]).
@@ -435,9 +375,7 @@ impl<T: EventStore + ?Sized> EventRead for T {
     }
 }
 
-/// What is kept in snapshot form: the newest snapshot per stream, and each
-/// reactor's state per stream it reacts to, two kinds that never meet. The
-/// snapshot is whatever was written last. Whether it
+/// The newest snapshot per stream: whatever was written last. Whether it
 /// may be used is the caller's to judge. Written only in the [`Write`] of
 /// the events it is taken after ([`Append::snapshot`]).
 pub trait SnapshotStore: MaybeSend + MaybeSync {
@@ -445,15 +383,6 @@ pub trait SnapshotStore: MaybeSend + MaybeSync {
         &self,
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend;
-
-    /// The state a reactor (`key.handler`) last wrote on the source stream
-    /// `key.stream` ([`Write::reactor_state`]), with the version its next
-    /// write expects: one per reactor and stream,
-    /// and, as a position, never another edition's.
-    fn read_reactor_state(
-        &self,
-        key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<crate::ReactorState, StoreError>> + MaybeSend;
 }
 
 /// Where each handler is on each stream: the next sequence it has yet to
@@ -501,9 +430,8 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// deletes history is not compiled in. Build with the `purge` feature to
 /// purge; what follows is a purge where it is enabled.
 ///
-/// Delete a stream's events, its snapshot, its command ids, the dead
-/// letters about it ([`DeadLetterStore`]) and every reactor's state on it
-/// ([`Write::reactor_state`]), and keep the stream: ONE
+/// Delete a stream's events, its snapshot, its command ids and the dead
+/// letters about it ([`DeadLetterStore`]), and keep the stream: ONE
 /// tombstone ([`crate::tombstone`]) is appended at its next sequence, so
 /// sequence numbers never restart; a coordinator refuses every later
 /// command and fact to the stream, while a store takes a write after it. A
@@ -529,11 +457,10 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// `expected`, its head as [`EventStore::read`] gives it (the same length a
 /// [`Write`]'s `expected` is checked against). Otherwise it is refused
 /// [`StoreError::Conflict`], `actual` the head it found, and NOTHING is
-/// removed: not its events, snapshot, command ids, dead letters or
-/// reactors' states. A conflict
+/// removed: not its events, snapshot, command ids or dead letters. A conflict
 /// is retried as a write's is: re-read, decide again.
 /// - An absent stream is at 0: a purge at 0 removes whatever it still
-///   holds (a snapshot, dead letters, reactors' states) and answers 0; a purge at more is a
+///   holds (a snapshot, dead letters) and answers 0; a purge at more is a
 ///   conflict (a racing purge got there first).
 /// - A head is a length and sequences never restart, so a stream purged
 ///   and written again can never pass the guard or a position for the
@@ -820,13 +747,6 @@ pub enum ExportRow {
         handler: String,
         next: u64,
     },
-    /// A reactor's state on the stream ([`Write::reactor_state`]): an
-    /// encoded `Snapshot`.
-    ReactorState {
-        stream: Cover,
-        reactor: String,
-        stored: Vec<u8>,
-    },
     /// A dead letter, and its event as stored: an encoded `EventPage`.
     DeadLetter {
         letter: Box<Letter>,
@@ -846,10 +766,9 @@ pub enum ExportRow {
 ///
 /// **The order.** One stream at a time, in [`StreamRef`]'s order (by
 /// aggregate, then main first, then each edition by name, then root), every
-/// stream holding any row: events, a snapshot, a position above 0, a
-/// reactor's state or a dead letter. Within a stream: its pages by
-/// sequence, then its snapshot, then the positions on it by handler, then
-/// the reactors' states on it by reactor, then the dead letters on it by handler. Then the suspensions in
+/// stream holding any row: events, a snapshot, a position above 0 or a
+/// dead letter. Within a stream: its pages by
+/// sequence, then its snapshot, then the positions on it by handler, then the dead letters on it by handler. Then the suspensions in
 /// place, in their order ([`Suspension`](crate::Suspension)), from a store that keeps them
 /// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
@@ -882,12 +801,6 @@ pub enum ImportRow {
         handler: String,
         next: u64,
     },
-    /// A reactor's state on the stream, as it was.
-    ReactorState {
-        stream: Cover,
-        reactor: String,
-        state: Snapshot,
-    },
     /// A dead letter, under its own id: a dead letter kept after the import is
     /// given an id above every imported one.
     DeadLetter(Box<Letter>),
@@ -903,7 +816,6 @@ pub struct Imported {
     pub pages: u64,
     pub snapshots: u64,
     pub positions: u64,
-    pub reactor_states: u64,
     pub dead_letters: u64,
     pub suspensions: u64,
 }
@@ -914,7 +826,7 @@ pub struct Imported {
 /// move), never a repair path.
 ///
 /// - **Empty target only.** A store holding any event, snapshot, position,
-///   reactor's state, dead letter or suspension is refused
+///   dead letter or suspension is refused
 ///   [`StoreError::ImportTargetNotEmpty`], and nothing is written.
 /// - **Atomic.** All of it lands, or none: after any refusal the store is
 ///   still empty. Watchers see one commit, and each stream once.
@@ -927,7 +839,7 @@ pub struct Imported {
 ///   stream as stores keep it (dense from its start or its latest
 ///   tombstone, holes below that tombstone as purges leave them), whatever
 ///   order its rows come in. A second row of
-///   one snapshot, position, reactor's state or dead letter is a bad
+///   one snapshot, position or dead letter is a bad
 ///   file, refused
 ///   [`StoreError::ImportDuplicateRow`], as is a second dead letter of one id
 ///   or a second of one suspension; a snapshot at or past its stream's head,
@@ -1002,12 +914,6 @@ impl<T: SnapshotStore + ?Sized> SnapshotStore for Arc<T> {
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend {
         (**self).read_snapshot(stream)
-    }
-    fn read_reactor_state(
-        &self,
-        key: PositionKey<'_>,
-    ) -> impl Future<Output = Result<crate::ReactorState, StoreError>> + MaybeSend {
-        (**self).read_reactor_state(key)
     }
 }
 

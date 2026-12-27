@@ -105,7 +105,7 @@ What a handler failed on goes on the **DLQ**, short for [dead letter queue](prio
 
 **Nothing outside ever writes to a projector.** The outside world gives commands and facts to an aggregate. The aggregate records them as events, and the projector writes its read model from those events. There is no other way in.
 
-An **[upcaster](prior-art.md#upcasting)** is a helper, not a component. It is business logic that turns an old event, command, fact or kept entry into its current form, one for one, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
+An **[upcaster](prior-art.md#upcasting)** is a helper, not a component. It is business logic that turns an old event, command or fact into its current form, one for one, and a coordinator calls it when it meets one. It has no coordinator of its own and receives no messages.
 
 ### Components and coordinators
 
@@ -125,10 +125,8 @@ flowchart LR
   fulfilment -->|events| bus
   bus -->|"Fulfilment's events"| policy3[Policy]
   policy3 -->|"command or fact"| shipping[Aggregate: Shipping]
-  projector -.->|"either: angzarr keeps it"| kept[("Read model in angzarr's store")]
-  projector -.->|"or: the projector keeps it"| own[(Read model in its own database)]
-  kept -->|is read by| reader[Reader]
-  own -->|is read by| reader
+  projector -.->|writes| own[(Its read model)]
+  own -->|is read by| reader[Reader]
   reactor -->|"1. acts on"| ext[/External system/]
   ext -->|"2. says what came of it"| reactor
   reactor -->|"3. fact"| order
@@ -137,7 +135,7 @@ flowchart LR
 - **A policy** usually sends to other aggregates, but may send to any stream, the one whose event it answers included. What an aggregate does next belongs in the aggregate itself wherever it can decide it.
 - **An integration aggregate** joins several others. It is an ordinary aggregate, here Fulfilment: policies on Order and Payment give it facts, it records how far the whole has got, and a policy that follows it sends what comes next. Elsewhere this is often called a [process manager](prior-art.md#process-manager) or a [saga](prior-art.md#saga) ([Handlers](intent/handlers/handlers-design.md)).
 - **A reactor** acts on an external system and is told the result. It then reports that result as a fact, and an aggregate records it. The external system itself never sends anything to an aggregate here.
-- **A projector** is a handler like the other two, but it sends no messages. What comes out of it is a read model, and there are two places for one. angzarr can keep it: one entry for each stream, which a reader looks up by its cover. Or the projector keeps it in a database of its own, which can also list and search, and answers its readers itself. (A projector may also publish outside instead of keeping a read model.)
+- **A projector** is a handler like the other two, but it sends no messages. What comes out of it is a read model. The projector keeps it itself, in tables or files, and answers its own readers. (A projector may also publish outside instead of keeping a read model.)
 
 Every component, of any kind, has two halves. The **business logic** is the application's. Its **coordinator** is angzarr's: it loads and stores, delivers in order, retries, and has the final say on routing. The two talk only through the component's gRPC service:
 
@@ -194,23 +192,21 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 No start, connection, resume or read lists or replays the store, and no list of waiting work is saved. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: an event that a handler did not get, for instance because a crash cut it off, waits for its stream's next event or for a person.
 
 ### A reader reads what is there
-A reader never asks for a read model to be brought up to date. There are two kinds of read model, by who keeps it:
+A reader never asks for a read model to be brought up to date. The projector keeps it, in tables or files of its own that can list and search, and answers its own readers. angzarr keeping one record for each stream was the alternative; a stored message is hard to work with for whoever reads.
 
-- **Kept by the projector**, in files or a database of its own. It can list and search.
-- **Kept by angzarr**, for looking up one thing by its cover. A lookup that misses loads that one stream from the event store, and answers as if the data had always been there.
-
-A caller that must see its own write names the projector in its command, and is given the result with the answer. If the projector fails, its error comes instead, and the command stands.
+A caller that must see its own write names the projector in its command, and is answered once the projector is done. If the projector fails, its error comes instead, and the command stands.
 
 ### A caller may wait for any handler, within one stream
 A command, or the call that ends or deletes a stream, may name handlers of any kind to wait for. Each answers with what it made of the event, or with its error, which stops none of the others. A message to another stream is reported as the handler decided it; whether it was accepted may not be known yet. Waiting for the whole chain of reactions was the alternative; one slow aggregate far down it would fail every caller, and hide what had already been done.
 
-### A read model may be in memory, what a reactor knows is durable *(planned)*
-What a projector or a reactor knows of one stream is one entry, found by its cover, which angzarr keeps for it. A projector's entry may be kept in memory, or be durable, in the store. The platform chooses, and no business logic changes. In memory is the usual choice early on, and may stay the right one where streams are short, since a miss reads a whole stream. A projector that must list or search keeps its own storage instead.
+### What a reactor has to remember is a fact
+angzarr keeps no state for a reactor. One that has to remember something reports it as a fact, so that it is recorded with the aggregate. Its position in each stream, the last sequence it finished, is always saved. So a restart, a replay or a catch-up does not make it act again on what it had finished. Only an event that a crash cut off is given again, and then the reactor is first asked whether the act was already done.
 
-**A reactor never forgets.** An entry that it declares is always durable, since only its author knows whether it may be lost; one that needs none declares none. Its position in each stream, the last sequence it finished, is always saved. So a restart, a replay or a catch-up does not make it act again on what it had finished. Only an event that a crash cut off is given again, and then the reactor is first asked whether the act was already done.
+### What is meant is recorded first
+Where one act changes two things that no single transaction covers, angzarr relies on [write-ahead intent with reconciliation](prior-art.md#write-ahead-intent). The event is saved before anything is done because of it, and the handler's position is saved after. If a crash falls between them, the event is given again at its stream's next event, or when a person asks, and only what is missing is done: a target knows a repeated message by its id, a reactor is asked whether its act was done, and a refused command is not sent again once its compensation is recorded. Where one transaction covers both, or a repeat does no harm, nothing more is used. The cost: until that next event nothing shows that work is left, which matters most for alarms.
 
 ### A reactor is asked before it acts
-After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done ([observe before acting](prior-art.md#observe-then-act)). Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
+After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done ([intent and reconciliation](prior-art.md#write-ahead-intent)). Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
 
 ### A sensitive value never travels with its message *(planned)*
 The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference (a [claim check](prior-art.md#claim-check)). Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
@@ -222,7 +218,7 @@ The shred is recorded in a small aggregate that angzarr adds to an application w
 A person, or the aggregate itself, can end a stream. Its events stay and can be read; it takes no new command or fact, its sender is told why, and its handlers are told that it is over. Leaving this to each aggregate's own refusals was the alternative; angzarr and the handlers could then not tell that a stream is finished.
 
 ### A handler is known by its name
-angzarr keeps a handler's position in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a date the platform sets, when that stream next has an event, or when a person has it brought up to date (a **backfill**). That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name, is backfilled beside the old one, and readers are then moved over (a [blue-green](prior-art.md#blue-green) rebuild). Starting the old one again was the alternative; its model would be incomplete until the end.
+angzarr keeps a handler's position in each stream under its name. A new name is a new handler: it begins each stream at its first event, or at a date the platform sets, when that stream next has an event, or when a person has it brought up to date (a **backfill**). That is also how a read model is rebuilt after its projector was wrong: the corrected projector gets a new name, is backfilled beside the old one, and the application then points its readers to it (a [blue-green](prior-art.md#blue-green) rebuild). Starting the old one again was the alternative; its model would be incomplete until the end.
 
 ### What reacts belongs to one aggregate
 Each aggregate is a domain of its own. A policy and a reactor each follow the events of exactly one. What joins several is an **integration aggregate**: policies feed it facts, and a policy that follows it sends. Its decision is thus saved before anything is sent because of it. A policy and a reactor may send commands and facts to any aggregate. Letting any handler react to several was the alternative; it joins domains where nobody sees it.
@@ -275,7 +271,7 @@ Speed first of all: in most arrangements a good part of the time goes into encod
 
 ## Success Metrics
 
-- No start or connection, and no read of a saved read model, gets slower as the store grows.
+- No start or connection gets slower as the store grows.
 - Every moving part in the code traces to a rule, and every rule to these documents. One that does not is removed.
 - The code gets dramatically smaller.
 

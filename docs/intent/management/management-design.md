@@ -47,7 +47,6 @@ since it holds only components that made themselves known.
 | **Backfill** | a handler, and one stream or all | how each stream ended | Bus |
 | **Resume**; suspend *(planned)* | a handler, and one stream or all of one aggregate | that it is done | Bus |
 | **Forget a handler** *(planned)* | the handler's name | beforehand, what would go; then, that it is gone | this part |
-| **Move an alias** | the alias and the projector | which projector it stood for before | Handlers |
 | **End, or delete, a stream** | the stream, and an id for the request; handlers to wait for, if any; for a delete, the sequence expected | the coordinator's answer, and the handlers' | Aggregates |
 | **Shred** *(planned)* | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
 
@@ -70,7 +69,7 @@ aggregate, and a resume ends only the suspension it names.
 failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing can be replayed.
 A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, or at a backfill.
 
-**Forget a handler** *(planned)* removes all that is kept under the name of one that no longer exists: positions, entries, dead letters
+**Forget a handler** *(planned)* removes all that is kept under the name of one that no longer exists: positions, dead letters
 and suspensions. Until it is built, the dead letters of such a handler stay. Events are not touched. It is
 refused while the handler is part of the running application. Under the same name a handler would begin anew. Distributed, nobody has the store of such
 a handler open any more, so the supplied program does it, run once on that store.
@@ -105,7 +104,6 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 ## Relies on
 - **Bus**: *The DLQ*, tries, suspensions (`BUS-STUCK-001` to `-006`); waiting (`BUS-CALL-001`, `-002`); a lost connection (`BUS-RUN-003`).
 - **Aggregates**: ending and deleting a stream (`AGG-OVER-001`, `AGG-DELETE-001`).
-- **Handlers**: the alias (`HANDLER-NAME-001`).
 - **Store**: what a delete takes (`STORE-DELETE-001`).
 - **Sealing**: closed values, the shred, the two looks (`SEAL-VALUE-002`, `SEAL-SHRED-001`, `-006`, `SEAL-LOOK-001`).
 - **Platform and transports**: reading a stream, and the last sequence of each (`PLATFORM-READ-001`, `-002`).

@@ -157,18 +157,18 @@ fn increased_any() -> angzarr_router::angzarr_proto::Any {
 // The fixture: CounterProjector on the router core (read-side dispatch).
 // ---------------------------------------------------------------------------
 
-/// Build the CounterProjector dispatch table: over `aggregates` it folds each
-/// Increased event into a running count, the projection it answers.
-pub fn counter_projector(aggregates: &[&str]) -> ProjectorDispatch<u32> {
-    ProjectorDispatch::new("counter-projector", || 0)
+/// Build the CounterProjector dispatch table: over `aggregates` it publishes one
+/// Increased for each that it is given.
+pub fn counter_projector(
+    aggregates: &[&str],
+) -> ProjectorDispatch<Vec<angzarr_router::angzarr_proto::Any>> {
+    ProjectorDispatch::new("counter-projector", Vec::new)
         .for_aggregates(aggregates.iter().copied())
-        .on_event("test.counter.Increased", |count: &mut u32, _event, _ctx| {
-            *count += 1;
+        .on_event("test.counter.Increased", |given: &mut Vec<_>, event, _| {
+            given.push(event.clone());
             Ok(())
         })
-        .finish(|count: &mut u32, _events| {
-            Ok(any_of(&counter::CounterProjectorState { count: *count }))
-        })
+        .finish(|given, _events| Ok(std::mem::take(given)))
 }
 
 /// A run of `n` Increased events whose cover carries `aggregate` — the
@@ -185,7 +185,6 @@ pub fn delivery(aggregate: &str, n: u32) -> cpb::ProjectRequest {
                 .collect(),
             ..Default::default()
         }),
-        state: None,
     }
 }
 
@@ -443,7 +442,6 @@ pub fn tracked_book(label: &str, sequences: &[u64]) -> cpb::ProjectRequest {
             pages: sequences.iter().map(|s| increased_page(*s)).collect(),
             ..Default::default()
         }),
-        state: None,
     }
 }
 

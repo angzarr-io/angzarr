@@ -30,9 +30,9 @@ use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
-    Backfills, BulkLoad, DeadLetters, Events, KeepsSnapshots, Keyed, Positions, PragmaDataVersion,
-    PragmaIntegrityCheck, ReactorStates, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations,
-    StoreIdentity, WireStamp, RULES, TABLES,
+    Backfills, BulkLoad, DeadLetters, Events, Keyed, Positions, PragmaDataVersion,
+    PragmaIntegrityCheck, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations, StoreIdentity,
+    WireStamp, RULES, TABLES,
 };
 use crate::Dialect;
 
@@ -73,48 +73,6 @@ fn keyed<T: Keyed>((aggregate, edition, root): StoredKey) -> Condition {
         .add(Expr::col(domain_column).eq(aggregate))
         .add(Expr::col(edition_column).eq(edition))
         .add(Expr::col(root_column).eq(root))
-}
-
-/// Which of the rows of a table of snapshots ([`KeepsSnapshots`]): the
-/// stream, and the reactor whose it is (`""` where a stream has one row).
-pub(crate) type SnapshotKey = (StoredKey, String);
-
-/// `key`'s: a reactor's state's, or a position's.
-pub(crate) fn reactor_key(key: PositionKey<'_>) -> SnapshotKey {
-    (stream_key(key.stream), key.handler.to_string())
-}
-
-/// `stream`'s own snapshot's key.
-pub(crate) fn snapshot_key(stream: StreamRef<'_>) -> SnapshotKey {
-    (stream_key(stream), String::new())
-}
-
-/// Whether a row of `T` is the one at `key`.
-fn snapshot_at<T: KeepsSnapshots>((stream, reactor): SnapshotKey) -> Condition {
-    let of_stream = keyed::<T>(stream);
-    match T::REACTOR {
-        Some(column) => of_stream.add(Expr::col(column).eq(reactor)),
-        None => of_stream,
-    }
-}
-
-/// The columns a stored snapshot is read from: `(domain, edition, root,
-/// reactor, snapshot)`, by key; `reactor` is `''` where a stream has one row.
-fn snapshot_columns<T: KeepsSnapshots>() -> SelectStatement {
-    let mut select = Query::select();
-    select.columns(T::KEY);
-    match T::REACTOR {
-        Some(column) => select.column(column),
-        None => select.expr(literal("")),
-    };
-    select
-        .column(T::SNAPSHOT)
-        .from(T::TABLE)
-        .order_by_columns(ascending(T::KEY));
-    if let Some(column) = T::REACTOR {
-        select.order_by(column, Order::Asc);
-    }
-    select
 }
 
 /// `value` as a literal of the statement's own text, not a bound
@@ -370,10 +328,15 @@ pub(crate) fn export_pages() -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, reactor, snapshot, wire)`: every stored
-/// snapshot of `T`.
-pub(crate) fn export_snapshots<T: KeepsSnapshots>() -> SelectStatement {
-    snapshot_columns::<T>().column(T::WIRE).to_owned()
+/// Rows `(domain, edition, root, snapshot, wire)`: every stored snapshot, by
+/// stream.
+pub(crate) fn export_snapshots() -> SelectStatement {
+    Query::select()
+        .columns(Snapshots::KEY)
+        .columns([Snapshots::Snapshot, Snapshots::Wire])
+        .from(Snapshots::Table)
+        .order_by_columns(ascending(Snapshots::KEY))
+        .to_owned()
 }
 
 /// Rows `(domain, edition, root, handler, next)`: every position above 0, by
@@ -475,7 +438,7 @@ fn stored_id(id: LetterId) -> i64 {
 }
 
 /// One row if the store holds anything an import refuses to land over: an
-/// event, a snapshot, a position above 0, a reactor's state, a pending
+/// event, a snapshot, a position above 0, a pending
 /// dead letter or any runtime state.
 pub(crate) fn holds_any_row() -> SelectStatement {
     let one = || Query::select().expr(literal(1)).to_owned();
@@ -490,7 +453,6 @@ pub(crate) fn holds_any_row() -> SelectStatement {
                 .add(Expr::exists(one().from(Events::Table).to_owned()))
                 .add(Expr::exists(one().from(Snapshots::Table).to_owned()))
                 .add(Expr::exists(positions))
-                .add(Expr::exists(one().from(ReactorStates::Table).to_owned()))
                 .add(Expr::exists(one().from(DeadLetters::Table).to_owned()))
                 .add(Expr::exists(one().from(RuntimeState::Table).to_owned())),
         )
@@ -974,26 +936,22 @@ pub(crate) fn rewrite_page(
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, reactor, snapshot, wire)` of every
-/// snapshot of `T` another wire package than `wire` wrote.
-pub(crate) fn snapshots_not_of<T: KeepsSnapshots>(wire: i64) -> SelectStatement {
-    export_snapshots::<T>()
-        .cond_where(Expr::col(T::WIRE).ne(wire))
+/// Rows `(domain, edition, root, snapshot, wire)` of every snapshot another
+/// wire package than `wire` wrote.
+pub(crate) fn snapshots_not_of(wire: i64) -> SelectStatement {
+    export_snapshots()
+        .cond_where(Expr::col(Snapshots::Wire).ne(wire))
         .to_owned()
 }
 
-/// Rewrite the snapshot of `T` at `key` as `snapshot`, written by the wire
-/// package `wire`.
-pub(crate) fn rewrite_snapshot<T: KeepsSnapshots>(
-    key: SnapshotKey,
-    snapshot: Vec<u8>,
-    wire: i64,
-) -> UpdateStatement {
+/// Rewrite the snapshot at `key` as `snapshot`, written by the wire package
+/// `wire`.
+pub(crate) fn rewrite_snapshot(key: StoredKey, snapshot: Vec<u8>, wire: i64) -> UpdateStatement {
     Query::update()
-        .table(T::TABLE)
-        .value(T::SNAPSHOT, snapshot)
-        .value(T::WIRE, wire)
-        .cond_where(snapshot_at::<T>(key))
+        .table(Snapshots::Table)
+        .value(Snapshots::Snapshot, snapshot)
+        .value(Snapshots::Wire, wire)
+        .cond_where(keyed::<Snapshots>(key))
         .to_owned()
 }
 
@@ -1098,20 +1056,12 @@ pub(crate) fn insert_pages<D: Dialect>(
     Ok(insert)
 }
 
-/// Row `(snapshot, wire)`: the snapshot of `T` at `key`.
-pub(crate) fn snapshot_of<T: KeepsSnapshots>(key: SnapshotKey) -> SelectStatement {
+/// Row `(snapshot, wire)`: the snapshot of `stream`.
+pub(crate) fn snapshot_of(stream: StreamRef<'_>) -> SelectStatement {
     Query::select()
-        .column(T::SNAPSHOT)
-        .column(T::WIRE)
-        .from(T::TABLE)
-        .cond_where(snapshot_at::<T>(key))
-        .to_owned()
-}
-
-/// Row `(state, wire, version)`: the reactor's state at `key`.
-pub(crate) fn reactor_state(key: SnapshotKey) -> SelectStatement {
-    snapshot_of::<ReactorStates>(key)
-        .column(ReactorStates::Version)
+        .columns([Snapshots::Snapshot, Snapshots::Wire])
+        .from(Snapshots::Table)
+        .cond_where(keyed::<Snapshots>(stream_key(stream)))
         .to_owned()
 }
 
@@ -1153,58 +1103,49 @@ pub(crate) fn tombstone_candidates(stream: StreamRef<'_>) -> SelectStatement {
 }
 
 #[cfg(feature = "purge")]
-/// Delete every snapshot of `T` on `stream`: its own, or each reactor's.
-pub(crate) fn delete_snapshots_of<T: KeepsSnapshots>(stream: StreamRef<'_>) -> DeleteStatement {
+/// Delete the snapshot of `stream`.
+pub(crate) fn delete_snapshot_of(stream: StreamRef<'_>) -> DeleteStatement {
     Query::delete()
-        .from_table(T::TABLE)
-        .cond_where(keyed::<T>(stream_key(stream)))
+        .from_table(Snapshots::Table)
+        .cond_where(keyed::<Snapshots>(stream_key(stream)))
         .to_owned()
 }
 
-/// Delete the state the reactor `key` names keeps on the stream it names.
-pub(crate) fn delete_reactor_state(key: PositionKey<'_>) -> DeleteStatement {
-    Query::delete()
-        .from_table(ReactorStates::Table)
-        .cond_where(snapshot_at::<ReactorStates>(reactor_key(key)))
-        .to_owned()
-}
-
-/// Delete every stream's snapshot, and no reactor's state: a snapshot can
-/// be made again from its stream's events.
+/// Delete every stream's snapshot: each can be made again from its stream's
+/// events.
 pub(crate) fn delete_snapshots() -> DeleteStatement {
     Query::delete().from_table(Snapshots::Table).to_owned()
 }
 
-/// Keep `snapshot` in `T` at `key`, replacing the one before; where `T`
-/// counts a row's writes, at version 1, or one past the one replaced.
-pub(crate) fn upsert_snapshot<T: KeepsSnapshots>(
-    ((aggregate, edition, root), reactor): SnapshotKey,
+/// Keep `snapshot` as `stream`'s, replacing the one before.
+pub(crate) fn upsert_snapshot(
+    stream: StreamRef<'_>,
     snapshot: &Snapshot,
 ) -> Result<InsertStatement, StoreError> {
-    let mut key: Vec<T> = T::KEY.to_vec();
-    let mut values: Vec<SimpleExpr> = vec![aggregate.into(), edition.into(), root.into()];
-    if let Some(column) = T::REACTOR {
-        key.push(column);
-        values.push(reactor.into());
-    }
-    values.push(snapshot.encode_to_vec().into());
-    values.push(i64::from(WireVersion::CURRENT.0).into());
-    let mut columns = key.clone();
-    columns.extend([T::SNAPSHOT, T::WIRE]);
-    let mut replace = OnConflict::columns(key);
-    replace.update_columns([T::SNAPSHOT, T::WIRE]);
-    if let Some(column) = T::VERSION {
-        columns.push(column);
-        values.push(literal(1));
-        let stored = Expr::col((T::TABLE, column));
-        replace.value(column, stored.add(literal(1)));
-    }
+    let (aggregate, edition, root) = stream_key(stream);
+    let [domain_column, edition_column, root_column] = Snapshots::KEY;
     Ok(Query::insert()
-        .into_table(T::TABLE)
-        .columns(columns)
-        .values(values)
+        .into_table(Snapshots::Table)
+        .columns([
+            domain_column,
+            edition_column,
+            root_column,
+            Snapshots::Snapshot,
+            Snapshots::Wire,
+        ])
+        .values([
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            snapshot.encode_to_vec().into(),
+            i64::from(WireVersion::CURRENT.0).into(),
+        ])
         .map_err(unavailable)?
-        .on_conflict(replace)
+        .on_conflict(
+            OnConflict::columns(Snapshots::KEY)
+                .update_columns([Snapshots::Snapshot, Snapshots::Wire])
+                .to_owned(),
+        )
         .to_owned())
 }
 

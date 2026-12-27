@@ -10,14 +10,14 @@ use crate::counter;
 use crate::support;
 
 use angzarr_proto::v1::handler_result::Outcome;
-use angzarr_proto::v1::{CommandBook, DeliveryOutcome, Sequence};
+use angzarr_proto::v1::{CommandBook, DeliveryOutcome, HandlerAnswer, Sequence};
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{
     command_sync_result, AcceptedSync, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
 use counter::{
     bearing, command, command_of, commands, counted, cover, events, from_sequence, presenting,
-    serve, LIMIT_REACHED, OVERFLOW, PROJECTED, READER, WRITER,
+    serve, LIMIT_REACHED, OVERFLOW, READER, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -75,12 +75,8 @@ async fn handle_sync_answers_the_events_the_delivery_and_the_named_projections()
         .collect();
     assert_eq!(names, ["totals", "audit"], "one per handler, in order");
     for result in &answer.results {
-        let Some(Outcome::Answered(body)) = &result.outcome else {
-            panic!("what it answered: {result:?}");
-        };
-        let entry = body.state.as_ref().expect("its entry");
-        assert_eq!(entry.type_url, PROJECTED);
-        assert_eq!(entry.value, result.handler.as_bytes());
+        let done = Outcome::Answered(HandlerAnswer::default());
+        assert_eq!(result.outcome, Some(done), "it is done, and no more");
     }
 
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();

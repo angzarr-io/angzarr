@@ -242,7 +242,6 @@ impl PolicyDispatch {
         let refusal = req.refusal.as_ref().unwrap_or(&untyped);
         Ok(cpb::HandleRefusalResponse {
             compensation: call_handler(|| refused(command, refusal, &context))?,
-            state: None,
         })
     }
 }

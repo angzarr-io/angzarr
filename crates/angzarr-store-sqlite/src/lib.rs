@@ -67,16 +67,14 @@
 //! SQLite moved between pages, deleted or not, until a `VACUUM`; and a
 //! rollback journal the host has SQLite keep (`journal_mode` `PERSIST`).
 //!
-//! A handler's position and a reactor's state only refer to a stream, which
-//! another store may hold, and are held to no event of this one's.
+//! A handler's position only refers to a stream, which another store may hold,
+//! and is held to no event of this one's.
 //!
-//! Every page, snapshot and reactor's state row records the wire package that wrote it
+//! Every page and snapshot row records the wire package that wrote it
 //! (`wire`, decision 14.113) and the store a stamp of the oldest and newest
 //! ([`connect::wire_stamp_at`], [`SqliteStore::rewrite_to_current`]): a row is decoded as its own version
-//! and mapped to the current types, and every write is current (migrations
-//! 0009 and 0019, `stamp.rs`). A reactor's state is a row of its own table,
-//! `reactor_states`, never of `snapshots`: `SqliteStore::purge_snapshots`
-//! leaves it.
+//! and mapped to the current types, and every write is current (migration
+//! 0009, `stamp.rs`).
 //!
 //! The store's statements are built with sea-query from the schema's
 //! identifiers (`schema`, `statements`); the reads of a stream share one

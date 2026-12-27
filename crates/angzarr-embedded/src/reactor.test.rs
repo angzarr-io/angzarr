@@ -135,7 +135,6 @@ impl ReactorService for Booker {
                 self.seen.lock().unwrap().push(Seen::Booked(at, key));
             }
             Ok(cpb::ReactorResponse {
-                state: None,
                 outputs: self.outputs(&book),
             })
         })
@@ -221,7 +220,6 @@ fn verdict(verdict: cpb::ReactorVerdict, outputs: Vec<cpb::Output>) -> cpb::Verd
     cpb::VerdictResponse {
         verdict: verdict.into(),
         outputs,
-        state: None,
     }
 }
 
@@ -242,7 +240,6 @@ fn descriptor(name: &str, idempotent: bool) -> crate::v1::ComponentDescriptor {
                 input_aggregates: vec!["account".to_string()],
                 sends: vec![<ledger::Record as prost::Name>::full_name()],
                 idempotent,
-                state: None,
                 shared_facts: Vec::new(),
             },
         )),
@@ -858,32 +855,6 @@ fn handed(sequence: u64) -> cpb::ReactRequest {
     }
 }
 
-/// Why (review finding 6, piece K10): no reactor's state is kept yet. One that
-/// declares a state would be handed none with every event, and what it returns
-/// would be dropped without a word: it would decide wrongly each time. It is
-/// refused when it is registered.
-#[test]
-fn a_reactor_that_declares_a_state_is_refused() {
-    use coded_diagnostic::Diagnostic as _;
-    for idempotent in [false, true] {
-        let mut declared = descriptor(BOOKER, idempotent);
-        if let Some(crate::v1::component_descriptor::Kind::Reactor(reactor)) = &mut declared.kind {
-            reactor.state = Some(crate::v1::StateDescriptor {
-                type_name: "toy.ledger.v1.Recorded".to_string(),
-            });
-        }
-        let mut registry = registry();
-        let registered = match idempotent {
-            true => registry.idempotent_reactor(declared, Booker::delivering()),
-            false => registry.reactor(declared, Booker::delivering()),
-        };
-        let refused = registered.err().expect("it is refused");
-        assert_eq!(refused.code(), "angzarr-embedded-reactor-state-not-kept");
-        assert!(refused.to_string().contains(BOOKER), "{refused}");
-        assert_eq!(registry.kind_of(BOOKER), None, "not registered");
-    }
-}
-
 /// Why (Editions, "Built now"; ruling 417): a reactor acts on the outside, and
 /// would take a trial for the real thing. An event, and a command that came
 /// back, whose stream names an edition are refused with the router's reason
@@ -939,12 +910,7 @@ fn a_skip_on_a_refusal_brings_one_compensation_or_none() {
     let paid = || crate::toys::AccountFact::PaymentReceived(1).into_any();
     let fact = || angzarr_router::policy::fact(None, paid());
     let command = || angzarr_router::policy::command(account().root, paid());
-    let answered = |compensation| {
-        Ok(cpb::HandleRefusalResponse {
-            compensation,
-            state: None,
-        })
-    };
+    let answered = |compensation| Ok(cpb::HandleRefusalResponse { compensation });
     let invalid = || Err("ANGZARR_REASON_REACTOR_VERDICT_INVALID".to_string());
     for (outputs, expected) in [
         (vec![], answered(None)),
@@ -1047,7 +1013,6 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
     let trigger = cpb::ReactorTrigger {
         trigger: Some(book.clone()),
         key: Some(key.clone()),
-        state: None,
     };
     let command = crate::toys::command(account(), AccountCmd::Deposit(7).into_any());
     let refusal = cpb::ReactorRefusal {
@@ -1057,7 +1022,6 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
             trigger: Some(book),
         }),
         key: Some(key.clone()),
-        state: None,
     };
     for ctx in [
         ReactorContext::from(&trigger),

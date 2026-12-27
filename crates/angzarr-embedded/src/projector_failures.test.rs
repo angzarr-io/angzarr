@@ -83,7 +83,6 @@ impl crate::angzarr_router::cpb::ProjectorService for Fails {
                     )),
                     How::Publishes => Ok(cpb::ProjectResponse {
                         publish: vec![AccountEvent::Deposited(1).into_any()],
-                        ..Default::default()
                     }),
                 };
             }
@@ -297,7 +296,7 @@ fn a_projector_that_answers_unavailable_in_the_router_is_tried_as_set() {
 
 /// Why: a SIMPLE call has its named projector handle all the stream owes it,
 /// so a failed event is tried again there as with any next event: handled,
-/// its letter ends and the call has its projection. Guards a projector that
+/// its letter ends and the call has its answer. Guards a projector that
 /// was mended and is still kept from the call.
 #[test]
 fn a_simple_call_tries_its_named_projectors_failed_event_again() {

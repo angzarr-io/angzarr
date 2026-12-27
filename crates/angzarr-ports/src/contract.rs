@@ -120,8 +120,7 @@ use crate::store::Purge;
 use crate::store::{
     Append, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
     Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore, Processed,
-    ReactorState, ReadStore, ReadUnit, ReadUntilTime, StateWrite, Store, Watch, Why, Write,
-    Written,
+    ReadStore, ReadUnit, ReadUntilTime, Store, Watch, Why, Write, Written,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -321,75 +320,6 @@ pub async fn put_snapshot<S: EventStore>(
     let head = store.head(stream).await?.next_sequence;
     let written = append_with(store, stream, head, &[], snapshot).await;
     written.map(drop)
-}
-
-/// A reactor's step on `key`'s stream: its position moved to `next` from
-/// where it stands, with `state`, in one write.
-async fn put_state<S: Store>(
-    store: &S,
-    key: PositionKey<'_>,
-    next: u64,
-    state: &Snapshot,
-) -> Result<Written, StoreError> {
-    let marks = [mark(key, next_of(store, key).await?, next)];
-    let expected = version_of(store, key).await;
-    let write = Write {
-        reactor_state: Some(StateWrite {
-            stream: key.stream,
-            expected,
-            state,
-        }),
-        ..Write::marks(key.handler, &marks)
-    };
-    store.write(write).await
-}
-
-/// `key`'s reactor's state alone, its version apart.
-async fn state_of<S: Store>(
-    store: &S,
-    key: PositionKey<'_>,
-) -> Result<Option<Snapshot>, StoreError> {
-    Ok(store.read_reactor_state(key).await?.state)
-}
-
-/// The version `key`'s reactor's state is at.
-async fn version_of<S: Store>(store: &S, key: PositionKey<'_>) -> u64 {
-    store.read_reactor_state(key).await.unwrap().version
-}
-
-/// A refusal's answer of `key`'s reactor: `state` over the version it
-/// `read`, and no position moved.
-async fn answer<S: Store>(
-    store: &S,
-    key: PositionKey<'_>,
-    read: &ReactorState,
-    state: &Snapshot,
-) -> Result<Written, StoreError> {
-    let write = Write {
-        reactor_state: Some(StateWrite {
-            stream: key.stream,
-            expected: read.version,
-            state,
-        }),
-        ..Write::by(key.handler)
-    };
-    store.write(write).await
-}
-
-/// The refusal of a write of `key`'s reactor's state over the version it
-/// `read`, the store holding it as `now`.
-fn state_moved(
-    key: PositionKey<'_>,
-    read: &ReactorState,
-    now: &ReactorState,
-) -> Result<Written, StoreError> {
-    let (read, now) = (read.version, now.version);
-    Err(StoreError::reactor_state_moved(
-        key.handler,
-        key.stream,
-        read,
-        now,
-    ))
 }
 
 /// Where `key`'s handler is on its stream.
@@ -1053,372 +983,6 @@ pub async fn a_refused_write_leaves_the_earlier_snapshot<S: Store>(store: S) {
     assert_eq!(pages_read(&store, s).await, [page(0, 1)], "nothing landed");
 }
 
-// -------------------------------------------------- base: a reactor's state
-
-/// Why: a reactor's state is no snapshot of the stream it reacts to. One
-/// taken for the other hands an aggregate a reactor's state as its own, or
-/// a reactor an aggregate's.
-pub async fn a_reactors_state_and_its_source_streams_snapshot_never_meet<S: Store>(store: S) {
-    let s = main_stream("order", 1);
-    let k = key("order-mailer", s);
-    let (own, state) = (snapshot(0, "order"), snapshot(0, "mailer"));
-    put_state(&store, k, 1, &state).await.unwrap();
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(state.clone())),
-        "the state is kept"
-    );
-    assert_eq!(
-        store.read_snapshot(s).await,
-        Ok(None),
-        "and is no snapshot of its source"
-    );
-    append_with(&store, s, 0, &[page(0, 1)], &own)
-        .await
-        .unwrap();
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(state)),
-        "the stream's own snapshot leaves the state"
-    );
-    let next = snapshot(1, "mailer");
-    put_state(&store, k, 2, &next).await.unwrap();
-    assert_eq!(state_of(&store, k).await, Ok(Some(next)));
-    assert_eq!(
-        store.read_snapshot(s).await,
-        Ok(Some(own)),
-        "a later state leaves the stream's own snapshot"
-    );
-}
-
-/// Why: two reactors on one stream each fold their own state; one kept by
-/// stream alone hands the second the first's.
-pub async fn two_reactors_on_one_stream_keep_their_own_state<S: Store>(store: S) {
-    let s = main_stream("order", 1);
-    let (mailer, biller) = (key("order-mailer", s), key("order-biller", s));
-    let (mails, bills) = (snapshot(0, "mailer"), snapshot(0, "biller"));
-    put_state(&store, mailer, 1, &mails).await.unwrap();
-    assert_eq!(
-        state_of(&store, biller).await,
-        Ok(None),
-        "the other reactor wrote none yet"
-    );
-    put_state(&store, biller, 1, &bills).await.unwrap();
-    assert_eq!(state_of(&store, mailer).await, Ok(Some(mails)));
-    assert_eq!(state_of(&store, biller).await, Ok(Some(bills)));
-}
-
-/// Why: a reactor's state is of what it did on one stream. Another root's,
-/// or main's of the same root for an edition's, is of effects this stream
-/// never had.
-pub async fn a_reactors_state_is_per_stream_and_edition<S: Store>(store: S) {
-    let (first, second) = (main_stream("order", 1), main_stream("order", 2));
-    let what_if = edition_stream("order", 1, "what-if");
-    let of = |s| key("order-mailer", s);
-    append(&store, first, 0, &[page(0, 1)]).await.unwrap();
-    append(&store, what_if, 0, &[page(0, 1)]).await.unwrap();
-    let states = [snapshot(0, "a"), snapshot(0, "b"), snapshot(0, "c")];
-    put_state(&store, of(first), 1, &states[0]).await.unwrap();
-    assert_eq!(
-        state_of(&store, of(second)).await,
-        Ok(None),
-        "another root's is its own"
-    );
-    assert_eq!(
-        state_of(&store, of(what_if)).await,
-        Ok(None),
-        "main's never shows in an edition"
-    );
-    put_state(&store, of(second), 1, &states[1]).await.unwrap();
-    put_state(&store, of(what_if), 1, &states[2]).await.unwrap();
-    for (s, state) in [first, second, what_if].into_iter().zip(states) {
-        assert_eq!(state_of(&store, of(s)).await, Ok(Some(state)), "{s:?}");
-    }
-}
-
-/// Why: a reactor whose state lands apart from its position runs an effect
-/// again on state that already counts it, or never counts it. Its state and
-/// its position are one write: both land, or, the position moved, neither.
-pub async fn a_reactors_state_lands_with_its_position_or_not_at_all<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    let states = [snapshot(0, "v1"), snapshot(1, "v1")];
-    let (first, second) = ([mark(k, 0, 1)], [mark(k, 1, 2)]);
-    let step = |marks, (at, read): (usize, u64)| Write {
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected: read,
-            state: &states[at],
-        }),
-        ..Write::marks(k.handler, marks)
-    };
-    store.write(step(&first, (0, 0))).await.unwrap();
-    assert_eq!(next_of(&store, k).await, Ok(1));
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(states[0].clone())),
-        "the state landed with the position"
-    );
-    let now = version_of(&store, k).await;
-    // A second copy of the first step read the state before it, too: its
-    // position answers, which is what says its step is done.
-    assert_eq!(
-        store.write(step(&first, (1, 0))).await,
-        Err(StoreError::position_moved(k.handler, k.stream, 0, 1))
-    );
-    assert_eq!(next_of(&store, k).await, Ok(1));
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(states[0].clone())),
-        "refused, the earlier state stays"
-    );
-    store.write(step(&second, (1, now))).await.unwrap();
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(states[1].clone())),
-        "the next answer's replaces it"
-    );
-}
-
-/// Why: a write redone on the state as it is now lands its other rows then.
-/// One refused for its state that left any of them behind lands them twice,
-/// or moves the position past a step whose state was never kept. Its mark
-/// is true, so its state alone refuses it.
-pub async fn a_stale_state_refuses_everything_in_its_write<S: Store>(store: S) {
-    let own = main_stream("order-mailer", 9);
-    let k = key("order-mailer", main_stream("order", 1));
-    put_state(&store, k, 1, &snapshot(0, "asked"))
-        .await
-        .unwrap();
-    let read = store.read_reactor_state(k).await.unwrap();
-    let first = snapshot(0, "first");
-    answer(&store, k, &read, &first).await.unwrap();
-    let now = store.read_reactor_state(k).await.unwrap();
-    let (stale, marks) = (snapshot(1, "stale"), [mark(k, 1, 2)]);
-    let pages = [page(0, 1)];
-    let write = Write {
-        marks: &marks,
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected: read.version,
-            state: &stale,
-        }),
-        ..Write::append(k.handler, own, 0, &pages)
-    };
-    assert_eq!(store.write(write).await, state_moved(k, &read, &now));
-    assert_eq!(state_of(&store, k).await, Ok(Some(first)), "its state");
-    assert_eq!(pages_read(&store, own).await, [], "its events");
-    assert_eq!(next_of(&store, k).await, Ok(1), "its mark");
-}
-
-/// Why (spec 14.181): a reactor answers a refusal of its command with a
-/// step that marks no stream, its position being past the trigger already.
-/// Its state is the answer's all the same: a store landing a state only
-/// beside a mark loses it. The position stays where it is.
-pub async fn a_reactors_state_lands_with_no_mark<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    put_state(&store, k, 1, &snapshot(0, "one")).await.unwrap();
-    let next = snapshot(0, "two");
-    let alone = Write {
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected: version_of(&store, k).await,
-            state: &next,
-        }),
-        ..Write::by(k.handler)
-    };
-    assert_eq!(store.write(alone).await, Ok(Written::default()));
-    assert_eq!(state_of(&store, k).await, Ok(Some(next)));
-    assert_eq!(next_of(&store, k).await, Ok(1), "its position untouched");
-}
-
-/// Why: a reactor's state is its own record of a stream, which another
-/// store may hold: the stream's edition need not be one this store has. It
-/// is kept there, and is no event of it.
-pub async fn a_reactors_state_needs_no_edition_the_store_holds<S: Store>(store: S) {
-    let k = key("order-mailer", edition_stream("order", 1, "afar"));
-    let state = snapshot(0, "v1");
-    let write = Write {
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected: 0,
-            state: &state,
-        }),
-        ..Write::by(k.handler)
-    };
-    assert_eq!(store.write(write).await, Ok(Written::default()));
-    assert_eq!(state_of(&store, k).await, Ok(Some(state)));
-    assert_eq!(store.covers("order").await, Ok(vec![]), "no event");
-}
-
-/// Why: a reactor's state is of what it did below its position. A position
-/// forgotten ([`Mark::next`] 0) hands it the stream from the start again: a
-/// state left behind counts all of it already. It goes with the position,
-/// and nothing else does: another reactor's stays, and so does its own on
-/// another stream.
-pub async fn a_forgotten_position_takes_its_reactors_state_with_it<S: Store>(store: S) {
-    let (s, other) = (main_stream("order", 1), main_stream("order", 2));
-    let (mailer, biller) = (key("order-mailer", s), key("order-biller", s));
-    let elsewhere = key("order-mailer", other);
-    let state = snapshot(0, "v1");
-    for k in [mailer, biller, elsewhere] {
-        put_state(&store, k, 1, &state).await.unwrap();
-    }
-    put(&store, mailer, 0).await.unwrap();
-    assert_eq!(next_of(&store, mailer).await, Ok(0));
-    assert_eq!(
-        state_of(&store, mailer).await,
-        Ok(None),
-        "it starts again, from nothing"
-    );
-    for k in [biller, elsewhere] {
-        assert_eq!(state_of(&store, k).await, Ok(Some(state.clone())), "{k:?}");
-    }
-}
-
-/// Why: the condition is for a race; a reactor alone never meets it. Each
-/// of its writes lands over what it read: the first, over none, the next,
-/// and one after its position, and with it its state, was forgotten. Its
-/// writes are counted from 1, and from 1 again after that: a removed state
-/// leaves nothing behind, its count neither.
-pub async fn a_reactor_alone_writes_its_state_time_after_time<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    for (version, rules) in (1..).zip(["one", "two", "three"]) {
-        let read = store.read_reactor_state(k).await.unwrap();
-        let next = snapshot(0, rules);
-        assert_eq!(
-            answer(&store, k, &read, &next).await,
-            Ok(Written::default())
-        );
-        let state = Some(next);
-        assert_eq!(
-            store.read_reactor_state(k).await,
-            Ok(ReactorState { version, state })
-        );
-    }
-    put(&store, k, 0).await.unwrap();
-    let kept = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(
-        (kept.version, kept.state.is_some()),
-        (3, true),
-        "a mark from 0 to 0 forgets nothing"
-    );
-    put(&store, k, 1).await.unwrap();
-    put(&store, k, 0).await.unwrap();
-    let read = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(read, ReactorState::default(), "forgotten, its count too");
-    let anew = snapshot(0, "anew");
-    assert_eq!(
-        answer(&store, k, &read, &anew).await,
-        Ok(Written::default())
-    );
-    let (version, state) = (1, Some(anew));
-    assert_eq!(
-        store.read_reactor_state(k).await,
-        Ok(ReactorState { version, state })
-    );
-}
-
-/// Why: two live copies of a reactor each answer a refusal of another
-/// command, both from one read of its state. Neither moves a position, so
-/// only the state's version tells them apart: without it the second write
-/// silently drops what the first recorded. The second is refused, and lands
-/// once made again on the state the first left.
-pub async fn two_writers_of_one_state_land_the_first_alone<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    put_state(&store, k, 1, &snapshot(0, "asked"))
-        .await
-        .unwrap();
-    let read = store.read_reactor_state(k).await.unwrap();
-    let (first, second) = (snapshot(0, "first"), snapshot(0, "second"));
-    answer(&store, k, &read, &first).await.unwrap();
-    let now = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(
-        answer(&store, k, &read, &second).await,
-        state_moved(k, &read, &now),
-        "the second write is of a state no longer kept"
-    );
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(first)),
-        "the first's stays"
-    );
-    answer(&store, k, &now, &second).await.unwrap();
-    assert_eq!(state_of(&store, k).await, Ok(Some(second)), "made again");
-}
-
-/// Why: a reactor's first state has nothing to replace, and two copies that
-/// both read none race for it all the same. A write that expects none is
-/// refused where one is kept, else the first record is lost.
-pub async fn two_first_states_of_a_reactor_land_the_first_alone<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    let none = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(none, ReactorState::default(), "none was ever written");
-    let (first, second) = (snapshot(0, "first"), snapshot(0, "second"));
-    answer(&store, k, &none, &first).await.unwrap();
-    let now = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(
-        answer(&store, k, &none, &second).await,
-        state_moved(k, &none, &now),
-        "one is kept where it read none"
-    );
-    assert_eq!(
-        state_of(&store, k).await,
-        Ok(Some(first)),
-        "the first's stays"
-    );
-}
-
-/// Why: a reset ([`Mark::next`] 0) hands the reactor its stream from the
-/// start, on no state. An answer still in flight, made on the state from
-/// before, would put that state back, and the reactor would count what it
-/// is handed again twice.
-pub async fn a_state_read_before_a_reset_is_not_put_back_after_it<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    put_state(&store, k, 1, &snapshot(0, "before"))
-        .await
-        .unwrap();
-    let read = store.read_reactor_state(k).await.unwrap();
-    put(&store, k, 0).await.unwrap();
-    let now = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(
-        answer(&store, k, &read, &snapshot(0, "late")).await,
-        state_moved(k, &read, &now),
-        "the state it read was removed"
-    );
-    assert_eq!(state_of(&store, k).await, Ok(None), "still none");
-}
-
-/// Why: a write may put its position back to the start and carry the state
-/// to start from. Judged after the reset, a write made on the current state
-/// would be refused, and one that expects none would land over a state it
-/// never read.
-pub async fn a_state_in_the_write_that_resets_replaces_the_one_before<S: Store>(store: S) {
-    let k = key("order-mailer", main_stream("order", 1));
-    let before = snapshot(0, "before");
-    put_state(&store, k, 1, &before).await.unwrap();
-    let read = store.read_reactor_state(k).await.unwrap();
-    let anew = snapshot(0, "anew");
-    let marks = [mark(k, 1, 0)];
-    let reset = |expected| Write {
-        reactor_state: Some(StateWrite {
-            stream: k.stream,
-            expected,
-            state: &anew,
-        }),
-        ..Write::marks(k.handler, &marks)
-    };
-    assert_eq!(
-        store.write(reset(0)).await,
-        state_moved(k, &ReactorState::default(), &read),
-        "one is kept where it expects none"
-    );
-    assert_eq!(next_of(&store, k).await, Ok(1), "no reset either");
-    assert_eq!(state_of(&store, k).await, Ok(Some(before)));
-    store.write(reset(read.version)).await.unwrap();
-    assert_eq!(next_of(&store, k).await, Ok(0));
-    assert_eq!(state_of(&store, k).await, Ok(Some(anew)));
-}
-
 // ------------------------------------------------------- base: positions
 
 pub async fn a_position_is_zero_until_put_then_the_last_put<S: Store>(store: S) {
@@ -1514,7 +1078,6 @@ struct Wrong {
 enum Part {
     Events(StreamRef<'static>, u64, Vec<EventPage>),
     Mark(Mark<'static>),
-    State(StreamRef<'static>, u64),
     Failure(Box<Fails>),
 }
 
@@ -1523,9 +1086,7 @@ impl Part {
     fn fits(&self, other: &Part) -> bool {
         !matches!(
             (self, other),
-            (Part::Events(..), Part::Events(..))
-                | (Part::State(..), Part::State(..))
-                | (Part::Failure(..), Part::Failure(..))
+            (Part::Events(..), Part::Events(..)) | (Part::Failure(..), Part::Failure(..))
         )
     }
 }
@@ -1536,9 +1097,8 @@ const WRONG_OWNER: &str = "wallet";
 /// `parts` in one write of [`WRONG_OWNER`]'s, in their order: what it is
 /// answered.
 async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, StoreError> {
-    let state = snapshot(9, "late");
     let mut marks = vec![];
-    let (mut events, mut reactor_state, mut failure) = (None, None, None);
+    let (mut events, mut failure) = (None, None);
     for part in parts {
         match part {
             Part::Events(stream, expected, pages) => {
@@ -1550,13 +1110,6 @@ async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, Store
                 });
             }
             Part::Mark(mark) => marks.push(*mark),
-            Part::State(stream, expected) => {
-                reactor_state = Some(StateWrite {
-                    stream: *stream,
-                    expected: *expected,
-                    state: &state,
-                });
-            }
             Part::Failure(fails) => failure = Some(fails.failed()),
         }
     }
@@ -1564,15 +1117,13 @@ async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, Store
         events,
         marks: &marks,
         failure,
-        reactor_state,
         ..Write::by(WRONG_OWNER)
     };
     store.write(write).await
 }
 
 /// The store [`wrongs`] are wrong about: (order, 1) two events long, and
-/// one in `early`; the owner at 1 on (order, 1), its state there at its
-/// first version.
+/// one in `early`; the owner at 1 on (order, 1).
 async fn store_to_be_wrong_about<S: Store>(store: &S) {
     let main = main_stream("order", 1);
     append(store, main, 0, &[page(0, 1), page(1, 1)])
@@ -1580,9 +1131,7 @@ async fn store_to_be_wrong_about<S: Store>(store: &S) {
         .unwrap();
     let what_if = edition_stream("order", 1, "early");
     append(store, what_if, 0, &[page(0, 1)]).await.unwrap();
-    put_state(store, key(WRONG_OWNER, main), 1, &snapshot(0, "kept"))
-        .await
-        .unwrap();
+    put(store, key(WRONG_OWNER, main), 1).await.unwrap();
 }
 
 /// Appends each wrong in more than one way (every one is also at a length
@@ -1605,21 +1154,14 @@ fn wrong_appends() -> Vec<Wrong> {
 
 /// Everything that can be wrong with a write to
 /// [`store_to_be_wrong_about`] in a store keeping no
-/// dead letters, in the order a store judges: the events, its positions, its
-/// state's version.
+/// dead letters, in the order a store judges: the events, then its positions.
 fn wrongs() -> Vec<Wrong> {
     let main = main_stream("order", 1);
     let mut wrongs = wrong_appends();
-    wrongs.extend([
-        Wrong {
-            part: Part::Mark(mark(key(WRONG_OWNER, main), 5, 6)),
-            refused: StoreError::position_moved(WRONG_OWNER, main, 5, 1),
-        },
-        Wrong {
-            part: Part::State(main, 5),
-            refused: StoreError::reactor_state_moved(WRONG_OWNER, main, 5, 1),
-        },
-    ]);
+    wrongs.extend([Wrong {
+        part: Part::Mark(mark(key(WRONG_OWNER, main), 5, 6)),
+        refused: StoreError::position_moved(WRONG_OWNER, main, 5, 1),
+    }]);
     wrongs
 }
 
@@ -1647,7 +1189,6 @@ async fn the_first_wrong_answers<S: Store>(store: &S, wrongs: &[Wrong]) {
     }
     let k = key(WRONG_OWNER, main_stream("order", 1));
     assert_eq!(next_of(store, k).await, Ok(1), "no mark landed");
-    assert_eq!(version_of(store, k).await, 1, "nor a state");
     assert_eq!(store.head(k.stream).await.unwrap().next_sequence, 2);
 }
 
@@ -1956,72 +1497,6 @@ where
         Ok(4),
         "another stream's kept"
     );
-}
-
-#[cfg(feature = "purge")]
-/// Why (spec 14.181): a reactor's state is made of its source stream's
-/// events, so a purge that leaves it leaves what it was asked to destroy.
-/// Every reactor's state on the purged stream goes, main's or an edition's,
-/// a stream's with no event included; another root's and another edition's
-/// stay, and so do the reactors' positions, which are never purged.
-pub async fn a_purge_removes_every_reactors_state_of_its_stream<S>(store: S)
-where
-    S: Store + Purge,
-{
-    let (s, kept) = (main_stream("order", 1), main_stream("order", 2));
-    let e = edition_stream("order", 1, "what-if");
-    let eventless = main_stream("order", 3);
-    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
-    append(&store, e, 0, &[page(0, 1)]).await.unwrap();
-    let state = snapshot(0, "v1");
-    let reactors = ["order-mailer", "order-biller"];
-    let of = |s: StreamRef<'static>| reactors.map(|reactor| key(reactor, s));
-    for k in [s, kept, e, eventless].into_iter().flat_map(of) {
-        put_state(&store, k, 1, &state).await.unwrap();
-    }
-    store.purge(s, 1, &deleting()).await.unwrap();
-    for k in of(s) {
-        assert_eq!(state_of(&store, k).await, Ok(None), "{k:?}");
-        assert_eq!(next_of(&store, k).await, Ok(1), "its position stays: {k:?}");
-    }
-    let left = || Ok(Some(state.clone()));
-    for k in [kept, e, eventless].into_iter().flat_map(of) {
-        assert_eq!(state_of(&store, k).await, left(), "{k:?}");
-    }
-    let head = store.head(e).await.unwrap().next_sequence;
-    store.purge(e, head, &deleting()).await.unwrap();
-    store.purge(eventless, 0, &deleting()).await.unwrap();
-    for k in [e, eventless].into_iter().flat_map(of) {
-        assert_eq!(state_of(&store, k).await, Ok(None), "{k:?}");
-    }
-    for k in of(kept) {
-        assert_eq!(state_of(&store, k).await, left(), "{k:?}");
-    }
-}
-
-#[cfg(feature = "purge")]
-/// Why: a purge destroys what a reactor's state was made of. An answer
-/// still in flight, made on the state from before, would keep in the store
-/// what the purge was asked to destroy.
-pub async fn a_state_read_before_a_purge_is_not_put_back_after_it<S>(store: S)
-where
-    S: Store + Purge,
-{
-    let s = main_stream("order", 1);
-    let k = key("order-mailer", s);
-    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
-    put_state(&store, k, 1, &snapshot(0, "before"))
-        .await
-        .unwrap();
-    let read = store.read_reactor_state(k).await.unwrap();
-    store.purge(s, 1, &deleting()).await.unwrap();
-    let now = store.read_reactor_state(k).await.unwrap();
-    assert_eq!(
-        answer(&store, k, &read, &snapshot(0, "late")).await,
-        state_moved(k, &read, &now),
-        "the state it read was purged"
-    );
-    assert_eq!(state_of(&store, k).await, Ok(None), "nothing came back");
 }
 
 #[cfg(feature = "purge")]
@@ -3150,22 +2625,15 @@ where
 
 /// Why (C-1477, C-0974): the event a handler failed on is its dead letter, and
 /// its position stays there, so that the event is the next it is handed,
-/// whatever hands it. At a stream's first event the position is 0, which must
-/// not read as a reset: a reactor's state from a refusal's answer is the only
-/// copy of it.
+/// whatever hands it.
 pub async fn a_failed_event_is_kept_where_its_handler_stays<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
     let k = key("summary", main_stream("order", 1));
-    let state = snapshot(0, "v1");
-    answer(&store, k, &ReactorState::default(), &state)
-        .await
-        .unwrap();
     let at_first = fails(k.stream, 0, 3, 1);
     put_failure(&store, k.handler, &at_first).await.unwrap();
     assert_eq!(store.position(k).await, Ok(0));
-    assert_eq!(state_of(&store, k).await, Ok(Some(state)), "it stays");
     let letters = every_letter(&store).await;
     let [letter] = &letters[..] else {
         panic!("one letter: {letters:?}");
@@ -3295,14 +2763,8 @@ where
     for (position, stands) in [(0, 1), (2, 1)] {
         let slow = fails(k.stream, position, 3, 1);
         let marks = [mark(other, 0, 1)];
-        let state = snapshot(0, "late");
         let write = Write {
             failure: Some(slow.failed()),
-            reactor_state: Some(StateWrite {
-                stream: k.stream,
-                expected: 0,
-                state: &state,
-            }),
             ..Write::marks(k.handler, &marks)
         };
         assert_eq!(
@@ -3313,7 +2775,6 @@ where
         );
         assert_eq!(every_letter(&store).await, []);
         assert_eq!(store.position(other).await, Ok(0), "nor its mark");
-        assert_eq!(version_of(&store, k).await, 0, "nor its state");
     }
 }
 
@@ -3462,10 +2923,8 @@ where
     };
     let failed = put_failure(&store, k.handler, &on_the_delete).await;
     failed.expect("a letter about the delete");
-    let mailer = key("order-mailer", k.stream);
     let state = snapshot(1, "v1");
     put_snapshot(&store, k.stream, &state).await.unwrap();
-    put_state(&store, mailer, 2, &state).await.unwrap();
     let letters = every_letter(&store).await;
     assert_eq!(letters.len(), 1);
 
@@ -3473,7 +2932,6 @@ where
     assert_eq!(every_letter(&store).await, letters);
     let kept = Ok(Some(state));
     assert_eq!(store.read_snapshot(k.stream).await, kept);
-    assert_eq!(state_of(&store, mailer).await, kept);
     let pages = store.read(k.stream, 0, None).await.unwrap().pages;
     assert_eq!(pages, [tombstone::page(1, deleting())]);
 }
@@ -4152,7 +3610,6 @@ enum Exported {
     Page(Cover, Box<EventPage>),
     Snapshot(Cover, Snapshot),
     Position(Cover, String, u64),
-    ReactorState(Cover, String, Snapshot),
     DeadLetter(Box<Letter>),
     Suspension(Suspended),
 }
@@ -4184,11 +3641,6 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
             ExportRow::Snapshot { stream, stored } => {
                 Exported::Snapshot(stream, decoded_snapshot(&stored))
             }
-            ExportRow::ReactorState {
-                stream,
-                reactor,
-                stored,
-            } => Exported::ReactorState(stream, reactor, decoded_snapshot(&stored)),
             ExportRow::Position {
                 stream,
                 handler,
@@ -4324,71 +3776,6 @@ where
         Exported::Position(order.to_cover(), "ghost".to_string(), 5),
     ]);
     assert_eq!(export_of(&store, "positions").await, want);
-}
-
-/// Why: a store carried to another build by its export must not lose what
-/// its reactors keep: a reactor whose position is carried without its state
-/// goes on from nothing. Two moments of a store that differ in a reactor's
-/// state alone export differently.
-pub async fn export_carries_a_reactors_state<S>(store: S)
-where
-    S: Store + Export,
-{
-    let k = key("order-mailer", main_stream("order", 1));
-    put_state(&store, k, 1, &snapshot(0, "one")).await.unwrap();
-    let before = export_of(&store, "a reactor's state").await;
-    put_state(&store, k, 1, &snapshot(0, "two")).await.unwrap();
-    assert_eq!(next_of(&store, k).await, Ok(1), "only the state changed");
-    assert_ne!(
-        export_of(&store, "a reactor's other state").await,
-        before,
-        "the reactor's state is in no exported row"
-    );
-}
-
-/// Why: a carried state must land under its own reactor and stream. Each is
-/// a row of its own, after its stream's positions and before its dead letters,
-/// by reactor, a stream holding a state alone included, and none is given
-/// as the stream's snapshot.
-pub async fn export_gives_each_reactors_state_after_its_streams_positions<S>(store: S)
-where
-    S: Store + Export + DeadLetterStore,
-{
-    let (s, bare) = (main_stream("order", 1), main_stream("order", 2));
-    append_with(&store, s, 0, &[page(0, 1)], &snapshot(0, "own"))
-        .await
-        .unwrap();
-    let failure = fails(s, 0, 1, 4);
-    put_failure(&store, "c", &failure).await.unwrap();
-    let id = every_letter(&store).await[0].id.0;
-    for reactor in ["b", "a"] {
-        let state = snapshot(0, reactor);
-        put_state(&store, key(reactor, s), 1, &state).await.unwrap();
-    }
-    let alone = snapshot(0, "alone");
-    let write = Write {
-        reactor_state: Some(StateWrite {
-            stream: bare,
-            expected: 0,
-            state: &alone,
-        }),
-        ..Write::by("a")
-    };
-    store.write(write).await.unwrap();
-    let state = |s: StreamRef<'_>, reactor: &str, state| {
-        Exported::ReactorState(s.to_cover(), reactor.to_string(), state)
-    };
-    let mut want = pages_of(s, &[page(0, 1)]);
-    want.extend([
-        Exported::Snapshot(s.to_cover(), snapshot(0, "own")),
-        Exported::Position(s.to_cover(), "a".to_string(), 1),
-        Exported::Position(s.to_cover(), "b".to_string(), 1),
-        state(s, "a", snapshot(0, "a")),
-        state(s, "b", snapshot(0, "b")),
-        Exported::DeadLetter(Box::new(failure.letter("c", id))),
-        state(bare, "a", alone),
-    ]);
-    assert_eq!(export_of(&store, "reactors' states").await, want);
 }
 
 /// P5: a dead letter on a stream holding no event, in an aggregate holding
@@ -4748,101 +4135,6 @@ where
     );
 }
 
-/// `state` as an import lands it: `reactor`'s on `stream`.
-fn reactor_state(stream: StreamRef<'_>, reactor: &str, state: Snapshot) -> ImportRow {
-    ImportRow::ReactorState {
-        stream: stream.to_cover(),
-        reactor: reactor.to_string(),
-        state,
-    }
-}
-
-/// Why: a reactor carried without its state goes on from nothing. An
-/// imported state reads back as its reactor's on its stream, counted, and
-/// as no other's nor the stream's snapshot. It is at version 1, as one
-/// written once: at 0 a writer that read none would replace it.
-pub async fn an_imported_reactor_state_reads_back<S>(store: S)
-where
-    S: Store + Import,
-{
-    let s = main_stream("order", 1);
-    let state = snapshot(0, "v1");
-    let mut rows = page_rows(s, &[page(0, 1)]);
-    rows.push(reactor_state(s, "order-mailer", state.clone()));
-    let landed = imported(&store, &rows, "a reactor's state").await;
-    assert_eq!(landed.reactor_states, 1, "counted");
-    let (mailer, biller) = (key("order-mailer", s), key("order-biller", s));
-    let (version, state) = (1, Some(state));
-    assert_eq!(
-        store.read_reactor_state(mailer).await,
-        Ok(ReactorState { version, state })
-    );
-    assert_eq!(state_of(&store, biller).await, Ok(None));
-    assert_eq!(store.read_snapshot(s).await, Ok(None), "no snapshot");
-}
-
-/// Why: an import never lands over what a store holds; a reactor's state
-/// alone is something held.
-pub async fn an_import_into_a_store_holding_only_a_reactors_state_is_refused<S>(store: S)
-where
-    S: Store + Import,
-{
-    let state = snapshot(0, "v1");
-    let write = Write {
-        reactor_state: Some(StateWrite {
-            stream: main_stream("order", 1),
-            expected: 0,
-            state: &state,
-        }),
-        ..Write::by("order-mailer")
-    };
-    store.write(write).await.unwrap();
-    refused_over(&store, "a reactor's state").await;
-}
-
-/// Why: an import is one file into an empty store, so a second state of
-/// one reactor on one stream is a bad file: landing either hides it.
-pub async fn an_import_refuses_a_reactors_second_state<S>(store: S)
-where
-    S: Store + Import,
-{
-    let s = main_stream("order", 1);
-    let state = |rules| reactor_state(s, "order-mailer", snapshot(0, rules));
-    assert_eq!(
-        store.import(&[state("one"), state("two")]).await,
-        Err(StoreError::import_duplicate_row(
-            s,
-            "reactor-state",
-            "order-mailer"
-        ))
-    );
-    let k = key("order-mailer", s);
-    assert_eq!(state_of(&store, k).await, Ok(None), "none landed");
-}
-
-/// Why: a store moved by its file keeps its reactors as they were: what an
-/// export gives of a store holding imported states is what was imported.
-pub async fn a_reactors_state_crosses_an_export_and_an_import<S>(store: S)
-where
-    S: Store + Import + Export,
-{
-    let s = main_stream("order", 1);
-    let own = [page(0, 1)];
-    let mut rows = page_rows(s, &own);
-    let states = ["order-biller", "order-mailer"].map(|r| (r, snapshot(0, r)));
-    for (reactor, state) in states.clone() {
-        rows.push(reactor_state(s, reactor, state));
-    }
-    imported(&store, &rows, "two reactors' states").await;
-    let mut want = pages_of(s, &own);
-    want.extend(
-        states.map(|(reactor, state)| {
-            Exported::ReactorState(s.to_cover(), reactor.to_string(), state)
-        }),
-    );
-    assert_eq!(export_of(&store, "the imported store").await, want);
-}
-
 /// Why: a store moved keeps its dead letters and their ids, by which an operator
 /// holds them: an imported dead letter reads back and is exported as it was, and
 /// one kept after the import is given an id above every imported one. The
@@ -4913,30 +4205,24 @@ where
     );
 }
 
-/// Why: a store's own export must be one it takes back. What a handler
-/// keeps of another store's edition (a position and a reactor's state)
+/// Why: a store's own export must be one it takes back. A handler's
+/// position on a stream of another store's edition
 /// crosses in a file that holds no event of that edition.
 pub async fn records_of_an_edition_not_held_cross_an_export_and_an_import<S>(store: S)
 where
     S: Store + Import + Export,
 {
     let at = edition_stream("order", 1, "afar");
-    let rows = [
-        ImportRow::Position {
-            stream: at.to_cover(),
-            handler: "h".to_string(),
-            next: 3,
-        },
-        reactor_state(at, "h", snapshot(2, "v1")),
-    ];
+    let rows = [ImportRow::Position {
+        stream: at.to_cover(),
+        handler: "h".to_string(),
+        next: 3,
+    }];
     imported(&store, &rows, "records of no edition held").await;
     let h = "h".to_string();
     assert_eq!(
         export_of(&store, "the imported store").await,
-        vec![
-            Exported::Position(at.to_cover(), h.clone(), 3),
-            Exported::ReactorState(at.to_cover(), h, snapshot(2, "v1")),
-        ]
+        vec![Exported::Position(at.to_cover(), h.clone(), 3),]
     );
 }
 
@@ -5028,19 +4314,6 @@ macro_rules! store_contract {
             a_store_keeps_the_newest_snapshot_per_stream,
             a_writes_snapshot_lands_with_its_events,
             a_refused_write_leaves_the_earlier_snapshot,
-            a_reactors_state_and_its_source_streams_snapshot_never_meet,
-            two_reactors_on_one_stream_keep_their_own_state,
-            a_reactors_state_is_per_stream_and_edition,
-            a_reactors_state_lands_with_its_position_or_not_at_all,
-            a_stale_state_refuses_everything_in_its_write,
-            a_reactors_state_lands_with_no_mark,
-            a_reactors_state_needs_no_edition_the_store_holds,
-            a_forgotten_position_takes_its_reactors_state_with_it,
-            a_reactor_alone_writes_its_state_time_after_time,
-            two_writers_of_one_state_land_the_first_alone,
-            two_first_states_of_a_reactor_land_the_first_alone,
-            a_state_read_before_a_reset_is_not_put_back_after_it,
-            a_state_in_the_write_that_resets_replaces_the_one_before,
             a_position_is_zero_until_put_then_the_last_put,
             positions_are_per_handler_and_per_stream,
             a_mark_lands_only_over_the_position_it_expects,
@@ -5091,8 +4364,6 @@ macro_rules! store_contract {
             a_purge_deletes_a_streams_events_snapshot_and_command_ids,
             a_purge_keeps_the_streams_positions,
             a_purge_deletes_a_snapshot_with_no_events,
-            a_purge_removes_every_reactors_state_of_its_stream,
-            a_state_read_before_a_purge_is_not_put_back_after_it,
             a_purged_stream_continues_after_its_tombstone,
             a_second_purge_keeps_the_first_tombstone,
             a_purge_at_the_streams_head_removes_it,
@@ -5207,7 +4478,6 @@ macro_rules! store_contract {
             export_orders_a_streams_pages_by_sequence_and_streams_as_list_streams,
             export_of_an_edition_stream_holds_only_its_own_rows,
             export_includes_positions_of_a_handler_no_one_names,
-            export_carries_a_reactors_state,
         );
     };
     (shared_handles_export, $(#[$t:meta])+, $f:expr) => {
@@ -5218,7 +4488,6 @@ macro_rules! store_contract {
     (export_dead_letters, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_includes_dead_letters_on_a_stream_with_no_events,
-            export_gives_each_reactors_state_after_its_streams_positions,
         );
     };
     (export_every_kind, $(#[$t:meta])+, $f:expr) => {
@@ -5232,8 +4501,6 @@ macro_rules! store_contract {
             an_import_into_a_store_holding_only_a_snapshot_is_refused,
             an_import_into_a_store_holding_only_a_position_is_refused,
             an_import_into_a_store_holding_only_a_dead_letter_is_refused,
-            an_import_into_a_store_holding_only_a_reactors_state_is_refused,
-            an_import_refuses_a_reactors_second_state,
             an_import_refuses_a_second_row_of_one_key,
             an_import_refuses_a_snapshot_past_its_streams_head,
             an_import_lands_whole_or_not_at_all,
@@ -5242,7 +4509,6 @@ macro_rules! store_contract {
             an_import_refuses_a_hole_above_the_latest_tombstone,
             an_imported_position_reads_back_and_a_handler_resumes_from_it,
             an_imported_snapshot_reads_back,
-            an_imported_reactor_state_reads_back,
         );
     };
     (import_watch, $(#[$t:meta])+, $f:expr) => {
@@ -5253,7 +4519,6 @@ macro_rules! store_contract {
     (export_import, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_of_an_import_is_its_rows,
-            a_reactors_state_crosses_an_export_and_an_import,
             records_of_an_edition_not_held_cross_an_export_and_an_import,
             an_import_keeps_each_letters_id_and_new_ids_are_above_them,
             an_imported_letter_can_pass_as_it_did,

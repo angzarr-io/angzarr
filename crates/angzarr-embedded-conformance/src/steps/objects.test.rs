@@ -391,10 +391,7 @@ impl cpb::ReactorService for Acting {
             let of = |output| cpb::Output { cause, ..output };
             outputs.map(of).collect()
         });
-        let answer = outputs.map(|outputs| cpb::ReactorResponse {
-            outputs,
-            state: None,
-        });
+        let answer = outputs.map(|outputs| cpb::ReactorResponse { outputs });
         let answer = answer.map_err(|_| CodedError::panicked());
         Box::pin(std::future::ready(answer))
     }
@@ -480,7 +477,6 @@ impl Objects {
         for name in &self.projectors {
             let kind = Kind::Projector(ProjectorDescriptor {
                 input_aggregates: input_aggregates.clone(),
-                state: None,
             });
             let summary = Summary(name.clone(), Arc::clone(&self.seen));
             let registered = registry.projector(component(name, kind), summary);

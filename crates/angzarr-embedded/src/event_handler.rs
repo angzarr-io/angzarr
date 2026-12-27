@@ -38,7 +38,6 @@ use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{tombstone, BoxFuture, FailedEvent, Purge, Write};
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
-use angzarr_router::cpb::ProjectResponse;
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 use coded_diagnostic::{code, Diagnostic};
@@ -62,8 +61,8 @@ use crate::DiagnosticToWire;
 /// What a handler answered a book, for the caller that waits for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answered {
-    /// A projector's answer.
-    Projected(ProjectResponse),
+    /// A projector's: it has projected them.
+    Projected,
     /// The stream was deleted, and the delete is what it was handed: no event
     /// that was recorded before it (ruling 431).
     Deleted,
@@ -400,7 +399,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             let work = move || async move { service.project(&request, Deadline::NONE).await };
             let watch = self.kernel.watch(projector.name());
             let answered = watched(watch, attempts.stream, work).await;
-            (answered.map(Answered::Projected))
+            (answered.map(|_| Answered::Projected))
                 .map_err(|error| KernelError::Router(route::from_handler(error)))
         };
         attempts.trying(project).await

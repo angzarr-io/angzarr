@@ -1,6 +1,6 @@
 //! The SIMPLE command mode: a command handled as [`Kernel::handle_any`]
 //! handles it, answered only once each projector the caller names has
-//! projected its events, with what each answered
+//! projected its events
 //! ([`Kernel::handle_sync`]; angzarr's `HandleSync`,
 //! docs/design/command-handling.md §10).
 //!
@@ -12,12 +12,12 @@
 //! - What it answers is the command's outcome and, for each named projector, a
 //!   [`HandlerResult`] of its own. A command that is recorded is answered as
 //!   accepted, whatever the projectors made of it.
-//! - A result is what the projector answered the command's last event, whoever
+//! - A result says that the projector has handled the command's last event, whoever
 //!   had it handed that event: the call listens from before it commits
 //!   ([`Listening`]), so one that the commit's own notice brings about before the
 //!   call asks is not lost, and one is given as it comes, whatever later event of
 //!   the stream the projector is at. One that had handled the events before the call
-//!   is told as that: its answer is kept nowhere.
+//!   is told as that.
 //! - A projector that fails, that is suspended or that is not running, has its
 //!   failure as its result, `ANGZARR_REASON_SYNC_HANDLER_FAILED` with what
 //!   failed as its cause. Its own tries and its dead letter are as for any event.
@@ -108,8 +108,8 @@ pub(crate) fn named(
 }
 
 /// What a SIMPLE call hears of its command's events, from before they are
-/// committed: what each projector it names answered them, whoever had it handed
-/// them.
+/// committed: that each projector it names has handled them, whoever had it
+/// handed them.
 pub(crate) struct Listening {
     names: Vec<String>,
     stream: Cover,
@@ -120,14 +120,14 @@ pub(crate) struct Listening {
 /// What was heard.
 #[derive(Default)]
 struct Heard {
-    /// The last of the events that each has handled, and its answer.
-    answers: BTreeMap<String, (u64, HandlerAnswer)>,
+    /// The last of the events that each has handled.
+    handled: BTreeMap<String, u64>,
     /// The call, once it waits.
     waits: Option<Waker>,
 }
 
 impl Listening {
-    /// To what `names` answer the events of `input`.
+    /// To `names` handling the events of `input`.
     pub(crate) fn to(names: &[String], input: &Identified) -> Arc<Listening> {
         Arc::new(Listening {
             names: names.to_vec(),
@@ -140,22 +140,17 @@ impl Listening {
     /// `handler` has handled `stream`'s event `page`, its position saved, and
     /// answered it this.
     pub(crate) fn hear(&self, handler: &str, stream: &Cover, page: &EventPage, told: &Answered) {
-        let Answered::Projected(response) = told else {
+        if *told != Answered::Projected {
             return;
-        };
+        }
         let causation = page.meta.as_ref().and_then(|meta| meta.causation.as_ref());
         let ours = causation.and_then(|cause| cause.input_id()) == Some(&self.input);
         let [own, handled] = [&self.stream, stream].map(|one| StreamRef::try_from(one).ok());
         if !ours || own != handled || !self.names.iter().any(|name| name == handler) {
             return;
         }
-        let answer = HandlerAnswer {
-            state: response.state.clone(),
-            ..HandlerAnswer::default()
-        };
         let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        let answer = (page.plain_sequence(), answer);
-        heard.answers.insert(handler.to_string(), answer);
+        (heard.handled).insert(handler.to_string(), page.plain_sequence());
         let waits = heard.waits.take();
         drop(heard);
         if let Some(waits) = waits {
@@ -169,12 +164,16 @@ impl Listening {
         heard.waits = Some(waker.clone());
     }
 
-    /// What `handler` answered the event at `sequence`, if it was heard.
+    /// That `handler` has handled the event at `sequence`, if it was heard.
     fn heard(&self, handler: &str, sequence: u64) -> Option<Outcome> {
         let heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        let (at, answer) = heard.answers.get(handler)?;
-        (*at == sequence).then(|| Outcome::Answered(answer.clone()))
+        (heard.handled.get(handler) == Some(&sequence)).then(done)
     }
+}
+
+/// A projector's result: it is done, and says no more.
+fn done() -> Outcome {
+    Outcome::Answered(HandlerAnswer::default())
 }
 
 /// A SIMPLE call's wait for the projectors it names.
@@ -242,12 +241,7 @@ impl Events<'_> {
         };
         let handled = Outcome::AlreadyHandled(AlreadyHandled {});
         Some(match (called.turned, called.answer) {
-            (Turned::To { .. }, Some(Answered::Projected(response))) => {
-                Outcome::Answered(HandlerAnswer {
-                    state: response.state,
-                    ..HandlerAnswer::default()
-                })
-            }
+            (Turned::To { .. }, Some(Answered::Projected)) => done(),
             (Turned::To { .. }, Some(Answered::Deleted)) => self.deleted(),
             (Turned::To { next }, None) if next > self.head => match gone.await {
                 Ok(true) => self.deleted(),

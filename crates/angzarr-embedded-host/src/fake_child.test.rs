@@ -878,7 +878,6 @@ impl ComponentService for Fake {
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
-                state: None,
             }),
             _ => Kind::Aggregate(pb::AggregateDescriptor {
                 aggregate: aggregate.clone(),
@@ -1045,7 +1044,6 @@ impl PolicyService for Fake {
             .and_then(|page| page.payload)
             .map_or(String::new(), |any| any.type_url);
         Ok(Response::new(cpb::HandleRefusalResponse {
-            state: None,
             compensation: Some(packed(SEAT_RELEASED, refused.into_bytes())),
         }))
     }

@@ -76,9 +76,9 @@ Printing or logging a `Sealed` shows neither value nor subject. Reading an erase
 what to do, and one that is passed on stays erased wherever it arrives.
 
 **Whoever is no business logic is shown values closed**: the reader of events, an operator, and a caller, whatever he is
-answered with, the projection he waited for included `[proposed]`. The field is empty, and an enum beside the message
-says `CLOSED` or `ERASED`. Whoever wants a value looks it up: a read model that angzarr keeps is stored encrypted and
-read opened, until the shred. What a projector publishes is `[open]` (Handlers, *Publishing*).
+answered with `[proposed]`. The field is empty, and an enum beside the message
+says `CLOSED` or `ERASED`. Whoever wants a value asks a projector that
+keeps it. What a projector publishes is `[open]` (Handlers, *Publishing*).
 
 ## Where a value is
 **One rule:** whatever the logic puts into a marked field of an answer is that event's or message's own value. The
@@ -86,7 +86,7 @@ coordinator that got the answer encrypts it and stores it. Nothing is compared o
 | Saved | Its values lie | They go |
 |---|---|---|
 | An event | In its stream's store, in the same write | By a shred, in every build; or with the stream, in a delete build |
-| A snapshot, a kept entry | Beside it; for an entry kept only in memory, there, encrypted | When it is replaced |
+| A snapshot | Beside it | When it is replaced |
 | A message sent directly | In the sender's store, saved before sending, under the handler and the event it answers | When the handler's position moves past that event, or the event's stream is deleted |
 
 *Example.* Customer 7's email is stored with its event, in Customer's store. A policy is given the event and answers
@@ -156,7 +156,7 @@ a few tries and a dead letter. The logic is not asked, for nothing is left to re
    waits, without a dead letter, and goes on by itself (Bus);
 2. records the shred event in each stream whose events held a value of the subject, ended ones included. The event's id is made from the request, so a try after a crash adds none twice. The same write deletes
    the values, and drops a snapshot that held one, since its state may have worked something out from it;
-3. deletes what its entries and messages have of the subject.
+3. deletes what its messages have of the subject.
 
 **Telling the handlers.** Each handler of such a stream is given the shred event in its order, and erases its own
 copies. If the events that it follows hold marked fields and its author wrote nothing for a shred, it fails, with a
@@ -192,7 +192,7 @@ streams: is no value or event of it, readable or not, in this component's store?
 yes too, so before a shred a yes from every component means that nothing is kept for that id: check it. Many items go
 in one call. Asking changes nothing and shows no content. If a store is away the call fails; it never guesses.
 
-angzarr keeps no list of who has done its part; an application that wants one keeps it itself, for instance in a reactor
+angzarr keeps no list of who has done its part; an application that wants one keeps it itself, for instance in a projector
 that follows *Shreds*.
 
 ## What a shred cannot reach
@@ -225,7 +225,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 - **Aggregates**: a message's id (AGG-REPEAT-001); an ended stream takes the shred event (AGG-OVER-001); rejected
   facts (AGG-DECIDE-002, AGG-FAIL-001); dropped snapshots (AGG-STATE-001, -002).
 - **Bus**: positions, tries, the DLQ and waiting (BUS-ORDER-003, BUS-STUCK-001, -002).
-- **Handlers**: the shred event (HANDLER-SHRED-001); a lookup opens values (HANDLER-READ-002).
+- **Handlers**: the shred event (HANDLER-SHRED-001).
 - **Store**: values and index are saved, moved and overwritten (STORE-KEEP-002, STORE-MOVE-001, STORE-DELETE-002).
 - **Management**: the call that shreds, *Backfill* (MANAGE-BACKFILL-001).
 - **Code generation**: the mark, and `Sealed` (GEN-SEALED-001).

@@ -123,14 +123,16 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
     let logic = source(&files, "/logic.py");
     assert!(logic.contains("    PageContext,\n"), "{logic}");
     assert!(!logic.contains("CommandContext"), "{logic}");
+    let domain = source(&files, "/domain.py");
+    let page = "from angzarr_client.router import PageContext as PageContext";
+    assert!(domain.contains(page), "{domain}");
+    assert!(!domain.contains("CommandContext"), "{domain}");
     assert_has(
         logic,
         &[
             "class LedgerView(ABC):",
-            "async def project_posted(self, projection: LedgerViewEntry, \
-             event: Posted, ctx: PageContext) -> LedgerViewEntry: ...",
-            "async def project_audited(self, projection: LedgerViewEntry, \
-             event: Audited, ctx: PageContext) -> LedgerViewEntry: ...",
+            "async def project_posted(self, event: Posted, ctx: PageContext) -> None: ...",
+            "async def project_audited(self, event: Audited, ctx: PageContext) -> None: ...",
         ],
     );
     let implementation = implementation(&files).source.as_str();
@@ -138,8 +140,7 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
         implementation,
         &[
             "class DefaultLedgerView(LedgerView):",
-            "async def project_posted(self, projection: LedgerViewEntry, \
-             event: Posted, ctx: PageContext) -> LedgerViewEntry: \
+            "async def project_posted(self, event: Posted, ctx: PageContext) -> None: \
              raise NotImplementedError # TODO: project Posted",
         ],
     );
@@ -153,10 +154,9 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
         dispatch,
         &[
             "def new_ledger_view_dispatch(logic: LedgerView) -> _az.ProjectorDispatch:",
-            "dispatch = _az.ProjectorDispatch(\"projector-ledger-view\", _kinds.LedgerViewEntry)",
+            "dispatch = _az.ProjectorDispatch(\"projector-ledger-view\", _kinds.LedgerView)",
             "dispatch.for_aggregates(\"ledger\", \"audit\")",
-            "projected = _run(logic.project_posted(_to_ledger_view_entry(projection), event, ctx))",
-            "projection.CopyFrom(_from_ledger_view_entry(projected))",
+            "_run(logic.project_posted(event, ctx))",
             "dispatch.on_event(\"kinds.v1.Posted\", _project_posted)",
             "dispatch.on_event(\"kinds.v1.Audited\", _project_audited)",
             "return asyncio.run_coroutine_threadsafe(coroutine, _LOOP).result()",
@@ -172,26 +172,24 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
 /// A map field is a dict of the plain type, converted entry by entry.
 #[test]
 fn test_a_map_field_is_a_dict_of_its_plain_type() {
-    let files = view();
+    const FILE: &str = "pyshop/v1/views.proto";
+    let files = scaffold_python(&descriptors(&[FILE]), &[FILE], &app("pages")).unwrap();
     let domain = source(&files, "/domain.py");
     assert_has(
         domain,
         &[
             "from dataclasses import dataclass, field",
-            "rows: dict[str, LedgerViewRow] = field(default_factory=dict)",
-            "@dataclass(frozen=True) class LedgerViewRow:",
-            "from angzarr_client.router import PageContext as PageContext",
+            "paths: dict[str, PathViews] = field(default_factory=dict)",
+            "@dataclass(frozen=True) class PathViews:",
         ],
     );
-    assert!(!domain.contains("CommandContext"), "{domain}");
     // A map's entry is no plain type of its own.
-    assert!(!domain.contains("RowsEntry"), "{domain}");
-    let dispatch = source(&files, "ledger_view_angzarr.py");
+    assert!(!domain.contains("PathsEntry"), "{domain}");
     assert_has(
-        dispatch,
+        source(&files, "page_angzarr.py"),
         &[
-            "rows={k: _to_ledger_view_row(v) for k, v in pb.rows.items()}",
-            "rows={k: _from_ledger_view_row(v) for k, v in value.rows.items()}",
+            "paths={k: _to_path_views(v) for k, v in pb.paths.items()}",
+            "paths={k: _from_path_views(v) for k, v in value.paths.items()}",
         ],
     );
 }
@@ -962,15 +960,7 @@ fn test_a_projectors_descriptor_lists_its_sources_in_order() {
             .iter()
             .map(|d| format!("0a{:02x}{}", d.len(), hex_of(d)))
             .collect();
-        // And, after them, the state it keeps.
-        let state = "kinds.v1.LedgerViewEntry";
-        let kept = format!(
-            "12{:02x}0a{:02x}{}",
-            state.len() + 2,
-            state.len(),
-            hex_of(state)
-        );
-        format!("2a{:02x}{inner}{kept}", (inner.len() + kept.len()) / 2)
+        format!("2a{:02x}{inner}", inner.len() / 2)
     };
     assert!(hex.contains(&sources(&["ledger", "audit"])), "{hex}");
 }

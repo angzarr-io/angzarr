@@ -602,17 +602,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^the projector (catches up on|fills a gap in) order "([\w-]+)"'s stored history from sequence 0$"#,
+        r#"^the projector (catches up on|fills a gap in|is rebuilt from) order "([\w-]+)"'s stored history from sequence 0$"#,
         |w, c| {
             Box::pin(async move {
                 let order = w.cover("order", c.text(1));
-                if c.text(0) == "catches up on" {
-                    w.begin();
-                    w.catch_up_all().await;
+                if c.text(0) == "fills a gap in" {
+                    // It is told of the event after the one it never had.
+                    w.record(&order, "OrderConfirmed", None).await;
                     return;
                 }
-                // It is told of the event after the one it never had.
-                w.record(&order, "OrderConfirmed", None).await;
+                w.begin();
+                w.catch_up_all().await;
+                if c.text(0) == "is rebuilt from" {
+                    // Under a new name, whose position is on no order yet.
+                    w.projecting.clear();
+                    run_inline(w, "OrderSummary2", "order");
+                    w.catch_up_all().await;
+                }
             })
         },
     ),

@@ -223,48 +223,6 @@ fn a_second_snapshot_position_or_letter_of_one_key_is_refused() {
     }
 }
 
-fn reactor_state(stream: Cover, reactor: &str, sequence: u64) -> ImportRow {
-    ImportRow::ReactorState {
-        stream,
-        reactor: reactor.to_string(),
-        state: Snapshot {
-            sequence: Some(Sequence::at(sequence)),
-            ..Snapshot::default()
-        },
-    }
-}
-
-/// WHY: a reactor's state is a row of its own by reactor and stream: each
-/// planned and counted, a second of one refused naming the reactor, and one
-/// on an edition no imported stream is of planned as a position
-/// there is. It is no snapshot of the stream, so its sequence is held to no
-/// head: a reactor keeps one on a stream whose events another store holds.
-#[test]
-fn a_reactors_state_is_planned_by_reactor_and_stream() {
-    let (mailer, biller) = (
-        reactor_state(main_cover(), "mailer", 7),
-        reactor_state(main_cover(), "biller", 0),
-    );
-    let planned = plan(&[mailer.clone(), biller]).unwrap();
-    let at: Vec<(&Cover, &str, u64)> = (planned.reactor_states.iter())
-        .map(|(stream, reactor, state)| (stream, reactor.as_str(), state.plain_sequence()))
-        .collect();
-    let main = main_cover();
-    assert_eq!(at, [(&main, "biller", 0), (&main, "mailer", 7)]);
-    let counted = (planned.imported.streams, planned.imported.reactor_states);
-    assert_eq!(counted, (1, 2));
-    assert_eq!(
-        plan(&[mailer.clone(), mailer]),
-        Err(StoreError::import_duplicate_row(
-            main_cover(),
-            "reactor-state",
-            "mailer"
-        ))
-    );
-    let afar = plan(&[reactor_state(edition_cover("x"), "mailer", 0)]);
-    assert_eq!(afar.unwrap().imported.reactor_states, 1);
-}
-
 /// WHY: a snapshot is of the events up to its sequence; one at or past
 /// its stream's head as imported holds events the file does not.
 #[test]

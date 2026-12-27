@@ -125,8 +125,7 @@ is kept: whoever sent it has it.
 
 **Two processes on one store** take no lease. Both do the work, and the store
 decides whose result stands: each append is conditional on the length that was
-loaded, each position on the position that was read, each reactor's state on its
-version. Both may send a handler's outputs; the ids are derived, so the target
+loaded, each position on the position that was read. Both may send a handler's outputs; the ids are derived, so the target
 answers the second as it did the first. Each refusal for this is logged
 (`angzarr_embedded::log::CONTENTION`).
 
@@ -134,7 +133,7 @@ answers the second as it did the first. Each refusal for this is logged
 
 A step is one atomic write (`EventStore::write`): one stream's events at the
 length that was loaded, with its snapshot when one is due; or an event handler's
-position, with a reactor's state; or the dead letter of the event that it failed
+position; or the dead letter of the event that it failed
 on. Nothing is held open between a step's reads and its write, and there is no
 unit of work over several streams.
 

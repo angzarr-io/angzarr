@@ -17,8 +17,8 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey,
-    PositionStore, Processed, Purge, ReactorState, ReadStore, Slice, SnapshotStore, Timestamp,
-    Uuid, Write, WriteLockHook, Written,
+    PositionStore, Processed, Purge, ReadStore, Slice, SnapshotStore, Timestamp, Uuid, Write,
+    WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -483,10 +483,6 @@ impl SnapshotStore for Yielding {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         tokio::task::yield_now().await;
         self.store.read_snapshot(stream).await
-    }
-
-    async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
-        self.store.read_reactor_state(key).await
     }
 }
 

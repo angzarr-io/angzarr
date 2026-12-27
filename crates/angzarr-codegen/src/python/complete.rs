@@ -183,8 +183,8 @@ fn def_name(def: &str) -> String {
         .collect()
 }
 
-/// The first parameter after `self` of a `def` but the state or the
-/// projection it folds into, as `(name, type)`, a leading `_` of the name
+/// The first parameter after `self` of a `def` but the state it
+/// folds into, as `(name, type)`, a leading `_` of the name
 /// dropped, the type its last dotted name, unquoted.
 fn first_param(def: &str) -> Option<(String, String)> {
     let mut parts = params(def)?.into_iter();
@@ -195,7 +195,7 @@ fn first_param(def: &str) -> Option<(String, String)> {
         let (name, ty) = split_top(&part, ':')?;
         let name = name.trim().trim_start_matches('_');
         // Unannotated, a default's `:` (a lambda's) is not its annotation.
-        if name.contains('=') || matches!(name, "state" | "projection") {
+        if name.contains('=') || name == "state" {
             return None;
         }
         let ty = split_top(ty, '=').map_or(ty, |(ty, _)| ty);

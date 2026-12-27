@@ -23,7 +23,7 @@ use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{
     command_page, event_page, handler_result, AlreadyHandled, CommandBook, CommandPage, Cover,
     DeliveryOutcome, Diagnostic, EventBook, EventPage, FactPage, HandlerAnswer, HandlerResult,
-    ReferenceBook, Sequence,
+    ReferenceBook, SentMessage, Sequence,
 };
 use angzarr_proto::{payload, Any, CodedError, Deadline};
 use angzarr_proto_transport_distributed::v1::{
@@ -548,12 +548,8 @@ async fn a_recorded_call_is_answered_as_accepted_however_large_its_handlers_resu
         outcome: Some(outcome),
         ..result(handler)
     };
-    let answered = |state, already_done| {
-        handler_result::Outcome::Answered(HandlerAnswer {
-            state,
-            already_done,
-            ..HandlerAnswer::default()
-        })
+    let answered = |sent, already_done| {
+        handler_result::Outcome::Answered(HandlerAnswer { sent, already_done })
     };
     let handled_before = handler_result::Outcome::AlreadyHandled(AlreadyHandled::default());
     let failed = |args: &[(&str, String)]| {
@@ -562,15 +558,18 @@ async fn a_recorded_call_is_answered_as_accepted_however_large_its_handlers_resu
             .map(|(name, value)| (name.to_string(), value.clone()));
         handler_result::Outcome::Failed(Diagnostic::with_text_args("desk-lamp", args))
     };
-    let entry = any("/desk.Entry", vec![1; LIMIT]);
-    let results = |state, args: &[(&str, String)]| {
+    let sent = SentMessage {
+        payload: Some(any("/desk.Rung", vec![1; LIMIT])),
+        ..SentMessage::default()
+    };
+    let results = |sent, args: &[(&str, String)]| {
         vec![
-            made("projector-desk", answered(state, true)),
+            made("reactor-desk", answered(sent, true)),
             made("projector-lamp", handled_before.clone()),
             made("projector-door", failed(args)),
         ]
     };
-    let whole = results(Some(entry), &[("why", "it is dark".to_string())]);
+    let whole = results(vec![sent], &[("why", "it is dark".to_string())]);
     service.on(1, Does::Results(whole));
     let many = (0..LIMIT).map(|n| result(&format!("projector-{n}")));
     service.on(2, Does::Results(many.collect()));
@@ -582,7 +581,7 @@ async fn a_recorded_call_is_answered_as_accepted_however_large_its_handlers_resu
         ..recorded(&desk(1), Any::default())
     };
     let told = told_of(&sender, 1).await;
-    assert_eq!(told, waited_for(short.clone(), results(None, &[])));
+    assert_eq!(told, waited_for(short.clone(), results(Vec::new(), &[])));
     let told = told_of(&sender, 2).await;
     assert_eq!(told, waited_for(short, Vec::new()));
     assert_eq!(service.given(), [1, 1, 2, 2]);

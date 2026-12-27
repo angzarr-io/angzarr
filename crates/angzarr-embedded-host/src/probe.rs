@@ -385,7 +385,6 @@ async fn handle(
                 .project(
                     &cpb::ProjectRequest {
                         events: Some(*book),
-                        state: None,
                     },
                     Deadline::NONE,
                 )

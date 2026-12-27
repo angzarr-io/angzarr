@@ -60,10 +60,9 @@ fn decided(input: &Input) -> String {
 /// the command refused and the refusal, each a choice of exactly those that can
 /// be, and its `RefusalContext`, answering as its reactions do, any command or
 /// fact its `sends` lists (decisions 14.89, 14.140). A projector's: a coroutine
-/// per event from the projection, the event and its page's context, returning
-/// the next projection. An aggregate that declares no state is handed none and
-/// folds nothing, and a projector that keeps none is handed no projection. All
-/// of it in the plain types (`domain.py`).
+/// per event from the event and its page's context. An aggregate that declares
+/// no state is handed none and folds nothing. All of it in the plain types
+/// (`domain.py`).
 fn methods(unit: &Unit) -> Vec<Method> {
     match unit.kind() {
         ComponentKind::Aggregate => aggregate_methods(unit),
@@ -197,29 +196,19 @@ fn end_methods<'a>(
 
 /// A projector's methods (see [`methods`]).
 fn projector_methods(unit: &Unit) -> Vec<Method> {
-    let kept = unit.component.state.as_ref().map(|state| state.name());
-    let projection: Vec<_> = kept
-        .map(|kept| param("projection", kept))
-        .into_iter()
-        .collect();
-    let returns = kept.unwrap_or("None");
     let projections = unit.component.events.iter().map(|event| {
         let ty = message_name(event);
-        let read = [param("event", &ty), param("ctx", "PageContext")];
         Method {
             name: format!("project_{}", snake(event.name())),
             asynchronous: true,
-            params: projection.iter().cloned().chain(read).collect(),
-            returns: returns.to_string(),
+            params: vec![param("event", &ty), param("ctx", "PageContext")],
+            returns: "None".to_string(),
             todo: format!("project {ty}"),
             unwritten: None,
         }
     });
-    let params: Vec<_> = (projection.iter().cloned())
-        .chain([param("ctx", "PageContext")])
-        .collect();
     projections
-        .chain(end_methods(true, &params, returns))
+        .chain(end_methods(true, &[param("ctx", "PageContext")], "None"))
         .collect()
 }
 
@@ -303,16 +292,10 @@ fn duties(unit: &Unit) -> String {
              fact its target declares, which the generated dispatch sends in the \
              arm the target declares (raising ``Bug`` for a defect).{refusal}{ENDS}"
         ),
-        ComponentKind::Projector => {
-            let returning = match unit.component.state {
-                Some(_) => ", returning the next projection",
-                None => "",
-            };
-            format!(
-                "each projection a coroutine, its event's ``PageContext`` too (the source \
-                 aggregate is its cover's){returning} (raising ``Bug`` for a defect).{ENDS}"
-            )
-        }
+        ComponentKind::Projector => format!(
+            "each projection a coroutine, its event's ``PageContext`` too (the source \
+             aggregate is its cover's) (raising ``Bug`` for a defect).{ENDS}"
+        ),
     }
 }
 

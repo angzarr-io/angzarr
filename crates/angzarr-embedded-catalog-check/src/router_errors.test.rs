@@ -249,7 +249,6 @@ fn refusing_projector() -> CodedError {
         });
     let run = cpb::ProjectRequest {
         events: Some(taken([0])),
-        state: None,
     };
     raised("dispatch", projector.dispatch(&run))
 }
@@ -260,7 +259,6 @@ fn panicking_projector() -> CodedError {
         .on_event(TAKEN, |_, _, _| panic!("a fold bug"));
     let run = cpb::ProjectRequest {
         events: Some(taken([0, 1])),
-        state: None,
     };
     raised("dispatch", projector.dispatch(&run))
 }

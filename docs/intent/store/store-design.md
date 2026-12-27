@@ -5,7 +5,7 @@ prefix: STORE
 # The store
 
 ## Purpose
-The store keeps what angzarr must not lose: the events, and separately what each handler has done and kept. It does **not** decide on a command
+The store keeps what angzarr must not lose: the events, and separately how far each handler has got. It does **not** decide on a command
 (Aggregates), deliver or retry (the bus), or hold keys (Sealing). The common words stand in the [high-level design](../../high-level-design.md). The
 rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
@@ -13,7 +13,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | Word | Meaning here |
 |---|---|
 | **Step** | Handling one command or fact, or one event for one handler, up to its save. |
-| **Handler's records** | Its position, entry and dead letters. |
+| **Handler's records** | Its position and dead letters. |
 | **Deleted mark** | What is left of a deleted stream: that it was deleted, at which sequence, and the delete's cause and correlation, which a handler that hears of it later is told. |
 | **Format** | How angzarr itself writes things down, not the application's own message types. |
 
@@ -23,10 +23,9 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
 | **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
-| **Entry**: the one thing angzarr keeps about a stream for a projector or reactor | each such handler and stream | replaced |
 | **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, or its stream is deleted |
 | **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
-| **Suspensions, aliases** | what an operator set, and the bus's own suspensions | an operator changes it |
+| **Suspensions** | what an operator set, and the bus's own | an operator changes it |
 
 **One snapshot.** An older one never replaces a newer. A question about the past may begin with the
 snapshot if that is old enough, and else reads from the first event.
@@ -48,18 +47,16 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | Step | In its one write |
 |---|---|
 | An aggregate decides | Its events, their sensitive values and index entries, and a snapshot if one is due |
-| A policy, projector or reactor has handled an event | Its position; its entry, if durable. The event's dead letter goes, if there was one |
+| A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one |
 | A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
 
 A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted *(planned)*.
 
 **Only on what was read.** Business logic may be slow, so nothing is locked while it decides ([optimistic concurrency](../../prior-art.md#optimistic-concurrency)). Instead, a write says how long the stream it adds to
-was, where the handler's position was, and which entry the handler was given. If any of these has changed or gone, in this process or another, the
+was, or where the handler's position was. If either has changed or gone, in this process or another, the
 whole write is refused. So is an answer to a stream that was deleted meanwhile, even the handler's first one there `[inferred]`. Whoever asked then
-decides again. Two cases escape:
-- A handler that keeps its records in another store cannot see the delete from there. What it saves is cleared when it is told.
-- A reactor's slow old answer may, rarely, be saved after its entry was cleared. Preventing it would take a counter that is kept for good.
+decides again. One case escapes: a handler that keeps its records in another store cannot see the delete from there. What it saves is cleared when it is told.
 
 **Saved means saved.** The store answers only when neither a crash nor a loss of power can undo the write, since there is no other copy of the events.
 A platform whose database is set to answer sooner gives this up knowingly. So does one whose server hands over to a standby that may lag behind.
@@ -156,7 +153,7 @@ Only a **delete build** holds the code that removes events. Any other build says
 is already deleted is answered as deleted, in every build. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
 
 **What goes, in one write**, whether the stream has ended or not:
-- its events, its snapshot, and every handler's entry for it;
+- its events and its snapshot;
 - the dead letters about its events, which hold those events;
 - the sensitive values of all these, with their index entries, and those of messages that its events caused and that were sent directly *(planned)*.
 
@@ -188,7 +185,7 @@ broker still keeps, in its DLQ too, and dead letters that a monitoring tool took
 ## Relies on
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
 - **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003), *When nothing could be given* (BUS-AWAY-001).
-- **Handlers**: *The entry* (HANDLER-ENTRY-001), *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
+- **Handlers**: *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Looking*, for the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).
 - **Platform and transports**: *What the platform hands in*, *Start and stop* (PLATFORM-START-001), *Health* (PLATFORM-HEALTH-ASK-001, PLATFORM-HEALTH-READY-001).

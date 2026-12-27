@@ -72,7 +72,6 @@ impl OwnDatabase {
             rules_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: vec!["order".to_string()],
-                state: None,
             })),
         };
         let registered = registry.described_projector(descriptor, self.clone());

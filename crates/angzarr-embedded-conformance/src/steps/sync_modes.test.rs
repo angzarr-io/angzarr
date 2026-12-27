@@ -256,7 +256,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 panic!("one result: {:?}", w.results);
             };
             assert_eq!(one.handler, c.text(0));
-            // It keeps no entry, so its answer is that it has handled them, and
+            // Its answer is that it has handled them, and
             // not that it had before the call.
             let outcome = &one.outcome;
             let answered = matches!(outcome, Some(Outcome::Answered(_)));

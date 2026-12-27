@@ -439,9 +439,7 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     let mut messages: Vec<&MessageDescriptor> =
         package.states.iter().chain(&package.shared_facts).collect();
     for component in &package.components {
-        let aggregate = component.kind == crate::model::ComponentKind::Aggregate;
         let declared = (component.state.iter())
-            .filter(|_| aggregate)
             .chain(
                 component
                     .inputs

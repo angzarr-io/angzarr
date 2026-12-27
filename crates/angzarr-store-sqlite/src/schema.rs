@@ -31,19 +31,6 @@ pub(crate) enum Snapshots {
     Wire,
 }
 
-/// Each reactor's state on each stream it reacts to (migration 0019).
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum ReactorStates {
-    Table,
-    Domain,
-    Edition,
-    Root,
-    Reactor,
-    State,
-    Version,
-    Wire,
-}
-
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum Positions {
     Table,
@@ -174,43 +161,6 @@ impl Keyed for Snapshots {
     const KEY: [Self; 3] = [Snapshots::Domain, Snapshots::Edition, Snapshots::Root];
 }
 
-impl Keyed for ReactorStates {
-    const KEY: [Self; 3] = [
-        ReactorStates::Domain,
-        ReactorStates::Edition,
-        ReactorStates::Root,
-    ];
-}
-
-/// A table of encoded `Snapshot`s, each with the wire version that wrote
-/// it: the statements over them are the same.
-pub(crate) trait KeepsSnapshots: Keyed {
-    const TABLE: Self;
-    /// The column telling a stream's rows apart by reactor; none where a
-    /// stream has one row, its own.
-    const REACTOR: Option<Self>;
-    /// The column counting a row's writes; none where they are not counted.
-    const VERSION: Option<Self>;
-    const SNAPSHOT: Self;
-    const WIRE: Self;
-}
-
-impl KeepsSnapshots for Snapshots {
-    const TABLE: Self = Snapshots::Table;
-    const REACTOR: Option<Self> = None;
-    const VERSION: Option<Self> = None;
-    const SNAPSHOT: Self = Snapshots::Snapshot;
-    const WIRE: Self = Snapshots::Wire;
-}
-
-impl KeepsSnapshots for ReactorStates {
-    const TABLE: Self = ReactorStates::Table;
-    const REACTOR: Option<Self> = Some(ReactorStates::Reactor);
-    const VERSION: Option<Self> = Some(ReactorStates::Version);
-    const SNAPSHOT: Self = ReactorStates::State;
-    const WIRE: Self = ReactorStates::Wire;
-}
-
 impl Keyed for Positions {
     const KEY: [Self; 3] = [Positions::Domain, Positions::Edition, Positions::Root];
 }
@@ -220,7 +170,7 @@ impl Keyed for DeadLetters {
 }
 
 /// Each table of the store's, at the build's last migration, with its columns.
-pub(crate) const TABLES: [(&str, &[&str]); 10] = [
+pub(crate) const TABLES: [(&str, &[&str]); 9] = [
     ("backfills", &["name", "done"]),
     ("bulk_load", &["id"]),
     (
@@ -264,12 +214,6 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
         &["domain", "edition", "root", "handler", "next"],
     ),
     (
-        "reactor_states",
-        &[
-            "domain", "edition", "root", "reactor", "state", "version", "wire",
-        ],
-    ),
-    (
         "runtime_state",
         &["kind", "domain", "edition", "root", "component", "since"],
     ),
@@ -282,7 +226,7 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
 ];
 
 /// The indexes and triggers of those tables.
-pub(crate) const RULES: [&str; 15] = [
+pub(crate) const RULES: [&str; 13] = [
     "a_first_event_handled_takes_its_letter",
     "a_moved_position_takes_its_letter",
     "dead_letters_by_handler",
@@ -294,8 +238,6 @@ pub(crate) const RULES: [&str; 15] = [
     "events_of_editions",
     "events_run_on",
     "events_wire_newest",
-    "reactor_states_wire_newest_insert",
-    "reactor_states_wire_newest_update",
     "snapshots_wire_newest_insert",
     "snapshots_wire_newest_update",
 ];

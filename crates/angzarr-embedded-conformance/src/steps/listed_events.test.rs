@@ -64,7 +64,6 @@ impl Listed {
             }),
             Of::Projector => Kind::Projector(ProjectorDescriptor {
                 input_aggregates: self.sources.clone(),
-                state: None,
             }),
         };
         let descriptor = ComponentDescriptor {
@@ -136,7 +135,6 @@ impl cpb::ReactorService for Acting {
         let answered = self.0.react(&cpb::ReactRequest { events });
         let answered = answered.map(|answered| cpb::ReactorResponse {
             outputs: answered.outputs,
-            state: None,
         });
         Box::pin(std::future::ready(answered))
     }
@@ -157,7 +155,6 @@ impl cpb::ReactorService for Acting {
         Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
             verdict: verdict.into(),
             outputs: Vec::new(),
-            state: None,
         })))
     }
 }

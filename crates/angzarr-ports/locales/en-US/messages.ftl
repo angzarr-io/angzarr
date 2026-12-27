@@ -13,7 +13,6 @@ store-conflict =
        *[other] { $actual } events
     }, not the { $expected } expected: someone else appended first
 store-position-moved = { $handler }'s position on stream { $stream } is { $actual }, not the { $expected } its write expected: another instance moved it
-store-reactor-state-moved = { $reactor }'s state on stream { $stream } is at version { $actual }, not the { $expected } its write expected: another instance changed it
 store-too-large = nothing was written: the write is larger than the store takes: { $cause }
 store-discontinuous = an append to stream { $stream } gives sequence { $found } where { $expected } was due
 store-malformed-stream = { $stream } is no stream: it needs a 16-byte root and, if it names an edition, a non-empty one

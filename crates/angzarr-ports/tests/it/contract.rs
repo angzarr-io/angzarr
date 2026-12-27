@@ -36,8 +36,7 @@
 //! - **RULED(9) No commit position.** angzarr has no global or
 //!   store-wide position: ordering is per stream (decision 14.35).
 //! - **RULED(10) Purge** is opt-in, its own call, and deletes a stream's
-//!   events, snapshot, command ids, dead letters and every reactor's state
-//!   on it (spec 14.181) but KEEPS the stream: it
+//!   events, snapshot, command ids and dead letters but KEEPS the stream: it
 //!   appends ONE tombstone (`angzarr_ports::tombstone::StreamDeleted`) at the
 //!   next sequence, so sequences never restart, the stream stays listed, a
 //!   later write continues after the tombstone, and readers fold it as an
@@ -46,10 +45,9 @@
 //!   stay. The positions on the stream stay and stay true. This supersedes
 //!   14.68 (a purge deleted the stream whole; a driver found it gone by its
 //!   listing and forgot it).
-//! - **A handler's records only refer to streams** (its positions, marks
-//!   and a reactor's state), so they are kept on one the store holds nothing
-//!   of (`a_position_needs_no_edition_the_store_holds`,
-//!   `a_reactors_state_needs_no_edition_the_store_holds`).
+//! - **A handler's records only refer to streams** (its positions and
+//!   marks), so they are kept on one the store holds nothing
+//!   of (`a_position_needs_no_edition_the_store_holds`).
 //! - **RULED(12) One trait set,** `Send` except on `wasm32`
 //!   (`MaybeSend`/`MaybeSync`); native non-`Send` backends unsupported
 //!   (tests/it/send.rs, tests/it/wasm.rs).
@@ -80,7 +78,7 @@
 //!
 //! - **RULED(W1) The write's shape:** `write(Write { owner, events:
 //!   Option<Append { stream, expected, pages, snapshot }>, marks: &[Mark {
-//!   stream, expected, next }], failure: Option<FailedEvent>, reactor_state })
+//!   stream, expected, next }], failure: Option<FailedEvent> })
 //!   -> Result<Written { next_sequence: Option<u64> }>`.
 //! - **RULED(423, 436) Dead letters are failed events, opt-in
 //!   (`DeadLetterStore`):** one of a handler and a stream, on the event its

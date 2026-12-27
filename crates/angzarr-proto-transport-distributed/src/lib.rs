@@ -11,8 +11,7 @@
 //!   `AcceptedSync`; decisions 14.105, 14.121 and 14.124);
 //!   `EventQueryService` (`Query`, `TemporalQuery`, `ListStreams` with its
 //!   aggregate filter); `EventStreamService` (`SubscribeRequest`, a stream or
-//!   an aggregate, live only); `EntryService` (a projector's entry looked up)
-//!   and `AliasService`; `StreamAdminService` (`EndStream`, `DeleteStream`);
+//!   an aggregate, live only); `StreamAdminService` (`EndStream`, `DeleteStream`);
 //!   the readiness, suspension and admin-registry services; and
 //!   `DeadLetterQueueService`. No `connect` is
 //!   generated: hand a client the channel your transport made.

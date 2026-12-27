@@ -42,7 +42,6 @@ fn policy() -> PolicyDescriptor {
 fn projector() -> ProjectorDescriptor {
     ProjectorDescriptor {
         input_aggregates: vec!["cart".to_string()],
-        state: None,
     }
 }
 
@@ -137,7 +136,6 @@ fn each_rule_refuses_under_its_key() {
         (
             named(Kind::Projector(ProjectorDescriptor {
                 input_aggregates: Vec::new(),
-                state: None,
             })),
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
@@ -150,7 +148,6 @@ fn each_rule_refuses_under_its_key() {
 fn a_refusal_names_the_component_and_its_kind() {
     let refusal = validate_descriptor(&named(Kind::Projector(ProjectorDescriptor {
         input_aggregates: Vec::new(),
-        state: None,
     })))
     .unwrap_err();
     assert_eq!(

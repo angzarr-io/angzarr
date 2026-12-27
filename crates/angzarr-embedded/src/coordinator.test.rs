@@ -302,13 +302,6 @@ mod dedup {
         ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
             self.store.read_snapshot(stream).await
         }
-
-        async fn read_reactor_state(
-            &self,
-            key: angzarr_ports::PositionKey<'_>,
-        ) -> Result<angzarr_ports::ReactorState, crate::StoreError> {
-            self.store.read_reactor_state(key).await
-        }
     }
 
     impl crate::PositionStore for CommitLandsAfterFirstRead {
@@ -1124,7 +1117,7 @@ mod snapshot {
         }
     }
 
-    /// Why (C-1435, C-1456): events that are too large themselves are the
+    /// Why (C-1435): events that are too large themselves are the
     /// aggregate's failure, whatever goes with them: nothing lands, and no line
     /// says that a snapshot was left out of what was recorded. A write that has
     /// no snapshot has nothing to leave out, and is not made twice.
@@ -2303,13 +2296,6 @@ mod rules_version {
                 return Err(unreadable);
             }
             self.store.read_snapshot(stream).await
-        }
-
-        async fn read_reactor_state(
-            &self,
-            key: angzarr_ports::PositionKey<'_>,
-        ) -> Result<angzarr_ports::ReactorState, crate::StoreError> {
-            self.store.read_reactor_state(key).await
         }
     }
 

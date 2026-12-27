@@ -67,7 +67,7 @@ fn page(sequence: u64) -> EventPage {
 }
 
 /// A store of every kind of row an export writes: two pages, a snapshot,
-/// a position, a reactor's state, a dead letter.
+/// a position, a dead letter.
 async fn store() -> MemoryStore {
     let store = MemoryStore::new();
     let pages = [page(0), page(1)];
@@ -80,19 +80,9 @@ async fn store() -> MemoryStore {
     failure.event = page(2);
     failure.first = failure.latest.clone();
     failure.latest.why = Why::Transport(origin("cut off"));
-    let state = Snapshot {
-        sequence: Some(Sequence::at(1)),
-        state: Some(origin("reactor")),
-        rules_version: "markup-2".to_string(),
-    };
     store
         .write(Write {
             marks: &positions,
-            reactor_state: Some(angzarr_ports::StateWrite {
-                stream: stream(),
-                expected: 0,
-                state: &state,
-            }),
             failure: Some(failure.failed()),
             ..Write::append("projector", stream(), 0, &pages)
         })
@@ -142,7 +132,7 @@ fn kind(record: &Value) -> &str {
 fn the_letter_is_written_whole(records: &[Value]) {
     let mut event = records[2]["page"]["page"].clone();
     event["event"]["externalId"] = "event-2".into();
-    let mut letter = records[6]["deadLetter"].clone();
+    let mut letter = records[5]["deadLetter"].clone();
     assert_eq!(
         letter["event"]["event"], event["event"],
         "its event, expanded"
@@ -192,7 +182,6 @@ async fn export_writes_header_records_then_end() {
             "page",
             "snapshot",
             "position",
-            "reactorState",
             "deadLetter",
             "end"
         ]
@@ -201,8 +190,8 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["format"], "angzarr-store-jsonl");
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        SCHEMA_VERSION, 11,
-        "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, reactors' states, and the events handlers failed on with whether each counts and whether each can pass"
+        SCHEMA_VERSION, 12,
+        "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, and the events handlers failed on with whether each counts and whether each can pass"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
     assert_eq!(
@@ -241,18 +230,10 @@ async fn export_writes_header_records_then_end() {
     );
     assert_eq!(records[4]["position"]["handler"], "projector");
     assert_eq!(records[4]["position"]["next"], "2");
-    let state = &records[5]["reactorState"];
-    assert_eq!(state["cover"], records[1]["page"]["cover"]);
-    assert_eq!(state["reactor"], "projector");
-    assert_eq!(
-        state["state"]["state"]["externalId"], "reactor",
-        "the reactor's own state, expanded"
-    );
-    assert_eq!(state["state"]["rulesVersion"], "markup-2");
     the_letter_is_written_whole(&records);
 
-    let end = &records[7]["end"];
-    assert_eq!(end["records"], "6");
+    let end = &records[6]["end"];
+    assert_eq!(end["records"], "5");
     assert_eq!(
         end["streams"],
         serde_json::json!([{
@@ -261,7 +242,6 @@ async fn export_writes_header_records_then_end() {
             "head": "2",
             "snapshot": "1",
             "positions": "1",
-            "reactorStates": "1",
             "deadLetters": "1",
         }])
     );
@@ -558,7 +538,7 @@ async fn every_line_reads_back_as_its_record() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(records.last(), Some(&Record::End(end.clone())));
-    assert_eq!(end.records, Count(6));
+    assert_eq!(end.records, Count(5));
     assert_eq!(end.streams[0].head, Count(2));
     for line in std::str::from_utf8(&out).unwrap().lines() {
         let record: Record = serde_json::from_str(line).unwrap();

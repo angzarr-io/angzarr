@@ -15,7 +15,7 @@ use angzarr_ports::angzarr_proto::v1::EventPage;
 use angzarr_ports::contract::{
     append, fact_page, fails, main_stream, put_failure, put_snapshot, snapshot,
 };
-use angzarr_ports::{EventStore, Purge, ReadStore, ReadUnit, StreamRef, Write};
+use angzarr_ports::{Purge, ReadStore, ReadUnit, StreamRef};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use super::SqliteStore;
@@ -23,11 +23,10 @@ use crate::connect::{to_write, Journal, Settings};
 use crate::test_database::{database, holding, open};
 use crate::{Backups, SqliteConnections};
 
-/// What only the purged stream's events, snapshot, reactor's state and dead
+/// What only the purged stream's events, snapshot and dead
 /// letter hold, each its own.
 const EVENT: &str = "purged-event-bytes";
 const SNAPSHOT: &str = "purged-snapshot-bytes";
-const STATE: &str = "purged-reactor-state-bytes";
 const LETTER: &str = "purged-dead-letter-bytes";
 /// What only a stream nothing purges holds.
 const KEPT: &str = "kept-event-bytes";
@@ -62,16 +61,6 @@ async fn filled(store: &SqliteStore) {
     put_snapshot(store, stream(1), &snapshot(1, SNAPSHOT))
         .await
         .unwrap();
-    let state = snapshot(1, STATE);
-    let step = Write {
-        reactor_state: Some(angzarr_ports::StateWrite {
-            stream: stream(1),
-            expected: 0,
-            state: &state,
-        }),
-        ..Write::by("mailer")
-    };
-    store.write(step).await.unwrap();
     let mut failure = fails(stream(1), 0, 1, 1);
     failure.event = fact_page(0, LETTER);
     put_failure(store, "mailer", &failure).await.unwrap();
@@ -80,7 +69,7 @@ async fn filled(store: &SqliteStore) {
 /// Each of the purged stream's markers with the files of the database at
 /// `path` that hold it: none once the purge's bytes are gone.
 fn left(path: &Path) -> Vec<(&'static str, Vec<String>)> {
-    [EVENT, SNAPSHOT, STATE, LETTER]
+    [EVENT, SNAPSHOT, LETTER]
         .map(|marker| (marker, holding(path, marker)))
         .into_iter()
         .filter(|(_, files)| !files.is_empty())
@@ -93,7 +82,7 @@ async fn purged(store: &SqliteStore, path: &Path) {
     filled(store).await;
     assert_eq!(
         left(path).len(),
-        4,
+        3,
         "every marker written: {:?}",
         left(path)
     );

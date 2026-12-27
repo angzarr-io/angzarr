@@ -11,8 +11,8 @@ use angzarr_ports::contract::{every_letter, fails, put_failure, put_snapshot, Fa
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, EventStore, Export, Import, ImportRow, Imported, Mark, Migration, Migrations,
-    PositionKey, RuntimeStore, SnapshotStore, StoreError, StreamRef, Suspended, Suspension,
-    Timestamp, Uuid, Why, WireTime, Write,
+    RuntimeStore, StoreError, StreamRef, Suspended, Suspension, Timestamp, Uuid, Why, WireTime,
+    Write,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
@@ -89,17 +89,8 @@ fn page(sequence: u64) -> EventPage {
     }
 }
 
-/// The state the source's `projector` keeps on [`stream`].
-fn reactor_state() -> Snapshot {
-    Snapshot {
-        sequence: Some(Sequence::at(1)),
-        state: Some(origin("reactor")),
-        rules_version: "markup-2".to_string(),
-    }
-}
-
 /// A store of every kind of row a file holds: pages, a snapshot, a
-/// position, a reactor's state, a dead letter.
+/// position, a dead letter.
 async fn source() -> MemoryStore {
     let store = MemoryStore::new();
     let pages = [page(0), page(1), page(2)];
@@ -112,11 +103,6 @@ async fn source() -> MemoryStore {
     store
         .write(Write {
             marks: &positions,
-            reactor_state: Some(angzarr_ports::StateWrite {
-                stream: stream(),
-                expected: 0,
-                state: &reactor_state(),
-            }),
             failure: Some(failure.failed()),
             ..Write::append("projector", stream(), 0, &pages)
         })
@@ -173,7 +159,6 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
             pages: 3,
             snapshots: 1,
             positions: 1,
-            reactor_states: 1,
             dead_letters: 1,
             suspensions: 0,
         }
@@ -182,31 +167,26 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
         target.read(stream(), 0, None).await.unwrap().pages,
         [page(0), page(1), page(2)]
     );
-    let reactor = PositionKey {
-        handler: "projector",
-        stream: stream(),
-    };
-    assert_eq!(
-        target.read_reactor_state(reactor).await.unwrap().state,
-        Some(reactor_state())
-    );
     assert_eq!(exported(&target).await, original);
 }
 
-/// WHY: a reactor's state lost from a file leaves the reactor going on from
-/// nothing in the store it lands in: the end counts each stream's, so a
-/// file whose states are not what it counts is refused naming the stream.
+/// WHY (ruling 561): angzarr keeps no state for a handler, so a store has nowhere
+/// to land one. A file that holds one is refused at its line and lands nothing:
+/// passed over, whoever moves the store would not learn that the row is gone.
 #[tokio::test]
-async fn a_file_whose_reactors_states_differ_from_its_end_is_refused() {
+async fn a_file_that_holds_a_reactors_state_is_refused() {
     let mut whole = lines(&exported(&source().await).await);
-    let end = whole.last_mut().unwrap();
-    assert_eq!(end["end"]["streams"][0]["reactorStates"], json!("1"));
-    end["end"]["streams"][0]["reactorStates"] = json!("2");
-    let refused = check(file(&whole).as_slice(), &pool());
+    let cover = whole[1]["page"]["cover"].clone();
+    let state = whole[4]["snapshot"]["snapshot"].clone();
+    let kept = json!({"reactorState": {"cover": cover, "reactor": "r", "state": state}});
+    whole.insert(6, kept);
+    let target = MemoryStore::new();
+    let refused = import(&target, &pool(), file(&whole).as_slice()).await;
     assert!(
-        matches!(refused, Err(ImportError::CountsDiffer { .. })),
+        matches!(&refused, Err(ImportError::Unparsable { line: 7, .. })),
         "{refused:?}"
     );
+    assert!(empty(&target).await);
 }
 
 /// WHY: no build carries a file across versions (ruling 415). One written
@@ -459,7 +439,6 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
             "page",
             "snapshot",
             "position",
-            "reactorState",
             "deadLetter",
             "suspension",
             "suspension",
@@ -469,25 +448,25 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
         "after the streams, before the end"
     );
     assert_eq!(
-        records[8],
+        records[7],
         json!({"suspension": {"aggregate": "", "component": "projector",
             "since": "1970-01-01T00:00:01Z"}}),
         "the whole handler: no aggregate named; in their order"
     );
     assert_eq!(
-        records[9],
+        records[8],
         json!({"suspension": {"aggregate": "payments", "component": "projector",
             "since": "1970-01-01T00:00:02Z"}}),
         "every root: none named"
     );
-    let named = &records[10]["suspension"];
+    let named = &records[9]["suspension"];
     assert_eq!(named["aggregate"], json!("tasks"));
     assert_eq!(named["component"], json!("projector"));
     assert_eq!(named["root"], records[1]["page"]["cover"]["root"]);
     assert_eq!(named.get("edition"), None, "main is no edition");
     assert_eq!(
-        records[11]["end"]["records"],
-        json!("10"),
+        records[10]["end"]["records"],
+        json!("9"),
         "counted as records"
     );
     let target = MemoryStore::new();
@@ -510,7 +489,6 @@ fn alone(header: &Value, record: &Value, (kind, cover): (&str, Option<&Value>)) 
                 "pages": one("page"),
                 "head": one("page"),
                 "positions": one("position"),
-                "reactorStates": one("reactorState"),
                 "deadLetters": one("deadLetter"),
             });
             if kind == "snapshot" {
@@ -530,14 +508,7 @@ fn alone(header: &Value, record: &Value, (kind, cover): (&str, Option<&Value>)) 
 #[tokio::test]
 async fn a_file_that_names_an_edition_is_refused() {
     let whole = lines(&exported(&suspended_source().await).await);
-    for kind in [
-        "page",
-        "snapshot",
-        "position",
-        "reactorState",
-        "deadLetter",
-        "suspension",
-    ] {
+    for kind in ["page", "snapshot", "position", "deadLetter", "suspension"] {
         // Of the pages the first, and of the suspensions a stream's.
         let mut rows = whole.iter().filter(|record| record.get(kind).is_some());
         let row = match kind {

@@ -477,8 +477,7 @@ impl Registry {
     /// before it. Refused for a descriptor that is not a reactor's
     /// ([`Misconfigured::DescriptorNoKind`]) or declares it
     /// idempotent ([`Misconfigured::DescriptorNotItsComponent`]: one
-    /// registers by [`Registry::idempotent_reactor`]) or declares a state
-    /// ([`Misconfigured::ReactorStateNotKept`]), no source, a name
+    /// registers by [`Registry::idempotent_reactor`]), no source, a name
     /// registered already and a remote source.
     pub fn reactor(
         &mut self,

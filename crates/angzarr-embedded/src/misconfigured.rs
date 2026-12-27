@@ -1,8 +1,7 @@
 //! Why a component could not be registered, and the one validator that
 //! decides it (decision 14.65, the owner's ruling): an aggregate, policy or projector registered in Rust and a
 //! child's descriptor are held to the same rules, each refusal under a spec
-//! key, verbatim, with that key's args (decision 14.60), but for what is not
-//! built here ([`Misconfigured::ReactorStateNotKept`]) and a time limit of zero
+//! key, verbatim, with that key's args (decision 14.60), but for a time limit of zero
 //! ([`Misconfigured::ZeroLimit`]).
 
 use std::fmt;
@@ -115,10 +114,6 @@ pub enum Misconfigured {
         component: String,
         output_type: String,
     },
-    /// A reactor, `component`, that declares a state: none is kept yet, and it
-    /// would be handed none and what it returned dropped. The spec has no key
-    /// for it.
-    ReactorStateNotKept { component: String },
     /// An application started with no spawner ([`Spawn`](super::Spawn)):
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
@@ -143,9 +138,6 @@ impl Diagnostic for Misconfigured {
     fn code(&self) -> &str {
         use Misconfigured as M;
         let key = match self {
-            M::ReactorStateNotKept { .. } => {
-                return coded_diagnostic::code!("reactor-state-not-kept")
-            }
             M::ZeroLimit { .. } => return coded_diagnostic::code!("zero-limit"),
             M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
             M::UpcasterUnknownAggregate { .. } => AngzarrReason::UpcasterUnknownAggregate,
@@ -189,9 +181,7 @@ impl Diagnostic for Misconfigured {
                     text(args::UPCASTER, upcaster),
                 ]
             }
-            M::MissingRulesVersion { component }
-            | M::DescriptorNoKind { component }
-            | M::ReactorStateNotKept { component } => {
+            M::MissingRulesVersion { component } | M::DescriptorNoKind { component } => {
                 vec![text(args::COMPONENT, component)]
             }
             M::DescriptorNoAggregate { component, kind }
