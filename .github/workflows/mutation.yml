@@ -42,7 +42,7 @@ jobs:
     name: groups
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/angzarr-io/angzarr-dev@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/angzarr-io/angzarr-dev@sha256:a7a87fb5778bfe79a00bf7a7b9f8c09d6adf4e3e42b8af9b95a31ec547eb5ef9
       options: --user 1001 --init
     defaults:
       run:
@@ -90,7 +90,7 @@ jobs:
     # Cherenkov drives gdb, which turns a test's address randomization off: the
     # default seccomp profile forbids it.
     container:
-      image: ghcr.io/angzarr-io/angzarr-dev@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/angzarr-io/angzarr-dev@sha256:a7a87fb5778bfe79a00bf7a7b9f8c09d6adf4e3e42b8af9b95a31ec547eb5ef9
       options: --user 1001 --init --security-opt seccomp=unconfined
     # GitHub's cap for a hosted job; let the pass finish rather than cancel it.
     timeout-minutes: 360
