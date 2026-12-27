@@ -1369,6 +1369,14 @@ impl Coordinator {
         stored!(self, store => store.letters(None, None, None, usize::MAX))
     }
 
+    /// Whether the host was told that an event of `stream` waits, its tries over.
+    pub(crate) fn is_held(&self, stream: &Cover) -> bool {
+        use angzarr_embedded::angzarr_bus::Outcome;
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = |outcome| matches!(outcome, Outcome::Held { .. });
+        (failed.iter()).any(|failed| failed.stream == *stream && held(failed.outcome))
+    }
+
     /// The reasons alerted on: an event given up or held for a while, as the
     /// bus reported it to the host, and a client's message or an event
     /// handler's command, as the kernel logs it.
