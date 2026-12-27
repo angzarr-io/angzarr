@@ -18,7 +18,7 @@ use angzarr_ports::{EventStore, RuntimeStore, StoreError, StreamRef, Suspension,
 
 use super::stall::{Point, Then};
 use super::SqliteStore;
-use crate::test_database::{database, open};
+use crate::test_database::{database, open, open_patient};
 
 /// The `tasks` stream `n`, on the main timeline.
 fn stream(n: u8) -> StreamRef<'static> {
@@ -316,8 +316,8 @@ async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
 async fn writers_to_different_streams_all_land_through_one_handle_or_two() {
     const WRITES: u64 = 20;
     let path = database();
-    let a = Arc::new(open(&path).await.unwrap());
-    let b = Arc::new(open(&path).await.unwrap());
+    let a = Arc::new(open_patient(&path).await.unwrap());
+    let b = Arc::new(open_patient(&path).await.unwrap());
     let writers: Vec<_> = (1..=8u8)
         .map(|n| {
             let store = Arc::clone(if n % 2 == 0 { &a } else { &b });
@@ -347,8 +347,8 @@ async fn writers_to_different_streams_all_land_through_one_handle_or_two() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writers_racing_at_one_sequence_land_exactly_one() {
     let path = database();
-    let a = Arc::new(open(&path).await.unwrap());
-    let b = Arc::new(open(&path).await.unwrap());
+    let a = Arc::new(open_patient(&path).await.unwrap());
+    let b = Arc::new(open_patient(&path).await.unwrap());
     let racers: Vec<_> = (1..=8u8)
         .map(|c| spawn_append(if c % 2 == 0 { &a } else { &b }, 1, 0, vec![page(0, c)]))
         .collect();
@@ -379,8 +379,8 @@ async fn writers_racing_at_one_sequence_land_exactly_one() {
 async fn a_stress_of_writers_on_one_stream_leaves_it_contiguous() {
     const ATTEMPTS: u64 = 25;
     let path = database();
-    let a = Arc::new(open(&path).await.unwrap());
-    let b = Arc::new(open(&path).await.unwrap());
+    let a = Arc::new(open_patient(&path).await.unwrap());
+    let b = Arc::new(open_patient(&path).await.unwrap());
     let s = stream(1);
     let writers: Vec<_> = (1..=6u8)
         .map(|c| {
