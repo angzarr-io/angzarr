@@ -378,18 +378,16 @@ async fn no_step_begins_while_the_store_takes_no_writes() {
     assert_eq!(told.await, Turned::To { next: 1 });
 }
 
-/// Why (C-2269): what a full disk kept from being saved would otherwise be tried
-/// at its next delay, a minute or two after a client found that the disk has
-/// room again. The first write that lands sets it going, whoever makes it.
-#[tokio::test(start_paused = true)]
-async fn what_met_a_full_disk_goes_on_with_the_first_write_that_lands() {
-    let view = Scripted::default();
-    let world = World::projecting(&view);
+/// A store whose calls set the runtime's conditions, over one that fails as told.
+type Seen = Observed<Arc<FaultyStore<Arc<MemoryStore>>>>;
+
+/// The projector of `world` on its hub, over the world's store observed; a held
+/// stream is tried again each `pause`.
+fn observed(world: &World, pause: Duration) -> (Arc<Seen>, Hub<EventHandler<Seen>>) {
     let faulty = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
-    let store = Arc::new(Observed::new(Arc::clone(&faulty), world.unwritable.clone()));
+    let store = Arc::new(Observed::new(faulty, world.unwritable.clone()));
     let handler = EventHandler::all(&world.kernel, &store).remove(0);
     let handler = handler.paused_by(world.unwritable.clone());
-    let minute = Duration::from_secs(60);
     let parts = Parts {
         positions: handler.positions(),
         handler: Arc::new(handler),
@@ -397,20 +395,80 @@ async fn what_met_a_full_disk_goes_on_with_the_first_write_that_lands() {
         commits: store.follow(),
         instances: NonZeroUsize::MIN,
         retry: Backoff {
-            initial: TimeLimit::from(minute).into(),
-            max: TimeLimit::from(minute).into(),
+            initial: TimeLimit::from(pause).into(),
+            max: TimeLimit::from(pause).into(),
             ..RETRY
         },
     };
     let hub = start(PROJECTOR, parts, &Tasks, Arc::new(Clock));
+    (store, hub)
+}
+
+/// Why (C-1192, STORE-FAIL-002): a store that has lost an event answers every read
+/// well, so nothing but the handler that needs the event finds the damage, and
+/// nobody would come to repair it. An operator is alerted once at each attempt, as
+/// for damage that a read meets, which the store's own call has reported.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_the_store_lost_is_reported_as_damage_once_an_attempt() {
+    let logged = crate::testing::Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    // Before the hub is there to hear of it: only what is asked for is tried.
+    world.commit(1).await;
+    let (store, hub) = observed(&world, Duration::from_secs(60));
+    let asked = async || {
+        let called = hub.backfill(&key(), 0).await;
+        let alerts = logged.of(crate::log::STORE).into_iter();
+        let says = alerts.map(|line| line.field("message").unwrap_or_default().to_string());
+        let alerts: Vec<_> = says.collect();
+        (called.expect("by the handler").turned, alerts)
+    };
+    let repair = "the store is damaged: a repair is needed";
+    let met = StoreError::Damaged {
+        cause: Cause::new("x-page", []),
+    };
+    store.inner().fail_read_with(1, met);
+    let (turned, alerts) = asked().await;
+    assert!(matches!(turned, Turned::Away(_)), "{turned:?}");
+    assert_eq!(alerts, [repair]);
+
+    store.inner().hollow(true);
+    for many in 2..=3 {
+        let (turned, alerts) = asked().await;
+        let Turned::Away(why) = turned else {
+            panic!("the store is at fault: {turned:?}");
+        };
+        assert_eq!(why.key, "ANGZARR_REASON_STORE_DAMAGED");
+        assert_eq!(alerts, vec![repair; many]);
+    }
+    let readiness = world.unwritable.readiness();
+    let damaged = i32::from(RuntimeCondition::StoreDamaged);
+    assert_eq!(readiness.conditions, [damaged]);
+    assert_eq!(readiness.failures[0].store, world.store.name());
+    assert_eq!((view.handed(), world.letters()), (vec![], vec![]));
+
+    store.inner().hollow(false);
+    assert_eq!(asked().await.0, Turned::To { next: 1 }, "it is repaired");
+}
+
+/// Why (C-2269): what a full disk kept from being saved would otherwise be tried
+/// at its next delay, a minute or two after a client found that the disk has
+/// room again. The first write that lands sets it going, whoever makes it.
+#[tokio::test(start_paused = true)]
+async fn what_met_a_full_disk_goes_on_with_the_first_write_that_lands() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let minute = Duration::from_secs(60);
+    let (store, hub) = observed(&world, minute);
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
-    faulty.refuse_writes(Some(full));
+    store.inner().refuse_writes(Some(full));
     world.commit(1).await;
     while !world.unwritable.holds(RuntimeCondition::Unwritable) {
         tokio::task::yield_now().await;
     }
 
-    faulty.refuse_writes(None);
+    store.inner().refuse_writes(None);
     let began = tokio::time::Instant::now();
     let when = at(2);
     let another = (world.kernel).handle::<Account, _>(&*store, nth(2), when);

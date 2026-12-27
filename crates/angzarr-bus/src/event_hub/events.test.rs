@@ -19,7 +19,7 @@ fn an_event_deleted_after_it_was_read_is_not_handed_from_memory() {
     let events = Events::new(Arc::clone(&store));
     let handed = || match now(events.book(&key, 0, PAGE, 2)).expect("read") {
         Read::Book(book, _) => book.pages.iter().map(EventPage::plain_sequence).collect(),
-        Read::Missing(_) | Read::End => Vec::new(),
+        Read::End => Vec::new(),
     };
     assert_eq!(handed(), [0, 1], "read");
 

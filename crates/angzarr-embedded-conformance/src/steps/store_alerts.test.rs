@@ -114,6 +114,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r#"^a projector "OrderSummary" of aggregate "order", and a store, SQLite, in which an event of order "([\w-]+)" that "OrderSummary" has yet to handle is absent, though a later one is there$"#,
+        |w, c| {
+            w.business("order").sent("RecordOrderPlaced");
+            run_inline(w, NAME, "order");
+            w.started();
+            let order = w.cover("order", c.text(0));
+            w.write(&order, &["OrderPlaced", "OrderPlaced"]);
+            w.hosted().changes("DELETE FROM events WHERE sequence = 0");
+            done()
+        },
+    ),
     when(
         r#"^"OrderSummary" is to be handed the next event of order "[\w-]+"$"#,
         |w, _| {
