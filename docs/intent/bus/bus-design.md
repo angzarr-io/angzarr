@@ -139,8 +139,9 @@ few tries. So it is when a target cannot fetch the message's sensitive values.
 
 **A target that restarts** is away for seconds, longer than the few tries take. Where components send to another program, the
 platform sets two things: more tries with growing pauses, so that a restart passes unnoticed, and an age at which the dead
-letters of passing failures are put back, for whatever lasts longer (*Put back by age*). The cost: a stream, and a
-caller, waits longer at any failure that can pass, not only at a restart.
+letters of passing failures are put back, for whatever lasts longer (*Put back by age*). The events behind such a dead
+letter still wait for the stream's next event, or a backfill (*Putting back*). The cost: a stream, and a caller, waits
+longer at any failure that can pass, not only at a restart.
 
 **A crash** is logic that ended without an answer, or an exception that nobody caught. If the coordinator lives on, that
 was one try, as for any transient. If both share a process, both are gone: there is no dead letter and no alert, and the
