@@ -179,6 +179,8 @@ async fn a_probe_leaves_the_store_byte_for_byte_in_content() {
 /// connections it holds, whose writes go on landing in a file no one will
 /// ever open again. The test write opens by path, so it says so, and makes
 /// no new, empty database there in its place.
+// Unix only: Windows lets nobody move a file that is open.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_probe_of_a_missing_file_fails_and_makes_none() {
     let path = database();
@@ -197,6 +199,8 @@ async fn a_probe_of_a_missing_file_fails_and_makes_none() {
 /// would be this store's. The connections held still reach the file that
 /// was moved away, so this is a store lost, for its host to open again, and
 /// never one that takes writes again.
+// Unix only: Windows lets nobody move a file that is open.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_probe_that_finds_another_stores_file_answers_the_store_is_lost() {
     let path = database();
