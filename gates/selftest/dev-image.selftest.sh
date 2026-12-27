@@ -3,7 +3,8 @@
 # repository. Why: the tag is what says which commit an image is of, so a
 # release's name must be given to the release alone, and versionator counts
 # from any tag as if it were one; and a wasm-bindgen runner of another version
-# than Cargo.lock's refuses every wasm32 test in the image.
+# than Cargo.lock's refuses every wasm32 test in the image; and a workflow left
+# at an older digest runs its gates with other tools than the rest.
 set -euo pipefail
 top=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
@@ -12,7 +13,8 @@ fail() { echo "FAIL dev-image self-test: $*" >&2; exit 1; }
 # A hook's git variables would point the scratch repository at this one.
 while IFS= read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
 
-mkdir -p "$tmp/just" "$tmp/scripts" "$tmp/.devcontainer"
+mkdir -p "$tmp/just" "$tmp/scripts" "$tmp/.devcontainer" "$tmp/.github"
+cp -R "$top/.github/workflows" "$tmp/.github/"
 cp "$top/just/dev-image.just" "$tmp/just/"
 cp "$top/scripts/tool-versions.sh" "$tmp/scripts/"
 cp "$top/.devcontainer/Containerfile" "$tmp/.devcontainer/"
@@ -52,5 +54,8 @@ expect "a commit past the release" "$dev"
 just dev-image::check > /dev/null || fail "the pins of this tree disagree"
 sed -i.bak 's/^ARG WASM_BINDGEN_VERSION=.*/ARG WASM_BINDGEN_VERSION=0.0.1/' .devcontainer/Containerfile
 if just dev-image::check > /dev/null 2>&1; then fail "a wasm-bindgen other than the lock's passed"; fi
+mv .devcontainer/Containerfile.bak .devcontainer/Containerfile
+sed -i.bak 's/@sha256:[0-9a-f]*/@sha256:1/' .github/workflows/mutation.yml
+if just dev-image::check > /dev/null 2>&1; then fail "a workflow on another image passed"; fi
 
 echo "ok   dev-image self-test"

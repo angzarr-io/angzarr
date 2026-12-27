@@ -8,7 +8,12 @@
 # GitHub's 360 minutes.
 #
 # Every action is pinned to a commit, its release in the comment; every tool
-# to a version (.devcontainer/Containerfile, by scripts/tool-versions.sh).
+# to a version (.devcontainer/Containerfile).
+#
+# A Linux job runs in our own image (.devcontainer/Containerfile), named by
+# the digest that dev-image.yml published, the same in every workflow (`just
+# dev-image::check`): --user is the runner's own uid, which owns the checkout,
+# and --init reaps the processes a test leaves behind.
 
 name: mutation
 
@@ -28,10 +33,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
-  # Cherenkov, debugger-driven mutation testing, pinned by full commit
-  # (CHERENKOV_REV, with the tools' versions); it drives gdb (14 or later;
-  # ubuntu-24.04 ships 15).
-  CHERENKOV_GIT: https://github.com/benjaminabbitt/cherenkov
 
 jobs:
   # A job's `if` cannot read the matrix, so the matrix is chosen here: every
@@ -40,6 +41,12 @@ jobs:
   plan:
     name: groups
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/angzarr-io/angzarr-dev@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      options: --user 1001 --init
+    defaults:
+      run:
+        shell: bash
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
     steps:
@@ -80,6 +87,11 @@ jobs:
     name: mutation (${{ matrix.name }})
     needs: [plan]
     runs-on: ubuntu-24.04
+    # Cherenkov drives gdb, which turns a test's address randomization off: the
+    # default seccomp profile forbids it.
+    container:
+      image: ghcr.io/angzarr-io/angzarr-dev@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      options: --user 1001 --init --security-opt seccomp=unconfined
     # GitHub's cap for a hosted job; let the pass finish rather than cancel it.
     timeout-minutes: 360
     strategy:
@@ -90,28 +102,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The tools' versions (.devcontainer/Containerfile)
-        run: scripts/tool-versions.sh >> "$GITHUB_ENV"
-      - name: Toolchain (rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Install mold
-        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-        with:
-          mold-version: ${{ env.MOLD_VERSION }}
-          make-default: false
-      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, by checksum
-        with:
-          version: ${{ env.PROTOC_VERSION }}
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: just@${{ env.JUST_VERSION }},cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - name: Install gdb and Cherenkov
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q gdb
-          cargo install --git "$CHERENKOV_GIT" --rev "$CHERENKOV_REV" --locked cherenkov
-          cherenkov --version
+        with:
+          cache-bin: false
       # The pinned nats-server the NATS adapter's tests spawn (into target/):
       # Cherenkov runs the tests itself, not through a test gate's setup.
       - run: just nats-server

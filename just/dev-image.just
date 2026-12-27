@@ -76,8 +76,9 @@ run +recipe: build
     exec '{{engine}}' run "${args[@]}" "$(just dev-image::name)" just {{recipe}}
 
 # wasm-bindgen's test runner must be the version of the library in Cargo.lock,
-# which the image's own pin cannot follow by itself.
-# Check the image's pins against the tree's.
+# which the image's own pin cannot follow by itself; and a workflow cannot read
+# the image it runs in from another file, so all must name the one digest.
+# Check the image's pins against the tree's, and the workflows' image.
 check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -88,4 +89,9 @@ check:
         echo "FAIL dev-image: Cargo.lock has wasm-bindgen $locked, .devcontainer/Containerfile ${pinned:-none}: move the pin and its checksums" >&2
         exit 1
     }
-    echo "ok   dev-image (wasm-bindgen $locked)"
+    images=$(grep -hoE '{{IMAGE}}[@:][^ ]+' .github/workflows/*.yml | sort -u)
+    [ "$(grep -c . <<< "$images")" = 1 ] || {
+        echo "FAIL dev-image: the workflows must run in one image, by one digest; they name: ${images//$'\n'/ }" >&2
+        exit 1
+    }
+    echo "ok   dev-image (wasm-bindgen $locked, ${images#*@})"
