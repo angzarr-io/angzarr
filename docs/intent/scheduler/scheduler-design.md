@@ -117,7 +117,7 @@ use.
 ## What the platform does for alarms
 **History.** A policy that sets alarms and is new to an application with history goes through the old events, and each old
 deadline fires at once, often before the cancel that follows it. The comparison makes that harmless. A platform that does not want it
-can set a start time (Bus), before the day the policy is added by more than the longest deadline.
+can give that policy a start time (Bus), before the day the policy is added by more than the longest deadline.
 
 **After a crash.** An order that nobody pays has no next event of its own: the alarm was to cause it. So where a stop or a crash cut
 off an alarm on its way, from the policy that sets it to Delivery, only an operator brings it for certain, or the application at its start, for the streams whose own events show that something is due; whoever does it has

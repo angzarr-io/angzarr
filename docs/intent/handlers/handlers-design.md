@@ -149,8 +149,8 @@ A corrected projector gets a new name and is backfilled beside the old one (a [b
 is whole. The answer to the backfill tells how each stream ended; then the application points its readers to the new one.
 Both projectors run in one process, for now.
 
-A handler whose name is new is given the whole history, also if it sends or acts. For the exceptions, mostly reactors, the platform can
-set a start time (Bus).
+A handler whose name is new is given the whole history, also if it sends or acts. The platform can give a policy or a reactor, never a projector,
+a start time (Bus).
 
 ## Deletes, ends and shreds
 **Told of a delete.** A handler has copies of its own to erase. So a delete is given to every handler of the stream, as its

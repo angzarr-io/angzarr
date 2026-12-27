@@ -12,7 +12,7 @@ use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
-use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit};
+use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit, Timestamp};
 
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
 use super::publish::Publishes;
@@ -47,6 +47,9 @@ pub struct Settings {
     /// The same, of the components that have a limit of their own, by name
     /// ([`Settings::component_within`]).
     components_within: BTreeMap<String, Option<Duration>>,
+    /// The policies and reactors that have a start time, by name
+    /// ([`Settings::component_handles_from`]).
+    start_times: BTreeMap<String, Timestamp>,
     /// The host's executor ([`Settings::spawn_on`]).
     spawn: Option<Arc<dyn Spawn>>,
     snapshots: SnapshotPolicy,
@@ -70,6 +73,7 @@ impl Settings {
             sync_deadline: None,
             logic_within: None,
             components_within: BTreeMap::new(),
+            start_times: BTreeMap::new(),
             spawn: None,
             snapshots: SnapshotPolicy::default(),
             cache: None,
@@ -231,6 +235,23 @@ impl Settings {
         self
     }
 
+    /// Has the policy or reactor `component`, by the name it is registered as, begin a
+    /// stream that is new to it at the first event recorded at `start` or after
+    /// (event-receivers.md §1.1): one that must not act on old events. Until given, it
+    /// is handed the whole history, as a projector is, which takes no start time.
+    ///
+    /// It is a fixed instant, the same at every start of the application. The time of
+    /// each start in its place passes over whatever was recorded while the application
+    /// was down, of each stream new to the component.
+    pub fn component_handles_from(
+        mut self,
+        component: impl Into<String>,
+        start: Timestamp,
+    ) -> Settings {
+        self.start_times.insert(component.into(), start);
+        self
+    }
+
     /// Runs on `spawn`, the host's executor, each call of business logic that
     /// has a limit ([`Settings::logic_within`]). Until given, every call runs
     /// where it is made, and none has a limit.
@@ -297,6 +318,12 @@ impl Settings {
         let own = self.components_within.get(component);
         let limit = own.copied().unwrap_or(self.logic_within);
         limit.filter(|_| self.timed)
+    }
+
+    /// The start time of `component`, if it has one
+    /// ([`Settings::component_handles_from`]).
+    pub(crate) fn start_time(&self, component: &str) -> Option<Timestamp> {
+        self.start_times.get(component).copied()
     }
 
     /// Whether the host gave its time ([`Settings::time_with`]).

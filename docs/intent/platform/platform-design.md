@@ -26,7 +26,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | A key store, if a component marks a field as sensitive *(planned)* | Encrypts and opens the marked values. Without it only what holds such a value waits, with an alert |
 | One bus for each store: the in-process one, which a handler elsewhere hears over gRPC, and a durable broker *(planned)* beside it if need be | Carries that store's events |
 | The bus's options: the age at which dead letters of transients are put back; how many streams of a handler may be stopped by permanent failures or crashes before it is suspended | No age is set unless the platform sets one; the number is 128 |
-| A start time, for a handler that is not to act on older history: a fixed date, the same at every start | Gives it nothing that is older |
+| A start time, for one policy or reactor by its name, that is not to act on older history: a fixed date, the same at every start | Gives it nothing that is older. For any other name, a projector's too, the App does not start |
 | Connections: to a broker, to business processes, and to the coordinators elsewhere of targets, of the aggregates followed here, of senders of sensitive values, and of handlers that callers wait for | Connects again when one drops. Without one to its sender, a message with sensitive values cannot be recorded, and the event that led to it goes on the DLQ |
 | A publisher, for a projector that publishes | Hands it what is to be published |
 | The address of the admin application, if there is one *(planned)* | Makes each component known to it |

@@ -126,13 +126,6 @@ const UNBOUND_RECEIVER: Tag = Tag {
     why: "event_receiver.feature's Background and steps (an order policy, a fulfillment aggregate and an order projector over an inventory aggregate) are not bound by this runner yet; angzarr-embedded's own tests hold decision 14.168's receiver rules",
 };
 
-/// The time from which a handler that its platform gives one handles events
-/// (catch_up.feature).
-const PENDING_START_TIME: Tag = Tag {
-    name: "pending_start_time",
-    why: "not built: no handler is given a start time, so each has every event of a stream",
-};
-
 /// A store that a handler finds away between an event's commit and its handing.
 const UNBOUND_STORE_AWAY: Tag = Tag {
     name: "unbound_store_away",
@@ -327,8 +320,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1215#3", UNBOUND_HANDLER_KIND),
     ("C-1217#2", UNBOUND_HANDLER_KIND),
     ("C-1217#3", UNBOUND_HANDLER_KIND),
-    ("C-1449", PENDING_START_TIME),
-    ("C-1450", PENDING_START_TIME),
     ("C-1476", PENDING_BROKER_FEED),
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),

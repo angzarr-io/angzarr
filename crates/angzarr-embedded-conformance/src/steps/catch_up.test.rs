@@ -17,8 +17,8 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey,
-    PositionStore, Processed, Purge, ReadStore, Slice, SnapshotStore, Timestamp, Uuid, Write,
-    WriteLockHook, Written,
+    PositionStore, Processed, Purge, ReadStore, Slice, SnapshotStore, StoredInstant, Timestamp,
+    Uuid, WireTime, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -32,7 +32,7 @@ use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, Str
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policies::of_its_rows_kind;
 use crate::tests::processed::Midway;
-use crate::tests::world::Coordinator;
+use crate::tests::world::{sref, Coordinator};
 
 /// Every book the projector `name` was handed, in order.
 fn books(w: &Coordinator, name: &str) -> Vec<EventBook> {
@@ -55,7 +55,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // On demand (decision 14.166).
     when(
-        r#"^the event at sequence (\d+) of (order|payment) "([\w-]+)" arrives for "(\w+)"$"#,
+        r#"^the event at sequence (\d+) of (order|payment) "([\w-]+)" arrives for (?:the handler|(?:the (?:policy|reactor) )?"(\w+)")$"#,
         |w, c| {
             let (sequence, aggregate, root) = (c.arg(0), c.arg(1), c.arg(2));
             Box::pin(async move { arrives(w, sequence, aggregate, root).await })
@@ -70,10 +70,68 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^(?:the projector )?"(\w+)" is handed the events at sequences (\d+) to (\d+) of (order|payment) "([\w-]+)", in sequence order$"#,
+        r#"^(?:the (?:projector|policy|reactor) )?"(\w+)" is handed the events at sequences (\d+) to (\d+) of (order|payment) "([\w-]+)", in sequence order$"#,
         |w, c| {
             let cover = stream(w, c.text(3), c.text(4));
             handed_in_order(w, c.arg(0), (c.arg(1), c.arg(2)), cover);
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)"'s events at sequences 0 to 2 were recorded before "([^"]+)", that at 3 at that very instant, and that at 4 after it$"#,
+        |w, c| {
+            let instant: Timestamp = c.text(1).parse().expect("an RFC 3339 instant");
+            let second = SignedDuration::from_secs(1);
+            let before = instant - second;
+            let when = [before, before, before, instant, instant + second];
+            recorded_at(w, c.text(0), when);
+            done()
+        },
+    ),
+    given(
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order" has processed nothing, and its start time is "([^"]+)"$"#,
+        |w, c| {
+            let instant = c.text(1).parse().expect("an RFC 3339 instant");
+            begins_at(w, c.text(0), instant);
+            done()
+        },
+    ),
+    given(
+        r#"^the (?:policy|reactor) "(\w+)" of aggregate "order" has processed order "([\w-]+)" to next_sequence (\d+)$"#,
+        |w, c| {
+            let (name, order) = (c.text(0), w.cover("order", c.text(1)));
+            w.policy(name, "order", "inventory");
+            of_its_rows_kind(w);
+            let marked = w.hosted().outside(|store| {
+                angzarr_embedded::testing::mark(store, name, sref(&order), c.arg(2))
+            });
+            marked.expect("the position is written");
+            done()
+        },
+    ),
+    given(
+        r#"^the (?:policy|reactor) "(\w+)"'s start time is later than the event at sequence 4 of it was recorded$"#,
+        |w, c| {
+            let pages = w.pages(&stream(w, "order", IT));
+            let meta = pages[4].meta.as_ref().expect("its meta");
+            let recorded = meta.recorded_at.as_ref().map(StoredInstant::nearest);
+            let recorded = recorded.unwrap_or(Timestamp::UNIX_EPOCH);
+            begins_at(w, c.text(0), recorded + SignedDuration::from_secs(1));
+            done()
+        },
+    ),
+    when(
+        r#"^the operator asks for the handler to be caught up on order "([\w-]+)"$"#,
+        |w, c| {
+            let (name, _) = w.hosted().start_time.clone().expect("a handler with one");
+            let scope = CatchUp::Stream(stream(w, "order", c.text(0)));
+            let running = w.started();
+            let ended = running.block_on("the catch-up", async {
+                let asked = running.app.catch_up(&(), &name, scope).await;
+                asked.expect("answered").next().await
+            });
+            let ended = ended.expect("the stream").expect("caught up");
+            assert_eq!(ended.outcome(), CatchUpOutcome::CaughtUp);
             done()
         },
     ),
@@ -556,6 +614,27 @@ async fn arrives(w: &mut Coordinator, sequence: u64, aggregate: String, root: St
     w.record(&cover, "Happened", None).await;
     let (_, answer) = w.handled.last().expect("the event's command");
     assert!(answer.is_ok(), "the event is recorded: {answer:?}");
+}
+
+/// The `order`'s events, each recorded `when` it says in place of when the
+/// Background had them recorded.
+fn recorded_at(w: &mut Coordinator, order: &str, when: [Timestamp; 5]) {
+    let order = stream(w, "order", order);
+    w.hosted().changes("DELETE FROM events");
+    for recorded_at in when {
+        let meta = EventMeta {
+            recorded_at: Some(WireTime::of(recorded_at)),
+            ..EventMeta::default()
+        };
+        w.write_recorded(&order, "Happened", meta);
+    }
+}
+
+/// The row's handler `name` given `start` as its start time.
+fn begins_at(w: &mut Coordinator, name: &str, start: Timestamp) {
+    w.policy(name, "order", "inventory");
+    of_its_rows_kind(w);
+    w.hosted().start_time = Some((name.to_string(), start));
 }
 
 /// A future the in-memory store answers at once.

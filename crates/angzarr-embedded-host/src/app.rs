@@ -202,6 +202,7 @@ impl<R: Stores> App<R> {
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
             logic_within: Some(crate::builder::LOGIC_WITHIN),
             components_within: BTreeMap::new(),
+            start_times: BTreeMap::new(),
             publish: None,
             put_back_after: None,
             room: crate::door::ROOM,

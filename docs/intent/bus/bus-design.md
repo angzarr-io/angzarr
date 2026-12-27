@@ -82,8 +82,9 @@ it names, and angzarr's own events, which are always given: a stream was deleted
 was shredded. What happens if the author wrote nothing for one, Code generation says.
 
 **From where.** A stream that is new to a handler begins when it next has an event, or when an operator asks. It begins
-at its first event, so a new handler acts on history too. For the exceptions, mostly reactors, the platform can set a **start
-time**, a fixed date, the same at every start; then a stream begins at the first event since that date.
+at its first event, so a new handler acts on history too. The platform can give a policy or a reactor that must not a **start
+time** of its own, a fixed date, the same at every start; then a stream begins at the first event recorded at that date or
+after it. A projector has none: it needs the whole history.
 
 **When it counts as handled.** The handler has answered, and each message it sent was answered by its target, a
 delete too. So a later event's message cannot overtake an earlier one's. After each event the coordinator sees

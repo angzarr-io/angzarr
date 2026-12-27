@@ -54,6 +54,7 @@ use super::observed::damaged;
 use super::projector::project_request;
 use super::registry::PolicyEntry;
 use super::route;
+use super::start_time::StartTime;
 use super::store::{Store, StoreError};
 use super::suspension;
 use super::watched::watched;
@@ -82,6 +83,8 @@ pub struct EventHandler<S> {
     receives: Receives,
     sources: Vec<String>,
     positions: Arc<dyn Positions>,
+    /// Where it begins a stream that is new to it, if its host gave it a start time.
+    start: Option<Arc<StartTime>>,
     conditions: Option<RuntimeConditions>,
     /// Its steps that wait for the store to take writes.
     waits: DiskWaits,
@@ -109,15 +112,27 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             (projector, entry.sources.clone())
         });
         let all = reacting.chain(projecting);
-        all.map(|(receives, sources)| EventHandler {
-            kernel: kernel.clone(),
-            store: Arc::clone(store),
-            positions: positions_of(Arc::clone(store), receives.name()),
-            receives,
-            sources,
-            conditions: None,
-            waits: DiskWaits::default(),
-            told: None,
+        all.map(|(receives, sources)| {
+            let kept = positions_of(Arc::clone(store), receives.name());
+            let from = match &receives {
+                Receives::Projector(_) => None,
+                Receives::Reacts(policy) => kernel.settings().start_time(policy.name()),
+            };
+            let start = from.map(|from| Arc::new(StartTime::new(from, Arc::clone(&kept))));
+            EventHandler {
+                kernel: kernel.clone(),
+                store: Arc::clone(store),
+                positions: match &start {
+                    Some(start) => Arc::clone(start) as Arc<dyn Positions>,
+                    None => kept,
+                },
+                start,
+                receives,
+                sources,
+                conditions: None,
+                waits: DiskWaits::default(),
+                told: None,
+            }
         })
         .collect()
     }
@@ -250,6 +265,15 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         }
     }
 
+    /// Whether the handler begins `stream` after `page`, which it is not handed: the
+    /// next turn finds it there ([`StartTime::passes`]).
+    async fn passes(&self, stream: &StreamKey, page: &EventPage) -> Result<bool, StoreError> {
+        match &self.start {
+            Some(start) => start.passes(&*self.store, stream, page).await,
+            None => Ok(false),
+        }
+    }
+
     /// The step on `page` of `book`'s stream, the handler's next, and its one
     /// write: its position past the event, or the event's dead letter.
     async fn stepped(&self, book: &Book, page: &EventPage) -> Handled<Answered> {
@@ -344,7 +368,10 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         // The hub was told that the event is deleted: the store refuses its dead letter,
         // which is logged as any write refused is.
         let mark = book.mark(book.next());
-        let position = mark.map_or(attempts.sequence, |mark| mark.expected);
+        let position = mark.map_or(attempts.sequence, |mark| match &self.start {
+            Some(start) => start.expected(&mark),
+            None => mark.expected,
+        });
         // Told of a delete, a handler that cannot forget the stream is not one
         // that cannot handle its events.
         let counts = tried.counts && !tombstone::is(stored);
@@ -463,6 +490,11 @@ impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
             let Some(page) = book.pages.first() else {
                 return Handled::Moved;
             };
+            match self.passes(&book.stream, page).await {
+                Ok(false) => {}
+                Ok(true) => return Handled::Moved,
+                Err(error) => return Handled::Away(self.coded(&error), 1),
+            }
             book.begun();
             if let Some(held) = self.held_by_a_call(&book, page) {
                 return held;
