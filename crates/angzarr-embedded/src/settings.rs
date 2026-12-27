@@ -152,6 +152,9 @@ impl Settings {
     /// A chain that is meant to be longer needs a higher one. With one so high that
     /// no chain reaches it, handlers whose messages lead back to each other go on for
     /// ever, and fill the store.
+    ///
+    /// **Warning:** the limit bounds how long a chain is, not how many messages it
+    /// sends. Handlers that send two for each event may double them at each hop.
     pub fn max_hops(mut self, hops: NonZeroU32) -> Settings {
         self.max_hops = hops;
         self
@@ -263,9 +266,14 @@ impl Settings {
     /// each start in its place passes over whatever was recorded while the application
     /// was down, of each stream new to the component.
     ///
+    /// A name that is no policy's or reactor's here, a projector's or a misspelt one,
+    /// has no effect, and [`Kernel::new`](crate::Kernel::new) does not say so. A host
+    /// that starts an App (`angzarr-embedded-host`) is refused it at the start.
+    ///
     /// **Warning:** give it before the component first runs. Given later, a stream whose
     /// very first event for that component is on the DLQ, and older than `start`, counts
-    /// as new: that event is passed over, and is never handled. Nothing prevents it.
+    /// as new: that event is passed over, and is never handled. Its dead letter
+    /// disappears once a later event of the stream is handled. Nothing prevents it.
     pub fn component_handles_from(
         mut self,
         component: impl Into<String>,

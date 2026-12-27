@@ -87,7 +87,8 @@ time** of its own, a fixed date, the same at every start; then a stream begins a
 after it. A projector has none: it needs the whole history.
 
 **Warning.** Give a start time before the handler first runs. Given later, a stream whose very first event for that handler is
-on the DLQ, and older than the start time, counts as new: that event is passed over, and is never handled. Nothing prevents it.
+on the DLQ, and older than the start time, counts as new: that event is passed over, and is never handled. Its dead letter
+disappears once a later event of the stream is handled. Nothing prevents it.
 
 **When it counts as handled.** The handler has answered, and each message it sent was answered by its target, a
 delete too. So a later event's message cannot overtake an earlier one's. After each event the coordinator sees
@@ -143,6 +144,8 @@ and the message's type, and an operator is alerted. The platform can set another
 It holds for commands, facts and deletes, and for what a handler answers to a refusal.
 - That event's stream waits, for that handler, until the logic is repaired or the limit raised, and the event is given again.
 - What the chain recorded before stands. So does what a reactor did outside for that last event, since it acts before it answers.
+- **Warning.** The limit bounds how long a chain is, not how many messages it sends. Handlers that send two for each event may
+  double them at each hop.
 - An alarm that goes off begins a new count, since the scheduler's clock tells of it as a client does. So one that sets itself
   again and again is never stopped (Scheduler).
 

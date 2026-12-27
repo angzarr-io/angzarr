@@ -149,7 +149,8 @@ An alarm does not start a program that is closed.
   computer that worked out the instant and the one that runs the clock disagree about the time.
 - **Order between alarms** of different targets.
 - **Silence after a cancel** that crossed the firing, or that another handler sent than the one that set the alarm.
-- **Repetition or calendars.** At each firing's event the policy sets the next alarm.
+- **Repetition or calendars.** At each firing's event the policy sets the next alarm. Each firing begins a new chain of reactions,
+  so the limit on a chain's hops (Bus, *When it fails*) never stops an alarm that is set again and again.
 
 ## Decisions
 | Decision | Refused | Why |

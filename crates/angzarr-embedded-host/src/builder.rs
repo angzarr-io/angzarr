@@ -204,7 +204,8 @@ impl<R: Stores> AppBuilder<R> {
     ///
     /// **Warning:** give it before the component first runs. Given later, a stream whose
     /// very first event for that component is on the DLQ, and older than `start`, counts
-    /// as new: that event is passed over, and is never handled. Nothing prevents it.
+    /// as new: that event is passed over, and is never handled. Its dead letter
+    /// disappears once a later event of the stream is handled. Nothing prevents it.
     pub fn component_handles_from(
         mut self,
         component: impl Into<String>,
@@ -288,6 +289,9 @@ impl<R: Stores> AppBuilder<R> {
     /// its chain ([`Settings::max_hops`]), one number for the whole application: what
     /// a policy or a reactor would send further is not sent, and the event that it
     /// answered is a dead letter. 100 until given.
+    ///
+    /// **Warning:** the limit bounds how long a chain is, not how many messages it
+    /// sends. Handlers that send two for each event may double them at each hop.
     pub fn max_hops(mut self, hops: NonZeroU32) -> AppBuilder<R> {
         self.settings = self.settings.max_hops(hops);
         self
