@@ -1,6 +1,6 @@
 //! A person's request that a stream is deleted (`Kernel::delete_stream`): what
 //! it answers and leaves (C-1722, C-2281), what its mark carries (C-2280, each an
-//! end's too), and what a caller who waits for a handler is told of one (C-1550).
+//! end's too), and what a caller who waits for a handler is told of one (C-1550); and that of a handler in another process (C-2313).
 
 use std::sync::Arc;
 
@@ -9,7 +9,10 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
 };
 use angzarr_embedded::angzarr_router::error::Code;
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::v1::{handler_result, Cover, DeleteStreamRequest, EventMeta, Sequence};
+use angzarr_embedded::v1::{
+    command_cause, event_meta, handler_result, Cover, DeleteStreamRequest, EventMeta, EventRef,
+    Produced, Sequence,
+};
 use angzarr_embedded::{Answer, Input};
 
 use crate::tests::answer::Answered;
@@ -17,7 +20,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::deletes::{deletes, is_gone};
 use crate::tests::ended_streams::{self, ends};
 use crate::tests::policies::reaction;
-use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
+use crate::tests::policy::{bare, depth, locked, Arm, Reaction, Root};
 use crate::tests::processed::Midway;
 use crate::tests::world::{cause_of, root, sref, Coordinator};
 
@@ -138,6 +141,39 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             Box::pin(async move { asks(w, &request).await })
         },
     ),
+    // C-2313
+    when(
+        r#"^a handler in another process has order "([\w-]+)" deleted, by a message at causation depth (\d+)$"#,
+        |w, c| {
+            let request = DeleteStreamRequest {
+                stream: Some(w.cover("order", c.text(0))),
+                request_id: Some(root(REQUEST)),
+                produced: Some(from_elsewhere(c.arg(1))),
+                ..DeleteStreamRequest::default()
+            };
+            Box::pin(async move { asks(w, &request).await })
+        },
+    ),
+    then(
+        r"^the delete names the event that led to it as its cause, and that handler$",
+        |w, _| {
+            let Some(event_meta::Causation::Command(cause)) = the_marks(w).causation else {
+                panic!("a handler's: {:?}", the_marks(w));
+            };
+            let named = command_cause::Provenance::Produced(from_elsewhere(4));
+            assert_eq!(cause.provenance, Some(named));
+            done()
+        },
+    ),
+    then(
+        r#"^what "\w+" sends because of it is at causation depth (\d+)$"#,
+        |w, c| {
+            let sent = w.pages(&w.cover("inventory", STOCK));
+            let depths: Vec<u32> = sent.iter().map(depth).collect();
+            assert_eq!(depths, [c.arg::<u32>(0)]);
+            done()
+        },
+    ),
     then(
         r"^the (?:end|delete) names that request as its cause, and no version of the business logic$",
         |w, _| {
@@ -238,6 +274,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
 ];
+
+/// What the coordinator of a handler in another process says of the event that led to
+/// its message, `depth` hops from the beginning.
+fn from_elsewhere(depth: u32) -> Produced {
+    Produced {
+        causation: Some(EventRef {
+            stream: Some(Cover {
+                aggregate: "customer".to_string(),
+                root: Some(root("cust-1")),
+                edition: None,
+            }),
+            sequence: Some(Sequence::at(2)),
+        }),
+        component: "CustomerClosure".to_string(),
+        depth,
+    }
+}
 
 /// `request` asked of the application, its handlers told of what it leads to.
 pub(crate) async fn asks(w: &mut Coordinator, request: &DeleteStreamRequest) {

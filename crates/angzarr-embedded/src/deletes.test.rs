@@ -96,6 +96,17 @@ fn a_request_that_is_wrong_removes_nothing_and_says_what_is() {
             },
             (Code::InvalidArgument, malformed, "stream"),
         ),
+        // As a command that a handler sent: what led to it must be an event.
+        (
+            DeleteStreamRequest {
+                produced: Some(crate::v1::Produced {
+                    component: "closing".to_string(),
+                    ..Default::default()
+                }),
+                ..asks(9)
+            },
+            (Code::InvalidArgument, malformed, "produced"),
+        ),
         (
             of(crate::v1::Cover {
                 root: short,
@@ -236,6 +247,36 @@ mod deleted {
             assert_eq!(meta.causation, Some(request));
             assert_eq!(meta.rules_version, "");
         }
+    }
+
+    /// Why (C-2313): the coordinator of another process's handler says which event led
+    /// to its delete, and how many hops the chain has. Whoever looks for why the stream
+    /// is gone finds that event, as after a delete here, and the hops go on.
+    #[test]
+    fn a_handlers_delete_from_another_process_names_the_event_it_answers() {
+        use crate::v1::{command_cause, CommandCause, EventRef, Produced};
+        let (store, kernel) = kept(|settings| settings);
+        let produced = Produced {
+            causation: Some(EventRef {
+                stream: Some(cover("order", 4)),
+                sequence: Some(Sequence::at(6)),
+            }),
+            component: "closing".to_string(),
+            depth: 4,
+        };
+        let request = DeleteStreamRequest {
+            produced: Some(produced.clone()),
+            ..asks(3)
+        };
+        let answer = kernel.delete_stream(&store, &request).ready();
+        answer.expect("deleted");
+        let mark = pages(&store, &cover("account", 1)).remove(0);
+        let meta = mark.meta.expect("meta");
+        let cause = Causation::Command(CommandCause {
+            command_id: request.request_id,
+            provenance: Some(command_cause::Provenance::Produced(produced)),
+        });
+        assert_eq!(meta.causation, Some(cause));
     }
 
     /// Why: a stream on which something is recorded each time it is to go must

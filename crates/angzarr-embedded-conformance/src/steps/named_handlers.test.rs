@@ -193,9 +193,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 answers(w, c.text(0), echo);
             }
             w.caught.inline = true;
-            // After some rounds it is held until the caller's time has passed, or the
-            // chain could be at the platform's limit of hops first, whose end is
-            // another. No limit of its own ends the held call.
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)", which has no time limit of its own, is still at work on the fourth of these events when the time the coordinator waits has passed$"#,
+        |w, c| {
             let script = script_of(w, c.text(0));
             locked(&script).hangs = Some(Arc::default());
             locked(&script).hangs_after = 3;
@@ -206,7 +209,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^once the time the coordinator waits has passed, the answer is accepted, and for "(\w+)" it holds the error with reason (\w+) and arg cause naming (\w+)$"#,
+        r#"^(?:once|before) the time the coordinator waits has passed, the answer is accepted, and for "(\w+)" it holds the error with reason (\w+) and arg cause naming (\w+)$"#,
         |w, c| {
             accepted_holding(w, "OrderCreated".to_string(), "APPLIED".to_string());
             let Outcome::Failed(error) = result_of(w, c.text(0)) else {
@@ -226,17 +229,37 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^every event recorded stays persisted, and "(\w+)" is handed the next one$"#,
+        r#"^every event recorded stays persisted, and once "(\w+)" is done with the fourth it is handed the next one$"#,
         |w, c| {
             let then = names_of(w);
             let script = script_of(w, c.text(0));
-            let handed = locked(&script).sources.len();
+            assert_eq!(locked(&script).sources.len(), 4, "still at work");
             let hold = locked(&script).hangs.take();
             hold.expect("held until now").let_go();
-            until("the exchange goes on", || {
-                locked(&script_of(w, c.text(0))).sources.len() > handed + 1
-            });
+            until("the exchange goes on", || locked(&script).sources.len() > 4);
             assert_eq!(names_of(w)[..then.len()], then);
+            done()
+        },
+    ),
+    // C-2314
+    given(r"^its platform sets a limit of (\d+) reactions$", |w, c| {
+        w.max_hops = Some(c.arg(0));
+        done()
+    }),
+    then(
+        r#"^for "(\w+)" it holds the result of all (\d+) events$"#,
+        |w, c| {
+            assert_eq!(result_of(w, c.text(0)), &answered());
+            assert_eq!(handled(w, c.text(0)), c.arg::<usize>(1));
+            done()
+        },
+    ),
+    then(
+        r"^the (\d+) events stay persisted: the command's, and one for each of the \d+ facts$",
+        |w, c| {
+            let mut events = vec!["OrderCreated"];
+            events.resize(c.arg(0), recorded("OrderEchoed"));
+            assert_eq!(names_of(w), events);
             done()
         },
     ),

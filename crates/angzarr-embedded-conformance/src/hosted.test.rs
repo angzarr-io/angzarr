@@ -72,7 +72,7 @@ const HOSTED: &[&str] = &[
     "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120",
     "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294",
     "C-2300", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308", "C-2309",
-    "C-2311",
+    "C-2311", "C-2314",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -1055,7 +1055,8 @@ impl Coordinator {
     /// The command `book` sent to the App through HandleSync naming `handlers`,
     /// of which `slow` is not done when the call's time has passed: it passes
     /// once every other has answered for the command's event, which a call beside
-    /// this one says.
+    /// this one says, and `slow` is at the event that the scenario holds it at, if
+    /// it does.
     fn outlasted(&mut self, book: CommandBook, handlers: &[String], slow: &str) -> Synced {
         let stream = book.cover.clone().expect("a stream");
         let logged = self.logged.clone();
@@ -1072,6 +1073,13 @@ impl Coordinator {
         let running = self.hosted().running();
         let answered = running.block_on("the others", beside.handle_sync(sent, &others));
         answered.expect("answered");
+        let holds = self.policies.iter().find(|def| def.name == slow);
+        if let Some(script) = holds.map(|def| Arc::clone(&def.script)) {
+            until("it is at the event that it is held at", || {
+                let script = locked(&script);
+                script.hangs.is_none() || script.sources.len() > script.hangs_after
+            });
+        }
         let clock = Arc::clone(&self.hosted().clock);
         until_passing(&clock, "the call's time passes", || call.is_finished());
         let running = self.hosted().running();

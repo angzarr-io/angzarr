@@ -146,6 +146,7 @@ It holds for commands, facts and deletes, and for what a handler answers to a re
 - What the chain recorded before stands. So does what a reactor did outside for that last event, since it acts before it answers.
 - **Warning.** The limit bounds how long a chain is, not how many messages it sends. Handlers that send two for each event may
   double them at each hop.
+- The count goes with a message to another process, a delete included.
 - An alarm that goes off begins a new count, since the scheduler's clock tells of it as a client does. So one that sets itself
   again and again is never stopped (Scheduler).
 

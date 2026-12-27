@@ -1016,8 +1016,8 @@ fn away() -> CodedError {
 
 /// Why (C-1437, C-1713): a policy deletes a stream of another process as it
 /// deletes one here. The one who is asked learns the message's id and its
-/// correlation, so that the same delete sent again is the same request; there
-/// being no such stream is as good.
+/// correlation, so that the same delete sent again is the same request, and what led
+/// to it; there being no such stream is as good.
 #[tokio::test(start_paused = true)]
 async fn a_delete_of_a_stream_elsewhere_is_asked_of_its_process() {
     for answer in [deleted(), said(Outcome::NoSuchStream(NoSuchStream {}))] {
@@ -1032,6 +1032,15 @@ async fn a_delete_of_a_stream_elsewhere_is_asked_of_its_process() {
         };
         let event = held(&world, &cover("order", 1)).remove(0);
         let correlation = event.meta.expect("meta").correlation_id;
+        let produced = Produced {
+            causation: Some(EventRef {
+                stream: Some(cover("order", 1)),
+                sequence: Some(Sequence::at(0)),
+            }),
+            component: POLICY.to_string(),
+            depth: 1,
+        };
+        assert_eq!(asked.produced, Some(produced), "as on a command");
         assert_eq!(asked.stream, Some(cover("bank", 3)));
         assert!(asked.request_id.is_some());
         assert_eq!(asked.correlation_id, correlation);

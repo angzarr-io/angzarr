@@ -4,25 +4,38 @@
 
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use angzarr_proto_transport_distributed::v1::{
+    DeleteStreamResponse, EndStreamRequest, EndStreamResponse, StreamAdminService,
+};
 
 use super::direct_tests::{
-    deletes, does, message, noted, notes, rings, Does, Rule, World, HOUR, POLICY,
+    aggregate, deletes, does, message, noted, notes, rings, Desk, Does, OfDesk, Rule, World, GONE,
+    HOUR, POLICY,
 };
 use crate::angzarr_router::cpb;
+use crate::angzarr_router::error::CodedError;
+use crate::angzarr_router::Deadline;
 use crate::toys::{at, cover, why_failed};
 use crate::v1::handler_result::Outcome;
-use crate::v1::HandlerResult;
-use crate::{CommandBookExt as _, OnRetryable, Registry, Settings};
+use crate::v1::{DeleteStreamRequest, HandlerResult};
+use crate::{CommandBookExt as _, OnRetryable, Registry, Remote, Settings};
 
 const EXCEEDED: &str = "ANGZARR_REASON_HOP_COUNT_EXCEEDED";
 
 /// `rules`, their platform setting a limit of `hops` and what it says of tries by
 /// itself.
 fn limited(hops: u32, rules: impl IntoIterator<Item = Rule>) -> World {
+    limited_over(Registry::new(), hops, rules)
+}
+
+/// [`limited`], with what `registry` holds too.
+fn limited_over(registry: Registry, hops: u32, rules: impl IntoIterator<Item = Rule>) -> World {
     let hops = NonZeroU32::new(hops).expect("not 0");
     let tries = OnRetryable::default().max_retries;
     let set = |settings: Settings| settings.max_hops(hops);
-    World::set(Registry::new(), tries, rules, set)
+    World::set(registry, tries, rules, set)
 }
 
 /// The kinds of handler that send, each answering as `rule` does.
@@ -121,4 +134,54 @@ async fn a_caller_who_waits_is_told_of_the_limit() {
     let why = why_failed(&failed);
     assert_eq!(why["cause"], EXCEEDED, "{why:?}");
     assert_eq!(world.recorded("order", 1), [10, 11, 12, 13]);
+}
+
+/// The coordinator of another process, as this one's reaches it.
+struct Process(Arc<World>);
+
+impl StreamAdminService for Process {
+    fn delete_stream<'a>(
+        &'a self,
+        request: &'a DeleteStreamRequest,
+        _: Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<DeleteStreamResponse, CodedError>> {
+        Box::pin(self.0.kernel.delete_stream(&*self.0.store, request))
+    }
+
+    crate::toys::never_called! {
+        end_stream(EndStreamRequest) -> EndStreamResponse,
+    }
+}
+
+/// Why (HANDLER-SEND-003): two processes can lead to each other through deletes, each
+/// answering the other's. Were a delete that comes from another process the beginning
+/// of a chain, neither would ever see that the ring has no end.
+#[tokio::test(start_paused = true)]
+async fn a_chain_is_counted_on_through_a_delete_in_another_process() {
+    let mut banks = Registry::new();
+    let bank = OfDesk(Arc::new(Desk::default()));
+    let added = banks.command_handler("bank", bank, aggregate("bank", None));
+    added.expect("registered");
+    let after = Rule::new(("BankToStock", "bank"), |value, _| match value {
+        GONE => vec![notes("stock", 7, 1)],
+        _ => Vec::new(),
+    });
+    let there = Arc::new(limited_over(banks, 1, [after]));
+    there.records("bank", 3, 5).await;
+
+    let mut here = Registry::new();
+    let remote = Remote::new(crate::toys::Elsewhere).deletes(Process(Arc::clone(&there)));
+    here.remote("bank", remote).expect("registered");
+    let first = Rule::new((POLICY, "order"), |_, _| vec![deletes(cover("bank", 3))]);
+    let here = limited_over(here, 1, [first.deleting()]);
+
+    let (live, live_there) = (here.started().await, there.started().await);
+    here.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(here.letters(), [], "the delete is at the limit");
+    assert_eq!(there.recorded("bank", 3), [GONE]);
+    live_there.quiet().await;
+    let past = there.desk.reached(&cover("stock", 7));
+    assert_eq!(past, [], "what answers it is past the limit");
+    assert_eq!(there.letter(), (1, EXCEEDED.to_string(), 1));
 }
