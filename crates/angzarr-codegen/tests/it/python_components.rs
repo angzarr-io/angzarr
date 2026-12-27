@@ -28,7 +28,7 @@ const ADDRESSED: &[&str] = &["addressed/v1/addressed.proto"];
 fn app(aggregate: &str) -> PythonApp {
     PythonApp {
         aggregate: aggregate.to_string(),
-        protos: ProtoInput::Directory("proto".to_string()),
+        protos: ProtoInput::Includes,
         rules_version: "0.1.0".to_string(),
     }
 }
@@ -867,13 +867,20 @@ fn test_a_field_of_angzarrs_own_address_types_converts_both_ways() {
 #[test]
 fn test_buf_generates_every_import_of_a_reached_proto() {
     const LONE: &str = "pyimport/v1/lone.proto";
-    let files = scaffold_python(&descriptors(&[LONE]), &[LONE], &app("lone")).unwrap();
+    let git = PythonApp {
+        protos: ProtoInput::Git {
+            url: "https://example.org/protos".to_string(),
+            rev: "abc".to_string(),
+        },
+        ..app("lone")
+    };
+    let set = descriptors(&[LONE]);
+    let protos = angzarr_codegen::python_protos(&set, &[LONE], &git).unwrap();
+    assert_eq!(protos, [LONE, "pyimport/v1/unused.proto"]);
+    let files = scaffold_python(&set, &[LONE], &git).unwrap();
     let buf = source(&files, "buf.gen.yaml");
-    for proto in [LONE, "pyimport/v1/unused.proto"] {
-        assert!(
-            buf.contains(&format!("      - proto/{proto}\n")),
-            "{proto}:\n{buf}"
-        );
+    for proto in protos {
+        assert!(buf.contains(&format!("      - {proto}\n")), "{buf}");
     }
     assert!(!buf.contains("io/angzarr/v1/"), "{buf}");
 }

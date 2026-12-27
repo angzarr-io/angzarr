@@ -1,15 +1,17 @@
 //! The file side of `angzarr scaffold app`: the host config, main.rs, the
 //! driver and each in-process component's first implementation written once
 //! and never overwritten, build.rs rewritten every run from the protos and
-//! the host config on disk, a refused config writing nothing; and `app`, the one call the generated build.rs makes.
+//! the host config on disk, a refused config writing nothing;
+//! and `app`, the one call the generated build.rs makes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use angzarr_build::{
     AppSeed, BuildError, DomainCrate, Includes, Out, Protoc, RetrySeed, Scaffolded, app_into,
     app_scaffold_into, app_without_domain_into, lint_app,
 };
 use angzarr_codegen::{AppError, AppLint, CodegenError};
+use coded_diagnostic::Diagnostic;
 
 use test_dir::TestDir;
 
@@ -152,6 +154,57 @@ fn scaffolding_an_app_writes_its_startup_and_each_module_its_main_declares() {
         declared.len() + 1,
         "main.rs and its modules"
     );
+}
+
+/// A run that stops part way (a full disk, a kill) is finished by the next
+/// one, wherever it stopped: a main.rs that declares a module with no file is a
+/// project that neither compiles nor can be repaired by the command.
+#[test]
+fn a_run_cut_short_after_any_file_is_finished_by_the_next() {
+    let root = empty_dir();
+    // In the order they were written.
+    let written: Vec<PathBuf> = (scaffold(&root, BUYIN, &seed()).into_iter())
+        .map(|done| match done {
+            Scaffolded::Created(path) => path,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    for done in 0..written.len() {
+        for lost in &written[done..] {
+            crate::disk::remove_file(lost).unwrap();
+        }
+        scaffold(&root, BUYIN, &seed());
+        for path in &written {
+            let there = crate::disk::exists(path);
+            assert!(there, "{path:?}, a run cut short at {:?}", written[done]);
+        }
+    }
+}
+
+/// A link of the author's that points nowhere is not an absent file: written
+/// over, the link they made would be gone and its target still missing.
+#[test]
+fn a_dangling_link_at_a_file_of_the_authors_is_refused_and_left() {
+    let root = empty_dir();
+    let link = root.join("angzarr.yaml");
+    std::os::unix::fs::symlink("elsewhere/angzarr.yaml", &link).unwrap();
+    let refused = app_scaffold_into(
+        &real_fs(),
+        &root,
+        SHOP,
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+            program: Path::new("protoc"),
+        },
+        &seed(),
+    );
+    let Err(BuildError::Io { path, .. }) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(path, &link.display().to_string());
+    assert!(file_system::Fs::read_link(&real_fs(), &link).is_ok());
+    assert!(!crate::disk::exists(root.join("Cargo.toml")));
 }
 
 /// A component that a child process serves has no module in main.rs, so no
@@ -557,6 +610,33 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
         ),
         Err(BuildError::Io { .. })
     ));
+}
+
+/// A config that does not load is named as the caller named it, and what is
+/// wrong with it is said beside it: a directory may hold several.
+#[test]
+fn a_config_that_does_not_load_is_named_by_its_path_with_its_cause() {
+    let root = empty_dir();
+    let config = root.join("other.yaml");
+    crate::disk::write(&config, "schema_version: 7\nbogus: 1\n").unwrap();
+    let refused = lint_app(
+        &real_fs(),
+        &config,
+        SHOP,
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+            program: Path::new("protoc"),
+        },
+    )
+    .expect_err("an unknown key");
+    let said = format!("{refused}");
+    assert!(said.contains(&config.display().to_string()), "{said}");
+    let causes = refused.related();
+    let [cause] = causes[..] else {
+        panic!("{causes:?}");
+    };
+    assert!(cause.to_string().contains("bogus"), "{cause}");
 }
 
 /// Why: a host config lists no reactor, so the application's generated main has

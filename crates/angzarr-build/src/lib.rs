@@ -720,12 +720,18 @@ pub fn app_scaffold_into(
     let mut files =
         angzarr_codegen::app(&bytes, protos, seed, config.as_deref(), manifest.as_deref())
             .map_err(BuildError::Codegen)?;
-    if !exists(fs, &root.join("src/main.rs"))? {
+    if !exists(fs, &root.join(MAIN))? {
         let first = implementations(&bytes, protos, &files).map_err(BuildError::Codegen)?;
         files.extend(first);
     }
+    // The last written: until it is there, a run that was cut short is one
+    // that the next run finishes, implementations included.
+    files.sort_by_key(|file| file.path == MAIN);
     write_scaffold(fs, root, files, Existing::Keep)
 }
+
+/// An application's main, from its root.
+const MAIN: &str = "src/main.rs";
 
 /// The first implementation of each component that the host config among
 /// `startup`, an application's startup files, runs in process: under `src`,
@@ -762,7 +768,8 @@ pub fn lint_app(
 ) -> Result<Linted, BuildError> {
     let text = read_text(fs, config)?;
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    angzarr_codegen::lint_app(&text, &bytes, protos).map_err(BuildError::Codegen)
+    angzarr_codegen::lint_app(&config.display().to_string(), &text, &bytes, protos)
+        .map_err(BuildError::Codegen)
 }
 
 /// What [`scaffold_into`] did with one component's file.
@@ -1033,14 +1040,27 @@ fn sweep(
 }
 
 /// The message types of a scaffolded Python project: `buf generate` run in
-/// `root` (its `buf.gen.yaml`), then every generated module headed with the
-/// generated marker and its imports rerooted
+/// `root` (its `buf.gen.yaml`), over what protoc reads of `protos` when they
+/// are the run's own ([`ProtoInput::Includes`]), then every generated module
+/// headed with the generated marker and its imports rerooted
 /// (`angzarr_codegen::reroot_python`): angzarr's own under
 /// `angzarr_client.proto`, the project's relative, within its `_gen`.
-pub fn proto_gen_python(fs: &dyn Fs, root: &Path, app: &PythonApp) -> Result<(), BuildError> {
-    run(fs, root, "buf", &["generate"], |ext_err_txt| {
-        BuildError::Buf { ext_err_txt }
-    })?;
+pub fn proto_gen_python(
+    fs: &dyn Fs,
+    root: &Path,
+    protos: &[&str],
+    protoc: &Protoc<'_>,
+    app: &PythonApp,
+) -> Result<(), BuildError> {
+    match app.protos {
+        ProtoInput::Git { .. } => buf_generate(fs, root, &[])?,
+        ProtoInput::Includes => {
+            let work = scratch_dir(fs, protoc.scratch)?;
+            let generated = buf_generate_read(fs, root, protos, protoc, app, &work);
+            let _ = fs.remove_dir_all(&work);
+            generated?;
+        }
+    }
     let gen_dir = root
         .join("src")
         .join(format!("angzarr_{}", app.aggregate.replace('-', "_")))
@@ -1075,6 +1095,40 @@ pub fn proto_gen_python(fs: &dyn Fs, root: &Path, app: &PythonApp) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// `buf generate` in `root`, over the descriptor set, written in `work`, of
+/// `protos` and every file they import: buf resolves no import itself, so it
+/// needs no directory that holds them all.
+fn buf_generate_read(
+    fs: &dyn Fs,
+    root: &Path,
+    protos: &[&str],
+    protoc: &Protoc<'_>,
+    app: &PythonApp,
+    work: &Path,
+) -> Result<(), BuildError> {
+    let bytes = scaffold_descriptors(fs, protos, protoc)?;
+    let paths = angzarr_codegen::python_protos(&bytes, protos, app).map_err(BuildError::Codegen)?;
+    // buf tells an image by its extension.
+    let image = work.join("protos.binpb");
+    write(fs, &image, bytes)?;
+    let image = real(fs, &image)?.display().to_string();
+    let mut args = vec![image.as_str()];
+    for path in &paths {
+        args.extend(["--path", path]);
+    }
+    buf_generate(fs, root, &args)
+}
+
+/// `buf generate` with `args`, in `root`.
+fn buf_generate(fs: &dyn Fs, root: &Path, args: &[&str]) -> Result<(), BuildError> {
+    let args: Vec<&str> = std::iter::once("generate")
+        .chain(args.iter().copied())
+        .collect();
+    run(fs, root, "buf", &args, |ext_err_txt| BuildError::Buf {
+        ext_err_txt,
+    })
 }
 
 /// `uv lock` in `root`: the `uv.lock` angzarr-embedded's `uv run --locked`
@@ -1112,7 +1166,15 @@ fn run(
         .args(args)
         .current_dir(real(fs, dir)?)
         .output()
-        .map_err(|e| fail(e.to_string()))?;
+        // A missing `dir` is NotFound too.
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound if fs.exists(dir).unwrap_or(false) => {
+                BuildError::NotInstalled {
+                    program: program.to_string(),
+                }
+            }
+            _ => fail(e.to_string()),
+        })?;
     if !output.status.success() {
         return Err(fail(
             String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -1437,7 +1499,11 @@ fn read_text(fs: &dyn Fs, path: &Path) -> Result<String, BuildError> {
 /// Whether anything is at `path`; failing to find out is an error, never
 /// "absent".
 fn exists(fs: &dyn Fs, path: &Path) -> Result<bool, BuildError> {
-    fs.exists(path).map_err(|e| io(path, &e))
+    match fs.symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io(path, &e)),
+    }
 }
 
 /// Whether a file is at `path`: nothing there is not one.
@@ -1491,6 +1557,9 @@ pub enum BuildError {
     Buf { ext_err_txt: String },
     /// `uv` could not run, or failed.
     Uv { ext_err_txt: String },
+    /// `program`, a tool a Python project is made with (`buf`, `uv`), is not on
+    /// `PATH`.
+    NotInstalled { program: String },
     /// A generated file's path holds a file without the generated marker:
     /// edited by hand, or written by hand in its place. Never overwritten.
     GeneratedUnmarked { path: String },
@@ -1554,6 +1623,7 @@ impl Diagnostic for BuildError {
             BuildError::Prost { .. } => code!("prost"),
             BuildError::Buf { .. } => code!("buf"),
             BuildError::Uv { .. } => code!("uv"),
+            BuildError::NotInstalled { .. } => code!("not-installed"),
             BuildError::GeneratedUnmarked { .. } => code!("generated-unmarked"),
             BuildError::NoVendoredOptions { .. } => code!("no-vendored-options"),
             BuildError::OwnRootHoldsAngzarrOptions { .. } => {
@@ -1580,6 +1650,7 @@ impl Diagnostic for BuildError {
             BuildError::OutDirNotAbsolute { path } | BuildError::GeneratedUnmarked { path } => {
                 vec![("path", path.as_str().into())]
             }
+            BuildError::NotInstalled { program } => vec![("program", program.as_str().into())],
             BuildError::NoVendoredOptions { root }
             | BuildError::OwnRootHoldsAngzarrOptions { root } => {
                 vec![("root", root.as_str().into())]
@@ -1628,6 +1699,7 @@ fn error_samples() -> Vec<BuildError> {
         BuildError::Prost { ext_err_txt: s() },
         BuildError::Buf { ext_err_txt: s() },
         BuildError::Uv { ext_err_txt: s() },
+        BuildError::NotInstalled { program: s() },
         BuildError::GeneratedUnmarked { path: s() },
         BuildError::NoVendoredOptions { root: s() },
         BuildError::OwnRootHoldsAngzarrOptions { root: s() },

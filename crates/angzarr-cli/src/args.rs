@@ -132,8 +132,8 @@ pub(crate) struct Python {
     #[arg(long, value_name = "DIR", default_value = ".")]
     pub(crate) dir: PathBuf,
     /// The git repository that `buf generate` reads the protos from, under its
-    /// `proto` [default: the first --include, where buf must find angzarr's own
-    /// too].
+    /// `proto`, which must hold angzarr's own too [default: what the includes
+    /// of each run hold].
     #[arg(long, value_name = "URL", requires = "proto_ref")]
     pub(crate) proto_git: Option<String>,
     /// The commit of --proto-git.

@@ -173,7 +173,7 @@ pub(crate) fn rust(args: &Rust, world: &World<'_>) -> Result<Answer<Files>, Fail
 pub(crate) fn python(args: &Python, world: &World<'_>) -> Result<Answer<Files>, Failure> {
     let app = PythonApp {
         aggregate: args.component.clone(),
-        protos: proto_input(args, world.fs)?,
+        protos: proto_input(args),
         rules_version: args.rules_version.clone(),
     };
     Ok(Files::of(
@@ -188,15 +188,22 @@ fn python_project(
     world: &World<'_>,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let imports = Imports::of(world.fs, &args.protos.includes);
+    let protos = strs(&args.protos.protos);
     let done = angzarr_build::scaffold_python_into(
         world.fs,
         &args.dir,
-        &strs(&args.protos.protos),
+        &protos,
         &world.protoc(imports.includes()),
         app,
         existing(args.missing),
     )?;
-    angzarr_build::proto_gen_python(world.fs, &args.dir, app)?;
+    angzarr_build::proto_gen_python(
+        world.fs,
+        &args.dir,
+        &protos,
+        &world.protoc(imports.includes()),
+        app,
+    )?;
     if !args.no_lock {
         angzarr_build::lock_python(world.fs, &args.dir)?;
     }
@@ -204,16 +211,15 @@ fn python_project(
 }
 
 /// Where buf reads the protos of `args`'s project: the repository given, else
-/// the first include, as the project sees it.
-fn proto_input(args: &Python, fs: &dyn Fs) -> Result<ProtoInput, CliError> {
-    if let (Some(url), Some(rev)) = (&args.proto_git, &args.proto_ref) {
-        return Ok(ProtoInput::Git {
+/// this run's includes.
+fn proto_input(args: &Python) -> ProtoInput {
+    match (&args.proto_git, &args.proto_ref) {
+        (Some(url), Some(rev)) => ProtoInput::Git {
             url: url.clone(),
             rev: rev.clone(),
-        });
+        },
+        _ => ProtoInput::Includes,
     }
-    let include = args.protos.includes.first().map_or(".", String::as_str);
-    seen_from(fs, &args.dir, include).map(ProtoInput::Directory)
 }
 
 /// What a scaffold does with a file that is there: `--missing` completes it.

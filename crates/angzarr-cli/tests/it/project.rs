@@ -168,13 +168,32 @@ fn a_python_project_is_generated_by_buf_and_locked_by_uv() {
     };
     let project = dir.path().join("wallet");
     run(" --no-lock");
-    assert_eq!(disk::read(&project.join("buf.ran")), "generate\n");
+    let ran = disk::read(&project.join("buf.ran"));
+    assert!(ran.ends_with("--path buyin/v1/wallet.proto\n"), "{ran}");
     let locked = |project: &Path| file_system::Fs::exists(&disk::real(), &project.join("uv.ran"));
     assert!(!locked(&project).unwrap());
     run("");
     assert_eq!(disk::read(&project.join("uv.ran")), "lock\n");
-    let buf = disk::read(&project.join("buf.gen.yaml"));
-    assert!(buf.contains("directory: ../protos"), "{buf}");
+}
+
+/// buf itself takes what the command hands it, whichever includes angzarr's
+/// own protos come from: this program's copy, or an include of their own beside
+/// the author's, as the help says.
+#[test]
+#[ignore = "runs buf, whose plugins are on buf.build"]
+fn buf_generates_the_messages_of_protos_that_import_angzarrs() {
+    let dir = workspace();
+    let spec = angzarr_project::proto_dir();
+    let spec = format!(" -I {}", spec.display());
+    for (project, more) in [("alone", ""), ("beside", spec.as_str())] {
+        let line =
+            format!("scaffold python -I protos{more} --component wallet --dir {project} --no-lock");
+        let (exit, _, err) = ended(&mut over_protos(dir.path(), &line));
+        assert_eq!(exit, Some(0), "{project}: {err}");
+        let messages = format!("{project}/src/angzarr_wallet/_gen/buyin/v1/wallet_pb2.py");
+        let messages = disk::read(&dir.path().join(messages));
+        assert!(messages.contains("angzarr_client.proto"), "{messages}");
+    }
 }
 
 /// What the command starts is an application that builds, with the angzarr it
