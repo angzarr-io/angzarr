@@ -54,6 +54,9 @@ const KEPT: usize = 1 << 20;
 ///
 /// A follower with a place of its own on the stream reads from there to the
 /// first of these; one that keeps none reads what is missing of them.
+///
+/// One that begins where it ends ([`Touched::at`]) says that no event is known to
+/// be written: the stream is to be looked at in the store from there on.
 #[derive(Clone, Debug)]
 pub struct Touched {
     pub stream: Cover,
@@ -63,8 +66,8 @@ pub struct Touched {
 }
 
 impl Touched {
-    /// `stream` told of again at `head`, no event written: it begins where it
-    /// ends.
+    /// `stream` to be looked at from `head` on, where an event may have been
+    /// written or not: it begins where it ends.
     pub fn at(stream: Cover, head: u64) -> Touched {
         let (from, pages) = (head, Vec::new());
         Touched {
@@ -130,13 +133,32 @@ struct Behind {
     written: Range<u64>,
     /// Those of the events that are kept, by sequence.
     pages: BTreeMap<u64, Arc<EventPage>>,
+    /// The stream is to be looked at from the highest head on.
+    look: bool,
+}
+
+impl Behind {
+    /// `stream` as its follower is told of it: what was written, and that it is to
+    /// be looked at past that.
+    fn told(self, stream: Cover) -> impl Iterator<Item = Touched> {
+        let Range { start, end } = self.written;
+        let look = self.look.then(|| Touched::at(stream.clone(), end));
+        let wrote = (start < end).then(|| Touched {
+            stream,
+            from: start,
+            head: end,
+            pages: self.pages.into_values().collect(),
+        });
+        wrote.into_iter().chain(look)
+    }
 }
 
 impl Following {
     /// `touched` added to what is behind: a commit told late, after a later
     /// one to its stream, lowers no head and has its events before the later
-    /// ones, and one told of again with nothing written hides nothing that was.
-    /// The task to wake, if one waits.
+    /// ones. A stream to be looked at hides nothing that was written, and is
+    /// looked at no more once a commit past there is told of, for that commit
+    /// knew what was before it. The task to wake, if one waits.
     fn told(&mut self, touched: &[Touched]) -> Option<Waker> {
         for Touched {
             stream,
@@ -151,9 +173,12 @@ impl Following {
             let behind = (self.behind.entry(stream.clone())).or_insert_with(|| Behind {
                 written: *from..*head,
                 pages: BTreeMap::new(),
+                look: false,
             });
-            let written = behind.written.clone();
-            behind.written = written.start.min(*from)..written.end.max(*head);
+            let before = behind.written.clone();
+            let end = before.end.max(*head);
+            behind.look = (behind.look && before.end == end) || (from == head && *head == end);
+            behind.written = before.start.min(*from)..end;
             for page in pages {
                 if tombstone::is(page) {
                     // What it deleted is told of to nobody any more.
@@ -325,7 +350,8 @@ impl Follower {
 
     /// The streams written since the last call, each once, from the first
     /// event written to its highest head, with the events there was room for,
-    /// in no order; it waits until there is one. Dropped while it
+    /// in no order; it waits until there is one. One to be looked at past that is
+    /// told of once more, right after, as [`Touched::at`] its head. Dropped while it
     /// waits, it loses nothing: the next call has it.
     pub async fn next(&mut self) -> Vec<Touched> {
         std::future::poll_fn(|cx| self.poll_next(cx)).await
@@ -343,13 +369,8 @@ impl Follower {
         }
         let behind = std::mem::take(&mut following.behind);
         following.kept = 0;
-        let touched = |(stream, Behind { written, pages }): (Cover, Behind)| Touched {
-            stream,
-            from: written.start,
-            head: written.end,
-            pages: pages.into_values().collect(),
-        };
-        Poll::Ready(behind.into_iter().map(touched).collect())
+        let told = |(stream, behind): (Cover, Behind)| behind.told(stream);
+        Poll::Ready(behind.into_iter().flat_map(told).collect())
     }
 }
 
@@ -374,9 +395,10 @@ pub trait CommitNotify: MaybeSend + MaybeSync {
     /// A follower attached now: told of every stream a commit writes from
     /// this call on, a purge's tombstone among it, with every event it wrote,
     /// by the time the call that committed answers. When that call's caller has
-    /// gone it is told all the same, but of the head alone where nobody knows
-    /// whether the commit landed: an event that may not be stored is given to
-    /// nobody. A position moved, a dead letter, a suspension or a refused write tells
+    /// gone it is told all the same, but where nobody knows whether the commit
+    /// landed it is told to look at the stream from where that commit was to write
+    /// ([`Touched::at`]): an event that may not be stored is given to nobody, and no
+    /// head is claimed for it. A position moved, a dead letter, a suspension or a refused write tells
     /// nothing.
     fn follow(&self) -> Follower;
 }

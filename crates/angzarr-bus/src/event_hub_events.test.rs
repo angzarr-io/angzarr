@@ -56,6 +56,30 @@ fn an_event_is_given_as_it_came_with_no_read() {
     }
 }
 
+/// Why (STORE-FAIL-002): a caller leaves its commit, which may land or fail, with
+/// an earlier event of the stream not yet taken. Landed, its event is handled at
+/// once, and not with the stream's next one. Failed, nothing is missing: an alert
+/// would call an operator to a store that is whole.
+#[test]
+fn a_commit_that_may_have_landed_is_looked_for_and_never_missed() {
+    for (world, landed) in kinds()
+        .into_iter()
+        .zip([true, false])
+        .chain(kinds().into_iter().zip([false, true]))
+    {
+        let mut world = world;
+        let commits = CommitSignal::new();
+        let _hub = world.start_with(1, commits.follow(), &world.disk);
+        world.disk.commit(1, 1 + u64::from(landed));
+        let stream = key(1).cover().clone();
+        commits.wrote(&[Touched::wrote(stream.clone(), &[event(0)])]);
+        commits.wrote(&[Touched::at(stream, 1)]);
+        world.run();
+        assert_eq!(world.disk.position(1), 1 + u64::from(landed));
+        assert_eq!(world.ledger.held(), [], "nothing is missing");
+    }
+}
+
 /// Why (C-2295): what comes while the handler is busy waits in memory, every
 /// event of it and not the first alone.
 #[test]

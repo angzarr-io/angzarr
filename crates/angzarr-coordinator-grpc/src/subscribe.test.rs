@@ -291,6 +291,8 @@ struct Paged {
     commits: CommitSignal,
     /// The books handed out holding a page.
     books: std::sync::atomic::AtomicUsize,
+    /// The events it reads cannot be upcast.
+    untranslatable: bool,
 }
 
 impl Paged {
@@ -305,6 +307,7 @@ impl Paged {
             exposure: Exposure::new([("order", Reach::Ip)]),
             commits: CommitSignal::new(),
             books: std::sync::atomic::AtomicUsize::new(0),
+            untranslatable: false,
         }
     }
 
@@ -327,6 +330,14 @@ impl Queries for Paged {
             .filter(|page| query.select.keeps(page))
             .cloned()
             .collect();
+        if self.untranslatable && !pages.is_empty() {
+            let failure = CodedError::new(
+                angzarr_coordinator_base::Code::Internal,
+                "test-no-upcaster",
+                [],
+            );
+            return Box::pin(async move { Err(ReadError::Upcast(failure)) });
+        }
         if !pages.is_empty() {
             self.books.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -689,16 +700,48 @@ async fn the_events_of_streams_nobody_asked_for_take_no_room() {
     assert_eq!(subscriber.books(), 0, "with no read");
 }
 
-/// Why: a letter's release tells of its stream again, for the handlers of the
-/// store's own process. No event was written, so a subscriber is sent none:
-/// history is a query's to answer.
+/// Why: a commit whose caller left is told of as a stream to look at. One that
+/// failed wrote no event, so a subscriber is sent none: what was there before is
+/// a query's to answer.
 #[tokio::test]
-async fn a_stream_told_of_again_with_no_event_written_sends_nothing() {
+async fn a_stream_to_be_looked_at_with_no_event_written_sends_nothing() {
     let reads = Paged::new(vec![(order(1), 9)]);
     let mut subscriber = subscribed(reads, angzarr_coordinator::Trusted, every_order()).await;
     subscriber.commits.wrote(&[Touched::at(order(1), 9)]);
     assert_eq!(subscriber.takes_all().0, []);
-    assert_eq!(subscriber.books(), 0, "nor is it read");
+    assert_eq!(subscriber.books(), 0, "nor is what was there read");
+}
+
+/// Why: a commit whose caller left may have landed all the same, however much it
+/// wrote. A subscriber that is sent nothing of it handles it only once the
+/// stream's next event shows it the gap.
+#[tokio::test]
+async fn what_a_stream_to_be_looked_at_has_is_sent() {
+    let head = 9 + WINDOW + 1;
+    let reads = Paged::new(vec![(order(1), head)]);
+    let mut subscriber = subscribed(reads, angzarr_coordinator::Trusted, every_order()).await;
+    subscriber.commits.wrote(&[Touched::at(order(1), 9)]);
+    let sent: Vec<u64> = (subscriber.takes_all().0.iter())
+        .flat_map(sequences)
+        .collect();
+    assert_eq!(sent, (9..head).collect::<Vec<_>>());
+}
+
+/// Why (ruling 81): the event found by a look may be one that cannot be upcast. The
+/// subscriber is told of a head that the stream has: one past it would have its
+/// handler take events that never were for lost.
+#[tokio::test]
+async fn an_event_found_by_a_look_that_cannot_be_upcast_claims_no_other() {
+    let mut reads = Paged::new(vec![(order(1), 10)]);
+    reads.untranslatable = true;
+    let mut subscriber = subscribed(reads, angzarr_coordinator::Trusted, every_order()).await;
+    subscriber.commits.wrote(&[Touched::at(order(1), 9)]);
+    let told = EventBook {
+        cover: Some(order(1)),
+        next_sequence: Some(Sequence::at(10)),
+        ..EventBook::default()
+    };
+    assert_eq!(subscriber.takes_all().0, [told]);
 }
 
 /// Why: what one commit wrote may be long, and a caller takes it as slowly as

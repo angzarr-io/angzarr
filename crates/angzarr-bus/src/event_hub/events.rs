@@ -19,7 +19,9 @@ pub(super) const PAGE: u64 = 64;
 /// The store is the authoritative one of its streams: the file the events were
 /// committed to, or the process that committed them. The hub rests on it. Every
 /// event the hub was told of, by a commit or by a [`Feed`](super::Feed), shows
-/// in a read that begins afterwards. On a copy that lags, the end of what can
+/// in a read that begins afterwards. A commit that nobody knows the end of is
+/// told of as a stream to look at ([`Touched::at`](angzarr_ports::Touched::at)),
+/// which says nothing of an event. On a copy that lags, the end of what can
 /// be read is not the stream's: an event told of is held for as missing until
 /// the copy has it.
 pub struct Events<S> {
@@ -99,7 +101,7 @@ impl<S: EventRead> Events<S> {
                 book.add(run.map(payload::shared));
                 book.read = true;
                 return match book.pages.is_empty() {
-                    true => Err(missing(from)),
+                    true => Err(missing(stream, from)),
                     false => Ok(Read::Book(book, end)),
                 };
             }
@@ -107,7 +109,7 @@ impl<S: EventRead> Events<S> {
                 // A purge leaves its tombstone, so an end past `from` with
                 // nothing before it is events lost.
                 return match from < told.max(end) {
-                    true => Err(missing(from)),
+                    true => Err(missing(stream, from)),
                     false => Ok(Read::End),
                 };
             }
@@ -117,11 +119,12 @@ impl<S: EventRead> Events<S> {
     }
 }
 
-/// The store lost the event at `sequence`, or does not show it yet.
-fn missing(sequence: u64) -> StoreError {
+/// The store lost the event of `stream` at `sequence`, or does not show it yet.
+fn missing(stream: &StreamKey, sequence: u64) -> StoreError {
     let sequence = (reason_args::SEQUENCE, Arg::Uint(sequence));
+    let stream = (reason_args::STREAM, Arg::Str(stream.text()));
     StoreError::Damaged {
-        cause: Cause::new(MISSING, [sequence]),
+        cause: Cause::new(MISSING, [sequence, stream]),
     }
 }
 

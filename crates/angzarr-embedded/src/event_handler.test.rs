@@ -446,6 +446,9 @@ async fn an_event_that_the_store_lost_is_reported_as_damage_once_an_attempt() {
     let damaged = i32::from(RuntimeCondition::StoreDamaged);
     assert_eq!(readiness.conditions, [damaged]);
     assert_eq!(readiness.failures[0].store, world.store.name());
+    let failure = format!("{:?}", readiness.failures[0]);
+    let stream = crate::error::cover_text(key().cover());
+    assert!(failure.contains(&stream), "it names the stream: {failure}");
     assert_eq!((view.handed(), world.letters()), (vec![], vec![]));
 
     store.inner().hollow(false);

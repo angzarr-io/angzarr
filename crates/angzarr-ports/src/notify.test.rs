@@ -364,23 +364,36 @@ fn events_of_no_payload_are_counted_too() {
     assert!(told[0].2.len() < 20_000, "{}", told[0].2.len());
 }
 
-/// Why: a stream may be told of at the head it has, nothing written, and be
-/// written before the follower takes either. Merged, it says what
-/// was written, whichever came first: were it to begin where it was told of
-/// again, the event written would be sent to no subscriber.
+/// Why: a commit whose caller left may have landed or not, so its stream is told
+/// of to be looked at, while an earlier commit, a later one or both wait to be
+/// taken. A look lost in the merge leaves the event, if it landed, unhandled until
+/// the stream's next one; one that hides what was written, or claims more than
+/// was, has an event skipped or reported lost. A commit after it says what is
+/// there, and there is no more to look for.
 #[test]
-fn a_stream_told_of_again_hides_no_event_written() {
-    let signal = CommitSignal::new();
-    let mut follower = signal.follow();
-    let again = |head| Touched::at(stream(1), head);
-    signal.wrote(&[again(4), touched(1, 5), again(5)]);
-    assert_eq!(taken(&mut follower), Some(vec![told(touched(1, 5))]));
-    signal.wrote(&[again(5)]);
-    assert_eq!(
-        taken(&mut follower),
-        Some(vec![told(again(5))]),
-        "nothing written"
-    );
+fn a_stream_to_be_looked_at_keeps_the_look_and_every_event_written() {
+    let look = |head| Touched::at(stream(1), head);
+    let wrote = |head| touched(1, head);
+    let both = Touched::wrote(stream(1), &[event(3, 1), event(4, 1)]);
+    let cases = [
+        (vec![look(4)], vec![look(4)]),
+        (vec![look(4), look(4)], vec![look(4)]),
+        (vec![wrote(4), look(4)], vec![wrote(4), look(4)]),
+        (vec![look(4), wrote(4)], vec![wrote(4), look(4)]),
+        (vec![look(4), wrote(5)], vec![wrote(5)]),
+        (vec![wrote(5), look(4)], vec![wrote(5)]),
+        (vec![wrote(4), look(4), wrote(5)], vec![both]),
+        (vec![look(4), wrote(5), look(5)], vec![wrote(5), look(5)]),
+    ];
+    for (tells, takes) in cases {
+        let signal = CommitSignal::new();
+        let mut follower = signal.follow();
+        for told in &tells {
+            signal.wrote(std::slice::from_ref(told));
+        }
+        let takes = takes.into_iter().map(told).collect();
+        assert_eq!(taken(&mut follower), Some(takes), "{tells:?}");
+    }
 }
 
 /// Why: each handler's follower needs every commit. Were they to share one

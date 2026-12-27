@@ -53,3 +53,28 @@ fn what_one_reading_brings_is_decoded_once_for_all_who_are_given_it() {
     }
     assert_eq!(decoded.get(), 1);
 }
+
+/// Why (STORE-FAIL-002): an operator is to put the lost event back, and a sequence
+/// alone is of any stream. The edition is named too: its stream is another one.
+#[test]
+fn a_missing_event_is_named_with_its_stream() {
+    let store = Arc::new(MemoryStore::new());
+    let events = Events::new(store);
+    let main = key(1).cover().clone();
+    let what_if = angzarr_proto::v1::Cover {
+        edition: Some("what-if".to_string()),
+        ..main.clone()
+    };
+    let named = format!("{}/{}", main.aggregate, key(1).at().root);
+    for (cover, text) in [(main, named.clone()), (what_if, format!("{named}@what-if"))] {
+        let stream = StreamKey::try_from(&cover).expect("a stream");
+        let Err(StoreError::Damaged { cause }) = now(events.book(&stream, 4, PAGE, 5)) else {
+            panic!("event 4 is missing");
+        };
+        let args = [
+            (reason_args::SEQUENCE, Arg::Uint(4)),
+            (reason_args::STREAM, Arg::Str(text)),
+        ];
+        assert_eq!(cause, Cause::new(MISSING, args));
+    }
+}

@@ -189,7 +189,9 @@ fn a_held_stream_counts_the_tries_its_handler_made() {
 #[test]
 fn a_missing_event_has_its_message() {
     let (name, text) = crate::EN_US;
-    let missing = coded_diagnostic::Report::new(MISSING.to_string()).arg("sequence", 4u64);
+    let missing = coded_diagnostic::Report::new(MISSING.to_string())
+        .arg("sequence", 4u64)
+        .arg("stream", "ledger/00000000-0000-0000-0000-000000000001");
     let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> = vec![Box::new(missing)];
     assert_eq!(coded_diagnostic::catalog::check(name, text, &samples), []);
 }
