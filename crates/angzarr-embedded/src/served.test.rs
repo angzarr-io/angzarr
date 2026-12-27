@@ -34,12 +34,7 @@ use crate::{Kernel, Payload as _, Registry, Time};
 /// account's streams: every failure they told of.
 async fn handed<S>(store: &S, kernel: &Kernel) -> Vec<angzarr_bus::Failed>
 where
-    S: crate::Store
-        + angzarr_ports::Purge
-        + angzarr_ports::DeadLetterStore
-        + angzarr_ports::CommitNotify
-        + Clone
-        + 'static,
+    S: crate::Store + angzarr_ports::Purge + angzarr_ports::CommitNotify + Clone + 'static,
 {
     let reports = Reports::new();
     let accounts = store.covers("account").await.unwrap();

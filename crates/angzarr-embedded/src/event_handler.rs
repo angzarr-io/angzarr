@@ -36,7 +36,7 @@ use angzarr_bus::event_hub::{
 };
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{tombstone, BoxFuture, DeadLetterStore, FailedEvent, Purge, Write};
+use angzarr_ports::{tombstone, BoxFuture, FailedEvent, Purge, Write};
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
@@ -97,7 +97,7 @@ enum Receives {
     Reacts(PolicyEntry),
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
+impl<S: Store + Purge + 'static> EventHandler<S> {
     /// Every event handler `kernel`'s registry holds, over `store`: each to
     /// be started on a hub of its own, under its [`name`](Self::name), with
     /// its [`positions`](Self::positions).
@@ -118,8 +118,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 Receives::Projector(_) => None,
                 Receives::Reacts(policy) => kernel.settings().start_time(policy.name()),
             };
-            let start =
-                from.map(|from| Arc::new(StartTime::new(from, receives.name(), Arc::clone(&kept))));
+            let start = from.map(|from| Arc::new(StartTime::new(from, Arc::clone(&kept))));
             EventHandler {
                 kernel: kernel.clone(),
                 store: Arc::clone(store),
@@ -467,7 +466,7 @@ impl Receives {
     }
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
+impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
     type Answer = Answered;
 
     fn wants(&self, stream: &Cover) -> bool {

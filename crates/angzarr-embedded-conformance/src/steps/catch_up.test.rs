@@ -690,7 +690,7 @@ fn ends_the_call(w: &mut Coordinator) {
 /// runtime that this is called on.
 pub(crate) fn started<S>(kernel: &angzarr_embedded::Kernel, store: &Arc<S>) -> EventHandlers
 where
-    S: angzarr_embedded::Store + Purge + DeadLetterStore + CommitNotify + 'static,
+    S: angzarr_embedded::Store + Purge + CommitNotify + 'static,
 {
     let on = OnTasks {
         spawn: &angzarr_embedded_host::TokioSpawn::current(),

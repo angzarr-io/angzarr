@@ -29,8 +29,8 @@ use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey};
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, DeadLetterStore, Follower, MaybeSend, MaybeSync, Purge,
-    Spawn, Store, Time, TimeLimit,
+    Backoff, BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, Purge, Spawn, Store, Time,
+    TimeLimit,
 };
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_router::error::CodedError;
@@ -77,12 +77,12 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 }
 
 /// A handler, and the hub that runs it.
-struct Started<S: Store + Purge + DeadLetterStore + 'static> {
+struct Started<S: Store + Purge + 'static> {
     handler: Arc<EventHandler<S>>,
     hub: Hub<EventHandler<S>>,
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Started<S> {
+impl<S: Store + Purge + 'static> Started<S> {
     /// `called` for `stream`'s events below `head`, of the hub, unless the disk
     /// keeps them from being saved ([`EventHandler::unsaved`]): the hub goes on
     /// with them by itself.
@@ -97,7 +97,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Started<S> {
 }
 
 /// A handler's hub.
-struct Running<S: Store + Purge + DeadLetterStore + 'static> {
+struct Running<S: Store + Purge + 'static> {
     name: String,
     hub: Mutex<State<Started<S>>>,
     cutting: StopHandle,
@@ -111,7 +111,7 @@ enum State<H> {
     Ends(Shared<BoxFuture<'static, ()>>),
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Running<S> {
+impl<S: Store + Purge + 'static> Running<S> {
     /// `asked` of the hub; `stopped`, once there is none. No future is made
     /// under the lock that borrows the hub.
     fn hub<T>(&self, asked: impl FnOnce(&Started<S>) -> T, stopped: T) -> T {
@@ -133,7 +133,7 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
     Box::pin(std::future::ready(value))
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
+impl<S: Store + Purge + 'static> Runs for Running<S> {
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
         let stopped = Err(self.stopped());
         let call = |on: &Started<S>| {
@@ -257,7 +257,7 @@ impl EventHandlers {
     /// application's events would hear of none.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
-        S: Store + Purge + DeadLetterStore + CommitNotify + 'static,
+        S: Store + Purge + CommitNotify + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
         EventHandlers::told_by(kernel, store, (on, time), &|| store.follow())
@@ -273,7 +273,7 @@ impl EventHandlers {
         commits: &dyn Fn() -> Follower,
     ) -> EventHandlers
     where
-        S: Store + Purge + DeadLetterStore + 'static,
+        S: Store + Purge + 'static,
     {
         let handlers = EventHandler::all(kernel, store);
         let events = Arc::new(Events::new(Arc::clone(store)));

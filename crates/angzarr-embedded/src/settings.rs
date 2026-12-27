@@ -238,8 +238,7 @@ impl Settings {
     /// Has the policy or reactor `component`, by the name it is registered as, begin a
     /// stream that is new to it at the first event recorded at `start` or after
     /// (event-receivers.md §1.1): one that must not act on old events. Until given, it
-    /// is handed the whole history, as a projector is, which takes no start time. A
-    /// stream that it has a dead letter on is not new to it.
+    /// is handed the whole history, as a projector is, which takes no start time.
     ///
     /// It is a fixed instant, the same at every start of the application. The time of
     /// each start in its place passes over whatever was recorded while the application
