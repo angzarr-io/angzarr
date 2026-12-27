@@ -91,11 +91,22 @@ pub enum HostError {
     /// (`timeout_ms`), or exited first (docs/design/child-protocol.md §2;
     /// decision 14.80): the spec's `EMBEDDED_REASON_CHILD_NOT_SERVING`.
     /// `status` is the last health status it answered, by its name
-    /// (`NOT_SERVING`), or `none` for a child that answered none.
+    /// (`NOT_SERVING`), or `none` for a child that answered none. `exited` is
+    /// how it ended ([`HostError::ExitedEarly`]), its related diagnostic, for
+    /// a child that exited first: the spec's key says neither.
     NotServing {
         component: String,
         status: String,
         timeout_ms: u64,
+        exited: Option<Report>,
+    },
+    /// A child exited before it reported SERVING: `status` is its exit code,
+    /// or, for one that a signal ended, the system's words for that.
+    ExitedEarly { component: String, status: String },
+    /// A probe was stopped by its caller before `step` ended.
+    ProbeStopped {
+        component: String,
+        step: &'static str,
     },
     /// The child described itself as another kind than its `kind` says:
     /// `described` is its descriptor's `ComponentKind`, by name.
@@ -232,6 +243,8 @@ impl Diagnostic for HostError {
             HostError::Descriptor { cause, .. } => return cause.code(),
             HostError::Register { cause } => return cause.code(),
             HostError::Spawn { .. } => return code!("spawn"),
+            HostError::ExitedEarly { .. } => return code!("exited-early"),
+            HostError::ProbeStopped { .. } => return code!("probe-stopped"),
             HostError::ProbeRefused { .. } => return code!("probe-refused"),
             HostError::Describe { .. } => return code!("describe"),
             HostError::DescribeUnreached { .. } => return code!("describe-unreached"),
@@ -337,6 +350,7 @@ impl Diagnostic for HostError {
                 component: c,
                 status,
                 timeout_ms,
+                ..
             } => vec![
                 component(c),
                 (reason_args::STATUS, status.as_str().into()),
@@ -355,6 +369,8 @@ impl Diagnostic for HostError {
                 (core_args::TYPE_URL, type_url.as_str().into()),
             ],
             HostError::Spawn { .. }
+            | HostError::ExitedEarly { .. }
+            | HostError::ProbeStopped { .. }
             | HostError::Describe { .. }
             | HostError::DescribeUnreached { .. }
             | HostError::ConfigUnreadable { .. }
@@ -362,15 +378,34 @@ impl Diagnostic for HostError {
             | HostError::RuntimeGone => self.environment_args(),
         }
     }
+
+    fn related(&self) -> Vec<&dyn Diagnostic> {
+        match self {
+            HostError::NotServing {
+                exited: Some(exited),
+                ..
+            } => vec![exited],
+            // The spec's message names the path alone.
+            HostError::ConfigInvalid { cause, .. } => vec![cause],
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl HostError {
     /// The args of a failure of the machine around the host, under this
-    /// crate's own code: a spawn, a describe, an unreadable config or a
+    /// crate's own code: a spawn, an exit before serving, a probe given up, a
+    /// describe, an unreadable config or a
     /// store; a runtime gone has none.
     fn environment_args(&self) -> Vec<(&'static str, Arg)> {
         let text = |value: &String| Arg::from(value.as_str());
         match self {
+            HostError::ExitedEarly { component, status } => {
+                vec![("component", text(component)), ("status", text(status))]
+            }
+            HostError::ProbeStopped { component, step } => {
+                vec![("component", text(component)), ("step", (*step).into())]
+            }
             HostError::Spawn {
                 aggregate,
                 program,
@@ -460,6 +495,7 @@ fn component_samples() -> Vec<HostError> {
             component: d(),
             status: "NOT_SERVING".to_string(),
             timeout_ms: 5000,
+            exited: None,
         },
         HostError::KindMismatch {
             aggregate: d(),
@@ -518,10 +554,18 @@ fn component_samples() -> Vec<HostError> {
     ]
 }
 
-/// Each [`HostError`] variant of the host as a whole: its config, its
-/// socket directory, its registry, its store and its runtime.
+/// Each [`HostError`] variant of a probe's end and of the host as a whole: its
+/// config, its socket directory, its registry, its store and its runtime.
 fn host_samples() -> Vec<HostError> {
     vec![
+        HostError::ExitedEarly {
+            component: "player".to_string(),
+            status: "3".to_string(),
+        },
+        HostError::ProbeStopped {
+            component: "player".to_string(),
+            step: "serving",
+        },
         HostError::SocketDirTooLong {
             dir: "/very/deep/directory".to_string(),
             max_bytes: 65,

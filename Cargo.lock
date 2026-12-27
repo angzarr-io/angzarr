@@ -196,6 +196,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-cli"
+version = "0.1.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-codegen",
+ "angzarr-embedded-host",
+ "angzarr-project",
+ "angzarr-proto",
+ "angzarr-proto-component",
+ "angzarr-proto-transport-embedded",
+ "clap",
+ "cli-support",
+ "coded-diagnostic",
+ "file-system",
+ "os",
+ "presentation",
+ "serde",
+ "serde_json",
+ "test-dir",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-health",
+]
+
+[[package]]
 name = "angzarr-codegen"
 version = "0.1.0"
 dependencies = [
@@ -1033,6 +1059,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "cli-support"
+version = "0.2.0"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=b0581c82042d8f7442bb191257454423dc3fc94f#b0581c82042d8f7442bb191257454423dc3fc94f"
+dependencies = [
+ "clap",
+ "coded-diagnostic",
+ "exit-code",
+ "occurrence",
+ "presentation",
+ "serde",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1393,6 +1432,11 @@ dependencies = [
  "parking",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "exit-code"
+version = "0.2.0"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=b0581c82042d8f7442bb191257454423dc3fc94f#b0581c82042d8f7442bb191257454423dc3fc94f"
 
 [[package]]
 name = "fastrand"

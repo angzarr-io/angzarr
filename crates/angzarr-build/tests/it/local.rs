@@ -27,8 +27,8 @@
 //! - The blackjack example generated whole, as an application outside this
 //!   repository is: `angzarr scaffold app` writes its manifest (angzarr-embedded
 //!   at `ANGZARR_EMBEDDED_REV`, angzarr-build at `ANGZARR_BUILD_REV`), build.rs,
-//!   main.rs and driver into a directory outside the tree, its protos vendored
-//!   beside them and its components the scaffold of the day, and its binary,
+//!   main.rs, driver and components into a directory outside the tree, its
+//!   protos vendored beside them, and its binary,
 //!   main.rs included, is built. Nothing of it is run.
 //!
 //! They build the embedded runtime and its dependencies, fetched from the
@@ -275,6 +275,15 @@ fn write_scaffold(
         &LayerPaths { wire, domain },
     )
     .unwrap();
+    assert_eq!(
+        created(&written),
+        components,
+        "the scaffold writes the modules the app declares: {written:?}"
+    );
+}
+
+/// The names of the files a scaffold created, sorted.
+fn created(written: &[Scaffolded]) -> Vec<String> {
     let mut files: Vec<String> = written
         .iter()
         .filter_map(|d| match d {
@@ -283,10 +292,7 @@ fn write_scaffold(
         })
         .collect();
     files.sort();
-    assert_eq!(
-        files, components,
-        "the scaffold writes the modules the app declares: {written:?}"
-    );
+    files
 }
 
 /// `app`'s library type-checks.
@@ -318,7 +324,7 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
 /// application of its own in `root`: its protos vendored in `proto` (the
 /// include its build.rs names), then its manifest, host config, build.rs,
 /// main.rs and driver, every component served in process from the store in
-/// memory, then its components, the scaffold of the day.
+/// memory, and its components, in the one call the command makes.
 fn write_generated_app(root: &Path, protos: &[&str]) {
     let spec = spec();
     for proto in protos {
@@ -343,8 +349,10 @@ fn write_generated_app(root: &Path, protos: &[&str]) {
         scratch: &scratch,
         program: Path::new("protoc"),
     };
-    app_scaffold_into(&real_fs(), root, protos, &protoc, &seed).unwrap();
-    write_scaffold(root, protos, BLACKJACK_COMPONENTS, &includes, &[], &[]);
+    let written = app_scaffold_into(&real_fs(), root, protos, &protoc, &seed).unwrap();
+    let mut components: Vec<String> = created(&written);
+    components.retain(|file| file.starts_with("default_"));
+    assert_eq!(components, BLACKJACK_COMPONENTS, "{written:?}");
 }
 
 /// A generated application builds at the pins the generator writes into its

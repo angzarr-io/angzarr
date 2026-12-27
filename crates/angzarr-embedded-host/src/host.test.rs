@@ -1147,7 +1147,9 @@ fn a_childs_stop_graces_are_waited_on_the_hosts_time() {
     supervisor.supervision.shutdown_grace_ms = 600_000;
     supervisor.supervision.terminate_grace_ms = 600_000;
     let runtime = fake_child::runtime();
-    let mut up = runtime.block_on(supervisor.come_up()).expect("it comes up");
+    let mut up = runtime
+        .block_on(supervisor.come_up(std::future::pending()))
+        .expect("it comes up");
     let time = Arc::new(fake_child::Virtual::new());
     supervisor.time = time.clone();
     let stopping = supervisor.stop_child(&mut up);
@@ -1162,6 +1164,42 @@ fn a_childs_stop_graces_are_waited_on_the_hosts_time() {
     );
 }
 
+/// C-1203 (child-protocol.md section 5): a host told to stop while a child
+/// is still starting stops it as it stops any child, its stdin's end first,
+/// and answers how it ended: one killed outright keeps what it opened, and
+/// its host would say that none ran. The stop is told as the supervisor
+/// hears the child's first NOT_SERVING, so the child has started and is not
+/// up, and it never comes up.
+#[test]
+fn a_child_stopped_as_it_starts_ends_on_its_stdins_end() {
+    let sockets = for_sockets("angzarr-stop-starting");
+    let mark = sockets.join("mark");
+    let mut supervisor = fake_supervisor(&sockets);
+    let not_serving = fake_child::health::NOT_SERVING;
+    supervisor.launch.env.extend([
+        (fake_child::HEALTH_ENV.to_string(), not_serving.to_string()),
+        (
+            fake_child::EOF_MARK_ENV.to_string(),
+            mark.to_str().unwrap().to_string(),
+        ),
+    ]);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let stop = std::sync::Mutex::new(Some(stop));
+    supervisor.observer = Arc::new(move |_: &str, event: &SupervisorEvent<'_>| {
+        if matches!(event, SupervisorEvent::Starting(_)) {
+            if let Some(stop) = stop.lock().unwrap().take() {
+                stop.send(()).expect("the supervisor awaits its stop");
+            }
+        }
+        Box::pin(std::future::ready(()))
+    });
+    let (up, _came_up) = tokio::sync::oneshot::channel();
+    let ended = supervisor.run(stopped, up).awaited();
+    assert_eq!(ended, ChildExit::Exited(Some(0)));
+    let marked = crate::disk::read_to_string(&mark).expect("its stdin ended first");
+    assert_eq!(marked.lines().count(), 1, "the one child");
+}
+
 /// A child's socket file goes with it however its supervision ends: a
 /// child brought up and dropped (its supervision cancelled, or its
 /// runtime dropped, mid-way) leaves none behind.
@@ -1169,7 +1207,7 @@ fn a_childs_stop_graces_are_waited_on_the_hosts_time() {
 fn a_dropped_child_leaves_no_socket_file() {
     let sockets = for_sockets("angzarr-sockets");
     let up = fake_supervisor(&sockets)
-        .come_up()
+        .come_up(std::future::pending())
         .awaited()
         .expect("the child comes up");
     assert_eq!(files_in(&sockets), 1, "its socket");
@@ -2510,6 +2548,7 @@ fn a_child_not_serving_within_the_start_limit_fails_its_start() {
                 component: "player".to_string(),
                 status: status.to_string(),
                 timeout_ms: START_LIMIT_MS,
+                exited: None,
             }
         );
         assert_eq!(refused.code(), "EMBEDDED_REASON_CHILD_NOT_SERVING");
@@ -2678,6 +2717,10 @@ fn a_child_exiting_before_it_serves_fails_its_start() {
             component: "player".to_string(),
             status: "none".to_string(),
             timeout_ms: START_LIMIT_MS,
+            exited: Some(Report::of(&HostError::ExitedEarly {
+                component: "player".to_string(),
+                status: "3".to_string(),
+            })),
         })
     );
     assert_eq!(files_in(&sockets), 0);

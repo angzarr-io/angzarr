@@ -63,7 +63,7 @@
 //! # use angzarr_embedded::{testing::MemoryStore, Misconfigured, Registry, Spawn};
 //! # use angzarr_embedded_host::{config, App, Host, HostError, TokioTime};
 //! # async fn by_hand(
-//! #     yaml: &str,
+//! #     path: PathBuf,
 //! #     socket_dir: PathBuf,
 //! #     fs: Arc<dyn file_system::Fs>,
 //! #     store: Arc<MemoryStore>,
@@ -71,7 +71,7 @@
 //! #     register: fn(&mut Registry) -> Result<(), Misconfigured>,
 //! #     within: Duration,
 //! # ) -> Result<(), HostError> {
-//! let config = config::parse(yaml, "angzarr.yaml")?;
+//! let config = config::read(&*fs, &path)?;
 //! let languages = config::Languages::builtin();
 //! let time = TokioTime::new();
 //! let launcher = Host::launcher(config.clone(), socket_dir, fs, time.clone());
@@ -100,13 +100,15 @@
 //! shut down first kills the children: they are killed on drop).
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use coded_diagnostic::Report;
 use file_system::Fs;
 
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
@@ -1014,7 +1016,7 @@ async fn watched(
 /// all), every `start_poll_ms` and within the start limit, both on the
 /// clock. Refused ([`HostError::NotServing`]) when the limit passes first, or
 /// `child` exits first: `status` the last status a check answered, `none` for
-/// none; and at once when its health answers the name NOT_FOUND or
+/// none, with how it ended ([`HostError::ExitedEarly`]); and at once when its health answers the name NOT_FOUND or
 /// UNIMPLEMENTED, `status` that code's name: a child that breaks the protocol,
 /// not one still starting. Its channel, which runs its tasks on `spawn`, the
 /// host's spawner, and the status its check answered.
@@ -1031,22 +1033,27 @@ async fn ready(
     let start_poll = Duration::from_millis(supervision.start_poll_ms.get());
     let started = clock.now();
     let mut seen: Option<ServingStatus> = None;
-    let not_serving = |seen: Option<&str>| HostError::NotServing {
+    let not_serving = |seen: Option<&str>, exited: Option<Report>| HostError::NotServing {
         component: component.to_string(),
         status: seen.unwrap_or("none").to_string(),
         timeout_ms: supervision.handshake_timeout_ms.get(),
+        exited,
+    };
+    let exited = |seen: Option<ServingStatus>, how: std::io::Result<ExitStatus>| {
+        let how = how.ok().map(|how| exited_early(component, how));
+        not_serving(seen.map(|s| s.as_str_name()), how)
     };
     let mut channel: Option<tonic::transport::Channel> = None;
     loop {
         if channel.is_none() {
             channel = tokio::select! {
-                _ = child.wait() => return Err(not_serving(seen.map(|s| s.as_str_name()))),
+                how = child.wait() => return Err(exited(seen, how)),
                 connected = connect(socket, deadline, (clock, spawn)) => connected,
             };
         }
         if let Some(connected) = &channel {
             let answered = tokio::select! {
-                _ = child.wait() => return Err(not_serving(seen.map(|s| s.as_str_name()))),
+                how = child.wait() => return Err(exited(seen, how)),
                 answered = asked(connected, READINESS_SERVICE, deadline, clock) => answered,
             };
             match answered {
@@ -1059,21 +1066,51 @@ async fn ready(
                     let starting = SupervisorEvent::Starting(status.as_str_name());
                     observer(component, &starting).await;
                 }
-                Answer::Unserved(code) => return Err(not_serving(Some(code))),
+                Answer::Unserved(code) => return Err(not_serving(Some(code), None)),
                 // A failed check: connected again at the next turn.
                 Answer::Unanswered => channel = None,
             }
         }
         let waited = clock.now().saturating_sub(started);
         if waited >= limit {
-            return Err(not_serving(seen.map(|s| s.as_str_name())));
+            return Err(not_serving(seen.map(|s| s.as_str_name()), None));
         }
         let pause = start_poll.min(limit - waited);
         tokio::select! {
-            _ = child.wait() => return Err(not_serving(seen.map(|s| s.as_str_name()))),
+            how = child.wait() => return Err(exited(seen, how)),
             _ = clock.sleep(pause) => {}
         }
     }
+}
+
+/// `reached`, the start of `component`'s child, unless `stopped` ends first:
+/// before it `served`, or as it was described.
+async fn unless_stopped<T>(
+    (stopped, served): (impl Future<Output = ()>, &OnceLock<()>),
+    component: &str,
+    reached: impl Future<Output = Result<T, HostError>>,
+) -> Result<T, HostError> {
+    tokio::select! {
+        biased;
+        () = stopped => Err(HostError::ProbeStopped {
+            component: component.to_string(),
+            step: served.get().map_or("serving", |()| "describe"),
+        }),
+        reached = reached => reached,
+    }
+}
+
+/// How the child of `component` ended before it served
+/// ([`HostError::ExitedEarly`]).
+fn exited_early(component: &str, how: ExitStatus) -> Report {
+    // One a signal ended has no code: the system's words for it.
+    let status = how
+        .code()
+        .map_or_else(|| how.to_string(), |code| code.to_string());
+    Report::of(&HostError::ExitedEarly {
+        component: component.to_string(),
+        status,
+    })
 }
 
 /// What a supervisor tells its host's observer
@@ -1173,13 +1210,18 @@ impl Supervisor {
         let mut vitals = Vitals::new(&self.supervision);
         loop {
             // A stop already told is heeded before a child is launched
-            // (C-1203): the launch is the first poll of `come_up`.
-            let started = tokio::select! {
-                biased;
-                _ = &mut stop => return ChildExit::NotRunning,
-                started = self.come_up() => started,
+            // (C-1203); one told as it starts stops it as any child.
+            if stop.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+                return ChildExit::NotRunning;
+            }
+            let mut stopped = false;
+            let told = async {
+                let _ = (&mut stop).await;
+                stopped = true;
             };
+            let started = self.come_up(told).await;
             let started = match started {
+                Err((_, exit)) if stopped => return exit,
                 // Every child is registered by its descriptor before it is
                 // published: a restarted one is described again (C-0563).
                 Ok(mut child) => match self.registered_by(&child.descriptor, up.is_some()) {
@@ -1189,7 +1231,7 @@ impl Supervisor {
                         Err(error)
                     }
                 },
-                Err(error) => Err(error),
+                Err((error, _)) => Err(error),
             };
             match started {
                 Ok(mut child) => {
@@ -1360,6 +1402,7 @@ impl Supervisor {
             component: self.aggregate.clone(),
             status: code.to_string(),
             timeout_ms: self.supervision.handshake_timeout_ms.get(),
+            exited: None,
         };
         angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
         self.stopped(child).await;
@@ -1543,15 +1586,16 @@ impl Supervisor {
     /// `env` and `ANGZARR_SOCKET`, beside the host's own only when its
     /// launch inherits it. On a failure the child, if one started, is
     /// stopped ([`Supervisor::stop_child`]'s three steps) and reaped, and
-    /// its socket file removed, before the error is returned.
-    pub(crate) async fn come_up(&self) -> Result<Up, HostError> {
+    /// its socket file removed, before the error is returned, with how the
+    /// child ended. `stopped` ending first is such a failure
+    /// ([`HostError::ProbeStopped`]); it is awaited only once the child is
+    /// launched.
+    pub(crate) async fn come_up(
+        &self,
+        stopped: impl Future<Output = ()>,
+    ) -> Result<Up, (HostError, ChildExit)> {
         let aggregate = || self.aggregate.clone();
-        let unstarted = |e: std::io::Error| HostError::Spawn {
-            aggregate: aggregate(),
-            program: self.launch.program.clone(),
-            kind: format!("{:?}", e.kind()),
-            ext_err_txt: e.to_string(),
-        };
+        let unstarted = |e| (self.unstarted(&e), ChildExit::NotRunning);
         let socket =
             SocketFile::fresh(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
         let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
@@ -1581,6 +1625,7 @@ impl Supervisor {
         let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms.get());
         let clock = Clock::of(self.time.clone());
         let sidecar = self.kind == ComponentKindConfig::Upcaster;
+        let served = OnceLock::new();
         let reached = async {
             let (channel, checked) = ready(
                 &self.aggregate,
@@ -1591,6 +1636,7 @@ impl Supervisor {
                 sidecar,
             )
             .await?;
+            let _ = served.set(());
             let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
             let (readiness, ready) =
                 watched(&channel, (READINESS_SERVICE, checked), deadline, &clock).await;
@@ -1620,8 +1666,8 @@ impl Supervisor {
                     cause,
                 })?;
             Ok((channel, descriptor, watch))
-        }
-        .await;
+        };
+        let reached = unless_stopped((stopped, &served), &self.aggregate, reached).await;
         match reached {
             Ok((channel, descriptor, watch)) => Ok(Up {
                 child,
@@ -1636,10 +1682,17 @@ impl Supervisor {
             }),
             // Refused, it is stopped as any child is (child-protocol.md
             // §7), never killed outright.
-            Err(error) => {
-                self.stop_process(&mut child, stdin).await;
-                Err(error)
-            }
+            Err(error) => Err((error, self.stop_process(&mut child, stdin).await)),
+        }
+    }
+
+    /// No child started, `e` the reason ([`HostError::Spawn`]).
+    fn unstarted(&self, e: &std::io::Error) -> HostError {
+        HostError::Spawn {
+            aggregate: self.aggregate.clone(),
+            program: self.launch.program.clone(),
+            kind: format!("{:?}", e.kind()),
+            ext_err_txt: e.to_string(),
         }
     }
 }

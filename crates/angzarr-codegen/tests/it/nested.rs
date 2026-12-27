@@ -75,7 +75,7 @@ fn python_names_a_nested_event_and_refusal_as_the_layer_declares_them() {
     for component in ["vault", "policy-vault", "projector-vault-board"] {
         let app = PythonApp {
             aggregate: component.to_string(),
-            protos: ProtoInput::Directory("proto".to_string()),
+            protos: ProtoInput::Includes,
             rules_version: "0.1.0".to_string(),
         };
         for file in scaffold_python(&descriptors(FILES), FILES, &app).unwrap() {

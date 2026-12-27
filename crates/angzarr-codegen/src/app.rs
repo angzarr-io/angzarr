@@ -163,12 +163,12 @@ pub fn app(
         Some(text) => text.to_string(),
         None => crate::headed(FILE_NAME, seeded_config(&components, seed)),
     };
-    let mut lints = lint(&read(&config_text)?, &components).into_iter();
+    let mut lints = lint(&read(FILE_NAME, &config_text)?, &components).into_iter();
     if let Some(first) = lints.next() {
         let more = lints.collect();
         return Err(AppError::Refused { first, more }.into());
     }
-    let host = read(&config_text)?;
+    let host = read(FILE_NAME, &config_text)?;
     // The manifest as this CLI writes it: created when there is none, and
     // what an existing one's pins are judged against.
     let manifest_text = crate::headed("Cargo.toml", self::manifest(seed));
@@ -297,7 +297,7 @@ fn manifest_angzarr(text: &str) -> Result<Option<Angzarr>, AppError> {
 /// `kind: aggregate` component not in Rust, or given a `launch`, by name.
 /// What `angzarr_build::app` leaves out of the adapters and `register()`.
 pub fn remote_aggregates(config: &str) -> Result<Vec<String>, CodegenError> {
-    Ok(read(config)?
+    Ok(read(FILE_NAME, config)?
         .components
         .iter()
         .filter(|c| c.kind == Kind::Aggregate && !in_process(c))
@@ -309,7 +309,7 @@ pub fn remote_aggregates(config: &str) -> Result<Vec<String>, CodegenError> {
 /// every policy, projector or upcaster not in Rust, or given a `launch`, by
 /// name.
 pub fn child_components(config: &str) -> Result<Vec<String>, CodegenError> {
-    Ok(read(config)?
+    Ok(read(FILE_NAME, config)?
         .components
         .iter()
         .filter(|c| c.kind != Kind::Aggregate && !in_process(c))
@@ -321,7 +321,7 @@ pub fn child_components(config: &str) -> Result<Vec<String>, CodegenError> {
 /// Rust with no `launch`. What `angzarr_build::app`'s `register()`
 /// registers, those the protos declare.
 pub fn in_process_components(config: &str) -> Result<Vec<String>, CodegenError> {
-    Ok(read(config)?
+    Ok(read(FILE_NAME, config)?
         .components
         .iter()
         .filter(|c| in_process(c))
@@ -457,6 +457,7 @@ pub struct Linted {
 /// not read as a host config is refused ([`AppError::Config`]), as are
 /// declarations the contract forbids.
 pub fn lint_app(
+    path: &str,
     config: &str,
     descriptor_set: &[u8],
     files: &[&str],
@@ -464,17 +465,17 @@ pub fn lint_app(
     let components = model::components(descriptor_set, files)?;
     Ok(Linted {
         warnings: crate::warnings::warnings(descriptor_set, files)?,
-        lints: lint(&read(config)?, &components),
+        lints: lint(&read(path, config)?, &components),
     })
 }
 
 // ------------------------------------------------------------ the config
 
-/// `text` read as angzarr-embedded-host reads its config: through the
+/// `text`, of the file `path`, read as angzarr-embedded-host reads its config: through the
 /// schema's loader, strictly, the reader's error kept as the cause.
-pub(crate) fn read(text: &str) -> Result<HostConfig, AppError> {
-    HostConfig::from_yaml(text, FILE_NAME).map_err(|e| AppError::Config {
-        path: FILE_NAME.to_string(),
+pub(crate) fn read(path: &str, text: &str) -> Result<HostConfig, AppError> {
+    HostConfig::from_yaml(text, path).map_err(|e| AppError::Config {
+        path: path.to_string(),
         cause: Report::of(&e),
     })
 }
@@ -623,7 +624,7 @@ struct Entry {
 impl Entry {
     /// `component`'s entry, of `kind`, in its seeded language: by its name, an aggregate's
     /// also by its aggregate; its Python project its aggregate's, else its name
-    /// (as `scaffold python --aggregate` names it).
+    /// (as `scaffold python --component` names it).
     fn of(component: &Component, kind: Kind, seed: &AppSeed) -> Entry {
         let by = if kind == Kind::Aggregate {
             &component.aggregate

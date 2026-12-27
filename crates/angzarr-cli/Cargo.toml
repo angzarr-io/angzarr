@@ -1,0 +1,60 @@
+[package]
+name = "angzarr-cli"
+version = "0.1.0"
+description = "The `angzarr` command: starts a project from its protos, checks it, and probes a component served by a child process."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish.workspace = true
+rust-version = "1.96"
+
+[[bin]]
+name = "angzarr"
+path = "src/main.rs"
+
+[dependencies]
+# What the three commands do: the scaffolds and the lint, and the child
+# conformance probe with the config it reads.
+angzarr-build.workspace = true
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# The catalogs the commands' failures are in: the generator's, and the spec's
+# for a framework key, core's and the local-process transport's.
+angzarr-codegen.workspace = true
+angzarr-proto.workspace = true
+angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded" }
+# rust-support's: localizable errors, their rendering, the exit statuses and
+# the one document a command answers with; the filesystem every file is read
+# and written through, and the host's system calls it is made with.
+coded-diagnostic.workspace = true
+presentation.workspace = true
+cli-support.workspace = true
+file-system.workspace = true
+os.workspace = true
+# The command line's parser (and its help), derived from the arguments' types;
+# cli-support reads its errors. MIT or Apache-2.0.
+clap = { version = "4.5", features = ["derive"] }
+# The answers' JSON is their types'.
+serde.workspace = true
+# The probe is async, on its caller's runtime: this program's, which it
+# starts for that command alone. Its signals are what ends a probe early.
+tokio = { workspace = true, features = ["macros", "net", "process", "rt-multi-thread", "signal"] }
+
+[dev-dependencies]
+angzarr-project.workspace = true
+test-dir.workspace = true
+# The answers are read back as a user's jq reads them.
+serde_json = "1"
+# The child that the probe's test launches: the component contract's server
+# stubs, on tonic, with gRPC's standard health service.
+angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }
+tonic = { version = "0.14", default-features = false, features = ["router"] }
+tonic-health = "0.14"
+tokio-stream = { version = "0.1", features = ["net"] }
+
+# The build writes the catalog's source under the crate's name
+# (coded_diagnostic::build): no catalog spells its crate's name.
+[build-dependencies]
+coded-diagnostic = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

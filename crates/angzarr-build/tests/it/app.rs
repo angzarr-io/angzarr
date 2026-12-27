@@ -1,15 +1,17 @@
-//! The file side of `angzarr scaffold app`: the host config and the driver
-//! written once and never overwritten, build.rs and main.rs rewritten every
-//! run from the protos and the host config on disk, a refused config
-//! writing nothing; and `app`, the one call the generated build.rs makes.
+//! The file side of `angzarr scaffold app`: the host config, main.rs, the
+//! driver and each in-process component's first implementation written once
+//! and never overwritten, build.rs rewritten every run from the protos and
+//! the host config on disk, a refused config writing nothing;
+//! and `app`, the one call the generated build.rs makes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use angzarr_build::{
     AppSeed, BuildError, DomainCrate, Includes, Out, Protoc, RetrySeed, Scaffolded, app_into,
     app_scaffold_into, app_without_domain_into, lint_app,
 };
 use angzarr_codegen::{AppError, AppLint, CodegenError};
+use coded_diagnostic::Diagnostic;
 
 use test_dir::TestDir;
 
@@ -117,16 +119,120 @@ fn read(root: &Path, path: &str) -> String {
     crate::disk::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+/// The implementations a run wrote, by file name under `src`.
+fn implementations(root: &Path, done: &[Scaffolded]) -> Vec<String> {
+    actions(root, done)
+        .into_iter()
+        .filter_map(|(path, _)| path.strip_prefix("src/default_").map(str::to_string))
+        .collect()
+}
+
+/// One run writes a project that builds: main.rs declares a module for each
+/// in-process component, so a run that left their files to a second command
+/// would leave a project that does not compile.
 #[test]
-fn scaffolding_an_app_writes_its_config_build_script_main_and_driver() {
+fn scaffolding_an_app_writes_its_startup_and_each_module_its_main_declares() {
     let root = empty_dir();
-    assert_eq!(
-        actions(&root, &scaffold(&root, SHOP, &seed())),
-        all("created")
-    );
+    let done = actions(&root, &scaffold(&root, BUYIN, &seed()));
+    assert!(done.iter().all(|(_, action)| *action == "created"));
     for path in APP_FILES {
-        assert!(crate::disk::exists(root.join(path)), "{path}");
+        assert!(done.iter().any(|(written, _)| written == path), "{path}");
     }
+    let main = read(&root, "src/main.rs");
+    let declared: Vec<String> = main
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod ")?.strip_suffix(';'))
+        .map(|module| format!("src/{module}.rs"))
+        .collect();
+    assert!(declared.len() > 2, "{main}");
+    for path in &declared {
+        assert!(done.iter().any(|(written, _)| written == path), "{path}");
+    }
+    let sources = done.iter().filter(|(path, _)| path.starts_with("src/"));
+    assert_eq!(
+        sources.count(),
+        declared.len() + 1,
+        "main.rs and its modules"
+    );
+}
+
+/// A run that stops part way (a full disk, a kill) is finished by the next
+/// one, wherever it stopped: a main.rs that declares a module with no file is a
+/// project that neither compiles nor can be repaired by the command.
+#[test]
+fn a_run_cut_short_after_any_file_is_finished_by_the_next() {
+    let root = empty_dir();
+    // In the order they were written.
+    let written: Vec<PathBuf> = (scaffold(&root, BUYIN, &seed()).into_iter())
+        .map(|done| match done {
+            Scaffolded::Created(path) => path,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    for done in 0..written.len() {
+        for lost in &written[done..] {
+            crate::disk::remove_file(lost).unwrap();
+        }
+        scaffold(&root, BUYIN, &seed());
+        for path in &written {
+            let there = crate::disk::exists(path);
+            assert!(there, "{path:?}, a run cut short at {:?}", written[done]);
+        }
+    }
+}
+
+/// A link of the author's that points nowhere is not an absent file: written
+/// over, the link they made would be gone and its target still missing.
+#[test]
+fn a_dangling_link_at_a_file_of_the_authors_is_refused_and_left() {
+    let root = empty_dir();
+    let link = root.join("angzarr.yaml");
+    std::os::unix::fs::symlink("elsewhere/angzarr.yaml", &link).unwrap();
+    let refused = app_scaffold_into(
+        &real_fs(),
+        &root,
+        SHOP,
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+            program: Path::new("protoc"),
+        },
+        &seed(),
+    );
+    let Err(BuildError::DanglingLink { path, target }) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(path, &link.display().to_string());
+    assert_eq!(target, "elsewhere/angzarr.yaml");
+    assert!(file_system::Fs::read_link(&real_fs(), &link).is_ok());
+    assert!(!crate::disk::exists(root.join("Cargo.toml")));
+}
+
+/// A component that a child process serves has no module in main.rs, so no
+/// Rust file is written for it: it would be a file nothing compiles.
+#[test]
+fn scaffolding_an_app_writes_no_implementation_of_a_childs_component() {
+    let root = empty_dir();
+    let remote = AppSeed {
+        languages: vec![("wallet".to_string(), "python".to_string())],
+        ..seed()
+    };
+    let written = implementations(&root, &scaffold(&root, BUYIN, &remote));
+    assert!(written.contains(&"buy_in.rs".to_string()), "{written:?}");
+    assert!(!written.contains(&"wallet.rs".to_string()), "{written:?}");
+}
+
+/// A first implementation is the user's to rename or delete: a run over an
+/// application that has its main.rs does not bring it back, which nothing
+/// would compile.
+#[test]
+fn rescaffolding_an_app_does_not_bring_back_an_implementation_its_author_deleted() {
+    let root = empty_dir();
+    scaffold(&root, BUYIN, &seed());
+    crate::disk::remove_file(root.join("src/default_wallet.rs")).unwrap();
+    let done = scaffold(&root, BUYIN, &seed());
+    assert_eq!(implementations(&root, &done), Vec::<String>::new());
+    assert!(!crate::disk::exists(root.join("src/default_wallet.rs")));
 }
 
 #[test]
@@ -505,6 +611,33 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
         ),
         Err(BuildError::Io { .. })
     ));
+}
+
+/// A config that does not load is named as the caller named it, and what is
+/// wrong with it is said beside it: a directory may hold several.
+#[test]
+fn a_config_that_does_not_load_is_named_by_its_path_with_its_cause() {
+    let root = empty_dir();
+    let config = root.join("other.yaml");
+    crate::disk::write(&config, "schema_version: 7\nbogus: 1\n").unwrap();
+    let refused = lint_app(
+        &real_fs(),
+        &config,
+        SHOP,
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+            program: Path::new("protoc"),
+        },
+    )
+    .expect_err("an unknown key");
+    let said = format!("{refused}");
+    assert!(said.contains(&config.display().to_string()), "{said}");
+    let causes = refused.related();
+    let [cause] = causes[..] else {
+        panic!("{causes:?}");
+    };
+    assert!(cause.to_string().contains("bogus"), "{cause}");
 }
 
 /// Why: a host config lists no reactor, so the application's generated main has

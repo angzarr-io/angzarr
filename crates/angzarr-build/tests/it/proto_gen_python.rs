@@ -5,7 +5,7 @@
 //! (`alone`), as it sets the PATH for the process.
 
 use crate::alone::alone;
-use angzarr_build::{BuildError, ProtoInput, PythonApp, proto_gen_python};
+use angzarr_build::{BuildError, Includes, ProtoInput, Protoc, PythonApp, proto_gen_python};
 
 use test_dir::TestDir;
 
@@ -18,9 +18,22 @@ fn real_fs() -> file_system::Os {
 fn app() -> PythonApp {
     PythonApp {
         aggregate: "player".to_string(),
-        protos: ProtoInput::Directory("proto".to_string()),
+        protos: ProtoInput::Includes,
         rules_version: "0.1.0".to_string(),
     }
+}
+
+/// The player's message types generated into `root`, protoc's work done in
+/// `scratch`.
+fn generate(root: &std::path::Path, scratch: &std::path::Path) -> Result<(), BuildError> {
+    let spec = angzarr_project::proto_dir().display().to_string();
+    let protoc = Protoc {
+        includes: Includes::vendored(&[], &spec),
+        scratch,
+        program: std::path::Path::new("protoc"),
+    };
+    let player = ["io/angzarr/examples/v1/player.proto"];
+    proto_gen_python(&real_fs(), root, &player, &protoc, &app())
 }
 
 /// A `buf` in `bin` running `script`.
@@ -48,13 +61,17 @@ fn proto_gen_python_heads_and_reroots_what_buf_writes_and_fails_as_buf_does() {
             unsafe { std::env::set_var("PATH", path) };
 
             let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-proto-gen"));
+            let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-proto-gen-scratch"));
+            // It notes its arguments, but the image's directory, and that the
+            // image is there.
             buf(
                 &bin,
-                "d=src/angzarr_player/_gen/io/angzarr/examples/v1\nmkdir -p $d\n\
+                "test -s \"$2\" && echo \"$1 $(basename $2) $3 $4 $5 $6\" >buf.ran\n\
+             d=src/angzarr_player/_gen/io/angzarr/examples/v1\nmkdir -p $d\n\
              printf 'from io.angzarr.examples.v1 import cards_pb2 as c\\nfrom io.angzarr.v1 import options_pb2 as o\\n' > $d/player_pb2.py\n\
              : > $d/cards_pb2.py",
             );
-            proto_gen_python(&real_fs(), &root, &app()).unwrap();
+            generate(&root, &scratch).unwrap();
             let pb2 = crate::disk::read_to_string(
                 root.join("src/angzarr_player/_gen/io/angzarr/examples/v1/player_pb2.py"),
             )
@@ -67,11 +84,41 @@ fn proto_gen_python_heads_and_reroots_what_buf_writes_and_fails_as_buf_does() {
              from angzarr_client.proto.io.angzarr.v1 import options_pb2 as o\n"
             );
 
+            let ran = crate::disk::read_to_string(root.join("buf.ran")).unwrap();
+            assert_eq!(
+                ran,
+                "generate protos.binpb --path io/angzarr/examples/v1/cards.proto \
+                 --path io/angzarr/examples/v1/player.proto\n"
+            );
+            let left = crate::disk::entries(&scratch).unwrap();
+            assert_eq!(
+                left,
+                Vec::<std::path::PathBuf>::new(),
+                "its work is removed"
+            );
+
             buf(&bin, "echo broken >&2\nexit 3");
             assert_eq!(
-                proto_gen_python(&real_fs(), &root, &app()),
+                generate(&root, &scratch),
                 Err(BuildError::Buf {
                     ext_err_txt: "broken".to_string()
+                })
+            );
+
+            // Without a buf, the user is told what to install, not that some
+            // file was not found.
+            let protoc_alone = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-no-buf"));
+            let protoc = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|dir| dir.join("protoc"))
+                .find(|protoc| crate::disk::exists(protoc))
+                .unwrap();
+            std::os::unix::fs::symlink(protoc, protoc_alone.join("protoc")).unwrap();
+            // SAFETY: as above.
+            unsafe { std::env::set_var("PATH", protoc_alone.path()) };
+            assert_eq!(
+                generate(&root, &scratch),
+                Err(BuildError::NotInstalled {
+                    program: "buf".to_string()
                 })
             );
         },

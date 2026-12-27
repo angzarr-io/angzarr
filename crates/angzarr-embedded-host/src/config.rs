@@ -45,7 +45,10 @@ use crate::error::HostError;
 /// `text`, a config's YAML, read strictly through the [`loader`]: one that
 /// does not load is refused as [`HostError::ConfigInvalid`], naming `path`
 /// and, as its cause, the reader's error (its code, the source, and for a
-/// decode the key path: `component[1].kind`, `retry.retries`).
+/// decode the key path: `component[1].kind`, `retry.retries`). A text has no
+/// folder: a relative path in it is the working directory's until the caller
+/// places it
+/// ([`HostConfig::in_folder`]). A config in a file is [`read`], which does.
 pub fn parse(text: &str, path: &str) -> Result<HostConfig, HostError> {
     let invalid = |cause: Report| HostError::ConfigInvalid {
         path: path.to_string(),
@@ -102,16 +105,21 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>>
 
 /// The config file at `path`, read strictly ([`parse`]) on `fs`, the
 /// host's filesystem: refused as [`HostError::ConfigUnreadable`] when it
-/// cannot be read.
+/// cannot be read. Its relative paths are taken from its folder
+/// ([`HostConfig::in_folder`]).
 pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError> {
-    let text = fs
-        .read_to_string(path)
-        .map_err(|e| HostError::ConfigUnreadable {
-            path: path.display().to_string(),
-            kind: format!("{:?}", e.kind()),
-            ext_err_txt: e.to_string(),
-        })?;
-    parse(&text, &path.display().to_string())
+    let unreadable = |e: std::io::Error| HostError::ConfigUnreadable {
+        path: path.display().to_string(),
+        kind: format!("{:?}", e.kind()),
+        ext_err_txt: e.to_string(),
+    };
+    let text = fs.read_to_string(path).map_err(unreadable)?;
+    let config = parse(&text, &path.display().to_string())?;
+    // A path with no parent names no file, and was not read.
+    let folder = path.parent().unwrap_or(path);
+    // A child is started by the system, which places a path itself.
+    let on_disk = fs.real_path(folder).map_err(unreadable)?;
+    Ok(config.in_folder(folder, &on_disk))
 }
 
 /// Who may reach each aggregate of `catalog` from outside: as far as the
