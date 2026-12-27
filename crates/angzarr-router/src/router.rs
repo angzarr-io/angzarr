@@ -41,7 +41,7 @@ use angzarr_proto::v1::reason_args;
 impl<S> cpb::CommandHandlerService for AggregateDispatch<S> {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(ready(AggregateDispatch::handle(self, req)))
@@ -49,7 +49,7 @@ impl<S> cpb::CommandHandlerService for AggregateDispatch<S> {
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(ready(AggregateDispatch::record(self, req)))
@@ -214,7 +214,7 @@ impl Router {
     /// `Handle`: a command, with the aggregate (decision 14.121).
     pub async fn dispatch_handle(
         &self,
-        req: &cpb::HandleRequest,
+        req: &cpb::HandleCall,
     ) -> Result<cpb::HandleResponse, CodedError> {
         match &self.component.service {
             Service::Aggregate(aggregate) => aggregate.handle(req, Deadline::NONE).await,
@@ -225,7 +225,7 @@ impl Router {
     /// `Record`: a fact, with the aggregate (decision 14.121).
     pub async fn dispatch_record(
         &self,
-        req: &cpb::RecordRequest,
+        req: &cpb::RecordCall,
     ) -> Result<cpb::RecordResponse, CodedError> {
         match &self.component.service {
             Service::Aggregate(aggregate) => aggregate.record(req, Deadline::NONE).await,

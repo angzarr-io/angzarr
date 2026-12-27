@@ -176,7 +176,7 @@ struct Happens;
 impl cpb::CommandHandlerService for Happens {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         let happened = Any {

@@ -22,7 +22,7 @@ use angzarr_ports::BoxFuture;
 use angzarr_proto::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, PolicyDescriptor,
-    ProjectorDescriptor, RootField, RootKind, Uuid,
+    ProjectorDescriptor, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::{
@@ -201,8 +201,11 @@ impl DomainMessage for Tally {
         })
     }
 
-    fn its_root(&self) -> Option<(&'static str, Uuid)> {
-        Some((Tallies::NAME, self.root.clone()))
+    fn its_root(&self) -> Option<markup::Named> {
+        Some(markup::Named {
+            key: self.root.to_string(),
+            root: Some(self.root.clone()),
+        })
     }
 }
 
@@ -326,10 +329,6 @@ impl Tallies {
                     type_name: TypeName::of::<wire::Tally>().full_name(),
                     emits: vec![TypeName::of::<wire::Tallied>().full_name()],
                     refuses: vec![TypeName::of::<wire::Full>().full_name()],
-                    root: Some(RootField {
-                        number: 2,
-                        kind: RootKind::Uuid.into(),
-                    }),
                     ..CommandDescriptor::default()
                 }],
                 ..AggregateDescriptor::default()
@@ -606,7 +605,7 @@ struct ByHand;
 impl CommandHandlerService for ByHand {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         let event = markup::pack_message(Tallied {
@@ -620,12 +619,13 @@ impl CommandHandlerService for ByHand {
         Box::pin(std::future::ready(Ok(cpb::HandleResponse {
             answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
             rules_version: "v1".to_string(),
+            serialization: None,
         })))
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         unreachable!("a tally takes no fact")

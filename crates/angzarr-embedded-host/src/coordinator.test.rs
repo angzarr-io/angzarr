@@ -296,6 +296,7 @@ async fn a_policys_produced_command_is_handled_by_handle() {
             })),
             command_id: Some(id),
             correlation_id: Some(Uuid::from_bytes([0x17; 16])),
+            serialization: None,
         }),
     };
 

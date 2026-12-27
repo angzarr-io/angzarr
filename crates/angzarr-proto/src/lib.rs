@@ -205,6 +205,7 @@ pub mod protos;
 mod send;
 mod sequence;
 pub mod time;
+pub mod unreachable;
 pub mod wire;
 mod wire_fields;
 

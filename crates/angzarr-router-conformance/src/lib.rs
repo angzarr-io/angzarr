@@ -89,6 +89,7 @@ pub fn event_page(sequence: u64, event: angzarr_router::angzarr_proto::Any) -> p
         body: Some(pb::event_page::Body::Event(event)),
         meta: None,
         sequence: Some(pb::Sequence::at(sequence)),
+        serialization: None,
     }
 }
 
@@ -246,8 +247,8 @@ pub fn policy_event_source(event_fq: &str, seq: u64) -> cpb::ReactRequest {
 // ---------------------------------------------------------------------------
 
 /// An IncreaseBy request with the scenario's `n` set on the inner message.
-pub fn increase_command(n: u32) -> cpb::HandleRequest {
-    let mut req: cpb::HandleRequest = parse_txtpb(HANDLE_REQUEST, SKEL_INCREASE);
+pub fn increase_command(n: u32) -> cpb::HandleCall {
+    let mut req = parse_command(SKEL_INCREASE);
     let any = inner_command_any(&mut req);
     let mut inner =
         counter::IncreaseBy::decode(any.value.clone()).expect("decode IncreaseBy skeleton");
@@ -258,14 +259,18 @@ pub fn increase_command(n: u32) -> cpb::HandleRequest {
 
 /// A request whose command type has no registered handler (drives
 /// ANGZARR_REASON_UNKNOWN_COMMAND_TYPE).
-pub fn unhandled_command() -> cpb::HandleRequest {
-    parse_txtpb(HANDLE_REQUEST, SKEL_UNHANDLED)
+pub fn unhandled_command() -> cpb::HandleCall {
+    parse_command(SKEL_UNHANDLED)
 }
 
-fn inner_command_any(req: &mut cpb::HandleRequest) -> &mut angzarr_router::angzarr_proto::Any {
-    req.command
-        .as_mut()
-        .and_then(|book| book.page.as_mut())
+/// A fixture's one part, the command, as the call of a stream without history.
+fn parse_command(skeleton: &str) -> cpb::HandleCall {
+    let part: cpb::HandleRequest = parse_txtpb(HANDLE_REQUEST, skeleton);
+    cpb::Parts::gathered(vec![part]).expect("the fixture is a command")
+}
+
+fn inner_command_any(req: &mut cpb::HandleCall) -> &mut angzarr_router::angzarr_proto::Any {
+    (req.command.page.as_mut())
         .and_then(|page| page.payload.as_mut())
         .expect("conformance fixtures carry a command payload")
 }
@@ -413,24 +418,24 @@ pub fn ledger_aggregate(seen: CoverSink, applied: SequenceSink) -> AggregateDisp
 }
 
 /// An IncreaseBy command for the ledger root `label`.
-pub fn ledger_command(label: &str) -> cpb::HandleRequest {
-    cpb::HandleRequest {
-        command: Some(pb::CommandBook {
+pub fn ledger_command(label: &str) -> cpb::HandleCall {
+    cpb::HandleCall {
+        command: pb::CommandBook {
             cover: Some(cover_of("ledger", label)),
             page: Some(command_page(any_of(&counter::IncreaseBy { n: 1 }))),
-        }),
+        },
         ..Default::default()
     }
 }
 
 /// [`ledger_command`] over prior Increased events at `sequences`.
-pub fn ledger_command_over(label: &str, sequences: &[u64]) -> cpb::HandleRequest {
+pub fn ledger_command_over(label: &str, sequences: &[u64]) -> cpb::HandleCall {
     let mut req = ledger_command(label);
-    req.history = Some(pb::EventBook {
+    req.history = pb::EventBook {
         pages: sequences.iter().map(|s| increased_page(*s)).collect(),
         next_sequence: head(sequences.last().map_or(0, |s| s + 1)),
         ..Default::default()
-    });
+    };
     req
 }
 
@@ -630,9 +635,9 @@ pub fn order_history(history: &[String]) -> pb::EventBook {
 
 /// An `orders.v1.<command>` command for `item` to the order aggregate, over
 /// `history`.
-pub fn order_command(command: &str, item: &str, history: &[String]) -> cpb::HandleRequest {
-    cpb::HandleRequest {
-        command: Some(pb::CommandBook {
+pub fn order_command(command: &str, item: &str, history: &[String]) -> cpb::HandleCall {
+    cpb::HandleCall {
+        command: pb::CommandBook {
             cover: Some(cover_of("order", "order-1")),
             page: Some(command_page(angzarr_router::angzarr_proto::Any {
                 type_url: angzarr_router::type_url(&format!("orders.v1.{command}")),
@@ -643,8 +648,8 @@ pub fn order_command(command: &str, item: &str, history: &[String]) -> cpb::Hand
                 .encode_to_vec()
                 .into(),
             })),
-        }),
-        history: Some(order_history(history)),
+        },
+        history: order_history(history),
         recorded_at: None,
         window: Vec::new(),
     }
@@ -652,9 +657,9 @@ pub fn order_command(command: &str, item: &str, history: &[String]) -> cpb::Hand
 
 /// An `orders.v1.<fact>` fact for `item`, recorded in a reference book over
 /// `history`.
-pub fn order_fact(fact: &str, item: &str, history: &[String]) -> cpb::RecordRequest {
-    cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
+pub fn order_fact(fact: &str, item: &str, history: &[String]) -> cpb::RecordCall {
+    cpb::RecordCall {
+        fact: pb::ReferenceBook {
             cover: Some(cover_of("order", "order-1")),
             page: Some(fact_page(
                 angzarr_router::angzarr_proto::Any {
@@ -667,8 +672,8 @@ pub fn order_fact(fact: &str, item: &str, history: &[String]) -> cpb::RecordRequ
                 },
                 "delivery-1",
             )),
-        }),
-        history: Some(order_history(history)),
+        },
+        history: order_history(history),
         recorded_at: None,
     }
 }

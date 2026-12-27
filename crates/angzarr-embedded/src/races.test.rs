@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{
-    handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+    handle_response, Accepted, HandleCall, HandleResponse, RecordCall, RecordResponse,
 };
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::policy::PolicyDispatch;
@@ -127,28 +127,30 @@ impl Orders {
 impl CommandHandlerService for &'static Orders {
     fn handle<'a>(
         &'a self,
-        request: &'a HandleRequest,
+        request: &'a HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         Box::pin(async move {
-            self.decide(request.history.as_ref()).await;
+            self.decide(Some(&request.history)).await;
             Ok(HandleResponse {
                 answer: Some(handle_response::Answer::Accepted(accepted(ITEM_ADDED))),
                 rules_version: "order-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        request: &'a RecordRequest,
+        request: &'a RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         Box::pin(async move {
-            self.decide(request.history.as_ref()).await;
+            self.decide(Some(&request.history)).await;
             Ok(RecordResponse {
                 accepted: Some(accepted(SHIPMENT_DISPATCHED)),
                 rules_version: "order-1".to_string(),
+                serialization: None,
             })
         })
     }
@@ -534,7 +536,7 @@ const RUNG: &str = "toy.bell.v1.Rung";
 impl CommandHandlerService for Bell {
     fn handle<'a>(
         &'a self,
-        _: &'a HandleRequest,
+        _: &'a HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -543,13 +545,14 @@ impl CommandHandlerService for Bell {
                     "/{RUNG}"
                 )))),
                 rules_version: "bell-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a RecordRequest,
+        _: &'a RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("the bell takes no facts") })

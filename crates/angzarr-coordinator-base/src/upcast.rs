@@ -3,8 +3,8 @@
 //!
 //! Every payload a coordinator hands on is [upcast] first, through its
 //! aggregate's one upcaster: an [`UpcasterService`], in process or over
-//! gRPC. [`upcast_pages`] asks it for a stream's pages and [`upcast_input`]
-//! for one command's or fact's payload. Both send only the payloads a rule
+//! gRPC. [`upcast_pages`] asks it for a stream's pages, one call for each load,
+//! and [`upcast_input`] for one command's or fact's payload. Both send only the payloads a rule
 //! of its description takes ([`Routes`], decision 14.155), and hold the
 //! answer to the contract (upcasting.md sections 5 to 8): every
 //! requested event answered with exactly one, nothing else answered, each
@@ -21,11 +21,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use angzarr_ports::tombstone;
-use angzarr_proto::v1::{event_page, EventPage, UpcastRule};
+use angzarr_proto::v1::{event_page, EventPage, Serialization, UpcastRule};
 use angzarr_proto::{Any, BoxFuture, Deadline, MaybeSend, MaybeSync};
 use angzarr_proto_component::v1::{
-    upcast_request, upcasted, UpcastPages as SentPages, UpcastRequest, UpcastResponse, Upcasted,
-    UpcasterService,
+    upcast_request, upcast_response, UpcastCall, UpcastRequest, UpcastResponse, UpcasterService,
 };
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
@@ -216,39 +215,49 @@ pub(crate) fn samples() -> Vec<UpcastError> {
     ]
 }
 
-/// `payload`, an incoming command's or fact's, upcast through `upcaster` for
-/// `aggregate` (decision 14.39) when a rule of `routes` takes its type, else
+/// A business message, and how its bytes were made.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Written {
+    /// The message, packed.
+    pub payload: Any,
+    /// Its format, as its page carries it.
+    pub serialization: Option<Serialization>,
+}
+
+/// `input`, an incoming command's or fact's payload, upcast through `upcaster`
+/// (decision 14.39) when a rule of `routes` takes its type, else
 /// as sent, with no call (decision 14.155): sent alone, with no page and no
 /// sequence, and answered as one payload keyed `NoSequence` (C-0820;
 /// decision 14.97) of the type its chain ends in.
 pub async fn upcast_input(
     upcaster: &dyn UpcasterService,
     routes: &Routes,
-    aggregate: &str,
-    payload: &Any,
-) -> Result<Any, UpcastError> {
-    let from = type_name(payload);
-    if !routes.takes(from) {
-        return Ok(payload.clone());
+    input: Written,
+) -> Result<Written, UpcastError> {
+    let from = type_name(&input.payload).to_string();
+    if !routes.takes(&from) {
+        return Ok(input);
     }
-    let input = upcast_request::Input::LonePayload(payload.clone());
-    let answer = ask(upcaster, aggregate, (None, from), input).await?;
-    let payload = lone(answer.pages)?;
-    produced(routes, (None, from), &payload)?;
-    Ok(payload)
+    let sent = UpcastRequest {
+        input: Some(upcast_request::Input::LonePayload(input.payload)),
+        serialization: input.serialization,
+    };
+    let answer = ask(upcaster, (None, &from), vec![sent]).await?;
+    let written = lone(answer)?;
+    produced(routes, (None, &from), &written.payload)?;
+    Ok(written)
 }
 
-/// `pages` of an `aggregate` stream, read from the store, upcast through
+/// `pages` of a stream, read from the store, upcast through
 /// `upcaster` (decision 14.39): only the pages whose type a rule of `routes`
-/// takes are sent, as one request (decision 14.155), the answer keyed by
+/// takes are sent, in one call (decision 14.155), the answer keyed by
 /// sequence, never by position (C-0819; decision 14.96), held to the types
 /// the rules produce, each payload put in the page of its sequence, which
 /// keeps its sequence and its `EventMeta`; every other page is kept. No page
-/// to send, no request, and `pages` back as they came.
+/// to send, no call, and `pages` back as they came.
 pub async fn upcast_pages<'p>(
     upcaster: &dyn UpcasterService,
     routes: &Routes,
-    aggregate: &str,
     pages: Cow<'p, [EventPage]>,
 ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
     let events: Vec<EventPage> = (pages.iter())
@@ -258,17 +267,18 @@ pub async fn upcast_pages<'p>(
     if events.is_empty() {
         return Ok(pages);
     }
-    let answer = match ask_pages(upcaster, routes, aggregate, &events).await {
+    let answer = match ask_pages(upcaster, routes, &events).await {
         Err(failed @ UpcastError::Failed { .. }) if events.len() > 1 => {
-            return Err(failed_on(upcaster, routes, aggregate, (&events, failed)).await)
+            return Err(failed_on(upcaster, routes, (&events, failed)).await)
         }
         answer => answer?,
     };
     let mut answered = answered(routes, &pages, answer)?;
     let mut pages = pages.into_owned();
     for page in &mut pages {
-        if let Some(payload) = answered.remove(&page.plain_sequence()) {
-            page.body = Some(event_page::Body::Event(payload));
+        if let Some(written) = answered.remove(&page.plain_sequence()) {
+            page.body = Some(event_page::Body::Event(written.payload));
+            page.serialization = written.serialization;
         }
     }
     Ok(Cow::Owned(pages))
@@ -278,38 +288,37 @@ pub async fn upcast_pages<'p>(
 async fn ask_pages(
     upcaster: &dyn UpcasterService,
     routes: &Routes,
-    aggregate: &str,
     events: &[EventPage],
-) -> Result<UpcastResponse, UpcastError> {
+) -> Result<Vec<UpcastResponse>, UpcastError> {
     let first = events.first();
     let at = first.map(EventPage::plain_sequence);
     let from = first.and_then(|page| routed(routes, page));
-    let input = upcast_request::Input::Pages(SentPages {
-        events: events.to_vec(),
+    let sent = events.iter().map(|page| UpcastRequest {
+        input: Some(upcast_request::Input::Event(page.clone())),
+        serialization: None,
     });
-    ask(upcaster, aggregate, (at, from.unwrap_or_default()), input).await
+    ask(upcaster, (at, from.unwrap_or_default()), sent.collect()).await
 }
 
 /// `failed`, a rule's failure on one of `events`, as it is on that event alone: an
-/// upcaster refuses a request as a whole and does not say for which event, so it is
+/// upcaster refuses a call as a whole and does not say for which event, so it is
 /// asked again for half of them, and half of those, a dozen times for thousands. The
 /// search is made at each load of such a stream: nothing remembers what it found.
 /// A failure that comes with no event alone names none.
 async fn failed_on(
     upcaster: &dyn UpcasterService,
     routes: &Routes,
-    aggregate: &str,
     (mut events, mut failed): (&[EventPage], UpcastError),
 ) -> UpcastError {
     while events.len() > 1 {
         let (first, rest) = events.split_at(events.len() / 2);
-        events = match ask_pages(upcaster, routes, aggregate, first).await {
+        events = match ask_pages(upcaster, routes, first).await {
             Ok(_) => rest,
             Err(UpcastError::Failed { .. }) => first,
             Err(away) => return away,
         };
     }
-    if let Err(alone) = ask_pages(upcaster, routes, aggregate, events).await {
+    if let Err(alone) = ask_pages(upcaster, routes, events).await {
         return alone;
     }
     if let UpcastError::Failed { at, .. } = &mut failed {
@@ -318,20 +327,16 @@ async fn failed_on(
     failed
 }
 
-/// `upcaster`'s answer to `input`, whose first payload is of type `from`, at the
+/// `upcaster`'s answer to `payloads`, the first of type `from`, at the
 /// sequence `at` if it is an event. Its error is retried where its status is
 /// retryable, else the failure of the rule it ran.
 async fn ask(
     upcaster: &dyn UpcasterService,
-    aggregate: &str,
     (at, from): (Option<u64>, &str),
-    input: upcast_request::Input,
-) -> Result<UpcastResponse, UpcastError> {
-    let request = UpcastRequest {
-        aggregate: aggregate.to_string(),
-        input: Some(input),
-    };
-    match upcaster.upcast(&request, Deadline::NONE).await {
+    payloads: Vec<UpcastRequest>,
+) -> Result<Vec<UpcastResponse>, UpcastError> {
+    let call = UpcastCall { payloads };
+    match upcaster.upcast(&call, Deadline::NONE).await {
         Ok(answer) => Ok(answer),
         Err(error) => Err(match class(error.code as i32) {
             Class::BugRetryable => UpcastError::Unavailable {
@@ -393,15 +398,21 @@ fn produced(
 }
 
 /// The one answer of a lone payload.
-fn lone(answers: Vec<Upcasted>) -> Result<Any, UpcastError> {
+fn lone(answers: Vec<UpcastResponse>) -> Result<Written, UpcastError> {
+    use upcast_response::Key;
     let mut lone = None;
     for answer in answers {
         match (answer.key, answer.payload) {
-            (Some(upcasted::Key::NoSequence(_)), Some(_)) if lone.is_some() => {
+            (Some(Key::NoSequence(_)), Some(_)) if lone.is_some() => {
                 return Err(keys(None, RuleProblem::Repeated));
             }
-            (Some(upcasted::Key::NoSequence(_)), Some(payload)) => lone = Some(payload),
-            (Some(upcasted::Key::Sequence(at)), _) => {
+            (Some(Key::NoSequence(_)), Some(payload)) => {
+                lone = Some(Written {
+                    payload,
+                    serialization: answer.serialization,
+                });
+            }
+            (Some(Key::Sequence(at)), _) => {
                 return Err(keys(Some(at.sequence), RuleProblem::Unrequested));
             }
             _ => return Err(keys(None, RuleProblem::Unanswered)),
@@ -421,14 +432,14 @@ fn keys(at: Option<u64>, problem: RuleProblem) -> UpcastError {
 fn answered(
     routes: &Routes,
     pages: &[EventPage],
-    answer: UpcastResponse,
-) -> Result<BTreeMap<u64, Any>, UpcastError> {
+    answer: Vec<UpcastResponse>,
+) -> Result<BTreeMap<u64, Written>, UpcastError> {
     let mut owed: BTreeMap<u64, &str> = (pages.iter())
         .filter_map(|page| Some((page.plain_sequence(), routed(routes, page)?)))
         .collect();
     let mut answered = BTreeMap::new();
-    for entry in answer.pages {
-        let Some(upcasted::Key::Sequence(at)) = entry.key else {
+    for entry in answer {
+        let Some(upcast_response::Key::Sequence(at)) = entry.key else {
             return Err(keys(None, RuleProblem::Unrequested));
         };
         let at = at.sequence;
@@ -441,7 +452,14 @@ fn answered(
             keys(Some(at), problem)
         })?;
         produced(routes, (Some(at), from), &payload)?;
-        answered.insert(at, payload);
+        let serialization = entry.serialization;
+        answered.insert(
+            at,
+            Written {
+                payload,
+                serialization,
+            },
+        );
     }
     match owed.first_key_value() {
         Some((at, _)) => Err(keys(Some(*at), RuleProblem::Unanswered)),

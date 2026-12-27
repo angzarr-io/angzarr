@@ -321,6 +321,7 @@ impl Reacting {
             Some(outputs) => Ok(cpb::HandleRefusalResponse {
                 compensation: skipped(outputs)
                     .map_err(|()| verdict_invalid(&self.name, cpb::ReactorVerdict::Skip))?,
+                serialization: None,
             }),
         }
     }

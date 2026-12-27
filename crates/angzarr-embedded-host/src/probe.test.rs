@@ -504,7 +504,7 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
     let Input::Command(command) = Input::command("player", "/x.SitDown", vec![8, 1]) else {
         panic!("a command");
     };
-    let book = command.command.unwrap();
+    let book = command.command;
     let cover = book.cover.unwrap();
     assert_eq!(
         (cover.aggregate.as_str(), cover.root),

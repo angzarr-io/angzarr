@@ -618,6 +618,7 @@ mod snapshot {
                 ..Default::default()
             })),
             rules_version: rules.to_string(),
+            serialization: None,
         }
     }
 
@@ -764,6 +765,7 @@ mod snapshot {
             sequence: Some(crate::v1::Sequence::at(1)),
             state: Some(pack(&shelf::ShelfState::default())),
             rules_version: "v2".to_string(),
+            serialization: None,
         };
         angzarr_ports::contract::put_snapshot(&store, sref(&cover("account", 1)), &foreign)
             .ready()
@@ -1368,6 +1370,7 @@ mod snapshot {
                 total: -5,
             })),
             rules_version: "v1".to_string(),
+            serialization: None,
         };
         let error = Stream::<crate::toys::Ledger>::resume(
             cover("ledger", 1),
@@ -1414,12 +1417,11 @@ mod upcasting {
     impl CommandHandlerService for Seen {
         fn handle<'a>(
             &'a self,
-            req: &'a crate::angzarr_router::cpb::HandleRequest,
+            req: &'a crate::angzarr_router::cpb::HandleCall,
             _deadline: Deadline,
         ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleResponse, CodedError>> {
             Box::pin(async move {
-                let sent = (req.command.as_ref())
-                    .and_then(|book| book.page.as_ref())
+                let sent = (req.command.page.as_ref())
                     .and_then(|page| page.payload.as_ref())
                     .map(|payload| payload.type_url.clone())
                     .unwrap_or_default();
@@ -1430,12 +1432,11 @@ mod upcasting {
 
         fn record<'a>(
             &'a self,
-            req: &'a crate::angzarr_router::cpb::RecordRequest,
+            req: &'a crate::angzarr_router::cpb::RecordCall,
             _deadline: Deadline,
         ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::RecordResponse, CodedError>> {
             Box::pin(async move {
-                let sent = (req.fact.as_ref())
-                    .and_then(|book| book.page.as_ref())
+                let sent = (req.fact.page.as_ref())
                     .and_then(|page| page.payload.as_ref())
                     .map(|payload| payload.type_url.clone())
                     .unwrap_or_default();
@@ -1549,12 +1550,12 @@ mod upcasting {
     impl crate::angzarr_router::cpb::UpcasterService for Down {
         fn upcast<'a>(
             &'a self,
-            _: &'a crate::angzarr_router::cpb::UpcastRequest,
+            _: &'a crate::angzarr_router::cpb::UpcastCall,
             _deadline: crate::angzarr_router::Deadline,
         ) -> crate::angzarr_router::send::BoxFuture<
             'a,
             Result<
-                crate::angzarr_router::cpb::UpcastResponse,
+                Vec<crate::angzarr_router::cpb::UpcastResponse>,
                 crate::angzarr_router::error::CodedError,
             >,
         > {
@@ -1686,7 +1687,7 @@ mod upcasting {
     impl CommandHandlerService for History {
         fn handle<'a>(
             &'a self,
-            req: &'a crate::angzarr_router::cpb::HandleRequest,
+            req: &'a crate::angzarr_router::cpb::HandleCall,
             _deadline: Deadline,
         ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::HandleResponse, CodedError>> {
             Box::pin(async move {
@@ -1697,7 +1698,7 @@ mod upcasting {
 
         fn record<'a>(
             &'a self,
-            req: &'a crate::angzarr_router::cpb::RecordRequest,
+            req: &'a crate::angzarr_router::cpb::RecordCall,
             _deadline: Deadline,
         ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::RecordResponse, CodedError>> {
             Box::pin(async move {
@@ -1709,9 +1710,8 @@ mod upcasting {
 
     impl History {
         /// Note the type of every stored event in `history`.
-        fn saw(&self, history: &Option<crate::v1::EventBook>) {
-            let types = (history.iter())
-                .flat_map(|book| &book.pages)
+        fn saw(&self, history: &crate::v1::EventBook) {
+            let types = (history.pages.iter())
                 .filter_map(crate::angzarr_router::page_event)
                 .map(|payload| payload.type_url.clone());
             self.seen.lock().unwrap().extend(types);
@@ -1763,6 +1763,7 @@ mod upcasting {
                 rules_version: "v2".to_string(),
             }),
             sequence: Some(crate::v1::Sequence::at(sequence)),
+            serialization: None,
         };
         let log = [
             page(0, pack(&account::Opened {})),
@@ -1835,50 +1836,6 @@ mod upcasting {
     }
 }
 
-mod admission {
-    //! Admission is the kernel's own (decision 14.42): deduplication, and
-    //! an input marking its `(root)` on the stream it names.
-    use crate::toys::{cover, AccountFact};
-    use crate::Payload;
-
-    /// A fact's causation is not admission's to read (decision 14.69): a
-    /// policy's fact names its trigger in another stream, and is admitted
-    /// as any input is.
-    #[test]
-    fn a_reactions_fact_is_admitted_whatever_stream_its_causation_names() {
-        use super::super::{admit, Admitted};
-        use crate::v1::{fact_page, FactPage, Produced, ReferenceBook};
-        let registry = crate::toys::registry();
-        for trigger in [1, 2] {
-            let trigger = crate::v1::EventRef {
-                stream: Some(cover("account", trigger)),
-                sequence: Some(crate::v1::Sequence::at(0)),
-            };
-            let book = ReferenceBook {
-                cover: Some(cover("account", 1)),
-                page: Some(FactPage {
-                    payload: Some(AccountFact::PaymentReceived(5).into_any()),
-                    provenance: Some(fact_page::Provenance::Produced(Produced {
-                        causation: Some(trigger.clone()),
-                        component: "refunds".to_string(),
-                        depth: 1,
-                    })),
-                    fact_id: Some(crate::toys::command_id(7)),
-                    correlation_id: Some(crate::toys::correlation(1)),
-                }),
-            };
-            let fact = crate::check::check(book, registry.catalog())
-                .unwrap()
-                .identify();
-            let current = Ok(fact.payload().clone());
-            assert_eq!(
-                admit(&registry, &fact, &current, Vec::new()).unwrap(),
-                Admitted::Dispatch
-            );
-        }
-    }
-}
-
 mod rules_version {
     //! The rules version an answer reports (command_handler.proto,
     //! `CommandHandlerResponse.rules_version`): stamped in full, and refused
@@ -1901,7 +1858,7 @@ mod rules_version {
     impl crate::angzarr_router::cpb::CommandHandlerService for Reporting {
         fn handle<'a>(
             &'a self,
-            _: &'a crate::angzarr_router::cpb::HandleRequest,
+            _: &'a crate::angzarr_router::cpb::HandleCall,
             _deadline: crate::angzarr_router::Deadline,
         ) -> crate::angzarr_router::send::BoxFuture<
             'a,
@@ -1921,13 +1878,14 @@ mod rules_version {
                         }),
                     })),
                     rules_version: self.reported.to_string(),
+                    serialization: None,
                 })
             })
         }
 
         fn record<'a>(
             &'a self,
-            _: &'a crate::angzarr_router::cpb::RecordRequest,
+            _: &'a crate::angzarr_router::cpb::RecordCall,
             _deadline: crate::angzarr_router::Deadline,
         ) -> crate::angzarr_router::send::BoxFuture<
             'a,
@@ -2174,6 +2132,7 @@ mod rules_version {
                     value: value.into(),
                 }),
                 rules_version: rules.to_string(),
+                serialization: None,
             };
             let at = crate::toys::sref(&cover("account", 1)).to_cover();
             angzarr_ports::contract::put_snapshot(&store.store, crate::toys::sref(&at), &snapshot)
@@ -2429,28 +2388,30 @@ mod undecoded_by_the_logic {
     impl cpb::CommandHandlerService for Counts {
         fn handle<'a>(
             &'a self,
-            request: &'a cpb::HandleRequest,
+            request: &'a cpb::HandleCall,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
-            let accepted = self.decide(request.history.as_ref());
+            let accepted = self.decide(Some(&request.history));
             Box::pin(std::future::ready(accepted.map(|accepted| {
                 cpb::HandleResponse {
                     answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
                     rules_version: VERSION.to_string(),
+                    serialization: None,
                 }
             })))
         }
 
         fn record<'a>(
             &'a self,
-            request: &'a cpb::RecordRequest,
+            request: &'a cpb::RecordCall,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-            let accepted = self.decide(request.history.as_ref());
+            let accepted = self.decide(Some(&request.history));
             Box::pin(std::future::ready(accepted.map(|accepted| {
                 cpb::RecordResponse {
                     accepted: Some(accepted),
                     rules_version: VERSION.to_string(),
+                    serialization: None,
                 }
             })))
         }
@@ -2518,6 +2479,7 @@ mod undecoded_by_the_logic {
                 value: b"\xff".to_vec().into(),
             }),
             rules_version: VERSION.to_string(),
+            serialization: None,
         };
         let order = cover("order", 1);
         let put = angzarr_ports::contract::put_snapshot(store.inner(), sref(&order), &snapshot);

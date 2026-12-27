@@ -105,6 +105,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::ProjectionContext",
     "angzarr_embedded::markup::ReactorContext",
     "angzarr_embedded::markup::ReactorContext::from",
+    "angzarr_embedded::markup::Named",
     "angzarr_embedded::markup::Received",
     "angzarr_embedded::markup::Refusals",
     "angzarr_embedded::markup::Refused",

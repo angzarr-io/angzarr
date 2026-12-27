@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use angzarr_router::cpb::CommandHandlerService;
-use angzarr_router::cpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
+use angzarr_router::cpb::{self, upcast_request, upcast_response, UpcastCall, UpcastResponse};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
 use coded_diagnostic::Diagnostic as _;
@@ -257,7 +257,7 @@ struct Business;
 impl CommandHandlerService for Business {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, angzarr_router::error::CodedError>> {
         Box::pin(async move { Ok(Default::default()) })
@@ -265,7 +265,7 @@ impl CommandHandlerService for Business {
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, angzarr_router::error::CodedError>> {
         Box::pin(async move { Ok(Default::default()) })
@@ -276,7 +276,7 @@ impl CommandHandlerService for Business {
 /// sent), recording every request.
 #[derive(Clone, Default)]
 struct Recording {
-    requests: Arc<Mutex<Vec<UpcastRequest>>>,
+    requests: Arc<Mutex<Vec<UpcastCall>>>,
     answers: Arc<Mutex<Vec<(String, String)>>>,
 }
 
@@ -289,7 +289,7 @@ impl Recording {
         self
     }
 
-    fn requests(&self) -> Vec<UpcastRequest> {
+    fn requests(&self) -> Vec<UpcastCall> {
         self.requests.lock().unwrap().clone()
     }
 
@@ -309,30 +309,31 @@ impl Recording {
 impl crate::angzarr_router::cpb::UpcasterService for Recording {
     fn upcast<'a>(
         &'a self,
-        request: &'a UpcastRequest,
+        call: &'a UpcastCall,
         _deadline: crate::angzarr_router::Deadline,
     ) -> angzarr_router::send::BoxFuture<
         'a,
-        Result<UpcastResponse, crate::angzarr_router::error::CodedError>,
+        Result<Vec<UpcastResponse>, crate::angzarr_router::error::CodedError>,
     > {
-        self.requests.lock().unwrap().push(request.clone());
-        let pages = match &request.input {
-            Some(upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {
-                key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
+        self.requests.lock().unwrap().push(call.clone());
+        let answers = call.payloads.iter().filter_map(|sent| {
+            let (key, payload) = match sent.input.as_ref()? {
+                upcast_request::Input::LonePayload(payload) => {
+                    let key = upcast_response::Key::NoSequence(cpb::NoSequence {});
+                    (key, payload)
+                }
+                upcast_request::Input::Event(page) => {
+                    let key = upcast_response::Key::Sequence(page.sequence.unwrap_or_default());
+                    (key, angzarr_router::page_event(page)?)
+                }
+            };
+            Some(UpcastResponse {
+                key: Some(key),
                 payload: Some(self.answer(payload)),
-            }],
-            Some(upcast_request::Input::Pages(pages)) => (pages.events.iter())
-                .filter_map(|page| {
-                    let event = angzarr_router::page_event(page)?;
-                    Some(cpb::Upcasted {
-                        key: Some(upcasted::Key::Sequence(page.sequence.unwrap_or_default())),
-                        payload: Some(self.answer(event)),
-                    })
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        Box::pin(std::future::ready(Ok(UpcastResponse { pages })))
+                serialization: None,
+            })
+        });
+        Box::pin(std::future::ready(Ok(answers.collect())))
     }
 }
 
@@ -345,6 +346,7 @@ fn page(sequence: u64, name: &str) -> EventPage {
             value: vec![7].into(),
         })),
         meta: None,
+        serialization: None,
     }
 }
 
@@ -492,10 +494,12 @@ fn only_what_a_rule_takes_is_sent_to_the_sidecar() {
         ["orders.v1.OrderPlaced", "orders.v1.OrderNoted"]
     );
     let requests = sidecar.requests();
-    let Some(upcast_request::Input::Pages(sent)) = &requests[0].input else {
-        panic!("pages: {requests:?}");
-    };
-    let sequences: Vec<u64> = sent.events.iter().map(EventPage::plain_sequence).collect();
+    let sequences: Vec<u64> = (requests[0].payloads.iter())
+        .map(|sent| match &sent.input {
+            Some(upcast_request::Input::Event(page)) => page.plain_sequence(),
+            other => panic!("an event: {other:?}"),
+        })
+        .collect();
     assert_eq!(sequences, [0], "the page at sequence 0 only");
 
     let current = vec![
@@ -506,11 +510,17 @@ fn only_what_a_rule_takes_is_sent_to_the_sidecar() {
         ready(catalog.upcast_pages("order", current.clone())),
         Ok(current)
     );
-    let input = crate::Any {
-        type_url: "/orders.v1.AddItem".to_string(),
-        value: vec![1].into(),
+    let input = angzarr_coordinator_base::Written {
+        payload: crate::Any {
+            type_url: "/orders.v1.AddItem".to_string(),
+            value: vec![1].into(),
+        },
+        serialization: None,
     };
-    assert_eq!(ready(catalog.upcast_input("order", &input)), Ok(input));
+    assert_eq!(
+        ready(catalog.upcast_input("order", input.clone())),
+        Ok(input)
+    );
     assert_eq!(sidecar.requests().len(), 1, "nothing more asked");
 }
 
@@ -540,11 +550,14 @@ fn an_answer_of_a_type_its_rules_do_not_produce_is_the_rules_bug() {
                 error: Box::new(bug.clone()),
             })
         );
-        let old = crate::Any {
-            type_url: "/orders.v0.OrderPlaced".to_string(),
-            value: vec![1].into(),
+        let old = angzarr_coordinator_base::Written {
+            payload: crate::Any {
+                type_url: "/orders.v0.OrderPlaced".to_string(),
+                value: vec![1].into(),
+            },
+            serialization: None,
         };
-        assert_eq!(ready(catalog.upcast_input("order", &old)), Err(bug));
+        assert_eq!(ready(catalog.upcast_input("order", old)), Err(bug));
     }
 }
 

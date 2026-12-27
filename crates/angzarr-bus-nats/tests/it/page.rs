@@ -28,6 +28,7 @@ fn page(event: Any) -> EventPage {
         sequence: Some(Sequence { sequence: 0 }),
         meta: None,
         body: Some(event_page::Body::Event(event)),
+        serialization: None,
     }
 }
 
@@ -48,15 +49,10 @@ async fn on_the_server_an_object_is_the_event_pages_protobuf_encoded_once() {
     };
     let encoded = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&encoded);
-    let object = payload::made(
-        Uuid::type_url(),
-        event.clone(),
-        None,
-        move |event: &Uuid| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            event.encode_to_vec().into()
-        },
-    );
+    let object = payload::made(Uuid::type_url(), event.clone(), move |event: &Uuid| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        event.encode_to_vec().into()
+    });
     let published = transport.publish(&stream(), &[page(object)]).await;
     published.expect("published");
     assert_eq!(encoded.load(Ordering::SeqCst), 1);

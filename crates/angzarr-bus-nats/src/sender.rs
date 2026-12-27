@@ -109,7 +109,7 @@ impl CommandSender {
             .map_err(|error| to_status(&error.coded(Code::InvalidArgument)))?;
         let state = self.client.connection_state();
         if state != State::Connected {
-            return Err(Status::unavailable(state.to_string()));
+            return Err(away(state.to_string()));
         }
         let body = body.into_inner();
         let size = size(&headers, &body);
@@ -128,10 +128,17 @@ impl CommandSender {
                 };
                 to_status(&bad.coded(Code::Internal))
             }
-            _ => Status::unavailable(error.to_string()),
+            _ => away(error.to_string()),
         })?;
         read(&subject, &answer).map(Response::new)
     }
+}
+
+/// The answer of no service: the call failed on the way, which `text` says.
+fn away(text: String) -> Status {
+    let mut status = Status::unavailable(text.as_str());
+    status.set_source(Arc::new(std::io::Error::other(text)));
+    status
 }
 
 /// `size` bytes on `subject`, more than the server of `client` takes.

@@ -77,6 +77,7 @@ fn recorded(stream: &Cover, payload: Any) -> Accepted {
                 sequence: Some(Sequence::at(3)),
                 meta: None,
                 body: Some(event_page::Body::Event(payload)),
+                serialization: None,
             }],
             next_sequence: Some(Sequence::at(4)),
             snapshot: None,
@@ -94,7 +95,7 @@ fn any(type_url: &str, value: Vec<u8>) -> Any {
 
 /// A message whose encoder has a fault.
 fn unwritable() -> Any {
-    payload::made("/desk.Broken".to_string(), (), None, |()| {
+    payload::made("/desk.Broken".to_string(), (), |()| {
         panic!("the encoder's fault")
     })
 }
@@ -201,7 +202,10 @@ impl CommandHandlerCoordinatorService for Desk {
         left.push(deadline.span().map(|span| TimeLimit::from(span).into()));
         Box::pin(async move {
             let answer = Some(self.decides(book.cover.as_ref()).await?);
-            Ok(CommandResult { answer })
+            Ok(CommandResult {
+                answer,
+                serialization: None,
+            })
         })
     }
 
@@ -221,6 +225,7 @@ impl CommandHandlerCoordinatorService for Desk {
             };
             Ok(CommandSyncResult {
                 answer: Some(answer),
+                serialization: None,
             })
         })
     }
@@ -599,7 +604,10 @@ async fn a_refusal_larger_than_the_server_takes_is_an_error_that_says_so() {
     let refused = |bytes| command_result::Answer::Refused(any("/desk.Closed", vec![1; bytes]));
     let size = |answer| {
         let answer = Some(answer);
-        prost::Message::encoded_len(&CommandResult { answer })
+        prost::Message::encoded_len(&CommandResult {
+            answer,
+            serialization: None,
+        })
     };
     let bytes = (0..LIMIT).find(|bytes| size(refused(*bytes)) == LIMIT);
     service.on(

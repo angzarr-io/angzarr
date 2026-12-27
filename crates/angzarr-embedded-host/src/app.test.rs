@@ -318,6 +318,7 @@ async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
             rules_version: format!("player-{sequence}"),
             ..Default::default()
         }),
+        serialization: None,
     };
     let pages = vec![stored(4, AGAIN), stored(5, NOTED)];
 
@@ -442,7 +443,7 @@ pub(crate) mod fixtures {
 
     use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
     use angzarr_embedded::angzarr_router::cpb::{
-        handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+        handle_response, Accepted, HandleCall, HandleResponse, RecordCall, RecordResponse,
     };
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::send::BoxFuture;
@@ -530,11 +531,12 @@ pub(crate) mod fixtures {
                 state: None,
             })),
             rules_version: rules_version.to_string(),
+            serialization: None,
         }
     }
 
     /// A fixture aggregate takes no facts.
-    pub fn no_facts(_: &RecordRequest) -> Result<RecordResponse, CodedError> {
+    pub fn no_facts(_: &RecordCall) -> Result<RecordResponse, CodedError> {
         unreachable!("the fixture aggregates take no facts")
     }
 
@@ -580,7 +582,7 @@ pub(crate) mod fixtures {
     impl CommandHandlerService for Meeting {
         fn handle<'a>(
             &'a self,
-            _: &'a HandleRequest,
+            _: &'a HandleCall,
             _deadline: Deadline,
         ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
             Box::pin(async move {
@@ -591,7 +593,7 @@ pub(crate) mod fixtures {
 
         fn record<'a>(
             &'a self,
-            req: &'a RecordRequest,
+            req: &'a RecordCall,
             _deadline: Deadline,
         ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
             Box::pin(async move { no_facts(req) })
@@ -979,7 +981,7 @@ mod parts {
     impl angzarr_embedded::angzarr_router::cpb::CommandHandlerService for Stated {
         fn handle<'a>(
             &'a self,
-            _: &'a angzarr_embedded::angzarr_router::cpb::HandleRequest,
+            _: &'a angzarr_embedded::angzarr_router::cpb::HandleCall,
             _deadline: angzarr_embedded::angzarr_router::Deadline,
         ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
             'a,
@@ -993,13 +995,14 @@ mod parts {
                         state: Some(any("/test.stated.v1.State")),
                     })),
                     rules_version: VERSION.to_string(),
+                    serialization: None,
                 })
             })
         }
 
         fn record<'a>(
             &'a self,
-            req: &'a angzarr_embedded::angzarr_router::cpb::RecordRequest,
+            req: &'a angzarr_embedded::angzarr_router::cpb::RecordCall,
             _deadline: angzarr_embedded::angzarr_router::Deadline,
         ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
             'a,

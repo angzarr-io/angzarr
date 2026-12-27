@@ -191,6 +191,7 @@ fn append_retired_shape(store: &MemoryStore, sequence: u64) {
             value: vec![7].into(),
         })),
         meta: None,
+        serialization: None,
     };
     store
         .write(Write::append(
@@ -286,11 +287,11 @@ struct Unwritable {
 impl CommandHandlerService for Unwritable {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            let sent = req.command.as_ref().and_then(|book| book.page.as_ref());
+            let sent = req.command.page.as_ref();
             let sent = sent.and_then(|page| page.payload.as_ref());
             let answer = match sent == Some(&any(WAIT)) {
                 true => {
@@ -301,20 +302,20 @@ impl CommandHandlerService for Unwritable {
                 false => cpb::handle_response::Answer::Refused(payload::made(
                     any(TABLE_FULL).type_url,
                     (),
-                    None,
                     |()| panic!("it cannot be encoded"),
                 )),
             };
             Ok(cpb::HandleResponse {
                 answer: Some(answer),
                 rules_version: "table-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         unreachable!("only commands are sent")

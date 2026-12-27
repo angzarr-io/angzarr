@@ -26,6 +26,7 @@ fn event(sequence: u64) -> EventPage {
             value: vec![sequence as u8].into(),
         })),
         meta: None,
+        serialization: None,
     }
 }
 

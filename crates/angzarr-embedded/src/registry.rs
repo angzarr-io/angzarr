@@ -407,7 +407,7 @@ impl Registry {
     /// changes.
     ///
     /// Its rules version, commands' and facts' `emits`, `refuses`, conflict
-    /// modes and roots, and its events' commuting are the descriptor's
+    /// modes, and its events' commuting are the descriptor's
     /// (ruling R9: the proto is the only declaration). Its handlers are its adapter's table
     /// ([`Routed`](super::markup::Routed)); nothing of it is upcast until
     /// [`Registry::upcast_with`] gives it its upcaster.

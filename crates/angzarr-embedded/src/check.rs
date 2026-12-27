@@ -31,11 +31,11 @@
 
 use std::fmt;
 
-use super::payload::type_name;
+use angzarr_coordinator_base::Written;
 use angzarr_proto::ids::{self, UuidError};
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventRef,
-    FactOrigin, FactPage, Handling, Produced, ReferenceBook, Sequence, Uuid,
+    FactOrigin, FactPage, Handling, Produced, ReferenceBook, Sequence, Serialization, Uuid,
 };
 use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic};
@@ -128,12 +128,11 @@ pub enum Malformed {
     /// coordinator, never minted by the receiver.
     ProducedWithoutId,
     /// An external fact that nothing identifies: its `external_id` is empty, and
-    /// the fields that its type marks as the parts of its id make none
-    /// ([`ids::marked_fact_id`]).
+    /// its sender made it no `fact_id`
+    /// ([`marked_fact_id`](super::markup::marked_fact_id)).
     EmptyExternalId,
-    /// An external fact whose `fact_id` is set to anything but its
-    /// derivation, [`ids::external_fact_id`] of its external id or, without
-    /// one, [`ids::marked_fact_id`].
+    /// An external fact with an external id whose `fact_id` is set to anything
+    /// but its derivation, [`ids::external_fact_id`].
     FactIdNotDerived,
 }
 
@@ -307,6 +306,8 @@ pub struct Checked {
     cover: Cover,
     root: Uuid,
     body: Body,
+    /// The format of `body`'s payload.
+    serialization: Option<Serialization>,
     command_id: Uuid,
     correlation_id: Option<Uuid>,
 }
@@ -315,7 +316,7 @@ pub struct Checked {
 /// whether `cover.aggregate` is registered (here or remote). Refuses, in [`Malformed`]'s order, every case
 /// docs/design/pipeline.md §3 lists as malformed.
 pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malformed> {
-    let ((cover, root), (body, command_id, correlation_id)) = match input.into() {
+    let ((cover, root), ((body, serialization), command_id, correlation_id)) = match input.into() {
         Input::Command(CommandBook { cover, page }) => (
             checked_cover(cover, catalog)?,
             command_body(page.ok_or(Malformed::NoPage)?)?,
@@ -329,39 +330,29 @@ pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malf
     well_formed(correlation_id.as_ref(), |len| Malformed::BadCorrelationId {
         len,
     })?;
-    let unnamed = (body.source()).is_some_and(|origin| origin.external_id.is_empty());
-    let command_id = if unnamed && catalog.is_remote(&cover.aggregate) {
-        // Which fields its type marks is known where its aggregate is.
-        command_id.unwrap_or_default()
-    } else {
-        identity_checked(&body, command_id, || {
-            let payload = body.payload();
-            let name = type_name(&payload.type_url);
-            let parts = catalog.id_parts(&cover.aggregate, name);
-            // Its bytes are read, so made, only for a type that marks some.
-            if parts.is_empty() {
-                return None;
-            }
-            ids::marked_fact_id(&cover.aggregate, &root, name, &payload.value, &parts)
-        })?
-    };
+    let command_id = identity_checked(&body, command_id)?;
     // A set correlation is kept, whatever it is (decision 14.36).
     Ok(Checked {
         cover,
         root,
         body,
+        serialization,
         command_id,
         correlation_id,
     })
 }
 
+/// A page's body and the format of its payload, then its ids, as sent.
+type Sent = ((Body, Option<Serialization>), Option<Uuid>, Option<Uuid>);
+
 /// A command page's body and its ids, as sent.
-fn command_body(page: CommandPage) -> Result<(Body, Option<Uuid>, Option<Uuid>), Malformed> {
+fn command_body(page: CommandPage) -> Result<Sent, Malformed> {
     let CommandPage {
         payload,
         provenance,
         command_id,
         correlation_id,
+        serialization,
     } = page;
     let from = match provenance.ok_or(Malformed::NoProvenance)? {
         command_page::Provenance::Client(client) => {
@@ -376,38 +367,37 @@ fn command_body(page: CommandPage) -> Result<(Body, Option<Uuid>, Option<Uuid>),
         payload: payload.ok_or(Malformed::NoPayload)?,
         from,
     };
-    Ok((body, command_id, correlation_id))
+    Ok(((body, serialization), command_id, correlation_id))
 }
 
 /// A fact page's body and its ids, as sent.
-fn fact_body(page: FactPage) -> Result<(Body, Option<Uuid>, Option<Uuid>), Malformed> {
+fn fact_body(page: FactPage) -> Result<Sent, Malformed> {
     let FactPage {
         payload,
         provenance,
         fact_id,
         correlation_id,
+        serialization,
     } = page;
     let from = match provenance.ok_or(Malformed::NoProvenance)? {
         fact_page::Provenance::External(origin) => FactFrom::External(origin),
         fact_page::Provenance::Produced(produced) => FactFrom::Produced(produced),
     };
     let payload = payload.ok_or(Malformed::NoPayload)?;
-    Ok((Body::Fact { payload, from }, fact_id, correlation_id))
+    let body = (Body::Fact { payload, from }, serialization);
+    Ok((body, fact_id, correlation_id))
 }
 
 /// The identity rules of docs/design/identity-and-streams.md §6.5: an
 /// client's command carries its id; an
-/// external fact's id is the derivation of its external id or, without one, of
-/// the parts that its type marks (`marked`), and equal to it when sent; a produced input names a cause that can derive an id, and
+/// external fact's id is the derivation of its external id, and equal to it
+/// when sent, or, without one, the id that its sender made, taken as it is; a
+/// produced input names a cause that can derive an id, and
 /// carries the id its sender's coordinator derived. The input's id.
-fn identity_checked(
-    body: &Body,
-    id: Option<Uuid>,
-    marked: impl FnOnce() -> Option<Uuid>,
-) -> Result<Uuid, Malformed> {
+fn identity_checked(body: &Body, id: Option<Uuid>) -> Result<Uuid, Malformed> {
     if let Some(origin) = body.source() {
         let derived = match origin.external_id.as_str() {
-            "" => marked().ok_or(Malformed::EmptyExternalId)?,
+            "" => return id.ok_or(Malformed::EmptyExternalId),
             external_id => ids::external_fact_id(external_id),
         };
         return match id.is_none_or(|id| id == derived) {
@@ -504,10 +494,8 @@ impl Checked {
 
     /// The input's id, 16 bytes: a command's as its client sent it, an external
     /// fact's [`ids::external_fact_id`] of its external id or, without one,
-    /// [`ids::marked_fact_id`], a produced input's as its sender's coordinator
-    /// derived it. An external fact to an aggregate elsewhere that has no external
-    /// id has the one it was sent with, or an empty one: that aggregate's
-    /// coordinator makes it.
+    /// as its sender made it, a produced input's as its sender's coordinator
+    /// derived it.
     pub fn command_id(&self) -> &Uuid {
         &self.command_id
     }
@@ -536,6 +524,7 @@ impl Checked {
             cover,
             root,
             body,
+            serialization,
             command_id,
             correlation_id,
         } = self;
@@ -545,6 +534,7 @@ impl Checked {
             cover,
             root,
             body,
+            serialization,
             command_id,
             correlation_id,
             correlation_sent,
@@ -561,6 +551,8 @@ pub struct Identified {
     cover: Cover,
     root: Uuid,
     body: Body,
+    /// The format of `body`'s payload.
+    serialization: Option<Serialization>,
     command_id: Uuid,
     correlation_id: Uuid,
     /// Whether the correlation was the sender's, not a default filled in
@@ -599,8 +591,7 @@ impl Identified {
     }
 
     /// The deduplication key on the addressed stream (a command's `command_id`, a
-    /// fact's `fact_id`): always assigned, but for a fact whose id its coordinator
-    /// elsewhere makes ([`Checked::command_id`]), which has an empty one.
+    /// fact's `fact_id`): always assigned.
     pub fn command_id(&self) -> &Uuid {
         &self.command_id
     }
@@ -644,23 +635,33 @@ impl Identified {
         self.body.expected_sequence()
     }
 
-    /// This input carrying `payload` in its own's place (its upcast), its
+    /// The input's payload and its format, as sent.
+    pub(crate) fn written(&self) -> Written {
+        Written {
+            payload: self.payload().clone(),
+            serialization: self.serialization.clone(),
+        }
+    }
+
+    /// This input carrying `written` in its own payload's place (its upcast), its
     /// arm, identity and provenance kept.
-    pub(crate) fn with_payload(&self, payload: Any) -> Identified {
+    pub(crate) fn with_payload(&self, written: Written) -> Identified {
         Identified {
-            body: self.body.with_payload(payload),
+            body: self.body.with_payload(written.payload),
+            serialization: written.serialization,
             ..self.clone()
         }
     }
 
     /// The input with its ids filled in, provenance as sent: what business
-    /// code is handed (`HandleRequest.command`, `RecordRequest.fact`) and an
+    /// code is handed (`HandleCall.command`, `RecordCall.fact`) and an
     /// audit line names.
     pub fn to_input(&self) -> Input {
         let cover = Some(self.cover.clone());
         let command_id = Some(self.command_id.clone());
         let correlation_id = Some(self.correlation_id.clone());
         let payload = Some(self.body.payload().clone());
+        let serialization = self.serialization.clone();
         match &self.body {
             Body::Command { from, .. } => {
                 let provenance = match from {
@@ -681,6 +682,7 @@ impl Identified {
                         provenance: Some(provenance),
                         command_id,
                         correlation_id,
+                        serialization,
                     }),
                 })
             }
@@ -698,6 +700,7 @@ impl Identified {
                     }),
                     fact_id: command_id,
                     correlation_id,
+                    serialization,
                 }),
             }),
         }

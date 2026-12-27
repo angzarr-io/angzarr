@@ -473,7 +473,7 @@ fn given_an_empty_state(w: &mut Coordinator, times: usize) {
         let Delivered::Record(request) = &fact else {
             panic!("a fact: {fact:?}");
         };
-        assert_eq!(request.history.as_ref(), fact.history());
+        assert_eq!(Some(&request.history), fact.history());
     }
     assert_eq!(
         w.stored_snapshot(&stream).is_some(),

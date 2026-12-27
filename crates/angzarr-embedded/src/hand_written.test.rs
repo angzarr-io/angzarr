@@ -620,6 +620,7 @@ impl CommandHandlerCoordinatorService for BankCoordinator {
         accepted.set_delivery(DeliveryOutcome::Applied);
         Box::pin(std::future::ready(Ok(CommandResult {
             answer: Some(command_result::Answer::Accepted(accepted)),
+            serialization: None,
         })))
     }
 
@@ -895,7 +896,7 @@ struct PlayerChild;
 impl CommandHandlerService for PlayerChild {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -908,13 +909,14 @@ impl CommandHandlerService for PlayerChild {
                     state: None,
                 })),
                 rules_version: "player-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("the player takes no facts here") })

@@ -87,8 +87,8 @@ impl From<cpb::RecordResponse> for Answer {
 /// Record (two verbs, decision 14.121).
 #[derive(Debug, Clone)]
 enum Input {
-    Command(cpb::HandleRequest),
-    Fact(cpb::RecordRequest),
+    Command(cpb::HandleCall),
+    Fact(cpb::RecordCall),
 }
 
 impl Input {
@@ -102,16 +102,8 @@ impl Input {
     /// The input's payload, to set its type or its bytes.
     fn payload(&mut self) -> &mut angzarr_router::angzarr_proto::Any {
         let payload = match self {
-            Input::Command(req) => req
-                .command
-                .as_mut()
-                .and_then(|b| b.page.as_mut())
-                .and_then(|p| p.payload.as_mut()),
-            Input::Fact(req) => req
-                .fact
-                .as_mut()
-                .and_then(|b| b.page.as_mut())
-                .and_then(|p| p.payload.as_mut()),
+            Input::Command(req) => req.command.page.as_mut().and_then(|p| p.payload.as_mut()),
+            Input::Fact(req) => req.fact.page.as_mut().and_then(|p| p.payload.as_mut()),
         };
         payload.expect("a payload")
     }
@@ -571,6 +563,7 @@ fn sent_reserve_stock() -> pb::CommandBook {
             })),
             command_id: Some(conf::uuid_of("reserve-1")),
             correlation_id: Some(conf::uuid_of("order-1")),
+            serialization: None,
         }),
     }
 }
@@ -584,6 +577,7 @@ fn handle_refusal_request(
         trigger: Some(conf::order_placed_book(&[3])),
         command: Some(sent_reserve_stock()),
         refusal: Some(refusal),
+        serialization: None,
     }
 }
 
@@ -654,7 +648,7 @@ async fn read_accepted_at(w: &mut HandlingWorld, at: String) {
     assert_eq!(
         w.observed().recorded_at,
         Some(expected).and_then(|at| at.time()),
-        "CommandContext.recorded_at is the delivery's HandleRequest.recorded_at"
+        "CommandContext.recorded_at is the delivery's HandleCall.recorded_at"
     );
 }
 

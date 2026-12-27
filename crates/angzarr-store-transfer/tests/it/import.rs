@@ -88,6 +88,7 @@ fn page(sequence: u64) -> EventPage {
             rules_version: "markup-1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
+        serialization: None,
     }
 }
 
@@ -114,6 +115,7 @@ async fn source() -> MemoryStore {
         sequence: Some(Sequence::at(1)),
         state: Some(origin("state")),
         rules_version: "markup-1".to_string(),
+        serialization: None,
     };
     put_snapshot(&store, stream(), &snapshot).await.unwrap();
     store

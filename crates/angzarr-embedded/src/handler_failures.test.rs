@@ -92,11 +92,11 @@ struct Remote;
 impl CommandHandlerService for Remote {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            let next = req.history.as_ref().map_or(0, |b| b.head());
+            let next = req.history.head();
             Ok(cpb::HandleResponse {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![crate::pack(&ledger::Recorded {
@@ -106,13 +106,14 @@ impl CommandHandlerService for Remote {
                     state: None,
                 })),
                 rules_version: REMOTE_RULES.to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
@@ -121,9 +122,9 @@ impl CommandHandlerService for Remote {
 
 /// `req`, a fact, as the request a handler here answers a command: its
 /// history and its instant (these handlers read nothing else).
-fn as_handle(req: &cpb::RecordRequest) -> cpb::HandleRequest {
-    cpb::HandleRequest {
-        command: None,
+fn as_handle(req: &cpb::RecordCall) -> cpb::HandleCall {
+    cpb::HandleCall {
+        command: CommandBook::default(),
         history: req.history.clone(),
         recorded_at: req.recorded_at,
         window: Vec::new(),
@@ -140,6 +141,7 @@ fn as_recorded(
         Some(cpb::handle_response::Answer::Accepted(accepted)) => Ok(cpb::RecordResponse {
             accepted: Some(accepted),
             rules_version: response.rules_version,
+            serialization: None,
         }),
         other => panic!("a fact is never refused: {other:?}"),
     }
@@ -205,14 +207,14 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
     );
 }
 
-/// A [`Remote`] that keeps the `HandleRequest.recorded_at` of each input
+/// A [`Remote`] that keeps the `HandleCall.recorded_at` of each input
 /// it is handed.
 struct Clocked(Arc<Mutex<Vec<Option<crate::Timestamp>>>>);
 
 impl CommandHandlerService for Clocked {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -226,15 +228,15 @@ impl CommandHandlerService for Clocked {
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
     }
 }
 
-/// The kernel stamps the input's acceptance time on the `HandleRequest` it
-/// hands the handler (decision 14.37, `HandleRequest.recorded_at`), and
+/// The kernel stamps the input's acceptance time on the `HandleCall` it
+/// hands the handler (decision 14.37, `HandleCall.recorded_at`), and
 /// its events carry that same instant as their `EventMeta.recorded_at`,
 /// held to `max(the stream's last, now)`: a later input sampled earlier is
 /// stamped at the last.
@@ -289,7 +291,7 @@ struct Flaky {
 impl CommandHandlerService for Flaky {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -302,7 +304,7 @@ impl CommandHandlerService for Flaky {
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
@@ -445,7 +447,7 @@ struct Recovering {
 impl CommandHandlerService for Recovering {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -461,7 +463,7 @@ impl CommandHandlerService for Recovering {
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })
@@ -677,7 +679,7 @@ struct Counted {
 impl CommandHandlerService for Counted {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -688,7 +690,7 @@ impl CommandHandlerService for Counted {
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { as_recorded(self.handle(&as_handle(req), Deadline::NONE).await) })

@@ -231,6 +231,7 @@ pub fn fact(cover: Cover, payload: Any, external_id: &str) -> ReferenceBook {
             fact_id: None,
             provenance: Some(fact_page::Provenance::External(origin)),
             correlation_id: None,
+            serialization: None,
         }),
     }
 }
@@ -596,7 +597,6 @@ pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
             conflict: crate::v1::ConflictMode::Unspecified as i32,
             refuses: vec![ToyRefusal::full_name()],
             emits: every_event::<D>(),
-            ..Default::default()
         })
         .collect()
 }
@@ -618,7 +618,6 @@ pub fn recording(fact: &str, events: &[&str]) -> crate::v1::FactDescriptor {
     crate::v1::FactDescriptor {
         type_name: fact.to_string(),
         emits: events.iter().map(|e| e.to_string()).collect(),
-        ..Default::default()
     }
 }
 
@@ -629,7 +628,6 @@ pub fn toy_facts<D: Aggregate>() -> Vec<crate::v1::FactDescriptor> {
         .map(|url| crate::v1::FactDescriptor {
             type_name: crate::type_name(url).to_string(),
             emits: every_event::<D>(),
-            ..Default::default()
         })
         .collect()
 }
@@ -1874,6 +1872,7 @@ pub fn meta_event_page(sequence: u64) -> EventPage {
             crate::v1::MetaEvent::default(),
         )),
         meta: None,
+        serialization: None,
     }
 }
 

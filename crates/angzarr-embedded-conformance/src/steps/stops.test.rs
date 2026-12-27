@@ -226,6 +226,7 @@ async fn others_recorded(store: &Store, type_url: &str) {
             correlation_id: Some(Uuid::from_bytes([7; 16])),
             ..EventMeta::default()
         }),
+        serialization: None,
     };
     for n in 0..WAITING {
         let mut root = [0x5a; 16];

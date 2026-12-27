@@ -90,6 +90,7 @@ fn page(type_url: &str, sequence: u64) -> EventPage {
             value: sequence.to_be_bytes().to_vec().into(),
         })),
         meta: None,
+        serialization: None,
     }
 }
 

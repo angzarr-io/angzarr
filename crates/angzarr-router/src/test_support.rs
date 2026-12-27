@@ -122,34 +122,34 @@ pub fn origin(external_id: &str) -> pb::FactOrigin {
     }
 }
 
-/// Wraps a command Any as the command of a HandleRequest.
-pub fn command_for(command: Any) -> cpb::HandleRequest {
+/// Wraps a command Any as the command of a HandleCall.
+pub fn command_for(command: Any) -> cpb::HandleCall {
     request(command_page(command))
 }
 
-/// Wraps a page as the command of a HandleRequest, with no history.
-pub fn request(page: pb::CommandPage) -> cpb::HandleRequest {
-    cpb::HandleRequest {
-        command: Some(pb::CommandBook {
+/// Wraps a page as the command of a HandleCall, with no history.
+pub fn request(page: pb::CommandPage) -> cpb::HandleCall {
+    cpb::HandleCall {
+        command: pb::CommandBook {
             page: Some(page),
             ..Default::default()
-        }),
+        },
         ..Default::default()
     }
 }
 
-/// Wraps a fact Any as the fact of a RecordRequest, with no history.
-pub fn fact_for(fact: Any) -> cpb::RecordRequest {
+/// Wraps a fact Any as the fact of a RecordCall, with no history.
+pub fn fact_for(fact: Any) -> cpb::RecordCall {
     record(fact_page(fact))
 }
 
-/// Wraps a page as the fact of a RecordRequest, with no history.
-pub fn record(page: pb::FactPage) -> cpb::RecordRequest {
-    cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
+/// Wraps a page as the fact of a RecordCall, with no history.
+pub fn record(page: pb::FactPage) -> cpb::RecordCall {
+    cpb::RecordCall {
+        fact: pb::ReferenceBook {
             page: Some(page),
             ..Default::default()
-        }),
+        },
         ..Default::default()
     }
 }

@@ -28,6 +28,8 @@ mod built_here;
 pub(crate) mod buses;
 #[path = "business.test.rs"]
 mod business;
+#[path = "library.test.rs"]
+mod library;
 // The clock a test moves itself, angzarr-embedded-host's own.
 #[path = "../../angzarr-embedded-host/src/clock.test.rs"]
 mod clock;

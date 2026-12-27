@@ -68,6 +68,7 @@ fn to_root(root: Option<pb::Uuid>, body: cpb::output::Body) -> cpb::Output {
         }),
         body: Some(body),
         cause: None,
+        serialization: None,
     }
 }
 
@@ -242,6 +243,7 @@ impl PolicyDispatch {
         let refusal = req.refusal.as_ref().unwrap_or(&untyped);
         Ok(cpb::HandleRefusalResponse {
             compensation: call_handler(|| refused(command, refusal, &context))?,
+            serialization: None,
         })
     }
 }

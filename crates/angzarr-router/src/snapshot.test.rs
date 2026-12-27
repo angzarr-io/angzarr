@@ -91,8 +91,8 @@ fn history(history: &[&str]) -> pb::EventBook {
     }
 }
 
-fn over(mut req: cpb::HandleRequest, bumped: &[&str]) -> cpb::HandleRequest {
-    req.history = Some(history(bumped));
+fn over(mut req: cpb::HandleCall, bumped: &[&str]) -> cpb::HandleCall {
+    req.history = history(bumped);
     req
 }
 
@@ -136,7 +136,7 @@ fn a_refusal_answers_the_refusal_and_no_state() {
 #[test]
 fn a_fact_answers_the_state_after_its_record() {
     let mut req = fact_for(typed("test.Note", "n"));
-    req.history = Some(history(&["a"]));
+    req.history = history(&["a"]);
     let resp = items(items_rebuilder()).record(&req).expect("recorded");
     assert_eq!(
         resp.accepted.expect("accepted").state,

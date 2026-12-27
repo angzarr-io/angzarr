@@ -319,6 +319,8 @@ impl Hearers {
             payload: Some(payload.clone()),
             recorded,
             refused,
+            refused_serialization: None,
+            serialization: None,
         });
     }
 

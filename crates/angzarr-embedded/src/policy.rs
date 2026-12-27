@@ -453,6 +453,7 @@ pub(crate) fn refusal_request(
         trigger: Some(trigger.clone()),
         command,
         refusal: Some(refusal.clone()),
+        serialization: None,
     }
 }
 
@@ -774,6 +775,7 @@ fn stamped(
                         provenance: Some(command_page::Provenance::Produced(produced.clone())),
                         command_id: id,
                         correlation_id,
+                        serialization: None,
                     }),
                 }),
                 OutputBody::Fact(payload) => Input::Fact(ReferenceBook {
@@ -783,6 +785,7 @@ fn stamped(
                         provenance: Some(fact_page::Provenance::Produced(produced.clone())),
                         fact_id: id,
                         correlation_id,
+                        serialization: None,
                     }),
                 }),
             };

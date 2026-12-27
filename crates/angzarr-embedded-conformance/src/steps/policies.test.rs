@@ -2,7 +2,7 @@
 //! a source event with, and the source events recorded for them to react
 //! to.
 
-use angzarr_embedded::v1::{RootKind, Sequence};
+use angzarr_embedded::v1::Sequence;
 
 use crate::tests::bind::{done, given, when, Binding, Captures as _};
 use crate::tests::handler_deletes::delete_on;
@@ -157,8 +157,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 holding: field(c.text(3).as_bytes()),
                 ..reaction(c.text(1), c.text(4), c.text(2), Root::Unnamed)
             };
-            let kind = RootKind::NaturalKey;
-            w.business(c.text(4)).declare_root(c.text(2), 1, kind);
+            w.business(c.text(4)).marks_root(c.text(2));
             reacts(w, &header, command);
             done()
         },

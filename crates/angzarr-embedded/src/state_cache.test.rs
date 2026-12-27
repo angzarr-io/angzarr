@@ -16,6 +16,7 @@ fn state(at: u64, bytes: usize) -> Snapshot {
             value: vec![7; bytes].into(),
         }),
         rules_version: "1.0.0".to_string(),
+        serialization: None,
     }
 }
 

@@ -393,6 +393,7 @@ impl CommandHandlerCoordinatorService for Remote {
             .keep(book.clone().into())
             .map(|accepted| CommandResult {
                 answer: Some(command_result::Answer::Accepted(accepted)),
+                serialization: None,
             });
         Box::pin(std::future::ready(kept))
     }
@@ -764,6 +765,7 @@ impl Coordinator {
                     correlation_id: cover.root.clone(),
                     ..EventMeta::default()
                 }),
+                serialization: None,
             })
             .collect();
         self.append(cover, head, &pages);
@@ -780,6 +782,7 @@ impl Coordinator {
                 value: Default::default(),
             })),
             meta: Some(meta),
+            serialization: None,
         };
         self.append(cover, head, &[page]);
     }
@@ -816,6 +819,7 @@ impl Coordinator {
                 value: b"given".to_vec().into(),
             }),
             rules_version: rules_version.to_string(),
+            serialization: None,
         };
         self.keep_snapshot(cover, &snapshot);
     }

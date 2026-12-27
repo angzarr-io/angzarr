@@ -642,7 +642,7 @@ async fn a_projector_that_a_stop_cut_says_so_to_a_call_that_was_in_its_publish()
 impl cpb::CommandHandlerService for Bomb {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         self.0.notify_one();
@@ -654,7 +654,7 @@ impl cpb::CommandHandlerService for Bomb {
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         unreachable!("no fact is sent")

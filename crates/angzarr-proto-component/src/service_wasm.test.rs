@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use angzarr_proto::{BoxFuture, CodedError, Deadline};
 
-use crate::v1::{CommandHandlerService, RecordRequest, RecordResponse};
+use crate::v1::{CommandHandlerService, RecordCall, RecordResponse};
 
 /// A component holding a page's handle.
 struct Browser(Rc<str>);
@@ -19,7 +19,7 @@ struct Browser(Rc<str>);
 impl CommandHandlerService for Browser {
     fn record<'a>(
         &'a self,
-        _request: &'a RecordRequest,
+        _request: &'a RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         let held = Rc::clone(&self.0);

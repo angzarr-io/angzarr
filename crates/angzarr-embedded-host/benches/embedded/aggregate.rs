@@ -19,8 +19,8 @@ use angzarr_embedded::markup::{
 };
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
-    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventDescriptor, RootField,
-    RootKind, StateDescriptor, Uuid,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventDescriptor, StateDescriptor,
+    Uuid,
 };
 use angzarr_embedded::{
     Aggregate, Any, PageContext, Payload, PayloadError, Registry, State, Timestamp, WireError,
@@ -135,9 +135,11 @@ impl DomainMessage for Add {
         })
     }
 
-    fn its_root(&self) -> Option<(&'static str, Uuid)> {
-        let root = markup::uuid_root::<Self>("tally", &self.tally).ok()?;
-        Some((AGGREGATE, root))
+    fn its_root(&self) -> Option<markup::Named> {
+        Some(markup::Named {
+            key: self.tally.to_string(),
+            root: markup::uuid_root::<Self>("tally", &self.tally).ok(),
+        })
     }
 }
 
@@ -278,10 +280,6 @@ fn descriptor() -> ComponentDescriptor {
             commands: vec![CommandDescriptor {
                 type_name: add,
                 emits: vec![added.clone()],
-                root: Some(RootField {
-                    number: 3,
-                    kind: RootKind::Uuid.into(),
-                }),
                 ..CommandDescriptor::default()
             }],
             events: vec![EventDescriptor {

@@ -124,7 +124,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^HoldFunds is sent again under the same id, and wallet "([\w-]+)" records the hold once$"#,
         |w, c| {
             let ids: Vec<_> = (holds(w).iter())
-                .map(|sent| sent.command()?.command.clone()?.page?.command_id)
+                .map(|sent| sent.command()?.command.page.as_ref()?.command_id.clone())
                 .collect();
             let [first, again] = &ids[..] else {
                 panic!("sent twice: {ids:?}");

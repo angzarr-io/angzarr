@@ -99,6 +99,7 @@ fn a_snapshot_is_usable_only_under_the_same_version_and_the_state_type() {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(state.clone()),
         rules_version: rules.to_string(),
+        serialization: None,
     };
     assert!(registry
         .catalog()
@@ -134,6 +135,7 @@ fn no_snapshot_of_an_aggregate_declaring_no_state_is_usable() {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(pack(&account::AccountState::default())),
         rules_version: hello(None).rules_version,
+        serialization: None,
     };
     assert!(!registry.catalog().snapshot_usable("hello", &snapshot));
 }
@@ -145,7 +147,7 @@ struct Hello;
 impl angzarr_router::cpb::CommandHandlerService for Hello {
     fn handle<'a>(
         &'a self,
-        _: &'a angzarr_router::cpb::HandleRequest,
+        _: &'a angzarr_router::cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<angzarr_router::cpb::HandleResponse, angzarr_router::error::CodedError>>
     {
@@ -154,7 +156,7 @@ impl angzarr_router::cpb::CommandHandlerService for Hello {
 
     fn record<'a>(
         &'a self,
-        _: &'a angzarr_router::cpb::RecordRequest,
+        _: &'a angzarr_router::cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<angzarr_router::cpb::RecordResponse, angzarr_router::error::CodedError>>
     {
@@ -563,6 +565,7 @@ fn a_snapshot_is_usable_under_the_very_same_version_alone() {
             value: Default::default(),
         }),
         rules_version: rules.to_string(),
+        serialization: None,
     };
     assert!((registry.catalog()).snapshot_usable("hello", &snapshot("1.4.2+build.7")));
     for other in [
@@ -705,6 +708,7 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(state),
         rules_version: rules.to_string(),
+        serialization: None,
     };
     let restored = snapshot(pack(&account::AccountState::default()), "v2");
     assert!(

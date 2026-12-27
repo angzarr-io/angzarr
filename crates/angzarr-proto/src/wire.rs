@@ -169,6 +169,7 @@ mod from_v0 {
                 body: old.payload.map(v1::event_page::Body::Event),
                 meta: old.meta.map(v1::EventMeta::from),
                 sequence: Some(v1::Sequence::at(old.sequence)),
+                serialization: None,
             }
         }
     }
@@ -179,6 +180,7 @@ mod from_v0 {
                 sequence: Some(v1::Sequence::at(old.sequence)),
                 state: old.state,
                 rules_version: old.rules_version,
+                serialization: None,
             }
         }
     }

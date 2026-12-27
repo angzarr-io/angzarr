@@ -55,6 +55,7 @@ fn command_result(answer: Answer) -> CommandResult {
             Answer::Accepted(answered) => command_result::Answer::Accepted(accepted(answered)),
             Answer::Refused(refusal) => command_result::Answer::Refused(refusal),
         }),
+        serialization: None,
     }
 }
 
@@ -67,6 +68,7 @@ fn command_sync_result(answer: Answer<Synced>) -> CommandSyncResult {
             }
             Answer::Refused(refusal) => command_sync_result::Answer::Refused(refusal),
         }),
+        serialization: None,
     }
 }
 

@@ -9,27 +9,25 @@ use coded_diagnostic::code;
 fn decided_on(event: Any) -> angzarr_router::error::CodedError {
     use crate::toys::{account, command, cover, registry, Ready};
     use angzarr_router::cpb::CommandHandlerService;
-    use angzarr_router::cpb::HandleRequest;
+    use angzarr_router::cpb::HandleCall;
     use angzarr_router::Deadline;
 
     let registry = registry();
     let stream = cover("account", 1);
-    let request = HandleRequest {
-        history: Some(crate::v1::EventBook {
+    let request = HandleCall {
+        history: crate::v1::EventBook {
             cover: Some(stream.clone()),
             pages: vec![EventPage {
                 sequence: Some(crate::v1::Sequence::at(0)),
                 body: Some(crate::v1::event_page::Body::Event(event)),
                 meta: None,
+                serialization: None,
             }],
             snapshot: None,
             next_sequence: Some(crate::v1::Sequence::at(1)),
-        }),
-        command: Some(command(
-            stream,
-            crate::pack(&account::cmd::Deposit { cents: 1 }),
-        )),
-        ..HandleRequest::default()
+        },
+        command: command(stream, crate::pack(&account::cmd::Deposit { cents: 1 })),
+        ..HandleCall::default()
     };
     let handler = registry.handler("account").expect("registered");
     CommandHandlerService::handle(handler, &request, Deadline::NONE)

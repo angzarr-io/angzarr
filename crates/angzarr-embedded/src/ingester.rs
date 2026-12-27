@@ -337,7 +337,8 @@ impl<'h, S: Store> Ingest<'h, S> {
 
     /// `fact` recorded as an external fact: to the aggregate its type's
     /// declaration names, its provenance the record's id and the
-    /// ingester's name, its fact id derived from the record's id: what
+    /// ingester's name, its fact id derived from the record's id, or as the
+    /// ingester made it where the record has none: what
     /// became of it. The kernel tries it again where that may help. A stop
     /// cuts it off where it is: recorded all the same, the next serve's
     /// is its duplicate.
@@ -379,7 +380,11 @@ impl<'h, S: Store> Ingest<'h, S> {
         };
         let mut book = ReferenceBook::fact(cover, payload, origin);
         if let Some(page) = book.page.as_mut() {
-            page.fact_id = Some(angzarr_proto::ids::external_fact_id(&fact.external_id));
+            page.fact_id = match fact.external_id.as_str() {
+                "" => fact.fact_id.clone(),
+                external_id => Some(angzarr_proto::ids::external_fact_id(external_id)),
+            };
+            page.serialization = fact.serialization.clone();
         }
         book
     }

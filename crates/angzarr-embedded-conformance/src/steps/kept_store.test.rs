@@ -238,6 +238,7 @@ fn begins_to_read(w: &mut Coordinator, last: u64) {
             correlation_id: order.root.clone(),
             ..EventMeta::default()
         }),
+        serialization: None,
     });
     w.append_pages(&order, &pages.collect::<Vec<_>>());
     let mut reader = w.reader();

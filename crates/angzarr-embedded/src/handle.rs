@@ -976,7 +976,7 @@ impl<'k> Run<'k> {
             decided = decide(&contextual, self.now, registry, watch).await;
         }
         if let Err(Failure::Rejected(rejected)) = &decided {
-            let command_type = super::payload::type_name(&contextual.current.type_url);
+            let command_type = super::payload::type_name(&contextual.current.payload.type_url);
             let refusal_type = super::payload::type_name(&rejected.refusal_object().type_url);
             self.kernel
                 .measured_by()
@@ -1383,7 +1383,7 @@ impl<'k> Run<'k> {
             stream: Box::new(fact.cover().clone()),
             error,
         })?;
-        Ok(!catalog.takes_fact(aggregate, type_name(&current.type_url)))
+        Ok(!catalog.takes_fact(aggregate, type_name(&current.payload.type_url)))
     }
 
     /// Whether `failure` is the word of `fact`'s aggregate, elsewhere, that it

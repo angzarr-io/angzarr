@@ -111,6 +111,7 @@ impl<E> Envelope<E> {
                 self.event.clone().into_any(),
             )),
             sequence: Some(self.at),
+            serialization: None,
         }
     }
 
@@ -470,6 +471,7 @@ impl<D: Aggregate> Stream<D> {
             sequence: Some(angzarr_proto::v1::Sequence::at(sequence)),
             state: Some(pack(&self.state.snapshot()?)),
             rules_version: registry.catalog().rules_version(D::NAME)?,
+            serialization: None,
         })
     }
 

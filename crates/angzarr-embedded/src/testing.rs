@@ -204,6 +204,7 @@ impl<D: Aggregate> Harness<D> {
                 sequence: Some(Sequence::at(sequence)),
                 body: Some(event_page::Body::Event(event.into_any())),
                 meta: Some(meta.clone()),
+                serialization: None,
             })
             .collect();
         let write = Write::append(stream.aggregate, stream, head, &pages);

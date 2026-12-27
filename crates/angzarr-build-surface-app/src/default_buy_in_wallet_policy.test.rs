@@ -61,6 +61,7 @@ fn hold_refused(cents: i64, refusal: Any) -> Refused {
             })),
             command_id: Some(hold_id()),
             correlation_id: Some(Uuid::from_bytes([0x0c; 16])),
+            serialization: None,
         }),
     };
     Refused::new(command, refusal, trigger(), EventMeta::default())

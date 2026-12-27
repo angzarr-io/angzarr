@@ -234,8 +234,8 @@ fn a_policys_sends_may_not_list_an_event() {
 
 /// An `(id_part)` counts in a fact's id alone: on a command it would do
 /// nothing where it stands, so it is refused, naming the field (C-2271); on a
-/// fact its field number reaches the descriptor, ascending, which is what the
-/// receiver hashes.
+/// fact its field number reaches the domain layer, ascending, which is what
+/// the sender hashes, and never the description, for no coordinator reads it.
 #[test]
 fn an_id_part_marks_a_fact_alone() {
     let mut p = orders();
@@ -249,12 +249,9 @@ fn an_id_part_marks_a_fact_alone() {
     p.message("order.Record").fields = vec![part("room", 2), part("night", 1)];
     let (set, names) = set(&p);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let described = descriptors(&set, &names, VERSION).unwrap();
-    let descriptor = ComponentDescriptor::decode(described[0].encoded.as_slice()).unwrap();
-    let Some(Kind::Aggregate(order)) = descriptor.kind else {
-        panic!("the order is an aggregate");
-    };
-    assert_eq!(order.facts[0].id_parts, [1, 2]);
+    let layers = markup_domain_with(&set, &names, &[("order", "crate::wire")], &[]).unwrap();
+    let domain = &layers[0].source;
+    assert!(domain.contains("&[1u32, 2u32]"), "{domain}");
 
     p.message("order.OrderPlaced").fields = vec![part("night", 1)];
     assert_eq!(

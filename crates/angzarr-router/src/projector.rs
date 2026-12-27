@@ -183,7 +183,10 @@ impl<P> ProjectorDispatch<P> {
             Some(finish) => call_handler(|| finish(&mut projection, events))?,
             None => Vec::new(),
         };
-        Ok(cpb::ProjectResponse { publish })
+        Ok(cpb::ProjectResponse {
+            publish,
+            serialization: None,
+        })
     }
 }
 

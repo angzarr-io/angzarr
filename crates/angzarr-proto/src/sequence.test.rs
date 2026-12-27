@@ -50,9 +50,7 @@ fn a_pages_size_counts_its_metadata_and_its_event_whole() {
         ..Default::default()
     };
     let object = |length: usize| {
-        crate::payload::made(String::new(), length, None, |length| {
-            vec![7; *length].into()
-        })
+        crate::payload::made(String::new(), length, |length| vec![7; *length].into())
     };
     assert!(size(9000, bytes(0)) >= size(0, bytes(0)) + 9000);
     assert_eq!(size(0, bytes(9000)), size(0, bytes(0)) + 9000);

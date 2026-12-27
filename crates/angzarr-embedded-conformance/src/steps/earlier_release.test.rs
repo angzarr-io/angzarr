@@ -325,6 +325,7 @@ fn present(w: &mut Coordinator, at: u64) -> EventPage {
             rules_version: "0.9.0".to_string(),
         }),
         sequence: Some(Sequence::at(at)),
+        serialization: None,
     }
 }
 

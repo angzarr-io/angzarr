@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 
 use bytes::{Buf, Bytes};
 
-use crate::v1::{event_page, Cover, EventPage};
+use crate::v1::{event_page, EventPage};
 use crate::Any;
 
 /// Any object, shared.
@@ -53,25 +53,21 @@ struct Shared {
 
 struct Made {
     object: Object,
-    stream: Option<Cover>,
     encode: Box<dyn Fn() -> Bytes + Send + Sync>,
     bytes: OnceLock<Bytes>,
 }
 
 /// `object` as a message of the type `type_url`, encoded by `encode` when its
-/// bytes are first read, once for all its copies. `stream` is the one that its
-/// root field names, if its type marks one.
+/// bytes are first read, once for all its copies.
 pub fn made<T: Send + Sync + 'static>(
     type_url: String,
     object: T,
-    stream: Option<Cover>,
     encode: impl Fn(&T) -> Bytes + Send + Sync + 'static,
 ) -> Any {
     let object = Arc::new(object);
     let of = Arc::clone(&object);
     let value = Value(Form::Made(Arc::new(Made {
         object,
-        stream,
         encode: Box::new(move || encode(&of)),
         bytes: OnceLock::new(),
     })));
@@ -139,15 +135,6 @@ pub fn object(any: &Any) -> Option<&(dyn StdAny + Send + Sync)> {
 pub fn encode<'a>(messages: impl IntoIterator<Item = &'a Any>) {
     for message in messages {
         let _: &Bytes = &message.value;
-    }
-}
-
-/// The stream that the root field of the object `any` was made from names
-/// ([`made`]).
-pub fn stream(any: &Any) -> Option<&Cover> {
-    match &any.value.0 {
-        Form::Made(made) => made.stream.as_ref(),
-        Form::Bytes(_) | Form::Shared(_) => None,
     }
 }
 

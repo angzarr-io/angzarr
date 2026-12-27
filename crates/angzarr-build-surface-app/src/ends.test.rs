@@ -131,6 +131,7 @@ impl Over {
                     meta: None,
                     sequence: Some(Sequence::at(next)),
                     body: Some(event_page::Body::MetaEvent(MetaEvent { kind })),
+                    serialization: None,
                 }];
                 let write = Write::append(&cover.aggregate, stream, next, &page);
                 store.write(write).await.unwrap();

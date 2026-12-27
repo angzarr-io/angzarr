@@ -39,6 +39,7 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
         body: Some(crate::v1::event_page::Body::Event(payload)),
         meta: Some(meta(sequence, "v2")),
         sequence: Some(crate::v1::Sequence::at(sequence)),
+        serialization: None,
     }
 }
 
@@ -216,6 +217,7 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
             ..Default::default()
         })),
         rules_version: "v2".to_string(),
+        serialization: None,
     };
     let resumed =
         Stream::<Account>::resume(cover("account", 1), &snapshot, None, &pages[2..], &registry)
@@ -950,6 +952,7 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
             ..Default::default()
         })),
         rules_version: "v2".to_string(),
+        serialization: None,
     };
     let mut stream = Stream::<Account>::resume(
         cover("account", 1),

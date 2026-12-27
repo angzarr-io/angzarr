@@ -15,7 +15,7 @@
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
     AggregateDescriptor, CommandDescriptor, ComponentDescriptor, EventDescriptor, FactDescriptor,
-    PolicyDescriptor, ProjectorDescriptor, ReactorDescriptor, RootField, StateDescriptor,
+    PolicyDescriptor, ProjectorDescriptor, ReactorDescriptor, StateDescriptor,
 };
 use prost_reflect::prost::Message;
 use quote::quote;
@@ -110,9 +110,9 @@ fn shared_facts(component: &Component) -> Vec<String> {
     shared.map(|fact| fact.full_name().to_string()).collect()
 }
 
-/// An aggregate's commands, each with its emits, its conflict mode, the
-/// names of its refusals and its root field (decisions 14.122, 14.124,
-/// 14.146, 14.150): what the coordinator judges a stale command and checks
+/// An aggregate's commands, each with its emits, its conflict mode and the
+/// names of its refusals (decisions 14.122, 14.124,
+/// 14.146): what the coordinator judges a stale command and checks
 /// an answer by. Its facts are not commands.
 fn commands(component: &Component) -> Vec<CommandDescriptor> {
     component
@@ -128,14 +128,12 @@ fn commands(component: &Component) -> Vec<CommandDescriptor> {
                 .map(|r| r.full_name().to_string())
                 .collect(),
             emits: emits(input),
-            root: root(input),
         })
         .collect()
 }
 
-/// An aggregate's facts, each with its emits, its root field and the fields
-/// that make its id (decisions 14.146, 14.150): what the coordinator checks a
-/// fact's answer by, and derives an id from.
+/// An aggregate's facts, each with its emits (decision 14.146): what the
+/// coordinator checks a fact's answer by.
 fn facts(component: &Component) -> Vec<FactDescriptor> {
     component
         .inputs
@@ -144,8 +142,6 @@ fn facts(component: &Component) -> Vec<FactDescriptor> {
         .map(|input| FactDescriptor {
             type_name: input.message.full_name().to_string(),
             emits: emits(input),
-            root: root(input),
-            id_parts: input.id_parts.clone(),
         })
         .collect()
 }
@@ -155,14 +151,6 @@ fn emits(input: &Input) -> Vec<String> {
     (input.emits.iter())
         .map(|event| event.full_name().to_string())
         .collect()
-}
-
-/// `input`'s root field, by its number and kind.
-fn root(input: &Input) -> Option<RootField> {
-    input.root.as_ref().map(|root| RootField {
-        number: root.field.number(),
-        kind: root.kind.into(),
-    })
 }
 
 /// An aggregate's events, each once, each with the events it commutes with.

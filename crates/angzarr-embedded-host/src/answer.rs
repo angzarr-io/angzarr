@@ -121,6 +121,7 @@ impl<R: Stores<Key = ()>> CommandHandlerCoordinatorService for App<R> {
             };
             Ok(CommandResult {
                 answer: Some(answer),
+                serialization: None,
             })
         })
     }
@@ -144,6 +145,7 @@ impl<R: Stores<Key = ()>> CommandHandlerCoordinatorService for App<R> {
             };
             Ok(CommandSyncResult {
                 answer: Some(answer),
+                serialization: None,
             })
         })
     }

@@ -82,6 +82,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     value: state.encode_to_vec().into(),
                 }),
                 rules_version: aggregate.rules_version.clone(),
+                serialization: None,
             };
             let cover = w.order();
             w.keep_snapshot(&cover, &snapshot);
@@ -140,6 +141,7 @@ fn history(w: &mut Coordinator, words: &str) {
                 correlation_id: cover.root.clone(),
                 ..EventMeta::default()
             }),
+            serialization: None,
         })
         .collect();
     w.append_pages(&cover, &pages);

@@ -43,29 +43,29 @@ fn aggregate(
     agg
 }
 
-fn command(aggregate: &str, fq: &str) -> cpb::HandleRequest {
-    cpb::HandleRequest {
-        command: Some(pb::CommandBook {
+fn command(aggregate: &str, fq: &str) -> cpb::HandleCall {
+    cpb::HandleCall {
+        command: pb::CommandBook {
             cover: Some(pb::Cover {
                 aggregate: aggregate.to_string(),
                 ..Default::default()
             }),
             page: Some(command_page(any_of_type(fq))),
-        }),
+        },
         ..Default::default()
     }
 }
 
 /// A fact of `fq` recorded to `aggregate`.
-fn fact(aggregate: &str, fq: &str) -> cpb::RecordRequest {
-    cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
+fn fact(aggregate: &str, fq: &str) -> cpb::RecordCall {
+    cpb::RecordCall {
+        fact: pb::ReferenceBook {
             cover: Some(pb::Cover {
                 aggregate: aggregate.to_string(),
                 ..Default::default()
             }),
             page: Some(fact_page(any_of_type(fq))),
-        }),
+        },
         ..Default::default()
     }
 }
@@ -303,14 +303,14 @@ struct Plain;
 impl CommandHandlerService for Plain {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move { Ok(cpb::HandleResponse::default()) })
     }
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
@@ -450,6 +450,7 @@ impl PolicyService for Relay {
                 .unwrap_or_default();
             Ok(cpb::HandleRefusalResponse {
                 compensation: Some(any_of_type(&format!("relayed{refused}"))),
+                serialization: None,
             })
         })
     }
@@ -464,6 +465,7 @@ fn reserve_refused() -> crate::pb::RefusedCommand {
             ..Default::default()
         }),
         refusal: Some(any_of_type("test.Short")),
+        serialization: None,
     }
 }
 
@@ -555,13 +557,13 @@ fn what_names_an_edition_is_refused_before_any_business_code() {
         .on_event("test.Created", |_: &mut (), _, _| Ok(()));
     for edition in ["what-if", ""] {
         let mut sent = command("order", "test.Create");
-        sent.command.as_mut().unwrap().cover = Some(trial(edition));
+        sent.command.cover = Some(trial(edition));
         let mut told = fact("order", "test.Paid");
-        told.fact.as_mut().unwrap().cover = Some(trial(edition));
+        told.fact.cover = Some(trial(edition));
         let mut handed = trigger("order");
         handed.events.as_mut().unwrap().cover = Some(trial(edition));
         let refused_command = pb::RefusedCommand {
-            command: sent.command.clone(),
+            command: Some(sent.command.clone()),
             ..Default::default()
         };
         let refused_trigger = pb::RefusedCommand {

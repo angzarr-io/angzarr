@@ -107,6 +107,7 @@ fn client_command() -> CommandPage {
         })),
         command_id: Some(uuid(0x5e)),
         correlation_id: Some(uuid(0xc0)),
+        serialization: None,
     }
 }
 
@@ -124,6 +125,7 @@ fn external_fact() -> FactPage {
         provenance: Some(fact_page::Provenance::External(fact_origin())),
         fact_id: Some(external_fact_id("pi_1234")),
         correlation_id: Some(uuid(0xc0)),
+        serialization: None,
     }
 }
 
@@ -303,6 +305,7 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
         meta: Some(EventMeta::default()),
         // Above u32::MAX: the widened sequence survives the wire.
         sequence: Some(Sequence::at(u64::from(u32::MAX) + 7)),
+        serialization: None,
     };
     let end = EventPage {
         body: Some(event_page::Body::MetaEvent(MetaEvent {
@@ -332,6 +335,7 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
         body: Some(body),
         meta: None,
         sequence: None,
+        serialization: None,
     };
     assert_eq!(
         tags(&bare(event_page::Body::Event(any("/a", &[])))),
@@ -359,6 +363,7 @@ fn a_snapshot_records_its_state_and_rules_version_in_fields_one_to_three() {
         sequence: Some(Sequence::at(u64::from(u32::MAX) + 9)),
         state: Some(any("/draws.v1.DrawState", &[1, 1])),
         rules_version: "1.4.2".into(),
+        serialization: None,
     };
     assert_eq!(round_trip(&original), original);
     assert_eq!(

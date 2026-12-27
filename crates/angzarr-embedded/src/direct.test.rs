@@ -166,28 +166,29 @@ pub(super) struct OfDesk(pub(super) Arc<Desk>);
 impl CommandHandlerService for OfDesk {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            let book = req.command.clone().expect("a command");
+            let book = req.command.clone();
             let page = book.page.expect("a page");
             let payload = page.payload.expect("a payload");
             let decided = self.0.decided((book.cover, &payload, page.command_id));
             Ok(cpb::HandleResponse {
                 answer: Some(decided.await?),
                 rules_version: "1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
-            let book = req.fact.clone().expect("a fact");
+            let book = req.fact.clone();
             let page = book.page.expect("a page");
             let payload = page.payload.expect("a payload");
             let decided = self.0.decided((book.cover, &payload, page.fact_id));
@@ -197,6 +198,7 @@ impl CommandHandlerService for OfDesk {
             Ok(cpb::RecordResponse {
                 accepted: Some(accepted),
                 rules_version: "1".to_string(),
+                serialization: None,
             })
         })
     }
@@ -397,7 +399,10 @@ impl Rule {
         }
         let compensation = (self.refused)(refused);
         Fails::next(&self.fails_told)?;
-        Ok(cpb::HandleRefusalResponse { compensation })
+        Ok(cpb::HandleRefusalResponse {
+            compensation,
+            serialization: None,
+        })
     }
 
     pub(super) fn refused(

@@ -169,6 +169,7 @@ impl CommandHandlerCoordinatorService for Coordinator {
         };
         let result = answer.map(|answer| CommandResult {
             answer: answer.map(as_handle),
+            serialization: None,
         });
         Box::pin(std::future::ready(result))
     }
@@ -180,7 +181,10 @@ impl CommandHandlerCoordinatorService for Coordinator {
     ) -> BoxFuture<'a, Result<CommandSyncResult, CodedError>> {
         let book = request.command.clone().expect("a command");
         let answer = self.keep(Given::Command(book, request.handlers.clone()), deadline);
-        let result = answer.map(|answer| CommandSyncResult { answer });
+        let result = answer.map(|answer| CommandSyncResult {
+            answer,
+            serialization: None,
+        });
         Box::pin(std::future::ready(result))
     }
 

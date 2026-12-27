@@ -181,6 +181,7 @@ impl Reply for CommandResult {
         let shorter = accepted.shorter().into_iter();
         let answers = shorter.map(|accepted| CommandResult {
             answer: Some(command_result::Answer::Accepted(accepted)),
+            serialization: None,
         });
         answers.collect()
     }
@@ -194,6 +195,7 @@ impl Reply for CommandSyncResult {
         let shorter = accepted.shorter().into_iter();
         let answers = shorter.map(|accepted| CommandSyncResult {
             answer: Some(command_sync_result::Answer::Accepted(accepted)),
+            serialization: None,
         });
         answers.collect()
     }

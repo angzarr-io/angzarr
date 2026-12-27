@@ -411,7 +411,6 @@ fn what_is_read_back_is_bytes_alone_and_a_follower_is_told_of_the_object() {
         body: Some(event_page::Body::Event(payload::made(
             "/bank.v1.Opened".to_string(),
             7_u8,
-            None,
             |number| vec![*number].into(),
         ))),
         ..by(0, command_no(1))

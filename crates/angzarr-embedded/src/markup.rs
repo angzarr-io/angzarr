@@ -7,8 +7,8 @@
 //!
 //! - [`Context`]: an aggregate handler's third argument, what it may read
 //!   besides itself and its input: one context, and its stream's root ([`Context::root`]).
-//!   Whether an input is on the stream its `(root)` field names is the
-//!   kernel's check, from its descriptor (decision 14.150).
+//!   Whether an input is on the stream that its `(root)` field names is
+//!   checked before its handler runs ([`run_command`], [`run_fact`]).
 //! - [`PageContext`]: an applier's optional third argument, where its event
 //!   sits: its stream, its sequence and its whole metadata.
 //! - [`DomainMessage`]: a domain type (angzarr-codegen's domain layer) and
@@ -78,8 +78,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use angzarr_proto::v1::event_meta::Causation;
+use angzarr_proto::v1::{reason_args as args, AngzarrReason};
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, StreamEnded, Uuid};
-use angzarr_proto::{payload, Any};
+use angzarr_proto::{ids, payload, Any};
 use angzarr_router::cpb;
 use angzarr_router::error::{HandlerError, PayloadKind};
 
@@ -144,7 +145,7 @@ pub use angzarr_router::error::{Bug, BugExt};
 ///   knows is kept twice.
 /// - [`Context::recorded_at`]: the instant the input was accepted and its
 ///   events will be recorded at, the router's `recorded_at`
-///   (`HandleRequest.recorded_at`, decision 14.37), sampled by the
+///   (`HandleCall.recorded_at`, decision 14.37), sampled by the
 ///   application and stamped by the kernel, so the handler stays pure:
 ///   there is no wall clock.
 #[derive(Clone, Debug, Default)]
@@ -205,13 +206,29 @@ pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {
     /// The aggregate value a decoded message holds, or why it holds none.
     fn from_wire(wire: Self::Wire) -> Result<Self, WireError>;
 
-    /// The aggregate and the root that its `(root)` field names, if its type
-    /// marks one and it says one: what the coordinator checks a message by
-    /// that it need not encode. Generated code's alone.
+    /// The stream that its `(root)` field names, if its type marks one: what
+    /// [`run_command`] and [`run_fact`] hold an input to. Generated code's alone.
     #[doc(hidden)]
-    fn its_root(&self) -> Option<(&'static str, Uuid)> {
+    fn its_root(&self) -> Option<Named> {
         None
     }
+
+    /// The numbers of the fields that its type, a fact's, marks as the parts of
+    /// its id: what [`marked_fact_id`] makes one of. Generated code's alone.
+    #[doc(hidden)]
+    fn id_parts() -> &'static [u32] {
+        &[]
+    }
+}
+
+/// What an input's `(root)` field says.
+#[doc(hidden)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Named {
+    /// The field's value, as text.
+    pub key: String,
+    /// The root that it names; none for an empty field.
+    pub root: Option<Uuid>,
 }
 
 /// A continuation step: a pure `&self` method of the aggregate (or a
@@ -1265,12 +1282,7 @@ fn decided<A: Aggregate>(working: &mut A::State, event: &A::Event, ctx: &Context
 /// payload enum's [`Payload::into_any`](super::Payload::into_any) does for a
 /// domain type, and a fact handler for each event of its `FactEmit`.
 pub fn pack_message<T: DomainMessage>(value: T) -> Any {
-    let stream = value.its_root().map(|(aggregate, root)| Cover {
-        aggregate: aggregate.to_string(),
-        root: Some(root),
-        edition: None,
-    });
-    payload::made(type_url_of::<T>(), value, stream, |value| {
+    payload::made(type_url_of::<T>(), value, |value| {
         prost::Message::encode_to_vec(&value.to_wire()).into()
     })
 }
@@ -1356,13 +1368,18 @@ fn context_of(cctx: &CommandContext) -> Context {
     }
 }
 
-/// The input `any`, a `kind`, as a `T`, or the router's
+/// The input `any`, a `kind`, as a `T` on the stream that it names
+/// ([`its_stream`]), or the router's
 /// ANGZARR_REASON_PAYLOAD_UNDECODABLE for a payload that is not one:
 /// malformed input, never a refusal (decision 14.160). Bytes that do not
 /// decode carry prost's text as `ext_err_txt`; a payload of another type,
 /// or not a valid `T`, its type and the reason it is not one.
-fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<Arc<T>, HandlerError> {
-    input_coded(kind, any).map_err(HandlerError::Coded)
+fn input<T: DomainMessage>(
+    kind: PayloadKind,
+    any: &Any,
+    ctx: &Context,
+) -> Result<Arc<T>, HandlerError> {
+    input_coded(kind, any, ctx).map_err(HandlerError::Coded)
 }
 
 /// [`input`], its failure as the router's [`CodedError`], which a fact's
@@ -1370,12 +1387,57 @@ fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<Arc<T>, Handl
 fn input_coded<T: DomainMessage>(
     kind: PayloadKind,
     any: &Any,
+    ctx: &Context,
 ) -> Result<Arc<T>, angzarr_router::error::CodedError> {
-    match decode_message::<T>(any) {
-        Ok(Some(value)) => Ok(value),
-        Ok(None) => Err(unreadable(kind, any, None)),
-        Err(error) => Err(unreadable(kind, any, Some(error))),
+    let input = match decode_message::<T>(any) {
+        Ok(Some(value)) => value,
+        Ok(None) => return Err(unreadable(kind, any, None)),
+        Err(error) => return Err(unreadable(kind, any, Some(error))),
+    };
+    its_stream(&*input, ctx)?;
+    Ok(input)
+}
+
+/// `input` refused when its `(root)` field names another stream than the one it
+/// was sent to, or none: INVALID_ARGUMENT `ANGZARR_REASON_NOT_ITS_STREAM`,
+/// whoever sent it (decision 14.150). The coordinator reads no business
+/// message, so this is where it is seen.
+fn its_stream<T: DomainMessage>(
+    input: &T,
+    ctx: &Context,
+) -> Result<(), angzarr_router::error::CodedError> {
+    let Some(named) = input.its_root() else {
+        return Ok(());
+    };
+    if named.root.is_some() && named.root.as_ref() == ctx.root() {
+        return Ok(());
     }
+    let stream = ctx.command.cover.as_ref();
+    let stream = stream.map(super::error::cover_text).unwrap_or_default();
+    Err(super::route::spec_coded(
+        AngzarrReason::NotItsStream,
+        [
+            (args::STREAM.to_string(), stream),
+            (
+                args::INPUT_TYPE.to_string(),
+                <T::Wire as prost::Name>::full_name(),
+            ),
+            (args::KEY.to_string(), named.key),
+        ],
+    ))
+}
+
+/// The id of `fact` on `stream`, sent with no external id: made from the fields
+/// that its type marks as the parts of one ([`ids::marked_fact_id`]), by its
+/// sender, since the coordinator reads no business message. None where its type
+/// marks none, or it has none of them set.
+// @spec AGG-REPEAT-002
+pub fn marked_fact_id<F: DomainMessage>(stream: &Cover, fact: &F) -> Option<Uuid> {
+    let parts = F::id_parts();
+    let root = stream.root.as_ref().filter(|_| !parts.is_empty())?;
+    let bytes = prost::Message::encode_to_vec(&fact.to_wire());
+    let name = <F::Wire as prost::Name>::full_name();
+    ids::marked_fact_id(&stream.aggregate, root, &name, &bytes, parts)
 }
 
 /// `any`, a `kind`, which did not read as what it was handed as (`error`,
@@ -1464,7 +1526,7 @@ where
     E: Fails<A>,
 {
     let ctx = context_of(cctx);
-    let command = input::<C>(PayloadKind::Command, any)?;
+    let command = input::<C>(PayloadKind::Command, any, &ctx)?;
     decide(state, &*command, &ctx, handler)
 }
 
@@ -1602,7 +1664,7 @@ where
     F: DomainMessage,
 {
     let ctx = context_of(cctx);
-    let fact = input_coded::<F>(PayloadKind::Fact, any).bug()?;
+    let fact = input_coded::<F>(PayloadKind::Fact, any, &ctx).bug()?;
     handler(state, &fact, &ctx)
 }
 

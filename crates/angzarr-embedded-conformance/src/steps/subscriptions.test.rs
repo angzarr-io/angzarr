@@ -338,6 +338,7 @@ fn instance_stream(w: &mut World, manager: String, root: String) {
             value: Default::default(),
         })),
         meta: None,
+        serialization: None,
     };
     w.append_pages(&cover, &[started]);
 }

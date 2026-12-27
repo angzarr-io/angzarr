@@ -460,6 +460,7 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
         let name = ident(&message_name(message));
         let w = at.wire_type(message);
         let its_root = its_root(package, message);
+        let id_parts = id_parts(message);
         items.extend(quote! {
             impl #root::markup::DomainMessage for #name {
                 type Wire = #w;
@@ -473,6 +474,7 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
                 }
 
                 #its_root
+                #id_parts
             }
         });
     }
@@ -489,9 +491,23 @@ fn its_root(package: &Package, message: &MessageDescriptor) -> Option<TokenStrea
         Some((&component.aggregate, input.root.as_ref()?))
     })?;
     let derived = crate::decided::derived_root(aggregate, field);
+    let name = prost_field(field.field.name());
     Some(quote! {
-        fn its_root(&self) -> Option<(&'static str, #root::v1::Uuid)> {
-            Some((#aggregate, #derived.ok()?))
+        fn its_root(&self) -> Option<#root::markup::Named> {
+            Some(#root::markup::Named { key: self.#name.to_string(), root: #derived.ok() })
+        }
+    })
+}
+
+/// What `message`, a fact that marks the parts of its id, answers for them:
+/// nothing, for any other.
+fn id_parts(message: &MessageDescriptor) -> Option<TokenStream> {
+    let parts = crate::model::id_parts(message);
+    (!parts.is_empty()).then(|| {
+        quote! {
+            fn id_parts() -> &'static [u32] {
+                &[#(#parts),*]
+            }
         }
     })
 }

@@ -1,14 +1,11 @@
 //! A (root) field on the generated surface (decision 14.150; the owner's
 //! ruling R9): the wallet's Hold names its wallet in a UUID field marked
-//! (root). The generator types it as rooted and its descriptor names the
-//! field; the policy sends it with no root, and it lands on the wallet the
-//! field names; the kernel refuses one addressed to another wallet before
-//! the wallet's code runs. Each proves on generated code what the spec's
+//! (root). The generator types it as rooted; the policy sends it with no root, and it lands on the wallet the
+//! field names; the wallet's generated code refuses one addressed to another
+//! wallet before its author's runs. Each proves on generated code what the spec's
 //! root-field scenarios state.
 
-use angzarr_embedded::GeneratedDescriptors as _;
-use angzarr_embedded::v1::component_descriptor::Kind;
-use angzarr_embedded::v1::{AngzarrReason, Cover, RootField, RootKind, Uuid};
+use angzarr_embedded::v1::{AngzarrReason, Cover, Uuid};
 use angzarr_embedded::{Answer, Failure, KernelError};
 use std::sync::Arc;
 
@@ -28,31 +25,6 @@ fn wallet(wallet: Uuid) -> Cover {
         root: Some(wallet),
         edition: None,
     }
-}
-
-/// C-1103: the wallet's descriptor names Hold's root field by its number
-/// and kind, as the business-blind kernel reads it; a command marking
-/// none has no root field.
-#[test]
-fn the_descriptor_names_the_hold_s_root_field() {
-    let descriptor = crate::descriptors::DESCRIPTORS
-        .descriptor("wallet")
-        .unwrap();
-    let Some(Kind::Aggregate(aggregate)) = descriptor.kind else {
-        panic!("an aggregate's descriptor, not {:?}", descriptor.kind);
-    };
-    let root_of = |name: &str| {
-        let command = aggregate.commands.iter().find(|c| c.type_name == name);
-        command.expect("declared").root
-    };
-    assert_eq!(
-        root_of("surface.v1.Hold"),
-        Some(RootField {
-            number: 2,
-            kind: RootKind::Uuid as i32,
-        })
-    );
-    assert_eq!(root_of("surface.v1.Open"), None);
 }
 
 /// C-1104: the policy sends Hold with no root, and the hold lands on the
@@ -105,14 +77,21 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
 }
 
 /// Why: a Hold sent inside the program is checked by the stream that it says it
-/// is for, and is not encoded for that; one that names no wallet says nothing,
-/// and a command marking no root field neither.
+/// is for, and is not encoded for that; one that names no wallet is on no
+/// stream, and a command marking no root field names none.
 #[test]
 fn a_hold_says_which_wallet_it_is_for() {
-    use angzarr_embedded::markup::DomainMessage as _;
+    use angzarr_embedded::markup::{DomainMessage as _, Named};
     let hold = |wallet| Hold { cents: 3, wallet };
-    assert_eq!(hold(other()).its_root(), Some(("wallet", other())));
-    assert_eq!(hold(Uuid::default()).its_root(), None);
+    let named = |wallet: Uuid, root| {
+        Some(Named {
+            key: wallet.to_string(),
+            root,
+        })
+    };
+    assert_eq!(hold(other()).its_root(), named(other(), Some(other())));
+    let none = Uuid::default();
+    assert_eq!(hold(none.clone()).its_root(), named(none, None));
     assert_eq!(Open { bonus: 10 }.its_root(), None);
 }
 

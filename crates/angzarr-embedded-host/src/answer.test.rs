@@ -109,7 +109,7 @@ fn encoded() -> Vec<String> {
 /// A payload of type `name`, held as an object, whose encoding is kept count of.
 fn payload(name: &str) -> Any {
     let type_url = format!("/test.desk.v1.{name}");
-    angzarr_proto::payload::made(type_url, name.to_string(), None, |name| {
+    angzarr_proto::payload::made(type_url, name.to_string(), |name| {
         ENCODED.with(|encoded| encoded.borrow_mut().push(name.clone()));
         Vec::new().into()
     })
@@ -122,10 +122,10 @@ struct Desk;
 impl CommandHandlerService for Desk {
     fn handle<'a>(
         &'a self,
-        request: &'a cpb::HandleRequest,
+        request: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
-        let page = request.command.as_ref().and_then(|book| book.page.as_ref());
+        let page = request.command.page.as_ref();
         let asked = page.and_then(|page| page.payload.as_ref()).expect("one");
         let answer = match &*asked.type_url {
             "/test.desk.v1.Ask" => cpb::handle_response::Answer::Accepted(answered()),
@@ -135,15 +135,16 @@ impl CommandHandlerService for Desk {
         Box::pin(std::future::ready(Ok(cpb::HandleResponse {
             answer: Some(answer),
             rules_version: "desk-1".to_string(),
+            serialization: None,
         })))
     }
 
     fn record<'a>(
         &'a self,
-        request: &'a cpb::RecordRequest,
+        request: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-        let page = request.fact.as_ref().and_then(|book| book.page.as_ref());
+        let page = request.fact.page.as_ref();
         let told = page.and_then(|page| page.payload.as_ref()).expect("one");
         if told.type_url != "/test.desk.v1.Told" {
             return Box::pin(std::future::pending());
@@ -151,6 +152,7 @@ impl CommandHandlerService for Desk {
         Box::pin(std::future::ready(Ok(cpb::RecordResponse {
             accepted: Some(answered()),
             rules_version: "desk-1".to_string(),
+            serialization: None,
         })))
     }
 }
@@ -172,7 +174,6 @@ fn desk() -> ComponentDescriptor {
     let fact = |name: &str| FactDescriptor {
         type_name: format!("test.desk.v1.{name}"),
         emits: vec!["test.desk.v1.Said".to_string()],
-        ..FactDescriptor::default()
     };
     ComponentDescriptor {
         name: "desk".to_string(),

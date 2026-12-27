@@ -36,7 +36,7 @@ struct RcAggregate(Rc<str>);
 impl CommandHandlerService for RcAggregate {
     fn handle<'a>(
         &'a self,
-        _req: &'a cpb::HandleRequest,
+        _req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -48,7 +48,7 @@ impl CommandHandlerService for RcAggregate {
     }
     fn record<'a>(
         &'a self,
-        _req: &'a cpb::RecordRequest,
+        _req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
@@ -117,9 +117,9 @@ fn a_router_hosts_components_that_are_not_send() {
         .aggregate("rc", RcAggregate(Rc::from("rc")))
         .build()
         .expect("one aggregate");
-    let answer = now(router.dispatch_handle(&cpb::HandleRequest::default()));
+    let answer = now(router.dispatch_handle(&cpb::HandleCall::default()));
     assert_eq!(answer.expect("answered").rules_version, "rc");
-    let answer = now(router.dispatch_record(&cpb::RecordRequest::default()));
+    let answer = now(router.dispatch_record(&cpb::RecordCall::default()));
     assert_eq!(answer.expect("answered").rules_version, "rc");
 
     let router = RouterBuilder::new()

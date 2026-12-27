@@ -6,13 +6,12 @@
 //! derived from it, an empty one refused) or `Unrooted` (none: a typed root of its aggregate,
 //! `<Aggregate>Root`, built from a UUID or a natural key, never bytes).
 
-use angzarr_proto::v1::RootKind;
 use proc_macro2::TokenStream;
 use prost_reflect::MessageDescriptor;
 use quote::{format_ident, quote};
 
 use crate::common::{emits_name, message_name, root_type_name};
-use crate::model::{Component, Input, Root};
+use crate::model::{Component, Input, Root, RootKind};
 use crate::rust::{Member, ident, prost_field, root};
 
 /// Every input's emits enum, the aggregate's root type and each input's
@@ -234,7 +233,9 @@ pub(crate) fn derived_root(aggregate: &str, field: &Root) -> TokenStream {
     let name = field.field.name();
     match field.kind {
         RootKind::Uuid => quote!(#root::markup::uuid_root::<Self>(#name, &self.#f)),
-        _ => quote!(#root::markup::natural_root::<Self>(#aggregate, #name, &self.#f)),
+        RootKind::NaturalKey => {
+            quote!(#root::markup::natural_root::<Self>(#aggregate, #name, &self.#f))
+        }
     }
 }
 

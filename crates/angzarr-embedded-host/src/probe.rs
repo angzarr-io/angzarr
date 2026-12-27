@@ -71,11 +71,11 @@ pub enum Outcome {
 }
 
 /// What the probe hands the child to handle: a command for an aggregate,
-/// as its `HandleRequest`; a book of events for a policy (its first page, the
+/// as its `HandleCall`; a book of events for a policy (its first page, the
 /// trigger) or a projector.
 #[derive(Clone, Debug)]
 pub enum Input {
-    Command(Box<cpb::HandleRequest>),
+    Command(Box<cpb::HandleCall>),
     Events(Box<pb::EventBook>),
 }
 
@@ -89,8 +89,8 @@ impl Input {
     /// `type_url`, `payload` its encoded message (empty: every field its
     /// default).
     pub fn command(aggregate: &str, type_url: &str, payload: Vec<u8>) -> Input {
-        Input::Command(Box::new(cpb::HandleRequest {
-            command: Some(pb::CommandBook {
+        Input::Command(Box::new(cpb::HandleCall {
+            command: pb::CommandBook {
                 cover: Some(probe_cover(aggregate)),
                 page: Some(pb::CommandPage {
                     payload: Some(packed(type_url, payload)),
@@ -100,12 +100,12 @@ impl Input {
                     command_id: Some(pb::Uuid::from_bytes(PROBE_ROOT)),
                     ..pb::CommandPage::default()
                 }),
-            }),
-            history: Some(pb::EventBook {
+            },
+            history: pb::EventBook {
                 cover: Some(probe_cover(aggregate)),
                 ..pb::EventBook::default()
-            }),
-            ..cpb::HandleRequest::default()
+            },
+            ..cpb::HandleCall::default()
         }))
     }
 

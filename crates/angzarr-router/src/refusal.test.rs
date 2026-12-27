@@ -44,6 +44,7 @@ fn sent(cause: u64) -> pb::CommandBook {
             })),
             command_id: Some(uuid_of(9)),
             correlation_id: Some(uuid_of(7)),
+            serialization: None,
         }),
     }
 }
@@ -73,6 +74,7 @@ fn request() -> crate::pb::RefusedCommand {
         trigger: Some(trigger_book()),
         command: Some(sent(3)),
         refusal: Some(insufficient()),
+        serialization: None,
     }
 }
 
@@ -126,6 +128,7 @@ fn handle_refusal_answers_the_callbacks_compensation() {
         answer,
         cpb::HandleRefusalResponse {
             compensation: Some(any_of(&FundsUnavailable { available: 100 })),
+            serialization: None,
         }
     );
 }
@@ -238,6 +241,7 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
         policy.handle_refusal(&crate::pb::RefusedCommand::default()),
         Ok(cpb::HandleRefusalResponse {
             compensation: Some(Any::default()),
+            serialization: None,
         }),
         "an empty fact is answered like any other (policies.md \u{a7}6)"
     );

@@ -30,6 +30,7 @@ fn to_ledger(body: cpb::output::Body) -> cpb::Output {
         }),
         body: Some(body),
         cause: Some(Sequence::at(4)),
+        serialization: None,
     }
 }
 
@@ -99,6 +100,7 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_aggregate_and_type() {
                 }),
                 body: Some(cpb::output::Body::Command(record())),
                 cause: Some(Sequence::at(4)),
+                serialization: None,
             }],
         )
         .unwrap_err();
@@ -126,6 +128,7 @@ fn an_output_with_no_body_is_the_policys_bug() {
             }),
             body: None,
             cause: Some(Sequence::at(4)),
+            serialization: None,
         }],
     )
     .unwrap_err();
@@ -204,6 +207,7 @@ fn one_bad_output_refuses_the_whole_answer() {
                 }),
                 body: Some(cpb::output::Body::Command(record())),
                 cause: Some(Sequence::at(4)),
+                serialization: None,
             },
         ],
     );

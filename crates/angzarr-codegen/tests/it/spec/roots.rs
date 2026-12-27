@@ -1,8 +1,7 @@
-//! Each input's emits and `(root)` field as the scenario declares them,
-//! and as the descriptor carries them (decisions 14.146, 14.150): a root field is copied by its number and kind; a root field the
-//! generator cannot derive a root from fails generation.
+//! Each input's emits as the descriptor carries them (decision 14.146), and
+//! its `(root)` field: what the generated code derives of it (decision 14.150);
+//! a root field that it cannot derive a root from fails generation.
 
-use angzarr_proto::v1::RootKind;
 use coded_diagnostic::Diagnostic as _;
 use cucumber::{given, then};
 
@@ -37,29 +36,6 @@ fn root(name: String, ty: &str, number: u32) -> Field {
 )]
 fn command_rooted(w: &mut Generator, command: String, name: String, number: u32) {
     declared(w, "command", &command, vec![root(name, "string", number)]);
-}
-
-/// A fact with its root and the fields that make its id, each `"name",
-/// number n` (C-1103).
-#[given(
-    regex = r#"^a fact "([^"]+)" whose io\.angzarr\.v1\.UUID field "(\w+)", number (\d+), is marked \(root\), and whose fields (.+), are marked as the parts of its id$"#
-)]
-fn fact_rooted(w: &mut Generator, fact: String, name: String, number: u32, parts: String) {
-    let numbers = (parts.split("number ").skip(1))
-        .map(|rest| rest.split(',').next().and_then(|n| n.parse().ok()))
-        .map(|number| number.expect("a field's number"));
-    let mut fields = vec![root(name, "io.angzarr.v1.UUID", number)];
-    for (name, number) in crate::spec::declarations::quoted(&parts)
-        .into_iter()
-        .zip(numbers)
-    {
-        fields.push(Field {
-            id_part: true,
-            root: false,
-            ..root(name, "string", number)
-        });
-    }
-    declared(w, "fact", &fact, fields);
 }
 
 #[given(regex = r#"^a command "([^"]+)" marking no root field$"#)]
@@ -150,43 +126,6 @@ fn every_event_once(w: &mut Generator, first: String, second: String, third: Str
     let mut wanted = [first, second, third];
     wanted.sort();
     assert_eq!(listed, wanted);
-}
-
-/// An input's root field and, a fact's, the numbers of the fields that make
-/// its id.
-#[then(
-    regex = r#"^(?:its aggregate arm lists )?(command|fact) "([^"]+)" with (?:root field number (\d+), kind (\w+)(?:, and the id parts (\d+) and (\d+))?|no root field)$"#
-)]
-fn input_root(
-    w: &mut Generator,
-    kind: String,
-    input: String,
-    number: String,
-    root_kind: String,
-    first: String,
-    second: String,
-) {
-    let aggregate = aggregate_arm_of(w);
-    let found = match kind.as_str() {
-        "fact" => (aggregate.facts.iter())
-            .find(|f| f.type_name == full(&input))
-            .map(|f| (f.root, f.id_parts.clone())),
-        _ => (aggregate.commands.iter())
-            .find(|c| c.type_name == full(&input))
-            .map(|c| (c.root, Vec::new())),
-    };
-    let (found, parts) = found.unwrap_or_else(|| panic!("no {kind} {input} in {aggregate:?}"));
-    let wanted: Vec<u32> = [first, second].iter().flat_map(|n| n.parse()).collect();
-    assert_eq!(parts, wanted);
-    let Ok(number) = number.parse::<u32>() else {
-        assert_eq!(found, None);
-        return;
-    };
-    let root = found.expect("a root field");
-    assert_eq!(root.number, number);
-    let wanted = RootKind::from_str_name(&format!("ROOT_KIND_{root_kind}"))
-        .unwrap_or_else(|| panic!("no root kind {root_kind}"));
-    assert_eq!(root.kind(), wanted);
 }
 
 /// Refused under its spec key (decision 14.157), naming the message and

@@ -108,6 +108,7 @@ impl Counter {
                 rules_version: String::new(),
             }),
             sequence: Some(Sequence::at(head)),
+            serialization: None,
         };
         let pages = [page.clone()];
         self.store
@@ -492,6 +493,7 @@ pub fn command_of(n: u8, type_url: &str, id: u8) -> CommandBook {
                 value: vec![id; 16].into(),
             }),
             correlation_id: None,
+            serialization: None,
         }),
     }
 }

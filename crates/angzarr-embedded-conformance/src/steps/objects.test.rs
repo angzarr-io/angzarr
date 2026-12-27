@@ -529,7 +529,6 @@ impl Objects {
             facts: vec![FactDescriptor {
                 type_name: RecordStockHoldRequest::full_name(),
                 emits,
-                ..FactDescriptor::default()
             }],
             ..AggregateDescriptor::default()
         });

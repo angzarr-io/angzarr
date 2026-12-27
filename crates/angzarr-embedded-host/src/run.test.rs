@@ -429,7 +429,7 @@ struct NoHandler;
 impl angzarr_embedded::angzarr_router::cpb::CommandHandlerService for NoHandler {
     fn handle<'a>(
         &'a self,
-        _: &'a angzarr_embedded::angzarr_router::cpb::HandleRequest,
+        _: &'a angzarr_embedded::angzarr_router::cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,
@@ -443,7 +443,7 @@ impl angzarr_embedded::angzarr_router::cpb::CommandHandlerService for NoHandler 
 
     fn record<'a>(
         &'a self,
-        _: &'a angzarr_embedded::angzarr_router::cpb::RecordRequest,
+        _: &'a angzarr_embedded::angzarr_router::cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,
@@ -461,7 +461,7 @@ mod exposure {
     use angzarr_coordinator::Reach;
     use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
     use angzarr_embedded::angzarr_router::cpb::{
-        handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+        handle_response, Accepted, HandleCall, HandleResponse, RecordCall, RecordResponse,
     };
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::send::BoxFuture;
@@ -494,20 +494,21 @@ mod exposure {
     impl CommandHandlerService for Quiet {
         fn handle<'a>(
             &'a self,
-            _: &'a HandleRequest,
+            _: &'a HandleCall,
             _deadline: Deadline,
         ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
             Box::pin(async move {
                 Ok(HandleResponse {
                     answer: Some(handle_response::Answer::Accepted(Accepted::default())),
                     rules_version: VERSION.to_string(),
+                    serialization: None,
                 })
             })
         }
 
         fn record<'a>(
             &'a self,
-            req: &'a RecordRequest,
+            req: &'a RecordCall,
             _deadline: Deadline,
         ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
             Box::pin(async move { no_facts(req) })

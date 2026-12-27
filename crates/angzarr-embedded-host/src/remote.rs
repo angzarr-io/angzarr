@@ -8,7 +8,8 @@
 //! current channel, so what comes back is what any caller of a service
 //! reads ([`angzarr_proto_status::call`]): a status its error, a call that
 //! never arrived `ANGZARR_REASON_HANDLER_UNAVAILABLE` under
-//! [`causes::TRANSPORT`], the caller's own deadline
+//! [`causes::TRANSPORT`], one that broke off the same under
+//! [`causes::BROKEN_OFF`], the caller's own deadline
 //! `ANGZARR_REASON_DEADLINE_PASSED`. Two answers are the host's:
 //!
 //! - a child that is not running, or whose health is not SERVING, is
@@ -47,22 +48,10 @@ use angzarr_proto_component::v1::{
     upcaster_service_grpc,
 };
 
-/// The values of a remote handler's `cause` when it could not be reached
+/// The values of a remote handler's `cause` when it gave no answer
 /// (`ANGZARR_REASON_HANDLER_UNAVAILABLE`, whose `aggregate` names the
 /// component's).
-pub mod causes {
-    /// No child is up: it exited and is being restarted.
-    pub const NOT_RUNNING: &str = "not-running";
-    /// Its child is running, but its gRPC health does not report SERVING:
-    /// it is not ready, or no longer (shutting down, a readiness probe
-    /// failing, its health watch ended).
-    pub const NOT_SERVING: &str = "not-serving";
-    /// The call did not reach the child, or its answer did not come back.
-    pub const TRANSPORT: &str = angzarr_proto_status::call::TRANSPORT;
-    /// The child did not answer within the call timeout
-    /// (`Supervision::call_timeout_ms`).
-    pub const TIMEOUT: &str = "timeout";
-}
+pub use angzarr_proto::unreachable as causes;
 
 /// Whether a remote handler's error is worth retrying: the child was
 /// unreachable, and will be back.
@@ -239,7 +228,7 @@ impl CommandHandlerService for RemoteCommandHandler {
     /// answers or the call timeout passes (retryable).
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(self.inner.call(move |name, channel, time| async move {
@@ -255,7 +244,7 @@ impl CommandHandlerService for RemoteCommandHandler {
     /// `CommandHandlerService.Record` on the child, as `handle`.
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(self.inner.call(move |name, channel, time| async move {
@@ -410,9 +399,9 @@ impl UpcasterService for RemoteUpcaster {
     /// [`is_retryable`], naming the aggregate it upcasts.
     fn upcast<'a>(
         &'a self,
-        request: &'a cpb::UpcastRequest,
+        request: &'a cpb::UpcastCall,
         deadline: Deadline,
-    ) -> BoxFuture<'a, Result<cpb::UpcastResponse, CodedError>> {
+    ) -> BoxFuture<'a, Result<Vec<cpb::UpcastResponse>, CodedError>> {
         Box::pin(async move {
             self.inner
                 .call(move |name, channel, time| async move {

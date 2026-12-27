@@ -385,6 +385,7 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
             sequence: Some(Sequence::at(sequence)),
             state: Some(pack(&Count { n: 999 })),
             rules_version: "v1".to_string(),
+            serialization: None,
         };
         let at = StreamRef::try_from(&stream).unwrap();
         angzarr_ports::contract::put_snapshot(&store, at, &ahead)

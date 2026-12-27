@@ -2,11 +2,11 @@
 //! angzarr-router.
 //!
 //! angzarr's aggregate coordinator is a service that loads a stream, checks
-//! the command's expected sequence and hands a `HandleRequest` to business
+//! the command's expected sequence and hands both to business
 //! code. angzarr-embedded has no service and sends nothing: the chain does
 //! the same steps in process, through the store, business-blind (it sees
 //! `Cover`s, pages and the [`Registry`], never an aggregate's types), and hands
-//! the `HandleRequest` to the aggregate's router (its `CommandHandlerService`), which
+//! a `HandleCall` to the aggregate's router (its `CommandHandlerService`), which
 //! owns the business rules (docs/design/pipeline.md §2):
 //!
 //! 3. [`deduplicate`]: **load the stream first** (the newest usable
@@ -17,9 +17,8 @@
 //!    the head, then the events after it),
 //!    refuse whatever a deleted stream is sent, FAILED_PRECONDITION
 //!    `ANGZARR_REASON_STREAM_PURGED`,
-//!    **then** look the command id up (the store's `find_command`), and
-//!    [`admit`] the input (deduplication by the events found, a marked
-//!    `(root)` on its own stream). Events found are answered
+//!    **then** look the command id up (the store's `find_command`). Events
+//!    found are answered
 //!    [`Deduplicated::Duplicate`], and nothing below runs. A new input to a
 //!    stream that ended is refused, FAILED_PRECONDITION
 //!    `ANGZARR_REASON_STREAM_ENDED`. The load comes
@@ -32,7 +31,7 @@
 //!    AGGREGATE_HANDLES and COMMUTATIVE read the window, the events from
 //!    the expected sequence to the head; in every mode a window ahead of
 //!    the head or longer than the window cap is the mismatch.
-//! 5. [`decide`]: the `HandleRequest` (the stream's snapshot and events,
+//! 5. [`decide`]: the `HandleCall` (the stream's snapshot and events,
 //!    upcast; the input with its ids, its payload upcast through the
 //!    aggregate's port before step 3 decided anything by its type, decision
 //!    14.39; the instant it was accepted; a reaction's causation) through
@@ -59,6 +58,7 @@ use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::Deadline;
 
+use angzarr_coordinator_base::Written;
 use angzarr_ports::{tombstone, BoxFuture, StoreError};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::{payload, Any};
@@ -103,7 +103,7 @@ pub(crate) struct Novel {
 /// stream's history and its head.
 pub(crate) struct Loaded {
     /// The input's payload upcast (decision 14.39), or why it could not be.
-    current: Result<Any, UpcastError>,
+    current: Result<Written, UpcastError>,
     history: History,
     head: u64,
 }
@@ -179,7 +179,7 @@ pub(crate) struct Contextual {
     pub(crate) command: Identified,
     /// The command's payload upcast (decision 14.39): what the router is
     /// handed in its place.
-    pub(crate) current: Any,
+    pub(crate) current: Written,
     /// The newest usable snapshot.
     pub(crate) snapshot: Option<Snapshot>,
     /// The sequence of the stream's stored snapshot, if it has one that fits:
@@ -289,8 +289,7 @@ pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure
     Failure::Kernel(KernelError::Router(error))
 }
 
-/// Step 3 over `port`: load the stream, look the command up, and
-/// [`admit`] it.
+/// Step 3 over `port`: load the stream, and look the command up.
 pub(crate) async fn deduplicate<S: Store>(
     port: &mut StorePort<'_, S>,
     registry: &Registry,
@@ -304,22 +303,18 @@ pub(crate) async fn deduplicate<S: Store>(
         .find_command(command.cover(), command.command_id())
         .await
         .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-    match admit(registry, &command, &loaded.current, recorded)? {
-        Admitted::Duplicate(pages) => Ok(Deduplicated::Duplicate {
-            events: Box::new(EventBook {
-                cover: Some(command.cover().clone()),
-                snapshot: None,
-                next_sequence: Some(Sequence::at(
-                    pages.last().map_or(0, |p| p.plain_sequence() + 1),
-                )),
-                pages,
-            }),
-        }),
-        Admitted::Dispatch => {
-            not_ended(command.cover(), &loaded.history).map_err(Failure::Kernel)?;
-            Ok(Deduplicated::Novel(Box::new(Novel { command, loaded })))
-        }
+    if let Some(last) = recorded.last() {
+        let next_sequence = Some(Sequence::at(last.plain_sequence() + 1));
+        let events = Box::new(EventBook {
+            cover: Some(command.cover().clone()),
+            snapshot: None,
+            next_sequence,
+            pages: recorded,
+        });
+        return Ok(Deduplicated::Duplicate { events });
     }
+    not_ended(command.cover(), &loaded.history).map_err(Failure::Kernel)?;
+    Ok(Deduplicated::Novel(Box::new(Novel { command, loaded })))
 }
 
 /// A deleted root is spent: its stream takes nothing more, whatever the input
@@ -352,52 +347,16 @@ fn over(reason: AngzarrReason, stream: &Cover) -> KernelError {
     KernelError::Router(route::spec_coded(reason, [stream]))
 }
 
-/// What admission decided.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Admitted {
-    /// The stream holds the input's events already: these.
-    Duplicate(Vec<EventPage>),
-    /// On to its handler.
-    Dispatch,
-}
-
-/// Admission, the kernel's own (decision 14.42; the router admits
-/// nothing): what an input meets before its handler runs, from what
-/// step 3 read (`recorded`, the events found under its id), in order:
-/// 1. events found under its id are [`Admitted::Duplicate`];
-/// 2. an input whose type marks a `(root)` field, upcast, must be on the
-///    stream the field names, else INVALID_ARGUMENT
-///    `ANGZARR_REASON_NOT_ITS_STREAM` (decision 14.150; `root::its_stream`).
-///
-/// A payload whose upcast failed is not read here: its dispatch is the
-/// upcast's failure.
-pub(crate) fn admit(
-    registry: &Registry,
-    command: &Identified,
-    current: &Result<Any, UpcastError>,
-    recorded: Vec<EventPage>,
-) -> Result<Admitted, Failure<Rejected>> {
-    if !recorded.is_empty() {
-        return Ok(Admitted::Duplicate(recorded));
-    }
-    if let Ok(current) = current {
-        let marked = registry
-            .catalog()
-            .root_field(command.aggregate(), type_name(&current.type_url));
-        if let Some(root) = marked {
-            super::root::its_stream(command.cover(), current, &root)?;
-        }
-    }
-    Ok(Admitted::Dispatch)
-}
-
 /// `command`'s payload upcast through its aggregate's one upcaster
 /// (decision 14.39), before the kernel decides anything by its type: as
 /// sent when the aggregate has none, or no rule takes its type (decision
 /// 14.155).
-pub(crate) async fn upcast(registry: &Registry, command: &Identified) -> Result<Any, UpcastError> {
+pub(crate) async fn upcast(
+    registry: &Registry,
+    command: &Identified,
+) -> Result<Written, UpcastError> {
     (registry.catalog())
-        .upcast_input(command.aggregate(), command.payload())
+        .upcast_input(command.aggregate(), command.written())
         .await
 }
 
@@ -508,7 +467,8 @@ pub(crate) async fn load<S: Store>(
             error,
         })
     })?;
-    let conflict = (registry.catalog()).conflict(command.aggregate(), type_name(&current.type_url));
+    let conflict =
+        (registry.catalog()).conflict(command.aggregate(), type_name(&current.payload.type_url));
     let window = match command.expected_sequence() {
         None => Vec::new(),
         Some(expected) => {
@@ -597,7 +557,7 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
 /// Step 5: `command` through its aggregate's router, against its stream's
 /// history: the events it answers, stamped at the instant the input was
 /// accepted, `recorded_at = max(now, the stream's last)` (the
-/// `HandleRequest.recorded_at` its handler read), with the rules version
+/// `HandleCall.recorded_at` its handler read), with the rules version
 /// the answer reports, in full, from the head on. An answer reporting
 /// another version than the registered one (C-0558:
 /// [`KernelError::RulesVersionMismatch`]), or a state of another type
@@ -688,7 +648,7 @@ fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<
     angzarr_coordinator_base::rules::refusal(
         &Declares(registry.catalog()),
         command.command.aggregate(),
-        type_name(&command.current.type_url),
+        type_name(&command.current.payload.type_url),
         type_name(&refusal.type_url),
     )
     .map_err(route::verdict)
@@ -708,7 +668,7 @@ fn emitted(
     angzarr_coordinator_base::rules::events(
         &Declares(registry.catalog()),
         command.command.aggregate(),
-        type_name(&command.current.type_url),
+        type_name(&command.current.payload.type_url),
         matches!(request, Request::Record(_)),
         events.iter().map(|event| type_name(&event.type_url)),
     )
@@ -761,11 +721,11 @@ impl Answer {
     }
 }
 
-/// What step 5 hands business code: a command's `HandleRequest` or a
-/// fact's `RecordRequest` (decision 14.121).
+/// What step 5 hands business code: a command's `HandleCall` or a
+/// fact's `RecordCall` (decision 14.121).
 pub(crate) enum Request {
-    Handle(cpb::HandleRequest),
-    Record(cpb::RecordRequest),
+    Handle(cpb::HandleCall),
+    Record(cpb::RecordCall),
 }
 
 impl Request {
@@ -822,7 +782,7 @@ fn failed(command: &Contextual, error: CodedError) -> Failure<Rejected> {
     let identified = &command.command;
     let error = match AngzarrReason::from_str_name(&error.key) {
         Some(AngzarrReason::UnknownCommandType | AngzarrReason::NoFactHandler) => {
-            as_sent(error, identified.payload(), &command.current)
+            as_sent(error, identified.payload(), &command.current.payload)
         }
         _ => error,
     };
@@ -843,6 +803,7 @@ fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &Eve
                 body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
                 meta: Some(meta.clone()),
                 sequence: Some(Sequence::at(sequence)),
+                serialization: None,
             },
         })
         .collect();
@@ -851,6 +812,7 @@ fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &Eve
             sequence: last.sequence,
             state: Some(state),
             rules_version,
+            serialization: None,
         }),
         _ => None,
     };
@@ -923,17 +885,17 @@ pub(crate) fn handle_request(
         .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))
         .cloned()
         .collect();
-    let history = Some(EventBook {
+    let history = EventBook {
         cover: Some(identified.cover().clone()),
         snapshot: command.snapshot.clone(),
         pages,
         next_sequence: Some(Sequence::at(command.head)),
-    });
+    };
     let floor = command.last_recorded_at;
     let recorded_at = Some(WireTime::of(floor.map_or(now, |floor| floor.max(now))));
     match identified.with_payload(command.current.clone()).to_input() {
-        Input::Command(book) => Request::Handle(cpb::HandleRequest {
-            command: Some(book),
+        Input::Command(book) => Request::Handle(cpb::HandleCall {
+            command: book,
             history,
             recorded_at,
             // Only an AGGREGATE_HANDLES handler resolves the window
@@ -944,8 +906,8 @@ pub(crate) fn handle_request(
                 _ => Vec::new(),
             },
         }),
-        Input::Fact(book) => Request::Record(cpb::RecordRequest {
-            fact: Some(book),
+        Input::Fact(book) => Request::Record(cpb::RecordCall {
+            fact: book,
             history,
             recorded_at,
         }),
@@ -983,6 +945,7 @@ pub(crate) async fn forward(
                 let recorded = elsewhere.record(&book, Deadline::NONE).await;
                 recorded.map(|accepted| CommandResult {
                     answer: Some(command_result::Answer::Accepted(accepted)),
+                    serialization: None,
                 })
             }
         }

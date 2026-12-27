@@ -372,18 +372,14 @@ impl<S> AggregateDispatch<S> {
     /// them, when the state has a codec (decision 14.12); or refused, with
     /// the typed refusal. Either carries the rules version. Every outcome
     /// with no business answer is the error, a bug.
-    pub fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        crate::known_edition([req.command.as_ref().and_then(|b| b.cover.as_ref())])?;
+    pub fn handle(&self, req: &cpb::HandleCall) -> Result<cpb::HandleResponse, CodedError> {
+        crate::known_edition([req.command.cover.as_ref()])?;
         let unsent = Any::default();
-        let payload = req
-            .command
-            .as_ref()
-            .and_then(|b| b.page.as_ref())
-            .and_then(|p| p.payload.as_ref())
-            .unwrap_or(&unsent);
+        let page = req.command.page.as_ref();
+        let payload = page.and_then(|p| p.payload.as_ref()).unwrap_or(&unsent);
         let thunk = Self::route(&self.handlers, payload, AngzarrReason::UnknownCommandType)?;
         let ctx = command_context(req);
-        let answer = match self.decide(thunk, payload, req.history.as_ref(), &ctx)? {
+        let answer = match self.decide(thunk, payload, &req.history, &ctx)? {
             (Ok(events), state) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events,
                 state: self.rebuilder.encode_state(&state),
@@ -393,6 +389,7 @@ impl<S> AggregateDispatch<S> {
         Ok(cpb::HandleResponse {
             answer: Some(answer),
             rules_version: self.rules_version.clone(),
+            serialization: None,
         })
     }
 
@@ -400,18 +397,14 @@ impl<S> AggregateDispatch<S> {
     /// for a fact, through the fact handlers, answering accepted only: a
     /// fact's handling fails only with a bug, so a refused fact cannot be
     /// expressed.
-    pub fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        crate::known_edition([req.fact.as_ref().and_then(|b| b.cover.as_ref())])?;
+    pub fn record(&self, req: &cpb::RecordCall) -> Result<cpb::RecordResponse, CodedError> {
+        crate::known_edition([req.fact.cover.as_ref()])?;
         let unsent = Any::default();
-        let payload = req
-            .fact
-            .as_ref()
-            .and_then(|b| b.page.as_ref())
-            .and_then(|p| p.payload.as_ref())
-            .unwrap_or(&unsent);
+        let page = req.fact.page.as_ref();
+        let payload = page.and_then(|p| p.payload.as_ref()).unwrap_or(&unsent);
         let thunk = Self::route(&self.facts, payload, AngzarrReason::NoFactHandler)?;
         let ctx = fact_context(req);
-        let (decided, state) = self.decide(thunk, payload, req.history.as_ref(), &ctx)?;
+        let (decided, state) = self.decide(thunk, payload, &req.history, &ctx)?;
         // A fact handler is lowered from a `Bug`, so it never refuses.
         let events = decided.map_err(|refusal| refusal.as_bug())?;
         Ok(cpb::RecordResponse {
@@ -420,6 +413,7 @@ impl<S> AggregateDispatch<S> {
                 state: self.rebuilder.encode_state(&state),
             }),
             rules_version: self.rules_version.clone(),
+            serialization: None,
         })
     }
 
@@ -434,13 +428,11 @@ impl<S> AggregateDispatch<S> {
         &self,
         thunk: &HandlerFn<S>,
         any: &Any,
-        history: Option<&pb::EventBook>,
+        history: &pb::EventBook,
         ctx: &CommandContext,
     ) -> Result<(Decided, S), CodedError> {
-        let (mut state, _) = self.rebuilder.rebuild(history)?;
-        let cover = history
-            .and_then(|b| b.cover.as_ref())
-            .or(ctx.cover.as_ref());
+        let (mut state, _) = self.rebuilder.rebuild(Some(history))?;
+        let cover = history.cover.as_ref().or(ctx.cover.as_ref());
         let meta = ctx.event_meta(&self.rules_version);
         let mut answered = Vec::new();
         let mut step: Step<'_, S> = Box::new(|state| thunk(any, state, ctx));

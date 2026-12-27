@@ -352,6 +352,7 @@ pub(crate) fn reactor(
                 let compensation = answer.map_err(#m::Bug::from).map_err(failed)?;
                 ::core::result::Result::Ok(#root::angzarr_router::cpb::HandleRefusalResponse {
                     compensation,
+                    ..::core::default::Default::default()
                 })
             },
         )

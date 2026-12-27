@@ -9,8 +9,7 @@ use angzarr_coordinator::{Allowlist, BodyKind};
 use angzarr_embedded::angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_embedded::angzarr_ports::{PositionKey, PositionStore as _, StreamRef};
 use angzarr_embedded::angzarr_router::cpb::{
-    handle_response, CommandHandlerService, HandleRequest, HandleResponse, RecordRequest,
-    RecordResponse,
+    handle_response, CommandHandlerService, HandleCall, HandleResponse, RecordCall, RecordResponse,
 };
 use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_embedded::angzarr_router::{cpb::Output, PageContext};
@@ -44,7 +43,7 @@ struct Crashes(Arc<AtomicUsize>);
 impl CommandHandlerService for Crashes {
     fn handle<'a>(
         &'a self,
-        _: &'a HandleRequest,
+        _: &'a HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -53,7 +52,7 @@ impl CommandHandlerService for Crashes {
 
     fn record<'a>(
         &'a self,
-        _: &'a RecordRequest,
+        _: &'a RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         unreachable!("only commands are sent")
@@ -66,7 +65,7 @@ struct Full(Arc<AtomicUsize>);
 impl CommandHandlerService for Full {
     fn handle<'a>(
         &'a self,
-        _: &'a HandleRequest,
+        _: &'a HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -74,13 +73,14 @@ impl CommandHandlerService for Full {
             Ok(HandleResponse {
                 answer: Some(handle_response::Answer::Refused(any(TABLE_FULL))),
                 rules_version: "table-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a RecordRequest,
+        _: &'a RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         unreachable!("only commands are sent")

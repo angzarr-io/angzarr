@@ -12,7 +12,7 @@ use prost_reflect::{
 mod declared;
 mod resolve;
 
-use angzarr_proto::v1::{ConflictMode, RootKind};
+use angzarr_proto::v1::ConflictMode;
 use declared::Markup;
 
 use crate::error::{CodegenError, ProtoError, UseError};
@@ -125,8 +125,16 @@ pub(crate) struct Input {
 #[derive(Clone)]
 pub(crate) struct Root {
     pub field: FieldDescriptor,
-    /// NATURAL_KEY for a `string`, UUID for an `io.angzarr.v1.UUID`.
     pub kind: RootKind,
+}
+
+/// How a `(root)` field names its stream, by its type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RootKind {
+    /// A `string`: a natural key, whose root is derived.
+    NaturalKey,
+    /// An `io.angzarr.v1.UUID`: the root itself.
+    Uuid,
 }
 
 /// One component: its marker and what it handles.
@@ -531,6 +539,14 @@ fn shared_facts(
         .filter(|m| declarations.any_may_take(m))
         .cloned()
         .collect())
+}
+
+/// The numbers of the fields that the resolved `message` marks as the parts of
+/// its id: none unless it is a fact that does.
+pub(crate) fn id_parts(message: &MessageDescriptor) -> Vec<u32> {
+    let markup = Markup::of(message.parent_pool());
+    let parts = markup.and_then(|markup| markup.id_parts(message).ok());
+    parts.unwrap_or_default()
 }
 
 /// Every marked-up component of every file in the descriptor set, so a

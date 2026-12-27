@@ -98,7 +98,7 @@ const SEATED: &str = "test.table.v1.Seated";
 impl CommandHandlerService for Table {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -108,13 +108,14 @@ impl CommandHandlerService for Table {
                     state: None,
                 })),
                 rules_version: "table-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("the table takes no facts") })
@@ -221,6 +222,7 @@ fn a_snapshot_the_child_cannot_decode_is_logged_and_the_events_decide() {
             value: b"\xff".to_vec().into(),
         }),
         rules_version: descriptor.rules_version.clone(),
+        serialization: None,
     };
     let player = cover("player");
     let stream = StreamRef::try_from(&player).unwrap();
@@ -387,8 +389,8 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
         .expect("registered");
     let mut generations = handler.generations();
     let died = block_on(handler.handle(
-        &cpb::HandleRequest {
-            command: Some(send("player", 9, any("/test.player.v1.Die"))),
+        &cpb::HandleCall {
+            command: send("player", 9, any("/test.player.v1.Die")),
             ..Default::default()
         },
         Deadline::NONE,

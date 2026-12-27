@@ -51,6 +51,7 @@ fn the_default_restore_refuses_a_snapshot() {
         sequence: Some(Sequence::at(0)),
         state: Some(pack(&wire::LegacySwitchedOn { lit: true })),
         rules_version: env!("CARGO_PKG_VERSION").to_string(),
+        serialization: None,
     };
     let cover = stream::<adapters::Lamp>().cover().clone();
     let resumed = Stream::<adapters::Lamp>::resume(cover, &snapshot, None, &[], &registry).ready();
@@ -223,6 +224,7 @@ mod upcast {
                 rules_version: env!("CARGO_PKG_VERSION").to_string(),
             }),
             sequence: Some(Sequence::at(0)),
+            serialization: None,
         }]
     }
 

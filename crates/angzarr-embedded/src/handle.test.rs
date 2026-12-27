@@ -1523,6 +1523,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
             ..Default::default()
         })),
         rules_version: "v2".to_string(),
+        serialization: None,
     };
     assert_eq!(
         store.writes(),
@@ -2349,6 +2350,7 @@ impl crate::angzarr_router::cpb::PolicyService for Unchecked {
         Box::pin(async move {
             Ok(cpb::HandleRefusalResponse {
                 compensation: (self.translated)(request)?,
+                serialization: None,
             })
         })
     }
@@ -2768,14 +2770,14 @@ struct RejectsMalformed(&'static str);
 impl crate::angzarr_router::cpb::CommandHandlerService for RejectsMalformed {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move { Err(toy_refused()) })
     }
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
@@ -2870,7 +2872,7 @@ struct PickyLedger;
 impl crate::angzarr_router::cpb::CommandHandlerService for PickyLedger {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -2884,7 +2886,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for PickyLedger {
     }
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("the ledger takes no facts here") })
@@ -2952,14 +2954,14 @@ struct RefusesAll;
 impl crate::angzarr_router::cpb::CommandHandlerService for RefusesAll {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move { Err(toy_refused()) })
     }
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { Err(toy_refused()) })
@@ -3081,7 +3083,7 @@ pub(super) struct FailsFacts(pub(super) CodedError);
 impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -3091,12 +3093,13 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FailsFacts {
                     state: None,
                 })),
                 rules_version: "v2".to_string(),
+                serialization: None,
             })
         })
     }
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { Err(self.0.clone()) })
@@ -3503,13 +3506,11 @@ struct FaultsFirstLedger;
 impl crate::angzarr_router::cpb::CommandHandlerService for FaultsFirstLedger {
     fn handle<'a>(
         &'a self,
-        request: &'a cpb::HandleRequest,
+        request: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            let root = (request.command.as_ref())
-                .and_then(|book| book.cover.as_ref())
-                .and_then(|cover| cover.root.clone());
+            let root = (request.command.cover.as_ref()).and_then(|cover| cover.root.clone());
             if root == Some(two_ledgers_root(0)) {
                 return Err(CodedError {
                     errors: Vec::new(),
@@ -3528,13 +3529,14 @@ impl crate::angzarr_router::cpb::CommandHandlerService for FaultsFirstLedger {
                     state: None,
                 })),
                 rules_version: "v2".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("the ledger takes no facts here") })

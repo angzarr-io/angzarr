@@ -259,15 +259,16 @@ struct Sidecar {
 impl cpb::UpcasterService for Sidecar {
     fn upcast<'a>(
         &'a self,
-        request: &'a cpb::UpcastRequest,
+        call: &'a cpb::UpcastCall,
         within: Deadline,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::UpcastResponse, CodedError>> {
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<Vec<cpb::UpcastResponse>, CodedError>>
+    {
         if self.away.load(Ordering::SeqCst) {
             let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
             let away = CodedError::retryable_bug(unavailable, "test-away", []);
             return Box::pin(std::future::ready(Err(away)));
         }
-        self.upcaster.upcast(request, within)
+        self.upcaster.upcast(call, within)
     }
 }
 

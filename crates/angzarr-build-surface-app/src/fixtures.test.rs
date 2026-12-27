@@ -112,6 +112,7 @@ pub fn send(aggregate: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> 
             })),
             command_id: Some(Uuid::from_bytes([n; 16])),
             correlation_id: correlation,
+            serialization: None,
         }),
     }
 }

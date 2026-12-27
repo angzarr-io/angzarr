@@ -52,7 +52,7 @@
 use angzarr_coordinator_base::DiagnosticToWire as _;
 use angzarr_proto::v1::UpcastRule;
 use angzarr_proto::Any;
-use angzarr_router::cpb::{UpcastRequest, UpcastResponse, UpcasterService};
+use angzarr_router::cpb::{UpcastCall, UpcastResponse, UpcasterService};
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::upcaster::{RuleFn, UpcasterDispatch};
@@ -71,10 +71,10 @@ impl UpcasterService for Upcaster {
     /// code, one to retry ([`UpcastError::Unavailable`]) UNAVAILABLE.
     fn upcast<'a>(
         &'a self,
-        request: &'a UpcastRequest,
+        call: &'a UpcastCall,
         _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<UpcastResponse, CodedError>> {
-        let answer = self.dispatch(request).map_err(|error| {
+    ) -> BoxFuture<'a, Result<Vec<UpcastResponse>, CodedError>> {
+        let answer = self.dispatch(call).map_err(|error| {
             let code = match error {
                 UpcastError::Unavailable { .. } => Code::Unavailable,
                 _ => Code::Internal,
@@ -213,13 +213,9 @@ impl Upcaster {
     /// `UpcasterService.Upcast`'s body ([`UpcasterDispatch::dispatch`]):
     /// each page's event through the rule chain, answered keyed by its
     /// sequence, or a lone payload keyed `NoSequence`
-    /// (decisions 14.96 and 14.97); a request for another aggregate
-    /// unchanged, by a table with no rules.
-    pub fn dispatch(&self, request: &UpcastRequest) -> Result<UpcastResponse, UpcastError> {
-        match request.aggregate == self.aggregate() {
-            true => self.rules.dispatch(request),
-            false => UpcasterDispatch::new(self.name(), &request.aggregate).dispatch(request),
-        }
+    /// (decisions 14.96 and 14.97).
+    pub fn dispatch(&self, call: &UpcastCall) -> Result<Vec<UpcastResponse>, UpcastError> {
+        self.rules.dispatch(call)
     }
 }
 

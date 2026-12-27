@@ -16,6 +16,14 @@ fn answered(component: &str, status: &tonic::Status) -> CodedError {
     angzarr_proto_status::call::failed(angzarr_proto_status::call::Call { component, path }, status)
 }
 
+/// What tonic gives where nothing listens: a status that no server sent, whose
+/// source is the transport's error.
+pub(crate) fn refused_connection() -> tonic::Status {
+    let mut refused = tonic::Status::unavailable("tcp connect error");
+    refused.set_source(Arc::new(std::io::Error::other("connection refused")));
+    refused
+}
+
 /// A status as a child answers it: code and message, and its details the
 /// encoded `google.rpc.Status` carrying them again with the details.
 pub(crate) fn status_with_details(code: Code, message: &str, details: Vec<Any>) -> tonic::Status {
@@ -88,7 +96,7 @@ fn the_error_info_is_found_after_another_detail_too() {
 
 #[test]
 fn an_unavailable_status_is_retryable() {
-    let coded = answered("player", &tonic::Status::unavailable("connection refused"));
+    let coded = answered("player", &refused_connection());
     assert_eq!(
         coded.key,
         angzarr_proto::v1::AngzarrReason::HandlerUnavailable.as_str_name()
@@ -344,18 +352,16 @@ fn a_childs_bug_status_keeps_its_reason() {
 }
 
 /// The retried statuses keep their class (decision 14.37): a child's
-/// UNAVAILABLE with no details is unavailability; one it sent with its
-/// reason, and a DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED or UNIMPLEMENTED,
+/// UNAVAILABLE with no details is a failure that no one classified, its own and
+/// not the connection's; one it sent with its reason, and a DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED or UNIMPLEMENTED,
 /// keeps the reason, a retryable bug; an ABORTED keeps the reason, a
 /// business answer to return at once.
 #[test]
 fn a_childs_retryable_status_keeps_its_class() {
     let bare = answered("player", &tonic::Status::unavailable("gone"));
-    assert_eq!(
-        bare.key,
-        angzarr_proto::v1::AngzarrReason::HandlerUnavailable.as_str_name()
-    );
-    assert!(is_retryable(&bare));
+    assert_eq!(bare.key, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert!(!is_retryable(&bare), "it was reached");
+    assert_eq!(class(bare.code as i32), Class::BugRetryable);
     for code in [
         Code::Unavailable,
         Code::DeadlineExceeded,
@@ -639,8 +645,8 @@ macro_rules! tells {
 }
 
 tells!(CommandHandlerService:
-    handle(cpb::HandleRequest) -> cpb::HandleResponse,
-    record(cpb::RecordRequest) -> cpb::RecordResponse,
+    handle(cpb::HandleCall) -> cpb::HandleResponse,
+    record(cpb::RecordCall) -> cpb::RecordResponse,
 );
 tells!(PolicyService:
     react(cpb::ReactRequest) -> cpb::ReactResponse,
@@ -649,7 +655,7 @@ tells!(PolicyService:
 tells!(ProjectorService:
     project(cpb::ProjectRequest) -> cpb::ProjectResponse,
 );
-tells!(UpcasterService: upcast(cpb::UpcastRequest) -> cpb::UpcastResponse);
+tells!(UpcasterService: upcast(cpb::UpcastCall) -> Vec<cpb::UpcastResponse>);
 
 /// [`Told`], every service of it served.
 fn all_of(told: &Arc<Told>) -> tonic::service::Routes {
@@ -712,7 +718,7 @@ async fn every_call_asked_of_a_remote_component_hands_on_its_deadline() {
 /// A message whose encoding panics.
 pub(crate) fn unwritable() -> Any {
     let type_url = "/test.table.v1.Unwritable".to_string();
-    angzarr_proto::payload::made(type_url, (), None, |()| panic!("it cannot be encoded"))
+    angzarr_proto::payload::made(type_url, (), |()| panic!("it cannot be encoded"))
 }
 
 /// A call that a service holds until the test lets it go, so that whatever
@@ -761,11 +767,11 @@ struct Unwritable(Held);
 impl CommandHandlerService for Unwritable {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            if req.command.is_some() {
+            if req.recorded_at.is_some() {
                 self.0.answer().await;
                 return Ok(Default::default());
             }
@@ -779,7 +785,7 @@ impl CommandHandlerService for Unwritable {
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         unreachable!("what it is sent cannot be encoded")
@@ -800,20 +806,20 @@ async fn a_message_that_cannot_be_encoded_is_a_crash_of_its_own_call_alone() {
     let aggregate =
         RemoteCommandHandler::new("table".to_string(), Default::default(), link, timed(LONG));
 
-    let held = cpb::HandleRequest {
-        command: Some(pb::CommandBook::default()),
+    let held = cpb::HandleCall {
+        recorded_at: Some(Default::default()),
         ..Default::default()
     };
-    let refused = cpb::HandleRequest::default();
+    let refused = cpb::HandleCall::default();
     let page = pb::FactPage {
         payload: Some(unwritable()),
         ..Default::default()
     };
-    let unsent = cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
+    let unsent = cpb::RecordCall {
+        fact: pb::ReferenceBook {
             page: Some(page),
             ..Default::default()
-        }),
+        },
         ..Default::default()
     };
     let others = async {

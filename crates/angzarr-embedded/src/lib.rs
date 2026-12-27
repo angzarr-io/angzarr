@@ -68,7 +68,7 @@
 //!    COMMUTATIVE accepts only declared commuting event pairs. A window
 //!    ahead of the head or past [`Settings::window_cap`] is the mismatch.
 //! 5. **Dispatch**: the aggregate's `CommandHandlerService` gets
-//!    the `HandleRequest` (the snapshot, the events, upcast, and the input)
+//!    the `HandleCall` (the snapshot, the events, upcast, and the input)
 //!    and runs its handler: a command's, which may refuse with a typed
 //!    refusal ([`Rejected`]), or a fact's, which may not. The kernel awaits
 //!    it; business code stays synchronous. Business output is payloads
@@ -136,7 +136,6 @@ mod reactor;
 mod recover;
 mod registry;
 mod remote;
-mod root;
 mod route;
 mod settings;
 mod snapshot_policy;

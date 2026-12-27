@@ -213,6 +213,7 @@ pub(crate) fn page(sequence: u64, meta: EventMeta) -> EventPage {
             kind: Some(meta_event::Kind::Ended(StreamEnded {})),
         })),
         meta: Some(meta),
+        serialization: None,
     }
 }
 

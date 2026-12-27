@@ -104,6 +104,7 @@ fn a_command_answers_accepted_or_refused_and_a_fact_accepted_only() {
     ] {
         let result = CommandResult {
             answer: Some(result),
+            serialization: None,
         };
         round_trip(&result);
         assert_eq!(tags(&result), [tag]);
@@ -124,6 +125,7 @@ fn a_command_answers_accepted_or_refused_and_a_fact_accepted_only() {
     ] {
         let result = CommandSyncResult {
             answer: Some(result),
+            serialization: None,
         };
         round_trip(&result);
         assert_eq!(tags(&result), [tag]);
