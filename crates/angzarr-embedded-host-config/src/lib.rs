@@ -190,7 +190,8 @@ impl HostConfig {
     /// `PATH`'s to find). `folder` is the host's filesystem's path, which that
     /// filesystem places for the store and the sockets; `on_disk` is where it
     /// places it (`file_system::Fs::real_path`), for the children, which the
-    /// system starts. An absolute path stays as it is.
+    /// system starts. An absolute path stays as it is. A file that is a link is
+    /// in the folder it was named in, not in its target's.
     pub fn in_folder(mut self, folder: &Path, on_disk: &Path) -> HostConfig {
         self.store.path = folder.join(&self.store.path);
         if let Some(dir) = &mut self.supervision.socket_dir {

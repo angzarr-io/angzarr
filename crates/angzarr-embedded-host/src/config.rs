@@ -115,12 +115,11 @@ pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError
     };
     let text = fs.read_to_string(path).map_err(unreadable)?;
     let config = parse(&text, &path.display().to_string())?;
+    // A path with no parent names no file, and was not read.
+    let folder = path.parent().unwrap_or(path);
     // A child is started by the system, which places a path itself.
-    let on_disk = fs.real_path(path).map_err(unreadable)?;
-    Ok(match (path.parent(), on_disk.parent()) {
-        (Some(folder), Some(on_disk)) => config.in_folder(folder, on_disk),
-        _ => config,
-    })
+    let on_disk = fs.real_path(folder).map_err(unreadable)?;
+    Ok(config.in_folder(folder, &on_disk))
 }
 
 /// Who may reach each aggregate of `catalog` from outside: as far as the
