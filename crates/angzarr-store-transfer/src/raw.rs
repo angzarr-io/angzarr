@@ -25,6 +25,7 @@
 //! map value under its key as JSON writes it, and an expanded `Any`'s
 //! message in the same object (under `value` for a packed `Any`).
 
+use prost::encoding::{encode_key, WireType};
 use prost::Message;
 use prost_reflect::{
     DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor,
@@ -84,8 +85,8 @@ fn pack(any: &mut DynamicMessage, message: &DynamicMessage) {
 
 /// `message` as prost encodes it, and so as an application that keeps its maps
 /// ordered does: its fields by number, a oneof where its lowest number is, a map
-/// by key. prost-reflect's own encoder gives a map in the order of a hash, which
-/// is another one each time.
+/// by key, and what extends it last. prost-reflect's own encoder gives a map in the
+/// order of a hash, which is another one each time.
 fn encoded(message: &DynamicMessage) -> Vec<u8> {
     let place = |field: &FieldDescriptor| {
         (field.containing_oneof())
@@ -98,37 +99,55 @@ fn encoded(message: &DynamicMessage) -> Vec<u8> {
     for (field, value) in fields {
         encode_field(&field, value, &mut out);
     }
-    let mut extended = DynamicMessage::new(message.descriptor());
-    for (extension, value) in message.extensions() {
-        extended.set_extension(&extension, value.clone());
+    let mut extensions: Vec<_> = message.extensions().collect();
+    extensions.sort_by_key(|(extension, _)| extension.number());
+    for (extension, value) in extensions {
+        if !encode_messages(extension.number(), extension.is_group(), value, &mut out) {
+            let mut alone = DynamicMessage::new(message.descriptor());
+            alone.set_extension(&extension, value.clone());
+            out.extend(alone.encode_to_vec());
+        }
     }
-    out.extend(extended.encode_to_vec());
     out
 }
 
 /// `value`, what `field` holds, encoded after `out` as [`encoded`] encodes it.
 fn encode_field(field: &FieldDescriptor, value: &Value, out: &mut Vec<u8>) {
-    let messages = matches!(field.kind(), Kind::Message(_)) && !field.is_group();
+    if let Value::Map(entries) = value {
+        let mut entries: Vec<_> = entries.iter().collect();
+        entries.sort_by_key(|(key, _)| *key);
+        for (key, value) in entries {
+            encode_message(field.number(), false, &map_entry(field, key, value), out);
+        }
+    } else if !encode_messages(field.number(), field.is_group(), value, out) {
+        let mut alone = DynamicMessage::new(field.parent_message().clone());
+        alone.set_field(field, value.clone());
+        out.extend(alone.encode_to_vec());
+    }
+}
+
+/// `value`, the message or the messages that the field `number` holds, each encoded
+/// after `out` as [`encoded`] encodes it: whether it is any.
+fn encode_messages(number: u32, group: bool, value: &Value, out: &mut Vec<u8>) -> bool {
+    let of_one = |value: &Value, out: &mut Vec<u8>| {
+        let message = value.as_message();
+        message.map(|message| encode_message(number, group, message, out))
+    };
     match value {
-        Value::Message(message) if messages => {
-            prost::encoding::bytes::encode(field.number(), &encoded(message), out);
-        }
-        Value::List(items) if messages => {
-            (items.iter()).for_each(|item| encode_field(field, item, out));
-        }
-        Value::Map(entries) => {
-            let mut entries: Vec<_> = entries.iter().collect();
-            entries.sort_by_key(|(key, _)| *key);
-            for (key, value) in entries {
-                let entry = Value::Message(map_entry(field, key, value));
-                encode_field(field, &entry, out);
-            }
-        }
-        _ => {
-            let mut alone = DynamicMessage::new(field.parent_message().clone());
-            alone.set_field(field, value.clone());
-            out.extend(alone.encode_to_vec());
-        }
+        Value::List(items) => items.iter().all(|item| of_one(item, out).is_some()),
+        one => of_one(one, out).is_some(),
+    }
+}
+
+/// `message` as the field `number` holds it, after `out`: between a group's two
+/// tags, or after its length.
+fn encode_message(number: u32, group: bool, message: &DynamicMessage, out: &mut Vec<u8>) {
+    if group {
+        encode_key(number, WireType::StartGroup, out);
+        out.extend(encoded(message));
+        encode_key(number, WireType::EndGroup, out);
+    } else {
+        prost::encoding::bytes::encode(number, &encoded(message), out);
     }
 }
 
@@ -243,21 +262,22 @@ fn json_bytes(json: Json) -> Result<Vec<u8>, String> {
 }
 
 /// `json`, `message` written with its raw `Any`s as stand-ins
-/// ([`placed`]), each stand-in's JSON swapped for the raw form. Refused,
-/// the reason as text: bytes the JSON mapping could not write.
+/// ([`placed`]), each stand-in's JSON swapped for the raw form. Which `Any` is raw
+/// was decided there, once: here the stand-in says so, but for an `Any` that is an
+/// empty `Timestamp` itself. Refused, the reason as text: bytes the JSON mapping
+/// could not write.
 pub(crate) fn marked(
     pool: &DescriptorPool,
     message: &mut DynamicMessage,
     json: &mut Json,
 ) -> Result<(), String> {
     let mut visit = |any: &mut DynamicMessage, json: Option<&mut Json>| {
-        if written(pool, any).is_some() {
-            return Ok(Visit::Descend);
-        }
         let (type_url, value) = any_parts(any);
-        if let Some(json) = json {
-            *json = json!({"@type": type_url, UNDECODABLE: bytes_json(value)?});
-        }
+        let itself = type_url == placeholder_url() && value.is_empty();
+        let Some(json) = json.filter(|json| **json == placeholder_json() && !itself) else {
+            return Ok(Visit::Descend);
+        };
+        *json = json!({"@type": type_url, UNDECODABLE: bytes_json(value)?});
         Ok(Visit::Done(false))
     };
     walk(pool, message, Some(json), &mut visit).map(drop)

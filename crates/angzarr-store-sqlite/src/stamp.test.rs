@@ -3,7 +3,7 @@
 //! `wire.test.rs`'s.
 
 use angzarr_ports::angzarr_proto::wire::v0;
-use angzarr_ports::contract::{main_stream, page, snapshot};
+use angzarr_ports::contract::{append, main_stream, page, put_snapshot, snapshot};
 use angzarr_ports::{EventStore, SnapshotStore, StoreError, WireVersion};
 use prost::Message;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -140,6 +140,40 @@ async fn rewriting_makes_every_row_current_and_raises_the_oldest() {
     let again = open(&db).await.unwrap();
     assert_eq!(again.rewrite_to_current().await.unwrap().pages, 0);
     again.close().await.unwrap();
+}
+
+/// WHY: an older build judges a store that a newer one has written by its stamp
+/// alone, before it reads a row. An event or a snapshot written by the newer one, a
+/// snapshot over another or new, must raise it, or the older build opens the store
+/// and misreads the row.
+#[tokio::test]
+async fn a_newer_builds_row_raises_the_stamps_newest() {
+    let event = "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
+                 SELECT domain, edition, root, 1, NULL, page, 2 FROM events";
+    let new_snapshot = "INSERT INTO snapshots (domain, edition, root, snapshot, wire) \
+                    SELECT domain, 'other', root, snapshot, 2 FROM snapshots";
+    let over_another = "UPDATE snapshots SET wire = 2";
+    for newer in [event, new_snapshot, over_another] {
+        let db = database();
+        let store = open(&db).await.unwrap();
+        let main = main_stream("tasks", 1);
+        append(&store, main, 0, &[page(0, 1)]).await.unwrap();
+        put_snapshot(&store, main, &snapshot(1, "1")).await.unwrap();
+        store.close().await.unwrap();
+        let mut conn = raw(&db).await;
+        sqlx::query(newer).execute(&mut conn).await.unwrap();
+        let real = crate::test_database::real();
+        let stamp = crate::connect::wire_stamp_at(&real, &db, &Default::default()).await;
+        assert_eq!(
+            stamp.unwrap().map(|s| (s.oldest, s.newest)),
+            Some((WireVersion::V1, WireVersion(2))),
+            "{newer}"
+        );
+        assert!(matches!(
+            open(&db).await.err(),
+            Some(StoreError::WireNewerThanBuild { stamped: 2, .. })
+        ));
+    }
 }
 
 #[tokio::test]
