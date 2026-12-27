@@ -235,10 +235,32 @@ impl SqliteConnections {
     /// write, close last, so the last close of the file checkpoints the WAL
     /// and removes it. Every store over these, and every clone of them, is
     /// closed with them.
+    ///
+    /// In a build that purges, the log is emptied first: SQLite's own last close
+    /// does it only where that connection can write and finds no other still
+    /// there, and the last may be another's. One that is in the middle of a read
+    /// of the log keeps it, for the next that closes, or opens, the file to write.
     pub async fn close(&self) {
         let held = &self.held;
-        for pool in [&held.watch, &held.reads, &held.calls] {
+        for pool in [&held.watch, &held.reads] {
             close_all(&held.returns, pool).await;
+        }
+        #[cfg(feature = "purge")]
+        self.log_emptied().await;
+        close_all(&held.returns, &held.calls).await;
+    }
+
+    /// The write-ahead log emptied, as far as no other's read of it is under way
+    /// ([`log_emptied`]). Without a connection left to do it on, it is not.
+    #[cfg(feature = "purge")]
+    async fn log_emptied(&self) {
+        let held = &self.held;
+        held.returns.settle(&held.calls).await;
+        if held.calls.num_idle() == 0 {
+            return;
+        }
+        if let Ok(mut conn) = self.taken().await {
+            let _ = log_emptied(&mut conn).await;
         }
     }
 
@@ -250,6 +272,17 @@ impl SqliteConnections {
             held.returns.settle(pool).await;
         }
     }
+}
+
+/// The write-ahead log beside the file of `conn` moved into it and cut to nothing,
+/// tried once and waiting on no lock. Without a log (a rollback journal, a
+/// database in memory) SQLite does nothing.
+#[cfg(feature = "purge")]
+pub(crate) async fn log_emptied(conn: &mut Taken) -> Result<(), sqlx::Error> {
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(conn.waiting_on_no_lock().await?)
+        .await
+        .map(drop)
 }
 
 /// Close `pool` once every connection of it is back in it, and wait until

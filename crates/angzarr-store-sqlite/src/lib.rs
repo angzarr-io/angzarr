@@ -61,7 +61,8 @@
 //! write-ahead log, so no byte of what it removed is in either file. A
 //! reader open meanwhile (a read unit, a backup, another process) or a
 //! writer keeps the log: the purge does not wait, and the next purge or the
-//! close empties it. What is not covered, and is the host's: every copy
+//! close empties it. A reader still at it when the store closes, and closing
+//! last itself, leaves the log until the store is opened to write again. What is not covered, and is the host's: every copy
 //! made of the store, the backups taken before a migration included; a
 //! file ever written with `secure_delete` off, which holds copies of rows
 //! SQLite moved between pages, deleted or not, until a `VACUUM`; and a
