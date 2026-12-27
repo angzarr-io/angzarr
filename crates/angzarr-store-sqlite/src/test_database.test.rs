@@ -295,11 +295,11 @@ pub(crate) fn pause(after: Duration) -> angzarr_ports::BoxFuture<'static, ()> {
 }
 
 /// What the tests back a store up with, as a host gives it: its time
-/// ([`Standing`]) and the operating system's filesystem.
+/// ([`Standing`]) and its filesystem ([`real`]).
 pub(crate) fn backer() -> crate::connect::Backer {
     crate::connect::Backer {
         time: std::sync::Arc::new(Standing),
-        fs: std::sync::Arc::new(file_system::Os::new(os::host(), Path::new("/")).unwrap()),
+        fs: std::sync::Arc::new(real()),
     }
 }
 

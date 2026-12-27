@@ -29,7 +29,7 @@ tree=$tmp/tree
 mkdir -p "$tree/just" "$tree/.cargo" "$tree/crates/demo/src"
 cp -r "$top/gates" "$tree/"
 cp "$top/justfile" "$tree/"
-cp "$top/just/core.just" "$tree/just/"
+cp "$top"/just/*.just "$tree/just/"
 printf '[workspace]\nmembers = ["crates/demo"]\nresolver = "2"\n' > "$tree/Cargo.toml"
 printf '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n' > "$tree/crates/demo/Cargo.toml"
 for f in a excluded unbuilt; do echo "// $f" > "$tree/crates/demo/src/$f.rs"; done

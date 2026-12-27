@@ -1,12 +1,12 @@
 //! concurrency.feature's call cut short once its write has begun (C-1125): the
-//! App's call waits where it hands its write to the store, until the When
-//! has cut it.
+//! App's write hangs in the store's hands until the When has cut the call. It
+//! hangs on SQLite's own thread, not in a poll of the call: a call held within
+//! its first poll has not begun to wait for its deadline, and no caller could be
+//! told that it passed.
 
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::testing::Fault;
 use angzarr_embedded::Input;
@@ -14,7 +14,8 @@ use tokio::task::{JoinError, JoinHandle};
 
 use crate::tests::answer::Answered;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::hosted::{called, until, SAFETY_NET};
+use crate::tests::hold::Hold;
+use crate::tests::hosted::{called, until};
 use crate::tests::messages::{message, pages};
 use crate::tests::policy::bare;
 use crate::tests::world::Coordinator;
@@ -24,32 +25,39 @@ use crate::tests::world::Coordinator;
 const DEADLINE: &str = "the caller's deadline passes";
 pub(crate) const WITHIN: Duration = Duration::from_secs(20);
 
+/// The cut by the store, which takes the write and does not say so.
+const BREAKS: &str = "the store takes the write, and its connection breaks before it says so";
+
 /// What the caller's call came to: its answer, or that it was dropped.
 type Called = Result<Answered, JoinError>;
 
-/// The call in hand, and what lets its write go on.
+/// The call in hand, and what its write hangs on.
 pub(crate) struct Begun {
     call: JoinHandle<Answered>,
-    goes_on: mpsc::Sender<()>,
+    hold: Arc<Hold>,
 }
 
-/// The caller's AddItem, sent, and held where the store is handed its write.
+/// The caller's AddItem, sent, and held with its write in the store's hands.
 fn write_begun(w: &mut Coordinator) {
     let order = w.order();
     let input = message(w, "a client's AddItem command", &order, None);
     w.said.message = Some(input.clone());
+    let hold = Arc::<Hold>::default();
+    assert!(!w.hosted().is_running(), "its store is still to be opened");
+    w.hosted().write_hangs = Some(Arc::clone(&hold));
     // The one row whose caller has a deadline, which the server that he calls
     // keeps.
     let served = (w.row["cut"] == DEADLINE).then(|| w.client("order", "AddItem"));
+    let breaks = w.row["cut"] == BREAKS;
     let logged = w.logged.clone();
-    let running = w.started();
-    let (reached, begun) = mpsc::channel();
-    let (goes_on, held) = mpsc::channel();
-    running.store.before(At::Write, move |_| {
-        reached.send(()).expect("the step waits");
-        // Ended too if the step is gone.
-        let _gone = held.recv_timeout(SAFETY_NET);
-    });
+    w.started();
+    w.hosted().hangs_midway();
+    let running = w.hosted().running();
+    // Said before the write is handed over, for that is when the store is asked
+    // how it is to end.
+    if breaks {
+        running.store.fail([Fault::LandsThenFails]);
+    }
     let call = match (served, input) {
         (Some(client), Input::Command(book)) => {
             let call = client.sends(running, book, WITHIN);
@@ -64,13 +72,15 @@ fn write_begun(w: &mut Coordinator) {
             running.begin(async move { Answered::of(&logged.during(call).await) })
         }
     };
-    (begun.recv_timeout(SAFETY_NET)).expect("the write begins");
-    w.apps.begun = Some(Begun { call, goes_on });
+    hold.blocks(1);
+    w.apps.begun = Some(Begun { call, hold });
 }
 
 /// The call cut as `cut` says, and what its caller was answered, if anything.
+/// A caller who leaves, or whose deadline passes, is gone before the store is
+/// done with the write.
 fn cut(w: &mut Coordinator, cut: &str) {
-    let Begun { call, goes_on } = w.apps.begun.take().expect("a write begun");
+    let Begun { call, hold } = w.apps.begun.take().expect("a write begun");
     let tries = w.retry.max_retries;
     let clock = Arc::clone(&w.hosted().clock);
     let running = w.started();
@@ -80,14 +90,14 @@ fn cut(w: &mut Coordinator, cut: &str) {
         // Broken for as long as the call tries: what it reads, to see what
         // became of the write, fails as well.
         _ => {
-            running.store.fail([Fault::LandsThenFails]);
             for read in 1..=tries {
                 running.store.fail_read(read);
             }
+            hold.let_go();
         }
     }
-    goes_on.send(()).expect("the write is held");
     let ended: Called = running.block_on("the call", call);
+    hold.let_go();
     match ended {
         Ok(answer) => w.said.told = Some(answer),
         Err(dropped) => assert!(dropped.is_cancelled(), "{dropped}"),
