@@ -10,7 +10,8 @@
 //! - The App's registry is made at its start, by the world's first call: a
 //!   step makes every message it sends before it sends the first.
 //! - The time is the scenario's ([`ManualClock`]): nothing passes but what a
-//!   step makes pass. A retry waits no time, so tries are counted, not timed.
+//!   step makes pass. A retry waits no time, so tries are counted, not timed,
+//!   but where a test is of those waits ([`Hosted::waits_between_tries`]).
 //! - What the App stores, a scenario reads, and what a Given holds, it writes,
 //!   over connections of its own, as another process does: the App hears
 //!   nothing of such a write.
@@ -35,7 +36,7 @@ use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{
-    Answer, Failure, HandledSync, Input, OnRetryable, Registry, Spawn, StoreError, Time, Timestamp,
+    Answer, Failure, HandledSync, Input, Registry, Spawn, StoreError, Time, Timestamp,
 };
 use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
 use angzarr_embedded_host::report::Report;
@@ -121,6 +122,9 @@ pub(crate) struct Hosted {
     pub(crate) component_within: Option<(String, Option<Duration>)>,
     /// The age that the platform has dead letters put back at, if a Given says.
     pub(crate) put_back_after: Option<Duration>,
+    /// Whether a step that is tried again waits first, as its platform says, in
+    /// place of being tried at once.
+    pub(crate) waits_between_tries: bool,
     /// How long the platform waits for a coordinator elsewhere, if it says.
     pub(crate) elsewhere_within: Option<Duration>,
     /// The projector that goes on to what a call recorded, from where it is held,
@@ -399,6 +403,7 @@ impl Hosted {
             logic_within: None,
             component_within: None,
             put_back_after: None,
+            waits_between_tries: false,
             elsewhere_within: None,
             overtakes: None,
             outlasts: None,
@@ -835,14 +840,11 @@ impl Coordinator {
         let served = (self.aggregates.keys()).map(|name| (name.clone(), Reach::Loopback));
         let exposure = Exposure::new(served);
         let told = Arc::clone(&self.told);
-        let retry = OnRetryable {
-            backoff: Backoff {
-                initial: SignedDuration::ZERO,
-                max: SignedDuration::ZERO,
-                ..self.retry.backoff
-            },
-            ..self.retry
-        };
+        let mut retry = self.retry;
+        if !self.hosted().waits_between_tries {
+            retry.backoff.initial = SignedDuration::ZERO;
+            retry.backoff.max = SignedDuration::ZERO;
+        }
         let logged = self.logged.clone();
         let snapshots = self.snapshots.clone();
         let suspend_after = self.suspend_after;

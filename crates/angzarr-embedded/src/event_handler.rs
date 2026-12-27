@@ -50,6 +50,7 @@ use super::error::{fault_of_kernel, on_write, KernelError};
 use super::handle::{Kernel, Reacted};
 use super::hatch::Projector;
 use super::log;
+use super::observed::damaged;
 use super::projector::project_request;
 use super::registry::PolicyEntry;
 use super::route;
@@ -82,7 +83,7 @@ pub struct EventHandler<S> {
     receives: Receives,
     sources: Vec<String>,
     positions: Arc<dyn Positions>,
-    unwritable: Option<RuntimeConditions>,
+    conditions: Option<RuntimeConditions>,
     /// Its steps that wait for the store to take writes.
     waits: DiskWaits,
     told: Option<Telling>,
@@ -115,7 +116,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
             positions: positions_of(Arc::clone(store), receives.name()),
             receives,
             sources,
-            unwritable: None,
+            conditions: None,
             waits: DiskWaits::default(),
             told: None,
         })
@@ -124,11 +125,12 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
 
     /// It, beginning no step while `conditions` hold UNWRITABLE for its store, by
     /// the store's name (`health.md` §4). Once they hold STOPPING too, a step that waits for them has
-    /// failed: a stop waits for no disk.
+    /// failed: a stop waits for no disk. STORE_DAMAGED is set there, and alerted, at
+    /// each attempt that finds an event absent which the store must have.
     #[must_use]
     pub fn paused_by(self, conditions: RuntimeConditions) -> EventHandler<S> {
         EventHandler {
-            unwritable: Some(conditions),
+            conditions: Some(conditions),
             ..self
         }
     }
@@ -167,7 +169,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         met: Option<&CodedError>,
     ) -> Result<(), StoreError> {
         use crate::v1::RuntimeCondition::{Stopping, Unwritable};
-        let Some(conditions) = &self.unwritable else {
+        let Some(conditions) = &self.conditions else {
             return Ok(());
         };
         let mut wait = None;
@@ -230,7 +232,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         let refuses =
             |conditions: &RuntimeConditions| conditions.holds_for(unwritable, self.store.name());
         error.key == AngzarrReason::StoreUnavailable.as_str_name()
-            && self.unwritable.as_ref().is_some_and(refuses)
+            && self.conditions.as_ref().is_some_and(refuses)
     }
 
     /// The step on `page`, which its store's medium refused to save, made again
@@ -503,9 +505,18 @@ impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
     }
 
     fn coded(&self, error: &StoreError) -> CodedError {
+        if let (StoreError::Damaged { cause }, Some(conditions)) = (error, &self.conditions) {
+            if cause.code == LOST_EVENT {
+                damaged(conditions, self.store.name(), error);
+            }
+        }
         coded(&KernelError::Store(error.clone()))
     }
 }
+
+/// The cause that the hub gives a store that lost an event ([`Handler::coded`]).
+/// Every other damage is met by a call of the store's, which reports it.
+const LOST_EVENT: &str = "angzarr-bus-predecessor-missing";
 
 /// Why a step that waited for its store to take writes again did not begin:
 /// the runtime stopped first.

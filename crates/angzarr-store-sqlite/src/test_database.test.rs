@@ -235,6 +235,20 @@ pub(crate) async fn open(path: &Path) -> Result<crate::SqliteStore, angzarr_port
     ))
 }
 
+/// [`open`], its writes waiting ten minutes for their turn: for a test in which every
+/// one of many writers lands, however slow the disk is.
+pub(crate) async fn open_patient(
+    path: &Path,
+) -> Result<crate::SqliteStore, angzarr_ports::StoreError> {
+    let settings = crate::connect::Settings {
+        busy_timeout: angzarr_ports::SignedDuration::from_mins(10),
+        ..settings()
+    };
+    Ok(crate::SqliteStore::over(
+        crate::connect::to_write(path, &settings).await?,
+    ))
+}
+
 /// The instant the tests' backups are taken at: 2026-10-31 21:45:07.042
 /// UTC.
 pub(crate) const BACKED_UP_AT: Duration = Duration::from_millis(1_793_483_107_042);

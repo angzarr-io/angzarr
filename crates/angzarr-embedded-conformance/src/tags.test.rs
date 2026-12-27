@@ -90,12 +90,6 @@ const PENDING_FULL_AT_START: Tag = Tag {
     why: "a full disk is met by the first write to it, and a start writes nothing, so nobody is alerted until something is sent",
 };
 
-/// An event lost from the store, which a handler has yet to handle.
-const PENDING_LOST_EVENT_ALERT: Tag = Tag {
-    name: "pending_lost_event_alert",
-    why: "the event hub finds it, not the store: the stream is held and the host is told that a predecessor is missing, but the store is not reported as damaged, and no alert says that a repair is needed",
-};
-
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
 /// not built in angzarr-embedded yet: the distributed coordinator's own
 /// conditions (C-1197, C-1198: no embedded component answers Describe
@@ -451,7 +445,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1541#3", PARKED),
     // store_failure.feature
     ("C-1187#2", PARKED),
-    ("C-1192#2", PENDING_LOST_EVENT_ALERT),
     // store_keeping.feature
     ("C-1800#2", UNBOUND_POWER_LOSS),
     ("C-1800#3", UNBOUND_POWER_LOSS),

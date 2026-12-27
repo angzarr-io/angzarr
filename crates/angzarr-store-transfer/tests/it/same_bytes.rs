@@ -13,6 +13,7 @@ use angzarr_store_transfer::{
     compare_digests, descriptor_pool, export, import, write_digest, DescriptorPool, Digested,
 };
 use prost::Message;
+use prost_types::descriptor_proto::ExtensionRange;
 use prost_types::field_descriptor_proto::{Label, Type};
 use prost_types::value::Kind;
 use prost_types::{
@@ -84,10 +85,66 @@ fn application() -> Vec<u8> {
     FileDescriptorSet { file: vec![file] }.encode_to_vec()
 }
 
+/// The descriptors of a proto2 file: `Old`, whose group `Held` holds a map, and
+/// `Kept`, which holds one too and extends `Old` as its field 100.
+fn of_proto2() -> Vec<u8> {
+    let field = |name: &str, number, kind: Type, of: Option<&str>| FieldDescriptorProto {
+        name: Some(name.to_string()),
+        number: Some(number),
+        label: Some(Label::Optional.into()),
+        r#type: Some(kind.into()),
+        type_name: of.map(str::to_string),
+        ..Default::default()
+    };
+    let holding_a_map = |name: &str, entry: &str| DescriptorProto {
+        name: Some(name.to_string()),
+        field: vec![FieldDescriptorProto {
+            label: Some(Label::Repeated.into()),
+            ..field("names", 1, Type::Message, Some(entry))
+        }],
+        nested_type: vec![DescriptorProto {
+            name: Some("NamesEntry".to_string()),
+            field: vec![
+                field("key", 1, Type::String, None),
+                field("value", 2, Type::Int32, None),
+            ],
+            options: Some(MessageOptions {
+                map_entry: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let old = DescriptorProto {
+        name: Some("Old".to_string()),
+        field: vec![field("held", 1, Type::Group, Some(".app.Old.Held"))],
+        nested_type: vec![holding_a_map("Held", ".app.Old.Held.NamesEntry")],
+        extension_range: vec![ExtensionRange {
+            start: Some(100),
+            end: Some(101),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let file = FileDescriptorProto {
+        name: Some("app/old.proto".to_string()),
+        package: Some("app".to_string()),
+        message_type: vec![old, holding_a_map("Kept", ".app.Kept.NamesEntry")],
+        extension: vec![FieldDescriptorProto {
+            extendee: Some(".app.Old".to_string()),
+            ..field("kept", 100, Type::Message, Some(".app.Kept"))
+        }],
+        syntax: Some("proto2".to_string()),
+        ..Default::default()
+    };
+    FileDescriptorSet { file: vec![file] }.encode_to_vec()
+}
+
 /// The pool of an application that packs its own type and Protobuf's.
 fn pool() -> DescriptorPool {
     let protobufs = DescriptorPool::global().encode_to_vec();
-    descriptor_pool(&[&protobufs, &application()]).unwrap()
+    descriptor_pool(&[&protobufs, &application(), &of_proto2()]).unwrap()
 }
 
 fn stream() -> StreamRef<'static> {
@@ -287,4 +344,29 @@ fn two_states_alike_but_for_the_order_of_a_map_compare_equal() {
     assert_eq!(ordered, reversed);
     let verdict = compare_digests(&*ordered, &*reversed, &pool()).unwrap();
     assert!(verdict.all_equal(), "{verdict:?}");
+}
+
+/// WHY: a map in a proto2 group, or in a message that extends another, is written in
+/// the order of a hash by prost-reflect, another one at each run. An export that
+/// judges by such bytes twice may judge two ways, and then writes its stand-in for a
+/// raw payload in place of the event. With 32 keys no run has their order by chance.
+#[tokio::test]
+async fn a_map_in_a_group_or_in_an_extension_crosses_as_json_to_its_own_bytes() {
+    let entry = |n: u8| {
+        [
+            &[0x0a, 11, 0x0a, 7],
+            format!("key-{n:03}").as_bytes(),
+            &[0x10, n],
+        ]
+        .concat()
+    };
+    let map: Vec<u8> = (1..=32).flat_map(entry).collect();
+    let group = [vec![0x0b], map.clone(), vec![0x0c]].concat();
+    let mut extension = vec![0xa2, 0x06];
+    prost::encoding::encode_varint(map.len() as u64, &mut extension);
+    extension.extend(map);
+    let events = [group, extension].map(|bytes| packed("app.Old", bytes));
+    for event in crossed(events).await {
+        assert!(event.get("@undecodable").is_none(), "{event}");
+    }
 }

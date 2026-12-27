@@ -42,6 +42,8 @@ pub(crate) mod hosted;
 mod policy;
 #[path = "processes.test.rs"]
 mod processes;
+#[path = "restarts.test.rs"]
+mod restarts;
 #[path = "../../angzarr-bus-nats/tests/it/server.rs"]
 mod server;
 #[path = "tags.test.rs"]
