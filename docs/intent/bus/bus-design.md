@@ -78,7 +78,7 @@ the position still stands where that copy read it. So if two work on one event, 
 its work and its answer, a failure included, and goes on from the new position. If one is given event 6 while another is still at 5, it finds a gap, reads 5
 and handles both. What is saved stays whole and in order. What can happen twice, or late, is what angzarr does not save:
 - a projector's rows, so it writes them on condition that the sequence it saved for the stream is lower than the event's, in one transaction with it;
-- a reactor's act outside, so it passes on the key that it is given;
+- a reactor's act outside, so the copy that means to act records its start first, and the other leaves the event to it (Handlers);
 - a message, which its target knows by its id. A refused command left nothing there, so for a handler fed by a broker the coordinator always
   looks for its compensation before it sends one (Handlers).
 

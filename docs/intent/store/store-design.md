@@ -77,7 +77,7 @@ business logic is the same on all of them. A store in memory is for tests alone.
 too: a write that was answered as saved survives a crash, a reader sees every write answered before it began, also one made by another process, and
 what was deleted cannot be read again. The shared tests check a driver as a whole, with its cache.
 
-**Moving to another.** An export is one whole store as it stood at one moment, as text. An import puts it into an empty store, all or nothing, and
+**Moving to another.** An export is one whole store as it stood at one moment, as text. A business message kept as JSON goes out as it is, and one in a format of the platform's own as its raw bytes `[proposed]`. An import puts it into an empty store, all or nothing, and
 gives the same store again: everything in *What is kept*, dead letters with their ids, deleted marks, and each event in the format it was written in.
 - An import into a store that holds anything is refused, since two histories cannot be merged.
 - Keys are never in an export, so a value whose key was destroyed stays unreadable. *(planned)*
@@ -173,6 +173,11 @@ delete. What a handler of the stream keeps in another store, its dead letters in
 **The bytes.** Once the delete is saved, nobody who starts to read can see what it removed. But a database only marks removed content as free, and the
 file would still show it. So SQLite is told to overwrite it, in its log too: at once or, while somebody still reads, by the next delete or when its
 last connection closes. The answer to a delete does not say whether that is done yet. The same holds for what a shred deletes. On Postgres this is its operator's task.
+
+**Values kept outside the database** *(planned, held)*. Today every value lies in the same store as its events, so one write removes both. If
+claim checks are ever kept elsewhere, such as in files or an object store, no one write covers the two, and a crash between them would leave what was to be deleted. Then
+the write that deletes the events also records which values have to go ([intent and reconciliation](../../prior-art.md#write-ahead-intent)); they are
+erased, and each is struck off once it is gone. Erasing twice does no harm. What is left over is erased at the next delete, or when the delete is asked for again. Nothing of this is built before such a storage is.
 
 **Copies made earlier** are the platform's to delete, and the answer does not name them: backups, exports, the copy made before an update, events that a
 broker still keeps, in its DLQ too, and dead letters that a monitoring tool took over. Putting one back brings the stream back, unnoticed.

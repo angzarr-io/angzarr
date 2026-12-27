@@ -53,11 +53,13 @@ id must differ from every other's of any kind, or shredding contract 7 would era
 has one of them as its subject, or the deal between them.
 
 **Nothing is left in the clear.** Between logic and coordinator a value travels beside its message, and its field stays
-empty. The component's description names its marked fields, and the coordinator checks that these are empty, never what
-an answer means. It refuses a message in which one is filled in, or a value without a subject, before anything is
-stored, with an error that names the field and not what it holds. An answer like that is the logic's error. A snapshot
-like that is not saved, which is logged, and its events stand `[inferred]`. A component whose description names no
-marked field is not covered.
+empty, whatever the message's format. The component library sees to that. It refuses a message in which a marked field is filled in, before the
+author's code is called or an answer is sent, with an error that names the field and not what it holds. An answer like that is the logic's error. A state
+like that is not handed over for a snapshot, which is logged, and its events stand `[inferred]`. A value without a subject is refused by the coordinator, which sees what
+travels beside a message, and never looks into the message.
+
+> **Warning.** Only the component library keeps a sensitive value out of its message. A faulty library, or logic written without ours, can
+> store one in the open, and nothing stops it or tells you. A shred does not reach such a value: only deleting its stream does.
 
 ## What the logic is given
 **The real value, always in a type of its own**, `Sealed`: the value with its subject, or erased, with its subject too.
@@ -142,7 +144,7 @@ and its backups, since a copy of both would undo an erasure. It must promise:
 which cannot be deleted. Where it runs is Platform's to say. A shred is asked for by a management call: by an operator, a
 program or a reactor. No handler can send it in an answer.
 
-**The event first, then the key.** *Shreds'* coordinator records *ShredRequested*, with the subject's id, has the key
+**The event first, then the key** ([intent and reconciliation](../../prior-art.md#write-ahead-intent)). *Shreds'* coordinator records *ShredRequested*, with the subject's id, has the key
 destroyed at once, and then answers. **"Done" means that the key is destroyed**: nobody can read the values again. The
 call waits for no stream or handler. If the key store is away, the answer is "recorded, not yet done": the values can
 still be read, and angzarr goes on by itself when it is back. After a crash it goes on at the next shred, at an
@@ -210,6 +212,7 @@ The author must keep these free of sensitive data, or erase them when given the 
 ## Decisions
 | Decision | Refused | Why |
 |---|---|---|
+| The component library checks that a marked field is empty | The coordinator checks it again, from the description | A coordinator never looks into a business message, so marked fields work in every format. The cost is in the warning under *Marking*. |
 | A reference in the message, the value apart | Encrypted in the event, as [Axon](../../prior-art.md#axon) does; or travelling beside it | No value lies in a broker or on a link between coordinators, and a shred can delete it. The cost: a call for each value from elsewhere. A handler waits while the coordinator that stored the value is away, even if it never looks at it; behind a broker its other streams may then be held back too. |
 | Each event and message has values of its own | One stored value that all refer to; finding by comparison what was passed on | Each stream stands by itself, and angzarr does not interpret an answer. The cost: more encrypted copies, and a write before a message is sent directly. |
 | Encrypt for one subject, chosen by the application | Always for a person; a key for each stream; several subjects, any of which erases the value | Not only personal data must be erasable, and each value has one answer to "is it erased?". The cost: a value that concerns two goes with only one of them. |

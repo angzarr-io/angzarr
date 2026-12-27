@@ -59,7 +59,7 @@ What angzarr promises those who build on it:
 
 - Giving a handler each event exactly once. After an interruption it may be given one again; a projector must recognise it, and a reactor's outside effect may be repeated.
 - Resolving permanent failures or long outages. angzarr retries and alerts; monitoring and people do the rest.
-- Guaranteeing that only one copy of a component runs, or deciding who may command, replay or delete. The platform does.
+- Guaranteeing that a reactor has only one copy, where it must have one, or deciding who may command, replay or delete. The platform does.
 - A second implementation of angzarr in another language.
 - Storing encryption keys.
 - Noticing that a store was restored from an older copy. Its handlers' positions must go back with it.
@@ -156,7 +156,7 @@ Components pass messages to each other through their coordinators, never directl
 
 The platform makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, gRPC to another process *(planned)*, or a broker *(planned)*. NATS is the first broker, and RabbitMQ is next.
+- **The bus**: in process, gRPC to another process *(planned)*, or a broker *(planned)*. NATS and RabbitMQ are the first brokers.
 - **The store**: SQLite is the first, and Postgres is next *(planned)*.
 
 Both are interfaces, and what stands behind them can be exchanged ([ports and adapters](prior-art.md#ports-and-adapters)). More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr. How a store does its work, a cache of its own included, is up to its driver.
@@ -165,7 +165,7 @@ Both are interfaces, and what stands behind them can be exchanged ([ports and ad
 |---|---|---|
 | Coordinators | all in one program | one process beside each component |
 | Business logic | in the same program, in child processes *(planned)*, or both | in a process of its own for each component |
-| Calls to business logic | the gRPC service: a direct call inside the program, local gRPC to a child | the gRPC service, over the network |
+| Calls to business logic | the gRPC service: a direct call inside the program, local gRPC to a child | the gRPC service, over the network, one stream for each thing handled |
 | Usual bus | in process | a broker |
 | Usual store | SQLite | Postgres |
 
@@ -209,7 +209,7 @@ Where one act changes two things that no single transaction covers, angzarr reli
 After an interruption angzarr cannot know whether a reactor's last action took place. So before each action it asks the reactor whether that was already done ([intent and reconciliation](prior-art.md#write-ahead-intent)). Only a reactor declared idempotent is not asked. This makes a repeat rare, not impossible.
 
 ### A sensitive value never travels with its message *(planned)*
-The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference (a [claim check](prior-art.md#claim-check)). Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away.
+The author marks a field as sensitive. angzarr takes its value out of the message and stores it encrypted, under the key of its subject; the message carries a reference (a [claim check](prior-art.md#claim-check)). Whoever needs the value fetches it through the coordinator that stored it, and business logic is given the real value, in a type that says that it is sensitive. Carrying encrypted values along was the alternative; copies would lie in every broker and store on the way. The accepted cost: a handler elsewhere waits while the coordinator that stored the value is away. And only the component library keeps the value out of the message (Sealing has the warning).
 
 ### Shredding destroys a key, and is recorded *(planned)*
 The shred is recorded in a small aggregate that angzarr adds to an application with sensitive fields, and the key is destroyed at once after ([crypto-shredding](prior-art.md#crypto-shredding)). Then nothing can read the subject's values again; they read as erased, and never as a failure. The caller is answered, and waits for nobody else. A shred that a crash cut short goes on at the next shred, or when a person asks again. Each coordinator, as it hears of the shred, records a shred event in every stream of its own that held such a value, and deletes the value. So every handler hears of it as of any event, and erases its own copies. Destroying the key alone was the alternative; copies that handlers made in the clear would stay. angzarr does not know whether everybody has done its part; one that was away may hear only at the next shred, or when an operator has it caught up.
