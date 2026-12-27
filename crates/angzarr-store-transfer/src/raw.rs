@@ -22,13 +22,15 @@
 //! map value under its key as JSON writes it, and an expanded `Any`'s
 //! message in the same object (under `value` for a packed `Any`).
 
-use prost_reflect::{DescriptorPool, DynamicMessage, MapKey, ReflectMessage, Value};
+use prost_reflect::{
+    DescriptorPool, DynamicMessage, Kind, MapKey, MessageDescriptor, ReflectMessage, Value,
+};
 use serde_json::{json, Value as Json};
 
 use crate::export::TIMESTAMP;
 
 /// The key that marks an `Any` written raw, its value the bytes in base64.
-pub(crate) const UNDECODABLE: &str = "@undecodable";
+const UNDECODABLE: &str = "@undecodable";
 
 /// `google.protobuf.Any`'s full name.
 const ANY: &str = "google.protobuf.Any";
@@ -100,15 +102,6 @@ fn is_raw(json: &Json) -> bool {
     json.get(UNDECODABLE).is_some()
 }
 
-/// Whether anything in `json` is an `Any` written raw.
-pub(crate) fn holds_raw(json: &Json) -> bool {
-    match json {
-        Json::Object(object) => is_raw(json) || object.values().any(holds_raw),
-        Json::Array(items) => items.iter().any(holds_raw),
-        _ => false,
-    }
-}
-
 /// `message` as written: each raw `Any` in it swapped for the stand-in,
 /// whether there was one.
 pub(crate) fn placed(pool: &DescriptorPool, message: &mut DynamicMessage) -> bool {
@@ -166,18 +159,62 @@ pub(crate) fn marked(
     walk(pool, message, Some(json), &mut visit).map(drop)
 }
 
-/// `json` with each raw `Any` in it swapped for the stand-in's JSON, which
-/// proto3's JSON mapping reads.
-pub(crate) fn unmarked(json: &mut Json) {
+/// `json`, a message of `descriptor`, with each raw `Any` in it swapped for the
+/// stand-in's JSON, which proto3's JSON mapping reads. Only where the descriptor
+/// has an `Any` is one looked for: any other key of the JSON is the application's
+/// data, whatever it reads like. Refused, its type URL: an `Any` of a type that
+/// the pool does not name, unless it is raw.
+pub(crate) fn unmarked(
+    pool: &DescriptorPool,
+    descriptor: &MessageDescriptor,
+    json: &mut Json,
+) -> Result<(), String> {
+    if descriptor.full_name() == ANY {
+        return unmarked_any(pool, json);
+    }
+    let Json::Object(object) = json else {
+        return Ok(());
+    };
+    for (name, value) in object {
+        let Some(field) = descriptor.get_field_by_json_name(name) else {
+            continue;
+        };
+        let Kind::Message(kind) = field.kind() else {
+            continue;
+        };
+        match value {
+            Json::Array(items) => (items.iter_mut()).try_for_each(|v| unmarked(pool, &kind, v))?,
+            Json::Object(entries) if field.is_map() => {
+                let Kind::Message(kind) = kind.map_entry_value_field().kind() else {
+                    continue;
+                };
+                (entries.values_mut()).try_for_each(|v| unmarked(pool, &kind, v))?;
+            }
+            _ => unmarked(pool, &kind, value)?,
+        }
+    }
+    Ok(())
+}
+
+/// An `Any`'s JSON, as [`unmarked`] gives it: the message that it packs is in the
+/// same object, or under `value` for a packed `Any`.
+fn unmarked_any(pool: &DescriptorPool, json: &mut Json) -> Result<(), String> {
     if is_raw(json) {
         *json = placeholder_json();
-        return;
+        return Ok(());
     }
-    match json {
-        Json::Object(object) => object.values_mut().for_each(unmarked),
-        Json::Array(items) => items.iter_mut().for_each(unmarked),
-        _ => {}
+    let Some(type_url) = json.get("@type").and_then(Json::as_str) else {
+        return Ok(());
+    };
+    let name = type_url.rsplit('/').next().unwrap_or_default();
+    let Some(packed) = pool.get_message_by_name(name) else {
+        return Err(type_url.to_string());
+    };
+    if packed.full_name() != ANY {
+        return unmarked(pool, &packed, json);
     }
+    json.get_mut("value")
+        .map_or(Ok(()), |inner| unmarked_any(pool, inner))
 }
 
 /// `message`, read from `json` with its raw `Any`s as stand-ins
@@ -233,7 +270,7 @@ fn walk(
 }
 
 /// An `Any`: handed to `visit`, or walked as the message it packs (a
-/// packed `Any` under `value`, another well-known type holding none).
+/// packed `Any` under `value`).
 fn walk_any(
     pool: &DescriptorPool,
     any: &mut DynamicMessage,
@@ -247,10 +284,8 @@ fn walk_any(
     let Some(mut inner) = unpacked(pool, any) else {
         return Ok(false);
     };
-    let name = inner.descriptor().full_name().to_string();
-    let inner_json = match name.as_str() {
+    let inner_json = match inner.descriptor().full_name() {
         ANY => json.and_then(|j| j.get_mut("value")),
-        well_known if well_known.starts_with("google.protobuf.") => return Ok(false),
         _ => json,
     };
     let changed = walk(pool, &mut inner, inner_json, visit)?;
