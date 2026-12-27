@@ -84,7 +84,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2147", UNBOUND_BUILT),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
-    ("C-0716#4", PARKED),
 ];
 
 /// The codegen tier's tags, of the three kinds.

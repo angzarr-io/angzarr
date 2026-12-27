@@ -39,12 +39,6 @@ fn every_distributed_service_has_a_generated_client_and_server() {
             handle => "Handle", handle_sync => "HandleSync",
             record => "Record", record_sync => "RecordSync",
         }
-        AliasService, alias_service_server::AliasServiceServer, alias_service_client::AliasServiceClient {
-            move_alias => "MoveAlias",
-        }
-        EntryService, entry_service_server::EntryServiceServer, entry_service_client::EntryServiceClient {
-            look_up => "LookUp",
-        }
         EventQueryService, event_query_service_server::EventQueryServiceServer, event_query_service_client::EventQueryServiceClient {
             get_event_book => "GetEventBook", get_events => "GetEvents",
             list_streams => "ListStreams",

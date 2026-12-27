@@ -6,8 +6,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, MarkupError, ProtoError, UseError, Warning, adapters, adapters_with,
-    markup_domain, markup_domain_with, register, register_with, scaffold, scaffold_with, skipped,
+    CodegenError, ProtoError, UseError, Warning, adapters, adapters_with, markup_domain,
+    markup_domain_with, register, register_with, scaffold, scaffold_with, skipped,
 };
 use common::*;
 
@@ -163,21 +163,6 @@ fn each_reactor_is_registered_as_it_is_declared() {
         assert!(body.contains(call), "{body}");
         assert!(source.contains(&format!("{function}::<")), "{function}");
     }
-}
-
-/// Why (rulings 470, 477; C-2286): no reactor's kept state is built. Generated
-/// all the same, its author would find out at the start of the application.
-#[test]
-fn a_reactor_that_keeps_a_state_is_refused_naming_it() {
-    let file = "bad/v1/reactor_keeps.proto";
-    let refused = adapters(&descriptors(&[file]), &[file], &[]).expect_err("refused");
-    assert_eq!(
-        refused,
-        CodegenError::Markup(MarkupError::Misplaced {
-            message: "bad.v1.ShipmentBooker".to_string(),
-            type_name: "bad.v1.ShipmentBooker.Keeps".to_string(),
-        })
-    );
 }
 
 /// Why: a layer that has a reactor names its `Verdict` and `ReactorContext`.

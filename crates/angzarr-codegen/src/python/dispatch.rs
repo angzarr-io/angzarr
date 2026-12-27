@@ -48,13 +48,9 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
              root, into a command or a fact, in the arm its destination declares (a \
              fact it records and never refuses).{refusal}"
         ),
-        ComponentKind::Projector => format!(
-            "running its coroutine on the dispatch's event loop{}.",
-            match unit.component.state {
-                Some(_) => ", and converts the projection it returns back",
-                None => "",
-            }
-        ),
+        ComponentKind::Projector => {
+            "running its coroutine on the dispatch's event loop.".to_string()
+        }
     };
     let doc = wrap(&format!(
         "\"\"\"The {name}'s dispatch for the router binding, the client's public \
@@ -447,7 +443,7 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
 fn projector_dispatch(unit: &Unit, new: &str) -> String {
     let component = &unit.component;
     let mut out = EVENT_LOOP.to_string();
-    let class = pb2_class(component.state.as_ref().unwrap_or(&component.marker));
+    let class = pb2_class(&component.marker);
     out.push_str(&format!("\n\n{new}\n"));
     out.push_str(&call(
         4,
@@ -463,11 +459,11 @@ fn projector_dispatch(unit: &Unit, new: &str) -> String {
             "        event = {event_to}(_decode({}(), payload))\n",
             pb2_class(event)
         );
-        out.push_str(&projection(unit, &method, &read, "event, "));
+        out.push_str(&projection(&method, &read, "event, "));
         out.push_str(&register("dispatch.on_event", event, &method));
     }
     for (event, method) in ENDS {
-        out.push_str(&projection(unit, method, "", ""));
+        out.push_str(&projection(method, "", ""));
         out.push_str(&call(
             4,
             "dispatch.on_event",
@@ -478,26 +474,10 @@ fn projector_dispatch(unit: &Unit, new: &str) -> String {
 }
 
 /// The handler `_<method>` of a projector's dispatch: `read`, then the logic's
-/// `method` run with what it `takes`, from the projection to the next where its
-/// proto keeps one.
-fn projection(unit: &Unit, method: &str, read: &str, takes: &str) -> String {
+/// `method` run with what it `takes`.
+fn projection(method: &str, read: &str, takes: &str) -> String {
     let mut out = format!("\n    def _{method}(projection, payload, ctx):\n{read}");
-    match &unit.component.state {
-        Some(state) => {
-            let (to, from) = converters(state);
-            out.push_str(&call(
-                8,
-                "projected = _run",
-                &format!("logic.{method}({to}(projection), {takes}ctx)"),
-            ));
-            out.push_str(&format!(
-                "        projection.CopyFrom({from}(projected))\n\n"
-            ));
-        }
-        None => {
-            out.push_str(&call(8, "_run", &format!("logic.{method}({takes}ctx)")));
-            out.push('\n');
-        }
-    }
+    out.push_str(&call(8, "_run", &format!("logic.{method}({takes}ctx)")));
+    out.push('\n');
     out
 }

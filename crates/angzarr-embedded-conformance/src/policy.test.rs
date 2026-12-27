@@ -230,10 +230,7 @@ impl Script {
                 source.map(|cover| payload(&cover.aggregate, name))
             }
         };
-        Ok(HandleRefusalResponse {
-            state: None,
-            compensation,
-        })
+        Ok(HandleRefusalResponse { compensation })
     }
 
     /// What it answers `page` of `source` with.
@@ -385,10 +382,7 @@ impl ReactorService for Policy {
         Box::pin(async move {
             let source = request.trigger.clone().unwrap_or_default();
             let outputs = self.answers(&source).await?;
-            Ok(cpb::ReactorResponse {
-                state: None,
-                outputs,
-            })
+            Ok(cpb::ReactorResponse { outputs })
         })
     }
 
@@ -415,7 +409,6 @@ impl ReactorService for Policy {
             Ok(cpb::VerdictResponse {
                 verdict: verdict.into(),
                 outputs,
-                state: None,
             })
         })
     }

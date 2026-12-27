@@ -115,7 +115,6 @@ async fn projector_metadata(w: &mut ContextWorld, label: String, sequence: u64, 
     let projector = conf::metadata_projector(w.read.clone());
     let run = cpb::ProjectRequest {
         events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
-        state: None,
     };
     ProjectorService::project(&projector, &run, Deadline::NONE)
         .await

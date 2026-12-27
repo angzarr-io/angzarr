@@ -169,7 +169,6 @@ impl Projecting {
             rules_version: "conformance".to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: self.sources.clone(),
-                state: None,
             })),
         };
         registry

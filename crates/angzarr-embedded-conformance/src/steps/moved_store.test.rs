@@ -126,6 +126,12 @@ async fn holds(w: &mut Coordinator, held: &str) {
             w.record(&order, "OrderPlaced", None).await;
             assert_eq!(w.letters().len(), 1);
         }
+        "the position of the projector \"OrderSummary\" past sequence 3 of order \"order-1\"" => {
+            for event in ["OrderPlaced", "ItemAdded", "ItemAdded", "OrderNoted"] {
+                w.record(&order, event, None).await;
+            }
+            assert_eq!(w.position(SUMMARY, &order), 4);
+        }
         "an event of order \"order-1\" that the projector \"OrderSummary\" had still to handle" => {
             w.record(&order, "OrderPlaced", None).await;
             // By another process, so that nothing here hears of it.

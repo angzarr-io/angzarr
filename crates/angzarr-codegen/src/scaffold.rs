@@ -749,8 +749,7 @@ fn impl_source(
 ) -> String {
     let interface = &component.name;
     let name = component.default_impl();
-    let own = (component.state.as_ref()).filter(|_| component.kind == ComponentKind::Aggregate);
-    let state = own.map(|state| (state, crate::rust::has_default(state)));
+    let state = (component.state.as_ref()).map(|state| (state, crate::rust::has_default(state)));
     let held = state.is_some_and(|(_, held)| held);
     let written = |m: &Method| m.body.filter(|_| held);
     let stubs = if methods.iter().any(|m| written(m).is_some()) {

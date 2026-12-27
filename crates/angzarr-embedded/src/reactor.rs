@@ -31,11 +31,9 @@
 //!   declaration takes its type, as every event handler's do, its
 //!   trigger's own stream among them (decision 14.184).
 //!
-//! A reactor's private state is its own: one that declares a state for the
-//! runtime to keep is refused when it is registered, though the store has a place for one, apart from every
-//! stream's snapshot (`angzarr_ports::Write::reactor_state`). A restart, a rebuild of that state or another
-//! component's catch-up hands it nothing its position has passed, so only
-//! a new or redelivered trigger runs an effect.
+//! angzarr keeps no state for a reactor: what one has to remember, it reports
+//! as a fact. A restart or another component's catch-up hands it nothing its
+//! position has passed, so only a new or redelivered trigger runs an effect.
 //!
 //! What a generated reactor's author sees of this is [`ReactorContext`] and
 //! [`Verdict`]; its adapter reads them, the event and the refusal from the
@@ -187,7 +185,6 @@ impl cpb::ReactorService for Delivers {
         Box::pin(std::future::ready(Ok(cpb::VerdictResponse {
             verdict: cpb::ReactorVerdict::Deliver.into(),
             outputs: Vec::new(),
-            state: None,
         })))
     }
 }
@@ -199,9 +196,8 @@ impl Reacting {
     /// idempotent [`Delivers`].
     /// Refused for a descriptor that is not a reactor's
     /// ([`Misconfigured::DescriptorNoKind`]) or breaks the
-    /// coordinator's rules, for a registration that does not match the
-    /// declaration ([`Misconfigured::DescriptorNotItsComponent`]), and for a
-    /// declared state ([`Misconfigured::ReactorStateNotKept`]).
+    /// coordinator's rules, and for a registration that does not match the
+    /// declaration ([`Misconfigured::DescriptorNotItsComponent`]).
     pub(crate) fn new(
         descriptor: ComponentDescriptor,
         effects: Arc<dyn cpb::ReactorService>,
@@ -215,11 +211,6 @@ impl Reacting {
             return Err(Misconfigured::DescriptorNotItsComponent {
                 component: descriptor.name,
                 kind: ComponentKind::Reactor.as_str_name().to_string(),
-            });
-        }
-        if declared.state.is_some() {
-            return Err(Misconfigured::ReactorStateNotKept {
-                component: descriptor.name,
             });
         }
         let verdict: Arc<dyn cpb::ReactorService> = match idempotent {
@@ -281,7 +272,6 @@ impl Reacting {
         let trigger = cpb::ReactorTrigger {
             key: trigger_key(req.events.as_ref(), &self.name),
             trigger: req.events.clone(),
-            state: None,
         };
         let outputs = match self.judged(Cause::Trigger(trigger.clone())).await? {
             Some(outputs) => outputs,
@@ -304,7 +294,6 @@ impl Reacting {
         let refusal = cpb::ReactorRefusal {
             key: refusal_key(req, &self.name),
             refusal: Some(req.clone()),
-            state: None,
         };
         match self.judged(Cause::Refusal(refusal.clone())).await? {
             None => {
@@ -317,7 +306,6 @@ impl Reacting {
             Some(outputs) => Ok(cpb::HandleRefusalResponse {
                 compensation: skipped(outputs)
                     .map_err(|()| verdict_invalid(&self.name, cpb::ReactorVerdict::Skip))?,
-                state: None,
             }),
         }
     }

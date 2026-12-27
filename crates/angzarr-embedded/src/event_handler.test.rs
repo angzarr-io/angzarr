@@ -83,13 +83,7 @@ impl cpb::ProjectorService for View {
             .given
             .push(deadline.span().map(|span| TimeLimit::from(span).into()));
         let ran = self.0.ran(request.events.as_ref());
-        let answered = ran.map(|page| cpb::ProjectResponse {
-            state: Some(crate::pack(&ledger::Record {
-                source_sequence: page.plain_sequence(),
-                cents: 0,
-            })),
-            ..cpb::ProjectResponse::default()
-        });
+        let answered = ran.map(|_| cpb::ProjectResponse::default());
         let busy = self.0 .0.lock().unwrap().busy.clone();
         Box::pin(async move {
             if let Some(busy) = busy {

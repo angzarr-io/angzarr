@@ -214,21 +214,21 @@ fn a_router_runs_its_policy() {
 fn run(aggregate: &str) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
         events: trigger(aggregate).events,
-        state: None,
     }
 }
 
 #[test]
-fn a_router_answers_its_projectors_projection() {
+fn a_router_answers_what_its_projector_publishes() {
     let router = RouterBuilder::new()
         .projector(
             "p1",
-            ProjectorDispatch::new("p1", || ()).finish(|_, _| Ok(any_of_type("test.Projected"))),
+            ProjectorDispatch::new("p1", || ())
+                .finish(|_, _| Ok(vec![any_of_type("test.Projected")])),
         )
         .build()
         .expect("build");
-    let projection = now(router.dispatch_project(&run("order"))).expect("projection");
-    assert_eq!(projection.state, Some(any_of_type("test.Projected")));
+    let answer = now(router.dispatch_project(&run("order"))).expect("projected");
+    assert_eq!(answer.publish, [any_of_type("test.Projected")]);
 }
 
 // Dispatching a kind the router does not host is a misroute:
@@ -288,14 +288,13 @@ fn boxed_components_build_routers() {
     assert_eq!(emitted_label(&resp), "boxed");
 
     let projector: Box<dyn ProjectorService> =
-        Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(any_of_type("boxed"))));
+        Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(vec![any_of_type("boxed")])));
     let router = RouterBuilder::new()
         .projector("p", projector)
         .build()
         .expect("build");
-    let projection =
-        now(router.dispatch_project(&cpb::ProjectRequest::default())).expect("dispatch");
-    assert_eq!(projection.state, Some(any_of_type("boxed")));
+    let answer = now(router.dispatch_project(&cpb::ProjectRequest::default())).expect("dispatch");
+    assert_eq!(answer.publish, [any_of_type("boxed")]);
 }
 
 /// A hand-written aggregate.
@@ -378,9 +377,9 @@ fn a_held_component_answers_as_itself() {
     assert_eq!(recorded.expect("recorded").rules_version, "3");
 
     let projector: Box<dyn ProjectorService> =
-        Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(any_of_type("p"))));
+        Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(vec![any_of_type("p")])));
     let projected = now(projector.project(&run("order"), none));
-    assert_eq!(projected.expect("projected").state, Some(any_of_type("p")));
+    assert_eq!(projected.expect("projected").publish, [any_of_type("p")]);
 }
 
 // --- the registration descriptor (types.proto ComponentDescriptor) -----------
@@ -450,7 +449,6 @@ impl PolicyService for Relay {
                 .map(|payload| payload.type_url.clone())
                 .unwrap_or_default();
             Ok(cpb::HandleRefusalResponse {
-                state: None,
                 compensation: Some(any_of_type(&format!("relayed{refused}"))),
             })
         })
@@ -572,7 +570,6 @@ fn what_names_an_edition_is_refused_before_any_business_code() {
         };
         let run = cpb::ProjectRequest {
             events: handed.events.clone(),
-            ..Default::default()
         };
         let expected = CodedError::new(
             crate::error::Code::InvalidArgument,

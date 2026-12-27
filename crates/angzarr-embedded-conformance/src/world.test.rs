@@ -986,7 +986,6 @@ impl Coordinator {
                 input_aggregates,
                 sends,
                 idempotent: false,
-                state: None,
                 shared_facts: Vec::new(),
             }),
             false => component_descriptor::Kind::Policy(PolicyDescriptor {
@@ -1210,7 +1209,6 @@ impl Coordinator {
                 rules_version: "conformance".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: projected.aggregates.clone(),
-                    state: None,
                 })),
             };
             registry

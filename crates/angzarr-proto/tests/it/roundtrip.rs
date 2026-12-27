@@ -428,9 +428,6 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         }),
         component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["wallet".into()],
-            state: Some(StateDescriptor {
-                type_name: "wallet.v1.WalletRow".into(),
-            }),
         }),
     ];
     for (kind, tag) in kinds.into_iter().zip([ld(3), ld(4), ld(5)]) {

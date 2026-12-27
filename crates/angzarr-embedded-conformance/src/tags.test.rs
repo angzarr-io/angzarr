@@ -211,13 +211,6 @@ const PENDING_HOLDS: Tag = Tag {
     why: "not built: no letter while the handler's own process is away",
 };
 
-/// A projector's entry for a stream, kept by the platform: looked up, made
-/// again from the stream, and read through an alias.
-const PENDING_ENTRIES: Tag = Tag {
-    name: "pending_projector_entries",
-    why: "not built: the kernel keeps no projector's entry, so there is no lookup, no entry to make again and no alias",
-};
-
 /// A handler that handles one stream at a time.
 const UNBOUND_ONE_STREAM: Tag = Tag {
     name: "unbound_one_stream",
@@ -405,7 +398,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2123#15", PARKED),
     ("C-2123#16", PARKED),
     ("C-2123#17", PARKED),
-    ("C-1456", PENDING_ENTRIES),
     ("C-1170#3", UNBOUND_HANDLER_KIND),
     ("C-1170#4", UNBOUND_HANDLER_KIND),
     ("C-1170#5", UNBOUND_HANDLER_KIND),
@@ -451,7 +443,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
-    ("C-1466", PENDING_ENTRIES),
+    ("C-1466#2", PARKED),
     ("C-1053", PENDING_END),
     // policy_addressing.feature
     ("C-0656#3", UNBOUND_ROOT_FIELD),
@@ -461,45 +453,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1487#2", PENDING_END),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
-    ("C-1811", PENDING_ENTRIES),
     ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
     ("C-0841", NO_CLOUDEVENTS),
-    ("C-1701", PENDING_ENTRIES),
     ("C-2261", NO_CLOUDEVENTS),
-    ("C-1702", PENDING_ENTRIES),
-    ("C-1703", PENDING_ENTRIES),
-    ("C-1704", PENDING_ENTRIES),
-    ("C-1705", PENDING_ENTRIES),
-    ("C-2278", PENDING_ENTRIES),
-    ("C-2279", PENDING_ENTRIES),
     // reactor_delivery.feature
-    ("C-1291#5", PARKED),
-    ("C-1463", PARKED),
-    ("C-1410#1", PENDING_ENTRIES),
-    ("C-1410#2", PENDING_ENTRIES),
-    ("C-1410#3", PARKED),
-    ("C-1410#4", PARKED),
-    ("C-1410#5", PARKED),
-    ("C-1413#1", PENDING_ENTRIES),
-    ("C-1413#2", PARKED),
-    ("C-1413#3", PARKED),
-    ("C-1413#4", PARKED),
-    ("C-1413#5", PARKED),
-    ("C-1441", PARKED),
-    ("C-1462", PARKED),
-    ("C-1411#1", PENDING_ENTRIES),
-    ("C-1411#2", PARKED),
-    ("C-1411#3", PARKED),
-    ("C-1700", PENDING_ENTRIES),
-    ("C-2263", PENDING_ENTRIES),
-    ("C-1711", PENDING_ENTRIES),
-    ("C-1439#1", PENDING_ENTRIES),
-    ("C-1439#2", PENDING_ENTRIES),
-    ("C-1439#3", PARKED),
-    ("C-1439#4", PARKED),
-    ("C-1439#5", PARKED),
-    ("C-1439#6", PARKED),
     // readiness.feature
     ("C-1184", PARKED),
     ("C-1523", PENDING_HOLDS),
@@ -523,16 +481,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1800#2", UNBOUND_POWER_LOSS),
     ("C-1800#3", UNBOUND_POWER_LOSS),
     ("C-1801#2", PENDING_END),
-    ("C-1802#3", PARKED),
-    ("C-1803#2", PENDING_ENTRIES),
     ("C-1803#3", CONTRADICTED),
-    ("C-1803#4", PENDING_ENTRIES),
-    ("C-1803#5", PARKED),
     ("C-1520", PENDING_REMOTE_FEED),
     ("C-0569#2", PENDING_OLDER_SNAPSHOT),
     // store_transfer.feature
-    ("C-1210#3", PENDING_ENTRIES),
-    ("C-1210#7", PENDING_ENTRIES),
     ("C-1814", UNBOUND_EXPORT_MOMENT),
     ("C-2267", PENDING_EXPORT_SAYS),
     // subscriptions.feature
@@ -555,7 +507,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1534#3", PENDING_SYNC_HANDLERS),
     ("C-1534#4", PENDING_SYNC_HANDLERS),
     ("C-1534#5", PENDING_SYNC_HANDLERS),
-    ("C-1534#6", PENDING_ENTRIES),
     ("C-1535", PENDING_SYNC_HANDLERS),
     ("C-0677", PENDING_SYNC_HANDLERS),
     ("C-1458#2", PARKED),
@@ -568,7 +519,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0404", NO_QUERY_SNAPSHOT),
     ("C-0405", NO_QUERY_SNAPSHOT),
     // upcasting.feature
-    ("C-0586#3", PENDING_ENTRIES),
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),
     ("C-0586#6", PARKED),

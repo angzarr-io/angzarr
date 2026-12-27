@@ -354,7 +354,7 @@ fn nested_field(w: &mut Generator, message: String, field: String, nested: Strin
 
 /// The rows of C-2286: a declaration by its marker's full name, with a part
 /// it cannot have, or one that names what it does not take.
-#[given(regex = r#"^a (policy|reactor) "([^"]+)" that has a Keeps$"#)]
+#[given(regex = r#"^a (policy|projector|reactor) "([^"]+)" that has a Keeps$"#)]
 fn keeping(w: &mut Generator, kind: String, name: String) {
     w.declare(&name, &name, &kind.to_uppercase()).keeps = vec!["order.OrderRow".to_string()];
 }
@@ -376,10 +376,10 @@ fn taking_anothers(w: &mut Generator, marker: String, command: String, first: St
     }
 }
 
-#[given(regex = r#"^a projector "([^"]+)" whose Keeps names "([^"]+)", and "([^"]+)" besides$"#)]
+#[given(regex = r#"^an aggregate "([^"]+)" whose Keeps names "([^"]+)", and "([^"]+)" besides$"#)]
 fn keeping_two(w: &mut Generator, marker: String, first: String, second: String) {
-    let component = w.declare(&marker, &marker, "PROJECTOR");
-    component.follows = vec!["order.OrderPlaced".to_string()];
+    let component = w.declare(&marker, &marker, "AGGREGATE");
+    component.aggregate = Some(package_of(&marker).to_string());
     component.keeps = vec![first, second];
 }
 

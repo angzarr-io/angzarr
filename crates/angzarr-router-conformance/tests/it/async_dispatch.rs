@@ -131,11 +131,10 @@ fn recorded_with(label: &str) -> cpb::RecordResponse {
 
 fn projected(label: &str) -> cpb::ProjectResponse {
     cpb::ProjectResponse {
-        state: Some(angzarr_router::angzarr_proto::Any {
+        publish: vec![angzarr_router::angzarr_proto::Any {
             type_url: angzarr_router::type_url(label),
             value: Default::default(),
-        }),
-        publish: Vec::new(),
+        }],
     }
 }
 
@@ -238,7 +237,6 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
     assert!(poll!(translated.as_mut()).is_pending());
     let fact = cpb::HandleRefusalResponse {
         compensation: Some(stock_unreserved()),
-        state: None,
     };
     translation.send(fact.clone()).unwrap();
     assert_eq!(poll!(translated.as_mut()), Poll::Ready(Ok(fact)));

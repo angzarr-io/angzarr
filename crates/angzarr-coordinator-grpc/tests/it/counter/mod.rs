@@ -137,19 +137,13 @@ fn internal(e: StoreError) -> CodedError {
     )
 }
 
-/// One result per named projector, its entry the projector's name (so a test
-/// sees the names reached the endpoint, in order).
+/// One result per named projector (so a test sees that the names reached the
+/// endpoint, in order).
 fn projected(answered: Answered, projectors: Vec<String>) -> Synced {
     let results = projectors
         .into_iter()
         .map(|handler| HandlerResult {
-            outcome: Some(Outcome::Answered(HandlerAnswer {
-                state: Some(Any {
-                    type_url: PROJECTED.to_string(),
-                    value: handler.clone().into_bytes().into(),
-                }),
-                ..HandlerAnswer::default()
-            })),
+            outcome: Some(Outcome::Answered(HandlerAnswer::default())),
             handler,
         })
         .collect();
@@ -262,9 +256,6 @@ impl Commands for Counter {
         })
     }
 }
-
-/// The type of the counter's projections.
-pub const PROJECTED: &str = "type.invalid/counter.v1.Projected";
 
 /// What the gate saw, and decided.
 #[derive(Default)]

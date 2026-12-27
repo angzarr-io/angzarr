@@ -137,6 +137,59 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-1466
+    given(
+        r#"^a projector "(\w+)", running <handler runs>, whose coordinator holds a dead letter for order "([\w-]+)" and one for order "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                w.holds_for("handler runs", "beside the store");
+                let orders = [c.text(2), c.text(1)].map(|name| holds(w, name, 1));
+                projects(w, c.text(0), &orders[0], 0);
+                w.projectors
+                    .get_mut(c.text(0))
+                    .expect("just added")
+                    .fails_at = Some(0);
+                w.hears_of(&orders).await;
+                w.dlq.before = w.letters();
+                assert_eq!(w.dlq.before.len(), 2);
+                let books = &w.projectors[c.text(0)].books;
+                books.lock().unwrap().clear();
+            })
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" is deleted and nothing further arrives$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(0));
+                crate::tests::deletes::deletes(w, &order).await;
+            })
+        },
+    ),
+    then(
+        r#"^the dead letter for order "([\w-]+)" is gone, and the one for order "([\w-]+)" is as it was$"#,
+        |w, c| {
+            let [gone, stays] = [c.text(0), c.text(1)].map(|name| w.cover("order", name));
+            assert!(w.dlq.before.iter().any(|letter| letter.stream == gone));
+            w.dlq.before.retain(|letter| letter.stream == stays);
+            assert_eq!(w.letters(), w.dlq.before);
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed the delete only once it is resumed and an operator asks for it to be caught up$"#,
+        |w, c| {
+            Box::pin(async move {
+                w.projectors.get_mut(c.text(0)).expect("it runs").fails_at = None;
+                w.hears_of(&[w.order()]).await;
+                assert_eq!(events(w, c.text(0)), [], "suspended");
+                resumes(w, c.text(0)).await;
+                catches_up_behind(w, c.text(0)).await;
+                let told = [("StreamDeleted".to_string(), 1)];
+                assert_eq!(events(w, c.text(0)), told);
+            })
+        },
+    ),
     // C-0772
     given(
         r#"^a projector "(\w+)" of aggregate "order", its position kept in the order's store, that has processed order "([\w-]+)" to sequence (\d+) and is (not running|suspended by angzarr|cut off from it, its business process away)$"#,

@@ -35,10 +35,8 @@ pub(super) const COMMUTES_WITH: &str = "CommutesWith";
 fn words_of(kind: ComponentKind) -> &'static [&'static str] {
     match kind {
         ComponentKind::Aggregate => &[TAKES, KEEPS],
-        ComponentKind::Policy => &[FOLLOWS, SENDS],
-        ComponentKind::Projector => &[FOLLOWS, KEEPS],
-        // Its kept state is not built (ruling 477).
-        ComponentKind::Reactor => &[FOLLOWS, SENDS],
+        ComponentKind::Policy | ComponentKind::Reactor => &[FOLLOWS, SENDS],
+        ComponentKind::Projector => &[FOLLOWS],
     }
 }
 

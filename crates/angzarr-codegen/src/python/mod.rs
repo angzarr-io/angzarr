@@ -588,7 +588,7 @@ fn alias(message: &MessageDescriptor) -> String {
 /// The messages the plain types start from: an aggregate's state, inputs,
 /// what they emit and refuse, and its events; a policy's events; an event
 /// handler's commands and facts it sends and the refusals its callback is
-/// handed; a projector's projection, if its proto keeps one, and its events.
+/// handed; a projector's events.
 fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
     let component = &unit.component;
     let mut roots: Vec<MessageDescriptor> = component.state.iter().cloned().collect();

@@ -122,14 +122,6 @@ impl View {
     }
 }
 
-/// What a [`View`] answers for a book of `count` events.
-fn counted(name: &str, count: usize) -> crate::Any {
-    crate::Any {
-        type_url: format!("type.googleapis.com/test.{name}.Count"),
-        value: vec![count as u8].into(),
-    }
-}
-
 impl angzarr_router::cpb::ProjectorService for View {
     fn project<'a>(
         &'a self,
@@ -146,12 +138,8 @@ impl angzarr_router::cpb::ProjectorService for View {
             }
             let pages = request.events.iter().flat_map(|book| &book.pages);
             let sequences: Vec<u64> = pages.map(|page| page.plain_sequence()).collect();
-            let count = sequences.len();
             self.seen.lock().unwrap().extend(sequences);
-            Ok(cpb::ProjectResponse {
-                state: Some(counted(self.name, count)),
-                ..cpb::ProjectResponse::default()
-            })
+            Ok(cpb::ProjectResponse::default())
         })
     }
 }
@@ -162,13 +150,9 @@ impl crate::toys::Named for View {
     }
 }
 
-/// The result of the projector `name` handed the account's deposit alone.
+/// The result of the projector `name`, done with the account's deposit.
 fn deposit_projection(name: &str) -> HandlerResult {
-    let answer = HandlerAnswer {
-        state: Some(counted(name, 1)),
-        ..HandlerAnswer::default()
-    };
-    result(name, Outcome::Answered(answer))
+    result(name, Outcome::Answered(HandlerAnswer::default()))
 }
 
 /// The projector `name`'s result `outcome`.
@@ -910,11 +894,7 @@ fn an_answer_that_came_before_the_wait_is_the_calls() {
     ] {
         let wait = crate::Inert;
         let listening = listening(&["view"]);
-        let answered = Answered::Projected(cpb::ProjectResponse {
-            state: Some(counted("view", 1)),
-            ..cpb::ProjectResponse::default()
-        });
-        listening.hear(handler, stream, page, &answered);
+        listening.hear(handler, stream, page, &Answered::Projected);
         let mut waited = Waited::new(listening, None, &wait);
         let runs: Arc<dyn Runs> = Arc::new(Past::new(9));
         let here = || async { Ok(false) };

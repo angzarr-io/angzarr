@@ -385,10 +385,7 @@ impl Rule {
         }
         let compensation = (self.refused)(refused);
         Fails::next(&self.fails_told)?;
-        Ok(cpb::HandleRefusalResponse {
-            compensation,
-            state: None,
-        })
+        Ok(cpb::HandleRefusalResponse { compensation })
     }
 
     pub(super) fn refused(
@@ -443,8 +440,7 @@ impl cpb::ReactorService for Rule {
         Box::pin(async move {
             let outputs = self.reacts_to(req.trigger.as_ref())?;
             self.worked().await;
-            let state = None;
-            Ok(cpb::ReactorResponse { outputs, state })
+            Ok(cpb::ReactorResponse { outputs })
         })
     }
 

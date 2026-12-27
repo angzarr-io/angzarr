@@ -340,7 +340,6 @@ pub(crate) fn reactor(
             let sequence = ctx.trigger().sequence.unwrap_or_default();
             ::core::result::Result::Ok(#root::angzarr_router::cpb::ReactorResponse {
                 outputs: #root::angzarr_router::caused_by(outputs, sequence),
-                state: ::core::option::Option::None,
             })
         },
     );
@@ -353,7 +352,6 @@ pub(crate) fn reactor(
                 let compensation = answer.map_err(#m::Bug::from).map_err(failed)?;
                 ::core::result::Result::Ok(#root::angzarr_router::cpb::HandleRefusalResponse {
                     compensation,
-                    state: ::core::option::Option::None,
                 })
             },
         )
@@ -413,7 +411,6 @@ fn verdict(refused: bool) -> TokenStream {
             ::core::result::Result::Ok(#cpb::VerdictResponse {
                 verdict: verdict.into(),
                 outputs: skip.unwrap_or_default(),
-                state: ::core::option::Option::None,
             })
         },
     )

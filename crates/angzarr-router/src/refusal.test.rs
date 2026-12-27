@@ -125,7 +125,6 @@ fn handle_refusal_answers_the_callbacks_compensation() {
     assert_eq!(
         answer,
         cpb::HandleRefusalResponse {
-            state: None,
             compensation: Some(any_of(&FundsUnavailable { available: 100 })),
         }
     );
@@ -238,7 +237,6 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
     assert_eq!(
         policy.handle_refusal(&crate::pb::RefusedCommand::default()),
         Ok(cpb::HandleRefusalResponse {
-            state: None,
             compensation: Some(Any::default()),
         }),
         "an empty fact is answered like any other (policies.md \u{a7}6)"

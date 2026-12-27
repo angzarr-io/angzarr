@@ -201,9 +201,14 @@ async fn a_blocked_handler_delays_no_other_component_and_no_caller() {
     drop(gate);
 }
 
+/// A projector's result, once it is done.
+fn done() -> handler_result::Outcome {
+    handler_result::Outcome::Answered(crate::v1::HandlerAnswer::default())
+}
+
 /// Why: a page that shows what the caller just wrote needs the read model to
-/// have it. The caller is given what the projector made of its event, and the
-/// commit's own notice does not have it applied again.
+/// have it. The caller is answered once the projector is done with its event,
+/// and the commit's own notice does not have it applied again.
 #[tokio::test(start_paused = true)]
 async fn a_sync_call_is_answered_by_the_projector_it_names_which_sees_each_event_once() {
     let view = Scripted::default();
@@ -214,14 +219,8 @@ async fn a_sync_call_is_answered_by_the_projector_it_names_which_sees_each_event
         let [result] = &handled.results[..] else {
             panic!("one for each name");
         };
-        let Some(handler_result::Outcome::Answered(answer)) = &result.outcome else {
-            panic!("what it made of the event: {result:?}");
-        };
-        let made = crate::toys::ledger::Record {
-            source_sequence: u64::try_from(n).unwrap() - 1,
-            cents: 0,
-        };
-        assert_eq!(answer.state, Some(crate::pack(&made)));
+        assert_eq!(result.outcome, Some(done()));
+        assert_eq!(view.handed().len(), n as usize, "it was handed the event");
     }
     handlers.quiet().await;
     assert_eq!(view.handed(), [0, 1, 2]);
@@ -385,7 +384,7 @@ async fn position(store: &MemoryStore, handler: &str, stream: &Cover) -> u64 {
 /// Why (C-1531): the commit's own notice is on its way as the call goes on to its
 /// wait, so the projector is often done with the event first. Here it always is:
 /// the event is published between the two, by a broker that waits for it. The
-/// caller is still told what the projector made of it.
+/// caller is still told that it is done, not that it was handled before.
 #[tokio::test(start_paused = true)]
 async fn a_sync_call_has_the_result_of_a_projector_that_was_faster_than_the_call() {
     let view = Scripted::default();
@@ -399,14 +398,7 @@ async fn a_sync_call_has_the_result_of_a_projector_that_was_faster_than_the_call
     };
     let _handlers = world.running().await;
     let answered = world.commit_sync(1).await.expect("accepted");
-    let Some(handler_result::Outcome::Answered(answer)) = &answered.results[0].outcome else {
-        panic!("what it made of the event: {:?}", answered.results);
-    };
-    let made = crate::toys::ledger::Record {
-        source_sequence: 0,
-        cents: 0,
-    };
-    assert_eq!(answer.state, Some(crate::pack(&made)));
+    assert_eq!(answered.results[0].outcome, Some(done()));
     assert_eq!(view.handed(), [0], "once");
 }
 

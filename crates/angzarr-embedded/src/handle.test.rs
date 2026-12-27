@@ -2278,7 +2278,6 @@ impl crate::angzarr_router::cpb::PolicyService for Unchecked {
     ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
         Box::pin(async move {
             Ok(cpb::HandleRefusalResponse {
-                state: None,
                 compensation: (self.translated)(request)?,
             })
         })

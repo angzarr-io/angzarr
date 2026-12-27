@@ -429,7 +429,6 @@ fn projector_descriptor(name: &str) -> ComponentDescriptor {
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec![Tallies::NAME.to_string()],
-            state: None,
         })),
     }
 }
