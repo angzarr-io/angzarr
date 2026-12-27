@@ -78,6 +78,7 @@ fn a_failure_is_classed_by_the_servers_sqlstate() {
         ("55P03", Class::Transient),
         ("57014", Class::Transient),
         ("25P03", Class::Transient),
+        ("25P04", Class::Transient),
         ("53300", Class::Transient),
         ("42501", Class::Unwritable),
         ("3F000", Class::Unwritable),

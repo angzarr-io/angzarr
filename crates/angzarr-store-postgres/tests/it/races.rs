@@ -452,3 +452,49 @@ async fn a_write_of_very_many_events_lands_whole() {
     let pages: Vec<_> = (0..7_000).map(|sequence| page(sequence, 1)).collect();
     assert_eq!(append(&store, stream(1), 0, &pages).await, Ok(7_000));
 }
+
+/// Something that takes none of the store's locks, a script of an operator's,
+/// appends between a write's reading the stream's length and its insert: the
+/// table refuses the insert, and the write is tried again, which then says how
+/// long the stream is. Refused for good, it would be given up for a race.
+#[tokio::test]
+async fn a_write_overtaken_by_a_writer_without_locks_is_tried_again() {
+    let mut held = Held::new().await;
+    let store = Arc::new(held.database.open().await);
+    let s = stream(1);
+    append(&*store, s, 0, &[page(0, 1)]).await.expect("lands");
+    let whole = [page(0, 1), page(1, 1)];
+    append(&*store, stream(2), 0, &whole).await.expect("lands");
+    held.database
+        .run(
+            "CREATE TRIGGER held_inserts BEFORE INSERT ON events \
+             FOR EACH STATEMENT EXECUTE FUNCTION hold()",
+        )
+        .await;
+    held.hold().await;
+    let writer = Arc::clone(&store);
+    let write = tokio::spawn(async move { append(&*writer, s, 1, &[page(1, 2)]).await });
+    held.waiting(1).await;
+    // The other stream's second event, as this one's. The holder's own insert does
+    // not wait for the lock that it holds.
+    sqlx::raw_sql(
+        "INSERT INTO events (domain, edition, root, sequence, page, wire, payload_format) \
+         SELECT domain, edition, (SELECT root FROM events GROUP BY root HAVING count(*) = 1), \
+         1, page, wire, payload_format FROM events WHERE sequence = 1",
+    )
+    .execute(&mut held.holder)
+    .await
+    .expect("lands");
+    held.let_go().await;
+    let overtaken = write.await.expect("ends");
+    let passes = matches!(
+        &overtaken,
+        Err(StoreError::Unavailable {
+            class: Unavailability::Transient,
+            ..
+        })
+    );
+    assert!(passes, "{overtaken:?}");
+    let again = append(&*store, s, 1, &[page(1, 2)]).await;
+    assert_eq!(again, Err(StoreError::conflict(s, 1, 2)));
+}
