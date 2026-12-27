@@ -50,6 +50,9 @@ git commit -qam two
 expect "a commit past the release" "$dev"
 
 just dev-image::check > /dev/null || fail "the pins of this tree disagree"
+# In a hook of a worktree git's variables are set, and git then takes the
+# folder a recipe starts in for the top of the tree.
+GIT_DIR=$tmp/.git just dev-image::check > /dev/null || fail "the check does not find the tree in a git hook"
 sed -i.bak 's/^ARG WASM_BINDGEN_VERSION=.*/ARG WASM_BINDGEN_VERSION=0.0.1/' .devcontainer/Containerfile
 if just dev-image::check > /dev/null 2>&1; then fail "a wasm-bindgen other than the lock's passed"; fi
 

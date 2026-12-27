@@ -4,7 +4,7 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-TOP := `git rev-parse --show-toplevel`
+TOP := justfile_directory()
 IMAGE := "ghcr.io/angzarr-io/angzarr-dev"
 engine := env("CONTAINER_ENGINE", "podman")
 
