@@ -181,8 +181,7 @@ fn a_restart_passes_unnoticed_where_the_tries_outlast_it() {
 
 /// WHY: a restart can take longer than any number of tries. The dead letters that it
 /// left are put back by their age, so none is left for a person then either
-/// (ruling 583). Here each is of its order's last event: what waited behind it would
-/// come with the order's next (docs/intent/bus/bus-design.md, *Putting back*).
+/// (ruling 583). Here each is of its order's last event.
 #[test]
 fn what_a_longer_absence_left_is_put_back_by_its_age() {
     let mut programs = Programs::new(true);
@@ -201,8 +200,7 @@ fn what_a_longer_absence_left_is_put_back_by_its_age() {
 /// WHY: every order that recorded again while the target was away has events behind
 /// the one that the dead letter is of. Nothing is left for a person only if they are
 /// handled too, and not when that order next records something, which may be never
-/// (ruling 583; docs/intent/bus/bus-design.md, *A target that restarts*: the age
-/// serves "for whatever lasts longer").
+/// (ruling 587; docs/intent/bus/bus-design.md, *A target that restarts*).
 #[test]
 fn what_waited_behind_a_dead_letter_is_handled_after_it_is_put_back() {
     let mut programs = Programs::new(true);

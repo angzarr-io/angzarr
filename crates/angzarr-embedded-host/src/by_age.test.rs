@@ -195,6 +195,26 @@ async fn a_dead_letter_is_put_back_when_it_is_old_enough_and_nothing_is_looked_f
     app.shutdown(Duration::ZERO).await;
 }
 
+/// Why (BUS-STUCK-005, ruling 587): the age is for a stream that nobody looks after. Its
+/// dead letter gone, what was recorded behind it would wait for an event that may never
+/// come, and nothing would show it.
+#[tokio::test]
+async fn what_waits_behind_a_dead_letter_put_back_by_age_follows_it() {
+    let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
+    let app = running(&store, &view, &clock).await;
+    view.fails([1], Failing::Passing);
+    for nth in [1, 2, 3] {
+        app.handle(seat(1, nth)).await.expect("recorded");
+        settled().await;
+    }
+    assert_eq!(view.handed(), [1, 1, 1], "the first, for each");
+    view.copes();
+    passes(&clock, HOUR).await;
+    assert_eq!((view.handed(), letters(&store).await), (vec![1; 3], vec![]));
+    assert_eq!(next_wake(&clock), None);
+    app.shutdown(Duration::ZERO).await;
+}
+
 /// Why (ruling 530): off, an application pays nothing: no task beside its store and
 /// no read of its dead letters. On, it is one task for each open store.
 #[tokio::test]

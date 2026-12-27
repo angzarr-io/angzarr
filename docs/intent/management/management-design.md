@@ -51,11 +51,11 @@ since it holds only components that made themselves known.
 | **Shred** *(planned)* | a subject | that its key is destroyed, or that it had none `[proposed]`; or that the shred is recorded and not yet done | Sealing |
 
 **Replay** puts dead letters back on the bus. What it does, and when a dead letter leaves the DLQ, is on the Bus page (*The DLQ*). The operator waits
-for the outcome, so nothing is left half done after a crash.
+for the outcome of each dead letter's event. What waits behind it in its stream then follows without him.
 
 **Many streams.** A replay of all, or a backfill of all, takes its ordinary place among other work, so that a repair does not hold up today's work.
 Each stream is reported as it ends, and one that fails does not stop the others. angzarr sets no time limit. If the operator ends the call, or his connection breaks, what has not begun is not done;
-it is safe to ask again.
+it is safe to ask again. Only what waits behind a dead letter that was handled goes on all the same.
 
 **Backfill** gives a handler all that it is behind on, for one stream or for each. That includes streams that it never began,
 and those that ended or were deleted while it was away: a delete is found by the mark that it left. A handler that sends or acts does so for

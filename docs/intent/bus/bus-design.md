@@ -106,7 +106,7 @@ behind until an operator acts, or its dead letter is put back by age. An event t
 letter, and alerts again.
 
 **One mechanism.** An operator has the same two ways to move things on:
-- A **replay** puts a dead letter back on the bus, where its event takes the ordinary way (*The DLQ*).
+- A **replay** puts a dead letter back on the bus, where its event takes the ordinary way. Once that is handled, what waits behind it follows (*The DLQ*).
 - A **backfill** does the same for a stream that is behind, with or without a dead letter, or for all of them.
 
 An operator who asks for one stream waits like any caller. Many streams take their ordinary place behind other work,
@@ -146,7 +146,7 @@ few tries. So it is when a target cannot fetch the message's sensitive values.
 **A target that restarts** is away for seconds, longer than the few tries take. Where components send to another program, the
 platform sets two things: more tries with growing pauses, so that a restart passes unnoticed, and an age at which the dead
 letters of passing failures are put back, for whatever lasts longer (*Put back by age*). The events behind such a dead
-letter still wait for the stream's next event, or a backfill (*Putting back*). The cost: a stream, and a caller, waits
+letter follow it (*Putting back*). The cost: a stream, and a caller, waits
 longer at any failure that can pass, not only at a restart.
 
 **A crash** is logic that ended without an answer, or an exception that nobody caught. If the coordinator lives on, that
@@ -195,13 +195,20 @@ waits, but nothing shows that any more until the stream's next event has the fai
 **Listing.** The list comes in pages: all dead letters, or those of one handler or one stream. Sensitive values are shown closed.
 
 **Putting back** (a replay). An operator names one dead letter, all of one handler, or all of one stream. The bus gives the
-handler that event once more. The stream's later events come when the bus delivers them: right after it, if they are still queued
-behind it; otherwise with the stream's next event, or by a backfill. So a quiet stream can stay behind after a replay. For each one the
+handler that event once more. For each one the
 operator is told that it was handled, that it failed again and why, or that the handler is suspended there and nothing
 was tried. Those of one stream, here and in the list, are the dead letters of its events.
 
+**What waits behind it** follows once the dead letter's event is handled, in order, up to the stream's end. What held the stream for this handler was only its
+position, and that has moved on. If event 5 is the dead letter, and 6 and 7 were recorded after it, a replay has 5, 6 and 7 handled, with no
+further event of the stream. The operator hears of 5 as soon as that is handled. The rest is the bus's ordinary work and no part
+of his call: it holds up neither his answer nor the next dead letter, and goes on if he leaves. If 6 then
+fails, it is a dead letter of its own, and 5 still counts as handled. If event 8 came before the replay, it had 5, 6 and
+7 given ahead of it, the dead letter left with that, and a replay finds nothing to put back. A stop or a crash cuts this
+work off like any other (*Stops and crashes*).
+
 **Put back by age** (BUS-STUCK-005). A platform may set an age; none is set at first. The dead letter of a transient whose
-last failure is that old is then put back by itself, again and again until it is handled. That of a permanent
+last failure is that old is then put back by itself, again and again until it is handled, and what waits behind it follows. That of a permanent
 failure never is. The bus knows when the oldest is due and waits for that, on the platform's clock; it looks at no fixed
 pace. What came due while the application was down is put back as its store opens. Several that are due together come one after the
 other.
@@ -299,6 +306,7 @@ message to another target is new, and both stand. What makes a message the same 
 | The rejected event itself goes on the DLQ, though the store still has it | Only its name | Who watches sees the event and the cause in one place, as in a broker's own queue. The cost: it exists twice, and a copy that went to a broker or a monitoring tool stays there after a delete. |
 | A dead letter leaves by itself once it is handled | A flag "processed", which an operator clears; a call to discard one; choosing by error code | Nobody has to tidy it. Discarding would not let the stream go on, since the event is still in the store. The cost: a repaired failure is only in the log. |
 | The bus manages its DLQ, and a broker its own | A management service for dead letters, over every bus | A broker's tools do it already. The cost: an operator works with other tools behind a broker than on angzarr's own bus. |
+| A handled replay has the stream go on by itself, and the operator is answered before that | Give the one event alone, and the later ones with the stream's next event; or answer once the whole stream is through | A quiet stream would stay behind, with no dead letter left to show it. A long stream would hold up the answer and the next dead letter. The cost: who wants to know that the whole stream is through asks for a backfill of it, or looks for a new dead letter. |
 | Dead letters of transients may be put back by age | Never; always | A quiet stream mends without an operator. After a long outage many come back together, and what fails for ever is tried for ever. |
 | A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until someone starts it again: an operator, as in [Marten](../../prior-art.md#marten), or the application, as in [Axon](../../prior-art.md#axon) | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
 | 128 streams stopped by permanent failures or crashes take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot put an event of every stream on the DLQ, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a failure that the logic calls a transient never counts, nor does a hang, so a handler that always hangs is never suspended. [Axon](../../prior-art.md#axon) and [Marten](../../prior-art.md#marten) draw the line elsewhere: in Axon a full queue, of 1,024 unless changed, makes one segment wait and try again by itself; Marten stops at 1,000 in the store, or at more than half of one batch and at least 20. |

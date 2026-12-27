@@ -35,6 +35,8 @@ pub(crate) struct Dlq {
     numbers: BTreeMap<i64, i64>,
     /// The store that keeps the letters cannot be reached.
     away: bool,
+    /// The order that a scenario's dead letter is of, where it says "that order".
+    of: Option<Cover>,
     /// The letters as the operator put one back.
     pub(crate) before: Vec<Letter>,
     /// The letters once that act had ended.
@@ -337,6 +339,39 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(
+        r#"^the projector "(\w+)" failed on the OrderPlaced event of order "([\w-]+)", which left dead letter (\d+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                fails_on(w, (c.text(0), c.text(1)), "LEDGER_MISMATCH").await;
+                let cover = w.cover("order", c.text(1));
+                numbered(w, c.arg(2), (c.text(0), &cover));
+                w.dlq.of = Some(cover);
+            })
+        },
+    ),
+    given(
+        r"^that order recorded (\w+) and then (\w+) after it$",
+        |w, c| {
+            Box::pin(async move {
+                let order = w.dlq.of.clone().expect("the order");
+                for event in [c.text(0), c.text(1)] {
+                    w.record(&order, event, None).await;
+                }
+            })
+        },
+    ),
+    given(
+        r#"^"(\w+)" can handle OrderPlaced now, but fails for good on (\w+)$"#,
+        |w, c| {
+            let order = w.dlq.of.clone().expect("the order");
+            let projector = inline_named(w, c.text(0)).expect("the projector");
+            projector.sticks_on(&order, None);
+            *projector.fails_on.lock().unwrap() = Some((order, c.arg(1)));
+            forgets_what_was_handed(w);
+            done()
+        },
+    ),
     given(r"^there never was a dead letter (\d+)$", |w, c| {
         assert!(w.letters().iter().all(|one| id_of(one) != c.arg::<i64>(0)));
         forgets_what_was_handed(w);
@@ -538,21 +573,36 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^each handler whose event was handled is given OrderConfirmed of that order once that order has its next event$",
+        r"^each handler whose event was handled is then given OrderConfirmed of that order, once, though that order records nothing more$",
         |w, _| {
-            Box::pin(async move {
-                let handled: Vec<Letter> = left(w);
-                let order = handled.first().expect("one at least").stream.clone();
-                assert!(handled.iter().all(|one| one.stream == order));
-                let given = |w: &Coordinator, events: &[&str]| {
-                    for one in &handled {
-                        assert_eq!(handed(w, &one.handler, &order), events, "{}", one.handler);
-                    }
-                };
-                given(w, &["OrderPlaced"]);
-                w.record(&order, "OrderShipped", None).await;
-                given(w, &["OrderPlaced", "OrderConfirmed", "OrderShipped"]);
-            })
+            let handled = left(w);
+            assert!(!handled.is_empty(), "one at least");
+            for one in handled {
+                let given = handed(w, &one.handler, &one.stream);
+                let both = ["OrderPlaced", "OrderConfirmed"];
+                assert_eq!(given, both, "{}", one.handler);
+            }
+            done()
+        },
+    ),
+    then(r"^the operator is told that (\d+) was handled$", |w, c| {
+        was_handled(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^one new dead letter of "(\w+)" holds the (\w+) event of that order, and (\w+) is not given to it$"#,
+        |w, c| {
+            let order = w.dlq.of.clone().expect("the order");
+            let of_it = w.letters().into_iter().filter(|one| one.stream == order);
+            let of_it: Vec<Letter> = of_it.collect();
+            let [one] = &of_it[..] else {
+                panic!("one: {of_it:?}");
+            };
+            assert_eq!((&*one.handler, one.event.plain_sequence()), (c.text(0), 1));
+            assert!(w.dlq.before.iter().all(|before| before.id != one.id), "new");
+            let given = handed(w, c.text(0), &order);
+            assert_eq!(given, ["OrderPlaced", c.text(1)], "and not {}", c.text(2));
+            done()
         },
     ),
     then(
