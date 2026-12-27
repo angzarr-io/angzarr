@@ -23,12 +23,15 @@
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
 //! event is saved. So while an instance has a stream its messages wait, and how the
 //! turn ended says which are done; a turn that handled nothing sends all of them
-//! back ([`Roots::end`]).
+//! back ([`Roots::end`]). After one that gave an event up it remembers when the next
+//! try is due, so that the messages which come back sooner cause none
+//! ([`Roots::pause`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use angzarr_ports::{tombstone, Touched};
 use angzarr_proto::v1::EventPage;
@@ -41,6 +44,15 @@ use crate::component::Cancellation;
 /// together. An event that comes past it is dropped, and read from the store in
 /// its turn.
 const KEPT: usize = 1 << 20;
+
+/// A stream that stopped, a broker keeping its events: what has waited so far causes
+/// no try before the next is due. Lost with the process, it costs one try.
+struct Pause {
+    /// The head that the turn which stopped let go up to: an event past it is new.
+    head: u64,
+    /// When the next try is due, by [`Time::steady`](angzarr_ports::Time::steady).
+    due: Duration,
+}
 
 /// One stream.
 struct Root<T> {
@@ -75,6 +87,8 @@ pub(super) struct Roots<T> {
     /// come (there was no room for them, or they may not be stored), from its first
     /// event on.
     unseen: HashMap<StreamKey, Range<u64>>,
+    /// Each stream that stopped, until its next turn or its try is due.
+    pauses: HashMap<StreamKey, Pause>,
     /// A broker brings the events ([`Roots::came`]).
     brokered: bool,
 }
@@ -86,6 +100,7 @@ impl<T> Roots<T> {
             kept: 0,
             handed: HashMap::new(),
             unseen: HashMap::new(),
+            pauses: HashMap::new(),
             brokered: false,
         }
     }
@@ -185,15 +200,18 @@ impl<T> Roots<T> {
 
     /// The handler is about to be handed `events` of `stream`: whether it may have been
     /// handed the first of them before. Of a broker's event that is always so: another
-    /// copy may have had it. What this hub handed is remembered for as long as it is
-    /// not past them, though nothing else is kept of the stream: they may come
-    /// again from anywhere. So it is one number for each stream that holds it
-    /// up, a dead letter's among them.
+    /// copy may have had it, and nothing is remembered. What a hub with no broker handed
+    /// is remembered for as long as it is not past them, though nothing else is kept of
+    /// the stream: they may come again from anywhere. So it is one number for each
+    /// stream that holds it up, a dead letter's among them.
     pub(super) fn handing(&mut self, stream: &StreamKey, events: Range<u64>) -> bool {
+        if self.brokered {
+            return true;
+        }
         let handed = self.handed.entry(stream.clone()).or_default();
         let before = events.start < *handed;
         *handed = events.end.max(*handed);
-        before || self.brokered
+        before
     }
 
     /// The handler stands at `position` of `stream`: nothing that it was handed
@@ -242,6 +260,20 @@ impl<T> Roots<T> {
         self.root(stream).tickets.insert(head, ticket);
     }
 
+    /// How long a broker's message of `stream`, which has events up to `head`, is to
+    /// wait yet at `now`, if no turn is to be made for it: the stream stopped, and this
+    /// is nothing new ([`Pause`]).
+    pub(super) fn pause(
+        &mut self,
+        stream: &StreamKey,
+        head: u64,
+        now: Duration,
+    ) -> Option<Duration> {
+        let Pause { head: old, due } = self.pauses.get(stream)?;
+        let left = due.saturating_sub(now);
+        (head <= *old && !left.is_zero()).then_some(left)
+    }
+
     /// An instance has `stream` from now on.
     pub(super) fn begin(&mut self, stream: &StreamKey) {
         self.root(stream).running = true;
@@ -258,9 +290,23 @@ impl<T> Roots<T> {
         (root.before, root.writing.clone(), Arc::clone(&root.deleted))
     }
 
-    /// The turn on `stream` ended so. The tickets to answer now. What no later
-    /// turn is to give is dropped: a stream at rest may never have another.
-    pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
+    /// The turn on `stream` ended so at `now`, and if it stopped, its next try is
+    /// `later`. The tickets to answer now. What no later turn is to give is dropped: a
+    /// stream at rest may never have another.
+    pub(super) fn end(
+        &mut self,
+        stream: &StreamKey,
+        how: &Ended,
+        now: Duration,
+        later: Duration,
+    ) -> Vec<T> {
+        self.pauses.remove(stream);
+        if let (true, Ended::Stopped { let_go, .. }) = (self.brokered, how) {
+            let (head, due) = (let_go.end, now.saturating_add(later));
+            // One whose stream another copy goes on with is asked for by nobody.
+            self.pauses.retain(|_, pause| pause.due > now);
+            self.pauses.insert(stream.clone(), Pause { head, due });
+        }
         if let Ended::At { next, .. } = how {
             self.passed(stream, *next);
             self.stands(stream, *next);

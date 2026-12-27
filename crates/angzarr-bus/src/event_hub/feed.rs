@@ -2,11 +2,13 @@
 
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
+use std::num::NonZeroUsize;
 use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use angzarr_ports::{MaybeSend, MaybeSync, SignedDuration, Time, Touched};
+use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, SignedDuration, Time, Touched};
+use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 use coded_diagnostic::Diagnostic;
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -64,22 +66,43 @@ pub struct Unreadable<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// The event is handled: the handler's position is past it. Never sooner, so
-    /// a broker may forget it. Or the handler does not read its stream, and is
-    /// owed nothing.
+    /// a broker may forget it.
     Done,
-    /// Anything else: bring it again after this long. The event failed, or waits
-    /// behind one that did, dead letter or not; the handler is paused on its
-    /// stream; what the handler needs is away; the copy cannot be read; or its
-    /// stream names an edition, which nobody knows.
+    /// Anything else: bring it again after this long, and no sooner. The event failed,
+    /// or waits behind one that did, dead letter or not; the handler is paused on its
+    /// stream; what the handler needs is away; the copy cannot be read; this copy of
+    /// the handler does not read its stream, which a newer one sharing the consumer
+    /// may; or its stream names an edition, which nobody knows. It may come later than
+    /// that, where a broker's delay is not each message's own: RabbitMQ's is a queue's
+    /// over AMQP 0.9.1, and a message's over AMQP 1.0.
     Again(SignedDuration),
+}
+
+/// How many of a broker's messages one copy of a handler holds unanswered at most:
+/// what its handler is at, and what waits here for its turn. The same setting for the
+/// driver of every broker, 256 unless the host says otherwise. A copy that comes later
+/// is given what is beyond it, so a higher one leaves more of a backlog with whoever
+/// was there first; at a lower one a copy waits for the broker more often. Where all
+/// that a copy holds waits for busy streams, it takes nothing of any other until some is
+/// answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefetch(pub NonZeroUsize);
+
+impl Default for Prefetch {
+    fn default() -> Prefetch {
+        Prefetch(NonZeroUsize::MIN.saturating_add(255))
+    }
 }
 
 /// A connection that brings events: the driver of a broker, or of another
 /// process's event stream. It connects, reads and writes; who wants an event,
 /// its order, its repeats, its gaps and its retries are the hub's.
 ///
-/// - **It is never slowed down.** The hub takes a message as soon as it
-///   comes, however busy the handler.
+/// - **A broker's brings no more than its [`Prefetch`] at once.** That many messages
+///   are taken and not answered: at it the feed asks for none, until one is answered,
+///   done or again. What it has not asked for is there for the handler's other
+///   copies. Within that the hub takes a message as soon as it comes, however busy the
+///   handler; and a feed with no tickets is never slowed down.
 /// - **It tells of what can be read.** Every event it tells of can already be
 ///   read from the store the handler reads ([`Events`](super::Events)).
 /// - **An answer may be late, and may never come**: a message left unanswered
@@ -149,30 +172,25 @@ impl<H: Handler> Taker<H> {
         self.retry.longest(self.time.draw())
     }
 
-    /// What a message of `stream` is answered whatever it holds.
-    fn unwanted(&self, stream: &StreamKey) -> Option<Answer> {
+    /// Whether a message of `stream` is not this copy's to take: nobody knows an
+    /// edition, and an aggregate that it does not read a newer copy may.
+    fn unwanted(&self, stream: &StreamKey) -> bool {
         let named = stream.cover();
-        match named.unknown_edition() {
-            Some(_) => Some(Answer::Again(self.later())),
-            None => (!self.handler.wants(named)).then_some(Answer::Done),
-        }
+        named.unknown_edition().is_some() || !self.handler.wants(named)
     }
 
     /// What a copy of `event` is answered that cannot be read. Its event may have
     /// been handled all the same, read from the store or brought whole by another
     /// copy.
     async fn unreadable(&self, event: Option<(StreamKey, u64)>) -> Answer {
-        let again = Answer::Again(self.later());
-        let Some((stream, sequence)) = event else {
-            return again;
-        };
-        if let Some(answer) = self.unwanted(&stream) {
-            return answer;
+        if let Some((stream, sequence)) = event.filter(|(stream, _)| !self.unwanted(stream)) {
+            if let Ok(next) = self.positions.position(&stream).await {
+                if next > sequence {
+                    return Answer::Done;
+                }
+            }
         }
-        match self.positions.position(&stream).await {
-            Ok(next) if next > sequence => Answer::Done,
-            _ => again,
-        }
+        Answer::Again(self.later())
     }
 
     /// Take `notice` in, at once. Its ticket is kept before the stream is told
@@ -192,12 +210,19 @@ impl<H: Handler> Taker<H> {
             let answers = answers.clone();
             Box::new(Due { ticket, answers })
         });
-        if let Some(answer) = self.unwanted(&stream) {
-            due.into_iter().for_each(|due| due.give(answer));
+        if self.unwanted(&stream) {
+            let again = Answer::Again(self.later());
+            due.into_iter().for_each(|due| due.give(again));
             return;
         }
         if let Some(due) = due {
-            locked(&self.mail).came(&stream, head, due);
+            let mut mail = locked(&self.mail);
+            if let Some(left) = mail.pause(&stream, head, self.time.steady()) {
+                drop(mail);
+                due.give(Answer::Again(TimeLimit::from(left).into()));
+                return;
+            }
+            mail.came(&stream, head, due);
         }
         let named = stream.cover().clone();
         let touched = match pages.is_empty() {
@@ -266,12 +291,17 @@ where
     F::Ticket: 'static,
 {
     let mut fired = stop.fired();
+    let mut damaged = Vec::new();
     loop {
         let mut next = pin!(feed.next());
         // One `next` for as long as it takes: an answer given meanwhile does
         // not start it again.
         let brought = loop {
-            let heard = poll_fn(|cx| heard(cx, &mut fired, due, next.as_mut()));
+            let heard = poll_fn(|cx| {
+                damaged
+                    .retain_mut(|one: &mut BoxFuture<'_, ()>| one.as_mut().poll(cx).is_pending());
+                heard(cx, &mut fired, due, next.as_mut())
+            });
             match heard.await {
                 Heard::Stop => return Ok(()),
                 Heard::Due(ticket, answer) => feed.answer(ticket, answer).await?,
@@ -281,8 +311,12 @@ where
         match brought {
             Brought::Notice(notice) => taker.take(notice, &answers),
             Brought::Unreadable(Unreadable { event, ticket }) => {
-                let answer = taker.unreadable(event).await;
-                feed.answer(ticket, answer).await?;
+                // Beside the others: the store of the positions may hang.
+                let (taker, answers) = (&taker, answers.clone());
+                damaged.push(Box::pin(async move {
+                    let answer = taker.unreadable(event).await;
+                    let _ = answers.unbounded_send((ticket, answer));
+                }));
             }
         }
         aside().await;

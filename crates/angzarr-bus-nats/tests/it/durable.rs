@@ -134,7 +134,9 @@ async fn a_full_window_stops_every_stream_until_the_event_that_failed_is_handled
 /// Why: a server is restarted, for an upgrade or by a crash. The client connects
 /// again, and the feed goes on where the durable consumer was: what was in the
 /// handler is handled once, what is published afterwards arrives, and the
-/// attachment never ended.
+/// attachment never ended. The server knows nothing of what it was asked before, so
+/// it is asked again as soon as it is there: the time that the lost request was
+/// good for, ten seconds, is not waited out.
 #[tokio::test]
 async fn a_server_that_goes_away_and_comes_back_is_gone_on_with() {
     let mut world = World::new(impatient()).await;
@@ -148,7 +150,9 @@ async fn a_server_that_goes_away_and_comes_back_is_gone_on_with() {
 
     world.server_returns().await;
     world.write(2, 2).await;
-    let seen = world.until(|seen| seen.done(2) == [1, 2]).await;
+    let seen = world.until(|seen| seen.done(2) == [1, 2]);
+    let seen = tokio::time::timeout(7 * SECOND, seen).await;
+    let seen = seen.expect("it is asked again at once");
     assert_eq!(seen.books_of(1), [0], "handled once");
     assert!(attached.try_recv().is_err(), "it goes on");
 }

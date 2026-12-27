@@ -82,8 +82,14 @@
 //! stream its messages wait. A turn that ends with nothing handled asks for all of
 //! them again ([`Answer::Again`]): after the delay the stream is held for, where
 //! what the handler needs is away, and after the longest delay of the curve, where
-//! an event was given up or the handler is paused. Each time one comes again the
+//! an event was given up or the handler is paused. When one comes again the
 //! event the handler stands at is tried first, whatever its dead letter says.
+//!
+//! An event given up is tried once a delay, however many wait behind it: the hub
+//! remembers, in memory alone, when its stream's next try is due, and a message that
+//! comes sooner and is nothing new is asked for again for the time left, and no turn is
+//! made for it. An event that is new causes a try at once, and so do a backfill, a put
+//! back and a caller.
 //!
 //! So what a crash loses is an event that is not handled, whose
 //! teller keeps nothing. A commit's teller keeps nothing, so that event waits
@@ -100,6 +106,11 @@
 //! event finds those before it missing, and hands them first, though another copy
 //! may be at one of them. So an event can be handed to two copies at once; what is
 //! saved of it is saved once, and in order.
+//!
+//! A copy holds no more messages than its [`Prefetch`], and what is beyond it is there
+//! for the others. Copies of two releases may read different aggregates, and the
+//! consumer brings either copy what both read together: a message that a copy does not
+//! read it asks for again, until one that does is brought it.
 //!
 //! # A synchronous call
 //!
@@ -157,7 +168,7 @@ use crate::{RetryPolicy, StopHandle};
 const MISSING: &str = coded_diagnostic::code!("predecessor-missing");
 
 pub use events::Events;
-pub use feed::{Answer, Brought, Feed, Notice, Unreadable};
+pub use feed::{Answer, Brought, Feed, Notice, Prefetch, Unreadable};
 pub use key::StreamKey;
 pub use positions::{positions_of, Positions};
 pub use publisher::Publisher;

@@ -591,7 +591,11 @@ fn an_event_given_up_may_be_again_wherever_it_comes_from() {
         world.run();
         assert_eq!(world.ledger.again_on(1), [true], "read for the next one");
         match comes_itself {
-            true => broker.publish_whole(1, 0),
+            true => {
+                // Nothing new: it waits for the next try.
+                world.pass(60 * SECOND);
+                broker.publish_whole(1, 0)
+            }
             false => {
                 world.disk.commit(1, 1);
                 broker.publish_whole(1, 2)

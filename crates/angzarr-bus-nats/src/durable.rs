@@ -10,15 +10,15 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, StreamKey, Unreadable};
+use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
 use angzarr_bus::Time;
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
-use async_nats::jetstream::consumer::pull;
 use async_nats::jetstream::{self, message::Acker, AckKind};
-use futures_util::StreamExt as _;
 use prost::Message as _;
+use tokio::sync::Notify;
 
+use crate::pulls::Pulls;
 use crate::{subject, NatsError};
 
 /// The messages of a durable consumer: what tells a hub of another process's
@@ -35,7 +35,7 @@ pub struct DurableFeed {
     pub(crate) prefix: String,
     /// The JetStream stream.
     pub(crate) stream: String,
-    pub(crate) messages: tokio::sync::Mutex<pull::Stream>,
+    pub(crate) pulls: tokio::sync::Mutex<Pulls>,
     pub(crate) held: Arc<Held>,
     /// How often the server is told that what is held is worked on: well within its
     /// ack wait.
@@ -45,7 +45,11 @@ pub struct DurableFeed {
 
 /// The deliveries that the hub has not answered yet.
 #[derive(Default)]
-pub(crate) struct Held(Mutex<Deliveries>);
+pub(crate) struct Held {
+    deliveries: Mutex<Deliveries>,
+    /// Told of each that is held no more.
+    freed: Notify,
+}
 
 #[derive(Default)]
 struct Deliveries {
@@ -56,7 +60,20 @@ struct Deliveries {
 
 impl Held {
     fn lock(&self) -> std::sync::MutexGuard<'_, Deliveries> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.deliveries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For how many more there is room, once there is any.
+    pub(crate) async fn room(&self, prefetch: Prefetch) -> usize {
+        loop {
+            let held = self.lock().unanswered.len();
+            match prefetch.0.get().saturating_sub(held) {
+                0 => self.freed.notified().await,
+                room => return room,
+            }
+        }
     }
 
     fn ticket(self: &Arc<Self>, acker: Acker) -> Ticket {
@@ -91,23 +108,18 @@ pub struct Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         self.held.lock().unanswered.remove(&self.number);
+        self.held.freed.notify_one();
     }
 }
 
 impl DurableFeed {
-    fn pull_failed(&self, ext_err_txt: String) -> NatsError {
-        NatsError::Pull {
+    async fn pulled(&self) -> Result<jetstream::Message, NatsError> {
+        let mut pulls = self.pulls.lock().await;
+        let pulled = pulls.next(&self.held).await;
+        pulled.map_err(|ext_err_txt| NatsError::Pull {
             subscription: self.consumer.clone(),
             ext_err_txt,
-        }
-    }
-
-    async fn pulled(&self) -> Result<jetstream::Message, NatsError> {
-        match self.messages.lock().await.next().await {
-            Some(Ok(message)) => Ok(message),
-            Some(Err(error)) => Err(self.pull_failed(error.to_string())),
-            None => Err(self.pull_failed("the consumer's messages ended".to_string())),
-        }
+        })
     }
 
     /// `kind` said of a delivery. It is handed to the client, and nothing says that

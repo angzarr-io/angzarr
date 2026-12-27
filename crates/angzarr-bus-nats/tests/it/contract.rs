@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
-use angzarr_bus::contract::{Broker, AGGREGATE};
+use angzarr_bus::contract::Broker;
+use angzarr_bus::event_hub::Prefetch;
 use angzarr_bus::{Publish as _, Scope, Time};
-use angzarr_bus_nats::{DurableFeed, Settings};
+use angzarr_bus_nats::{DurableFeed, NatsTransport, Settings};
 use angzarr_proto::time::SignedDuration;
 use angzarr_proto::v1::{Cover, EventPage};
 use async_nats::jetstream::message::PublishMessage;
@@ -29,9 +30,13 @@ impl Nats {
 impl Broker for Nats {
     type Feed = DurableFeed;
 
-    async fn copy(&self) -> DurableFeed {
-        let scope = Scope::aggregate(AGGREGATE);
-        let feed = self.0.transport.feed(CONSUMER, &scope, time()).await;
+    async fn copy(&self, scope: &Scope, prefetch: Prefetch) -> DurableFeed {
+        let settings = Settings {
+            prefetch,
+            ..self.0.transport.settings().clone()
+        };
+        let transport = NatsTransport::new(self.0.client.clone(), settings);
+        let feed = transport.feed(CONSUMER, scope, time()).await;
         feed.map_err(|error| error.to_string()).expect("opened")
     }
 

@@ -19,11 +19,12 @@ use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage};
 use angzarr_proto::CodedError;
 
-use super::{event, ledger, soon, Broker, AGGREGATE, SHARED_OUT};
+use super::{event, ledger, soon, stream_of, Broker, AGGREGATE, NEWER, SHARED_OUT};
 use crate::event_hub::{
     positions_of, start, Answer, Book, Brought, Events, Feed, Handled, Handler, Hub, Notice, Parts,
-    StreamKey, Unreadable,
+    Prefetch, StreamKey, Unreadable,
 };
+use crate::Scope;
 
 /// The handler's name.
 const HANDLER: &str = "projector-ledger-noted";
@@ -110,13 +111,16 @@ fn failure_of(code: &str) -> CodedError {
 }
 
 /// The handler, as one copy runs it.
-struct Noted(Arc<Told>);
+struct Noted {
+    told: Arc<Told>,
+    scope: Scope,
+}
 
 impl Handler for Noted {
     type Answer = ();
 
     fn wants(&self, stream: &Cover) -> bool {
-        stream.aggregate == AGGREGATE
+        self.scope.aggregates().contains(&stream.aggregate)
     }
 
     fn takes_books(&self) -> bool {
@@ -124,13 +128,13 @@ impl Handler for Noted {
     }
 
     fn paused<'a>(&'a self, _: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
-        self.0.looked.fetch_add(1, Ordering::SeqCst);
-        let paused = self.0.paused.load(Ordering::SeqCst);
+        self.told.looked.fetch_add(1, Ordering::SeqCst);
+        let paused = self.told.paused.load(Ordering::SeqCst);
         Box::pin(std::future::ready(Ok(paused)))
     }
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled> {
-        let told = &self.0;
+        let told = &self.told;
         Box::pin(async move {
             assert!(book.may_be_again(), "another copy may have had it");
             let sequences = book.pages.iter().map(EventPage::plain_sequence);
@@ -242,6 +246,11 @@ impl<B: Broker> World<B> {
 
     /// One more copy, its feed attached, which `does` that with its books.
     async fn copy(&self, does: Does) -> Copy {
+        self.reading(Scope::aggregate(AGGREGATE), does).await
+    }
+
+    /// The same, of a release that reads `scope`.
+    async fn reading(&self, scope: Scope, does: Does) -> Copy {
         let store = &self.store;
         let told = Arc::new(Told {
             store: Arc::clone(store),
@@ -254,7 +263,10 @@ impl<B: Broker> World<B> {
         });
         let second = SignedDuration::from_secs(1);
         let parts = Parts {
-            handler: Arc::new(Noted(Arc::clone(&told))),
+            handler: Arc::new(Noted {
+                told: Arc::clone(&told),
+                scope: scope.clone(),
+            }),
             positions: positions_of(Arc::clone(store), HANDLER),
             events: Arc::new(Events::new(Arc::clone(store))),
             commits: CommitSignal::new().follow(),
@@ -269,7 +281,7 @@ impl<B: Broker> World<B> {
         let tasks = Arc::new(Tasks::default());
         let hub = start(HANDLER, parts, &*tasks, self.broker.time());
         let attached = hub.attach(Counted {
-            feed: self.broker.copy().await,
+            feed: self.broker.copy(&scope, Prefetch::default()).await,
             told: Arc::clone(&told),
         });
         tasks.spawn(Box::pin(async move {
@@ -312,7 +324,11 @@ impl<B: Broker> World<B> {
     }
 
     fn position(&self) -> u64 {
-        let stream = StreamKey::try_from(&ledger(1)).expect("a stream");
+        self.position_on(&ledger(1))
+    }
+
+    fn position_on(&self, stream: &Cover) -> u64 {
+        let stream = StreamKey::try_from(stream).expect("a stream");
         let key = PositionKey {
             handler: HANDLER,
             stream: stream.at(),
@@ -478,4 +494,32 @@ pub async fn what_a_copy_had_not_finished_when_it_ended_is_handled_by_another(br
     let what = "the event that the ended copy was at";
     world.until(what, &[&other], || world.position() == 1).await;
     assert_eq!(other.told.books(), [[0]]);
+}
+
+/// Why (BUS-FEED-003, ruling 461): in a rolling release the new copy reads one aggregate
+/// more, and the consumer that both share has its events. The old one is brought some
+/// of them too, and is the first to be: it leaves them to the new one, or they would be
+/// handled by nobody.
+pub async fn what_an_older_copy_does_not_read_is_handled_by_a_newer_one(broker: impl Broker) {
+    const STREAMS: u8 = 20;
+    let world = World::new(broker);
+    let older = world.copy(Does::Handles).await;
+    let scope = Scope::of(AGGREGATE, &[NEWER]);
+    let newer = world.reading(scope, Does::Handles).await;
+    for root in 1..=STREAMS {
+        let stream = stream_of(NEWER, root);
+        let key = StreamKey::try_from(&stream).expect("a stream");
+        let pages = [event(0)];
+        let write = Write::append(NEWER, key.at(), 0, &pages);
+        world.store.write(write).await.expect("committed");
+        world.broker.publish(&stream, &event(0)).await;
+    }
+    let both = [&older, &newer];
+    let brought = || older.told.brought.load(Ordering::SeqCst) > 0;
+    world
+        .until("the older is brought some", &both, brought)
+        .await;
+    let all = || (1..=STREAMS).all(|root| world.position_on(&stream_of(NEWER, root)) == 1);
+    world.until("each of them, handled", &both, all).await;
+    assert_eq!(older.told.books(), Vec::<Vec<u64>>::new());
 }

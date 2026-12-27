@@ -197,12 +197,14 @@
 mod commands;
 mod durable;
 mod error;
+mod pulls;
 mod receiver;
 mod sender;
 mod subject;
 
 use std::sync::Arc;
 
+use angzarr_bus::event_hub::Prefetch;
 use angzarr_bus::{Publish, Scope, Time};
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
@@ -219,6 +221,8 @@ pub use receiver::{CommandReceiver, Commands};
 pub use sender::CommandSender;
 pub use subject::command_subject;
 
+use pulls::Pulls;
+
 /// This crate's en-US messages, its name first: what an edge's catalog
 /// embeds to render its diagnostics.
 pub const EN_US: (&str, &str) = (
@@ -233,10 +237,6 @@ pub const UNREADABLE: &str = "angzarr_bus_nats::unreadable";
 /// How long the stream keeps a message by default: a handler that was away over a
 /// long weekend is brought what it missed.
 const MAX_AGE: SignedDuration = SignedDuration::from_hours(7 * 24);
-
-/// How many messages a feed asks its server for at once: what waits in the client's
-/// memory, and not yet with the hub. It says nothing of how many may be unanswered.
-const BATCH: usize = 200;
 
 /// Where the adapter keeps events on the server, and how a component
 /// consumes them.
@@ -258,15 +258,23 @@ pub struct Settings {
     /// done at once ([`MaxAckPending`]): at it the server sends nothing new, of any
     /// stream ([when the window is full](crate#when-the-window-is-full)). It is
     /// to be more than the events that wait behind failed ones at any time, for they
-    /// all have a place in it. It bounds what a hub holds of the consumer, too.
-    /// 100,000 by default.
+    /// all have a place in it. 100,000 by default.
     ///
     /// [`MaxAckPending`]: https://docs.nats.io/nats-concepts/jetstream/consumers
     pub window: usize,
+    /// How many of the consumer's messages one copy holds unanswered at most
+    /// ([`Prefetch`]), 256 by default. The [`window`](Settings::window) is of all copies
+    /// together, and of what waits at the server for its next delivery as well.
+    pub prefetch: Prefetch,
     /// How often a message may be brought before the server drops it for this
     /// consumer ([`MaxDeliver`]), telling none of the copies; `-1` for no limit, the
-    /// default. Each round of tries of an event that fails is one. The event of a
-    /// message that is dropped is not handled, and waits for the next of its stream.
+    /// default. The event of a message that is dropped is not handled, and waits for the
+    /// next of its stream. **A limit drops events that nothing is wrong with.** Every
+    /// delivery counts, and not only a try of an event that fails: each time one is
+    /// brought that waits behind a failed event, whose stream is suspended or whose
+    /// handler's store or target is away, or that came to an older copy which does not
+    /// read it. In an outage that is once in each of the hub's pauses. The server has
+    /// no dead letter queue to put such a message on.
     ///
     /// [`MaxDeliver`]: https://docs.nats.io/nats-concepts/jetstream/consumers
     pub max_deliver: i64,
@@ -325,6 +333,7 @@ impl Default for Settings {
             prefix: "angzarr".to_string(),
             ack_wait: SignedDuration::from_secs(30),
             window: 100_000,
+            prefetch: Prefetch::default(),
             max_deliver: -1,
             idle: MAX_AGE,
             max_bytes: -1,
@@ -443,13 +452,13 @@ impl NatsTransport {
         let opened: jetstream::consumer::PullConsumer = opened.map_err(|error| failed(&error))?;
         // As the server has it: it puts its own in place of none.
         let ack_wait = opened.cached_info().config.ack_wait;
-        let pulling = (opened.stream()).max_messages_per_batch(self.settings.window.min(BATCH));
-        let messages = pulling.messages().await.map_err(|error| failed(&error))?;
+        let (prefetch, statistics) = (self.settings.prefetch, self.context.client().statistics());
+        let pulls = Pulls::of(opened, prefetch, statistics, Arc::clone(&time));
         Ok(DurableFeed {
             consumer: consumer.to_string(),
             prefix: self.settings.prefix.clone(),
             stream: stream.clone(),
-            messages: tokio::sync::Mutex::new(messages),
+            pulls: tokio::sync::Mutex::new(pulls),
             held: Arc::default(),
             // Two may be late, or lost, before the third says it.
             every: ack_wait / 3,

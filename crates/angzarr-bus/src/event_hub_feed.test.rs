@@ -198,6 +198,7 @@ fn an_event_given_up_is_asked_for_again_and_what_waits_behind_it() {
     assert_eq!(world.ledger.books_of(1).len(), 1, "one round of tries");
     assert!(world.disk.letter(1).is_some());
 
+    world.pass(PAUSE);
     broker.bring_again(3);
     world.run();
     assert_eq!(world.ledger.books_of(1).concat(), [0, 1, 2, 0, 1, 2]);
@@ -368,10 +369,11 @@ fn a_suspended_streams_messages_are_asked_for_again() {
     assert_eq!(broker.unanswered(), []);
 }
 
-/// Why: a feed may carry more than one handler reads. What it does not read is
-/// nobody's to keep: answered at once, or it holds the window for ever.
+/// Why (BUS-FEED-003, ruling 461): in a rolling release an old copy shares the
+/// consumer with a new one that reads one aggregate more, and is brought its events
+/// too. Told done, the broker would forget them, and nobody would have handled them.
 #[test]
-fn a_message_of_a_stream_the_handler_does_not_read_is_answered() {
+fn a_message_of_a_stream_this_copy_does_not_read_is_left_to_another() {
     let mut world = World::new();
     let broker = Broker::new(&world.disk);
     let hub = world.start_fed(1);
@@ -382,8 +384,96 @@ fn a_message_of_a_stream_the_handler_does_not_read_is_answered() {
     };
     broker.send(&unread, 0, None);
     world.run();
-    assert_eq!(broker.answers(), [(0, Answer::Done)]);
+    assert_eq!(broker.answers(), [(0, LATER)]);
     assert!(world.disk.reads().is_empty());
+}
+
+/// How long a stream that stopped waits for its next try.
+const PAUSE: Duration = Duration::from_secs(60);
+
+/// Why (ruling 634): a thousand events wait behind the one that fails, and the broker
+/// brings each of them again, one after another. A try for each would repeat what the
+/// handler does outside, the alert and the write of the dead letter a hundred times a
+/// pause. What comes before the next try is due is asked for again for the time
+/// left, and nothing else happens.
+#[test]
+fn a_thousand_messages_that_wait_cause_one_try_a_pause() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    (0..100).for_each(|_| world.ledger.next_on(1, Does::GivesUp("bad-event")));
+    let gate = world.ledger.waits_on(2);
+    published(&world, &broker, 2, 1);
+    world.run();
+    published(&world, &broker, 1, 1_000);
+    world.run();
+    drop(gate);
+    world.run();
+    for tries in 1..=4 {
+        for number in 1..=1_000 {
+            broker.bring_again(number);
+            world.run();
+        }
+        assert_eq!(world.ledger.books_of(1).len(), tries, "one a pause");
+        world.pass(PAUSE);
+    }
+
+    broker.bring_again(3);
+    world.run();
+    world.pass(PAUSE / 4);
+    broker.bring_again(4);
+    world.run();
+    let left = TimeLimit::from(PAUSE * 3 / 4).into();
+    assert_eq!(broker.answers().last(), Some(&(4, Answer::Again(left))));
+}
+
+/// Why (ruling 634): the pause is for what has waited already. An event that is new
+/// tries the one before it at once, and so does whoever puts the dead letter back.
+#[test]
+fn a_new_event_and_a_put_back_do_not_wait_for_the_pause() {
+    for put_back in [false, true] {
+        let mut world = World::one_a_call();
+        let broker = Broker::new(&world.disk);
+        let hub = world.start_fed(1);
+        let _attached = world.attach(&hub, &broker);
+        world.ledger.next_on(1, Does::GivesUp("bad-event"));
+        published(&world, &broker, 1, 1);
+        world.run();
+        assert!(world.disk.letter(1).is_some());
+
+        match put_back {
+            true => drop(world.pool.spawn_watched(hub.put_back(&key(1), 0))),
+            false => {
+                world.disk.commit(1, 1);
+                broker.publish_whole(1, 1);
+            }
+        }
+        world.run();
+        assert_eq!(world.disk.position(1), world.disk.head(1));
+        broker.bring_again(0);
+        world.run();
+        assert_eq!(broker.unanswered(), [], "the stream goes on");
+    }
+}
+
+/// Why: a store that hangs in the read for one damaged copy would keep every other
+/// message from being taken, and those that are handled from being answered.
+#[test]
+fn a_damaged_copy_whose_position_hangs_holds_up_no_other_message() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    let hangs = world.disk.hang_position();
+    broker.publish_damaged(1, 0);
+    world.run();
+    published(&world, &broker, 2, 1);
+    world.run();
+    assert_eq!(broker.answers(), [(1, Answer::Done)]);
+    drop(hangs);
+    world.run();
+    assert_eq!(broker.answers(), [(1, Answer::Done), (0, LATER)]);
 }
 
 /// Why (rulings 417, 461): nobody knows an edition, so no store has such a stream.

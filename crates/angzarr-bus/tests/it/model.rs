@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use angzarr_bus::contract::Broker;
-use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, StreamKey, Unreadable};
-use angzarr_bus::Time;
+use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
+use angzarr_bus::{Scope, Time};
 use angzarr_ports::{BoxFuture, StoreError, Timestamp};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage};
@@ -47,6 +47,13 @@ pub enum Flaw {
     DamagedIsNameless,
     /// It lets no more than a thousand messages wait.
     SmallWindow,
+    /// It drops a message at its twentieth delivery.
+    LimitedDeliveries,
+    /// A copy is sent all there is, or what it gave back counts as with it.
+    NoPrefetch,
+    GivenBackIsHeld,
+    /// Its consumer has what the first copy reads, whatever a later one does.
+    KeepsItsScope,
 }
 
 /// One message.
@@ -57,6 +64,9 @@ struct Message {
     page: Option<EventPage>,
     /// The copy that has it.
     with: Option<u64>,
+    deliveries: u32,
+    /// The copy that gave it back last.
+    given_back: Option<u64>,
     /// When it may be given to who asks; none, it was given to nobody yet.
     from: Option<Instant>,
 }
@@ -67,6 +77,8 @@ struct State {
     sent: u64,
     messages: BTreeMap<u64, Message>,
     copies: Vec<u64>,
+    /// What the consumer has.
+    scope: Option<Scope>,
     /// How many copies there have been.
     opened: u64,
     /// The copy that is given the next message.
@@ -102,6 +114,8 @@ impl Shared {
                 sequence,
                 page: page.clone(),
                 with,
+                deliveries: 0,
+                given_back: None,
                 from: None,
             };
             state.messages.insert(number, message);
@@ -135,13 +149,20 @@ impl Model {
 impl Broker for Model {
     type Feed = Copy;
 
-    async fn copy(&self) -> Copy {
+    async fn copy(&self, scope: &Scope, prefetch: Prefetch) -> Copy {
         let mut state = self.0.state();
+        if state.scope.is_none() || !self.0.has(Flaw::KeepsItsScope) {
+            state.scope = Some(scope.clone());
+        }
         state.opened += 1;
         let copy = state.opened;
         state.copies.push(copy);
         Copy {
             copy,
+            prefetch: match self.0.has(Flaw::NoPrefetch) {
+                true => usize::MAX,
+                false => prefetch.0.get(),
+            },
             broker: Arc::clone(&self.0),
         }
     }
@@ -163,6 +184,7 @@ impl Broker for Model {
 /// A copy's feed.
 pub struct Copy {
     copy: u64,
+    prefetch: usize,
     broker: Arc<Shared>,
 }
 
@@ -174,28 +196,63 @@ impl Drop for Copy {
 }
 
 impl Copy {
+    /// Whether this copy holds all that it may.
+    fn is_full(&self, state: &State) -> bool {
+        let me = Some(self.copy);
+        let back = self.broker.has(Flaw::GivenBackIsHeld);
+        let held = state.messages.values().filter(|one| {
+            let with = one.with == me && one.from.is_some();
+            with || (back && one.given_back == me)
+        });
+        held.count() >= self.prefetch
+    }
+
+    /// Whether the consumer has `message`.
+    fn has(state: &State, message: &Message) -> bool {
+        let scope = state.scope.as_ref().expect("a copy was opened");
+        scope
+            .aggregates()
+            .contains(&message.stream.cover().aggregate)
+    }
+
+    /// The copy that is given the next message.
+    fn next_in_turn(&self, state: &State) -> Option<u64> {
+        let copies = &state.copies;
+        let first = match self.broker.has(Flaw::OneHasAll) {
+            true => 0,
+            false => state.turn,
+        };
+        copies.get(first % copies.len()).copied()
+    }
+
     /// The number of the message that this copy is given now, if it is given one; or
     /// when there is one again.
     fn given(&self, state: &mut State) -> Result<u64, Option<Instant>> {
         let now = Instant::now();
         let broadcast = self.broker.has(Flaw::Broadcast);
-        let turn = state.copies.get(state.turn % state.copies.len()).copied();
-        let turn = match self.broker.has(Flaw::OneHasAll) {
-            true => state.copies.first().copied(),
-            false => turn,
-        };
+        if self.is_full(state) {
+            // It passes its turn on.
+            if self.next_in_turn(state) == Some(self.copy) && state.copies.len() > 1 {
+                state.turn += 1;
+                self.broker.changed.notify_waiters();
+            }
+            return Err(None);
+        }
+        // One is the copy's whose turn it is, new or sent again.
+        let mine = broadcast || self.next_in_turn(state) == Some(self.copy);
         let waiting = state.messages.values().filter(|one| one.from.is_some());
         let full = self.broker.has(Flaw::SmallWindow) && waiting.count() >= 1_000;
         let mut next = None;
         for (number, message) in &state.messages {
-            if broadcast && message.with != Some(self.copy) {
+            let others = broadcast && message.with != Some(self.copy);
+            if others || !Copy::has(state, message) {
                 continue;
             }
             match message.from {
-                // A new one is the copy's whose turn it is.
-                None if !full && (broadcast || turn == Some(self.copy)) => return Ok(*number),
+                None if !full && mine => return Ok(*number),
+                Some(from) if from <= now && mine => return Ok(*number),
                 None => {}
-                Some(from) if from <= now => return Ok(*number),
+                Some(from) if from <= now => {}
                 Some(from) => next = Some(next.map_or(from, |next: Instant| next.min(from))),
             }
         }
@@ -209,11 +266,14 @@ impl Copy {
         let first = message.from.is_none();
         message.from = Some(Instant::now() + ACK_WAIT);
         message.with = Some(self.copy);
+        message.given_back = None;
+        message.deliveries += 1;
+        let dropped = has(Flaw::LimitedDeliveries) && message.deliveries >= 20;
         let hollow = has(Flaw::Hollow) || (has(Flaw::HollowAgain) && !first);
         let (stream, sequence) = (message.stream.clone(), message.sequence);
         let page = message.page.clone();
-        state.turn += usize::from(first);
-        if has(Flaw::SentIsDone) {
+        state.turn += 1;
+        if has(Flaw::SentIsDone) || dropped {
             state.messages.remove(&number);
         }
         let notice = |pages| {
@@ -286,6 +346,7 @@ impl Feed for Copy {
         };
         if let Some(message) = state.messages.get_mut(&ticket) {
             message.from = Some(Instant::now() + after);
+            message.given_back = Some(self.copy);
             // It waits with nobody.
             message.with = message.with.filter(|_| has(Flaw::Broadcast));
         }

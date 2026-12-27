@@ -15,13 +15,20 @@
 //! | `feed` | the driver alone: what it brings, to whom, and when again |
 //! | `hub` | hubs over it, each a process of its own, on one position store |
 //!
+//! Two of the section `hub` hold the hub, and not the driver, whose every flaw that
+//! they meet another check catches first: that a copy given a later event handles the
+//! one another is at, and that an event it failed on leaves no dead letter. The hub's own
+//! tests hold it to both.
+//!
 //! **Nothing is waited out to show that something does not happen.** That a message
 //! does not come is shown by another that comes, sent or given up after it.
 //!
 //! `angzarr-ports`' in-memory store is what the hubs read (feature `memory`).
 
+use std::cell::RefCell;
 use std::future::{poll_fn, Future};
-use std::pin::pin;
+use std::num::NonZeroUsize;
+use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -30,7 +37,8 @@ use angzarr_ports::{MaybeSend, SignedDuration, Time};
 use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
 use angzarr_proto::Any;
 
-use crate::event_hub::{Answer, Brought, Feed, Notice, StreamKey, Unreadable};
+use crate::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
+use crate::Scope;
 
 mod hub;
 
@@ -41,10 +49,15 @@ pub trait Broker {
     /// The driver. One that is dropped is a copy whose process has ended.
     type Feed: Feed<Ticket: 'static> + 'static;
 
-    /// One more copy's feed of the handler's one consumer, which has every event of
-    /// the aggregate [`AGGREGATE`], put there before it was opened or after. What a
+    /// One more copy's feed of the handler's one consumer, holding at most `prefetch`
+    /// messages. The consumer has every event of `scope`, put there before it was
+    /// opened or after: of the last one opened, where a new release reads more. What a
     /// copy answered before it ended has reached the broker.
-    fn copy(&self) -> impl Future<Output = Self::Feed> + MaybeSend;
+    fn copy(
+        &self,
+        scope: &Scope,
+        prefetch: Prefetch,
+    ) -> impl Future<Output = Self::Feed> + MaybeSend;
 
     /// Put `event` of `stream` on the broker, as its publisher does, and return once
     /// the broker has it.
@@ -65,12 +78,19 @@ pub trait Broker {
 /// The aggregate of every stream here.
 pub const AGGREGATE: &str = "ledger";
 
+/// The aggregate that a newer copy of the handler reads too.
+const NEWER: &str = "till";
+
 /// Longer than any check takes, by far, a broker's own wait for an answer included:
 /// past it, what a check waits for never comes.
 const NEVER: Duration = Duration::from_secs(90);
 
 /// How long a message is asked to wait where a check sees that it did.
 const SOON: Duration = Duration::from_secs(1);
+
+/// How often a message is asked for again: more often than a broker brings one that
+/// has a limit of deliveries by default (a quorum queue of RabbitMQ's: 20).
+const ATTEMPTS: u32 = 25;
 
 /// Longer than a check takes.
 const LATER: Answer = Answer::Again(SignedDuration::from_hours(1));
@@ -83,8 +103,12 @@ const SHARED_OUT: u64 = 200;
 
 /// The stream `root`.
 fn ledger(root: u8) -> Cover {
+    stream_of(AGGREGATE, root)
+}
+
+fn stream_of(aggregate: &str, root: u8) -> Cover {
     Cover {
-        aggregate: AGGREGATE.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid::from_bytes([root; 16])),
         edition: None,
     }
@@ -116,12 +140,48 @@ async fn soon<T>(broker: &impl Broker, what: &str, future: impl Future<Output = 
     .await
 }
 
-/// What `feed` brings next, while it keeps what it holds.
-async fn taken<F: Feed>(feed: &F) -> Brought<F::Ticket> {
-    let (mut next, mut keep) = (pin!(feed.next()), pin!(feed.keep()));
+/// A copy's feed, kept for as long as it is there whenever something is taken of it, as
+/// an attachment keeps it.
+struct Kept<F> {
+    feed: Arc<F>,
+    /// Ends with why it cannot be kept.
+    keep: RefCell<Pin<Box<dyn Future<Output = String>>>>,
+}
+
+impl<F: Feed + 'static> Kept<F> {
+    fn of(feed: F) -> Kept<F> {
+        let feed = Arc::new(feed);
+        let kept = Arc::clone(&feed);
+        let keep = async move {
+            match kept.keep().await {
+                Err(error) => error.to_string(),
+                Ok(never) => match never {},
+            }
+        };
+        Kept {
+            feed,
+            keep: RefCell::new(Box::pin(keep)),
+        }
+    }
+
+    async fn answer(&self, ticket: F::Ticket, answer: Answer) {
+        let answered = self.feed.answer(ticket, answer).await;
+        answered.expect("the feed is sound");
+    }
+}
+
+/// One more copy of a handler of [`AGGREGATE`].
+async fn copy<B: Broker>(broker: &B, prefetch: Prefetch) -> Kept<B::Feed> {
+    let scope = Scope::aggregate(AGGREGATE);
+    Kept::of(broker.copy(&scope, prefetch).await)
+}
+
+/// What `copy` is brought next.
+async fn taken<F: Feed>(copy: &Kept<F>) -> Brought<F::Ticket> {
+    let mut next = pin!(copy.feed.next());
     let brought = poll_fn(|cx| {
-        if let Poll::Ready(Err(error)) = keep.as_mut().poll(cx) {
-            return Poll::Ready(Err(error));
+        if let Poll::Ready(error) = copy.keep.borrow_mut().as_mut().poll(cx) {
+            panic!("it cannot be kept: {error}");
         }
         next.as_mut().poll(cx)
     });
@@ -129,7 +189,7 @@ async fn taken<F: Feed>(feed: &F) -> Brought<F::Ticket> {
 }
 
 /// The event that `feed` brings next: its root, the event, and the ticket.
-async fn told<F: Feed>(feed: &F) -> (u8, EventPage, F::Ticket) {
+async fn told<F: Feed>(feed: &Kept<F>) -> (u8, EventPage, F::Ticket) {
     let brought = match taken(feed).await {
         Brought::Notice(notice) => notice,
         Brought::Unreadable(unreadable) => panic!("it is whole: {:?}", unreadable.event),
@@ -150,7 +210,10 @@ async fn told<F: Feed>(feed: &F) -> (u8, EventPage, F::Ticket) {
 
 /// What the first of two copies to be brought something was brought, and which it is;
 /// where both were, the one that is asked `first`.
-async fn either<F: Feed>(copies: [&F; 2], first: usize) -> (usize, (u8, EventPage, F::Ticket)) {
+async fn either<F: Feed>(
+    copies: [&Kept<F>; 2],
+    first: usize,
+) -> (usize, (u8, EventPage, F::Ticket)) {
     let (mut one, mut other) = (pin!(told(copies[first])), pin!(told(copies[1 - first])));
     poll_fn(|cx| {
         if let Poll::Ready(told) = one.as_mut().poll(cx) {
@@ -161,21 +224,16 @@ async fn either<F: Feed>(copies: [&F; 2], first: usize) -> (usize, (u8, EventPag
     .await
 }
 
-async fn answer<F: Feed>(feed: &F, ticket: F::Ticket, answer: Answer) {
-    let answered = feed.answer(ticket, answer).await;
-    answered.expect("the feed is sound");
-}
-
 /// Why (BUS-FEED-004): the event is handed as its message brought it, with no read of
 /// the store. So the message has to say which it is, carry it as it is, and be
 /// answered.
 pub async fn a_message_brings_its_stream_its_event_and_a_ticket(broker: impl Broker) {
-    let copy = broker.copy().await;
+    let copy = copy(&broker, Prefetch::default()).await;
     for (root, sequence) in [(1, 0), (1, 1), (2, 7)] {
         broker.publish(&ledger(root), &event(sequence)).await;
         let (of, page, ticket) = soon(&broker, "an event", told(&copy)).await;
         assert_eq!((of, page), (root, event(sequence)));
-        answer(&copy, ticket, Answer::Done).await;
+        copy.answer(ticket, Answer::Done).await;
     }
 }
 
@@ -184,18 +242,23 @@ pub async fn a_message_brings_its_stream_its_event_and_a_ticket(broker: impl Bro
 /// be read for it; and not before the delay, or a handler that is away
 /// would be asked all the time.
 pub async fn a_message_asked_for_again_comes_with_its_event_and_no_sooner(broker: impl Broker) {
-    let copy = broker.copy().await;
+    let copy = copy(&broker, Prefetch::default()).await;
     broker.publish(&ledger(1), &event(4)).await;
     let time = broker.time();
-    let mut asked = None;
-    for _ in 0..3 {
+    let mut asked: Option<(Duration, Duration)> = None;
+    for attempt in 0..ATTEMPTS {
         let (root, page, ticket) = soon(&broker, "the event, again", told(&copy)).await;
         assert_eq!((root, page), (1, event(4)));
         let now = time.steady();
-        let waited = asked.replace(now).map(|before| now - before);
-        assert!(waited.is_none_or(|waited| waited >= SOON), "{waited:?}");
-        let after = SignedDuration::try_from(SOON).expect("a second");
-        answer(&copy, ticket, Answer::Again(after)).await;
+        if let Some((before, delay)) = asked {
+            let waited = now - before;
+            assert!(waited >= delay, "too soon: {waited:?} of {delay:?}");
+        }
+        // The first few show the delay; the others how often it may be asked for.
+        let delay = if attempt < 3 { SOON } else { SOON / 100 };
+        asked = Some((now, delay));
+        let after = SignedDuration::try_from(delay).expect("a short time");
+        copy.answer(ticket, Answer::Again(after)).await;
     }
 }
 
@@ -204,7 +267,7 @@ pub async fn a_message_asked_for_again_comes_with_its_event_and_no_sooner(broker
 /// event, and nobody has to say that the copy is gone. The event that is done does
 /// not: the one after it comes first.
 pub async fn only_a_message_that_is_done_is_forgotten(broker: impl Broker) {
-    let copy = broker.copy().await;
+    let copy = copy(&broker, Prefetch::default()).await;
     for sequence in 0..3 {
         broker.publish(&ledger(1), &event(sequence)).await;
     }
@@ -213,18 +276,18 @@ pub async fn only_a_message_that_is_done_is_forgotten(broker: impl Broker) {
         let (_, page, ticket) = soon(&broker, "each event", told(&copy)).await;
         assert_eq!(page, event(sequence), "in the order of its stream");
         match sequence {
-            0 => answer(&copy, ticket, Answer::Done).await,
+            0 => copy.answer(ticket, Answer::Done).await,
             _ => unanswered.push(ticket),
         }
     }
     drop((unanswered, copy));
 
-    let copy = broker.copy().await;
+    let copy = self::copy(&broker, Prefetch::default()).await;
     let mut again = Vec::new();
     for _ in 1..3 {
         let (_, page, ticket) = soon(&broker, "what had no answer", told(&copy)).await;
         again.push(page.plain_sequence());
-        answer(&copy, ticket, Answer::Done).await;
+        copy.answer(ticket, Answer::Done).await;
     }
     again.sort_unstable();
     assert_eq!(again, [1, 2]);
@@ -234,7 +297,8 @@ pub async fn only_a_message_that_is_done_is_forgotten(broker: impl Broker) {
 /// brought all of them, every event would be handled as often as there are copies,
 /// and more of them would be no faster.
 pub async fn two_copies_share_the_messages(broker: impl Broker) {
-    let copies = [broker.copy().await, broker.copy().await];
+    let all = Prefetch::default();
+    let copies = [copy(&broker, all).await, copy(&broker, all).await];
     let mut brought = Vec::new();
     let mut had = [0, 0];
     let mut sequence = 0;
@@ -245,7 +309,7 @@ pub async fn two_copies_share_the_messages(broker: impl Broker) {
         let (which, (_, page, ticket)) = soon(&broker, "each event", next).await;
         had[which] += 1;
         brought.push(page.plain_sequence());
-        answer(&copies[which], ticket, Answer::Done).await;
+        copies[which].answer(ticket, Answer::Done).await;
         sequence += 1;
     }
     assert_eq!(brought, (0..sequence).collect::<Vec<_>>(), "each once");
@@ -257,7 +321,8 @@ pub async fn two_copies_share_the_messages(broker: impl Broker) {
 /// ended had is given away meanwhile, though it was brought later: so the broker's own
 /// wait has passed for both.
 pub async fn what_a_copy_holds_is_given_to_no_other(broker: impl Broker) {
-    let (living, ended) = (broker.copy().await, broker.copy().await);
+    let all = Prefetch::default();
+    let (living, ended) = (copy(&broker, all).await, copy(&broker, all).await);
     let (mut holds, mut lost) = (Vec::new(), Vec::new());
     let mut sequence = 0;
     // The last that the ended copy was brought comes after one that the other holds.
@@ -268,7 +333,7 @@ pub async fn what_a_copy_holds_is_given_to_no_other(broker: impl Broker) {
         let (which, (_, page, ticket)) = soon(&broker, "each event", next).await;
         match which {
             0 => holds.push((page, ticket)),
-            _ if holds.is_empty() => answer(&ended, ticket, Answer::Done).await,
+            _ if holds.is_empty() => ended.answer(ticket, Answer::Done).await,
             _ => lost.push((page, ticket)),
         }
         sequence += 1;
@@ -281,11 +346,61 @@ pub async fn what_a_copy_holds_is_given_to_no_other(broker: impl Broker) {
         let (_, page, ticket) = soon(&broker, what, told(&living)).await;
         assert!(left.contains(&page), "held, and given again: {page:?}");
         left.retain(|one| *one != page);
-        answer(&living, ticket, Answer::Done).await;
+        living.answer(ticket, Answer::Done).await;
     }
     for (_, ticket) in holds {
-        answer(&living, ticket, Answer::Done).await;
+        living.answer(ticket, Answer::Done).await;
     }
+}
+
+/// Why (ruling 633): a copy is started because another has more than it can do. What
+/// was there before it came must not all be with the first, which holds its prefetch and
+/// no more, however long it is at that; the rest goes to the second.
+pub async fn a_copy_that_comes_later_is_given_the_backlog_past_the_firsts_prefetch(
+    broker: impl Broker,
+) {
+    const BACKLOG: u64 = 40;
+    let prefetch = Prefetch(NonZeroUsize::MIN.saturating_add(7));
+    for sequence in 0..BACKLOG {
+        broker.publish(&ledger(1), &event(sequence)).await;
+    }
+    let first = copy(&broker, prefetch).await;
+    let mut holds = Vec::new();
+    for _ in 0..8 {
+        holds.push(soon(&broker, "the first copy's", told(&first)).await);
+    }
+    let second = copy(&broker, prefetch).await;
+    for _ in 8..BACKLOG {
+        let next = either([&first, &second], 0);
+        let (which, (_, page, ticket)) = soon(&broker, "the rest of the backlog", next).await;
+        assert_eq!(which, 1, "past its prefetch: {page:?}");
+        second.answer(ticket, Answer::Done).await;
+    }
+    for (_, _, ticket) in holds {
+        first.answer(ticket, Answer::Done).await;
+    }
+}
+
+/// Why (ruling 633): all that a copy holds can wait behind events that fail. Given back
+/// to the broker they make room, though none is done, and other streams go on.
+pub async fn a_full_prefetch_goes_on_once_some_are_given_back(broker: impl Broker) {
+    let prefetch = Prefetch(NonZeroUsize::MIN.saturating_add(3));
+    let copy = copy(&broker, prefetch).await;
+    for sequence in 0..4 {
+        broker.publish(&ledger(1), &event(sequence)).await;
+    }
+    broker.publish(&ledger(2), &event(0)).await;
+    let mut waiting = Vec::new();
+    for _ in 0..4 {
+        let (root, _, ticket) = soon(&broker, "each that waits", told(&copy)).await;
+        assert_eq!(root, 1);
+        waiting.push(ticket);
+    }
+    copy.answer(waiting.remove(0), LATER).await;
+    let what = "another stream's event, once there is room";
+    let (root, _, ticket) = soon(&broker, what, told(&copy)).await;
+    assert_eq!(root, 2);
+    copy.answer(ticket, Answer::Done).await;
 }
 
 /// Why (C-1483): bytes that the broker damaged say nothing of the event, so they are
@@ -293,7 +408,7 @@ pub async fn what_a_copy_holds_is_given_to_no_other(broker: impl Broker) {
 /// event would be missing until the next of its stream; told as a notice, its try would
 /// be counted. By its name such a copy is let go once the event is handled.
 pub async fn a_damaged_copy_says_whose_it_is_and_comes_again(broker: impl Broker) {
-    let copy = broker.copy().await;
+    let copy = copy(&broker, Prefetch::default()).await;
     broker.publish_damaged(&ledger(1), 4).await;
     let again = Answer::Again(SignedDuration::ZERO);
     for says in [again, Answer::Done] {
@@ -305,32 +420,32 @@ pub async fn a_damaged_copy_says_whose_it_is_and_comes_again(broker: impl Broker
         let (stream, sequence) = event.expect("the event it is of");
         let named = StreamKey::try_from(&ledger(1)).expect("a stream");
         assert_eq!((stream, sequence), (named, 4));
-        answer(&copy, ticket, says).await;
+        copy.answer(ticket, says).await;
     }
     broker.publish(&ledger(1), &event(5)).await;
     let (_, page, ticket) = soon(&broker, "the event after it", told(&copy)).await;
     assert_eq!(page, event(5));
-    answer(&copy, ticket, Answer::Done).await;
+    copy.answer(ticket, Answer::Done).await;
 }
 
 /// Why (C-1511): the events behind one that failed are all kept by the broker, each
 /// brought and not done. A broker lets only so many be so at once, and then
 /// brings nothing more of any stream: one stream that stopped would stop them all.
 pub async fn a_stream_with_many_waiting_events_stops_no_other(broker: impl Broker) {
-    let copy = broker.copy().await;
+    let copy = copy(&broker, Prefetch::default()).await;
     for sequence in 0..WAITING {
         broker.publish(&ledger(1), &event(sequence)).await;
     }
     for _ in 0..WAITING {
         let (root, _, ticket) = soon(&broker, "each that waits", told(&copy)).await;
         assert_eq!(root, 1);
-        answer(&copy, ticket, LATER).await;
+        copy.answer(ticket, LATER).await;
     }
     broker.publish(&ledger(2), &event(0)).await;
     let what = "another stream's event";
     let (root, page, ticket) = soon(&broker, what, told(&copy)).await;
     assert_eq!((root, page), (2, event(0)));
-    answer(&copy, ticket, Answer::Done).await;
+    copy.answer(ticket, Answer::Done).await;
 }
 
 /// One test per check of a section, under the caller's test attribute (its runtime),
@@ -348,6 +463,8 @@ macro_rules! bus_contract {
             only_a_message_that_is_done_is_forgotten,
             two_copies_share_the_messages,
             what_a_copy_holds_is_given_to_no_other,
+            a_copy_that_comes_later_is_given_the_backlog_past_the_firsts_prefetch,
+            a_full_prefetch_goes_on_once_some_are_given_back,
             a_damaged_copy_says_whose_it_is_and_comes_again,
             a_stream_with_many_waiting_events_stops_no_other,
         );
@@ -360,6 +477,7 @@ macro_rules! bus_contract {
             a_copy_given_a_later_event_first_handles_the_one_another_is_at,
             an_event_that_failed_in_one_copy_and_was_handled_by_another_leaves_no_letter,
             what_a_copy_had_not_finished_when_it_ended_is_handled_by_another,
+            what_an_older_copy_does_not_read_is_handled_by_a_newer_one,
         );
     };
     (@each $attributes:tt, $f:expr; $($check:ident,)+) => {

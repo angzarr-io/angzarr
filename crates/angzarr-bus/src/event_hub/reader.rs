@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::{BoxFuture, EventRead, MaybeSend, SignedDuration, StoreError, Time, Touched};
+use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 
@@ -82,6 +83,7 @@ impl Through {
 /// stream's next turn.
 struct Turn<'a> {
     mail: &'a Mail,
+    time: &'a dyn Time,
     stream: &'a StreamKey,
     /// How long the messages wait that it leaves unhandled, though nothing they
     /// need is away.
@@ -98,7 +100,9 @@ impl Drop for Turn<'_> {
                 mail.dropped(self.stream);
                 return;
             };
-            (mail.end(self.stream, ended), ended.answer(self.later))
+            let later = TimeLimit::from(self.later).into();
+            let answered = mail.end(self.stream, ended, self.time.steady(), later);
+            (answered, ended.answer(self.later))
         };
         // Outside the lock: a task is woken by each.
         (answered.into_iter()).for_each(|ticket| ticket.give(answer));
@@ -368,6 +372,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         locked(&self.mail).begin(stream);
         Turn {
             mail: &self.mail,
+            time: &*self.time,
             stream,
             later: self.retry.longest(self.time.draw()),
             ended: None,

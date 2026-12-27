@@ -17,6 +17,7 @@ fn the_defaults_keep_a_week_and_let_a_hundred_thousand_wait() {
     assert_eq!(settings.max_age, SignedDuration::from_hours(7 * 24));
     assert_eq!((settings.max_bytes, settings.max_messages), (-1, -1));
     assert_eq!(settings.window, 100_000);
+    assert_eq!(settings.prefetch.0.get(), 256);
     assert_eq!(settings.ack_wait, SignedDuration::from_secs(30));
     assert_eq!(settings.idle, settings.max_age);
     assert_eq!(settings.max_deliver, -1);

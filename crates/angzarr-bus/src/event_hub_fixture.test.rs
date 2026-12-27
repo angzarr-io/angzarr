@@ -134,6 +134,8 @@ pub(crate) struct Disk {
     blind: AtomicU32,
     /// The next read of events waits for this, once it has them.
     slow: Mutex<Option<oneshot::Receiver<()>>>,
+    /// As of [`Disk::hang_position`].
+    hanging: Mutex<Option<oneshot::Receiver<()>>>,
     panicking: AtomicBool,
 }
 
@@ -169,6 +171,13 @@ impl Disk {
     pub(crate) fn slow_read(&self) -> oneshot::Sender<()> {
         let (open, gate) = oneshot::channel();
         *locked(&self.slow) = Some(gate);
+        open
+    }
+
+    /// The hub's next read of a position answers once this is sent to, or dropped.
+    pub(crate) fn hang_position(&self) -> oneshot::Sender<()> {
+        let (open, gate) = oneshot::channel();
+        *locked(&self.hanging) = Some(gate);
         open
     }
 
@@ -349,6 +358,10 @@ impl PositionStore for Disk {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         if self.panicking.swap(false, Ordering::Relaxed) {
             panic!("the test's own: a position that panics");
+        }
+        let gate = locked(&self.hanging).take();
+        if let Some(gate) = gate {
+            let _ = gate.await;
         }
         let hidden = |times: u32| times.checked_sub(1);
         let order = Ordering::Relaxed;
@@ -865,13 +878,12 @@ impl Broker {
         Connection(Arc::clone(self))
     }
 
-    /// The one promise: a message answered done is behind the position. Nobody
-    /// owes a stream that the handler does not read.
+    /// The one promise: a message answered done is behind the position.
     fn hold_to(&self, message: &Message) {
         let (stream, sequence) = message.of.as_ref().expect("done, and of no event");
         let position = self.disk.furthest(stream);
         assert!(
-            position > *sequence || stream.aggregate == UNREAD,
+            position > *sequence,
             "answered done to {sequence}, with nothing saved: {position}",
         );
     }

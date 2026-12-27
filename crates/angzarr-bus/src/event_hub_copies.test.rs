@@ -104,6 +104,7 @@ fn an_event_given_up_by_one_copy_and_then_handled_by_another_keeps_no_letter() {
     drop(finish);
     second.run();
     assert_eq!((first.disk.position(1), first.disk.letter(1)), (6, None));
+    first.pass(std::time::Duration::from_secs(60));
     one.bring_again(0);
     first.run();
     assert_eq!(one.unanswered(), []);
