@@ -38,6 +38,7 @@ What helps: Rust logic in the program, small states, short streams, and few hops
 
 ## Reach
 - **A coordinator has to keep running**, so a platform that stops a process between calls does not fit (Platform).
+- **Nothing stands behind the component library for sensitive values** *(planned)*. A faulty library, or logic written without ours, can store one in the open, and no coordinator notices (Sealing).
 - **angzarr does not guard its own door.** Who may send, read, delete or shred is for the platform to check.
-- **One handler, one running copy.** More work is not spread by starting a second copy; one copy works on many streams side by side (Bus).
+- **Copies of a handler are not told apart** *(planned)*. Several may share its work, and two may now and then do the same event; one of the two is thrown away, and a reactor's act outside can happen twice (Bus).
 - **Whoever restores a backup** restores the handlers' positions with it, and has to see to what was deleted since: old copies are the platform's (Store).

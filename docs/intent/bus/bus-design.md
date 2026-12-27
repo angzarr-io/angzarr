@@ -44,7 +44,7 @@ flowchart LR
   co -->|"6: the new position"| pos
 ```
 
-1. **An event arrives.** The coordinator works on a stream only once at a time, and on many streams side by side.
+1. **An event arrives.** Each copy of a coordinator works on a stream only once at a time, and on many streams side by side.
 2. It reads the handler's **position** in that stream, and whether the handler is suspended there. It does so every time, from its local
    store, since several consumers may share the work of one handler ([competing consumers](../../prior-art.md#competing-consumers)).
 3. It compares the event with the position:
@@ -72,6 +72,15 @@ harm.
 **While the handler is busy** with a stream, that stream's later events stay with the bus. A broker keeps them itself, and
 angzarr holds no copy. The in-process bus keeps them in memory, up to a limit; past it, it drops them, and they are read later as a
 gap. It lets go of them too when the event before them goes on the DLQ. Nothing is saved for them, since the event store has them.
+
+**Several copies of a handler** *(planned)* share its events, and no stream belongs to a copy. That takes a broker, and one store for the handler's records that all of them reach. What a copy did is saved only if
+the position still stands where that copy read it. So if two work on one event, the first to finish is saved; the other drops
+its work and its answer, a failure included, and goes on from the new position. If one is given event 6 while another is still at 5, it finds a gap, reads 5
+and handles both. What is saved stays whole and in order. What can happen twice, or late, is what angzarr does not save:
+- a projector's rows, so it writes them on condition that the sequence it saved for the stream is lower than the event's, in one transaction with it;
+- a reactor's act outside, so it passes on the key that it is given;
+- a message, which its target knows by its id. A refused command left nothing there, so for a handler fed by a broker the coordinator always
+  looks for its compensation before it sends one (Handlers).
 
 A **caller who waits** for a handler has that stream taken up next (below).
 
@@ -171,7 +180,8 @@ letter follow it (*Putting back*). The cost: a stream, and a caller, waits
 longer at any failure that can pass, not only at a restart.
 
 **A crash** is logic that ended without an answer, or an exception that nobody caught. If the coordinator lives on, that
-was one try, as for any transient. If both share a process, both are gone: there is no dead letter and no alert, and the
+was one try, as for any transient. So it is when a call to another process breaks off after the event was sent; while the logic is then
+away, nothing more is counted *(planned)*. If both share a process, both are gone: there is no dead letter and no alert, and the
 event is given again as after any crash (*Stops and crashes*).
 
 **A call given up** at its deadline may still be running.
@@ -294,26 +304,31 @@ has no next event, so there only a backfill tells the handler. Until then a proj
 
 ## Transports
 
-A transport carries events, turns them to and from bytes, keeps no positions and decides nothing. If its connection
+A transport carries events, writes and reads their bytes, keeps no positions and decides nothing. If its connection
 breaks, it connects again until it succeeds, whatever the cause, a refused credential included. After a few quick tries
 every failed one raises an alert.
 
-| | The in-process bus | A broker: NATS *(planned)* |
+| | The in-process bus | A broker: NATS, RabbitMQ *(planned)* |
 |---|---|---|
 | Who uses it | A handler beside the store; or one in another process, over a gRPC connection *(planned)* | Handlers in other processes |
-| How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform |
+| How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform, and shared by the handler's copies |
 | Who keeps events while a handler is busy | The bus, in memory, up to a limit | The broker |
 | Events a handler missed while away | Given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable** *(planned)*: it keeps an event for each handler until that handler's coordinator says "done",
-within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) is the first, and RabbitMQ is next; others are added
+within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ are the first; others are added
 as they are needed, and each passes the same shared tests.
 
 **When a broker is told "done"** *(planned)*. Only when the event is handled. Otherwise the answer is no (a nack), and the
 broker brings the event again, up to its own limit; then it goes on the broker's DLQ. That holds for an event that failed, one too damaged to read, one of a
-suspended handler, and one that waits behind a failed event. For the last, the failed event is read from the event store and tried
-first. If it is handled now, the later one follows at once, without a further event of the stream. The costs: events stand on the broker's
-DLQ that never failed themselves, the failed one is tried again each time a later one is brought, and a long suspension fills that DLQ.
+suspended handler, one of an aggregate that only a newer copy of the handler reads, and one that waits behind a failed event. For the last, the failed event is read from the event store and tried
+first. If it is handled now, the later one follows at once, without a further event of the stream. A stream that stopped is tried once a
+pause: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once.
+NATS has no DLQ of its own: past its limit of deliveries it drops the event for that handler, so by default it has no limit.
+The costs: events stand on the broker's DLQ that never failed themselves, and a long suspension or outage fills that DLQ, since each time one is brought counts.
+
+**How much one copy holds** *(planned)*. At most 256 of a broker's events that are not finished, unless the platform says otherwise: the *prefetch*, one
+setting, the same for every broker. The rest is there for the other copies. The cost: if all 256 wait behind failed events, that copy takes nothing new until some have gone back.
 
 ## A handler asked again
 
