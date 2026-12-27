@@ -202,12 +202,11 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit() {
     assert_eq!(one_letter(&store), letter);
 }
 
-/// Each ledger entry under [`DEEP`] cents → one more cent on a ledger of
+/// Each ledger entry under so many cents → one more cent on a ledger of
 /// its own: a chain that grows one step per entry, a new stream each time.
-struct Deeper;
+struct Deeper(i64);
 
-/// How many cents [`Deeper`] chains to: deeper than any limit a kernel
-/// once had.
+/// How many cents [`two_hops`] chains to.
 const DEEP: i64 = 12;
 
 impl crate::Policy for Deeper {
@@ -221,7 +220,7 @@ impl crate::Policy for Deeper {
         let Ok(recorded) = <ledger::Recorded as crate::Payload>::from_any(event) else {
             return Ok(None);
         };
-        if recorded.cents >= DEEP {
+        if recorded.cents >= self.0 {
             return Ok(None);
         }
         let cents = recorded.cents + 1;
@@ -246,50 +245,121 @@ impl crate::toys::DeclaredPolicy for Deeper {
     ];
 }
 
-/// No step cap and no depth limit (rule A21, C-1059): a chain of
-/// reactions runs as deep as its business code takes it, each step one
-/// deeper in its provenance, and nothing is dead-lettered for its depth.
-/// Cycles are the generator's static check; a runaway shows in the depth.
-#[test]
-fn a_deep_chain_is_never_stopped_by_its_depth() {
-    let plain = Arc::new(registry());
-    let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    registry.declared_policy(Deeper).unwrap();
-    let registry = Arc::new(registry);
-    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
-    let store = MemoryStore::new();
-    opened(&store, &plain, 1, 0);
-    crate::toys::caught_up(&store, &registry, &cover("account", 1));
+/// An application whose chain of reactions goes on to `until` cents, one hop for
+/// each, after a client's deposit of one.
+struct Chain {
+    registry: Arc<crate::Registry>,
+    store: MemoryStore,
+}
 
-    kernel
-        .handle::<Account, _>(&store, deposit(3, 1), at(30))
-        .ready()
-        .unwrap();
-    let deepest = crate::v1::Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(ids::compute_root("ledger", &DEEP.to_string()).unwrap()),
-        edition: None,
-    };
-    let pages = pages(&store, &deepest);
-    assert_eq!(pages.len(), 1, "the deepest step ran like the first");
-    let Some(Causation::Command(cause)) = pages[0].meta.as_ref().unwrap().causation.as_ref() else {
-        panic!("a command's events: {:?}", pages[0].meta);
-    };
-    let Some(command_cause::Provenance::Produced(produced)) = cause.provenance.as_ref() else {
-        panic!("produced: {cause:?}");
-    };
-    assert_eq!(
-        produced.depth,
-        u32::try_from(DEEP).unwrap(),
-        "one deeper per step: bookkeeping at 1, then one per cent"
-    );
-    assert_eq!(crate::toys::letters(&store), []);
+impl Chain {
+    fn new(until: i64) -> Chain {
+        let mut chained = registry();
+        chained.declared_policy(Bookkeeping).unwrap();
+        chained.declared_policy(Deeper(until)).unwrap();
+        let chain = Chain {
+            registry: Arc::new(chained),
+            store: MemoryStore::new(),
+        };
+        opened(&chain.store, &Arc::new(registry()), 1, 0);
+        crate::toys::caught_up(&chain.store, &chain.registry, &cover("account", 1));
+        chain
+    }
+
+    /// The application, its platform setting `limit`, if it sets one.
+    fn kernel(&self, limit: Option<u32>) -> crate::testing::Attended {
+        let settings = Settings::new(self.registry.clone());
+        let settings = match limit.and_then(std::num::NonZeroU32::new) {
+            Some(hops) => settings.max_hops(hops),
+            None => settings,
+        };
+        crate::testing::Attended::new(Kernel::new(settings))
+    }
+
+    fn deposits(&self, kernel: &crate::testing::Attended) {
+        let deposited = kernel.handle::<Account, _>(&self.store, deposit(3, 1), at(30));
+        deposited.ready().expect("the client's own call");
+    }
+
+    /// The stream of the chain's link of `cents`.
+    fn link(cents: i64) -> crate::v1::Cover {
+        match cents {
+            1 => ledger_cover(),
+            _ => deeper_ledger(cents),
+        }
+    }
+
+    /// The depth of what each link recorded, up to the first that has nothing.
+    fn depths(&self) -> Vec<u32> {
+        use crate::angzarr_router::EventMetaExt as _;
+        let links = (1..).map(|cents| pages(&self.store, &Chain::link(cents)));
+        let recorded = links.map_while(|pages| pages.into_iter().next());
+        let meta = recorded.map(|page| page.meta.expect("recorded with its meta"));
+        meta.map(|meta| meta.depth()).collect()
+    }
+
+    /// Why the chain stopped: of the link of `cents`, one dead letter that names
+    /// the limit `hops`, after one try.
+    fn stopped_at(&self, cents: i64, hops: &str) {
+        let letter = one_letter(&self.store);
+        let why = crate::toys::reason(
+            "ANGZARR_REASON_HOP_COUNT_EXCEEDED",
+            &[
+                ("component", "deeper"),
+                ("output_type", "toy.ledger.cmd.v1.Record"),
+                ("limit", hops),
+            ],
+        );
+        assert_letter(&letter, ("deeper", &deeper_ledger(cents), 0), &why);
+        assert_eq!(letter.failures, 1, "never tried again");
+        assert_eq!(position(&self.store, "deeper", &deeper_ledger(cents)), 0);
+    }
+}
+
+/// Why (HANDLER-SEND-003): work that is done in as many hops as the limit allows is
+/// done whole. A limit that stopped it one short would leave a dead letter for a
+/// chain that ends by itself.
+#[test]
+fn a_chain_that_ends_at_the_limit_runs_whole() {
+    let chain = Chain::new(100);
+    chain.deposits(&chain.kernel(None));
+    assert_eq!(chain.depths(), Vec::from_iter(1..=100));
+    assert_eq!(crate::toys::letters(&chain.store), []);
+}
+
+/// Why (rulings 594, 595): handlers whose messages lead back to each other fill the
+/// store and nobody is told. So the chain stops at the limit, where nothing of the
+/// answer is sent, with a dead letter that says why; and it is the event, not the
+/// message, that waits.
+#[test]
+fn a_chain_that_goes_on_past_the_limit_is_stopped_with_a_dead_letter() {
+    let chain = Chain::new(300);
+    chain.deposits(&chain.kernel(None));
+    assert_eq!(chain.depths(), Vec::from_iter(1..=100));
+    chain.stopped_at(100, "100");
+}
+
+/// Why (ruling 595): a platform whose chains are meant to be longer raises the
+/// limit, and the event that was stopped is handled when it is given again: nothing
+/// is lost by the stop.
+#[test]
+fn a_stopped_chain_goes_on_under_a_higher_limit() {
+    let chain = Chain::new(5);
+    chain.deposits(&chain.kernel(Some(3)));
+    assert_eq!(chain.depths(), [1, 2, 3]);
+    chain.stopped_at(3, "3");
+
+    let raised = chain.kernel(Some(5));
+    let stopped = [deeper_ledger(3)];
+    let given_again = raised.told_of(&chain.store, &stopped);
+    given_again.ready().expect("the stream reads");
+    assert_eq!(chain.depths(), [1, 2, 3, 4, 5]);
+    assert_eq!(crate::toys::letters(&chain.store), []);
 }
 
 /// The kernel measures what an operator alerts on (the metrics port):
-/// every decision's input depth for the aggregate taking it (rule A21, C-0993,
-/// C-1059: no cap, so a runaway shows only here), and every refusal per
+/// every decision's input depth for the aggregate taking it (C-0993: how near a
+/// chain comes to its limit shows only here), and every refusal per
 /// command and refusal type (rule A13, C-0988: a refusal is an OK answer,
 /// so no status metric shows it). The client's deposit is depth 0 in
 /// "account"; the policy's Record, refused by the ledger, depth 1 in
@@ -1823,7 +1893,7 @@ fn deeper_ledger(cents: i64) -> crate::v1::Cover {
 fn two_hops() -> crate::Registry {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    registry.declared_policy(Deeper).unwrap();
+    registry.declared_policy(Deeper(DEEP)).unwrap();
     registry
 }
 

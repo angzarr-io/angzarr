@@ -109,3 +109,8 @@ mod waited_tests;
 #[cfg(test)]
 #[path = "compensated.test.rs"]
 mod compensated_tests;
+
+// A chain of messages that is longer than the platform allows.
+#[cfg(test)]
+#[path = "hops.test.rs"]
+mod hops_tests;

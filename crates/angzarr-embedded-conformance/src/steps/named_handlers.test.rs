@@ -193,6 +193,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 answers(w, c.text(0), echo);
             }
             w.caught.inline = true;
+            // After some rounds it is held until the caller's time has passed, or the
+            // chain could be at the platform's limit of hops first, whose end is
+            // another. No limit of its own ends the held call.
+            let script = script_of(w, c.text(0));
+            locked(&script).hangs = Some(Arc::default());
+            locked(&script).hangs_after = 3;
+            w.hosted().component_within = Some((c.arg(0), None));
             w.hosted().settles = false;
             w.hosted().outlasts = Some(c.arg(0));
             done()
@@ -222,7 +229,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^every event recorded stays persisted, and "(\w+)" is handed the next one$"#,
         |w, c| {
             let then = names_of(w);
-            let handed = locked(&script_of(w, c.text(0))).sources.len();
+            let script = script_of(w, c.text(0));
+            let handed = locked(&script).sources.len();
+            let hold = locked(&script).hangs.take();
+            hold.expect("held until now").let_go();
             until("the exchange goes on", || {
                 locked(&script_of(w, c.text(0))).sources.len() > handed + 1
             });

@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_coordinator_base::rules::DEFAULT_MAX_HOPS;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry as DefaultMetrics;
 use angzarr_ports::metrics::Metrics;
@@ -34,6 +35,8 @@ pub const DEFAULT_SUSPEND_AFTER: NonZeroU32 = match NonZeroU32::new(128) {
 pub struct Settings {
     registry: Arc<Registry>,
     retry: OnRetryable,
+    /// How long a chain of reactions may be ([`Settings::max_hops`]).
+    max_hops: NonZeroU32,
     /// The host's time ([`Settings::time_with`]), else [`Inert`].
     time: Arc<dyn Time>,
     /// Whether the host gave its time: only a time that waits can time a
@@ -68,6 +71,7 @@ impl Settings {
         Settings {
             registry: registry.into(),
             retry: OnRetryable::default(),
+            max_hops: DEFAULT_MAX_HOPS,
             time: Arc::new(Inert),
             timed: false,
             sync_deadline: None,
@@ -135,6 +139,21 @@ impl Settings {
     /// ([`Settings::publish_to`]).
     pub fn on_retryable(mut self, retry: OnRetryable) -> Settings {
         self.retry = retry;
+        self
+    }
+
+    /// Stops a chain of reactions after `hops` (HANDLER-SEND-003): a command, a fact
+    /// or a delete that a policy or a reactor sends is one hop further than the event
+    /// it answers, and a client's command and an outside fact are at 0. An answer with a message
+    /// further than `hops` is not sent, and its event is a dead letter at once, under
+    /// `ANGZARR_REASON_HOP_COUNT_EXCEEDED`. One number for the whole application,
+    /// [`DEFAULT_MAX_HOPS`] unless told otherwise.
+    ///
+    /// A chain that is meant to be longer needs a higher one. With one so high that
+    /// no chain reaches it, handlers whose messages lead back to each other go on for
+    /// ever, and fill the store.
+    pub fn max_hops(mut self, hops: NonZeroU32) -> Settings {
+        self.max_hops = hops;
         self
     }
 
@@ -306,6 +325,12 @@ impl Settings {
     /// ([`Settings::suspend_after`]).
     pub fn suspended_after(&self) -> NonZeroU32 {
         self.suspend_after
+    }
+
+    /// How many hops a message may be from what began its chain
+    /// ([`Settings::max_hops`]).
+    pub(crate) fn hop_limit(&self) -> NonZeroU32 {
+        self.max_hops
     }
 
     /// How long a SIMPLE call waits for the handlers it names

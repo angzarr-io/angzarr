@@ -1,8 +1,7 @@
 //! What the coordinator measures, through angzarr-ports' metrics port (a
 //! `Recorder` the world's kernel measures into): refusals per command and
 //! refusal type (rule A13: a refusal is an OK answer, so no status metric
-//! shows it; C-0988) and each input's causation depth (rule A21: no chain
-//! is capped, a runaway shows in the depth; C-0993, C-1059).
+//! shows it; C-0988) and each input's causation depth (C-0993).
 
 use angzarr_embedded::type_name;
 

@@ -238,6 +238,8 @@ fn every_declared_name_has_its_constant() {
         // Decision 14.173: the verdict an invalid one answered.
         reason_args::VERDICT,
         reason_args::TABLES,
+        // What a chain of reactions is stopped at.
+        reason_args::LIMIT,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }

@@ -120,6 +120,8 @@ pub(crate) struct Script {
     pub(crate) meanwhile: Option<(MemoryStore, Cover)>,
     /// Where it hangs before each answer.
     pub(crate) hangs: Option<Arc<Hold>>,
+    /// How many events it answers before it does.
+    pub(crate) hangs_after: usize,
     /// Every trigger it was handed, one event each.
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
@@ -275,7 +277,7 @@ pub(crate) fn payload(aggregate: &str, name: &str) -> Any {
 
 impl Reaction {
     /// The full name of what it sends.
-    fn type_name(&self) -> String {
+    pub(crate) fn type_name(&self) -> String {
         match &self.deleting {
             Some(_) => DELETE.to_string(),
             None => format!("{}{}", package(&self.aggregate), self.command),
@@ -326,7 +328,11 @@ impl Policy {
     /// happen meanwhile has.
     async fn answers(&self, source: &EventBook) -> Result<Vec<cpb::Output>, CodedError> {
         let outputs = locked(&self.script).answers(source);
-        let hangs = locked(&self.script).hangs.clone();
+        let hangs = {
+            let script = locked(&self.script);
+            let hangs = script.hangs.clone();
+            hangs.filter(|_| script.sources.len() > script.hangs_after)
+        };
         if let Some(hold) = hangs {
             hold.block();
         }

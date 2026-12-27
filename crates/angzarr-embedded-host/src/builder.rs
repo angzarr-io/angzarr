@@ -284,6 +284,15 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// How many hops a message may be from the client's or outside message that began
+    /// its chain ([`Settings::max_hops`]), one number for the whole application: what
+    /// a policy or a reactor would send further is not sent, and the event that it
+    /// answered is a dead letter. 100 until given.
+    pub fn max_hops(mut self, hops: NonZeroU32) -> AppBuilder<R> {
+        self.settings = self.settings.max_hops(hops);
+        self
+    }
+
     /// Keeps the latest state of each aggregate stream its kernels step in
     /// memory, in snapshot form, within `budget` bytes across every store,
     /// least recently used first out (decision 14.166; [`StateCache`]): filled
