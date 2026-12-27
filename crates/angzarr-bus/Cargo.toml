@@ -7,6 +7,12 @@ description = "angzarr's components on tasks, and the hub that hands events to i
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
+[features]
+# The conformance suite of a broker's driver: `angzarr_bus::contract` and
+# `bus_contract!`, over angzarr-ports' store in memory. A driver enables it for its
+# own tests (under dev-dependencies).
+contract = ["angzarr-ports/memory"]
+
 # The handler types are each implementation's (angzarr-router's traits
 # depend on this workspace, so nothing here names them): no router, no
 # runtime, no transport.
@@ -30,10 +36,13 @@ futures-channel = "0.3.32"
 coded-diagnostic = { workspace = true, features = ["build"] }
 
 # The in-memory store, made to fail on demand, its streams deleted (`purge`);
-# and tokio's runtime, for the tests on threads.
+# tokio's runtime, for the tests on threads, and its clock, which the broker in
+# memory waits on.
+# The suite itself, run against a broker in memory: the crate dev-depends on itself.
 [dev-dependencies]
+angzarr-bus = { path = ".", features = ["contract"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "purge"] }
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time", "test-util"] }
 
 # The shared crates' lints: the workspace's (the root Cargo.toml).
 [lints]

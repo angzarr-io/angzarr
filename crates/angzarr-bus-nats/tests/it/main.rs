@@ -2,6 +2,7 @@
 //! per subject, and the helpers they share.
 
 mod commands;
+mod contract;
 mod door;
 mod durable;
 mod page;

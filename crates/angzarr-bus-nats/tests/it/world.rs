@@ -11,11 +11,11 @@
 //!
 //! The feed under test is watched on its way to the hub ([`Watched`]): what it
 //! brought, and what it was answered. Every answer done is held, as it is
-//! given, to the promise: the position is past the event, or a letter of the
-//! handler's is on its stream, in the store.
+//! given, to the promise: the position is past the event, in the store.
 
 use angzarr_proto::time::TimeLimit;
 use std::collections::{HashMap, VecDeque};
+use std::convert::Infallible;
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{
-    positions_of, start, Answer, Book, Events, Feed, Handled, Handler, Hub, Notice, Parts,
-    StreamKey,
+    positions_of, start, Answer, Book, Brought, Events, Feed, Handled, Handler, Hub, Notice, Parts,
+    StreamKey, Unreadable,
 };
 use angzarr_bus::{Backoff, Publish as _, Scope, Time};
 use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
@@ -46,13 +46,11 @@ use crate::server::NatsServer;
 
 /// The handler's name.
 pub const HANDLER: &str = "projector-ledger-noted";
-/// Its consumer's name on the server.
-pub const CONSUMER: &str = "projector-ledger-noted-session-1";
+/// Its consumer's name on the server, for each of its copies.
+pub const CONSUMER: &str = HANDLER;
 /// The aggregate of every stream here.
 pub const LEDGER: &str = "ledger";
 const NOTED: &str = "/test.ledger.Noted";
-/// An event of a type the application does not know.
-const UNKNOWN: &str = "/test.ledger.Unknown";
 /// Longer than anything here takes: past it, somebody hangs. It is over the 35
 /// seconds the client can take to ask again for messages after a reconnection
 /// it did not see.
@@ -82,11 +80,11 @@ fn root_of(stream: &Cover) -> u8 {
     root.value[0]
 }
 
-fn page(type_url: &str, sequence: u64) -> EventPage {
+fn page(sequence: u64) -> EventPage {
     EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
-            type_url: type_url.to_string(),
+            type_url: NOTED.to_string(),
             value: sequence.to_be_bytes().to_vec().into(),
         })),
         meta: None,
@@ -110,8 +108,8 @@ pub struct Seen {
     pub again: Vec<bool>,
     /// The deliveries the feed brought: each a root and the head it tells of.
     pub came: Vec<(u8, u64)>,
-    /// Whether each of them carried its event.
-    pub carried: Vec<bool>,
+    /// How many copies came that cannot be read.
+    pub unreadable: usize,
     /// What the hub answered.
     pub answers: Vec<(u8, u64, Answer)>,
     /// Those the feed was not told of: the process died first.
@@ -238,20 +236,11 @@ impl World {
     /// `count` more events on the stream of `root`, committed: their
     /// sequences.
     pub async fn commit(&self, root: u8, count: u64) -> std::ops::Range<u64> {
-        self.append(root, count, NOTED).await
-    }
-
-    /// The same, one event of a type the application does not know.
-    pub async fn commit_unknown(&self, root: u8) {
-        self.append(root, 1, UNKNOWN).await;
-    }
-
-    async fn append(&self, root: u8, count: u64, type_url: &str) -> std::ops::Range<u64> {
         let store = self.store.inner();
         let stream = StreamKey::try_from(&ledger(root)).expect("a stream");
         let head = EventStore::head(store, stream.at()).await.expect("read");
         let sequences = head.next_sequence..head.next_sequence + count;
-        let pages: Vec<EventPage> = (sequences.clone().map(|at| page(type_url, at))).collect();
+        let pages: Vec<EventPage> = (sequences.clone().map(page)).collect();
         let write = Write::append(LEDGER, stream.at(), sequences.start, &pages);
         store.write(write).await.expect("committed");
         sequences
@@ -270,7 +259,7 @@ impl World {
         stream: &Cover,
         sequences: std::ops::Range<u64>,
     ) -> Result<(), NatsError> {
-        let pages: Vec<EventPage> = sequences.map(|sequence| page(NOTED, sequence)).collect();
+        let pages: Vec<EventPage> = sequences.map(page).collect();
         self.transport.publish(stream, &pages).await
     }
 
@@ -306,6 +295,12 @@ impl World {
     /// The handler gives up the first event of its next book of `root`.
     pub fn fails_on(&self, root: u8) {
         self.next_on(root, Does::GivesUp);
+    }
+
+    /// The handler handles its books of `root` from now on, whatever was said before.
+    pub fn handles(&self, root: u8) {
+        let mut script = self.script.lock().unwrap_or_else(PoisonError::into_inner);
+        script.remove(&root);
     }
 
     fn next_on(&self, root: u8, does: Does) {
@@ -371,7 +366,7 @@ impl World {
     /// The feed of [`CONSUMER`], opened.
     pub async fn feed(&self) -> Watched<angzarr_bus_nats::DurableFeed> {
         let scope = Scope::aggregate(LEDGER);
-        let feed = self.transport.feed(CONSUMER, &scope).await;
+        let feed = self.transport.feed(CONSUMER, &scope, time()).await;
         Watched {
             feed: feed.expect("opened"),
             store: Arc::clone(&self.store),
@@ -467,6 +462,10 @@ impl Spawn for Tasks {
 }
 
 /// The host's time.
+pub fn time() -> Arc<dyn Time> {
+    Arc::new(Clock)
+}
+
 struct Clock;
 
 impl Time for Clock {
@@ -517,7 +516,7 @@ impl Noted {
             stream: book.stream.at(),
             position,
             handler_kind: ComponentKind::Projector,
-            event: &page(NOTED, position),
+            event: &page(position),
             tries: NonZeroU32::MIN,
             first: &failed,
             latest: &failed,
@@ -573,9 +572,7 @@ impl Handler for Noted {
                 Some(Does::Waits(gate)) => drop(gate.await),
                 None => {}
             }
-            if !book.pages.iter().all(is_a_note) {
-                return self.given_up(&book, "undecodable").await;
-            }
+            assert!(book.pages.iter().all(is_a_note), "not as it was written");
             let Some(mark) = book.mark(book.next()) else {
                 return Handled::Moved;
             };
@@ -624,12 +621,31 @@ impl<F: Feed> Feed for Watched<F> {
     type Ticket = Held<F::Ticket>;
     type Error = F::Error;
 
-    async fn next(&self) -> Result<Notice<Self::Ticket>, F::Error> {
-        let notice = self.feed.next().await?;
+    /// A copy that cannot be read is counted; one that does not say of which event it
+    /// is, is held as root 0's, at head 0.
+    async fn next(&self) -> Result<Brought<Self::Ticket>, F::Error> {
+        let notice = match self.feed.next().await? {
+            Brought::Notice(notice) => notice,
+            Brought::Unreadable(Unreadable { event, ticket }) => {
+                self.seen.send_modify(|seen| {
+                    seen.unreadable += 1;
+                    seen.held += 1;
+                });
+                let named = event.as_ref();
+                let named = named.map(|(stream, at)| (stream.cover().clone(), at + 1));
+                let (stream, head) = named.unwrap_or_else(|| (ledger(0), 0));
+                let ticket = Held {
+                    ticket: Some(ticket),
+                    stream,
+                    head,
+                    seen: Arc::clone(&self.seen),
+                };
+                return Ok(Brought::Unreadable(Unreadable { event, ticket }));
+            }
+        };
         let stream = notice.stream.cover().clone();
         self.seen.send_modify(|seen| {
             seen.came.push((root_of(&stream), notice.head));
-            seen.carried.push(!notice.pages.is_empty());
             seen.held += 1;
             seen.most = seen.most.max(seen.held);
         });
@@ -639,19 +655,19 @@ impl<F: Feed> Feed for Watched<F> {
             head: notice.head,
             seen: Arc::clone(&self.seen),
         };
-        Ok(Notice {
+        Ok(Brought::Notice(Notice {
             stream: notice.stream,
             head: notice.head,
             pages: notice.pages,
             ticket: Some(held),
-        })
+        }))
     }
 
     async fn answer(&self, mut held: Self::Ticket, answer: Answer) -> Result<(), F::Error> {
         if answer == Answer::Done {
             let position = position(&self.store, HANDLER, &held.stream).await;
             assert!(
-                position >= held.head || letter(&self.store, &held.stream).await.is_some(),
+                position >= held.head,
                 "answered done to {}, with nothing saved: {position}",
                 held.head
             );
@@ -666,6 +682,10 @@ impl<F: Feed> Feed for Watched<F> {
         let answered = (root_of(&held.stream), held.head, answer);
         self.seen.send_modify(|seen| seen.answers.push(answered));
         Ok(())
+    }
+
+    async fn keep(&self) -> Result<Infallible, F::Error> {
+        self.feed.keep().await
     }
 }
 

@@ -1,19 +1,24 @@
 //! [`DurableFeed`]: a durable consumer's messages, as the hub is told of them.
 //!
-//! It moves messages and keeps nothing of them: no order, no hold, no position
-//! and no count. Which stream and sequence a message is of is read from its
-//! subject and its id, so one whose body does not decode still tells the hub
-//! of its event, which the store has.
+//! It moves messages and keeps nothing of them but what each is answered by: no
+//! order, no hold, no position and no count. Which stream and sequence a message is
+//! of is read from its subject and its id, so one whose body does not decode still
+//! says which event it is a copy of.
 
-use angzarr_bus::event_hub::{Answer, Feed, Notice, StreamKey};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
+use angzarr_bus::Time;
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
-use async_nats::jetstream::consumer::pull;
 use async_nats::jetstream::{self, message::Acker, AckKind};
-use futures_util::StreamExt as _;
 use prost::Message as _;
-use tokio::sync::Mutex;
+use tokio::sync::Notify;
 
+use crate::pulls::Pulls;
 use crate::{subject, NatsError};
 
 /// The messages of a durable consumer: what tells a hub of another process's
@@ -30,34 +35,98 @@ pub struct DurableFeed {
     pub(crate) prefix: String,
     /// The JetStream stream.
     pub(crate) stream: String,
-    pub(crate) messages: Mutex<pull::Stream>,
+    pub(crate) pulls: tokio::sync::Mutex<Pulls>,
+    pub(crate) held: Arc<Held>,
+    /// How often the server is told that what is held is worked on: well within its
+    /// ack wait.
+    pub(crate) every: Duration,
+    pub(crate) time: Arc<dyn Time>,
 }
 
-/// What one delivery is answered by. It holds nothing of the message.
-pub struct Ticket(Acker);
+/// The deliveries that the hub has not answered yet.
+#[derive(Default)]
+pub(crate) struct Held {
+    deliveries: Mutex<Deliveries>,
+    /// Told of each that is held no more.
+    freed: Notify,
+}
+
+#[derive(Default)]
+struct Deliveries {
+    /// How many there have been: each its number.
+    count: u64,
+    unanswered: HashMap<u64, Arc<Acker>>,
+}
+
+impl Held {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Deliveries> {
+        self.deliveries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For how many more there is room, once there is any.
+    pub(crate) async fn room(&self, prefetch: Prefetch) -> usize {
+        loop {
+            let held = self.lock().unanswered.len();
+            match prefetch.0.get().saturating_sub(held) {
+                0 => self.freed.notified().await,
+                room => return room,
+            }
+        }
+    }
+
+    fn ticket(self: &Arc<Self>, acker: Acker) -> Ticket {
+        let mut held = self.lock();
+        held.count += 1;
+        let (number, acker) = (held.count, Arc::new(acker));
+        held.unanswered.insert(number, Arc::clone(&acker));
+        Ticket {
+            number,
+            acker,
+            held: Arc::clone(self),
+        }
+    }
+
+    fn numbers(&self) -> Vec<u64> {
+        self.lock().unanswered.keys().copied().collect()
+    }
+
+    fn get(&self, number: u64) -> Option<Arc<Acker>> {
+        self.lock().unanswered.get(&number).cloned()
+    }
+}
+
+/// What one delivery is answered by. It holds nothing of the message. Until it is
+/// answered or dropped the server is kept from giving the message to another copy.
+pub struct Ticket {
+    number: u64,
+    acker: Arc<Acker>,
+    held: Arc<Held>,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.held.lock().unanswered.remove(&self.number);
+        self.held.freed.notify_one();
+    }
+}
 
 impl DurableFeed {
-    fn pull_failed(&self, ext_err_txt: String) -> NatsError {
-        NatsError::Pull {
+    async fn pulled(&self) -> Result<jetstream::Message, NatsError> {
+        let mut pulls = self.pulls.lock().await;
+        let pulled = pulls.next(&self.held).await;
+        pulled.map_err(|ext_err_txt| NatsError::Pull {
             subscription: self.consumer.clone(),
             ext_err_txt,
-        }
+        })
     }
 
-    async fn pulled(&self) -> Result<jetstream::Message, NatsError> {
-        match self.messages.lock().await.next().await {
-            Some(Ok(message)) => Ok(message),
-            Some(Err(error)) => Err(self.pull_failed(error.to_string())),
-            None => Err(self.pull_failed("the consumer's messages ended".to_string())),
-        }
-    }
-
-    /// `ticket`'s delivery answered `kind`. It is handed to the client, and
-    /// nothing says that the server has it: a lost one has the message sent
-    /// again.
-    async fn answered(&self, ticket: &Ticket, kind: AckKind) -> Result<(), NatsError> {
-        let answered = ticket.0.ack_with(kind).await;
-        answered.map_err(|error| NatsError::Settle {
+    /// `kind` said of a delivery. It is handed to the client, and nothing says that
+    /// the server has it: a lost one has the message sent again.
+    async fn say(&self, acker: &Acker, kind: AckKind) -> Result<(), NatsError> {
+        let said = acker.ack_with(kind).await;
+        said.map_err(|error| NatsError::Settle {
             subscription: self.consumer.clone(),
             ext_err_txt: error.to_string(),
         })
@@ -68,37 +137,28 @@ impl Feed for DurableFeed {
     type Ticket = Ticket;
     type Error = NatsError;
 
-    /// A message whose subject names no stream, or an edition, which nobody
-    /// knows (ruling 417), is no event of angzarr's: it is terminated and
-    /// logged ([`TERMINATED`](crate::TERMINATED)), never told.
-    async fn next(&self) -> Result<Notice<Ticket>, NatsError> {
-        loop {
-            let message = self.pulled().await?;
-            // What a message sent again carries is not told ([`Notice::pages`]).
-            let first = message.info().is_ok_and(|info| info.delivered == 1);
-            let (message, acker) = message.split();
-            let ticket = Ticket(acker);
-            let stream = subject::stream(&self.prefix, &message.subject);
-            let stream = stream.filter(|cover| cover.unknown_edition().is_none());
-            let stream = stream.and_then(|cover| StreamKey::try_from(&cover).ok());
-            let Some(stream) = stream else {
+    /// A copy that cannot be read is logged ([`UNREADABLE`](crate::UNREADABLE)),
+    /// each time it comes.
+    async fn next(&self) -> Result<Brought<Ticket>, NatsError> {
+        let (message, acker) = self.pulled().await?.split();
+        let ticket = self.held.ticket(acker);
+        Ok(match read(&self.prefix, &message) {
+            Ok((stream, page)) => Brought::Notice(Notice {
+                stream,
+                head: page.plain_sequence().saturating_add(1),
+                pages: vec![page],
+                ticket: Some(ticket),
+            }),
+            Err(event) => {
                 tracing::warn!(
-                    target: crate::TERMINATED,
+                    target: crate::UNREADABLE,
                     subject = %message.subject,
                     stream = %self.stream,
-                    "a message whose subject names no stream, or an edition, terminated",
+                    "a message that cannot be read, asked for again",
                 );
-                self.answered(&ticket, AckKind::Term).await?;
-                continue;
-            };
-            let (head, page) = told(&message);
-            return Ok(Notice {
-                stream,
-                head,
-                pages: page.filter(|_| first).into_iter().collect(),
-                ticket: Some(ticket),
-            });
-        }
+                Brought::Unreadable(Unreadable { event, ticket })
+            }
+        })
     }
 
     async fn answer(&self, ticket: Ticket, answer: Answer) -> Result<(), NatsError> {
@@ -106,15 +166,40 @@ impl Feed for DurableFeed {
             Answer::Done => AckKind::Ack,
             Answer::Again(after) => AckKind::Nak(Some(TimeLimit::from(after).into())),
         };
-        self.answered(&ticket, kind).await
+        let acker = Arc::clone(&ticket.acker);
+        // Said to be worked on after this, it would come again too late.
+        drop(ticket);
+        self.say(&acker, kind).await
+    }
+
+    /// JetStream gives a message that has no answer within its consumer's
+    /// [`AckWait`](crate::Settings::ack_wait) to whoever asks next. Told that it is
+    /// worked on, it waits as long again.
+    async fn keep(&self) -> Result<Infallible, NatsError> {
+        loop {
+            self.time.sleep(self.every).await;
+            for number in self.held.numbers() {
+                if let Some(acker) = self.held.get(number) {
+                    self.say(&acker, AckKind::Progress).await?;
+                }
+            }
+        }
     }
 }
 
-/// What `message` says of its stream: its head, and its event if it carries
-/// one. The id names the sequence, the page only where there is no id of ours.
-/// With neither it says that the stream is worth a look, no more: at head 0
-/// the hub reads on from the handler's position, and answers it.
-fn told(message: &async_nats::Message) -> (u64, Option<EventPage>) {
+/// The event that `message` carries, and its stream; or, where that cannot be read,
+/// which event it is a copy of, if it says so. Its subject names the stream and its
+/// id the sequence, the page only where there is no id of ours. An edition is no
+/// stream that anybody knows (ruling 417).
+fn read(
+    prefix: &str,
+    message: &async_nats::Message,
+) -> Result<(StreamKey, EventPage), Option<(StreamKey, u64)>> {
+    let stream = subject::stream(prefix, &message.subject);
+    let stream = stream.filter(|cover| cover.unknown_edition().is_none());
+    let Some(stream) = stream.and_then(|cover| StreamKey::try_from(&cover).ok()) else {
+        return Err(None);
+    };
     let named = message
         .headers
         .as_ref()
@@ -123,12 +208,11 @@ fn told(message: &async_nats::Message) -> (u64, Option<EventPage>) {
     let page = EventPage::decode(message.payload.clone()).ok();
     // Bytes that are no event's can decode as a page with nothing in it.
     let page = page.filter(|page| page.sequence.is_some() && page.body.is_some());
-    let sequence = named.or_else(|| page.as_ref().map(EventPage::plain_sequence));
-    let page = page.filter(|page| Some(page.plain_sequence()) == sequence);
-    (
-        sequence.map_or(0, |sequence| sequence.saturating_add(1)),
-        page,
-    )
+    let page = page.filter(|page| named.is_none_or(|named| named == page.plain_sequence()));
+    match page {
+        Some(page) => Ok((stream, page)),
+        None => Err(named.map(|sequence| (stream, sequence))),
+    }
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 
-use angzarr_bus::event_hub::{Answer, Feed, Notice, StreamKey};
+use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, StreamKey};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::EventBook;
 use angzarr_proto_transport_distributed::v1::{subscribe_response, SubscribeResponse};
@@ -72,11 +72,11 @@ impl Feed for SubscribeFeed {
     type Ticket = Infallible;
     type Error = StoreError;
 
-    async fn next(&self) -> Result<Notice<Infallible>, StoreError> {
+    async fn next(&self) -> Result<Brought<Infallible>, StoreError> {
         let answer = self.answers.lock().await.message().await;
         let answer = answer.map_err(|status| unavailable(&status))?;
         match answer.and_then(|answer| answer.what) {
-            Some(subscribe_response::What::Events(book)) => told(book),
+            Some(subscribe_response::What::Events(book)) => Ok(Brought::Notice(told(book)?)),
             _ => Err(ended()),
         }
     }
