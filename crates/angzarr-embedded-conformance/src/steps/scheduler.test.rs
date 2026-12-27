@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use angzarr_embedded::angzarr_ports::faulty::{At, Fault};
+use angzarr_embedded::angzarr_ports::faulty::At;
 use angzarr_embedded::log;
 use angzarr_embedded::markup::AggregateRoot as _;
 use angzarr_embedded::v1::{fact_page, CommandBook, Cover, Uuid};
@@ -1073,9 +1073,7 @@ fn crashed_once_given(w: &mut Coordinator, text: &str) {
     // Two set and one fired: the list has followed, so what is written from here
     // on is the order's event, and then Delivery's position.
     until("the list has followed", || w.position(LIST, &stream) == 3);
-    let store = Arc::clone(&w.hosted().running().store);
-    store.fail([Fault::Sound, Fault::Unavailable]);
-    w.hosted().halts_at_write(2);
+    w.hosted().halts_before_write(2);
     hold.let_go();
     until("the fact is given", || w.hosted().running().has_halted());
     w.hosted().crash();

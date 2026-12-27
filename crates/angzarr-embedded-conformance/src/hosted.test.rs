@@ -27,8 +27,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_coordinator::{Exposure, Reach};
-use angzarr_embedded::angzarr_ports::faulty::At;
+use angzarr_embedded::angzarr_ports::faulty::{At, INJECTED};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
 use angzarr_embedded::v1::{Cover, EventPage};
@@ -54,7 +55,7 @@ use crate::tests::hold::Hold;
 use crate::tests::policy::locked;
 use crate::tests::processed::Midway;
 use crate::tests::ticking::{Runs, Ticking};
-use crate::tests::world::Coordinator;
+use crate::tests::world::{sref, Coordinator};
 
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
@@ -558,15 +559,25 @@ impl Hosted {
     /// From the App's next write on, nothing of it goes on by itself, as at a
     /// crash: a call still answers, for its caller runs it.
     pub(crate) fn halts_once_recorded(&mut self) {
-        self.halts_at_write(1);
-    }
-
-    /// [`Hosted::halts_once_recorded`], at the App's `nth` write from now on.
-    pub(crate) fn halts_at_write(&mut self, nth: u32) {
         self.settles = false;
         let halted = Arc::clone(&self.running().halted);
         let halt = move |_: &SqliteStore| halted.store(true, Ordering::SeqCst);
-        self.running().store.before_nth(At::Write, nth, halt);
+        self.running().store.before(At::Write, halt);
+    }
+
+    /// The App halts at its `nth` write from now on, as at a crash just before
+    /// it: neither that write lands nor any after it. A task is held at its next
+    /// poll only, and in the one that it halts in it may try the write again.
+    pub(crate) fn halts_before_write(&mut self, nth: u32) {
+        self.settles = false;
+        let running = self.running();
+        let (halted, store) = (Arc::clone(&running.halted), Arc::clone(&running.store));
+        let halt = move |_: &SqliteStore| {
+            let crashed = StoreError::transient(Cause::new(INJECTED, []));
+            store.refuse_writes(Some(crashed));
+            halted.store(true, Ordering::SeqCst);
+        };
+        running.store.before_nth(At::Write, nth, halt);
     }
 
     /// `statement`, by another writer of the file.
@@ -1078,4 +1089,31 @@ fn the_app_stamps_what_the_clock_reads_set_forward_or_back() {
         let stamped = meta.recorded_at.expect("stamped").seconds;
         assert_eq!(u64::try_from(stamped), Ok(reads.as_secs()), "{item}");
     }
+}
+
+/// Why: a handler whose write fails tries it again at once, in the poll that it
+/// halts in. A crash that failed the one write only would let the next try land,
+/// where the store's thread answers before the task yields, and the scenario
+/// would find saved what the crash is to have lost (C-1928).
+#[test]
+fn no_try_of_the_write_that_an_app_halts_before_lands() {
+    use angzarr_embedded::angzarr_ports::{EventStore as _, Mark, Write};
+    let mut world = Coordinator::on_an_app();
+    let order = world.cover("order", "order-1");
+    world.started();
+    world.hosted().halts_before_write(2);
+    let landed = [(0, 1), (1, 2), (1, 2)].map(|(expected, next)| {
+        let stream = sref(&order);
+        let marks = [Mark {
+            stream,
+            expected,
+            next,
+        }];
+        let running = world.hosted().running();
+        let write = running.store.write(Write::marks("handler", &marks));
+        let landed = running.block_on("the write", write).is_ok();
+        (landed, running.has_halted())
+    });
+    assert_eq!(landed, [(true, false), (false, true), (false, true)]);
+    assert_eq!(world.position("handler", &order), 1);
 }
