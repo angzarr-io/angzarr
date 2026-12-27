@@ -330,6 +330,9 @@ impl Queries for Paged {
             .filter(|page| query.select.keeps(page))
             .cloned()
             .collect();
+        if !pages.is_empty() {
+            self.books.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         if self.untranslatable && !pages.is_empty() {
             let failure = CodedError::new(
                 angzarr_coordinator_base::Code::Internal,
@@ -337,9 +340,6 @@ impl Queries for Paged {
                 [],
             );
             return Box::pin(async move { Err(ReadError::Upcast(failure)) });
-        }
-        if !pages.is_empty() {
-            self.books.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         let read = EventBook {
             cover: Some(query.cover.clone()),

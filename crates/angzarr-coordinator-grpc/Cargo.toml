@@ -71,6 +71,9 @@ tracing = { workspace = true }
 coded-diagnostic = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
+# Itself with `subscribe` on, so that its tests are built and run in every build of
+# them, the quick one of this crate alone included.
+angzarr-coordinator-grpc = { path = ".", features = ["subscribe"] }
 # The tests' counter aggregate's store; `contract`'s stream and page builders.
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "contract"] }
 mutants.workspace = true
