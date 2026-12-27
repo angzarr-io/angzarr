@@ -15,7 +15,9 @@ use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
 use angzarr_bus::Outcome;
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{Backoff, BoxFuture, Cause, CommitNotify, StoreError};
+use angzarr_ports::{
+    Backoff, BoxFuture, Cause, CommitNotify, CommitSignal, Follower, StoreError, Touched,
+};
 
 use super::EventHandler;
 use crate::angzarr_router::cpb;
@@ -381,9 +383,13 @@ async fn no_step_begins_while_the_store_takes_no_writes() {
 /// A store whose calls set the runtime's conditions, over one that fails as told.
 type Seen = Observed<Arc<FaultyStore<Arc<MemoryStore>>>>;
 
-/// The projector of `world` on its hub, over the world's store observed; a held
-/// stream is tried again each `pause`.
-fn observed(world: &World, pause: Duration) -> (Arc<Seen>, Hub<EventHandler<Seen>>) {
+/// The projector of `world` on its hub, over the world's store observed and told
+/// by `commits`; a held stream is tried again each `pause`.
+fn observed(
+    world: &World,
+    pause: Duration,
+    commits: Follower,
+) -> (Arc<Seen>, Hub<EventHandler<Seen>>) {
     let faulty = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     let store = Arc::new(Observed::new(faulty, world.unwritable.clone()));
     let handler = EventHandler::all(&world.kernel, &store).remove(0);
@@ -392,7 +398,7 @@ fn observed(world: &World, pause: Duration) -> (Arc<Seen>, Hub<EventHandler<Seen
         positions: handler.positions(),
         handler: Arc::new(handler),
         events: Arc::new(Events::new(Arc::clone(&store))),
-        commits: store.follow(),
+        commits,
         instances: NonZeroUsize::MIN,
         retry: Backoff {
             initial: TimeLimit::from(pause).into(),
@@ -416,7 +422,7 @@ async fn an_event_that_the_store_lost_is_reported_as_damage_once_an_attempt() {
     let world = World::projecting(&view);
     // Before the hub is there to hear of it: only what is asked for is tried.
     world.commit(1).await;
-    let (store, hub) = observed(&world, Duration::from_secs(60));
+    let (store, hub) = observed(&world, Duration::from_secs(60), world.store.follow());
     let asked = async || {
         let called = hub.backfill(&key(), 0).await;
         let alerts = logged.of(crate::log::STORE).into_iter();
@@ -455,6 +461,41 @@ async fn an_event_that_the_store_lost_is_reported_as_damage_once_an_attempt() {
     assert_eq!(asked().await.0, Turned::To { next: 1 }, "it is repaired");
 }
 
+/// Why (C-1192): a full disk fails the `COMMIT` of a caller that left, and the store
+/// tells of its head all the same, for nobody knows how it ended. An operator called
+/// to repair that store would find it whole, and the condition would last until a
+/// restart. Nothing is reported: a caller who waits is told to try again later, and
+/// the stream goes on once the command is sent again.
+#[tokio::test(start_paused = true)]
+async fn a_commit_that_failed_after_its_caller_left_is_no_damage() {
+    let logged = crate::testing::Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let minute = Duration::from_secs(60);
+    let commits = CommitSignal::new();
+    let (_store, hub) = observed(&world, minute, commits.follow());
+    commits.wrote(&[Touched {
+        stream: account(),
+        from: 0,
+        head: 1,
+        pages: Vec::new(),
+    }]);
+    tokio::time::sleep(5 * minute).await;
+    let asked = hub.call(&key(), 1, Deadline::NONE).await;
+    let Turned::Away(why) = asked.expect("by the handler").turned else {
+        panic!("it is not there to be handled");
+    };
+    assert_eq!(why.key, "ANGZARR_REASON_STORE_UNAVAILABLE");
+    assert!(logged.of(crate::log::STORE).is_empty(), "no alert");
+    assert!(world.unwritable.readiness().conditions.is_empty());
+    assert_eq!((view.handed(), world.letters()), (vec![], vec![]));
+
+    world.commit(1).await;
+    tokio::time::sleep(2 * minute).await;
+    assert_eq!(view.handed(), [0]);
+}
+
 /// Why (C-2269): what a full disk kept from being saved would otherwise be tried
 /// at its next delay, a minute or two after a client found that the disk has
 /// room again. The first write that lands sets it going, whoever makes it.
@@ -463,7 +504,7 @@ async fn what_met_a_full_disk_goes_on_with_the_first_write_that_lands() {
     let view = Scripted::default();
     let world = World::projecting(&view);
     let minute = Duration::from_secs(60);
-    let (store, hub) = observed(&world, minute);
+    let (store, hub) = observed(&world, minute, world.store.follow());
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
     store.inner().refuse_writes(Some(full));
     world.commit(1).await;

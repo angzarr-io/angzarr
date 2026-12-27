@@ -51,10 +51,9 @@
 //! first is when the connection's thread answers the return's first command,
 //! which it runs after the `COMMIT`. That is the thread's own wake, so the
 //! followers hear of it though no caller comes to drive the return.
-//! Whether the `COMMIT` landed is not known here, so they are told to look at the
-//! streams from where it was to write ([`Touched::at`]), and neither given the
-//! events nor told of a head, which a failed one did not store: they read what is
-//! there.
+//! Whether the `COMMIT` landed is not known here, so they are told of the
+//! streams and not given the events, which a failed one did not store: they
+//! read what is there.
 
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
@@ -81,7 +80,6 @@ impl HandOver {
     /// It, of a commit whose answer nobody had: its events may not be stored.
     fn unanswered(mut self) -> HandOver {
         for touched in &mut self.touched {
-            touched.head = touched.from;
             touched.pages.clear();
         }
         self

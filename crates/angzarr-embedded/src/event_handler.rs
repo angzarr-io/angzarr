@@ -125,7 +125,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
     /// It, beginning no step while `conditions` hold UNWRITABLE for its store, by
     /// the store's name (`health.md` §4). Once they hold STOPPING too, a step that waits for them has
     /// failed: a stop waits for no disk. STORE_DAMAGED is set there, and alerted, at
-    /// each attempt that finds an event absent which the store must have.
+    /// each attempt that finds an event absent though the store has a later one.
     #[must_use]
     pub fn paused_by(self, conditions: RuntimeConditions) -> EventHandler<S> {
         EventHandler {

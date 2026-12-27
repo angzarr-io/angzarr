@@ -117,9 +117,12 @@ again.
 counts as handled, and there is no dead letter. A command raises an alert that names it and the stream, and a fact is logged. One fact
 raises an alert too: the one that compensates a refusal (Handlers), since what was to be undone now stays.
 
-**A missing earlier event** is damage to the event store, not a failure of the handler. An operator is alerted, with the stream and the
-event's place in it, there is no dead letter, and the stream waits until the store is repaired. Then it goes on by itself, but the application
-reports the damage until it is restarted (Store).
+**A missing earlier event**, absent though a later one was recorded, is damage to the event store, not a failure of the handler. An operator is
+alerted, with the stream and the event's place in it, there is no dead letter, and the stream waits until the store is repaired. Then it goes on
+by itself, but the application reports the damage until it is restarted (Store).
+
+An event that the bus was told of and that the store does not show, with nothing after it, proves no loss. The save may have failed after its
+caller left, or a copy of the store may be behind. The stream waits and is tried again, with no alert and no dead letter.
 
 **Messages sent directly.** The messages of one answer have no order among them. If one fails, the others are sent all the same, and
 only that one is tried again. Only a delete goes last, once the others are answered. If a message still fails, the

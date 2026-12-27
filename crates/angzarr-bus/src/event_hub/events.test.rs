@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Purge as _;
 
@@ -58,8 +59,9 @@ fn what_one_reading_brings_is_decoded_once_for_all_who_are_given_it() {
 /// alone is of any stream. The edition is named too: its stream is another one.
 #[test]
 fn a_missing_event_is_named_with_its_stream() {
-    let store = Arc::new(MemoryStore::new());
-    let events = Events::new(store);
+    let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+    store.hollow(true);
+    let events = Events::new(Arc::clone(&store));
     let main = key(1).cover().clone();
     let what_if = angzarr_proto::v1::Cover {
         edition: Some("what-if".to_string()),
@@ -68,6 +70,7 @@ fn a_missing_event_is_named_with_its_stream() {
     let named = format!("{}/{}", main.aggregate, key(1).at().root);
     for (cover, text) in [(main, named.clone()), (what_if, format!("{named}@what-if"))] {
         let stream = StreamKey::try_from(&cover).expect("a stream");
+        append_to(store.inner(), &cover, 5);
         let Err(StoreError::Damaged { cause }) = now(events.book(&stream, 4, PAGE, 5)) else {
             panic!("event 4 is missing");
         };

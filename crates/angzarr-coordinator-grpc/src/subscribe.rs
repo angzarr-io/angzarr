@@ -6,10 +6,8 @@
 //! (`angzarr_ports::CommitNotify::follow`), and those are sent, a window at a
 //! time, into the subscriber's buffer, through the upcaster and the limits that
 //! GetEvents answers by. Only the events that the store dropped on the way are
-//! read, and what a stream has from where the store says to look at it, since a
-//! commit whose caller left may have landed there. An event found so is sent
-//! again if its own commit is told of afterwards. It keeps nothing of where its
-//! subscriber is. The crate's header has the behaviour.
+//! read. It keeps nothing of where its subscriber is. The crate's header has the
+//! behaviour.
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -343,39 +341,27 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     /// The events `told` says were written to its stream, a [`WINDOW`] of them
     /// sent at a time, the next taken up only once the last is in the
     /// subscriber's buffer: one that takes nothing holds the subscription at one
-    /// read. Of a stream to be looked at ([`Touched::at`]) they are what it has
-    /// from there on, read until a read finds none.
+    /// read.
     ///
     /// A read shows what was committed at any moment up to it, and a book can
     /// wait long for room. So the caller is judged again before each is
     /// sent, once there is room for it. Of a stream it may not have then, it is
     /// sent no more.
-    async fn deliver(&self, target: &Target, mut told: Touched) -> Result<(), Ending> {
-        let mut from = told.from;
-        let look = from == told.head;
-        if look {
-            told.head = u64::MAX;
-        }
+    async fn deliver(&self, target: &Target, told: Touched) -> Result<(), Ending> {
         let stream = &told.stream;
+        let mut from = told.from;
         while from < told.head && self.may_have(target, stream)? {
             let (to, books) = match self.next(&told, from).await {
                 Err(ReadError::Upcast(_)) => {
-                    // What a look found is at least the event it began at.
-                    let head = if look { from + 1 } else { told.head };
-                    let untold = unreadable(stream, head);
+                    let untold = unreadable(stream, told.head);
                     return self.send(target, stream, untold).await.map(drop);
                 }
                 read => read.map_err(|failure| Ending::told(&failure))?,
             };
-            let mut found = false;
             for book in books.into_iter().filter(|book| !book.pages.is_empty()) {
                 if !self.send(target, stream, book).await? {
                     return Ok(());
                 }
-                found = true;
-            }
-            if look && !found {
-                return Ok(());
             }
             from = to;
         }
