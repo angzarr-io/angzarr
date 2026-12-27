@@ -68,7 +68,7 @@ target stream has ended or was deleted; that raises an alert, and the event coun
 rejected fact, one that needs a new value for a shredded subject; the event that led to it goes on the DLQ (Sealing).
 
 **A reactor** changes the outside world, where angzarr cannot see whether something was done. So before each act its own
-logic is asked for a **verdict**: is this already done ([observe before acting](../../prior-art.md#observe-then-act))? It answers *deliver*, and is told to act; or *skip*, already done,
+logic is asked for a **verdict**: is this already done ([intent and reconciliation](../../prior-art.md#write-ahead-intent))? It answers *deliver*, and is told to act; or *skip*, already done,
 perhaps with messages. The author writes one verdict for each event that the reactor follows, and one for a refusal.
 If asking fails, nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
 may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile.
