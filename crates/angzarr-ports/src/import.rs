@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::time::Timestamp;
-use angzarr_proto::v1::{Cover, EventPage, Snapshot};
+use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, Snapshot};
 
 use crate::error::StoreError;
 use crate::runtime_store::{Suspended, Suspension};
@@ -55,7 +55,10 @@ impl ImportPlan {
 ///   letter, a suspension one
 ///   row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
-///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]).
+///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]);
+/// - a stream's end is its last event, and no snapshot covers it
+///   ([`StoreError::ImportPastEnd`]): whether a stream has ended is seen by its
+///   last event.
 pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     let Gathered {
         mut pages,
@@ -68,6 +71,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     for (k, run) in &mut pages {
         run.sort_by_key(EventPage::plain_sequence);
         check_stream(k, run)?;
+        ends_last(k, run, snapshots.get(k))?;
     }
     below_heads(&snapshots, &pages)?;
     positions.retain(|_, next| *next > 0);
@@ -210,6 +214,33 @@ fn below_heads(
         }
     }
     Ok(())
+}
+
+/// That nothing of a stream, whose pages are `run`, is at or past its end but the
+/// end: no event, nor its `snapshot`. [`StoreError::ImportPastEnd`] otherwise.
+fn ends_last(k: &Key, run: &[EventPage], snapshot: Option<&Snapshot>) -> Result<(), StoreError> {
+    let Some(at) = run.iter().position(is_end) else {
+        return Ok(());
+    };
+    let end = run[at].plain_sequence();
+    let after = run.get(at + 1).map(EventPage::plain_sequence);
+    let covers = snapshot.and_then(|one| one.sequence).map(|at| at.sequence);
+    match after.or(covers.filter(|at| *at >= end)) {
+        None => Ok(()),
+        Some(sequence) => Err(StoreError::ImportPastEnd {
+            stream: Box::new(cover(k)),
+            sequence,
+            end,
+        }),
+    }
+}
+
+/// Whether `page` ends its stream.
+fn is_end(page: &EventPage) -> bool {
+    let Some(event_page::Body::MetaEvent(meta)) = &page.body else {
+        return false;
+    };
+    matches!(meta.kind, Some(meta_event::Kind::Ended(_)))
 }
 
 /// One stream's pages, sorted, as a store keeps them (see [`plan`]).

@@ -104,6 +104,82 @@ async fn what_came_back_is_waited_for_by_the_other_named_handlers() {
     );
 }
 
+/// Why (BUS-CALL-002): a caller told that a handler is done reads a view that he
+/// takes to be up to date. One that hangs at the first event that came back has
+/// taken too long, also where another that sent something hangs beside it; the
+/// two may be slow, and not in an exchange without end.
+#[tokio::test(start_paused = true)]
+async fn one_that_hangs_at_the_first_event_that_came_back_is_not_done() {
+    let world = World::of([
+        Rule::new((POLICY, "order"), |value, _| match value {
+            10 => vec![notes("order", 1, 11)],
+            11 => vec![notes("order", 1, 12)],
+            _ => Vec::new(),
+        }),
+        Rule::new((OTHER, "order"), |value, _| match value {
+            11 => vec![notes("order", 1, 13)],
+            _ => Vec::new(),
+        }),
+    ]);
+    let script = [Does::Takes, Does::Takes, Does::Hangs, Does::Hangs];
+    world.desk.answers(&cover("order", 1), script);
+    let _live = world.started().await;
+    let outcomes = world.waits_for([POLICY, OTHER], order(10)).await;
+    for (name, outcome) in [POLICY, OTHER].iter().zip(&outcomes) {
+        let late = &why(name, outcome)["cause"];
+        assert_eq!(late, "ANGZARR_REASON_HANDLER_UNAVAILABLE", "{name}");
+    }
+}
+
+/// Why (BUS-CALL-001): what a handler sent back may meet the end of the stream,
+/// or its delete. Told as a message that recorded nothing, the caller would take
+/// it that the order had heard of it.
+#[tokio::test(start_paused = true)]
+async fn a_message_back_that_met_the_end_of_the_stream_is_told_as_refused() {
+    for (ends, reason) in [
+        (true, "ANGZARR_REASON_STREAM_ENDED"),
+        (false, "ANGZARR_REASON_STREAM_PURGED"),
+    ] {
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let rule = Rule::new((POLICY, "order"), |value, _| match value {
+            10 => vec![notes("order", 1, 11), does("order", 1, 12)],
+            _ => Vec::new(),
+        });
+        let world = World::of([rule.working_until(&gate)]);
+        let _live = world.started().await;
+        let over = async {
+            // Once it is at work on the call's event.
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let id = crate::toys::command_id(9);
+            if ends {
+                let request = angzarr_proto_transport_distributed::v1::EndStreamRequest {
+                    stream: Some(cover("order", 1)),
+                    request_id: Some(id),
+                    ..Default::default()
+                };
+                let ended = world.kernel.end_stream(&*world.store, &request).await;
+                ended.expect("ended");
+            } else {
+                let stream = cover("order", 1);
+                let stream = crate::toys::sref(&stream);
+                let deleted = world.kernel.purge(&*world.store, stream, 1, &id, at(2));
+                deleted.await.expect("deleted");
+            }
+            gate.notify_one();
+        };
+        let ([outcome], ()) = tokio::join!(world.waits_for([POLICY], order(10)), over);
+        let sent = &answer(&outcome).sent;
+        assert_eq!(sent.len(), 2);
+        for one in sent {
+            assert_eq!(one.recorded, []);
+            let refused = one.refused.as_ref().expect("refused");
+            let why = <crate::v1::Diagnostic as prost::Message>::decode(refused.value.clone());
+            let why = why.expect("angzarr's own reason");
+            assert_eq!(why.code, reason);
+        }
+    }
+}
+
 /// Why (BUS-CALL-001, C-1535): another stream's answer is not the caller's to
 /// wait for, however long it takes. He is told that it was decided, and with it
 /// what came back to his own stream, whichever the handler answered first.

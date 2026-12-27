@@ -543,10 +543,9 @@ async fn was_sent(w: &mut Coordinator, projector: String, code: &str) {
     accepted_holding(w, "OrderCreated".to_string(), "APPLIED".to_string());
     match result(w, &projector) {
         Outcome::Failed(error) => assert_eq!(error.code, code),
-        other => assert!(
-            matches!((other, code), (Outcome::Answered(_), "")),
-            "{other:?}"
-        ),
+        // A policy's holds what it sent.
+        Outcome::Answered(_) if !w.projectors.contains_key(&projector) => assert_eq!(code, ""),
+        other => assert_eq!((other, code), (&answered(), "")),
     }
     marked(w, &sent.into());
 }

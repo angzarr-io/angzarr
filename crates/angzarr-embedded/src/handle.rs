@@ -65,7 +65,7 @@ use angzarr_router::cpb;
 
 use super::aggregate::Aggregate;
 use super::answer::{answer, recorded, undeclared, unrefused, Answer, Handled, Recorded};
-use super::attempts::{may_pass, Attempts, Ended};
+use super::attempts::{may_pass, reason, Attempts, Ended};
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
 use super::check::{check, known_edition, well_formed, Arm, Checked, Identified, Input, Malformed};
@@ -911,8 +911,9 @@ struct Tries {
 enum Sent {
     /// Its target took it, or had it already.
     Taken,
-    /// Its target's stream is over ([`is_over`]), and nobody will take it.
-    Over,
+    /// Its target's stream is over ([`is_over`]), for this reason, packed, and
+    /// nobody will take it.
+    Over(Any),
     /// Its aggregate takes no fact of its type, which any may take.
     Untaken,
     /// A command, refused with this typed refusal, packed.
@@ -1170,7 +1171,7 @@ impl<'k> Run<'k> {
         }
         let refusal = match self.answered_by(port, turn, &delivered).await? {
             Sent::Refused(refusal) => refusal,
-            Sent::Over | Sent::Untaken | Sent::Taken => return Ok(()),
+            Sent::Over(_) | Sent::Untaken | Sent::Taken => return Ok(()),
         };
         let Some(fact) = self.handle_refusal(turn, &refusal, &delivered).await? else {
             return Ok(());
@@ -1197,8 +1198,8 @@ impl<'k> Run<'k> {
         let sent = self.delivered(port, turn, message).await?;
         if let Some(hearers) = &mut self.hearers {
             let refused = match &sent {
-                Sent::Refused(refusal) => Some(refusal.clone()),
-                Sent::Taken | Sent::Over | Sent::Untaken => None,
+                Sent::Refused(refused) | Sent::Over(refused) => Some(refused.clone()),
+                Sent::Taken | Sent::Untaken => None,
             };
             hearers.answered((message.cover(), message.payload()), refused);
         }
@@ -1333,11 +1334,9 @@ impl<'k> Run<'k> {
         }
         let over = is_over(&failure);
         arrival.not_taken(&failure, over && (turn.compensates || !fact));
-        if over {
-            self.over |= turn.event.cover.as_ref() == Some(delivered.cover());
-            return Ok(Sent::Over);
-        }
+        self.over |= over && turn.event.cover.as_ref() == Some(delivered.cover());
         match failure {
+            Failure::Kernel(error) if over => Ok(Sent::Over(crate::pack(&reason(&error)))),
             Failure::Rejected(rejected) if !fact => {
                 Ok(Sent::Refused(rejected.refusal_object().clone()))
             }

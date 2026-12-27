@@ -160,6 +160,14 @@ pub enum StoreError {
         sequence: u64,
         head: u64,
     },
+    /// An import's stream whose end, its event at `end`, is not its last, an event
+    /// at `sequence` following it, or is covered by its snapshot, at `sequence`:
+    /// there the stream would go on. Nothing was written.
+    ImportPastEnd {
+        stream: Box<Cover>,
+        sequence: u64,
+        end: u64,
+    },
     /// A store a newer wire package wrote (decision 14.113): its stamp's
     /// newest version, `stamped`, is beyond the newest this build decodes,
     /// `build`. Refused at open, untouched: run a build at least as new.
@@ -339,7 +347,8 @@ impl StoreError {
             | StoreError::Unreadable { stream, .. }
             | StoreError::DeadLetterUnreadable { stream, .. }
             | StoreError::ImportDuplicateRow { stream, .. }
-            | StoreError::ImportSnapshotPastHead { stream, .. } => Some(stream),
+            | StoreError::ImportSnapshotPastHead { stream, .. }
+            | StoreError::ImportPastEnd { stream, .. } => Some(stream),
             StoreError::Unavailable { .. }
             | StoreError::Damaged { .. }
             | StoreError::Lost { .. }
@@ -508,6 +517,7 @@ impl StoreError {
             StoreError::ImportTargetNotEmpty => AngzarrReason::ImportRefused.as_str_name(),
             StoreError::ImportDuplicateRow { .. } => code!("store-import-duplicate-row"),
             StoreError::ImportSnapshotPastHead { .. } => code!("store-import-snapshot-past-head"),
+            StoreError::ImportPastEnd { .. } => code!("store-import-past-end"),
             StoreError::WireNewerThanBuild { .. } => code!("store-wire-newer-than-build"),
             StoreError::WireUnrecognised => code!("store-wire-unrecognised"),
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
@@ -571,9 +581,9 @@ impl StoreError {
             | StoreError::PurgeNotEnabled
             | StoreError::WireUnrecognised
             | StoreError::FormatChanged => Vec::new(),
-            StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
-                self.import_args()
-            }
+            StoreError::ImportDuplicateRow { .. }
+            | StoreError::ImportSnapshotPastHead { .. }
+            | StoreError::ImportPastEnd { .. } => self.import_args(),
             StoreError::SuspensionNotFound { .. } => self.runtime_args(),
             StoreError::WireNewerThanBuild { stamped, build } => vec![
                 ("stamped", Arg::Uint(u64::from(*stamped))),
@@ -689,6 +699,15 @@ impl StoreError {
                 ("sequence", Arg::Uint(*sequence)),
                 ("head", Arg::Uint(*head)),
             ],
+            StoreError::ImportPastEnd {
+                stream,
+                sequence,
+                end,
+            } => vec![
+                ("stream", stream_arg(stream)),
+                ("sequence", Arg::Uint(*sequence)),
+                ("end", Arg::Uint(*end)),
+            ],
             _ => Vec::new(),
         }
     }
@@ -712,6 +731,7 @@ impl StoreError {
             StoreError::MalformedStream { .. }
             | StoreError::ImportDuplicateRow { .. }
             | StoreError::ImportSnapshotPastHead { .. }
+            | StoreError::ImportPastEnd { .. }
             | StoreError::SuspensionNotFound { .. } => Recovery::Invalid,
             StoreError::NewerThanBuild { .. }
             | StoreError::BackupExists { .. }
@@ -842,6 +862,11 @@ pub fn store_error_samples() -> Vec<StoreError> {
             stream: Box::new(stream()),
             sequence: 2,
             head: 2,
+        },
+        StoreError::ImportPastEnd {
+            stream: Box::new(stream()),
+            sequence: 3,
+            end: 2,
         },
         StoreError::WireNewerThanBuild {
             stamped: 2,

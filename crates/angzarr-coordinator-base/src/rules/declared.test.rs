@@ -105,8 +105,31 @@ fn an_end_needs_no_declaration() {
         assert_eq!(judged(&[ENDED]), Ok(()), "only the end");
         let undeclared = judged(&["Odd", ENDED]).expect_err("Odd is not declared");
         assert_eq!(undeclared.reason, AngzarrReason::UndeclaredEvent);
-        let deleted = judged(&["io.angzarr.v1.StreamDeleted"]).expect_err("no delete");
+        let deleted = judged(&[DELETED]).expect_err("no delete");
         assert_eq!(deleted.reason, AngzarrReason::UndeclaredEvent);
+    }
+}
+
+/// Decision 14.177: only a purge writes a delete. An aggregate that lists one
+/// and answers it would have its stream read as deleted, its events still there.
+#[test]
+fn a_delete_in_an_answer_is_undeclared_whatever_is_listed() {
+    let listed = Declared {
+        emits: vec![("Cmd", "Done"), ("Cmd", DELETED)],
+        ..Declared::default()
+    };
+    for answered in [&[DELETED][..], &["Done", DELETED, ENDED]] {
+        assert_eq!(
+            events(&listed, "agg", "Cmd", false, answered.iter().copied()),
+            Err(Verdict::of(
+                AngzarrReason::UndeclaredEvent,
+                [
+                    (args::COMPONENT, "agg".to_string()),
+                    (args::INPUT_TYPE, "Cmd".to_string()),
+                    (args::EVENT_TYPE, DELETED.to_string()),
+                ],
+            ))
+        );
     }
 }
 
@@ -119,13 +142,22 @@ fn an_event_after_an_end_is_the_handler_s_bug() {
         emits: vec![("Cmd", "Done")],
         ..Declared::default()
     };
-    for answered in [
+    // One that lists the end as its own is held to the same.
+    let listed = Declared {
+        emits: vec![("Cmd", "Done"), ("Cmd", ENDED)],
+        ..Declared::default()
+    };
+    let answers = [
         &["Done", ENDED, "Done"][..],
         &[ENDED, ENDED],
         &[ENDED, "Odd"],
-    ] {
+    ];
+    let judged = answers
+        .iter()
+        .flat_map(|one| [(one, &declared), (one, &listed)]);
+    for (answered, declares) in judged {
         assert_eq!(
-            events(&declared, "agg", "Cmd", false, answered.iter().copied()),
+            events(declares, "agg", "Cmd", false, answered.iter().copied()),
             Err(Verdict::of(
                 AngzarrReason::TerminalEventNotLast,
                 [

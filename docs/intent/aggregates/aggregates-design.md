@@ -162,6 +162,7 @@ still recorded in it, but it takes no new command or fact. A person's call may n
 with the event that ended the stream, by this call or an earlier one, or with *no such stream*. An aggregate's answer may
 hold the end alone. An answer with anything after the end is a mistake of the component: nothing of it is recorded.
 A command that meets an end recorded meanwhile is refused; an end that meets an event recorded meanwhile follows it.
+Nothing commutes with an end, so a COMMUTATIVE command decided on an outdated view, whose answer ends the stream, gets the sequence error.
 
 **A stream is deleted**, ended or not, by one call to its coordinator, from an operator, a program, or a handler that
 declares it. Its events are removed, in a delete build only. The business logic is not asked. The call may name handlers

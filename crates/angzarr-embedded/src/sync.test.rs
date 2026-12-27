@@ -19,7 +19,7 @@ use std::time::Duration;
 use angzarr_bus::event_hub::{Called, StreamKey, Turned};
 use angzarr_ports::memory::MemoryStore;
 
-use super::{reason, Hearers, Listening, Told, Waited};
+use super::{reason, Answered, Hearers, Listening, Told, Waited};
 use crate::event_handlers::{Asked, Runs};
 
 use crate::angzarr_router::cpb;
@@ -974,8 +974,9 @@ impl Runs for AtWork {
 }
 
 /// Why (C-1536, C-0677): at the deadline a handler that has yet to handle an
-/// event that came back is late, but where another is still sending: then no wait
-/// would have ended, and it is told by what it did handle. The one that keeps
+/// event that came back is late, but where another is still sending and it has
+/// handled one of them: then no wait would have ended, and it is told by what it
+/// did handle. The one that keeps
 /// sending is late, and so is any that has not handled the call's own event.
 #[test]
 fn an_exchange_that_does_not_end_makes_late_only_who_keeps_it_up() {
@@ -985,13 +986,22 @@ fn an_exchange_that_does_not_end_makes_late_only_who_keeps_it_up() {
         back: to,
         ..Told::default()
     };
-    // Whether the one that sends has answered what came back too.
-    for (ended, late) in [(false, ["sends"]), (true, ["reads"])] {
+    // Whether the one that sends keeps on, and how many of the events that came
+    // back the other has handled.
+    for (goes_on, handled, late) in [
+        (true, 1, &["sends"][..]),
+        (true, 0, &["sends", "reads"]),
+        (false, 0, &["reads"]),
+        (false, 1, &["reads"]),
+    ] {
         let listening = listening(&["sends", "reads"]);
         listening.hear("sends", own, back(vec![own + 1]));
-        listening.hear("reads", own, Told::default());
-        if ended {
-            listening.hear("sends", own + 1, Told::default());
+        listening.hear("sends", own + 1, back(vec![own + 2]));
+        for at in own..=own + handled {
+            listening.hear("reads", at, Told::default());
+        }
+        if !goes_on {
+            listening.hear("sends", own + 2, Told::default());
         }
         let time = Timer::firing();
         let mut waited = Waited::new(listening, Some(DEFAULT_SYNC_DEADLINE), &time);
@@ -1016,6 +1026,87 @@ fn an_exchange_that_does_not_end_makes_late_only_who_keeps_it_up() {
         let why = crate::toys::why_failed(&result);
         assert_eq!(why["cause"], "ANGZARR_REASON_HANDLER_UNAVAILABLE");
     }
+}
+
+/// One asked for the events up to a head, which takes as many looks to be past
+/// the first that came back as `looks` says, while more come back; past any
+/// later one it never is.
+struct GoesOn {
+    listening: Arc<Listening>,
+    own: u64,
+}
+
+impl Runs for GoesOn {
+    fn call(&self, _: &StreamKey, head: u64, _: Deadline) -> Asked {
+        let (listening, own) = (Arc::clone(&self.listening), self.own);
+        let mut looks = 0;
+        Some(Box::pin(std::future::poll_fn(move |cx| {
+            if head > own + 2 {
+                return Poll::Pending;
+            }
+            if head == own + 2 && looks == 0 {
+                looks += 1;
+                let back = Told {
+                    back: vec![own + 2],
+                    ..Told::default()
+                };
+                listening.hear("sends", own + 1, back);
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(Called {
+                turned: Turned::To { next: head },
+                answer: Some(Answered::Projected),
+            }))
+        })))
+    }
+
+    fn backfill(&self, _: &StreamKey, _: u64) -> Asked {
+        unreachable!("it is asked alone")
+    }
+
+    fn quiet(&self) -> BoxFuture<'static, u64> {
+        unreachable!("it is asked alone")
+    }
+
+    fn cut(&self) {}
+
+    fn stop(&self) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// Why (C-1536): in an exchange more comes back while a handler is at what came
+/// before. Asked anew for all of it each time, one that keeps up would never be
+/// seen to have handled any, and would be told as late.
+#[tokio::test(start_paused = true)]
+async fn one_that_keeps_up_with_an_exchange_is_done_with_what_it_handled() {
+    let book = deposited();
+    let own = book.pages[0].plain_sequence();
+    let listening = listening(&["sends", "reads"]);
+    let back = Told {
+        back: vec![own + 1],
+        ..Told::default()
+    };
+    listening.hear("sends", own, back);
+    let reads = GoesOn {
+        listening: Arc::clone(&listening),
+        own,
+    };
+    let reads: Arc<dyn Runs> = Arc::new(reads);
+    let runs = |name: &str| match name {
+        "reads" => Some(Arc::clone(&reads)),
+        _ => Some(Arc::new(AtWork) as Arc<dyn Runs>),
+    };
+    let time = crate::event_handler::tests::Clock;
+    let mut waited = Waited::new(listening, Some(DEFAULT_SYNC_DEADLINE), &time);
+    let gone = || async { unreachable!("the store is not asked") };
+    waited.on(&book, runs, gone).await;
+    let [sends, reads] = &waited.finish()[..] else {
+        panic!("two results");
+    };
+    assert!(matches!(sends.outcome, Some(Outcome::Failed(_))));
+    assert_eq!(reads.outcome, Some(super::done()));
 }
 
 /// Why (BUS-CALL-001): what a message back records may be handled by another

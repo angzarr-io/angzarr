@@ -235,6 +235,16 @@ fn import_rows() -> Vec<Row> {
             Code::InvalidArgument,
             [("stream", &stream), ("sequence", "2"), ("head", "2")],
         ),
+        row(
+            StoreError::ImportPastEnd {
+                stream: Box::new(cover()),
+                sequence: 3,
+                end: 2,
+            },
+            "angzarr-ports-store-import-past-end",
+            Code::InvalidArgument,
+            [("stream", &stream), ("sequence", "3"), ("end", "2")],
+        ),
     ]
 }
 

@@ -228,6 +228,13 @@ impl Listening {
         (until >= next).then_some(until)
     }
 
+    /// Whether `handler`, past those below `past`, has handled one of the events
+    /// that came back.
+    fn took_up(&self, handler: &str, past: u64) -> bool {
+        let next = self.next(handler, past);
+        self.lock().back.iter().any(|(_, at)| *at < next)
+    }
+
     /// Whether `handler` had anything recorded on the stream.
     fn sent_back(&self, handler: &str) -> bool {
         self.lock().back.iter().any(|(by, _)| by == handler)
@@ -459,7 +466,8 @@ impl<F: Future<Output = Option<Outcome>>> Asking<'_, F> {
         ask: impl Fn(&str, u64) -> F,
     ) -> bool {
         while let Some(until) = self.owes(listening, last) {
-            if until >= self.head {
+            // More that came back is asked for once it is past what it is asked for.
+            if self.asked.is_none() && until >= self.head {
                 self.head = until + 1;
                 self.asked = Some(Box::pin(ask(self.name, self.head)));
             }
@@ -492,7 +500,9 @@ impl<F: Future<Output = Option<Outcome>>> Asking<'_, F> {
 
     // @spec BUS-CALL-002
     /// Its result, once the wait is over; `exchanging`, where another keeps
-    /// sending to the stream.
+    /// sending to the stream: then one that has handled an event that came back is
+    /// told by what it had handled, for no wait would have ended. One that has
+    /// handled none of them is late.
     fn result(
         self,
         (listening, stream, last): (&Listening, &Cover, u64),
@@ -500,7 +510,8 @@ impl<F: Future<Output = Option<Outcome>>> Asking<'_, F> {
     ) -> Outcome {
         let owes = self.owes(listening, last).is_some();
         let owes_own = listening.next(self.name, self.past) <= last;
-        if owes && (owes_own || !exchanging || listening.sent_back(self.name)) {
+        let keeps_up = exchanging && listening.took_up(self.name, self.past);
+        if owes && (owes_own || !keeps_up || listening.sent_back(self.name)) {
             return failed(self.name, stream, watched::late(self.name, stream));
         }
         let heard = listening.answer(self.name, last).map(Outcome::Answered);

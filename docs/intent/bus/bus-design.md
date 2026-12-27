@@ -228,7 +228,8 @@ alone: a call that names nobody pays nothing for it.
    caller waits, those back to the call's stream go first;
    it comes also if the event was handled before the coordinator came to the caller. It
    holds the messages sent, as the handler decided them, each with what its target
-   recorded, or how it refused, if that is known yet; and whether a reactor found its act already done. A projector says only that
+   recorded, or how it refused, if that is known yet; one that met the end or the delete of the call's stream is told as
+   refused, with angzarr's reason; and whether a reactor found its act already done. A projector says only that
    it is done. Sensitive values in it are closed (not shown) `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If
@@ -236,7 +237,8 @@ the stream is deleted meanwhile, the caller gets that as the handler's failure, 
 back to the same stream, and what the named handlers make of that. It does not cover a message to another stream, nor, once a handler
 has sent one, what that handler makes of an event that came back: it is given that only after the other stream has answered. One
 time limit for the whole call ends the wait. If handlers keep sending to the stream for ever, those that do are too late; any
-other is answered with what it had handled by then. A repeated call whose events were already handled is told so, without the earlier result.
+other is answered with what it had handled by then, if that is at least one of the events that came back; one that has handled none
+of them has taken too long as well. A repeated call whose events were already handled is told so, without the earlier result.
 Between processes it is the same, and no broker is part of it.
 
 **What an operator sees.** The DLQ, its two measurements, and whether a handler is suspended or disconnected.
