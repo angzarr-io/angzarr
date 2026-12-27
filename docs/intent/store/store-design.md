@@ -119,6 +119,9 @@ is asked for its format again first; if that has changed, the application stops 
 | **Damaged**: the database says that its own file is broken, or an event that a handler needs is absent, though a later one was recorded | It is the store's fault; do not repeat | Wait, with no dead letter | A repair is needed |
 | **Lost for good**: the file was replaced, or a save failed half-way | Try again after the restart | Left as at a crash | A restart is needed |
 
+**Damage is reported until a restart**, also after the repair: the application cannot tell that all of it is mended. The stream that waited does
+not need the restart. It goes on by itself once its event is back.
+
 A dead letter for damage would blame a handler for the store's fault. The work goes on by itself once the store can be used again (Bus). An event that
 the database returns and nobody can decode is a permanent failure instead, with a dead letter.
 

@@ -10,7 +10,7 @@
 //! | a read fails in the unwritable class | STORE_UNREADABLE set |
 //! | a read is answered | STORE_UNREADABLE cleared |
 //! | any call meets the store lost ([`StoreError::Lost`]), or changed by a newer release ([`StoreError::FormatChanged`]) | STORE_LOST set (liveness), and alerted |
-//! | any call meets damage ([`StoreError::Damaged`]), or a handler an event that is absent ([`EventHandler`](crate::EventHandler)) | STORE_DAMAGED set, and alerted |
+//! | any call meets damage ([`StoreError::Damaged`]), or a handler an event that is absent though a later one is there ([`EventHandler`](crate::EventHandler)) | STORE_DAMAGED set, and alerted |
 //! | watched writes answer contention past the wedge bound, none of this process's holding the lock | STORE_LOCKED set ([`WriteWatch`]) |
 //! | a watched write commits | STORE_LOCKED cleared |
 //!

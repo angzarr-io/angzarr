@@ -250,6 +250,7 @@ version = "0.1.0"
 dependencies = [
  "angzarr-coordinator",
  "angzarr-coordinator-base",
+ "angzarr-coordinator-grpc",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-status",

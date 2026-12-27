@@ -21,6 +21,7 @@ use angzarr_proto::time::SignedDuration;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -130,7 +131,7 @@ pub(crate) struct Disk {
     pub(crate) faulty: FaultyStore<MemoryStore>,
     fuse: Arc<Fuse>,
     reads: Mutex<Vec<(Cover, u64, Option<u64>)>>,
-    lost: Mutex<Option<(Cover, u64)>>,
+    lost: Mutex<Option<(Cover, Range<u64>)>>,
     /// The stream of each letter that landed.
     letters: Mutex<Vec<Cover>>,
     blind: AtomicU32,
@@ -154,9 +155,9 @@ impl Disk {
             .collect()
     }
 
-    /// The event at `sequence` of `stream` is gone, and no purge took it.
-    pub(crate) fn lose(&self, stream: &Cover, sequence: u64) {
-        *locked(&self.lost) = Some((stream.clone(), sequence));
+    /// The events at `sequences` of `stream` are gone, and no purge took them.
+    pub(crate) fn lose(&self, stream: &Cover, sequences: Range<u64>) {
+        *locked(&self.lost) = Some((stream.clone(), sequences));
     }
 
     /// The hub's next `times` reads of a position fail.
@@ -305,9 +306,9 @@ impl EventStore for Disk {
     ) -> Result<Slice, StoreError> {
         locked(&self.reads).push((stream.to_cover(), from, to));
         let mut read = EventStore::read(&self.faulty, stream, from, to).await?;
-        if let Some((of, sequence)) = &*locked(&self.lost) {
+        if let Some((of, lost)) = &*locked(&self.lost) {
             if *of == stream.to_cover() {
-                (read.pages).retain(|page| page.plain_sequence() != *sequence);
+                (read.pages).retain(|page| !lost.contains(&page.plain_sequence()));
             }
         }
         Ok(read)
