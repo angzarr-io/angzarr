@@ -85,6 +85,8 @@ be left empty, but not left out, so an event added later cannot be forgotten.
 
 What a function may answer is a closed choice: the events or refusals declared for that command, or the messages
 declared for that handler. What a handler answers to a refusal, its [compensation](../../prior-art.md#compensating-transaction), is one fact of the aggregate that it follows, or none; no target is named. A fact's function has no way to refuse.
+Any answer of an aggregate may also end its stream, or be the end alone, and nothing can be added after that; no message
+declares it. The generated Python has no function for it *(planned)*.
 - **In a language that is checked before it runs**, a wrong or a missing answer does not build.
 - **In any other**, such as Python, a missing function stops the component from starting `[inferred]`. A function that
   ends without an answer has failed; it has not answered "nothing". A wrong answer is caught by the coordinator, which

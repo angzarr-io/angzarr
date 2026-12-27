@@ -155,12 +155,6 @@ const PENDING_PUBLISH_OUTBOX: Tag = Tag {
     why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
 };
 
-/// A stream ended.
-const PENDING_END: Tag = Tag {
-    name: "pending_end",
-    why: "piece H4: no request ends a stream",
-};
-
 /// A build without the feature `purge`.
 const NOT_A_DELETE_BUILD_HERE: Tag = Tag {
     name: "unbound_plain_build",
@@ -202,12 +196,6 @@ const PENDING_HOLDS: Tag = Tag {
 const UNBOUND_ONE_STREAM: Tag = Tag {
     name: "unbound_one_stream",
     why: "no host says how many streams a handler handles at once: each handles eight (angzarr-embedded's event_handlers.rs)",
-};
-
-/// A synchronous call's wait for a handler that is not a projector.
-const PENDING_SYNC_HANDLERS: Tag = Tag {
-    name: "pending_sync_handlers",
-    why: "not built: a synchronous call names projectors alone, and refuses the name of a policy or a reactor",
 };
 
 /// What the spec parks (`@parked`): nothing is built for it until it is needed.
@@ -338,7 +326,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0836", PARKED),
     ("C-0566", PARKED),
     // concurrency.feature
-    ("C-0728#6", PENDING_END),
     // dead_letter_queue.feature
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
@@ -355,20 +342,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1475#3", PENDING_BROKER_FEED),
     ("C-1483", PENDING_BROKER_FEED),
     // ended_streams.feature
-    ("C-1066", PENDING_END),
-    ("C-1333", PENDING_END),
-    ("C-1334", PENDING_END),
-    ("C-1064", PENDING_END),
-    ("C-1722#4", PENDING_END),
     // event_receiver.feature
     ("C-1238", UNBOUND_RECEIVER),
     // fact_flow.feature
     ("C-0682", UNBOUND_ROUTER),
     ("C-0786#8", PARKED),
     ("C-0786#9", PARKED),
-    ("C-2280#1", PENDING_END),
-    ("C-2280#3", PENDING_END),
-    ("C-2281#1", PENDING_END),
     ("C-1600#9", PARKED),
     // handler_failure.feature
     ("C-2123#6", PARKED),
@@ -429,13 +408,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
     ("C-1466#2", PARKED),
-    ("C-1053", PENDING_END),
     // policy_addressing.feature
     ("C-0656#3", UNBOUND_ROOT_FIELD),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
-    ("C-1487#1", PENDING_END),
-    ("C-1487#2", PENDING_END),
     // processed_state.feature
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1813", NOT_A_DELETE_BUILD_HERE),
@@ -458,13 +434,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1541#2", PARKED),
     ("C-1541#3", PARKED),
-    ("C-1548#2", PENDING_END),
     // store_failure.feature
     ("C-1187#2", PARKED),
     // store_keeping.feature
     ("C-1800#2", UNBOUND_POWER_LOSS),
     ("C-1800#3", UNBOUND_POWER_LOSS),
-    ("C-1801#2", PENDING_END),
     ("C-1803#3", CONTRADICTED),
     ("C-1520", PENDING_REMOTE_FEED),
     ("C-0569#2", PENDING_OLDER_SNAPSHOT),
@@ -479,23 +453,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0953", UNBOUND_SUBSCRIPTION),
     ("C-0824", UNBOUND_SUBSCRIPTION),
     ("C-0825", UNBOUND_SUBSCRIPTION),
-    ("C-1220", PENDING_END),
     // sync_modes.feature
     ("C-1474#2", PENDING_BROKER_FEED),
     ("C-1522#1", UNBOUND_ONE_STREAM),
     ("C-1522#2", PARKED),
-    ("C-0811#3", PENDING_SYNC_HANDLERS),
-    ("C-0811#4", PENDING_SYNC_HANDLERS),
-    ("C-1534#1", PENDING_SYNC_HANDLERS),
-    ("C-1534#2", PENDING_SYNC_HANDLERS),
-    ("C-1534#3", PENDING_SYNC_HANDLERS),
-    ("C-1534#4", PENDING_SYNC_HANDLERS),
-    ("C-1534#5", PENDING_SYNC_HANDLERS),
-    ("C-1535", PENDING_SYNC_HANDLERS),
-    ("C-0677", PENDING_SYNC_HANDLERS),
     ("C-1458#2", PARKED),
-    ("C-1536", PENDING_SYNC_HANDLERS),
-    ("C-1537", PENDING_END),
     ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature
     ("C-2121#6", PENDING_FROM_TIME),

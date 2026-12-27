@@ -33,9 +33,11 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
-use angzarr_embedded::v1::{Cover, EventPage};
+use angzarr_embedded::v1::{CommandBook, Cover, EventPage};
 use angzarr_embedded::Backoff;
-use angzarr_embedded::{Answer, Failure, Input, Registry, Spawn, StoreError, Time, Timestamp};
+use angzarr_embedded::{
+    Answer, Failure, HandledSync, Input, Registry, Spawn, StoreError, Time, Timestamp,
+};
 use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
@@ -59,17 +61,17 @@ use crate::tests::world::{sref, Coordinator};
 /// The scenarios that run on an App, by ID or outline row.
 const HOSTED: &[&str] = &[
     "C-0204", "C-0569", "C-0786#2", "C-0786#3", "C-0786#4", "C-0786#5", "C-0786#6", "C-0786#7",
-    "C-0808", "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965", "C-1069#5",
-    "C-1120", "C-1124", "C-1125", "C-1138", "C-1185", "C-1188", "C-1189", "C-1190", "C-1191",
-    "C-1192", "C-1193", "C-1199", "C-1210", "C-1276", "C-1435", "C-1449", "C-1450", "C-1475#1",
-    "C-1485", "C-1494#2", "C-1494#3", "C-1503", "C-1504", "C-1530", "C-1531", "C-1538", "C-1541#1",
-    "C-1547", "C-1725", "C-1727", "C-1800#1", "C-1801", "C-1802", "C-1803", "C-1804", "C-1805",
-    "C-1806", "C-1807", "C-1810", "C-1811", "C-1812", "C-1816", "C-1920", "C-1921", "C-1922",
-    "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928", "C-1929", "C-1930", "C-1931",
-    "C-1932", "C-1933", "C-1934", "C-2101", "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106",
-    "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120", "C-2123", "C-2251", "C-2264",
-    "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294", "C-2300", "C-2301", "C-2302",
-    "C-2303", "C-2304", "C-2306", "C-2307", "C-2308", "C-2309",
+    "C-0677", "C-0808", "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965",
+    "C-1069#5", "C-1120", "C-1124", "C-1125", "C-1138", "C-1185", "C-1188", "C-1189", "C-1190",
+    "C-1191", "C-1192", "C-1193", "C-1199", "C-1210", "C-1276", "C-1435", "C-1449", "C-1450",
+    "C-1475#1", "C-1485", "C-1494#2", "C-1494#3", "C-1503", "C-1504", "C-1530", "C-1531", "C-1535",
+    "C-1536", "C-1538", "C-1541#1", "C-1547", "C-1725", "C-1727", "C-1800#1", "C-1801", "C-1802",
+    "C-1803", "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1811", "C-1812", "C-1816",
+    "C-1920", "C-1921", "C-1922", "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928",
+    "C-1929", "C-1930", "C-1931", "C-1932", "C-1933", "C-1934", "C-2101", "C-2102", "C-2103#1",
+    "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120",
+    "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294",
+    "C-2300", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308", "C-2309",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -130,6 +132,9 @@ pub(crate) struct Hosted {
     /// The projector that goes on to what a call recorded, from where it is held,
     /// before the call takes up its wait, if a Given says.
     pub(crate) overtakes: Option<(String, Arc<Midway>)>,
+    /// The handler that is still at work, or never done, when the time of a call
+    /// that names it has passed, if a Given says ([`Coordinator::outlasted`]).
+    pub(crate) outlasts: Option<String>,
     /// Where business logic hangs on the next message ([`Coordinator::hung`]).
     pub(crate) next_hangs: Option<Arc<Hold>>,
     /// The delays between the tries of what waits for the store, if a Given
@@ -404,6 +409,7 @@ impl Hosted {
             waits_between_tries: false,
             elsewhere_within: None,
             overtakes: None,
+            outlasts: None,
             next_hangs: None,
             scheduled: false,
             runs: Runs::default(),
@@ -662,6 +668,9 @@ fn ends(runtime: Runtime) -> bool {
 
 /// A call under way.
 pub(crate) type UnderWay = JoinHandle<Result<Answer, Failure<std::convert::Infallible>>>;
+
+/// What a synchronous call answers.
+type Synced = Result<Answer<HandledSync>, Failure<std::convert::Infallible>>;
 
 /// A stop under way.
 pub(crate) struct Stopping {
@@ -1037,9 +1046,53 @@ impl Coordinator {
         self.settled();
     }
 
+    /// The command `book` sent to the App through HandleSync naming `handlers`,
+    /// of which `slow` is not done when the call's time has passed: it passes
+    /// once every other has answered for the command's event, which a call beside
+    /// this one says.
+    fn outlasted(&mut self, book: CommandBook, handlers: &[String], slow: &str) -> Synced {
+        let stream = book.cover.clone().expect("a stream");
+        let logged = self.logged.clone();
+        let app = Arc::clone(&self.started().app);
+        let (beside, sent) = (Arc::clone(&app), book.clone());
+        let named = handlers.to_vec();
+        let call = async move { logged.during(app.handle_sync(book, &named)).await };
+        let call = self.hosted().running().begin(call);
+        until("the command is recorded", || {
+            !self.pages(&stream).is_empty()
+        });
+        let others = handlers.iter().filter(|name| *name != slow).cloned();
+        let others: Vec<String> = others.collect();
+        let running = self.hosted().running();
+        let answered = running.block_on("the others", beside.handle_sync(sent, &others));
+        answered.expect("answered");
+        let clock = Arc::clone(&self.hosted().clock);
+        until_passing(&clock, "the call's time passes", || call.is_finished());
+        let running = self.hosted().running();
+        running.block_on("the call", call).expect("the call ends")
+    }
+
     /// `input` sent to the App through HandleSync or RecordSync naming
     /// `projectors`, and kept with its answer, its results apart.
     pub(crate) fn synced_on_app(&mut self, input: Input, projectors: &[String]) {
+        let slow = self.hosted().outlasts.clone();
+        let answer = match (&input, slow) {
+            (Input::Command(book), Some(slow)) => self.outlasted(book.clone(), projectors, &slow),
+            _ => self.synced_at_once(&input, projectors),
+        };
+        let answer = match answer {
+            Ok(Answer::Accepted(synced)) => {
+                self.results = synced.results;
+                Ok(Answer::Accepted(synced.handled))
+            }
+            Ok(Answer::Refused(refused)) => Ok(Answer::Refused(refused)),
+            Err(failure) => Err(failure),
+        };
+        self.handled.push((input, answer));
+    }
+
+    /// [`Coordinator::synced_on_app`], answered with no time passing.
+    fn synced_at_once(&mut self, input: &Input, projectors: &[String]) -> Synced {
         let logged = self.logged.clone();
         let running = self.started();
         let app = &running.app;
@@ -1051,15 +1104,7 @@ impl Coordinator {
                 }
             }
         };
-        let answer = match running.block_on("the call", logged.during(call)) {
-            Ok(Answer::Accepted(synced)) => {
-                self.results = synced.results;
-                Ok(Answer::Accepted(synced.handled))
-            }
-            Ok(Answer::Refused(refused)) => Ok(Answer::Refused(refused)),
-            Err(failure) => Err(failure),
-        };
-        self.handled.push((input, answer));
+        running.block_on("the call", logged.during(call))
     }
 
     /// Every handler has done what it was told of, unless one hangs or is

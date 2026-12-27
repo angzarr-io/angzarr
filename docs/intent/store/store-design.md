@@ -65,8 +65,8 @@ A platform whose database is set to answer sooner gives this up knowingly. So do
 A read shows the store as it was at one moment: each write whole or not at all, and every one that was answered before the read began. A handler that
 is told of an event must find it. So a copy that lags behind, such as a read replica, cannot serve as the store. A long read holds up no writer.
 
-A deleted stream reads as its mark, so nobody takes the gap for lost events. Whether a stream has ended or was deleted is asked of the store, not
-worked out from what was read: a snapshot may cover the end.
+A deleted stream reads as its mark, so nobody takes the gap for lost events. An ended one reads with its end last: no snapshot covers an end, so
+whoever reads from a snapshot on meets it.
 
 ## Choosing and moving the store
 The platform opens the connections and hands them in. The store is an interface ([ports and adapters](../../prior-art.md#ports-and-adapters)), and others are added as they are needed: [SQLite](../../prior-art.md#sqlite) is the first, and
@@ -118,6 +118,9 @@ is asked for its format again first; if that has changed, the application stops 
 | **Too large**: one step leaves more than the store takes | Do not repeat | A dead letter, as for any permanent failure | The component's error |
 | **Damaged**: the database says that its own file is broken, or an event that a handler needs is absent, though a later one was recorded | It is the store's fault; do not repeat | Wait, with no dead letter | A repair is needed |
 | **Lost for good**: the file was replaced, or a save failed half-way | Try again after the restart | Left as at a crash | A restart is needed |
+
+**Damage is reported until a restart**, also after the repair: the application cannot tell that all of it is mended. The stream that waited does
+not need the restart. It goes on by itself once its event is back.
 
 A dead letter for damage would blame a handler for the store's fault. The work goes on by itself once the store can be used again (Bus). An event that
 the database returns and nobody can decode is a permanent failure instead, with a dead letter.

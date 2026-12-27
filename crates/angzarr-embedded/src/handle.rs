@@ -17,7 +17,7 @@
 //!   crash is told to an operator too ([`log::HANDLER`]).
 //! - **What became of it is logged**, one line for each arrival ([`log`]).
 //! - **A SIMPLE call** ([`Kernel::handle_sync`], [`super::sync`]) is this
-//!   call, answering the results of the projectors it names, whose
+//!   call, answering the results of the handlers it names, whose
 //!   failure (or deadline) is its caller's.
 //!
 //! An event handler is handed every event of its sources from its own position
@@ -65,7 +65,7 @@ use angzarr_router::cpb;
 
 use super::aggregate::Aggregate;
 use super::answer::{answer, recorded, undeclared, unrefused, Answer, Handled, Recorded};
-use super::attempts::{may_pass, Attempts, Ended};
+use super::attempts::{may_pass, reason, Attempts, Ended};
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
 use super::check::{check, known_edition, well_formed, Arm, Checked, Identified, Input, Malformed};
@@ -84,7 +84,7 @@ use super::state_cache::StateCache;
 use super::store::StreamRef;
 use super::store::{Store, StoreError, StorePort};
 use super::stream::Stream;
-use super::sync::{Listening, Waited};
+use super::sync::{Hearers, Listening, Waited};
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
@@ -260,7 +260,7 @@ impl Kernel {
         self.settings.retryable()
     }
 
-    /// How long a SIMPLE call waits for the projectors it names
+    /// How long a SIMPLE call waits for the handlers it names
     /// ([`Settings::sync_within`]).
     pub fn sync_deadline(&self) -> Option<SignedDuration> {
         self.settings.sync_deadline()
@@ -598,29 +598,30 @@ impl Kernel {
 
     /// SIMPLE (angzarr's `HandleSync`, docs/design/command-handling.md
     /// §10): `book`, for whatever registered aggregate's stream it names, as
-    /// [`Kernel::handle_any`] handles it, answered once each projector
-    /// `projectors` names has projected the events, with each one's
-    /// [`Projection`](crate::v1::Projection) ([`HandledSync`](super::HandledSync);
+    /// [`Kernel::handle_any`] handles it, answered once each handler
+    /// `handlers` names, a projector, a policy or a reactor, has handled the
+    /// events, with each one's
+    /// [`HandlerResult`](crate::v1::HandlerResult) ([`HandledSync`](super::HandledSync);
     /// see [`super::sync`]). A name listed twice is waited for once.
     /// Refused before anything runs: naming none
     /// ([`KernelError::SyncNoProjectors`]), or one not registered for the
     /// events of the book's aggregate, an unknown name included
     /// ([`KernelError::SyncProjectorNotSubscribed`]); a malformed book is
     /// refused as [`Kernel::handle_any`] refuses it. The command is
-    /// answered as accepted once it is recorded: a named projector that fails, or
+    /// answered as accepted once it is recorded: a named handler that fails, or
     /// outlasts the deadline ([`Settings::sync_within`]), has that as its result.
     /// Resent with the same command id, the call is a DUPLICATE
-    /// whose named projectors are handed the command's events from their
+    /// whose named handlers are handed the command's events from their
     /// positions: one past them is handed nothing: its position says that
     /// it is done with them.
     pub async fn handle_sync<S: Store>(
         &self,
         store: &S,
         book: CommandBook,
-        projectors: &[String],
+        handlers: &[String],
         now: Timestamp,
     ) -> Result<Answer<super::HandledSync>, Failure<Infallible>> {
-        answer(self.synced(store, book.into(), projectors, now).await)
+        answer(self.synced(store, book.into(), handlers, now).await)
     }
 
     /// SIMPLE for a fact (angzarr's `RecordSync`): `book` recorded as
@@ -630,10 +631,10 @@ impl Kernel {
         &self,
         store: &S,
         book: ReferenceBook,
-        projectors: &[String],
+        handlers: &[String],
         now: Timestamp,
     ) -> Result<super::HandledSync, Failure<Infallible>> {
-        recorded(self.synced(store, book.into(), projectors, now).await)
+        recorded(self.synced(store, book.into(), handlers, now).await)
     }
 
     /// A SIMPLE call of `input`, its refusal still the internal failure.
@@ -641,17 +642,17 @@ impl Kernel {
         &self,
         store: &S,
         input: Input,
-        projectors: &[String],
+        handlers: &[String],
         now: Timestamp,
     ) -> Result<super::HandledSync, Failure<Rejected>> {
         let (checked, names) = self.admitted(input, |checked| {
-            let names = super::sync::named(projectors, checked.aggregate(), self.registry())?;
+            let names = super::sync::named(handlers, checked.aggregate(), self.registry())?;
             Ok((checked, names))
         })?;
         let identified = checked.identify();
-        // From before the write: a projector may be done with its events before
+        // From before the write: a handler may be done with its events before
         // the call asks.
-        let listening = Listening::to(&names, &identified);
+        let listening = Listening::to(&names, (identified.cover(), identified.command_id()));
         self.memory.listens(&listening);
         let mut waited = Waited::new(listening, self.sync_deadline(), self.time());
         let handled = self
@@ -672,7 +673,7 @@ impl Kernel {
         self.handle_identified(store, identified, now, None).await
     }
 
-    /// [`Kernel::handle`] of `identified`; a SIMPLE call's named projectors are
+    /// [`Kernel::handle`] of `identified`; a SIMPLE call's named handlers are
     /// waited for as `waited` says.
     async fn handle_identified<S: Store>(
         &self,
@@ -723,9 +724,9 @@ impl Kernel {
         }
         match origin? {
             Origin::Duplicate(events) => {
-                // A SIMPLE call waits again for the projectors it names;
+                // A SIMPLE call waits again for the handlers it names;
                 // one past the command's events is handed nothing.
-                self.wait_for_projectors(store, Some(&events), waited).await;
+                self.wait_for_handlers(store, Some(&events), waited).await;
                 Ok(Handled::Duplicate(events))
             }
             Origin::Forwarded(Forwarded::Duplicate(events)) => Ok(Handled::Duplicate(events)),
@@ -733,19 +734,19 @@ impl Kernel {
                 let left_out = events.cover.is_none();
                 run.recorded.left_out = left_out.then(|| identified.cover().clone());
                 run.answered(events);
-                (self.wait_for_projectors(store, run.recorded.steps.last(), waited)).await;
+                (self.wait_for_handlers(store, run.recorded.steps.last(), waited)).await;
                 Ok(Handled::Applied(run.recorded))
             }
             Origin::Wrote(_) => {
-                (self.wait_for_projectors(store, run.recorded.steps.last(), waited)).await;
+                (self.wait_for_handlers(store, run.recorded.steps.last(), waited)).await;
                 Ok(Handled::Applied(run.recorded))
             }
         }
     }
 
-    /// The projectors `waited` names, if any, waited for on `book`, what the
+    /// The handlers `waited` names, if any, waited for on `book`, what the
     /// call recorded or, sent again, had recorded.
-    async fn wait_for_projectors<S: Store>(
+    async fn wait_for_handlers<S: Store>(
         &self,
         store: &S,
         book: Option<&EventBook>,
@@ -827,6 +828,9 @@ struct Run<'k> {
     untaken: Vec<(Input, AngzarrReason)>,
     /// A write of it failed, and may have landed.
     unsure: bool,
+    /// The calls that wait for what the handler makes of the event in hand,
+    /// until they are told.
+    hearers: Option<Hearers>,
 }
 
 /// What the messages of an answer came to, each of them answered.
@@ -907,8 +911,9 @@ struct Tries {
 enum Sent {
     /// Its target took it, or had it already.
     Taken,
-    /// Its target's stream is over ([`is_over`]), and nobody will take it.
-    Over,
+    /// Its target's stream is over ([`is_over`]), for this reason, packed, and
+    /// nobody will take it.
+    Over(Any),
     /// Its aggregate takes no fact of its type, which any may take.
     Untaken,
     /// A command, refused with this typed refusal, packed.
@@ -940,6 +945,7 @@ impl<'k> Run<'k> {
             over: false,
             untaken: Vec::new(),
             unsure: false,
+            hearers: None,
         }
     }
 
@@ -1106,8 +1112,15 @@ impl<'k> Run<'k> {
         turn: Turn<'_>,
         due: Vec<Checked>,
     ) -> Result<Reacted, Ended> {
-        let mut failed: Option<Ended> = None;
         let (deletes, messages): (Vec<_>, Vec<_>) = due.into_iter().partition(deletes::is_delete);
+        let (back, messages) = self.waited_for(turn, messages);
+        let mut failed = None;
+        for message in back {
+            if let Err(met) = self.output(port, turn, message).await {
+                failed = Some(Ended::with(failed, met));
+            }
+        }
+        self.tell(failed.is_none(), messages.iter().chain(&deletes));
         for message in messages {
             if let Err(met) = self.output(port, turn, message).await {
                 failed = Some(Ended::with(failed, met));
@@ -1115,6 +1128,29 @@ impl<'k> Run<'k> {
         }
         failed.map_or(Ok(()), Err)?;
         self.delete(port, turn, deletes).await
+    }
+
+    /// Of `messages`, `turn`'s, those that a caller waits for, which go first: the
+    /// ones back to its event's own stream, where a caller waits for the event
+    /// ([`Hearers`]); and the others.
+    fn waited_for(&self, turn: Turn<'_>, messages: Vec<Checked>) -> (Vec<Checked>, Vec<Checked>) {
+        if self.hearers.is_none() {
+            return (Vec::new(), messages);
+        }
+        let stream = turn.event.cover.as_ref();
+        (messages.into_iter()).partition(|message| stream == Some(message.cover()))
+    }
+
+    /// The callers that wait for the event in hand told what its handler made of
+    /// it, once what it sent back to the stream is answered: `left`, its other
+    /// messages, as they are decided. One whose message back failed has not
+    /// handled it, and nobody is told.
+    fn tell<'m>(&mut self, handled: bool, left: impl Iterator<Item = &'m Checked>) {
+        let Some(mut hearers) = self.hearers.take().filter(|_| handled) else {
+            return;
+        };
+        left.for_each(|message| hearers.decided((message.cover(), message.payload())));
+        hearers.tell();
     }
 
     /// One message of `turn`'s event, and, when it is a command that was
@@ -1133,9 +1169,9 @@ impl<'k> Run<'k> {
         if self.is_compensated(port, turn, &delivered).await? {
             return Ok(());
         }
-        let refusal = match self.delivered(port, turn, &delivered).await? {
+        let refusal = match self.answered_by(port, turn, &delivered).await? {
             Sent::Refused(refusal) => refusal,
-            Sent::Over | Sent::Untaken | Sent::Taken => return Ok(()),
+            Sent::Over(_) | Sent::Untaken | Sent::Taken => return Ok(()),
         };
         let Some(fact) = self.handle_refusal(turn, &refusal, &delivered).await? else {
             return Ok(());
@@ -1145,8 +1181,29 @@ impl<'k> Run<'k> {
             ..turn
         };
         let fact = fact.identify();
-        self.delivered(port, turn, &fact).await?;
+        self.answered_by(port, turn, &fact).await?;
         Ok(())
+    }
+
+    /// [`Run::delivered`], those who wait for the answer following it.
+    async fn answered_by<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+        turn: Turn<'_>,
+        message: &Identified,
+    ) -> Result<Sent, Ended> {
+        if let Some(hearers) = &mut self.hearers {
+            hearers.follow(message.command_id());
+        }
+        let sent = self.delivered(port, turn, message).await?;
+        if let Some(hearers) = &mut self.hearers {
+            let refused = match &sent {
+                Sent::Refused(refused) | Sent::Over(refused) => Some(refused.clone()),
+                Sent::Taken | Sent::Untaken => None,
+            };
+            hearers.answered((message.cover(), message.payload()), refused);
+        }
+        Ok(sent)
     }
 
     /// Whether `message` is a command whose refusal has its compensation in the
@@ -1216,13 +1273,17 @@ impl<'k> Run<'k> {
         let catalog = run.kernel.registry().catalog();
         let reacted = || async move {
             let answer = policy.react(request, on).await.map_err(handlers_own)?;
+            let already_done = answer.already_done;
             let orders = checked_orders(policy, catalog, event, answer.outputs);
             let orders = orders.map_err(KernelError::Router)?;
             let to_nobody = |order: &Order| policy.declared().is_to_nobody(catalog, order);
             let (left, orders): (Vec<_>, Vec<_>) = orders.into_iter().partition(to_nobody);
-            Ok((run.sound(orders)?, left))
+            Ok((run.sound(orders)?, left, already_done))
         };
-        let (orders, left) = turn.tries.trying(reacted).await?;
+        let (orders, left, already_done) = turn.tries.trying(reacted).await?;
+        if let Some(hearers) = &mut self.hearers {
+            hearers.already_done(already_done);
+        }
         let nowhere = AngzarrReason::PolicyCommandUnknownAggregate;
         (self.untaken).extend(left.into_iter().map(|order| (order.input, nowhere)));
         Ok(orders)
@@ -1273,11 +1334,9 @@ impl<'k> Run<'k> {
         }
         let over = is_over(&failure);
         arrival.not_taken(&failure, over && (turn.compensates || !fact));
-        if over {
-            self.over |= turn.event.cover.as_ref() == Some(delivered.cover());
-            return Ok(Sent::Over);
-        }
+        self.over |= over && turn.event.cover.as_ref() == Some(delivered.cover());
         match failure {
+            Failure::Kernel(error) if over => Ok(Sent::Over(crate::pack(&reason(&error)))),
             Failure::Rejected(rejected) if !fact => {
                 Ok(Sent::Refused(rejected.refusal_object().clone()))
             }
@@ -1410,10 +1469,27 @@ impl<'k> Run<'k> {
     ) -> Result<log::Taken, Failure<Rejected>> {
         let origin = self.origin(port, command).await?;
         let taken = origin.taken();
+        self.hear_recorded(&origin);
         if let Origin::Forwarded(Forwarded::Applied(events)) = origin {
             self.answered(events);
         }
         Ok(taken)
+    }
+
+    /// Those who wait for the message in hand told what it recorded, `origin`.
+    fn hear_recorded(&mut self, origin: &Origin) {
+        let Some(hearers) = &mut self.hearers else {
+            return;
+        };
+        let events = match origin {
+            Origin::Wrote(None) => None,
+            Origin::Wrote(Some(_)) => self.recorded.steps.last(),
+            Origin::Duplicate(events)
+            | Origin::Forwarded(Forwarded::Duplicate(events) | Forwarded::Applied(events)) => {
+                Some(events)
+            }
+        };
+        hearers.recorded(events.map(|book| book.pages.clone()).unwrap_or_default());
     }
 
     /// A remote coordinator's `events` for a step it handled, as the
@@ -1466,6 +1542,10 @@ fn handlers_own(error: angzarr_router::error::CodedError) -> KernelError {
 // A stream's delete.
 #[path = "deletes.rs"]
 pub(crate) mod deletes;
+
+// A stream's end.
+#[path = "ends.rs"]
+pub(crate) mod ends;
 
 // The steps of policies.
 #[path = "served.rs"]

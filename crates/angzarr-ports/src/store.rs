@@ -843,7 +843,8 @@ pub struct Imported {
 ///   file, refused
 ///   [`StoreError::ImportDuplicateRow`], as is a second dead letter of one id
 ///   or a second of one suspension; a snapshot at or past its stream's head,
-///   [`StoreError::ImportSnapshotPastHead`].
+///   [`StoreError::ImportSnapshotPastHead`]; an event after its stream's end, or
+///   a snapshot that covers the end, [`StoreError::ImportPastEnd`].
 pub trait Import: MaybeSend + MaybeSync {
     fn import(
         &self,

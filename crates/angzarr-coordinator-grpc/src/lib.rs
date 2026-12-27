@@ -212,10 +212,14 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let authorization = bearer::samples()
         .into_iter()
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    let temporal = query::samples()
-        .into_iter()
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    listen.chain(authorization).chain(temporal).collect()
+    let samples = listen.chain(authorization);
+    #[cfg(feature = "reads")]
+    let samples = samples.chain(
+        query::samples()
+            .into_iter()
+            .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>),
+    );
+    samples.collect()
 }
 
 /// The coordinators' shared vocabulary, as this crate uses it.

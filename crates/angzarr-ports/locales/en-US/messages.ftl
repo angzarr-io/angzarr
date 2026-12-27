@@ -34,6 +34,7 @@ store-wire-unknown-version = a stored row is marked wire version { $wire }, whic
 store-backup-exists = no backup was written: something is already at { $target }
 store-import-duplicate-row = nothing was imported: it holds a second { $kind } of stream { $stream } { $place }, so the file is not one store's
 store-import-snapshot-past-head = nothing was imported: its snapshot of stream { $stream } is at { $sequence }, at or past the stream's head { $head }
+store-import-past-end = nothing was imported: stream { $stream } ended at { $end }, and an event after its end, or a snapshot that covers it, is at { $sequence }
 store-purge-not-enabled = nothing was purged: purge is not enabled in this build, which keeps all history; build with the `purge` feature to purge
 store-suspension-not-found = nothing was resumed: no suspension of aggregate { $aggregate }, stream { $stream }, component { $component } is in place (an empty stream is the whole aggregate, an empty aggregate the whole component)
 store-cascade = the store failed, then failed again in its wake; every failure, in order, the first the cause: { $errors }

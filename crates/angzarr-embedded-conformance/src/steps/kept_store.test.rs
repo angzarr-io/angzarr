@@ -285,7 +285,12 @@ fn files_naming(w: &mut Coordinator) -> Vec<String> {
     let files = beside.map(|entry| entry.expect("an entry"));
     files
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(&of))
-        .filter(|entry| contains(&fs::read(entry.path()).expect("read"), NAME))
+        .filter(|entry| match fs::read(entry.path()) {
+            Ok(bytes) => contains(&bytes, NAME),
+            // The last connection to close takes the log with it.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => panic!("{error}"),
+        })
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect()
 }

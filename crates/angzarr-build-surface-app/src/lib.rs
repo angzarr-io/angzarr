@@ -78,6 +78,11 @@ mod roots;
 #[path = "ends.test.rs"]
 mod ends;
 
+// An aggregate that ends its own stream.
+#[cfg(test)]
+#[path = "closing.test.rs"]
+mod closing;
+
 // The generated clients, to an application of this program and of another.
 #[cfg(test)]
 #[path = "client.test.rs"]

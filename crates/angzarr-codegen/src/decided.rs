@@ -36,8 +36,8 @@ pub(crate) fn shared_fact(fact: &prost_reflect::MessageDescriptor) -> TokenStrea
     quote!(impl #root::markup::SharedFact for #ty {})
 }
 
-/// Each event that an input of `component` may record, an arm beside `Each` and, for
-/// a command, `Then`, over its state `S`; and a command's only refusal, named beside
+/// Each event that an input of `component` may record, an arm beside `Each`,
+/// `AndEnd` and, for a command, `Then`, over its state `S`; and a command's only refusal, named beside
 /// that state and the types `O` and `F` of the function `then`.
 pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
     component.inputs.iter().flat_map(|input| {
@@ -48,8 +48,8 @@ pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
             own,
         };
         let arms: &[&str] = match input.fact {
-            true => &["Each"],
-            false => &["Each", "Then", "S"],
+            true => &["Each", "AndEnd"],
+            false => &["Each", "AndEnd", "Then", "S"],
         };
         let events = input.emits.iter().map(move |event| member(event, arms));
         let only = match input.refuses.as_slice() {
@@ -61,7 +61,8 @@ pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
 }
 
 /// What `input`'s decision returns: one variant per event its `emits`
-/// lists, `Each` for several in order and, for a command, `Then`: these,
+/// lists, `Each` for several in order, `AndEnd` for these and then the stream's
+/// end, which no `emits` lists, and, for a command, `Then`: these,
 /// then a step deciding more on the state `S` once they are applied, which
 /// fails as the command does. A fact's has no step.
 fn emits_enum(component: &Component, input: &Input) -> TokenStream {
@@ -73,14 +74,15 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
         .collect();
     let message = input.message.name();
     if input.fact {
+        let ended = ending(&name, &quote!());
         let doc = format!(
             " What `{message}` records: exactly the events its `emits` lists, \
-             `Each` for several, in order."
+             `Each` for several, in order, and `AndEnd` the stream's end after them."
         );
         return quote! {
             #[doc = #doc]
             #[derive(Clone, Debug, PartialEq)]
-            pub enum #name { #(#events(#events),)* Each(Vec<#name>) }
+            pub enum #name { #(#events(#events),)* Each(Vec<#name>), AndEnd(::std::boxed::Box<#name>) }
 
             #(
                 impl From<#events> for #name {
@@ -101,6 +103,8 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
                     #name::Each(vec![self, next.into()])
                 }
             }
+
+            #ended
         };
     }
     let refusal = match crate::scaffold::refusal_type(input) {
@@ -112,7 +116,8 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
     };
     let doc = format!(
         " What `{message}`'s decision records: exactly the events its `emits` \
-         lists, `Each` for several, in order, and `then` a step deciding more on \
+         lists, `Each` for several, in order, `AndEnd` the stream's end after \
+         them, and `then` a step deciding more on \
          the state `S` once they are applied, failing as `{message}` does. All of \
          it is one decision, committed in one write."
     );
@@ -120,12 +125,14 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
         let root = root();
         quote!(#root::markup)
     };
+    let ended = ending(&name, &quote!(<S>));
     quote! {
         #[doc = #doc]
         #[derive(Debug)]
         pub enum #name<S> {
             #(#events(#events),)*
             Each(Vec<#name<S>>),
+            AndEnd(::std::boxed::Box<#name<S>>),
             Then(::std::boxed::Box<#name<S>>, #m::Continuation<S, #name<S>, #refusal>),
         }
 
@@ -160,6 +167,31 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
             {
                 let step = #m::Continuation::new(move |state: &S, ctx: &Context| step(state, ctx).map(Into::into));
                 #name::Then(::std::boxed::Box::new(self), step)
+            }
+        }
+
+        #ended
+    }
+}
+
+/// How the emits enum `answer` ends its stream: `and_end`, whose answer nothing is
+/// added to, and that answer taken as the enum's own.
+/// `state` its parameter, if it has one.
+fn ending(name: &syn::Ident, state: &TokenStream) -> TokenStream {
+    let root = root();
+    quote! {
+        impl #state #name #state {
+            /// These events, and then the stream's end: it keeps its events, its
+            /// handlers are told, and it takes no other command or fact. It is
+            /// not reopened, and nothing can be added to this answer.
+            pub fn and_end(self) -> #root::markup::Ended<#name #state> {
+                #root::markup::Ended::of(#name::AndEnd(::std::boxed::Box::new(self)))
+            }
+        }
+
+        impl #state From<#root::markup::Ended<#name #state>> for #name #state {
+            fn from(ended: #root::markup::Ended<#name #state>) -> Self {
+                ended.into_answer()
             }
         }
     }

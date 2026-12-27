@@ -37,7 +37,7 @@ use super::log;
 use super::markup::{self, AsyncProjector};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
-use super::reactor::Reacting;
+use super::reactor::{Reacting, Reaction};
 use super::remote::Remote;
 use super::route;
 use super::upcast::Upcaster;
@@ -108,6 +108,8 @@ pub(crate) struct PolicyEntry {
     /// Those of them that any aggregate may take.
     shared_facts: Vec<String>,
     service: Arc<dyn PolicyService>,
+    /// `service`, where it is a reactor's.
+    reactor: Option<Arc<Reacting>>,
     /// `COMPONENT_KIND_POLICY` or `COMPONENT_KIND_REACTOR`: what its dead
     /// letters name it.
     pub(crate) kind: ComponentKind,
@@ -130,9 +132,19 @@ impl PolicyEntry {
         &self,
         req: &Arc<cpb::ReactRequest>,
         (kernel, stream): (&Kernel, &Cover),
-    ) -> Result<cpb::ReactResponse, CodedError> {
+    ) -> Result<Reaction, CodedError> {
         let (service, req) = (Arc::clone(&self.service), Arc::clone(req));
-        let call = || async move { service.react(&req, Deadline::NONE).await };
+        let reactor = self.reactor.clone();
+        let call = || async move {
+            if let Some(reactor) = reactor {
+                return reactor.reacted(&req).await;
+            }
+            let answer = service.react(&req, Deadline::NONE).await?;
+            Ok(Reaction {
+                outputs: answer.outputs,
+                already_done: false,
+            })
+        };
         watched(kernel.watch(&self.name), stream, call).await
     }
 
@@ -453,6 +465,7 @@ impl Registry {
             sends: declared.sends,
             shared_facts: declared.shared_facts,
             service: Arc::new(policy),
+            reactor: None,
             kind: ComponentKind::Policy,
         })
     }
@@ -516,12 +529,14 @@ impl Registry {
         let name = descriptor.name.clone();
         let (reacting, declared): (Reacting, ReactorDescriptor) =
             Reacting::new(descriptor, Arc::new(reactor), idempotent)?;
+        let reacting = Arc::new(reacting);
         self.push_reader(PolicyEntry {
             name,
             sources: declared.input_aggregates,
             sends: declared.sends,
             shared_facts: declared.shared_facts,
-            service: Arc::new(reacting),
+            service: Arc::<Reacting>::clone(&reacting),
+            reactor: Some(reacting),
             kind: ComponentKind::Reactor,
         })
     }

@@ -91,6 +91,8 @@ mod deliveries;
 pub(crate) mod delivery_configurations;
 #[path = "steps/earlier_release.test.rs"]
 mod earlier_release;
+#[path = "steps/ended_streams.test.rs"]
+pub(crate) mod ended_streams;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/failed_messages.test.rs"]
@@ -121,6 +123,8 @@ pub(crate) mod messages;
 mod metrics;
 #[path = "steps/moved_store.test.rs"]
 mod moved_store;
+#[path = "steps/named_handlers.test.rs"]
+pub(crate) mod named_handlers;
 #[path = "steps/nothing_written.test.rs"]
 pub(crate) mod nothing_written;
 #[path = "steps/objects.test.rs"]
@@ -232,6 +236,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         dead_letter_queue::STEPS,
         dead_letters::STEPS,
         asked_deletes::STEPS,
+        ended_streams::STEPS,
         deleted_streams::STEPS,
         deletes::STEPS,
         handler_deletes::STEPS,
@@ -266,6 +271,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         subscriptions::STEPS,
         suspension::STEPS,
         sync_modes::STEPS,
+        named_handlers::STEPS,
         upcasting::STEPS,
         store_transfer::STEPS,
         told::STEPS,

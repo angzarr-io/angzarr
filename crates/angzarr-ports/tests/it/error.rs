@@ -280,6 +280,15 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
         (
+            StoreError::ImportPastEnd {
+                stream: Box::new(stream()),
+                sequence: 3,
+                end: 2,
+            },
+            code!("store-import-past-end"),
+            Invalid,
+        ),
+        (
             StoreError::WireNewerThanBuild {
                 stamped: 2,
                 build: 1,

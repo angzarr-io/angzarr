@@ -57,6 +57,9 @@ pub type StepFn<S> = Box<dyn FnOnce(&S, &CommandContext) -> Result<Emit<S>, Hand
 /// optionally a continuation run on the state with them folded in, which
 /// returns an `Emit` of its own, and so on.
 ///
+/// A [`StreamEnded`](crate::pb::StreamEnded), packed, as the last event ends the
+/// stream (decision 14.177). It needs no declaration, and is never folded.
+///
 /// All of it is **one decision**: a refusal from the handler or any step
 /// refuses it all, a bug fails it all, and what is accepted is every step's
 /// events, in order, as one list (the wire's `Accepted.events`). There is no

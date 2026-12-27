@@ -8,16 +8,16 @@ edition = "2024"
 publish = false
 
 [dependencies]
-angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "1eda3025b945d68a2974f9deaa32e69564055be5" }
-angzarr-embedded-host = { git = "https://github.com/angzarr-io/angzarr", rev = "1eda3025b945d68a2974f9deaa32e69564055be5" }
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "4e93c1e3d02f06b736decdfaaca76d89013ddc59" }
+angzarr-embedded-host = { git = "https://github.com/angzarr-io/angzarr", rev = "4e93c1e3d02f06b736decdfaaca76d89013ddc59" }
 # The wire types name io.angzarr.v1's messages as this crate's.
-angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "1eda3025b945d68a2974f9deaa32e69564055be5" }
+angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "4e93c1e3d02f06b736decdfaaca76d89013ddc59" }
 prost = "0.14"
 # The App is async, on the caller's runtime: tokio's.
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
-angzarr-build = { git = "https://github.com/angzarr-io/angzarr", rev = "1eda3025b945d68a2974f9deaa32e69564055be5" }
+angzarr-build = { git = "https://github.com/angzarr-io/angzarr", rev = "4e93c1e3d02f06b736decdfaaca76d89013ddc59" }
 
 # Fast dev and test builds: the app's own crates at opt-level 0, every
 # dependency at opt-level 2, built once and reused, and no debug info.

@@ -39,7 +39,8 @@ fn status(error: &StoreError) -> Code {
         | StoreError::MigrationUnknown { .. }
         | StoreError::MigrationIrreversible { .. }
         | StoreError::ImportDuplicateRow { .. }
-        | StoreError::ImportSnapshotPastHead { .. } => Code::InvalidArgument,
+        | StoreError::ImportSnapshotPastHead { .. }
+        | StoreError::ImportPastEnd { .. } => Code::InvalidArgument,
         StoreError::Unreadable { .. }
         | StoreError::DeadLetterUnreadable { .. }
         | StoreError::WireUnrecognised

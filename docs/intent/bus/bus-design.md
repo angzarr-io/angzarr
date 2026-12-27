@@ -118,8 +118,14 @@ again.
 counts as handled, and there is no dead letter. A command raises an alert that names it and the stream, and a fact is logged. One fact
 raises an alert too: the one that compensates a refusal (Handlers), since what was to be undone now stays.
 
-**A missing earlier event** is damage to the event store, not a failure of the handler. An operator is alerted, there is no dead letter, and
-the stream waits until the store is repaired.
+**A missing earlier event**, absent though a later one was recorded, is damage to the event store, not a failure of the handler. An operator is
+alerted, with the stream and the event's place in it, there is no dead letter, and the stream waits until the store is repaired. Then it goes on
+by itself, but the application reports the damage until it is restarted (Store).
+
+An event that the bus was told of and that the store does not show, with nothing after it, proves no loss. The save may have failed after its
+caller left, or a copy of the store may be behind. The stream waits and is tried again, with no dead
+letter, and is reported as any stream that is held; the store is not reported as damaged. So a loss at the very end of a stream is not
+told from this.
 
 **Messages sent directly.** The messages of one answer have no order among them. If one fails, the others are sent all the same, and
 only that one is tried again. Only a delete goes last, once the others are answered. If a message still fails, the
@@ -211,20 +217,35 @@ stays until handlers can be forgotten, which is planned (Management).
 
 ### A caller who waits
 A call may name handlers of any kind and wait for their results.
+
+**It can be done, and is sometimes warranted. It is strongly advised against for routine use**, though it is not quite a last resort.
+It gives up much of what the framework is for: that a sender depends on the stream it writes to and on nothing else.
+A caller that waits is as slow as the slowest handler that it names, and is told of a failure when one of them is
+away or repaired, though what it sent is recorded and stands. It raises the load: the caller's own resources are held while it
+waits, its stream goes before all others, and those wait longer. A handler that is waited for each time can no longer be made slower, moved
+or stopped without its callers noticing. Where a caller only needs to see its own write, it can read the stream or
+subscribe to it; where work must follow, a handler does it without anybody waiting. This is of synchronous calls
+alone: a call that names nobody pays nothing for it.
+
 1. Before the call's events are written, it tells each named handler's coordinator that a caller waits on the stream. This
    holds nothing up.
 2. The events are written. The coordinator takes up that stream next, ahead of streams that nobody waits for. An earlier
    event that had failed is given first, as always.
-3. Each handler's result goes to the caller. It tells what the handler decided, before its messages to other streams are answered;
+3. Each handler's result goes to the caller. It tells what the handler decided, before its messages to other streams are answered: while a
+   caller waits, those back to the call's stream go first;
    it comes also if the event was handled before the coordinator came to the caller. It
    holds the messages sent, as the handler decided them, each with what its target
-   recorded, or how it refused, if that is known yet; and whether a reactor found its act already done. A projector says only that
+   recorded, or how it refused, if that is known yet; one that met the end or the delete of the call's stream is told as
+   refused, with angzarr's reason; and whether a reactor found its act already done. A projector says only that
    it is done. Sensitive values in it are closed (not shown) `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If
 the stream is deleted meanwhile, the caller gets that as the handler's failure, with the reason of a deleted stream. The wait covers a message that a handler sends
-back to the same stream, and what the named handlers make of that. It does not cover a message to another stream. A
-time limit ends the wait. A repeated call whose events were already handled is told so, without the earlier result.
+back to the same stream, and what the named handlers make of that. It does not cover a message to another stream, nor, once a handler
+has sent one, what that handler makes of an event that came back: it is given that only after the other stream has answered. One
+time limit for the whole call ends the wait. If handlers keep sending to the stream for ever, those that do are too late; any
+other is answered with what it had handled by then, if that is at least one of the events that came back; one that has handled none
+of them has taken too long as well. A repeated call whose events were already handled is told so, without the earlier result.
 Between processes it is the same, and no broker is part of it.
 
 **What an operator sees.** The DLQ, its two measurements, and whether a handler is suspended or disconnected.

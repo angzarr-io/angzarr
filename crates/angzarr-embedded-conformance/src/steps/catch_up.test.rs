@@ -843,6 +843,10 @@ fn refused(w: &mut Coordinator, status: String, reason: String) {
         assert_eq!((error.code, &*error.key), (status, &*reason));
         return;
     }
+    if let Some(Err(error)) = &w.apps.ended {
+        assert_eq!((error.code, &*error.key), (status, &*reason));
+        return;
+    }
     let Some(caught) = w.caught.caught.as_ref() else {
         let answer = w.answer();
         assert_eq!(answer.status(), Some(status), "{answer:?}");

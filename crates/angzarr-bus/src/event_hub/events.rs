@@ -17,11 +17,12 @@ pub(super) const PAGE: u64 = 64;
 /// decoded once, by the first who looks at it, for every attempt that is given it.
 ///
 /// The store is the authoritative one of its streams: the file the events were
-/// committed to, or the process that committed them. The hub rests on it. Every
-/// event the hub was told of, by a commit or by a [`Feed`](super::Feed), shows
-/// in a read that begins afterwards. On a copy that lags, the end of what can
-/// be read is not the stream's: an event told of is held for as missing until
-/// the copy has it.
+/// committed to, or the process that committed them. The hub rests on it: an
+/// event it was told of, by a commit or by a [`Feed`](super::Feed), shows in a
+/// read that begins afterwards. Where one does not, and nothing later shows
+/// either, no loss is proved: its commit failed once its caller had left, or this is
+/// a copy that lags. Its stream is held until the store has it. An event that is
+/// absent though a later one is there is lost, and the store damaged.
 pub struct Events<S> {
     store: Arc<S>,
 }
@@ -72,12 +73,14 @@ impl<S> Events<S> {
 impl<S: EventRead> Events<S> {
     /// `stream`'s next events from the position `from`, at most `most`. The
     /// hub was `told` that the stream has events up to there, so an end before
-    /// it is a miss.
+    /// it is no end yet.
     ///
     /// # Errors
     ///
-    /// The store's own, and [`StoreError::Damaged`] where it does not hold the event
-    /// at `from`, though the stream goes on past it: no read of the store says so.
+    /// The store's own, and two for an event at `from` that it does not hold, which
+    /// no read of it says: [`StoreError::Damaged`] where the stream goes on past it
+    /// in the store, and [`StoreError::Unavailable`], as of a store that cannot
+    /// answer for now, where only who `told` of it says so.
     pub(super) async fn book(
         &self,
         stream: &StreamKey,
@@ -99,15 +102,18 @@ impl<S: EventRead> Events<S> {
                 book.add(run.map(payload::shared));
                 book.read = true;
                 return match book.pages.is_empty() {
-                    true => Err(missing(from)),
+                    true => Err(lost(stream, from)),
                     false => Ok(Read::Book(book, end)),
                 };
             }
             if end <= to {
                 // A purge leaves its tombstone, so an end past `from` with
                 // nothing before it is events lost.
-                return match from < told.max(end) {
-                    true => Err(missing(from)),
+                if from < end {
+                    return Err(lost(stream, from));
+                }
+                return match from < told {
+                    true => Err(StoreError::transient(missing(stream, from))),
                     false => Ok(Read::End),
                 };
             }
@@ -117,12 +123,18 @@ impl<S: EventRead> Events<S> {
     }
 }
 
-/// The store lost the event at `sequence`, or does not show it yet.
-fn missing(sequence: u64) -> StoreError {
-    let sequence = (reason_args::SEQUENCE, Arg::Uint(sequence));
+/// The store lost the event of `stream` at `sequence`: it has a later one.
+fn lost(stream: &StreamKey, sequence: u64) -> StoreError {
     StoreError::Damaged {
-        cause: Cause::new(MISSING, [sequence]),
+        cause: missing(stream, sequence),
     }
+}
+
+/// The store does not hold the event of `stream` at `sequence`.
+fn missing(stream: &StreamKey, sequence: u64) -> Cause {
+    let sequence = (reason_args::SEQUENCE, Arg::Uint(sequence));
+    let stream = (reason_args::STREAM, Arg::Str(stream.text()));
+    Cause::new(MISSING, [sequence, stream])
 }
 
 /// `pages` of a stream, from `start` on, as far as each follows the one before

@@ -3,9 +3,10 @@
 //! over an embedded application. `GetComponentReadiness` is
 //! `App::component_readiness`, `CatchUp` `App::catch_up`, `ListDeadLetters`
 //! `App::dead_letters`, `ReplayDeadLetters` `App::put_back`, `ResumeSuspension`
-//! `App::resume_suspension` and `DeleteStream` `App::delete_stream`, which a
-//! handler of another process calls too; `ListComponentReadiness`, `EndStream`,
-//! `SuspendStream` and `SuspendAggregate` are not built, and say so. A stream of answers has each as it
+//! `App::resume_suspension`, `EndStream` `App::end_stream` and `DeleteStream`
+//! `App::delete_stream`, which a handler of another process calls too;
+//! `ListComponentReadiness`, `SuspendStream` and `SuspendAggregate` are not
+//! built, and say so. A stream of answers has each as it
 //! comes, polled by the connection it goes over, so a caller who leaves drops
 //! it, and the act ends after the event in hand. `GetRuntimeReadiness` is
 //! angzarr-coordinator-grpc's, over the App's own conditions.
@@ -168,9 +169,10 @@ struct Streams<R: Stores>(Arc<App<R>>);
 impl<R: Stores<Key = ()> + 'static> StreamAdminService for Streams<R> {
     async fn end_stream(
         &self,
-        _: Request<EndStreamRequest>,
+        request: Request<EndStreamRequest>,
     ) -> Result<Response<EndStreamResponse>, Status> {
-        Err(Status::unimplemented("end_stream"))
+        let answered = self.0.end_stream(&(), request.get_ref()).await;
+        (answered.map(Response::new)).map_err(|error| to_status(&error))
     }
 
     async fn delete_stream(

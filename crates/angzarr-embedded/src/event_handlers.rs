@@ -5,7 +5,7 @@
 //! make of it comes after, and one that is slow or held delays neither the
 //! caller nor another handler. A caller that needs it waits by name:
 //!
-//! - the projectors a synchronous call names
+//! - the handlers a synchronous call names
 //!   ([`Kernel::handle_sync`](crate::Kernel::handle_sync)): its own events;
 //! - [`EventHandlers::caught_up`]: everything committed so far;
 //! - [`EventHandlers::quiet`]: everything, and all it leads to.

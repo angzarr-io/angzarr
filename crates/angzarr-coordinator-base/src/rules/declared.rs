@@ -8,6 +8,11 @@ use angzarr_proto::v1::AngzarrReason;
 
 use crate::rules::Verdict;
 
+/// The type of what ends a stream, `StreamEnded`.
+const ENDED: &str = "io.angzarr.v1.StreamEnded";
+/// The type of the mark that a purge leaves, `StreamDeleted`.
+const DELETED: &str = "io.angzarr.v1.StreamDeleted";
+
 /// What components' descriptors declare, by aggregate and full type names:
 /// the runtime's registry of them answers.
 pub trait Declarations {
@@ -58,6 +63,10 @@ pub fn refusal<D: Declarations + ?Sized>(
 /// on `aggregate`: each one its input's emits declares, or the handler's bug,
 /// `ANGZARR_REASON_UNDECLARED_EVENT` naming the component, the input and the
 /// first undeclared event (decision 14.146): an empty emits records nothing.
+/// Of angzarr's own two no declaration says anything (decision 14.177): the end of
+/// the stream (`StreamEnded`) comes last, an event after it being the handler's
+/// bug, `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST`; and a purge's mark
+/// (`StreamDeleted`) is undeclared, for only a purge writes it.
 pub fn events<'e, D: Declarations + ?Sized>(
     declarations: &D,
     aggregate: &str,
@@ -65,13 +74,29 @@ pub fn events<'e, D: Declarations + ?Sized>(
     fact: bool,
     answered: impl IntoIterator<Item = &'e str>,
 ) -> Result<(), Verdict> {
-    let Some((component, event_type)) =
-        declarations.undeclared_event(aggregate, input_type, fact, answered)
-    else {
+    let mut answered: Vec<&str> = answered.into_iter().collect();
+    answered.pop_if(|last| *last == ENDED);
+    let own = [
+        (AngzarrReason::TerminalEventNotLast, ENDED),
+        (AngzarrReason::UndeclaredEvent, DELETED),
+    ];
+    let own = own.into_iter().find(|(_, own)| answered.contains(own));
+    let undeclared = match own {
+        // Asked of an input that nobody lists, the declarations name the component.
+        Some((reason, own)) => {
+            let named = declarations.undeclared_event(aggregate, "", fact, [own]);
+            let named = named.unwrap_or_else(|| (aggregate.to_string(), own.to_string()));
+            Some((reason, named))
+        }
+        None => declarations
+            .undeclared_event(aggregate, input_type, fact, answered)
+            .map(|named| (AngzarrReason::UndeclaredEvent, named)),
+    };
+    let Some((reason, (component, event_type))) = undeclared else {
         return Ok(());
     };
     Err(Verdict::of(
-        AngzarrReason::UndeclaredEvent,
+        reason,
         [
             (args::COMPONENT, component),
             (args::INPUT_TYPE, input_type.to_string()),

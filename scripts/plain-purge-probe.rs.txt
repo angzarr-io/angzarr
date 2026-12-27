@@ -12,8 +12,9 @@
 //! and leave the stream as it was. A stream that is deleted already is so in
 //! this build too, with nothing changed (C-1813). And a delete that a policy
 //! answers an event with is logged and not sent: its stream is as it was, its
-//! event counts as handled, and nothing is dead-lettered (C-1349). Silent on a
-//! pass; on a failure, one line per surface that answered otherwise or changed
+//! event counts as handled, and nothing is dead-lettered (C-1349). A stream is
+//! ended here as in any build: its events stay, its end after them, and it takes
+//! no command (C-1333). Silent on a pass; on a failure, one line per surface that answered otherwise or changed
 //! its stream, and a non-zero exit.
 
 use std::process::ExitCode;
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::{tombstone, Append, BoxFuture, Uuid};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::EndStreamRequest;
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
@@ -164,6 +166,8 @@ const DELETED_BY_POLICY: u8 = 6;
 const GONE: u8 = 7;
 /// The stream that the policy is handed an event of.
 const FOLLOWED: u8 = 8;
+/// The stream that is ended.
+const ENDED: u8 = 9;
 const POLICY: &str = "ProbeEraser";
 
 /// The aggregate's code: whatever it is told happened.
@@ -337,6 +341,31 @@ async fn gone_already(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, Str
     Ok((!done).then(|| format!("plain purge check: a deleted stream was answered {answered:?}")))
 }
 
+/// What went wrong with a request to end a stream.
+async fn ended(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, String> {
+    let store = app.store();
+    let (was, _, _) = written(store, stream(ENDED)).await.map_err(text)?;
+    let request = EndStreamRequest {
+        stream: Some(stream(ENDED).to_cover()),
+        request_id: Some(angzarr_embedded::v1::Uuid::from_bytes([0x11; 16])),
+        ..EndStreamRequest::default()
+    };
+    app.end_stream(&(), &request).await.map_err(text)?;
+    let happen = Any {
+        type_url: "/probe.v1.Happen".to_string(),
+        value: Default::default(),
+    };
+    let id = angzarr_embedded::v1::Uuid::from_bytes([0x12; 16]);
+    let late = CommandBook::command(stream(ENDED).to_cover(), happen).with_id(id);
+    let refused = app.handle(late).await;
+    let (now, head, _) = held(store, stream(ENDED)).await.map_err(text)?;
+    let stays = head == HEAD + 1 && now.starts_with(&was);
+    let done = stays
+        && matches!(&refused, Err(Failure::Kernel(KernelError::Router(over)))
+            if over.key == "ANGZARR_REASON_STREAM_ENDED");
+    Ok((!done).then(|| format!("plain purge check: an ended stream holds {now:?}, and answers {refused:?}")))
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     match probe().await {
@@ -393,6 +422,7 @@ async fn probe() -> Result<Vec<String>, String> {
     }
     failures.extend(policys_delete(&app, erased).await?);
     failures.extend(gone_already(&app).await?);
+    failures.extend(ended(&app).await?);
     app.shutdown(std::time::Duration::ZERO).await;
     Ok(failures)
 }

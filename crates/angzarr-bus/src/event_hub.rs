@@ -67,9 +67,11 @@
 //!   the dead letter's write has begun ([`Book::mark`]).
 //! - **A handler that is paused on a stream** ([`Handler::paused`]) is not
 //!   handed it. The stream is let go as well.
-//! - **An event that is missing** is damage to the store
-//!   ([`StoreError::Damaged`]), and holds its stream like a store that cannot be
-//!   read: what follows it is never handed in its place.
+//! - **An event that is missing** holds its stream like a store that cannot be
+//!   read: what follows it is never handed in its place. It is damage to the store
+//!   ([`StoreError::Damaged`]) where the store has a later one. Where only who told
+//!   of it says that it is there, the store cannot answer for now
+//!   ([`StoreError::Unavailable`]).
 //!
 //! # When a message is answered
 //!
@@ -135,7 +137,7 @@ use angzarr_proto::CodedError;
 use crate::component::{self, Cancellation, Deadline, Limits, Running};
 use crate::{RetryPolicy, StopHandle};
 
-/// Why a store is damaged that misses an event which the hub was told of.
+/// Why a store fails the hub that does not hold the event to be handed next.
 const MISSING: &str = coded_diagnostic::code!("predecessor-missing");
 
 pub use events::Events;
@@ -187,8 +189,9 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// `error`, the hub's own on a store, as this runtime codes a store's
     /// failures: what the stream is then held with. Asked once for each time one
     /// is met. An event that is missing is met here alone, no call of the store's
-    /// having failed: a [`StoreError::Damaged`] whose cause is
-    /// `angzarr-bus-predecessor-missing`.
+    /// having failed. Its cause is `angzarr-bus-predecessor-missing`, of a
+    /// [`StoreError::Damaged`] if the store has a later event, else of a
+    /// [`StoreError::Unavailable`]: it may never have been written.
     fn coded(&self, error: &StoreError) -> CodedError;
 }
 

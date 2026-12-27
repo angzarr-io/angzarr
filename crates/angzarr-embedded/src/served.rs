@@ -40,6 +40,8 @@ impl Kernel {
             compensates: false,
         };
         let mut run = Run::new(self, now);
+        let calls = self.memory().hearers(policy.name(), source, page);
+        run.hearers = Hearers::of(calls, (policy.name(), page.plain_sequence()));
         let due = run.orders(turn).await?;
         let reacted = run.deliver(&mut port, turn, due).await?;
         run.tell_untaken(turn);
@@ -97,6 +99,11 @@ mod arrivals_tests;
 #[cfg(test)]
 #[path = "shared_facts.test.rs"]
 mod shared_facts_tests;
+
+// What a caller who waits for a policy or a reactor is told.
+#[cfg(test)]
+#[path = "waited.test.rs"]
+mod waited_tests;
 
 // A command whose refusal was compensated, its event handled again.
 #[cfg(test)]

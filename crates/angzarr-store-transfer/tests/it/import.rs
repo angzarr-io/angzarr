@@ -5,7 +5,9 @@ use angzarr_ports::SignedDuration;
 use std::io::Write as _;
 
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
-use angzarr_ports::angzarr_proto::v1::{EventMeta, EventPage, FactOrigin, Sequence, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{
+    meta_event, EventMeta, EventPage, FactOrigin, MetaEvent, Sequence, Snapshot, StreamEnded,
+};
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::contract::{every_letter, fails, put_failure, put_snapshot, Fails};
 use angzarr_ports::memory::MemoryStore;
@@ -167,6 +169,30 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
         target.read(stream(), 0, None).await.unwrap().pages,
         [page(0), page(1), page(2)]
     );
+    assert_eq!(exported(&target).await, original);
+}
+
+/// WHY (ruling 578): a stream that was ended takes nothing more in the store it
+/// is moved to either. Its end is of the arm of angzarr's own events, not of an
+/// aggregate's, and lands in that arm, the last event.
+#[tokio::test]
+async fn an_ended_stream_is_still_ended_where_it_is_imported() {
+    let ended = MetaEvent {
+        kind: Some(meta_event::Kind::Ended(StreamEnded {})),
+    };
+    let end = EventPage {
+        body: Some(Body::MetaEvent(ended)),
+        ..page(3)
+    };
+    let source = source().await;
+    let pages = std::slice::from_ref(&end);
+    let write = Write::append("tasks", stream(), 3, pages);
+    source.write(write).await.unwrap();
+    let original = exported(&source).await;
+    let target = MemoryStore::new();
+    import(&target, &pool(), original.as_slice()).await.unwrap();
+    let read = target.read(stream(), 0, None).await.unwrap();
+    assert_eq!(read.pages.last(), Some(&end));
     assert_eq!(exported(&target).await, original);
 }
 

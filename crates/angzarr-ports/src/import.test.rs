@@ -2,7 +2,7 @@
 //! store keeps, over the whole set and not by row order.
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{event_page, EventPage, Sequence};
+use angzarr_proto::v1::{MetaEvent, Sequence, StreamEnded};
 
 use super::*;
 
@@ -240,6 +240,42 @@ fn a_snapshot_at_or_past_its_streams_head_is_refused() {
             head: 2,
         })
     );
+}
+
+fn end(sequence: u64) -> EventPage {
+    EventPage {
+        body: Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Ended(StreamEnded {})),
+        })),
+        ..event(sequence)
+    }
+}
+
+/// WHY (ruling 578): a stream takes nothing after its end, and no snapshot covers
+/// one. Whether a stream has ended is seen by its last event, so either would
+/// have it begin again. An end at the last place, above any snapshot, lands.
+#[test]
+fn an_event_after_an_end_or_a_snapshot_that_covers_one_is_refused() {
+    let past = |sequence| {
+        Err(StoreError::ImportPastEnd {
+            stream: Box::new(main_cover()),
+            sequence,
+            end: 2,
+        })
+    };
+    let ended = || rows(&main_cover(), vec![event(0), event(1), end(2)]);
+    let mut lands = ended();
+    lands.push(snapshot_at(1));
+    assert!(plan(&lands).is_ok());
+
+    for after in [event(3), end(3)] {
+        let mut goes_on = ended();
+        goes_on.extend(rows(&main_cover(), vec![after]));
+        assert_eq!(plan(&goes_on), past(3));
+    }
+    let mut covered = ended();
+    covered.push(snapshot_at(2));
+    assert_eq!(plan(&covered), past(2));
 }
 
 /// `suspension`, in place since second `seconds`.

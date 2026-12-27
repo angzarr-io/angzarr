@@ -173,13 +173,13 @@ impl Kernel {
         }
     }
 
-    /// A delete of `stream` was `refused` for an event recorded meanwhile: once
+    /// A delete or an end of `stream` was `refused` for an event recorded meanwhile: once
     /// its backoff is waited out it is tried again.
     ///
     /// # Errors
     ///
     /// [`KernelError::RetryCapExhausted`] at the race re-run cap.
-    async fn overtaken(
+    pub(super) async fn overtaken(
         &self,
         stream: &Cover,
         refused: &StoreError,
@@ -269,21 +269,36 @@ fn checked(request: &DeleteStreamRequest) -> Result<(&Cover, &Uuid), CodedError>
         let malformed = Undeletable::Malformed { field };
         CodedError::from_diagnostic(Code::InvalidArgument, &malformed.to_wire())
     };
-    let stream = (request.stream.as_ref()).filter(|stream| is_named(stream));
-    let stream = stream.ok_or_else(|| malformed("stream"))?;
-    known_edition(stream).map_err(|unknown| coded(&KernelError::Malformed(unknown)))?;
-    let id = (request.request_id.as_ref()).filter(|id| id.is_well_formed());
-    let id = id.ok_or_else(|| malformed("request_id"))?;
-    let correlation = request.correlation_id.as_ref();
-    if !correlation.is_none_or(Uuid::is_well_formed) {
-        return Err(malformed("correlation_id"));
-    }
+    let asked = (
+        request.stream.as_ref(),
+        request.request_id.as_ref(),
+        request.correlation_id.as_ref(),
+    );
+    let named = named_in(asked, malformed)?;
     match request.handlers.is_empty() {
-        true => Ok((stream, id)),
+        true => Ok(named),
         false => Err(CodedError::from_diagnostic(
             Code::Unimplemented,
             &Undeletable::WaitsUnwritten.to_wire(),
         )),
+    }
+}
+
+/// The stream that an operator's request names, and the request's own id, once
+/// both and its correlation, if it has one, are well formed; else what
+/// `malformed` makes of the field at fault.
+pub(super) fn named_in<'r>(
+    (stream, id, correlation): (Option<&'r Cover>, Option<&'r Uuid>, Option<&Uuid>),
+    malformed: impl Fn(&'static str) -> CodedError,
+) -> Result<(&'r Cover, &'r Uuid), CodedError> {
+    let stream = stream.filter(|stream| is_named(stream));
+    let stream = stream.ok_or_else(|| malformed("stream"))?;
+    known_edition(stream).map_err(|unknown| coded(&KernelError::Malformed(unknown)))?;
+    let id = id.filter(|id| id.is_well_formed());
+    let id = id.ok_or_else(|| malformed("request_id"))?;
+    match correlation.is_none_or(Uuid::is_well_formed) {
+        true => Ok((stream, id)),
+        false => Err(malformed("correlation_id")),
     }
 }
 
@@ -300,9 +315,9 @@ fn asked_for(request: &DeleteStreamRequest) -> String {
     request.stream.as_ref().map_or_else(String::new, cover_text)
 }
 
-/// The meta of a delete that the request `id` asked for, in `correlation`, or
+/// The meta of a delete or an end that the request `id` asked for, in `correlation`, or
 /// in one of its own.
-fn asked_by(id: &Uuid, correlation: Option<&Uuid>) -> EventMeta {
+pub(super) fn asked_by(id: &Uuid, correlation: Option<&Uuid>) -> EventMeta {
     EventMeta {
         causation: Some(Causation::Request(RequestCause {
             request_id: Some(id.clone()),
@@ -320,7 +335,7 @@ fn not_enabled(stream: &Cover) -> KernelError {
 }
 
 /// `stream`'s head, and its last event.
-async fn last_of<S: Store>(
+pub(super) async fn last_of<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: &Cover,
 ) -> Result<(u64, Option<EventPage>), StoreError> {
@@ -346,7 +361,7 @@ pub(super) async fn is_gone<S: Store>(
 }
 
 /// When what follows `last` is recorded: now, and never before it.
-fn recorded_after(last: Option<&EventPage>, now: Timestamp) -> Timestamp {
+pub(super) fn recorded_after(last: Option<&EventPage>, now: Timestamp) -> Timestamp {
     let meta = last.and_then(|last| last.meta.as_ref());
     let floor = meta.and_then(|meta| Some(meta.recorded_at.as_ref()?.nearest()));
     floor.map_or(now, |floor| floor.max(now))

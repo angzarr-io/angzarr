@@ -427,11 +427,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for CatalogRoot {
         &self.0
     }
 }
-/// What `ListItem`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `ListItem` does. All of it is one decision, committed in one write.
+/// What `ListItem`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `ListItem` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum ListItemEmits<S> {
     ItemListed(ItemListed),
     Each(Vec<ListItemEmits<S>>),
+    AndEnd(::std::boxed::Box<ListItemEmits<S>>),
     Then(
         ::std::boxed::Box<ListItemEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, ListItemEmits<S>, ItemRefused>,
@@ -464,6 +465,21 @@ impl<S> ListItemEmits<S> {
             ctx: &Context|
         step(state, ctx).map(Into::into));
         ListItemEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl<S> ListItemEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<ListItemEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            ListItemEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<ListItemEmits<S>>> for ListItemEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<ListItemEmits<S>>) -> Self {
+        ended.into_answer()
     }
 }
 impl ::angzarr_embedded::markup::Sendable for ListItem {

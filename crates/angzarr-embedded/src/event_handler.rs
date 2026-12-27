@@ -57,6 +57,7 @@ use super::route;
 use super::start_time::StartTime;
 use super::store::{Store, StoreError};
 use super::suspension;
+use super::sync::Told;
 use super::watched::watched;
 use crate::DiagnosticToWire;
 
@@ -140,7 +141,7 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
     /// It, beginning no step while `conditions` hold UNWRITABLE for its store, by
     /// the store's name (`health.md` §4). Once they hold STOPPING too, a step that waits for them has
     /// failed: a stop waits for no disk. STORE_DAMAGED is set there, and alerted, at
-    /// each attempt that finds an event absent which the store must have.
+    /// each attempt that finds an event absent though the store has a later one.
     #[must_use]
     pub fn paused_by(self, conditions: RuntimeConditions) -> EventHandler<S> {
         EventHandler {
@@ -306,8 +307,9 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
                         true => Answered::Deleted,
                         false => answer,
                     };
-                    let stream = book.stream.cover();
-                    (self.kernel.memory()).handled(self.name(), stream, page, &answer);
+                    if answer == Answered::Projected {
+                        self.told_projected(book.stream.cover(), page);
+                    }
                     return Handled::To { next, answer };
                 }
             },
@@ -315,6 +317,14 @@ impl<S: Store + Purge + 'static> EventHandler<S> {
         match ended {
             Ended::Away(tried) => Handled::Away(coded(&tried.error), tried.tries.get()),
             Ended::Failed(tried) => self.given_up(book, page, (&attempts, *tried)).await,
+        }
+    }
+
+    /// The synchronous calls that wait for what the projector makes of `stream`'s
+    /// event `page` are told that it is done.
+    fn told_projected(&self, stream: &Cover, page: &EventPage) {
+        for call in (self.kernel.memory()).hearers(self.name(), stream, page) {
+            call.hear(self.name(), page.plain_sequence(), Told::default());
         }
     }
 

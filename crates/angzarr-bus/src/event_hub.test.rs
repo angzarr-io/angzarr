@@ -189,7 +189,9 @@ fn a_held_stream_counts_the_tries_its_handler_made() {
 #[test]
 fn a_missing_event_has_its_message() {
     let (name, text) = crate::EN_US;
-    let missing = coded_diagnostic::Report::new(MISSING.to_string()).arg("sequence", 4u64);
+    let missing = coded_diagnostic::Report::new(MISSING.to_string())
+        .arg("sequence", 4u64)
+        .arg("stream", "ledger/00000000-0000-0000-0000-000000000001");
     let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> = vec![Box::new(missing)];
     assert_eq!(coded_diagnostic::catalog::check(name, text, &samples), []);
 }
@@ -218,13 +220,55 @@ fn a_missing_event_holds_its_stream_and_is_never_skipped() {
     assert_eq!(world.disk.position(1), 2);
 }
 
+/// Why (C-1192): events lost, more of them than one read takes, with a later one
+/// there. A hole is damage however long it is: read as a store that lags, it would
+/// have nobody repair it.
+#[test]
+fn a_long_hole_is_damage_too() {
+    let mut world = World::new();
+    let hole = 3 * super::events::PAGE;
+    world.disk.lose(&ledger(1), 0..hole);
+    world.disk.commit(1, hole + 1);
+    let hub = world.start_fed(1);
+    tell(&hub, 1, hole + 1);
+    world.run();
+    let damaged = (Some(0), "angzarr-ports-store-damaged".to_string(), 1);
+    assert_eq!(world.ledger.held(), [damaged]);
+    assert!(world.ledger.books().is_empty());
+}
+
+/// Why (C-1192): the hub can be told of an event that never landed, by a commit
+/// that failed once its caller had left, or of one that a copy does not have yet.
+/// Nothing later is there, so nothing says that it was lost: the store cannot tell
+/// for now. The stream waits, and goes on once the event is there.
+#[test]
+fn an_event_told_of_that_nothing_follows_is_waited_for_and_no_damage() {
+    let mut world = World::new();
+    world.disk.commit(1, 1);
+    world.disk.put(1, 1);
+    let hub = world.start_fed(1);
+    tell(&hub, 1, 2);
+    world.run();
+    world.pass(SECOND);
+    let waits = |failures| {
+        let away = "angzarr-ports-store-unavailable".to_string();
+        (Some(1), away, failures)
+    };
+    assert_eq!(world.ledger.held(), [waits(1), waits(2)]);
+
+    world.disk.commit(1, 1);
+    world.pass(2 * SECOND);
+    assert_eq!(world.ledger.books_of(1), [[1]]);
+    assert_eq!(world.disk.position(1), 2);
+}
+
 /// Why: an event lost from the middle of a stream, with later ones there. It
 /// is what the gap a purge leaves looks like, and is none: what is before it
 /// is handed, and nothing after it.
 #[test]
 fn an_event_missing_in_the_middle_is_never_skipped() {
     let mut world = World::new();
-    world.disk.lose(&ledger(1), 2);
+    world.disk.lose(&ledger(1), 2..3);
     world.disk.commit(1, 4);
     let _hub = world.start(1);
     world.disk.commit(1, 1);

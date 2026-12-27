@@ -8,7 +8,7 @@ use angzarr_proto::v1::{CommandBook, Cover, HandlerResult, ReferenceBook};
 use crate::{Exposure, Served, Unimplemented};
 
 /// What a sync form answers when accepted: the input's [`Answered`] and what
-/// each named projector made of its events, one result per projector named.
+/// each named handler made of its events, one result per handler named.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Synced {
     pub answered: Answered,
@@ -38,13 +38,13 @@ pub trait Commands: MaybeSend + MaybeSync {
     /// DECISION: one command, answered accepted or refused.
     fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Self::Failure>>;
 
-    /// SIMPLE: as `handle`, and waits for the named projectors.
+    /// SIMPLE: as `handle`, and waits for the named handlers.
     fn handle_sync<'a>(
         &'a self,
         book: CommandBook,
-        projectors: Vec<String>,
+        handlers: Vec<String>,
     ) -> BoxFuture<'a, Result<Answer<Synced>, Self::Failure>> {
-        let _ = (book, projectors);
+        let _ = (book, handlers);
         unimplemented("handle_sync")
     }
 
@@ -54,13 +54,13 @@ pub trait Commands: MaybeSend + MaybeSync {
         unimplemented("record")
     }
 
-    /// As `record`, and waits for the named projectors.
+    /// As `record`, and waits for the named handlers.
     fn record_sync<'a>(
         &'a self,
         book: ReferenceBook,
-        projectors: Vec<String>,
+        handlers: Vec<String>,
     ) -> BoxFuture<'a, Result<Synced, Self::Failure>> {
-        let _ = (book, projectors);
+        let _ = (book, handlers);
         unimplemented("record_sync")
     }
 }
@@ -100,9 +100,9 @@ impl Commands for NoCommands {
     fn handle_sync<'a>(
         &'a self,
         book: CommandBook,
-        projectors: Vec<String>,
+        handlers: Vec<String>,
     ) -> BoxFuture<'a, Result<Answer<Synced>, CodedError>> {
-        let _ = projectors;
+        let _ = handlers;
         refuse(book.cover.as_ref())
     }
 
@@ -113,9 +113,9 @@ impl Commands for NoCommands {
     fn record_sync<'a>(
         &'a self,
         book: ReferenceBook,
-        projectors: Vec<String>,
+        handlers: Vec<String>,
     ) -> BoxFuture<'a, Result<Synced, CodedError>> {
-        let _ = projectors;
+        let _ = handlers;
         refuse(book.cover.as_ref())
     }
 }

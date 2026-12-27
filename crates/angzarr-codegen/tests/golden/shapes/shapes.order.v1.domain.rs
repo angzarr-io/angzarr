@@ -650,11 +650,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for OrderRoot {
         &self.0
     }
 }
-/// What `PlaceOrder`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `PlaceOrder` does. All of it is one decision, committed in one write.
+/// What `PlaceOrder`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `PlaceOrder` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum PlaceOrderEmits<S> {
     OrderPlaced(OrderPlaced),
     Each(Vec<PlaceOrderEmits<S>>),
+    AndEnd(::std::boxed::Box<PlaceOrderEmits<S>>),
     Then(
         ::std::boxed::Box<PlaceOrderEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, PlaceOrderEmits<S>, OrderRefused>,
@@ -687,6 +688,22 @@ impl<S> PlaceOrderEmits<S> {
             ctx: &Context|
         step(state, ctx).map(Into::into));
         PlaceOrderEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl<S> PlaceOrderEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<PlaceOrderEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            PlaceOrderEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<PlaceOrderEmits<S>>>
+for PlaceOrderEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<PlaceOrderEmits<S>>) -> Self {
+        ended.into_answer()
     }
 }
 impl ::angzarr_embedded::markup::Sendable for PlaceOrder {

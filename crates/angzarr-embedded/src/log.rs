@@ -206,7 +206,7 @@ pub const SUBSCRIPTION: &str = "subscription";
 pub const STORE_NAME: &str = "store";
 
 /// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`],
-/// [`DELETE_STREAM`], [`RESUME`].
+/// [`DELETE_STREAM`], [`END_STREAM`], [`RESUME`].
 pub const ACT: &str = "act";
 /// The field naming what an act was asked for.
 pub const ASKED: &str = "asked";
@@ -216,6 +216,8 @@ pub const CATCH_UP: &str = "catch_up";
 pub const PUT_BACK: &str = "put_back";
 /// A stream deleted ([`Kernel::delete_stream`](crate::Kernel::delete_stream)).
 pub const DELETE_STREAM: &str = "delete_stream";
+/// A stream ended ([`Kernel::end_stream`](crate::Kernel::end_stream)).
+pub const END_STREAM: &str = "end_stream";
 /// A suspension lifted ([`Kernel::resume`](crate::Kernel::resume)).
 pub const RESUME: &str = "resume";
 

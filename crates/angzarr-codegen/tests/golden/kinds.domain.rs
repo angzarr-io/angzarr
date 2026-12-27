@@ -780,11 +780,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for LedgerRoot {
         &self.0
     }
 }
-/// What `Post`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Post` does. All of it is one decision, committed in one write.
+/// What `Post`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Post` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum PostEmits<S> {
     Posted(Posted),
     Each(Vec<PostEmits<S>>),
+    AndEnd(::std::boxed::Box<PostEmits<S>>),
     Then(
         ::std::boxed::Box<PostEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, PostEmits<S>, PostRefuses>,
@@ -819,6 +820,21 @@ impl<S> PostEmits<S> {
         PostEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> PostEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<PostEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            PostEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<PostEmits<S>>> for PostEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<PostEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Post {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
@@ -826,12 +842,13 @@ impl ::angzarr_embedded::markup::Sendable for Post {
 impl ::angzarr_embedded::markup::Unrooted for Post {
     type Root = LedgerRoot;
 }
-/// What `Open`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Open` does. All of it is one decision, committed in one write.
+/// What `Open`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Open` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum OpenEmits<S> {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<OpenEmits<S>>),
+    AndEnd(::std::boxed::Box<OpenEmits<S>>),
     Then(
         ::std::boxed::Box<OpenEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, OpenEmits<S>, Unrefusable>,
@@ -871,6 +888,21 @@ impl<S> OpenEmits<S> {
         OpenEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> OpenEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<OpenEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            OpenEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<OpenEmits<S>>> for OpenEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<OpenEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Open {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
@@ -878,7 +910,7 @@ impl ::angzarr_embedded::markup::Sendable for Open {
 impl ::angzarr_embedded::markup::Unrooted for Open {
     type Root = LedgerRoot;
 }
-/// What `Four`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Four` does. All of it is one decision, committed in one write.
+/// What `Four`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Four` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum FourEmits<S> {
     Posted(Posted),
@@ -886,6 +918,7 @@ pub enum FourEmits<S> {
     Cleared(Cleared),
     Closed(Closed),
     Each(Vec<FourEmits<S>>),
+    AndEnd(::std::boxed::Box<FourEmits<S>>),
     Then(
         ::std::boxed::Box<FourEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, FourEmits<S>, Unrefusable>,
@@ -935,6 +968,21 @@ impl<S> FourEmits<S> {
         FourEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> FourEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<FourEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            FourEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<FourEmits<S>>> for FourEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<FourEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Four {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
@@ -942,11 +990,12 @@ impl ::angzarr_embedded::markup::Sendable for Four {
 impl ::angzarr_embedded::markup::Unrooted for Four {
     type Root = LedgerRoot;
 }
-/// What `Maybe`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Maybe` does. All of it is one decision, committed in one write.
+/// What `Maybe`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Maybe` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum MaybeEmits<S> {
     Posted(Posted),
     Each(Vec<MaybeEmits<S>>),
+    AndEnd(::std::boxed::Box<MaybeEmits<S>>),
     Then(
         ::std::boxed::Box<MaybeEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, MaybeEmits<S>, Unrefusable>,
@@ -981,6 +1030,21 @@ impl<S> MaybeEmits<S> {
         MaybeEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> MaybeEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<MaybeEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            MaybeEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<MaybeEmits<S>>> for MaybeEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<MaybeEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Maybe {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
@@ -988,12 +1052,13 @@ impl ::angzarr_embedded::markup::Sendable for Maybe {
 impl ::angzarr_embedded::markup::Unrooted for Maybe {
     type Root = LedgerRoot;
 }
-/// What `MaybeBoth`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `MaybeBoth` does. All of it is one decision, committed in one write.
+/// What `MaybeBoth`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `MaybeBoth` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum MaybeBothEmits<S> {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<MaybeBothEmits<S>>),
+    AndEnd(::std::boxed::Box<MaybeBothEmits<S>>),
     Then(
         ::std::boxed::Box<MaybeBothEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, MaybeBothEmits<S>, Unrefusable>,
@@ -1033,6 +1098,22 @@ impl<S> MaybeBothEmits<S> {
         MaybeBothEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> MaybeBothEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<MaybeBothEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            MaybeBothEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<MaybeBothEmits<S>>>
+for MaybeBothEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<MaybeBothEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for MaybeBoth {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
@@ -1040,12 +1121,13 @@ impl ::angzarr_embedded::markup::Sendable for MaybeBoth {
 impl ::angzarr_embedded::markup::Unrooted for MaybeBoth {
     type Root = LedgerRoot;
 }
-/// What `Batch`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Batch` does. All of it is one decision, committed in one write.
+/// What `Batch`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Batch` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum BatchEmits<S> {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<BatchEmits<S>>),
+    AndEnd(::std::boxed::Box<BatchEmits<S>>),
     Then(
         ::std::boxed::Box<BatchEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, BatchEmits<S>, PostRefused>,
@@ -1085,6 +1167,21 @@ impl<S> BatchEmits<S> {
         BatchEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> BatchEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<BatchEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            BatchEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<BatchEmits<S>>> for BatchEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<BatchEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Batch {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
@@ -1092,10 +1189,11 @@ impl ::angzarr_embedded::markup::Sendable for Batch {
 impl ::angzarr_embedded::markup::Unrooted for Batch {
     type Root = LedgerRoot;
 }
-/// What `Raw`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Raw` does. All of it is one decision, committed in one write.
+/// What `Raw`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Raw` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum RawEmits<S> {
     Each(Vec<RawEmits<S>>),
+    AndEnd(::std::boxed::Box<RawEmits<S>>),
     Then(
         ::std::boxed::Box<RawEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, RawEmits<S>, Unrefusable>,
@@ -1125,6 +1223,21 @@ impl<S> RawEmits<S> {
         RawEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> RawEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RawEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            RawEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<RawEmits<S>>> for RawEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<RawEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Raw {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
@@ -1132,12 +1245,13 @@ impl ::angzarr_embedded::markup::Sendable for Raw {
 impl ::angzarr_embedded::markup::Unrooted for Raw {
     type Root = LedgerRoot;
 }
-/// What `Arrived` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `Arrived` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ArrivedEmits {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<ArrivedEmits>),
+    AndEnd(::std::boxed::Box<ArrivedEmits>),
 }
 impl From<Posted> for ArrivedEmits {
     fn from(value: Posted) -> Self {
@@ -1159,6 +1273,21 @@ impl ArrivedEmits {
         ArrivedEmits::Each(vec![self, next.into()])
     }
 }
+impl ArrivedEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<ArrivedEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            ArrivedEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<ArrivedEmits>> for ArrivedEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<ArrivedEmits>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Arrived {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = true;
@@ -1166,12 +1295,13 @@ impl ::angzarr_embedded::markup::Sendable for Arrived {
 impl ::angzarr_embedded::markup::Unrooted for Arrived {
     type Root = LedgerRoot;
 }
-/// What `Swept` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `Swept` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SweptEmits {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<SweptEmits>),
+    AndEnd(::std::boxed::Box<SweptEmits>),
 }
 impl From<Posted> for SweptEmits {
     fn from(value: Posted) -> Self {
@@ -1191,6 +1321,21 @@ impl SweptEmits {
     /// These events, then `next`'s.
     pub fn and(self, next: impl Into<SweptEmits>) -> Self {
         SweptEmits::Each(vec![self, next.into()])
+    }
+}
+impl SweptEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<SweptEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            SweptEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<SweptEmits>> for SweptEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<SweptEmits>) -> Self {
+        ended.into_answer()
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Swept {
@@ -1371,11 +1516,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for AuditRoot {
         &self.0
     }
 }
-/// What `RunAudit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `RunAudit` does. All of it is one decision, committed in one write.
+/// What `RunAudit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `RunAudit` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum RunAuditEmits<S> {
     Audited(Audited),
     Each(Vec<RunAuditEmits<S>>),
+    AndEnd(::std::boxed::Box<RunAuditEmits<S>>),
     Then(
         ::std::boxed::Box<RunAuditEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, RunAuditEmits<S>, RunAuditRefuses>,
@@ -1408,6 +1554,21 @@ impl<S> RunAuditEmits<S> {
             ctx: &Context|
         step(state, ctx).map(Into::into));
         RunAuditEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl<S> RunAuditEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RunAuditEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            RunAuditEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<RunAuditEmits<S>>> for RunAuditEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<RunAuditEmits<S>>) -> Self {
+        ended.into_answer()
     }
 }
 impl ::angzarr_embedded::markup::Sendable for RunAudit {

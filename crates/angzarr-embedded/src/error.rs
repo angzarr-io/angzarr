@@ -171,11 +171,11 @@ pub enum KernelError {
         ext_err_txt: Option<String>,
     },
     /// A SIMPLE call ([`Kernel::handle_sync`](super::Kernel::handle_sync))
-    /// named no projector to wait for: refused before anything ran.
+    /// named no handler to wait for: refused before anything ran.
     /// angzarr's INVALID_ARGUMENT, `ANGZARR_REASON_SYNC_NO_HANDLERS`
     /// (decision 14.107: a caller that waits for none calls Handle).
     SyncNoProjectors,
-    /// A SIMPLE call named `projector`, which is not registered for the
+    /// A SIMPLE call named the handler `projector`, which is not registered for the
     /// events of the command's `aggregate` (an unknown name included): refused
     /// before anything ran. angzarr's INVALID_ARGUMENT,
     /// `ANGZARR_REASON_SYNC_HANDLER_NOT_SUBSCRIBED`.

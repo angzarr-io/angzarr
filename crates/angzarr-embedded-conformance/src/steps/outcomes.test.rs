@@ -161,6 +161,10 @@ fn fails_with_reason(
     rest: String,
 ) {
     let _ = input;
+    if rest.ends_with("holds neither") {
+        crate::tests::ended_streams::holds_neither(w);
+        return assert_refused(w, &status_name, &reason, &BTreeMap::new());
+    }
     assert_refused(w, &status_name, &reason, &args_of(w, &rest));
     if says_nothing_persisted(&rest) {
         assert_nothing_persisted(w);

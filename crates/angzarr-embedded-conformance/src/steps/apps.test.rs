@@ -22,10 +22,16 @@ pub(crate) struct Apps {
     /// The components written in Rust, whose messages count what is done to
     /// them.
     pub(crate) objects: crate::tests::objects::Objects,
+    /// What the last request to end a stream was answered.
+    pub(crate) ended: crate::tests::ended_streams::Answered,
     /// An import, where the scenario is of one.
     pub(crate) transfer: crate::tests::store_transfer::Transfer,
     /// The projector with a database of its own, if it has one.
     pub(crate) own_database: Option<crate::tests::own_database::OwnDatabase>,
+    /// The aggregate whose business logic hangs until a Then lets it go, and a
+    /// projector that does, of a caller's who waits.
+    pub(crate) others: crate::tests::named_handlers::Others,
+    pub(crate) midway: Option<std::sync::Arc<crate::tests::processed::Midway>>,
     /// The call whose write has begun.
     pub(crate) begun: Option<crate::tests::begun_writes::Begun>,
     /// What a stopped projector did, and how its stop went.

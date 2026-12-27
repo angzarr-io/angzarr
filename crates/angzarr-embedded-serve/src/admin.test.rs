@@ -9,7 +9,7 @@ use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, Suspension};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
 use angzarr_embedded::testing::MemoryStore;
-use angzarr_embedded::v1::{Cover, DeleteStreamRequest, Uuid};
+use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventRef, Uuid};
 use angzarr_embedded::{Registry, Timestamp};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto::google::rpc::Code;
@@ -18,6 +18,7 @@ use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::dead_letter_queue_service_client::DeadLetterQueueServiceClient;
 use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome as DeleteOutcome;
+use angzarr_proto_transport_distributed::v1::end_stream_response::Outcome as EndOutcome;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
@@ -139,7 +140,7 @@ async fn a_backfill_that_cannot_be_done_is_refused_with_its_reason() {
 }
 
 /// Why (C-1722): an operator has one stream deleted by its request, on the
-/// wire; the end of a stream is not built, and says so.
+/// wire.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_is_deleted_by_a_call() {
     let store = MemoryStore::new();
@@ -165,9 +166,47 @@ async fn a_stream_is_deleted_by_a_call() {
     let refused = admin.delete_stream(unnamed).await.expect_err("no stream");
     let refused = from_status(&refused);
     assert_eq!(refused.code, Code::InvalidArgument);
-    let ends = admin.end_stream(EndStreamRequest::default()).await;
-    let ends = ends.expect_err("not built");
-    assert_eq!(ends.code(), tonic::Code::Unimplemented);
+}
+
+/// Why (C-1064, C-1537): an operator has one stream ended by its request, on the
+/// wire, and is told which event ended it and what the handler that he names made
+/// of that; and he is told where there is no such stream, or his request is wrong.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_is_ended_by_a_call() {
+    let app = table_app(MemoryStore::new()).await;
+    seated(&app, 1).await;
+    let (_running, channel) = administered(&app).await;
+    let mut admin = StreamAdminServiceClient::new(channel);
+    let request = |table| EndStreamRequest {
+        stream: Some(cover(table)),
+        request_id: Some(Uuid::from_bytes([7; 16])),
+        handlers: vec![SUMMARY.to_string()],
+        ..EndStreamRequest::default()
+    };
+    let answer = admin.end_stream(request(1)).await;
+    let outcome = answer.expect("answered").into_inner().outcome;
+    let Some(EndOutcome::Ended(ended)) = outcome else {
+        panic!("ended: {outcome:?}");
+    };
+    let events = app.events(&cover(1)).await.expect("read");
+    let last = events.last().expect("an event");
+    let end = Some(EventRef {
+        stream: Some(cover(1)),
+        sequence: last.sequence,
+    });
+    assert_eq!(ended.end, end);
+    let [result] = &ended.results[..] else {
+        panic!("the summary's alone: {ended:?}");
+    };
+    assert_eq!(result.handler, SUMMARY);
+    assert!(result.outcome.is_some());
+
+    let never = admin.end_stream(request(9)).await;
+    let never = never.expect("answered").into_inner().outcome;
+    assert_eq!(never, Some(EndOutcome::NoSuchStream(Default::default())));
+    let unnamed = EndStreamRequest::default();
+    let refused = admin.end_stream(unnamed).await.expect_err("no stream");
+    assert_eq!(from_status(&refused).code, Code::InvalidArgument);
 }
 
 /// Why: the server answers for the runtime too, so a host serves one

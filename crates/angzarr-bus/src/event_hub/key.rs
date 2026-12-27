@@ -31,6 +31,16 @@ impl StreamKey {
             root: self.root,
         }
     }
+
+    /// The stream as an error names it: `aggregate/root`, or
+    /// `aggregate/root@edition`.
+    pub(super) fn text(&self) -> String {
+        let named = format!("{}/{}", self.cover.aggregate, self.root);
+        match &self.cover.edition {
+            Some(edition) => format!("{named}@{edition}"),
+            None => named,
+        }
+    }
 }
 
 /// # Errors

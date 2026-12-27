@@ -20,7 +20,9 @@
 //!    **then** look the command id up (the store's `find_command`), and
 //!    [`admit`] the input (deduplication by the events found, a marked
 //!    `(root)` on its own stream). Events found are answered
-//!    [`Deduplicated::Duplicate`], and nothing below runs. The load comes
+//!    [`Deduplicated::Duplicate`], and nothing below runs. A new input to a
+//!    stream that ended is refused, FAILED_PRECONDITION
+//!    `ANGZARR_REASON_STREAM_ENDED`. The load comes
 //!    first so that a concurrent commit of the same command (a retry
 //!    racing its original) can never slip between the two reads unseen.
 //! 4. [`load`]: a command's expected sequence judged by its command's
@@ -41,7 +43,8 @@
 //!    which must be the registered one, as its state's type must be the
 //!    registered state's. The router catches a panicking handler.
 //!    A refusal its command does not declare is the handler's bug, INTERNAL
-//!    `ANGZARR_REASON_UNDECLARED_REFUSAL`; a stale COMMUTATIVE command's
+//!    `ANGZARR_REASON_UNDECLARED_REFUSAL`, and so is an event that its answer
+//!    has after the stream's end, `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST`; a stale COMMUTATIVE command's
 //!    events must be declared commuting with every event of the window, or
 //!    it is ABORTED as the mismatch.
 
@@ -50,7 +53,7 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::{
     event_page, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta, EventPage, Sequence,
-    Snapshot,
+    Snapshot, StreamEnded,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
@@ -62,11 +65,13 @@ use angzarr_proto::{payload, Any};
 use angzarr_proto_transport_distributed::v1::{
     command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
 };
+use prost::Name as _;
 
 use super::aggregate::Aggregate;
 use super::catalog::Declares;
 use super::check::{Identified, Input, Malformed};
 use super::error::{cover_text, Failure, KernelError, UpcastError};
+use super::handle::ends;
 use super::log;
 use super::payload::type_name;
 use super::registry::Registry;
@@ -310,7 +315,10 @@ pub(crate) async fn deduplicate<S: Store>(
                 pages,
             }),
         }),
-        Admitted::Dispatch => Ok(Deduplicated::Novel(Box::new(Novel { command, loaded }))),
+        Admitted::Dispatch => {
+            not_ended(command.cover(), &loaded.history).map_err(Failure::Kernel)?;
+            Ok(Deduplicated::Novel(Box::new(Novel { command, loaded })))
+        }
     }
 }
 
@@ -323,12 +331,25 @@ fn not_deleted(stream: &Cover, history: &History) -> Result<(), KernelError> {
     }
 }
 
+/// An ended stream takes nothing new, whatever it states that it expects of the
+/// stream; what it had taken before is answered as a repeat first (C-0728). The
+/// end is among the pages read: no snapshot covers it ([`ends`]).
+fn not_ended(stream: &Cover, history: &History) -> Result<(), KernelError> {
+    match history.pages.last().is_some_and(ends::is) {
+        true => Err(over(AngzarrReason::StreamEnded, stream)),
+        false => Ok(()),
+    }
+}
+
 /// `ANGZARR_REASON_STREAM_PURGED`: `stream` was deleted.
 pub(crate) fn purged(stream: &Cover) -> KernelError {
-    KernelError::Router(route::spec_coded(
-        AngzarrReason::StreamPurged,
-        [(args::STREAM.to_string(), cover_text(stream))],
-    ))
+    over(AngzarrReason::StreamPurged, stream)
+}
+
+/// `stream` is over, for `reason`.
+fn over(reason: AngzarrReason, stream: &Cover) -> KernelError {
+    let stream = (args::STREAM.to_string(), cover_text(stream));
+    KernelError::Router(route::spec_coded(reason, [stream]))
 }
 
 /// What admission decided.
@@ -810,18 +831,23 @@ fn failed(command: &Contextual, error: CodedError) -> Failure<Rejected> {
 
 /// The answer's events, kept from the stream's `head` on, each an aggregate
 /// event stamped with `meta`, and its state as the snapshot at the last of
-/// them, under the rules version it reported.
+/// them, under the rules version it reported. The one that ends the stream,
+/// always the last ([`emitted`]), is recorded as an end is, and no snapshot
+/// covers it.
 fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &EventMeta) -> Decided {
     let pages: Vec<EventPage> = (head..)
         .zip(accepted.events)
-        .map(|(sequence, event)| EventPage {
-            body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
-            meta: Some(meta.clone()),
-            sequence: Some(Sequence::at(sequence)),
+        .map(|(sequence, event)| match type_name(&event.type_url) {
+            name if name == StreamEnded::full_name() => ends::page(sequence, meta.clone()),
+            _ => EventPage {
+                body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
+                meta: Some(meta.clone()),
+                sequence: Some(Sequence::at(sequence)),
+            },
         })
         .collect();
     let snapshot = match (pages.last(), accepted.state) {
-        (Some(last), Some(state)) => Some(Snapshot {
+        (Some(last), Some(state)) if !ends::is(last) => Some(Snapshot {
             sequence: last.sequence,
             state: Some(state),
             rules_version,

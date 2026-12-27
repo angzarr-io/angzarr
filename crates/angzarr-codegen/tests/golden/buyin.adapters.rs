@@ -69,6 +69,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::deposit_emits(next)),
                         )
                 }
+                DepositEmits::AndEnd(events) => {
+                    Self::deposit_emits(*events).and_end().into_answer()
+                }
                 DepositEmits::Then(first, step) => {
                     Self::deposit_emits(*first)
                         .then(move |
@@ -90,6 +93,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::hold_emits(next)),
                         )
+                }
+                HoldEmits::AndEnd(events) => {
+                    Self::hold_emits(*events).and_end().into_answer()
                 }
                 HoldEmits::Then(first, step) => {
                     Self::hold_emits(*first)
@@ -114,6 +120,17 @@ pub mod adapters {
                 CaptureHeldEmits::Each(all) => {
                     all.into_iter().flat_map(Self::capture_held_emits).collect()
                 }
+                CaptureHeldEmits::AndEnd(events) => {
+                    Self::capture_held_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
+                }
             }
         }
         /// A fact's events, packed, in order.
@@ -126,6 +143,17 @@ pub mod adapters {
                 }
                 RefundCapturedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::refund_captured_emits).collect()
+                }
+                RefundCapturedEmits::AndEnd(events) => {
+                    Self::refund_captured_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
                 }
             }
         }
@@ -289,6 +317,17 @@ pub mod adapters {
                 RecordSeatRequestedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::record_seat_requested_emits).collect()
                 }
+                RecordSeatRequestedEmits::AndEnd(events) => {
+                    Self::record_seat_requested_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
+                }
             }
         }
         /// A fact's events, packed, in order.
@@ -302,6 +341,17 @@ pub mod adapters {
                 RecordHeldEmits::Each(all) => {
                     all.into_iter().flat_map(Self::record_held_emits).collect()
                 }
+                RecordHeldEmits::AndEnd(events) => {
+                    Self::record_held_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
+                }
             }
         }
         /// A fact's events, packed, in order.
@@ -314,6 +364,17 @@ pub mod adapters {
                 }
                 RecordHoldRefusedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::record_hold_refused_emits).collect()
+                }
+                RecordHoldRefusedEmits::AndEnd(events) => {
+                    Self::record_hold_refused_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
                 }
             }
         }
@@ -449,6 +510,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::join_table_emits(next)),
                         )
                 }
+                JoinTableEmits::AndEnd(events) => {
+                    Self::join_table_emits(*events).and_end().into_answer()
+                }
                 JoinTableEmits::Then(first, step) => {
                     Self::join_table_emits(*first)
                         .then(move |
@@ -470,6 +534,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::seat_player_emits(next)),
                         )
+                }
+                SeatPlayerEmits::AndEnd(events) => {
+                    Self::seat_player_emits(*events).and_end().into_answer()
                 }
                 SeatPlayerEmits::Then(first, step) => {
                     Self::seat_player_emits(*first)

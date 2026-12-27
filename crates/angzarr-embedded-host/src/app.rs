@@ -107,17 +107,18 @@ use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
 };
 use angzarr_embedded::{
-    catch_up_unopened, delete_unopened, known_edition, list_dead_letters, put_back_unopened,
-    resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore, Failure, Handled, Kernel,
-    KernelError, Observed, PutBack, Registry, Settings, StateCache, StoreError, StreamRef,
-    Suspension, Time, TimeLimit,
+    catch_up_unopened, delete_unopened, end_unopened, known_edition, list_dead_letters,
+    put_back_unopened, resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore,
+    Failure, Handled, Kernel, KernelError, Observed, PutBack, Registry, Settings, StateCache,
+    StoreError, StreamRef, Suspension, Time, TimeLimit,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::{
-    DeleteStreamResponse, ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest,
+    DeleteStreamResponse, EndStreamRequest, EndStreamResponse, ListDeadLettersRequest,
+    ListDeadLettersResponse, ResumeSuspensionRequest,
 };
 use angzarr_store_sqlite::SqliteStore;
 
@@ -417,6 +418,23 @@ impl<R: Stores> App<R> {
             .await
     }
 
+    /// The one stream that `request` names ended, in the store of `key`
+    /// ([`Kernel::end_stream`]): it keeps its events and takes no other.
+    pub async fn end_stream(
+        &self,
+        key: &R::Key,
+        request: &EndStreamRequest,
+    ) -> Result<EndStreamResponse, CodedError> {
+        let asked = request.clone();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.end_stream(&store, &asked).await
+        };
+        let unopened = |cause| end_unopened(request, cause);
+        let refusals = (std::convert::identity as fn(CodedError) -> _, unopened);
+        self.passed(key, request.stream.as_ref(), call, refusals)
+            .await
+    }
+
     /// `suspension` lifted, in process, from the event handler it names, in the
     /// store of `key` ([`Kernel::resume`]): what an operator does once the
     /// handler that angzarr suspended is repaired. It hands the handler nothing;
@@ -586,17 +604,17 @@ impl<R: Stores> App<R> {
         self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
-    /// [`App::handle_in`], answered once each projector `projectors` names
-    /// has projected the events ([`Kernel::handle_sync`]): SIMPLE, angzarr's
+    /// [`App::handle_in`], answered once each handler `handlers` names,
+    /// of any kind, has handled the events ([`Kernel::handle_sync`]): SIMPLE, angzarr's
     /// `HandleSync`. A refused command waits for nothing.
     pub async fn handle_sync_in(
         &self,
         key: &R::Key,
         book: CommandBook,
-        projectors: &[String],
+        handlers: &[String],
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
         let (cover, now) = (book.cover.clone(), self.now());
-        let named = projectors.to_vec();
+        let named = handlers.to_vec();
         let call = |open: Arc<Open<R::Store>>, store| async move {
             let handled = (open.kernel).handle_sync(&store, book, &named, now);
             handled.await
@@ -604,16 +622,16 @@ impl<R: Stores> App<R> {
         self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
-    /// [`App::record_in`], answered once each projector `projectors` names
-    /// has projected the events ([`Kernel::record_sync`]).
+    /// [`App::record_in`], answered once each handler `handlers` names,
+    /// of any kind, has handled the events ([`Kernel::record_sync`]).
     pub async fn record_sync_in(
         &self,
         key: &R::Key,
         book: ReferenceBook,
-        projectors: &[String],
+        handlers: &[String],
     ) -> Result<HandledSync, Failure<Infallible>> {
         let (cover, now) = (book.cover.clone(), self.now());
-        let named = projectors.to_vec();
+        let named = handlers.to_vec();
         let call = |open: Arc<Open<R::Store>>, store| async move {
             let recorded = (open.kernel).record_sync(&store, book, &named, now);
             recorded.await
@@ -877,18 +895,18 @@ impl<R: Stores<Key = ()>> App<R> {
     pub async fn handle_sync(
         &self,
         book: CommandBook,
-        projectors: &[String],
+        handlers: &[String],
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        self.handle_sync_in(&(), book, projectors).await
+        self.handle_sync_in(&(), book, handlers).await
     }
 
     /// [`App::record_sync_in`] the one store.
     pub async fn record_sync(
         &self,
         book: ReferenceBook,
-        projectors: &[String],
+        handlers: &[String],
     ) -> Result<HandledSync, Failure<Infallible>> {
-        self.record_sync_in(&(), book, projectors).await
+        self.record_sync_in(&(), book, handlers).await
     }
 
     /// [`App::purge_in`] the one store: without the `purge` feature,

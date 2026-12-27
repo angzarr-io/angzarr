@@ -215,9 +215,11 @@ fn beside(
 fn an_event_named_as_a_part_of_what_is_recorded_is_refused() {
     for (kind, event) in [
         ("command", "Each"),
+        ("command", "AndEnd"),
         ("command", "Then"),
         ("command", "S"),
         ("fact", "Each"),
+        ("fact", "AndEnd"),
     ] {
         let refused = ProtoError::MemberTaken {
             declared: format!("beside.v1.{event}"),

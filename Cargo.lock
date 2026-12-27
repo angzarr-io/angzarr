@@ -250,6 +250,7 @@ version = "0.1.0"
 dependencies = [
  "angzarr-coordinator",
  "angzarr-coordinator-base",
+ "angzarr-coordinator-grpc",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-status",
@@ -425,7 +426,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=ab150775f44160ec13663c61ecd2337afd3fc190#ab150775f44160ec13663c61ecd2337afd3fc190"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=a2577320d515de4c38c293ff2413ac72b2746c44#a2577320d515de4c38c293ff2413ac72b2746c44"
 
 [[package]]
 name = "angzarr-proto"
