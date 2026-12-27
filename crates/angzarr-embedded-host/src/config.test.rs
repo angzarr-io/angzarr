@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 
 use coded_diagnostic::Report;
 
+use std::path::Path;
+
 use super::*;
 
 fn aggregate(name: &str, language: &str) -> ComponentConfig {
@@ -369,6 +371,55 @@ fn a_relative_store_and_socket_dir_are_taken_from_the_configs_folder() {
         let named = config.supervision.socket_dir.as_deref();
         assert_eq!(named, sockets.map(std::path::Path::new), "{body}");
     }
+}
+
+/// The folder is the one the file was named in, for every path alike: each
+/// file of a mounted Kubernetes ConfigMap is a link through a dated directory
+/// that is replaced, and a store counted from there would be lost with it.
+#[test]
+fn a_linked_configs_paths_are_taken_from_the_links_folder() {
+    let fs = file_system::Rooted::temp().unwrap();
+    let (folder, dated) = (Path::new("/shop"), Path::new("/shop/..2026_12_27"));
+    fs.create_dir_all(dated, os::Mode::DIR).unwrap();
+    let text = stamped(
+        "store: {path: app.db}\nsupervision: {socket_dir: run}\ncomponent:\n  \
+         - {name: a, kind: aggregate, language: python, dir: a, launch: [./a.sh]}\n",
+    );
+    let perms = file_system::Perms::Exact(os::Mode::FILE);
+    let target = dated.join("angzarr.yaml");
+    fs.write_atomic(&target, text.as_bytes(), perms).unwrap();
+    let link = folder.join("angzarr.yaml");
+    let at = fs.real_path(&link).unwrap();
+    std::os::unix::fs::symlink("..2026_12_27/angzarr.yaml", at).unwrap();
+    let config = read(&fs, &link).unwrap();
+    assert_eq!(config.store.path, folder.join("app.db"));
+    assert_eq!(config.supervision.socket_dir, Some(folder.join("run")));
+    let on_disk = fs.real_path(folder).unwrap();
+    let child = &config.components[0];
+    assert_eq!(child.dir, Some(on_disk.join("a")));
+    let program = on_disk.join("./a.sh").display().to_string();
+    assert_eq!(child.launch, Some(vec![program]));
+}
+
+/// A config named by its file name alone is in the filesystem's working
+/// directory: its children, which the system starts, are placed there.
+#[test]
+fn a_config_named_without_a_folder_is_in_the_working_directory() {
+    let dir = test_dir::TestDir::new("angzarr-config-bare");
+    let fs = file_system::Os::new(os::host(), &dir).unwrap();
+    let body = "component:\n  \
+                - {name: a, kind: aggregate, language: python, dir: a, launch: [./a.sh]}\n";
+    let path = Path::new("angzarr.yaml");
+    let perms = file_system::Perms::Exact(os::Mode::FILE);
+    fs.write_atomic(path, stamped(body).as_bytes(), perms)
+        .unwrap();
+    let config = read(&fs, path).unwrap();
+    let store = fs.real_path(&config.store.path).unwrap();
+    assert_eq!(store, dir.join("angzarr.db"));
+    let child = &config.components[0];
+    assert_eq!(child.dir, Some(dir.join("a")));
+    let program = dir.join("./a.sh").display().to_string();
+    assert_eq!(child.launch, Some(vec![program]));
 }
 
 /// The spec's message for a config that does not load names its path alone, so
