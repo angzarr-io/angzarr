@@ -204,6 +204,12 @@ const PARKED: Tag = Tag {
     why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
 };
 
+/// A reactor whose business logic runs in a child process.
+const UNSUPPORTED_CHILD_REACTOR: Tag = Tag {
+    name: "unsupported_child_reactor",
+    why: "the component host starts no reactor: a component's kind is aggregate, policy, projector or upcaster (angzarr-embedded-host-config's ComponentKindConfig), so a reactor's logic runs in process alone",
+};
+
 /// A subscription held open while the store commits.
 const UNBOUND_SUBSCRIPTION: Tag = Tag {
     name: "unbound_subscription",
@@ -305,12 +311,18 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2107#5", PARKED),
     ("C-2108", PENDING_STORE_REASONS),
     // business_process.feature
-    ("C-2360", PARKED),
-    ("C-2361", PARKED),
-    ("C-2362", PARKED),
-    ("C-2378", PARKED),
-    ("C-2363", PARKED),
-    ("C-2382", PARKED),
+    ("C-2360#2", PARKED),
+    ("C-2360#4", PARKED),
+    ("C-2361#5", PARKED),
+    ("C-2361#6", PARKED),
+    ("C-2362#3", UNSUPPORTED_CHILD_REACTOR),
+    ("C-2362#4", PARKED),
+    ("C-2362#5", PARKED),
+    ("C-2362#6", PARKED),
+    ("C-2378#3", UNSUPPORTED_CHILD_REACTOR),
+    ("C-2378#4", PARKED),
+    ("C-2363#2", PARKED),
+    ("C-2382#2", PARKED),
     ("C-2364", PARKED),
     // catch_up.feature
     ("C-1215#2", UNBOUND_HANDLER_KIND),

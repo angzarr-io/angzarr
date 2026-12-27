@@ -12,6 +12,7 @@ use angzarr_embedded::{log, SnapshotPolicy};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Delivered;
+use crate::tests::business_process;
 use crate::tests::handler_failure::{event_of, gives, handed_to};
 use crate::tests::hosted::{caught_up, until};
 use crate::tests::policies::{of_its_rows_kind, reaction};
@@ -115,6 +116,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r#"^order "([\w-]+)" and order "([\w-]+)" each record (\w+)$"#,
         |w, c| {
+            if w.children.is_some() {
+                business_process::each_places(w, [c.text(0), c.text(1)]);
+                return done();
+            }
             Box::pin(async move {
                 w.begin();
                 for order in [c.text(0), c.text(1)] {

@@ -24,6 +24,7 @@ use angzarr_embedded::{log, Answer, Any, Input, Registry, UpcastError, UpcasterR
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Delivered, Rule};
+use crate::tests::business_process;
 use crate::tests::policy::{bare, internal, locked};
 use crate::tests::projecting::run_inline;
 use crate::tests::world::{package, Coordinator};
@@ -375,7 +376,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(r"^the (?:command|fact) is accepted$", |w, _| {
-        accepted(w);
+        match w.children {
+            Some(_) => business_process::is_accepted(w),
+            None => accepted(w),
+        }
         done()
     }),
     then(r#"^nothing is recorded on order "([\w-]+)"$"#, |w, c| {

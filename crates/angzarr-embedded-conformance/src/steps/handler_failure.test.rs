@@ -13,6 +13,7 @@ use angzarr_embedded::v1::Cover;
 
 use crate::tests::apps::{handed, of_order, records_each};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::business_process;
 use crate::tests::hold::Hold;
 use crate::tests::hosted::{until, until_passing};
 use crate::tests::policies::of_its_rows_kind;
@@ -109,7 +110,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^(?:"(\w+)" projects|the projector "(\w+)" handles) the (\w+) event of order "([\w-]+)"$"#,
         |w, c| {
             let name = format!("{}{}", c.text(0), c.text(1));
-            projects(w, name, c.arg(2), c.arg(3));
+            match w.children {
+                Some(_) => business_process::is_handled(w, &name, c.text(3)),
+                None => projects(w, name, c.arg(2), c.arg(3)),
+            }
             done()
         },
     ),
