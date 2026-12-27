@@ -7,7 +7,7 @@
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Touched};
+use angzarr_ports::{BoxFuture, CommitSignal, Touched};
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
 use futures_channel::oneshot;
@@ -771,6 +771,110 @@ fn a_backfill_that_finds_what_it_needs_away_holds_what_others_are_owed() {
     assert_eq!(world.ledger.held(), [busy], "the host hears of it");
     world.pass(Duration::from_secs(1));
     assert_eq!(world.ledger.books_of(1), [vec![0], vec![0], vec![1]]);
+}
+
+// ------------------------------------------------- a dead letter put back
+
+/// A handler that gave the first of a stream's `events` up, its dead letter kept and
+/// the others let go; and what tells its hub of more.
+fn given_up(world: &mut World, events: u64) -> (Hub<Ledger>, CommitSignal) {
+    let told = CommitSignal::new();
+    let hub = world.start_with(1, told.follow(), &world.disk);
+    world.ledger.next_on(1, Does::GivesUp("bad-event"));
+    world.disk.commit(1, events);
+    told.wrote(&[Touched::at(key(1).cover().clone(), events)]);
+    world.run();
+    assert!(world.disk.letter(1).is_some());
+    assert_eq!(world.disk.position(1), 0);
+    (hub, told)
+}
+
+/// The books that the handler was given since its event was given up.
+fn since(world: &World) -> Vec<Vec<u64>> {
+    world.ledger.books_of(1).split_off(1)
+}
+
+/// Why (C-1159, ruling 587): with the dead letter gone nothing shows that anything
+/// waits behind it. The rest comes in turns of its own: were it part of the call, an
+/// operator would wait for a thousand events to hear of his one, and an operator who
+/// left would leave them behind.
+#[test]
+fn an_event_put_back_has_the_stream_go_on_to_its_end_whoever_waits() {
+    for leaves in [false, true] {
+        for mut world in [World::one_a_call(), World::new()] {
+            let (hub, _told) = given_up(&mut world, 4);
+            let open = world.ledger.waits_on(1);
+            let mut asked = hub.put_back(&key(1), 0);
+            assert!(at_once(&mut asked).is_none());
+            world.run();
+            let asked = (!leaves).then(|| world.pool.spawn_watched(asked));
+            drop(open);
+            world.run();
+            if let Some(asked) = asked {
+                assert_eq!(answer(&asked).turned, Turned::To { next: 1 }, "of its own");
+            }
+            let books = since(&world);
+            assert_eq!(books[0], [0], "it alone");
+            assert_eq!(books.concat(), [0, 1, 2, 3]);
+            assert_eq!(world.disk.position(1), 4);
+            assert_eq!(world.disk.letter(1), None);
+        }
+    }
+}
+
+/// Why: the dead letter's event may wait in memory as well, its message sent a second
+/// time. Given from there, nobody would have asked the store how far the stream
+/// goes.
+#[test]
+fn an_event_put_back_that_waits_in_memory_too_has_the_stream_go_on() {
+    let mut world = World::one_a_call();
+    let (hub, told) = given_up(&mut world, 3);
+    let shut = world.ledger.waits_on(2);
+    world.disk.commit(2, 1);
+    told.wrote(&[Touched::at(key(2).cover().clone(), 1)]);
+    world.run();
+    told.wrote(&[Touched::wrote(key(1).cover().clone(), &[event(0)])]);
+    let asked = world.pool.spawn_watched(hub.put_back(&key(1), 0));
+    // Both wait: the call goes before the message.
+    world.run();
+    drop(shut);
+    world.run();
+    assert_eq!(answer(&asked).turned, Turned::To { next: 1 });
+    assert_eq!(since(&world), [[0], [1], [2]]);
+}
+
+/// Why (C-2310, ruling 587): what follows is ordinary work. One that fails is a dead
+/// letter of its own, and is not tried again and again for an operator who asked
+/// about another event and heard that it is handled.
+#[test]
+fn an_event_that_fails_behind_one_put_back_is_let_go_as_any() {
+    let mut world = World::one_a_call();
+    let (hub, _told) = given_up(&mut world, 3);
+    world.ledger.next_on(1, Does::StopsAt(1));
+    world.ledger.next_on(1, Does::GivesUp("bad-event"));
+    let asked = world.pool.spawn_watched(hub.put_back(&key(1), 0));
+    world.run();
+    assert_eq!(answer(&asked).turned, Turned::To { next: 1 });
+    world.pass(Duration::from_secs(1_000));
+    assert_eq!(since(&world), [[0], [1]]);
+    assert_eq!(world.disk.position(1), 1);
+    assert!(world.disk.letter(1).is_some());
+}
+
+/// Why: one that is put back and not handled moves nothing, so nothing follows it,
+/// and it is not tried again by itself: the dead letter is still there to be put back.
+#[test]
+fn an_event_put_back_that_is_not_handled_leaves_nothing_owed() {
+    for how in [Does::GivesUp("bad-event"), Does::Away("busy")] {
+        let mut world = World::one_a_call();
+        let (hub, _told) = given_up(&mut world, 3);
+        world.ledger.next_on(1, how);
+        let asked = world.pool.spawn_watched(hub.put_back(&key(1), 0));
+        world.run();
+        assert!(!matches!(answer(&asked).turned, Turned::To { .. }));
+        world.pass(Duration::from_secs(1_000));
+        assert_eq!(since(&world), [[0]]);
+    }
 }
 
 // ------------------------------------------------------------------ quiet

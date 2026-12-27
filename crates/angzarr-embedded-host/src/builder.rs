@@ -217,7 +217,8 @@ impl<R: Stores> AppBuilder<R> {
 
     /// Puts each dead letter back by itself once its latest failure is `age` old
     /// (BUS-STUCK-005), as an operator does ([`App::put_back`]), again and again
-    /// until its event is handled; that of a permanent failure never. Off until
+    /// until its event is handled, which has the stream go on with what waits behind
+    /// it; that of a permanent failure never. Off until
     /// given; an age of zero is refused at start
     /// ([`HostError::Register`]).
     ///

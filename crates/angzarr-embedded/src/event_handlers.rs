@@ -65,6 +65,9 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::backfill`]; as of [`call`](Self::call) on a full disk.
     fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked;
 
+    /// [`Hub::put_back`]; as of [`call`](Self::call) on a full disk.
+    fn put_back(&self, stream: &StreamKey, sequence: u64) -> Asked;
+
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
 
@@ -151,6 +154,14 @@ impl<S: Store + Purge + 'static> Runs for Running<S> {
     fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked {
         let call = |on: &Started<S>| {
             let called = on.hub.backfill(stream, sequence);
+            Some(on.answered((stream, sequence.saturating_add(1)), called))
+        };
+        self.hub(call, None)
+    }
+
+    fn put_back(&self, stream: &StreamKey, sequence: u64) -> Asked {
+        let call = |on: &Started<S>| {
+            let called = on.hub.put_back(stream, sequence);
             Some(on.answered((stream, sequence.saturating_add(1)), called))
         };
         self.hub(call, None)

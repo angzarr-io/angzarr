@@ -1,5 +1,6 @@
 //! [`Attended`]: a kernel whose event handlers run in the caller's own task.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::{pin, Pin};
@@ -301,6 +302,9 @@ struct Holds(Mutex<Holding>);
 #[derive(Default)]
 struct Holding {
     held: Vec<(String, Cover)>,
+    /// The handlers with a stream that is held, not given up: each owes it something
+    /// for as long as the run lasts.
+    owing: BTreeSet<String>,
     /// Who waits for the next.
     waiting: Option<Waker>,
 }
@@ -312,7 +316,8 @@ impl Holds {
         Arc::new(move |report| {
             match report {
                 Report::Failed(failed) if failed.outcome != Outcome::Tried => {
-                    holds.add(&failed.subscription, &failed.stream);
+                    let given_up = failed.outcome == Outcome::DeadLettered;
+                    holds.add(&failed.subscription, &failed.stream, given_up);
                 }
                 Report::Failed(_) | Report::Suspended { .. } => {}
             }
@@ -320,8 +325,11 @@ impl Holds {
         })
     }
 
-    fn add(&self, handler: &str, stream: &Cover) {
+    fn add(&self, handler: &str, stream: &Cover, given_up: bool) {
         let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !given_up {
+            holds.owing.insert(handler.to_string());
+        }
         holds.held.push((handler.to_string(), stream.clone()));
         if let Some(waiting) = holds.waiting.take() {
             waiting.wake();
@@ -334,10 +342,16 @@ impl Holds {
         (holds.held.iter()).any(|(by, on)| by == handler && on == stream)
     }
 
-    /// Resolves once `stream` is one of `handler`'s.
-    async fn on(&self, handler: &str, stream: &Cover) {
+    /// Whether `handler` has a stream that is held.
+    fn owes(&self, handler: &str) -> bool {
+        let holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        holds.owing.contains(handler)
+    }
+
+    /// Resolves once `holds` does, asked again at every hold.
+    async fn once(&self, holds: impl Fn(&Holds) -> bool) {
         std::future::poll_fn(|cx| {
-            if self.has(handler, stream) {
+            if holds(self) {
                 return Poll::Ready(());
             }
             let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -358,10 +372,24 @@ impl Handlers {
     /// Every handler told of what `commits` has to tell, and waited for, until
     /// there is no more: each stream is handled to its end, held or given up.
     async fn settled(&self, commits: &mut Follower) {
-        while let Some(touched) = at_once(commits.next()) {
+        loop {
+            self.quiet().await;
+            let Some(touched) = at_once(commits.next()) else {
+                return;
+            };
             for Touched { stream, head, .. } in touched {
                 self.told(&stream, head).await;
             }
+        }
+    }
+
+    /// Every handler waited for that nobody waits for: what follows a dead letter
+    /// that was put back runs in turns of its own. One with a stream that is held is
+    /// never done, and is not waited for.
+    async fn quiet(&self) {
+        for (name, runs) in &self.running.running {
+            let held = self.holds.once(|holds| holds.owes(name));
+            either(runs.quiet(), held).await;
         }
     }
 
@@ -375,17 +403,23 @@ impl Handlers {
             if self.holds.has(name, stream) {
                 continue;
             }
-            let Some(mut turned) = runs.call(&key, head, Deadline::NONE) else {
+            let Some(turned) = runs.call(&key, head, Deadline::NONE) else {
                 continue;
             };
-            let mut held = pin!(self.holds.on(name, stream));
-            std::future::poll_fn(|cx| match turned.as_mut().poll(cx) {
-                Poll::Ready(_) => Poll::Ready(()),
-                Poll::Pending => held.as_mut().poll(cx),
-            })
-            .await;
+            let held = self.holds.once(|holds| holds.has(name, stream));
+            either(turned, held).await;
         }
     }
+}
+
+/// `done` waited for, or `held`, whichever is first.
+async fn either<T>(done: BoxFuture<'_, T>, held: impl Future<Output = ()>) {
+    let (mut done, mut held) = (done, pin!(held));
+    std::future::poll_fn(|cx| match done.as_mut().poll(cx) {
+        Poll::Ready(_) => Poll::Ready(()),
+        Poll::Pending => held.as_mut().poll(cx),
+    })
+    .await;
 }
 
 /// What `future` answers now, if it does.

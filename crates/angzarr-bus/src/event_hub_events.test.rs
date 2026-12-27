@@ -265,8 +265,8 @@ fn a_call_for_an_event_let_go_is_answered_by_the_failure() {
     assert_eq!(world.ledger.books_of(1), [[5]]);
 }
 
-/// Why (C-1159, ruling 455): the letter's event that comes again alone, put back
-/// or sent a second time, is given alone and settles the letter. Those that were
+/// Why (ruling 476): the dead letter's event whose message is sent a second time is
+/// given alone and settles the dead letter. Those that were
 /// let go behind it come with the stream's next event, each once: the hub
 /// remembers nothing of them, not even that there are any.
 #[test]

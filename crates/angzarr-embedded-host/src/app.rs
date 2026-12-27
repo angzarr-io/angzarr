@@ -383,7 +383,8 @@ impl<R: Stores> App<R> {
     }
 
     /// The dead letters in the store of `key` that `which` names, put back, each
-    /// told of as it ends ([`Kernel::put_back`], [`PutBack::next`]). What it
+    /// told of as it ends, its stream then going on by itself
+    /// ([`Kernel::put_back`], [`PutBack::next`]). What it
     /// answers borrows nothing of the App, and ends with [`App::shutdown`].
     pub async fn put_back(
         &self,

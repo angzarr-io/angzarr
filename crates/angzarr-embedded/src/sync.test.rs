@@ -795,6 +795,10 @@ impl Runs for Past {
         unreachable!("it is asked alone")
     }
 
+    fn put_back(&self, _: &StreamKey, _: u64) -> Asked {
+        unreachable!("it is asked alone")
+    }
+
     fn quiet(&self) -> BoxFuture<'static, u64> {
         unreachable!("it is asked alone")
     }
@@ -962,6 +966,10 @@ impl Runs for AtWork {
         unreachable!("it is asked alone")
     }
 
+    fn put_back(&self, _: &StreamKey, _: u64) -> Asked {
+        unreachable!("it is asked alone")
+    }
+
     fn quiet(&self) -> BoxFuture<'static, u64> {
         unreachable!("it is asked alone")
     }
@@ -1062,6 +1070,10 @@ impl Runs for GoesOn {
     }
 
     fn backfill(&self, _: &StreamKey, _: u64) -> Asked {
+        unreachable!("it is asked alone")
+    }
+
+    fn put_back(&self, _: &StreamKey, _: u64) -> Asked {
         unreachable!("it is asked alone")
     }
 
