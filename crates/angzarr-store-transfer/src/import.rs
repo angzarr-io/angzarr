@@ -14,12 +14,13 @@ use angzarr_ports::{
     StreamRef, Suspended, Suspension, Timestamp, Why,
 };
 use prost::{Message, Name};
-use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
+use prost_reflect::{DescriptorPool, MessageDescriptor};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::ImportError;
 use crate::export::{differing, TIMESTAMP};
+use crate::raw::{read as read_message, Unread};
 use crate::record::{Count, DeadLetterRecord, FailureRecord, Record, SuspensionRecord, WhyRecord};
 use crate::{FORMAT, SCHEMA_VERSION};
 
@@ -414,48 +415,16 @@ impl<'p> Decoder<'p> {
         json: &Value,
         line: u64,
     ) -> Result<M, ImportError> {
-        self.resolved(json, line)?;
         let undecodable = |ext_err_txt: String| ImportError::Undecodable {
             line,
             message: descriptor.full_name().to_string(),
             ext_err_txt,
         };
-        let mut raw = json.clone();
-        let holds_raw = crate::raw::holds_raw(json);
-        if holds_raw {
-            crate::raw::unmarked(&mut raw);
-        }
-        let mut dynamic = DynamicMessage::deserialize(descriptor.clone(), raw)
-            .map_err(|e| undecodable(e.to_string()))?;
-        if holds_raw {
-            crate::raw::restored(self.pool, &mut dynamic, &mut json.clone())
-                .map_err(undecodable)?;
-        }
+        let dynamic = read_message(self.pool, descriptor, json).map_err(|e| match e {
+            Unread::Unresolved(type_url) => ImportError::UnresolvedType { line, type_url },
+            Unread::Undecodable(text) => undecodable(text),
+        })?;
         M::decode(dynamic.encode_to_vec().as_slice()).map_err(|e| undecodable(e.to_string()))
-    }
-
-    /// That every `Any` in `value` (an object with `@type`) is of a type
-    /// the pool names: an unresolved one named by its URL, not as a
-    /// decoding failure. One written raw is landed as its bytes, whatever
-    /// its type ([`crate::raw`]).
-    fn resolved(&self, value: &Value, line: u64) -> Result<(), ImportError> {
-        match value {
-            Value::Object(object) if object.contains_key(crate::raw::UNDECODABLE) => Ok(()),
-            Value::Object(object) => {
-                if let Some(Value::String(type_url)) = object.get("@type") {
-                    let name = type_url.rsplit('/').next().unwrap_or_default();
-                    if self.pool.get_message_by_name(name).is_none() {
-                        return Err(ImportError::UnresolvedType {
-                            line,
-                            type_url: type_url.clone(),
-                        });
-                    }
-                }
-                object.values().try_for_each(|v| self.resolved(v, line))
-            }
-            Value::Array(items) => items.iter().try_for_each(|v| self.resolved(v, line)),
-            _ => Ok(()),
-        }
     }
 }
 

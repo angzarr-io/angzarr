@@ -1,15 +1,18 @@
 //! A payload that has no JSON, written raw (the owner's ruling): an `Any` of a
 //! type the pool names is written `{"@type": type_url, "@undecodable": base64}`,
-//! its type URL and its bytes as they are stored, for either of two reasons:
+//! its type URL and its bytes as they are stored, for any of three reasons:
 //!
 //! - its value does not decode as its type;
 //! - it decodes, and holds a value that proto3's JSON has no form for, such as an
 //!   instant before the year 0001 (jiff's first is of -9999) or a duration past
-//!   10,000 years.
+//!   10,000 years;
+//! - an import of its JSON would encode to other bytes ([`encoded`]): a field
+//!   written twice, a `Value` with no kind, a map whose entries are not in the
+//!   order of their keys.
 //!
 //! So the export neither fails nor drops the row, and an import lands it byte
-//! for byte. The key names the first reason and stands for both: whoever reads
-//! the file does the same with either. The raw one is the innermost `Any` that
+//! for byte. The key names the first reason and stands for all: whoever reads
+//! the file does the same with each. The raw one is the innermost `Any` that
 //! holds the value; what packs it is written as JSON.
 //!
 //! proto3's JSON mapping has no form for such an `Any`, so a message
@@ -22,13 +25,17 @@
 //! map value under its key as JSON writes it, and an expanded `Any`'s
 //! message in the same object (under `value` for a packed `Any`).
 
-use prost_reflect::{DescriptorPool, DynamicMessage, MapKey, ReflectMessage, Value};
+use prost::Message;
+use prost_reflect::{
+    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor,
+    ReflectMessage, Value,
+};
 use serde_json::{json, Value as Json};
 
 use crate::export::TIMESTAMP;
 
 /// The key that marks an `Any` written raw, its value the bytes in base64.
-pub(crate) const UNDECODABLE: &str = "@undecodable";
+const UNDECODABLE: &str = "@undecodable";
 
 /// `google.protobuf.Any`'s full name.
 const ANY: &str = "google.protobuf.Any";
@@ -64,7 +71,7 @@ fn any_parts(any: &DynamicMessage) -> (String, Vec<u8>) {
 }
 
 /// `any` set to `type_url` and `value`.
-fn set_any(any: &mut DynamicMessage, type_url: String, value: Vec<u8>) {
+pub(crate) fn set_any(any: &mut DynamicMessage, type_url: String, value: Vec<u8>) {
     any.set_field_by_name("type_url", Value::String(type_url));
     any.set_field_by_name("value", Value::Bytes(value.into()));
 }
@@ -72,7 +79,71 @@ fn set_any(any: &mut DynamicMessage, type_url: String, value: Vec<u8>) {
 /// `any` packing `message`, of the type that it names.
 fn pack(any: &mut DynamicMessage, message: &DynamicMessage) {
     let (type_url, _) = any_parts(any);
-    set_any(any, type_url, prost::Message::encode_to_vec(message));
+    set_any(any, type_url, encoded(message));
+}
+
+/// `message` as prost encodes it, and so as an application that keeps its maps
+/// ordered does: its fields by number, a oneof where its lowest number is, a map
+/// by key. prost-reflect's own encoder gives a map in the order of a hash, which
+/// is another one each time.
+fn encoded(message: &DynamicMessage) -> Vec<u8> {
+    let place = |field: &FieldDescriptor| {
+        (field.containing_oneof())
+            .and_then(|oneof| oneof.fields().map(|f| f.number()).min())
+            .unwrap_or_else(|| field.number())
+    };
+    let mut fields: Vec<_> = message.fields().collect();
+    fields.sort_by_key(|(field, _)| place(field));
+    let mut out = Vec::new();
+    for (field, value) in fields {
+        encode_field(&field, value, &mut out);
+    }
+    let mut extended = DynamicMessage::new(message.descriptor());
+    for (extension, value) in message.extensions() {
+        extended.set_extension(&extension, value.clone());
+    }
+    out.extend(extended.encode_to_vec());
+    out
+}
+
+/// `value`, what `field` holds, encoded after `out` as [`encoded`] encodes it.
+fn encode_field(field: &FieldDescriptor, value: &Value, out: &mut Vec<u8>) {
+    let messages = matches!(field.kind(), Kind::Message(_)) && !field.is_group();
+    match value {
+        Value::Message(message) if messages => {
+            prost::encoding::bytes::encode(field.number(), &encoded(message), out);
+        }
+        Value::List(items) if messages => {
+            (items.iter()).for_each(|item| encode_field(field, item, out));
+        }
+        Value::Map(entries) => {
+            let mut entries: Vec<_> = entries.iter().collect();
+            entries.sort_by_key(|(key, _)| *key);
+            for (key, value) in entries {
+                let entry = Value::Message(map_entry(field, key, value));
+                encode_field(field, &entry, out);
+            }
+        }
+        _ => {
+            let mut alone = DynamicMessage::new(field.parent_message().clone());
+            alone.set_field(field, value.clone());
+            out.extend(alone.encode_to_vec());
+        }
+    }
+}
+
+/// An entry of the map `field`, as the message that a map repeats: an empty
+/// message as its value is left out.
+fn map_entry(field: &FieldDescriptor, key: &MapKey, value: &Value) -> DynamicMessage {
+    let Kind::Message(descriptor) = field.kind() else {
+        unreachable!("a map's field is of its entry's message");
+    };
+    let mut entry = DynamicMessage::new(descriptor.clone());
+    entry.set_field(&descriptor.map_entry_key_field(), key.clone().into());
+    if !matches!(value, Value::Message(message) if encoded(message).is_empty()) {
+        entry.set_field(&descriptor.map_entry_value_field(), value.clone());
+    }
+    entry
 }
 
 /// The message `any` packs, decoded through `pool`: none for a type the
@@ -86,27 +157,53 @@ fn unpacked(pool: &DescriptorPool, any: &DynamicMessage) -> Option<DynamicMessag
 
 /// The message `any` packs as it is written, each raw `Any` in it swapped for the
 /// stand-in, and whether there was one. None if `any` is written raw itself: its
-/// bytes do not decode, or proto3's JSON has no form for a value in it. Its type
-/// is one that `pool` names, and so is each within: the export has seen to it.
+/// bytes do not decode, proto3's JSON has no form for a value in it, or its JSON
+/// is read back as other bytes. Its type is one that `pool` names, and so is each
+/// within: the export has seen to it.
 fn written(pool: &DescriptorPool, any: &DynamicMessage) -> Option<(DynamicMessage, bool)> {
     let mut message = unpacked(pool, any)?;
+    if encoded(&message) != any_parts(any).1 {
+        return None;
+    }
     let changed = placed(pool, &mut message);
-    let json = serde_json::to_value(&message);
-    json.is_ok().then_some((message, changed))
+    let json = serde_json::to_value(&message).ok()?;
+    let back = read(pool, &message.descriptor(), &json).ok()?;
+    (encoded(&back) == encoded(&message)).then_some((message, changed))
+}
+
+/// Why a message's JSON is not read ([`read`]).
+pub(crate) enum Unread {
+    /// An `Any` of this type URL, which the pool does not name.
+    Unresolved(String),
+    /// It is not the message's: the decoder's text.
+    Undecodable(String),
+}
+
+/// `json`, a message of `descriptor`, each raw `Any` in it given its bytes and
+/// every other one encoded as an application encodes it ([`encoded`]).
+pub(crate) fn read(
+    pool: &DescriptorPool,
+    descriptor: &MessageDescriptor,
+    json: &Json,
+) -> Result<DynamicMessage, Unread> {
+    let mut stand_ins = json.clone();
+    unmarked(pool, descriptor, &mut stand_ins).map_err(Unread::Unresolved)?;
+    let mut message = DynamicMessage::deserialize(descriptor.clone(), stand_ins)
+        .map_err(|e| Unread::Undecodable(e.to_string()))?;
+    restored(pool, &mut message, &mut json.clone()).map_err(Unread::Undecodable)?;
+    Ok(message)
+}
+
+/// `any`, and each `Any` in it, encoded as an application encodes it
+/// ([`encoded`]), whatever order its bytes were in.
+pub(crate) fn ordered(pool: &DescriptorPool, any: &mut DynamicMessage) -> Result<(), String> {
+    let mut visit = |_: &mut DynamicMessage, _: Option<&mut Json>| Ok(Visit::Descend);
+    walk(pool, any, None, &mut visit).map(drop)
 }
 
 /// Whether `json` is an `Any` written raw.
 fn is_raw(json: &Json) -> bool {
     json.get(UNDECODABLE).is_some()
-}
-
-/// Whether anything in `json` is an `Any` written raw.
-pub(crate) fn holds_raw(json: &Json) -> bool {
-    match json {
-        Json::Object(object) => is_raw(json) || object.values().any(holds_raw),
-        Json::Array(items) => items.iter().any(holds_raw),
-        _ => false,
-    }
 }
 
 /// `message` as written: each raw `Any` in it swapped for the stand-in,
@@ -166,24 +263,69 @@ pub(crate) fn marked(
     walk(pool, message, Some(json), &mut visit).map(drop)
 }
 
-/// `json` with each raw `Any` in it swapped for the stand-in's JSON, which
-/// proto3's JSON mapping reads.
-pub(crate) fn unmarked(json: &mut Json) {
+/// `json`, a message of `descriptor`, with each raw `Any` in it swapped for the
+/// stand-in's JSON, which proto3's JSON mapping reads. Only where the descriptor
+/// has an `Any` is one looked for: any other key of the JSON is the application's
+/// data, whatever it reads like. Refused, its type URL: an `Any` of a type that
+/// the pool does not name, unless it is raw.
+fn unmarked(
+    pool: &DescriptorPool,
+    descriptor: &MessageDescriptor,
+    json: &mut Json,
+) -> Result<(), String> {
+    if descriptor.full_name() == ANY {
+        return unmarked_any(pool, json);
+    }
+    let Json::Object(object) = json else {
+        return Ok(());
+    };
+    for (name, value) in object {
+        let Some(field) = descriptor.get_field_by_json_name(name) else {
+            continue;
+        };
+        let Kind::Message(kind) = field.kind() else {
+            continue;
+        };
+        match value {
+            Json::Array(items) => (items.iter_mut()).try_for_each(|v| unmarked(pool, &kind, v))?,
+            Json::Object(entries) if field.is_map() => {
+                let Kind::Message(kind) = kind.map_entry_value_field().kind() else {
+                    continue;
+                };
+                (entries.values_mut()).try_for_each(|v| unmarked(pool, &kind, v))?;
+            }
+            _ => unmarked(pool, &kind, value)?,
+        }
+    }
+    Ok(())
+}
+
+/// An `Any`'s JSON, as [`unmarked`] gives it: the message that it packs is in the
+/// same object, or under `value` for a packed `Any`.
+fn unmarked_any(pool: &DescriptorPool, json: &mut Json) -> Result<(), String> {
     if is_raw(json) {
         *json = placeholder_json();
-        return;
+        return Ok(());
     }
-    match json {
-        Json::Object(object) => object.values_mut().for_each(unmarked),
-        Json::Array(items) => items.iter_mut().for_each(unmarked),
-        _ => {}
+    let Some(type_url) = json.get("@type").and_then(Json::as_str) else {
+        return Ok(());
+    };
+    let name = type_url.rsplit('/').next().unwrap_or_default();
+    let Some(packed) = pool.get_message_by_name(name) else {
+        return Err(type_url.to_string());
+    };
+    if packed.full_name() != ANY {
+        return unmarked(pool, &packed, json);
     }
+    json.get_mut("value")
+        .map_or(Ok(()), |inner| unmarked_any(pool, inner))
 }
 
 /// `message`, read from `json` with its raw `Any`s as stand-ins
 /// ([`unmarked`]), each stand-in given the raw `Any`'s type URL and bytes
-/// back. Refused, the reason as text: raw bytes that are not base64.
-pub(crate) fn restored(
+/// back, and every other `Any` encoded again. Refused, the reason as text: raw
+/// bytes that are not base64.
+fn restored(
     pool: &DescriptorPool,
     message: &mut DynamicMessage,
     json: &mut Json,
@@ -207,7 +349,7 @@ type Visitor<'v> = dyn FnMut(&mut DynamicMessage, Option<&mut Json>) -> Result<V
 /// Every `Any` in `message`, at any depth, handed to `visit` with the
 /// JSON it is written as (`json`, when given): whether any changed. An
 /// `Any` the visit descends into is walked as the message it packs, and
-/// packed again when that changed.
+/// packed again ([`encoded`]).
 fn walk(
     pool: &DescriptorPool,
     message: &mut DynamicMessage,
@@ -233,7 +375,7 @@ fn walk(
 }
 
 /// An `Any`: handed to `visit`, or walked as the message it packs (a
-/// packed `Any` under `value`, another well-known type holding none).
+/// packed `Any` under `value`).
 fn walk_any(
     pool: &DescriptorPool,
     any: &mut DynamicMessage,
@@ -247,16 +389,12 @@ fn walk_any(
     let Some(mut inner) = unpacked(pool, any) else {
         return Ok(false);
     };
-    let name = inner.descriptor().full_name().to_string();
-    let inner_json = match name.as_str() {
+    let inner_json = match inner.descriptor().full_name() {
         ANY => json.and_then(|j| j.get_mut("value")),
-        well_known if well_known.starts_with("google.protobuf.") => return Ok(false),
         _ => json,
     };
     let changed = walk(pool, &mut inner, inner_json, visit)?;
-    if changed {
-        pack(any, &inner);
-    }
+    pack(any, &inner);
     Ok(changed)
 }
 

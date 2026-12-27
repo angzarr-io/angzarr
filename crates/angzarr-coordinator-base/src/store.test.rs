@@ -81,6 +81,14 @@ fn failure_rows() -> Vec<Row> {
             [],
         ),
         row(
+            StoreError::ZeroSetting {
+                setting: "readers".to_string(),
+            },
+            "angzarr-ports-store-zero-setting",
+            Code::FailedPrecondition,
+            [("setting", "readers")],
+        ),
+        row(
             StoreError::BackupUncreatable {
                 target: "state.db.pre-3".to_string(),
                 cause: io(),

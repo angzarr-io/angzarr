@@ -179,6 +179,13 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
         (
+            StoreError::ZeroSetting {
+                setting: "readers".to_string(),
+            },
+            code!("store-zero-setting"),
+            Invalid,
+        ),
+        (
             StoreError::BackupUncreatable {
                 target: "state.db.pre-3".to_string(),
                 cause: io(),

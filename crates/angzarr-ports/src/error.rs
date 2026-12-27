@@ -105,6 +105,10 @@ pub enum StoreError {
     /// The store has `pending` migrations its open does not run: refused
     /// at open, the operator's to migrate.
     MigrationsPending { pending: u64 },
+    /// The host's settings give `setting` as zero, with which the store would
+    /// never answer a call: refused at open, untouched. No try changes it; the
+    /// host gives it another.
+    ZeroSetting { setting: String },
     /// A backup the open must take before it migrates cannot be created
     /// at `target`: refused at open.
     BackupUncreatable { target: String, cause: Cause },
@@ -369,6 +373,7 @@ impl StoreError {
             | StoreError::Lost { .. }
             | StoreError::FormatChanged
             | StoreError::MigrationsPending { .. }
+            | StoreError::ZeroSetting { .. }
             | StoreError::BackupUncreatable { .. }
             | StoreError::TooLarge { .. }
             | StoreError::NewerThanBuild { .. }
@@ -514,6 +519,7 @@ impl StoreError {
             StoreError::Lost { .. } => code!("store-lost"),
             StoreError::FormatChanged => AngzarrReason::StoreFormatChanged.as_str_name(),
             StoreError::MigrationsPending { .. } => AngzarrReason::StoreUpdateNeeded.as_str_name(),
+            StoreError::ZeroSetting { .. } => code!("store-zero-setting"),
             StoreError::BackupUncreatable { .. } => code!("store-backup-uncreatable"),
             StoreError::Unreadable { .. } => code!("store-unreadable"),
             StoreError::DeadLetterUnreadable { .. } => code!("store-dead-letter-unreadable"),
@@ -582,6 +588,9 @@ impl StoreError {
             | StoreError::MigrationMissing { .. }
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. } => self.migration_args(),
+            StoreError::ZeroSetting { setting } => {
+                vec![("setting", Arg::Str(setting.clone()))]
+            }
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
             StoreError::ImportTargetNotEmpty => {
                 vec![("check", Arg::Str("store-not-empty".to_string()))]
@@ -733,9 +742,9 @@ impl StoreError {
             | StoreError::Unavailable { .. }
             | StoreError::Lost { .. }
             | StoreError::FormatChanged => Recovery::Retry,
-            StoreError::MigrationsPending { .. } | StoreError::BackupUncreatable { .. } => {
-                Recovery::Invalid
-            }
+            StoreError::MigrationsPending { .. }
+            | StoreError::ZeroSetting { .. }
+            | StoreError::BackupUncreatable { .. } => Recovery::Invalid,
             StoreError::Damaged { .. }
             | StoreError::Discontinuous { .. }
             | StoreError::TooLarge { .. }
@@ -845,6 +854,9 @@ pub fn store_error_samples() -> Vec<StoreError> {
         StoreError::Lost { cause: io() },
         StoreError::FormatChanged,
         StoreError::MigrationsPending { pending: 2 },
+        StoreError::ZeroSetting {
+            setting: "busy_timeout".to_string(),
+        },
         StoreError::BackupUncreatable {
             target: "state.db.pre-3-20261031T000000Z".to_string(),
             cause: io(),

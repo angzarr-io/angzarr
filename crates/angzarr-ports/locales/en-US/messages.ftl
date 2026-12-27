@@ -20,6 +20,7 @@ store-malformed-stream = { $stream } is no stream: it needs a 16-byte root and, 
 store-unavailable = the store is unavailable ({ $class }): { $cause }
 store-damaged = the store is damaged, its content not what was written: { $cause }
 store-lost = the store's connection is lost for good: the runtime must be restarted: { $cause }
+store-zero-setting = the store was not opened: its setting { $setting } is zero, with which it would never answer a call: give it another
 store-backup-uncreatable = the store was not opened: the backup its open must take cannot be created at { $target }: { $cause }
 store-unreadable = event { $sequence } of stream { $stream } cannot be read: { $cause }
 store-dead-letter-unreadable = a dead letter about stream { $stream } cannot be read: { $cause }
