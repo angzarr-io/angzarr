@@ -1661,8 +1661,8 @@ mod wedge {
 
     use angzarr_embedded::angzarr_ports::memory::MemoryStore;
     use angzarr_embedded::angzarr_ports::{
-        BoxFuture, Head, ListStreams, LockHeld, PositionKey, PositionStore, Processed, Slice,
-        SnapshotStore, Uuid, Write, WriteLockHook, Written,
+        BoxFuture, Head, Letter, LetterId, ListStreams, LockHeld, PositionKey, PositionStore,
+        Processed, Slice, SnapshotStore, Uuid, Write, WriteLockHook, Written,
     };
     use angzarr_embedded::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
     use angzarr_embedded::Registry;
@@ -1691,6 +1691,25 @@ mod wedge {
             meta: &angzarr_proto::v1::EventMeta,
         ) -> Result<u64, StoreError> {
             self.store.purge(stream, expected, meta).await
+        }
+    }
+
+    impl angzarr_ports::DeadLetterStore for Locked {
+        async fn letters(
+            &self,
+            handler: Option<&str>,
+            stream: Option<StreamRef<'_>>,
+            after: Option<LetterId>,
+            limit: usize,
+        ) -> Result<Vec<Letter>, StoreError> {
+            self.store.letters(handler, stream, after, limit).await
+        }
+
+        async fn next_passing(
+            &self,
+            after: Option<(Timestamp, LetterId)>,
+        ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
+            self.store.next_passing(after).await
         }
     }
 

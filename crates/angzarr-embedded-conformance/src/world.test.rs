@@ -1138,6 +1138,7 @@ impl Coordinator {
     where
         S: angzarr_embedded::Store
             + angzarr_embedded::Purge
+            + DeadLetterStore
             + angzarr_embedded::CommitNotify
             + Clone
             + 'static,

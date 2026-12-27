@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use angzarr_embedded::v1::{Cover, EventPage, Snapshot};
 use angzarr_embedded::{
-    EventStore, ListStreams, PositionKey, PositionStore, Processed, Registry, SnapshotStore,
-    StoreError, StreamRef, Write, Written,
+    EventStore, Letter, LetterId, ListStreams, PositionKey, PositionStore, Processed, Registry,
+    SnapshotStore, StoreError, StreamRef, Timestamp, Write, Written,
 };
 use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
@@ -140,6 +140,25 @@ impl angzarr_ports::Purge for Closable {
         meta: &angzarr_proto::v1::EventMeta,
     ) -> Result<u64, StoreError> {
         self.store.purge(stream, expected, meta).await
+    }
+}
+
+impl angzarr_ports::DeadLetterStore for Closable {
+    async fn letters(
+        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        self.store.letters(handler, stream, after, limit).await
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
+        self.store.next_passing(after).await
     }
 }
 

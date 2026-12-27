@@ -37,7 +37,11 @@ impl World {
     /// Its handlers, running over `store`, which is its own underneath.
     pub(crate) async fn running_over<S>(&self, store: &Arc<S>) -> EventHandlers
     where
-        S: crate::Store + angzarr_ports::Purge + crate::CommitNotify + 'static,
+        S: crate::Store
+            + angzarr_ports::Purge
+            + angzarr_ports::DeadLetterStore
+            + crate::CommitNotify
+            + 'static,
     {
         let on = OnTasks {
             spawn: &Tasks,

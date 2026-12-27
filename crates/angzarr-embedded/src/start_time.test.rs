@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use angzarr_bus::event_hub::{positions_of, Positions};
+use angzarr_bus::event_hub::{positions_of, Positions, Turned};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::EventStore;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -108,6 +108,59 @@ async fn the_first_event_handed_can_leave_a_dead_letter() {
     assert_eq!((world.position(POLICY), world.letters()), (4, vec![]));
 }
 
+/// Why (ruling 580): a stream that the policy has a dead letter on is not new to it,
+/// though it has no position there yet. A start time given afterwards that passed
+/// over that event would have it reported as handled when it is put back, and
+/// nobody would see that it, and what waits behind it, never was.
+#[tokio::test(start_paused = true)]
+async fn a_dead_letter_from_before_the_start_time_was_given_is_still_handled() {
+    let before = World::reacting(&Scripted::failing([bug()]));
+    let hub = before.hub(POLICY);
+    before.commit(1).await;
+    hub.quiet().await;
+    assert_eq!(before.letters().len(), 1);
+    drop(hub);
+    before.commit(2).await;
+
+    let policy = Scripted::failing([bug()]);
+    let world = World {
+        store: before.store,
+        ..beginning(&policy, 10)
+    };
+    let hub = world.hub(POLICY);
+    let turned = hub
+        .backfill(&key(), 0)
+        .await
+        .expect("by the handler")
+        .turned;
+    assert!(matches!(turned, Turned::Stopped(_)), "{turned:?}");
+    world.commit(3).await;
+    hub.quiet().await;
+    assert_eq!(policy.handed(), [0, 0, 1, 2]);
+    assert_eq!((world.position(POLICY), world.letters()), (3, vec![]));
+}
+
+/// Why: the dead letter may be of the first event since the start time. Then too the
+/// stream has no position, and a new process that took it for begun at its first
+/// event would act on the older ones after all.
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_a_dead_letter_brings_back_nothing_older() {
+    let policy = Scripted::failing([bug()]);
+    let world = beginning(&policy, 3);
+    world.records(3).await;
+    let hub = world.hub(POLICY);
+    world.commit(4).await;
+    hub.quiet().await;
+    assert_eq!((policy.handed(), world.letters().len()), (vec![2], 1));
+    drop(hub);
+
+    let hub = world.hub(POLICY);
+    world.commit(5).await;
+    hub.quiet().await;
+    assert_eq!(policy.handed(), [2, 2, 3, 4]);
+    assert_eq!((world.position(POLICY), world.letters()), (5, vec![]));
+}
+
 /// Why (BUS-FEED-004): the event that a message brings costs no read of the store. A
 /// start time leaves that so for every stream that began since; and what is older is
 /// looked for once, however long the history is.
@@ -118,7 +171,7 @@ async fn the_store_is_read_once_and_only_for_what_is_older() {
     world.records(older + 1).await;
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     let kept = positions_of(Arc::clone(&store), POLICY);
-    let begin = |start| StartTime::new(at(start), Arc::clone(&kept));
+    let begin = |start| StartTime::new(at(start), POLICY, Arc::clone(&kept));
     let key = key();
 
     let first = begin(1);

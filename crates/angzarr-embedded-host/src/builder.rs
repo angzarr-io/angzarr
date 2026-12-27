@@ -198,7 +198,8 @@ impl<R: Stores> AppBuilder<R> {
     /// stream that is new to it at the first event recorded at `start` or after
     /// ([`Settings::component_handles_from`]): a fixed instant, the same at every start
     /// of the application, never the time of the start. Until given, it is handed the
-    /// whole history. A stream that it has begun goes on from its position. Any other
+    /// whole history. A stream that it has begun goes on from its position, or from the
+    /// event that its dead letter there is of. Any other
     /// name is refused at start ([`Misconfigured::UnknownComponent`]), a projector's
     /// too, which needs the whole history.
     pub fn component_handles_from(

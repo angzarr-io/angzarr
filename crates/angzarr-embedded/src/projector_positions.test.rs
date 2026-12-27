@@ -318,6 +318,25 @@ impl angzarr_ports::Purge for Faulted {
     }
 }
 
+impl angzarr_ports::DeadLetterStore for Faulted {
+    async fn letters(
+        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<angzarr_ports::LetterId>,
+        limit: usize,
+    ) -> Result<Vec<crate::Letter>, StoreError> {
+        self.inner.letters(handler, stream, after, limit).await
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(crate::Timestamp, angzarr_ports::LetterId)>,
+    ) -> Result<Option<(crate::Timestamp, angzarr_ports::LetterId)>, StoreError> {
+        self.inner.next_passing(after).await
+    }
+}
+
 impl SnapshotStore for Faulted {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.inner.read_snapshot(stream).await

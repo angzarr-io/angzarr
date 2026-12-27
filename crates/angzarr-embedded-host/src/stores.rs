@@ -11,7 +11,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_embedded::{
-    CommitNotify, EventStore, ListStreams, Processed, Purge, Store, StoreError,
+    CommitNotify, DeadLetterStore, EventStore, ListStreams, Processed, Purge, Store, StoreError,
 };
 
 /// Where an application's streams are kept, by key: an `Arc` of one store
@@ -24,15 +24,24 @@ pub trait Stores: Send + Sync {
     type Key: Clone + PartialEq + Send + Sync;
     /// A store as the application holds it: opened by [`Stores::store`] at
     /// the first call that names its key, and held until
-    /// [`App::shutdown`](crate::App::shutdown). A store that is an angzarr-ports
-    /// `DeadLetterStore` keeps the call's dead letters durably. It keeps
+    /// [`App::shutdown`](crate::App::shutdown). It keeps the handlers' dead letters,
+    /// and so says where a handler with no position on a stream stands
+    /// ([`AppBuilder::component_handles_from`](crate::AppBuilder::component_handles_from)). It keeps
     /// the policies' record of what they processed and lists its streams,
     /// so a catch-up tells a policy of a stream purged since (decision
     /// 14.68). It deletes a stream that a handler deletes, in a build with the
     /// `purge` feature ([`Purge`]).
     /// `'static`: a medium that refused a write is tested on tasks of the
     /// host's spawner, which hold the store (decision 14.200).
-    type Store: Store + Purge + Processed + ListStreams + CommitNotify + Send + Sync + 'static;
+    type Store: Store
+        + Purge
+        + DeadLetterStore
+        + Processed
+        + ListStreams
+        + CommitNotify
+        + Send
+        + Sync
+        + 'static;
 
     /// The store of `key`, opened (and migrated, backed up first, as every
     /// open of a store does) if it is not open already. Asked once per key:
@@ -94,7 +103,15 @@ pub trait Stores: Send + Sync {
 /// [`App::shutdown`](crate::App::shutdown)).
 impl<S> Stores for Arc<S>
 where
-    S: Store + Purge + Processed + ListStreams + CommitNotify + Send + Sync + 'static,
+    S: Store
+        + Purge
+        + DeadLetterStore
+        + Processed
+        + ListStreams
+        + CommitNotify
+        + Send
+        + Sync
+        + 'static,
 {
     type Key = ();
     type Store = Arc<S>;
