@@ -1,0 +1,162 @@
+//! Why a command failed, and the catalogs its failures are said from.
+
+use std::fmt;
+
+use angzarr_build::BuildError;
+use angzarr_embedded_host::HostError;
+use cli_support::{Exit, ExitClass, Failure};
+use coded_diagnostic::{Arg, Diagnostic, code};
+use presentation::{Catalog, CatalogError};
+
+/// Why a command failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CliError {
+    /// An `--expose` that is not `<name>=loopback` or `<name>=ip`.
+    ExposeMalformed { value: String },
+    /// A `--language` that is not `<name>=<language>`.
+    LanguageMalformed { value: String },
+    /// The lint found `count` problems in `config`.
+    Lints { config: String, count: usize },
+    /// A scaffold or the lint failed: said as that error.
+    Build(BuildError),
+    /// The host config does not read: said as the host's error.
+    Host(HostError),
+    /// The probe names a component that `config` does not list.
+    ProbeNotListed { component: String, config: String },
+    /// The probe gives no input to a component of a `kind` that is handed one.
+    ProbeNoInput { component: String, kind: String },
+    /// The probe's `--payload` could not be read.
+    PayloadUnreadable { path: String, ext_err_txt: String },
+    /// A step of the probe failed: the first, `step`.
+    ProbeFailed { component: String, step: String },
+    /// The async runtime did not start.
+    Runtime { ext_err_txt: String },
+    /// There is no working directory to place a relative path in.
+    WorkingDirectory { ext_err_txt: String },
+    /// The answer could not be written.
+    Unwritten { ext_err_txt: String },
+}
+
+/// Its code and args; the English is the catalog's.
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for CliError {}
+
+impl Diagnostic for CliError {
+    fn code(&self) -> &str {
+        match self {
+            CliError::ExposeMalformed { .. } => code!("expose-malformed"),
+            CliError::LanguageMalformed { .. } => code!("language-malformed"),
+            CliError::Lints { .. } => code!("lints"),
+            CliError::Build(error) => error.code(),
+            CliError::Host(error) => error.code(),
+            CliError::ProbeNotListed { .. } => code!("probe-not-listed"),
+            CliError::ProbeNoInput { .. } => code!("probe-no-input"),
+            CliError::PayloadUnreadable { .. } => code!("payload-unreadable"),
+            CliError::ProbeFailed { .. } => code!("probe-failed"),
+            CliError::Runtime { .. } => code!("runtime"),
+            CliError::WorkingDirectory { .. } => code!("working-directory"),
+            CliError::Unwritten { .. } => code!("unwritten"),
+        }
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        match self {
+            CliError::ExposeMalformed { value } | CliError::LanguageMalformed { value } => {
+                vec![("value", value.as_str().into())]
+            }
+            CliError::Lints { config, count } => vec![
+                ("config", config.as_str().into()),
+                ("count", u64::try_from(*count).unwrap_or(u64::MAX).into()),
+            ],
+            CliError::Build(error) => error.args(),
+            CliError::Host(error) => error.args(),
+            CliError::ProbeNotListed { component, config } => vec![
+                ("component", component.as_str().into()),
+                ("config", config.as_str().into()),
+            ],
+            CliError::ProbeNoInput { component, kind } => vec![
+                ("component", component.as_str().into()),
+                ("kind", kind.as_str().into()),
+            ],
+            CliError::PayloadUnreadable { path, ext_err_txt } => vec![
+                ("path", path.as_str().into()),
+                ("ext_err_txt", ext_err_txt.as_str().into()),
+            ],
+            CliError::ProbeFailed { component, step } => vec![
+                ("component", component.as_str().into()),
+                ("step", step.as_str().into()),
+            ],
+            CliError::Runtime { ext_err_txt }
+            | CliError::WorkingDirectory { ext_err_txt }
+            | CliError::Unwritten { ext_err_txt } => {
+                vec![("ext_err_txt", ext_err_txt.as_str().into())]
+            }
+        }
+    }
+
+    fn related(&self) -> Vec<&dyn Diagnostic> {
+        match self {
+            CliError::Build(error) => error.related(),
+            CliError::Host(error) => error.related(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// How each ends the command: what the line or the config forbids is refused
+/// (48), a config that does not fit its protos is a finding (49), and what
+/// broke on the way, a child included, failed (32).
+impl ExitClass for CliError {
+    fn exit(&self) -> Exit {
+        match self {
+            CliError::ExposeMalformed { .. }
+            | CliError::LanguageMalformed { .. }
+            | CliError::ProbeNotListed { .. }
+            | CliError::ProbeNoInput { .. } => Exit::REFUSED,
+            CliError::Lints { .. } => Exit::FATAL_FINDINGS,
+            CliError::Build(_)
+            | CliError::Host(_)
+            | CliError::PayloadUnreadable { .. }
+            | CliError::ProbeFailed { .. }
+            | CliError::Runtime { .. }
+            | CliError::WorkingDirectory { .. }
+            | CliError::Unwritten { .. } => Exit::FAILED,
+        }
+    }
+}
+
+impl From<CliError> for Failure {
+    fn from(error: CliError) -> Failure {
+        Failure::of(error)
+    }
+}
+
+/// This crate's en-US messages: its package name, and its catalog, each id
+/// under that name (written by the build, `coded_diagnostic::build`).
+const EN_US: (&str, &str) = (
+    env!("CARGO_PKG_NAME"),
+    include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
+);
+
+/// The en-US messages of every crate whose diagnostics a command says.
+pub(crate) fn catalog() -> Result<Catalog, CatalogError> {
+    Catalog::en_us(&[
+        cli_support::EN_US,
+        angzarr_codegen::EN_US,
+        angzarr_build::EN_US,
+        angzarr_embedded_host::EN_US,
+        angzarr_embedded_host::angzarr_embedded_host_config::angzarr_yaml::EN_US,
+        angzarr_proto::REASONS_EN_US,
+        angzarr_proto_transport_embedded::REASONS_EN_US,
+        EN_US,
+    ])
+}
+
+#[cfg(test)]
+#[path = "error.test.rs"]
+mod tests;

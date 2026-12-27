@@ -25,7 +25,7 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
 | scheduler | `angzarr-scheduler*` | alarms, for an application that wants them, and the test-only application that runs them |
-| build | `angzarr-build`, `angzarr-codegen`, `angzarr-build-*-app` | build-script helpers, the generator core, and the fixture apps generated and run against the tree |
+| build | `angzarr-build`, `angzarr-codegen`, `angzarr-cli`, `angzarr-build-*-app` | build-script helpers, the generator core, the `angzarr` command, and the fixture apps generated and run against the tree |
 
 The generic substrate (localizable errors and their rendering, the operating-system
 and filesystem seams, a test's scratch directory) is [rust-support](https://github.com/benjaminabbitt/rust-support),
@@ -79,6 +79,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-router-conformance` | test-only: the router's conformance features |
 | `angzarr-build` | build.rs helpers |
 | `angzarr-codegen` | the generator core |
+| `angzarr-cli` | the `angzarr` command: starts a project, checks it, and probes a component served by a child process |
 | `angzarr-build-buyin-app` | test-only: the buy-in fixture app, generated and run by angzarr-embedded-host |
 | `angzarr-build-kinds-app` | test-only: the kinds fixture app, generated and run, with components written by hand |
 | `angzarr-build-surface-app` | test-only: the authoring surface, components declared in the app's own protos |
@@ -115,6 +116,32 @@ All of these tools, at the versions CI uses, are in the Linux dev image
 (`.devcontainer/Containerfile`), which a dev container opens. With podman (or
 docker, by `CONTAINER_ENGINE=docker`), git, just and versionator alone on the
 machine, `just dev-image::run <recipe>` builds it and runs a recipe in it.
+
+## The `angzarr` command
+
+It starts a project from its protos, checks it, and tests a component that a
+child process serves. Install it from a commit of this repository, with `protoc`
+on `PATH`, which it runs too:
+
+```bash
+cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit> angzarr-cli
+```
+
+```bash
+# An application that builds: manifest, host config (angzarr.yaml), main and components.
+angzarr scaffold app -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
+# A component that the protos gained later; --missing adds the functions a file lacks.
+angzarr scaffold rust -I protos --src shop/src shop/v1/cart.proto shop/v1/stock.proto
+# The host config against the protos: exit 49 when they disagree.
+angzarr lint app -I protos --config shop/angzarr.yaml shop/v1/cart.proto shop/v1/stock.proto
+# One component's child process, launched and taken through the child protocol.
+angzarr probe cart --config shop/angzarr.yaml --command /shop.v1.AddLine
+```
+
+`angzarr scaffold python` writes a Python project that serves one component, and
+runs `buf` and `uv` for it. Files that are yours are written once. The answer is
+text on a terminal and JSON elsewhere (`--format`); a line that is refused exits
+48, a failure 32. `angzarr help <command>` has the rest.
 
 ## Versions and tags
 

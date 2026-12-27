@@ -1,0 +1,196 @@
+//! A project started, checked and built: `angzarr scaffold` and `angzarr
+//! lint`, as a user runs them, in a directory of the test's.
+
+use std::path::Path;
+use std::process::Command;
+
+use test_dir::TestDir;
+
+use crate::{angzarr, disk, ended, value};
+
+const PROTOS: &[&str] = &[
+    "buyin/v1/wallet.proto",
+    "buyin/v1/buy_in.proto",
+    "buyin/v1/policies.proto",
+];
+
+/// A directory with the buy-in fixture's protos under `protos`.
+fn workspace() -> TestDir {
+    let dir = TestDir::new("angzarr-cli-project");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests/fixtures");
+    for proto in PROTOS {
+        let text = disk::read(&fixtures.join(proto));
+        disk::write(&dir.path().join("protos").join(proto), &text);
+    }
+    dir
+}
+
+/// `line` then the fixture's protos, run in `dir`.
+fn over_protos(dir: &Path, line: &str) -> Command {
+    let line: Vec<&str> = line.split(' ').chain(PROTOS.iter().copied()).collect();
+    angzarr(dir, &line)
+}
+
+fn scaffolded(dir: &Path, more: &str) {
+    let line = format!("scaffold app -I protos --dir shop{more}");
+    let (exit, _, err) = ended(&mut over_protos(dir, &line));
+    assert_eq!(exit, Some(0), "{err}");
+}
+
+/// The first thing a user does: a project from protos alone, and its config
+/// agrees with them.
+#[test]
+fn a_scaffolded_application_passes_the_lint() {
+    let dir = workspace();
+    scaffolded(dir.path(), "");
+    let lint = "lint app -I protos --config shop/angzarr.yaml";
+    let (exit, out, err) = ended(&mut over_protos(dir.path(), lint));
+    assert_eq!(exit, Some(0), "{err}");
+    assert_eq!(value(&out)["problems"], 0);
+}
+
+/// What the line says of the application is in its config, and its build
+/// script finds the protos from the project's own directory.
+#[test]
+fn a_scaffolded_application_is_as_its_line_describes_it() {
+    let dir = workspace();
+    let more = " --name till --expose wallet=loopback --language buyin=python \
+                --max-retries 7 --max-race-runs 9 --in-memory";
+    scaffolded(dir.path(), more);
+    let config = disk::read(&dir.path().join("shop/angzarr.yaml"));
+    for line in [
+        "expose: loopback",
+        "language: python",
+        "max_retries: 7",
+        "max_race_runs: 9",
+        "in_memory: true",
+    ] {
+        assert!(config.contains(line), "{line}\n{config}");
+    }
+    let manifest = disk::read(&dir.path().join("shop/Cargo.toml"));
+    assert!(manifest.contains("name = \"till\""), "{manifest}");
+    let build = disk::read(&dir.path().join("shop/build.rs"));
+    assert!(build.contains("\"../protos\""), "{build}");
+}
+
+/// A component renamed or dropped in the protos is found before the
+/// application starts, each problem named, and a script sees a finding.
+#[test]
+fn a_config_that_no_longer_fits_its_protos_is_a_finding() {
+    let dir = workspace();
+    scaffolded(dir.path(), "");
+    let config = dir.path().join("shop/angzarr.yaml");
+    let text = disk::read(&config).replace("name: wallet", "name: purse");
+    disk::write(&config, &text);
+    let lint = "--format text lint app -I protos --config shop/angzarr.yaml";
+    let (exit, _, err) = ended(&mut over_protos(dir.path(), lint));
+    assert_eq!(exit, Some(49), "{err}");
+    assert!(err.contains("\"purse\""), "{err}");
+}
+
+/// protoc's own words reach the user: which proto, and what is wrong with it.
+#[test]
+fn a_proto_that_is_not_there_fails_with_protocs_words() {
+    let dir = workspace();
+    let line = [
+        "scaffold",
+        "app",
+        "-I",
+        "protos",
+        "--format=text",
+        "no.proto",
+    ];
+    let (exit, _, err) = ended(&mut angzarr(dir.path(), &line));
+    assert_eq!(exit, Some(32), "{err}");
+    assert!(err.contains("no.proto"), "{err}");
+}
+
+/// The protoc of `PROTOC` is the one run, as a build script runs it.
+#[test]
+fn protoc_is_the_one_the_environment_names() {
+    let dir = workspace();
+    let protoc = dir.path().join("protoc");
+    disk::write_script(&protoc, "echo this one >&2; exit 1");
+    let mut scaffold = over_protos(
+        dir.path(),
+        "--format text scaffold app -I protos --dir shop",
+    );
+    let (exit, _, err) = ended(scaffold.env("PROTOC", &protoc));
+    assert_eq!(exit, Some(32), "{err}");
+    assert!(err.contains("this one"), "{err}");
+}
+
+/// A component that the protos gained later is `scaffold rust`'s to write, and
+/// an author's file is completed only when that is asked for.
+#[test]
+fn a_component_gained_later_is_scaffolded_into_the_sources() {
+    let dir = workspace();
+    let action = |line: &str| {
+        let (exit, out, err) = ended(&mut over_protos(dir.path(), line));
+        assert_eq!(exit, Some(0), "{err}");
+        let files = value(&out)["files"].clone();
+        let of_wallet = |file: &&serde_json::Value| file["path"] == "src/default_wallet.rs";
+        let found = files.as_array().unwrap().iter().find(of_wallet).cloned();
+        found.unwrap()["action"].as_str().unwrap().to_string()
+    };
+    assert_eq!(action("scaffold rust -I protos"), "created");
+    assert_eq!(action("scaffold rust -I protos"), "kept");
+    let wallet = dir.path().join("src/default_wallet.rs");
+    let text = disk::read(&wallet);
+    let (before, last) = text.rsplit_once("\n    fn ").unwrap();
+    disk::write(&wallet, &format!("{}}}\n", before));
+    assert!(!last.is_empty());
+    assert_eq!(action("scaffold rust -I protos"), "kept");
+    assert_eq!(action("scaffold rust --missing -I protos"), "completed");
+    let name = last.split('(').next().unwrap();
+    assert!(
+        disk::read(&wallet).contains(&format!("fn {name}(")),
+        "{name}"
+    );
+}
+
+/// A Python project is generated by buf in the project itself, and locked by
+/// uv unless that is declined: stand-ins note that they ran, and where.
+#[test]
+fn a_python_project_is_generated_by_buf_and_locked_by_uv() {
+    let dir = workspace();
+    let bin = dir.path().join("bin");
+    for tool in ["buf", "uv"] {
+        disk::write_script(&bin.join(tool), &format!("echo \"$@\" >>{tool}.ran"));
+    }
+    let run = |more: &str| {
+        let line = format!("scaffold python -I protos --component wallet --dir wallet{more}");
+        let path = std::env::var_os("PATH").unwrap();
+        let path = std::iter::once(bin.clone()).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(path).unwrap();
+        let (exit, _, err) = ended(over_protos(dir.path(), &line).env("PATH", path));
+        assert_eq!(exit, Some(0), "{err}");
+    };
+    let project = dir.path().join("wallet");
+    run(" --no-lock");
+    assert_eq!(disk::read(&project.join("buf.ran")), "generate\n");
+    let locked = |project: &Path| file_system::Fs::exists(&disk::real(), &project.join("uv.ran"));
+    assert!(!locked(&project).unwrap());
+    run("");
+    assert_eq!(disk::read(&project.join("uv.ran")), "lock\n");
+    let buf = disk::read(&project.join("buf.gen.yaml"));
+    assert!(buf.contains("directory: ../protos"), "{buf}");
+}
+
+/// What the command starts is an application that builds, with the angzarr it
+/// pins: a user's first `cargo build`. Weekly: it compiles angzarr's crates
+/// from their pinned commit.
+#[test]
+#[ignore = "builds an application at angzarr's pinned commit: slow, and needs github.com"]
+fn a_scaffolded_application_builds() {
+    let dir = workspace();
+    scaffolded(dir.path(), "");
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/local-apps");
+    let mut build = Command::new(env!("CARGO"));
+    build
+        .args(["build", "--quiet"])
+        .current_dir(dir.path().join("shop"))
+        .env("CARGO_TARGET_DIR", target);
+    let (exit, _, err) = ended(&mut build);
+    assert_eq!(exit, Some(0), "{err}");
+}
