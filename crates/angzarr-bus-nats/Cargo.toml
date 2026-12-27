@@ -32,7 +32,9 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 
 # angzarr-ports for the store the tests' hubs read; each test's server stores
 # under a test-dir directory.
+# `contract`: what a broker's driver is held to, run in tests/it/contract.rs.
 [dev-dependencies]
+angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
 # tests/it/durable.rs reads what the adapter logs through its `Logged`
 # (`test-support`). A dev-dependency only: the adapter itself knows no

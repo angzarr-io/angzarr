@@ -89,6 +89,9 @@ pub enum Answer {
 /// - **A failure ends the attachment** ([`Hub::attach`](super::Hub::attach)),
 ///   which answers it; the hub goes on with what it was told, and the host
 ///   attaches a new connection when it will.
+///
+/// A broker's driver is held to this by the suite of the module `contract` (feature
+/// `contract`), which its own tests run.
 pub trait Feed: MaybeSend + MaybeSync {
     /// What one message is answered by.
     type Ticket: MaybeSend;
