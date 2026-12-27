@@ -162,6 +162,7 @@ async fn a_server_that_goes_away_and_comes_back_is_gone_on_with() {
 async fn a_consumer_that_is_there_is_brought_to_the_settings() {
     let settings = Settings {
         window: 7,
+        max_deliver: 5,
         ack_wait: SignedDuration::from_secs(61),
         idle: SignedDuration::from_secs(900),
         ..Settings::default()
@@ -190,7 +191,7 @@ async fn a_consumer_that_is_there_is_brought_to_the_settings() {
 
     let (_process, _attached) = world.attached(HELD).await;
     let config = world.consumer().await.config;
-    assert_eq!(config.max_deliver, -1, "never dropped");
+    assert_eq!(config.max_deliver, 5);
     assert_eq!(config.max_ack_pending, 7);
     assert_eq!(config.ack_wait, Duration::from_secs(61));
     assert_eq!(config.inactive_threshold, Duration::from_secs(900));
