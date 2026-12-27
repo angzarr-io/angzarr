@@ -861,6 +861,41 @@ fn an_event_that_fails_behind_one_put_back_is_let_go_as_any() {
     assert!(world.disk.letter(1).is_some());
 }
 
+/// Why (ruling 587): two operators, or one of them and its age, put one dead letter back
+/// at once. The second finds its event handled by the first, and must neither have
+/// it handled twice nor what follows it.
+#[test]
+fn an_event_put_back_twice_is_handled_once_with_what_follows() {
+    let mut world = World::one_a_call();
+    let (hub, _told) = given_up(&mut world, 3);
+    let asked = [0, 0].map(|event| world.pool.spawn_watched(hub.put_back(&key(1), event)));
+    world.run();
+    for asked in &asked {
+        assert!(matches!(answer(asked).turned, Turned::To { next } if next >= 1));
+    }
+    assert_eq!(since(&world), [[0], [1], [2]]);
+    assert_eq!(world.disk.position(1), 3);
+}
+
+/// Why (C-1905): a handler is suspended while its stream goes on behind the event put
+/// back. It is given nothing more until somebody resumes it.
+#[test]
+fn a_suspended_handler_is_given_nothing_behind_an_event_put_back() {
+    let mut world = World::one_a_call();
+    let (hub, _told) = given_up(&mut world, 3);
+    let open = world.ledger.waits_on(1);
+    let asked = world.pool.spawn_watched(hub.put_back(&key(1), 0));
+    world.run();
+    world.ledger.pause(1, true);
+    drop(open);
+    world.run();
+    assert_eq!(answer(&asked).turned, Turned::To { next: 1 });
+    let again = world.pool.spawn_watched(hub.put_back(&key(1), 1));
+    world.pass(Duration::from_secs(1_000));
+    assert_eq!(answer(&again).turned, Turned::Paused);
+    assert_eq!(since(&world), [[0]]);
+}
+
 /// Why: one that is put back and not handled moves nothing, so nothing follows it,
 /// and it is not tried again by itself: the dead letter is still there to be put back.
 #[test]
