@@ -29,7 +29,7 @@ handed to the runtime that runs them) it:
   answering outputs of a root, a payload in the arm of their kind and the
   sequence of the event that caused each, and its one refusal callback
   (decision 14.89), or `ANGZARR_REASON_NO_REFUSAL_HANDLER` without one;
-- runs a projector, answering its projection payload;
+- runs a projector, answering what it publishes;
 - holds an upcaster's rules, answering a sidecar's request keyed by
   sequence or `NoSequence` (decisions 14.96 and 14.97); `Handle` itself
   never upcasts (14.39);

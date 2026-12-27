@@ -52,7 +52,7 @@ flowchart LR
    - the handler is past it: a repeat, which is answered as done and not given again;
    - it is later than the next one: a gap. The missing events are read from the event store and go first.
 4. It gives the handler the event.
-5. The handler answers: a change to its read model, or messages. The messages are sent, and their targets answer.
+5. The handler answers: that it is done, or with messages. The messages are sent, and their targets answer.
 6. The event is **handled**, and the new position is saved.
 
 **An example.** A projector stands at sequence 4 of order-1. Event 5 arrives and is given. Events 6 and 7 are recorded meanwhile, and the
@@ -98,8 +98,7 @@ coordinator looks at the position again.
 **A failure.** A permanent failure puts the event on the DLQ at once. A transient is tried a few times with short pauses ([retry](../../prior-art.md#retry)), and
 then puts it there too. The platform sets the number and the pause once for the whole application; it is three tries unless the
 platform says otherwise. The dead letter raises an alert, and the coordinator leaves the stream. The position stays before the
-failed event. A projector's entry that cannot be loaded is a failure of the event that needed it; the dead letter's
-cause names the event on which the load failed.
+failed event.
 
 **What comes next.** The stream's next event finds the handler behind. That is a gap like any other: the failed event is given first, then the
 others in order. So the order holds, and an outage mends itself on every stream that goes on. A quiet stream stays
@@ -211,9 +210,9 @@ A call may name handlers of any kind and wait for their results.
    event that had failed is given first, as always.
 3. Each handler's result goes to the caller. It tells what the handler decided, before its messages to other streams are answered;
    it comes also if the event was handled before the coordinator came to the caller. It
-   holds the entry, if the handler keeps one; the messages sent, as the handler decided them, each with what its target
-   recorded, or how it refused, if that is known yet; and whether a reactor found its act already done. Sensitive values in it are closed (not shown); who wants
-   them looks them up `[proposed]`.
+   holds the messages sent, as the handler decided them, each with what its target
+   recorded, or how it refused, if that is known yet; and whether a reactor found its act already done. A projector says only that
+   it is done. Sensitive values in it are closed (not shown) `[proposed]`.
 
 A handler that fails gives its error beside the others' results. One that is suspended or away gives it at once. If
 the stream is deleted meanwhile, the caller gets that as the handler's failure, with the reason of a deleted stream. The wait covers a message that a handler sends
@@ -294,8 +293,7 @@ message to another target is new, and both stand. What makes a message the same 
   the store fails* (STORE-FAIL-001).
 - **Aggregates:** *Repeats and conflicts* (AGG-REPEAT-001); *Failures* (AGG-FAIL-001); *Ended and deleted streams*
   (AGG-OVER-001).
-- **Handlers:** *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001, -002); *The entry*
-  (HANDLER-ENTRY-002); *Deletes, ends and shreds* (HANDLER-DELETE-001, -002).
+- **Handlers:** *What each kind is asked, and answers* (HANDLER-SEND-001, HANDLER-REFUSED-001, -002); *Deletes, ends and shreds* (HANDLER-DELETE-001, -002).
 - **Sealing:** *The shred* (SEAL-SHRED-005); *The claim check* (SEAL-FETCH-001).
 - **Management:** *Looking* and *Acting* (MANAGE-SEE-001, MANAGE-MEASURE-001, MANAGE-REPLAY-001,
   MANAGE-BACKFILL-001).

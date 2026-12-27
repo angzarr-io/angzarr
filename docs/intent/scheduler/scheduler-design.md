@@ -162,7 +162,7 @@ An alarm does not start a program that is closed.
 - **Bus**: *A failure*, *Put back by age*, *Stops and crashes*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,
   BUS-ORDER-003.
 - **Aggregates**: a repeat is known by its id, AGG-REPEAT-001; *Ended and deleted streams*, AGG-OVER-001.
-- **Handlers**: *Reading a projector*, for storage of its own; *A new name, and the alias*.
+- **Handlers**: *Reading a projector*, for storage of its own; *A new name*.
 - **Platform and transports**: *What the platform hands in*; *One process, or many*. Until the ingester is designed, the
   clock is an ordinary client on the platform's task.
 - **Store**: *Choosing and moving the store*, for exports and a projector's own tables.
