@@ -12,7 +12,7 @@ use angzarr_ports::{
 };
 use angzarr_store_postgres::sqlx::postgres::PgPoolOptions;
 use angzarr_store_postgres::sqlx::{self, PgPool};
-use angzarr_store_postgres::{PostgresConnections, PostgresStore, Settings};
+use angzarr_store_postgres::{PostgresConnections, PostgresSchema, PostgresStore, Settings};
 
 use crate::server::{options, Database};
 
@@ -206,4 +206,61 @@ async fn a_listing_is_one_statement_however_many_streams() {
         [2; 5]
     );
     assert_eq!(store.round_trips() - before, 1);
+}
+
+/// A role that may read and not write: no try lands until an operator grants it, so
+/// the runtime stops taking commands and says why.
+#[tokio::test]
+async fn a_role_that_may_not_write_is_unwritable() {
+    let database = Database::new().await;
+    let role = format!("reader_{}", database.0);
+    let made = format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'reader'; \
+         GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role}"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(made))
+        .execute(&mut database.connect().await)
+        .await
+        .expect("a role");
+    let as_reader = options(&database.0).username(&role).password("reader");
+    let store = over(&PgPoolOptions::new().connect_lazy_with(as_reader)).await;
+    assert_eq!(class(store.probe().await), Unavailability::Unwritable);
+    let write = store
+        .write(Write::append("t", main_stream("t", 1), 0, &[page(0, 1)]))
+        .await;
+    assert_eq!(class(write), Unavailability::Unwritable);
+}
+
+/// A host puts each store in a schema of its own, named as it likes: a store is
+/// opened in the schema it was made in, though another's name differs only in its
+/// case, and an import or a migration in one holds up no write in the other.
+#[tokio::test]
+async fn stores_in_two_schemas_of_one_database_are_apart() {
+    let database = Database::bare().await;
+    database
+        .run("CREATE SCHEMA \"MyApp\"; CREATE SCHEMA myapp")
+        .await;
+    let within = |schema: &str| {
+        let options = options(&database.0).options([("search_path", schema)]);
+        PgPoolOptions::new().connect_lazy_with(options)
+    };
+    let (one, other) = (within("\"MyApp\""), within("myapp"));
+    for pool in [&one, &other] {
+        let schema = PostgresSchema::new(PostgresConnections::new(pool.clone()));
+        schema.run().await.expect("migrated");
+    }
+    let store = over(&one).await;
+    let mut busy = other.begin().await.expect("a transaction");
+    let whole = "SELECT pg_advisory_xact_lock(\
+         hashtextextended(concat(current_schema(), ' angzarr format'), 0))";
+    sqlx::raw_sql(whole)
+        .execute(&mut *busy)
+        .await
+        .expect("the other store is taken whole");
+    store.probe().await.expect("this one is written to");
+    sqlx::raw_sql("DROP TRIGGER events_run_on ON events")
+        .execute(&other)
+        .await
+        .expect("the other store is changed");
+    over(&one).await;
 }

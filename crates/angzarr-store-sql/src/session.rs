@@ -114,9 +114,9 @@ fn at<'k>(handler: &'k str, stream: StreamRef<'k>) -> PositionKey<'k> {
     PositionKey { handler, stream }
 }
 
-/// How many pages one insert statement of an import takes: each binds nine
+/// How many pages one insert statement takes: each binds up to ten
 /// values, well under either database's limit on a statement's variables.
-const IMPORT_CHUNK: usize = 256;
+const INSERT_CHUNK: usize = 256;
 
 /// One connection of a store, in a transaction or out of one. A method that
 /// writes decides on what it reads there, so the store sees to it that no other
@@ -149,6 +149,12 @@ pub trait Session: Send {
         &mut self,
         aggregate: Option<&str>,
     ) -> impl Future<Output = Result<Vec<Listed>, StoreError>> + Send;
+
+    /// No other writer keeps a dead letter from here until the transaction ends. For
+    /// a database that lets writers in one at a time, that is so already.
+    fn alone_with_dead_letters(&mut self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async { Ok(()) }
+    }
 
     /// `insert`, as sea-query built it, run.
     fn insert(&mut self, insert: Built) -> impl Future<Output = Result<u64, StoreError>> + Send {
@@ -483,13 +489,7 @@ pub trait Session: Send {
     /// stream's snapshot replaced by the one it carries, the stream touched.
     fn land(&mut self, append: Append<'_>) -> impl Future<Output = Result<(), StoreError>> + Send {
         async move {
-            if !append.pages.is_empty() {
-                self.insert(statements::insert_pages::<Self::Dialect>(
-                    append.stream,
-                    append.pages,
-                ))
-                .await?;
-            }
+            self.insert_pages(append.stream, append.pages).await?;
             if let Some(snapshot) = append.snapshot {
                 self.insert(statements::upsert_snapshot::<Self::Dialect>(
                     append.stream,
@@ -499,6 +499,21 @@ pub trait Session: Send {
             }
             if !append.pages.is_empty() {
                 self.touch(append.stream, append.pages);
+            }
+            Ok(())
+        }
+    }
+
+    /// `pages` inserted, in as many statements as their number takes.
+    fn insert_pages(
+        &mut self,
+        stream: StreamRef<'_>,
+        pages: &[EventPage],
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            for chunk in pages.chunks(INSERT_CHUNK) {
+                self.insert(statements::insert_pages::<Self::Dialect>(stream, chunk))
+                    .await?;
             }
             Ok(())
         }
@@ -551,6 +566,7 @@ pub trait Session: Send {
         failed: &FailedEvent<'_>,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         async move {
+            self.alone_with_dead_letters().await?;
             self.insert(statements::put_letter::<Self::Dialect>(owner, failed, None))
                 .await?;
             let Some(limit) = failed.counts else {
@@ -736,10 +752,7 @@ pub trait Session: Send {
             self.insert(statements::bulk_load_begin()).await?;
             for planned in &plan.streams {
                 let stream = StreamRef::try_from(&planned.stream)?;
-                for chunk in planned.pages.chunks(IMPORT_CHUNK) {
-                    self.insert(statements::insert_pages::<Self::Dialect>(stream, chunk))
-                        .await?;
-                }
+                self.insert_pages(stream, &planned.pages).await?;
                 self.touch(stream, &planned.pages);
             }
             self.execute(statements::bulk_load_end()).await?;

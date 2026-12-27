@@ -21,7 +21,9 @@ pub(crate) enum PgTables {
 }
 
 /// What the migrations make, as [`crate::statements::MADE_IN`] names it: each table
-/// with its columns, and the indexes and triggers beside the tables' own keys.
+/// with its columns, and the indexes and triggers beside the tables' own keys. It is
+/// by name alone: a primary key dropped, a column's type, or the body of a function
+/// or an index is not seen.
 pub(crate) const MADE: [&str; 20] = [
     "bulk_load(id)",
     "dead_letters(id handler handler_kind domain edition root event failures first_at \

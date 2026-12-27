@@ -21,6 +21,14 @@
 //! from options it names whole (sqlx's `PgConnectOptions::new()` reads
 //! `PG*` variables, so the crate never calls it).
 //!
+//! Through a proxy that gives a connection of the server's to one transaction at a
+//! time (PgBouncer's transaction mode), the store runs as it does without: its locks
+//! and its settings end with each transaction. sqlx prepares each statement by name,
+//! though, and runs it apart from that, so the proxy has to follow prepared
+//! statements: PgBouncer does with `max_prepared_statements` above 0. sqlx's cache of
+//! statements turned off is not enough. The schema is then named for the role or the
+//! database (`ALTER ROLE .. SET search_path`), not by each connection.
+//!
 //! An open never migrates: a database with a
 //! migration pending is refused
 //! ([`MigrationsPending`](angzarr_ports::StoreError::MigrationsPending)),
@@ -47,7 +55,8 @@ pub use migrations::PostgresSchema;
 /// this crate's, so the pool is the type the store takes.
 pub use sqlx;
 pub use store::{
-    PostgresConnections, PostgresDialect, PostgresRead, PostgresStore, Settings, LOCK_TIMEOUT,
+    PostgresConnections, PostgresDialect, PostgresRead, PostgresStore, Settings, IDLE_TIMEOUT,
+    LOCK_TIMEOUT,
 };
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent

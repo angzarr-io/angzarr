@@ -1,7 +1,8 @@
 //! The schema is the host's to migrate: an open never migrates, it refuses a database whose schema is not the build's, and
 //! an explicit run makes it so, once, however many migrators race.
 
-use angzarr_ports::{Migrations, StoreError};
+use angzarr_ports::contract::{every_letter, fails, main_stream, put_failure};
+use angzarr_ports::{Import, LetterId, Migrations, StoreError};
 use angzarr_store_postgres::{PostgresSchema, PostgresStore, Settings};
 
 use crate::server::Database;
@@ -86,4 +87,63 @@ async fn an_undo_is_refused_as_irreversible() {
         Err(StoreError::MigrationIrreversible { version: 1 })
     ));
     assert_eq!(schema.applied().await.expect("reads").len(), 1);
+}
+
+/// A dead letter's id is never given to another, one that is gone included: who
+/// asks for the dead letters after the last it saw would miss the new one. An
+/// import moves the next id past those it lands, and never back.
+#[tokio::test]
+async fn an_import_never_gives_an_id_again() {
+    let database = Database::new().await;
+    let store = database.open().await;
+    for n in 1..=3 {
+        put_failure(&store, "h", &fails(main_stream("task", n), 0, 1, 1))
+            .await
+            .expect("kept");
+    }
+    let last = every_letter(&store).await.last().expect("three").id;
+    database.run("DELETE FROM dead_letters").await;
+    store.import(&[]).await.expect("into a store that is empty");
+    put_failure(&store, "h", &fails(main_stream("task", 4), 0, 1, 1))
+        .await
+        .expect("kept");
+    let LetterId(next) = every_letter(&store).await[0].id;
+    assert!(next > last.0, "{next} after {last:?}");
+}
+
+/// A migrator that waited for another reads what that one left, whatever isolation
+/// the database gives a transaction that names none.
+#[tokio::test]
+async fn migrators_racing_take_turns_under_any_default_isolation() {
+    let database = Database::bare().await;
+    let mut admin = database.connect().await;
+    let alter = format!(
+        "ALTER DATABASE {} SET default_transaction_isolation = 'repeatable read'",
+        database.0
+    );
+    use angzarr_store_postgres::sqlx::{raw_sql, AssertSqlSafe};
+    raw_sql(AssertSqlSafe(alter))
+        .execute(&mut admin)
+        .await
+        .expect("altered");
+    let whole = "BEGIN; SELECT pg_advisory_xact_lock(\
+         hashtextextended(concat(current_schema(), ' angzarr format'), 0))";
+    raw_sql(whole).execute(&mut admin).await.expect("held");
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let schema = PostgresSchema::new(database.connections(1).await);
+        runs.push(tokio::spawn(async move { schema.run().await }));
+    }
+    let waiting = "SELECT count(*) FROM pg_stat_activity \
+         WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    let both = async { while database.number(waiting).await < 2 {} };
+    tokio::time::timeout(crate::server::HANGS, both)
+        .await
+        .expect("both wait, each with a transaction begun");
+    raw_sql("COMMIT").execute(&mut admin).await.expect("let go");
+    let mut applied = 0;
+    for run in runs {
+        applied += run.await.expect("joined").expect("each run succeeds").len();
+    }
+    assert_eq!(applied, 1);
 }

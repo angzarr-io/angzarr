@@ -1,9 +1,9 @@
 //! What a write waits for before it reads. What needs a server is tests/it's.
 
 use angzarr_ports::contract::{fails, main_stream, page};
-use angzarr_ports::{Append, Mark, Write};
+use angzarr_ports::{Append, Mark, SignedDuration, Write};
 
-use super::{named, stream_name, Locks};
+use super::{millis, named, stream_name, Locks};
 
 fn waits(locks: &Locks) -> Vec<(&str, bool)> {
     let names = locks.names.iter().map(String::as_str);
@@ -47,4 +47,24 @@ fn locks_are_waited_for_in_one_order_whatever_the_write() {
             (Locks::DEAD_LETTERS, true),
         ]
     );
+    let only_fails = Write {
+        marks: &[],
+        ..write
+    };
+    let waited = Locks::of(&only_fails).names;
+    let dead_letters = Locks::DEAD_LETTERS.to_string();
+    assert!(
+        !waited.contains(&dead_letters),
+        "every handler's failures share it: waited for when all else is read"
+    );
+}
+
+/// Postgres takes 0 for no limit, and nothing above an `i32`: the least limit is a
+/// millisecond.
+#[test]
+fn no_setting_is_no_limit() {
+    assert_eq!(millis(SignedDuration::ZERO), 1);
+    assert_eq!(millis(SignedDuration::from_micros(1)), 1);
+    assert_eq!(millis(SignedDuration::from_secs(5)), 5_000);
+    assert_eq!(millis(SignedDuration::MAX), i128::from(i32::MAX));
 }

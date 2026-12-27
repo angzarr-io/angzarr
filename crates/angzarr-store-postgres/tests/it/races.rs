@@ -13,6 +13,7 @@ use angzarr_ports::{
 };
 use angzarr_store_postgres::sqlx::{self, PgConnection};
 use angzarr_store_postgres::{PostgresStore, Settings};
+use std::task::Poll;
 use tokio::task::JoinHandle;
 
 use crate::server::{Database, HANGS};
@@ -242,10 +243,12 @@ async fn a_write_behind_a_newer_releases_migration_is_refused() {
     let mut held = Held::new().await;
     let store = Arc::new(held.database.open().await);
     let mut newer = held.database.connect().await;
-    sqlx::raw_sql("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('angzarr format', 0))")
-        .execute(&mut newer)
-        .await
-        .expect("the migrator has the store");
+    sqlx::raw_sql(
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public angzarr format', 0))",
+    )
+    .execute(&mut newer)
+    .await
+    .expect("the migrator has the store");
     let writer = Arc::clone(&store);
     let write = tokio::spawn(async move { append(&*writer, stream(1), 0, &[page(0, 1)]).await });
     held.waiting(1).await;
@@ -269,7 +272,16 @@ async fn a_wait_past_the_lock_timeout_is_contention() {
     let s = stream(1);
     let first = held.database.open().await;
     let lock_timeout = SignedDuration::from_millis(50);
-    let second = held.database.open_with(1, Settings { lock_timeout }).await;
+    let second = held
+        .database
+        .open_with(
+            1,
+            Settings {
+                lock_timeout,
+                ..Settings::default()
+            },
+        )
+        .await;
     held.hold().await;
     let first = tokio::spawn(async move { append(&first, s, 0, &[page(0, 1)]).await });
     held.waiting(1).await;
@@ -351,4 +363,92 @@ async fn a_write_dropped_after_any_poll_leaves_the_connection_clean() {
             return;
         }
     }
+}
+
+/// A process is paused, or its host is gone, in the middle of a write: the server
+/// ends the write and lets its locks go, or no other process could write to that
+/// stream again. Paused here: the write is polled until it has its locks, then no
+/// more until another has landed.
+#[tokio::test]
+async fn a_writer_that_stops_holds_no_other_up() {
+    let database = Database::new().await;
+    let settings = Settings {
+        idle_timeout: SignedDuration::from_millis(200),
+        ..Settings::default()
+    };
+    let paused = database.open_with(1, settings).await;
+    let s = stream(1);
+    let pages = [page(0, 1)];
+    let mut write = Box::pin(paused.write(Write::append("task", s, 0, &pages)));
+    let has_its_locks = "SELECT count(DISTINCT pid) FROM pg_stat_activity \
+         JOIN pg_locks USING (pid) \
+         WHERE datname = current_database() AND state = 'idle in transaction' \
+         AND locktype = 'advisory' AND granted";
+    let locked = async {
+        while database.number(has_its_locks).await == 0 {
+            let polled = std::future::poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx))).await;
+            assert!(polled.is_pending(), "paused before it ends");
+        }
+    };
+    tokio::time::timeout(HANGS, locked).await.expect("locked");
+    let other = append(&database.open().await, s, 0, &[page(0, 2)]).await;
+    assert_eq!(other, Ok(1));
+    let cut_off = write.await;
+    let contention = matches!(
+        &cut_off,
+        Err(StoreError::Unavailable {
+            class: Unavailability::Transient,
+            ..
+        })
+    );
+    assert!(contention, "{cut_off:?}");
+    let read = paused.read(s, 0, None).await.expect("it serves on");
+    assert_eq!(read.pages, [page(0, 2)]);
+}
+
+/// A `COMMIT` that a proxy or a dying server answers for may have landed: the
+/// followers are told where the stream may be, without its events, and read. One
+/// that the server refused landed nothing, and nobody is told.
+#[tokio::test]
+async fn a_commit_of_unknown_outcome_is_told_to_the_followers() {
+    use std::time::Duration;
+    for (state, told) in [
+        ("57P01", true),
+        ("08P01", true),
+        ("58000", true),
+        ("23514", false),
+    ] {
+        let database = Database::new().await;
+        let sql = format!(
+            "CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN RAISE EXCEPTION 'at commit' USING ERRCODE = '{state}'; END $$; \
+             CREATE CONSTRAINT TRIGGER failing AFTER INSERT ON events \
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail()"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut database.connect().await)
+            .await
+            .expect("every commit fails");
+        let store = database.open().await;
+        let mut follower = store.follow();
+        let written = append(&store, stream(1), 0, &[page(0, 1)]).await;
+        assert!(written.is_err(), "{written:?}");
+        // The store tells before it answers, so nothing is still to come.
+        let heard = tokio::time::timeout(Duration::ZERO, follower.next()).await;
+        let heard: Vec<_> = (heard.into_iter().flatten())
+            .map(|one| (one.stream, one.head, one.pages.len()))
+            .collect();
+        let expected = told.then(|| (stream(1).to_cover(), 1, 0));
+        assert_eq!(heard, Vec::from_iter(expected), "{state}");
+    }
+}
+
+/// A write of more events than one statement can bind the values of is a write as
+/// any other.
+#[tokio::test]
+async fn a_write_of_very_many_events_lands_whole() {
+    let database = Database::new().await;
+    let store = database.open().await;
+    let pages: Vec<_> = (0..7_000).map(|sequence| page(sequence, 1)).collect();
+    assert_eq!(append(&store, stream(1), 0, &pages).await, Ok(7_000));
 }

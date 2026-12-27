@@ -25,25 +25,31 @@ pub(crate) fn postgres(statement: &impl QueryStatementWriter) -> (SqlStr, SqlxVa
 
 /// Wait for each lock named, in order, and hold it until the transaction ends:
 /// an advisory lock of the database's, its key the hash of its name (two names of
-/// one hash wait for each other, no worse). A row on a table would do only for
-/// what has one: a stream not yet written, a position at 0, have none.
+/// one hash wait for each other, no worse), after the schema's, so that the stores
+/// in two schemas of one database do not wait for each other. A row on a table would
+/// do only for what has one: a stream not yet written, a position at 0, have none.
 pub(crate) const LOCKS: &str = "SELECT CASE WHEN wanted.exclusive \
-     THEN pg_advisory_xact_lock(hashtextextended(wanted.name, 0)) \
-     ELSE pg_advisory_xact_lock_shared(hashtextextended(wanted.name, 0)) END \
-     FROM unnest($1::text[], $2::bool[]) AS wanted (name, exclusive)";
+     THEN pg_advisory_xact_lock(wanted.key) \
+     ELSE pg_advisory_xact_lock_shared(wanted.key) END \
+     FROM (SELECT hashtextextended(concat(current_schema(), ' ', name), 0), exclusive \
+     FROM unnest($1::text[], $2::bool[]) AS named (name, exclusive)) \
+     AS wanted (key, exclusive)";
 
 /// Rows `(made)`: each table of the current schema with its columns, then its
 /// indexes and its triggers in force, by name ([`crate::schema::MADE`]).
 pub(crate) const MADE_IN: &str = "SELECT made.relname::text || '(' || \
      string_agg(held.attname::text, ' ' ORDER BY held.attnum) || ')' \
      FROM pg_class AS made JOIN pg_attribute AS held ON held.attrelid = made.oid \
-     WHERE made.relnamespace = current_schema()::regnamespace AND made.relkind = 'r' \
+     JOIN pg_namespace AS here ON here.oid = made.relnamespace \
+     WHERE here.nspname = current_schema() AND made.relkind = 'r' \
      AND held.attnum > 0 AND NOT held.attisdropped GROUP BY made.relname \
-     UNION ALL SELECT relname::text FROM pg_class \
-     WHERE relnamespace = current_schema()::regnamespace AND relkind = 'i' \
+     UNION ALL SELECT made.relname::text FROM pg_class AS made \
+     JOIN pg_namespace AS here ON here.oid = made.relnamespace \
+     WHERE here.nspname = current_schema() AND made.relkind = 'i' \
      UNION ALL SELECT rule.tgname::text FROM pg_trigger AS rule \
      JOIN pg_class AS made ON made.oid = rule.tgrelid \
-     WHERE made.relnamespace = current_schema()::regnamespace \
+     JOIN pg_namespace AS here ON here.oid = made.relnamespace \
+     WHERE here.nspname = current_schema() \
      AND NOT rule.tgisinternal AND rule.tgenabled <> 'D'";
 
 /// Rows `(domain, edition, root, next_sequence, before_last)` of every stream
@@ -180,24 +186,25 @@ pub(crate) fn ledger() -> SelectStatement {
         .to_owned()
 }
 
-/// Move the dead letters' next id past every one held: an import lands them under
-/// their own, and one kept after it takes an id above them.
+/// Move the dead letters' next id past every one held, and never back: an import
+/// lands them under their own, and no id is given to another dead letter, not even
+/// that of one that is gone.
 pub(crate) fn dead_letter_ids_past_held() -> SelectStatement {
     let held = Query::select()
         .expr(Func::max(Expr::col(DeadLetters::Id)))
         .from(DeadLetters::Table)
         .to_owned();
-    let sequence = Func::cust(Alias::new("pg_get_serial_sequence"))
-        .arg(DeadLetters::Table.to_string())
-        .arg(DeadLetters::Id.to_string());
-    let next = Expr::expr(Func::coalesce([scalar(held), literal(0)])).add(1);
+    let ids = || {
+        Func::cust(Alias::new("pg_get_serial_sequence"))
+            .arg(DeadLetters::Table.to_string())
+            .arg(DeadLetters::Id.to_string())
+    };
+    let unused = Func::cust(Alias::new("nextval")).arg(ids());
+    let past = Func::cust(Alias::new("GREATEST"))
+        .arg(scalar(held))
+        .arg(unused);
     Query::select()
-        .expr(
-            Func::cust(Alias::new("setval"))
-                .arg(sequence)
-                .arg(next)
-                .arg(false),
-        )
+        .expr(Func::cust(Alias::new("setval")).arg(ids()).arg(past))
         .to_owned()
 }
 

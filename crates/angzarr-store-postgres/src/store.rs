@@ -7,12 +7,13 @@
 //! More than one process may write to the database, so who comes first is the
 //! database's to say. A write is one READ COMMITTED transaction, begun and
 //! committed inside the call. Before it reads anything it waits for the
-//! database's locks on what it decides on ([`Locks`]), for at most
+//! database's locks on what it decides on ([`Locks`]), for each at most
 //! [`Settings::lock_timeout`]; every statement after that reads what the writer
 //! before it left. So a stream is as long as the write expects, or the write is
 //! refused, whichever process the other writer is in; writes on other streams do
-//! not wait. The events' primary key and a trigger hold a stream dense under
-//! whatever else inserts. A deadlock, or a wait too long, is transient: the call
+//! not wait. A process that stops in the middle of a write holds the others up for
+//! at most [`Settings::idle_timeout`]. The events' primary key and a trigger hold a
+//! stream dense under whatever else inserts. A deadlock, or a wait too long, is transient: the call
 //! is retried.
 //!
 //! A read of more than one statement, and a read unit, run in one
@@ -41,7 +42,7 @@ use sqlx::postgres::{PgConnection, PgPool, PgRow};
 use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
 
 use crate::error::{
-    bad_column, bad_identity, bad_root, unasked, unavailable, unconnected, undecodable,
+    bad_column, bad_identity, bad_root, refused, unavailable, unconnected, undecodable,
 };
 use crate::statements;
 
@@ -93,17 +94,31 @@ impl Dialect for PostgresDialect {
 /// rather than a hang.
 pub const LOCK_TIMEOUT: SignedDuration = SignedDuration::from_secs(5);
 
+/// How long a write may leave the server waiting for its next statement, unless
+/// the host says ([`Settings::idle_timeout`]). A write does nothing between two
+/// statements but encode and decode, which takes milliseconds; ten seconds is
+/// reached only by a process that is paused or gone.
+pub const IDLE_TIMEOUT: SignedDuration = SignedDuration::from_secs(10);
+
 /// What the host sets of a store's behaviour.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// How long a write waits for another's locks ([`LOCK_TIMEOUT`]).
+    /// How long a write waits for each of its locks that another holds
+    /// ([`LOCK_TIMEOUT`]): one that takes several can wait for longer in all.
     pub lock_timeout: SignedDuration,
+    /// How long a write's transaction may be idle between two of its statements
+    /// ([`IDLE_TIMEOUT`]). The server then ends it and lets its locks go, so a
+    /// process that is stuck or gone holds up no other. The write, if it goes on,
+    /// has landed nothing and is told so: as contention, whose call is retried, or
+    /// as a server that is away, where all it finds is its connection closed.
+    pub idle_timeout: SignedDuration,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
             lock_timeout: LOCK_TIMEOUT,
+            idle_timeout: IDLE_TIMEOUT,
         }
     }
 }
@@ -170,6 +185,27 @@ impl PostgresConnections {
 /// every later one reads.
 const READ_MOMENT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
+/// The `BEGIN` of whatever writes: each statement reads what was committed before
+/// it, whatever isolation the database gives a transaction that names none. A
+/// longer moment would be the one from before the wait for the locks.
+const WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
+/// The `BEGIN` of a migrator: it waits as long as the writes before it take.
+pub(crate) fn begin_migrating() -> String {
+    format!("{WRITE}; {}", idle_for(IDLE_TIMEOUT))
+}
+
+fn idle_for(limit: SignedDuration) -> String {
+    let limit = millis(limit);
+    format!("SET LOCAL idle_in_transaction_session_timeout = {limit}")
+}
+
+/// `limit` as a setting of Postgres's: whole milliseconds, never 0, which is no
+/// limit.
+fn millis(limit: SignedDuration) -> i128 {
+    limit.as_millis().clamp(1, i128::from(i32::MAX))
+}
+
 /// What a write waits for before it reads: a lock of the database's by name for
 /// each thing it decides on, shared or its own, held until its transaction ends.
 /// Always waited for in this order, so that no two writes wait for each other:
@@ -179,7 +215,11 @@ const READ_MOMENT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 ///   stream of a failure is shared, so that no delete of it comes between;
 /// - the dead letters, alone, where one is kept or its handler resumed: they are
 ///   counted towards suspending the handler, and their ids grow in the order that
-///   they are committed in.
+///   they are committed in. Every handler's failures share it, so a write that only
+///   keeps one waits for it when all else is read
+///   ([`Session::alone_with_dead_letters`]). One that moves a position too waits
+///   for it here: the move takes a dead letter, whose row a resume that has this
+///   lock may want.
 pub(crate) struct Locks {
     names: Vec<String>,
     alone: Vec<bool>,
@@ -221,9 +261,9 @@ impl Locks {
         own.extend(failed.map(|stream| (stream_name(stream), false)));
         own.extend((write.events.as_ref()).map(|append| (stream_name(append.stream), true)));
         let all = (own.iter()).fold(Locks::shared(), |all, (name, alone)| all.and(name, *alone));
-        match failed {
-            Some(_) => all.and(Locks::DEAD_LETTERS, true),
-            None => all,
+        match failed.is_some() && !write.marks.is_empty() {
+            true => all.and(Locks::DEAD_LETTERS, true),
+            false => all,
         }
     }
 }
@@ -375,9 +415,9 @@ impl Conn {
     ///
     /// The `COMMIT` runs in a task of the host's runtime, as sqlx's own return of a
     /// connection to its pool does, and that task tells: a caller that leaves
-    /// meanwhile stops neither. Where no answer to it came, the commit may have
-    /// landed: the streams are told without their events, so that a follower reads
-    /// what is there.
+    /// meanwhile stops neither. Where the server did not say whether it landed
+    /// ([`refused`]), the streams are told without their events, so that a follower
+    /// reads what is there.
     async fn committed<T>(
         &self,
         locks: Locks,
@@ -396,16 +436,16 @@ impl Conn {
         let (Tx(tx), mut touched) = (ex.conn, ex.touched);
         let done = match done {
             Ok(done) => done,
-            Err(refused) => {
+            Err(failed) => {
                 // Fails, harmlessly, where the connection is gone: the pool
                 // drops it.
                 let _ = tx.rollback().await;
-                return Err(refused);
+                return Err(failed);
             }
         };
         let committing = async move {
             let ended = tx.commit().await;
-            if !matches!(ended, Err(sqlx::Error::Database(_))) {
+            if !ended.as_ref().is_err_and(refused) {
                 if ended.is_err() {
                     touched.iter_mut().for_each(|one| one.pages.clear());
                 }
@@ -417,18 +457,20 @@ impl Conn {
         ended.map(|()| done).map_err(unavailable)
     }
 
-    /// The `BEGIN` of a write: READ COMMITTED, its waits on a lock bounded.
+    /// The `BEGIN` of a write, each of its waits for a lock bounded, and how long
+    /// it may leave the server waiting.
     fn begin_write(&self) -> String {
         format!(
-            "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = {}",
-            self.settings.lock_timeout.as_millis().max(1)
+            "{WRITE}; SET LOCAL lock_timeout = {}; {}",
+            millis(self.settings.lock_timeout),
+            idle_for(self.settings.idle_timeout),
         )
     }
 
     /// Refused where a newer release has brought the store to its own format:
     /// asked under the format's lock, so none does between this and the commit.
     async fn known(&self, ex: &mut Within<'_>) -> Result<(), StoreError> {
-        let rows = ex.asked(statements::format()).await.map_err(unasked)?;
+        let rows = ex.asked(statements::format()).await.map_err(unavailable)?;
         let row = rows.first().ok_or(StoreError::FormatChanged)?;
         let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
         let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;
@@ -502,6 +544,11 @@ where
     fn touch(&mut self, stream: StreamRef<'_>, written: &[EventPage]) {
         self.touched
             .push(Touched::wrote(stream.to_cover(), written));
+    }
+
+    async fn alone_with_dead_letters(&mut self) -> Result<(), StoreError> {
+        self.count();
+        locked(&mut self.conn, Locks::on(Locks::DEAD_LETTERS, true)).await
     }
 
     /// One statement ([`statements::streams`]), one moment.

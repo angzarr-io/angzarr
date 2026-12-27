@@ -140,9 +140,7 @@ pub(crate) trait Driven: fmt::Display {
     }
 
     /// The class of the error, when no server answered.
-    fn unanswered(&self) -> Class {
-        Class::Transient
-    }
+    fn unanswered(&self) -> Class;
 }
 
 impl Driven for sqlx::Error {
@@ -159,13 +157,17 @@ impl Driven for sqlx::Error {
         }
     }
 
-    /// Nothing is written while the server is away, and the host's pool, once
-    /// closed, never opens again.
+    /// Every connection in use passes by itself. A value that the driver cannot
+    /// send is refused each time, and one that it cannot read is not what was
+    /// written. The rest say that the server is not to be had or not understood: a
+    /// test of the store finds out when it is.
     fn unanswered(&self) -> Class {
         match self {
-            sqlx::Error::Io(_) => Class::Unwritable,
+            sqlx::Error::PoolTimedOut => Class::Transient,
+            sqlx::Error::Encode(_) => Class::Refused,
+            sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } => Class::Damaged,
             sqlx::Error::PoolClosed => Class::Lost,
-            _ => Class::Transient,
+            _ => Class::Unwritable,
         }
     }
 }
@@ -180,7 +182,7 @@ impl Driven for sqlx::migrate::MigrateError {
     }
 
     fn unanswered(&self) -> Class {
-        driver(self).map_or(Class::Transient, Driven::unanswered)
+        driver(self).map_or(Class::Unwritable, Driven::unanswered)
     }
 }
 
@@ -193,47 +195,69 @@ fn driver(error: &sqlx::migrate::MigrateError) -> Option<&sqlx::Error> {
     }
 }
 
-impl Driven for sea_query::error::Error {}
+/// A statement that cannot be built is built no better the next time.
+impl Driven for sea_query::error::Error {
+    fn unanswered(&self) -> Class {
+        Class::Refused
+    }
+}
 
 /// The class of a failure (decision 14.164), the server's by its SQLSTATE
 /// (PostgreSQL's appendix A, "Error Codes").
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Class {
-    /// Contention (a deadlock, a serialization failure, a wait for a lock timed
-    /// out, a statement cancelled), or a failure that says nothing of the
-    /// server: it passes, and the call is retried.
+    /// It passes by itself, and the call is retried: contention, a write that the
+    /// server ended because its process stopped, a server short of memory or of
+    /// connections.
     Transient,
-    /// Nothing can be written for now: a full disk, a read-only server, an I/O
-    /// error, a server that is away or lets nobody in.
+    /// Nothing can be written until something changes, a test write finding out when
+    /// it has: a full disk, a server that is away, only reads, or lets this role in
+    /// or write no more, and whatever a server says that is not known here.
     Unwritable,
     /// The content is not what was written: data or an index corrupted.
     Damaged,
     /// The same bytes are refused every time: more than a statement or a row
-    /// holds, or text with a NUL in it, which Postgres keeps in no column.
-    TooLarge,
+    /// holds, a value that no column takes (a NUL in a text), a row against the
+    /// tables' rules.
+    Refused,
+    /// A table or a column is not there: another release's format.
+    FormatChanged,
     /// The host has closed its pool: every later call fails.
     Lost,
 }
 
-/// The class of the server's `sqlstate`.
+/// The class of the server's `sqlstate`. Only what is known to pass by itself is
+/// [`Class::Transient`]: a call is retried for it.
 pub(crate) fn class(sqlstate: &str) -> Class {
     match sqlstate {
-        // disk_full; read_only_sql_transaction; admin_shutdown, crash_shutdown
-        // and cannot_connect_now; invalid_catalog_name.
-        "53100" | "25006" | "57P01" | "57P02" | "57P03" | "3D000" => Class::Unwritable,
+        // lock_not_available, object_in_use; query_canceled, idle_session_timeout;
+        // idle_in_transaction_session_timeout; out_of_memory,
+        // too_many_connections, configuration_limit_exceeded; unique_violation,
+        // of a row that another writer made since: the next try finds it.
+        "55P03" | "55006" | "57014" | "57P05" | "25P03" | "53200" | "53300" | "53400" | "23505" => {
+            Class::Transient
+        }
+        // undefined_table, undefined_column.
+        "42P01" | "42703" => Class::FormatChanged,
         // data_corrupted, index_corrupted.
         "XX001" | "XX002" => Class::Damaged,
-        // character_not_in_repertoire.
-        "22021" => Class::TooLarge,
         state => match state.get(..2) {
-            // connection_exception; invalid_authorization_specification;
-            // system_error (io_error among them).
-            Some("08" | "28" | "58") => Class::Unwritable,
+            // transaction_rollback: a deadlock, a serialization failure.
+            Some("40") => Class::Transient,
+            // data_exception; integrity_constraint_violation;
             // program_limit_exceeded.
-            Some("54") => Class::TooLarge,
-            _ => Class::Transient,
+            Some("22" | "23" | "54") => Class::Refused,
+            _ => Class::Unwritable,
         },
     }
+}
+
+/// Whether the server said that the `COMMIT` it answered with `error` did not land.
+/// An error of the connection, of a server shutting down or of the system may have
+/// come after it did, or from a proxy between.
+pub(crate) fn refused(error: &sqlx::Error) -> bool {
+    let unknown = ["08", "57P", "58"];
+    (error.sqlstate()).is_some_and(|state| !unknown.iter().any(|class| state.starts_with(class)))
 }
 
 /// The database's failure, as the port's, in its class. The cause carries the
@@ -264,18 +288,9 @@ fn failed(class: Class, error: &impl Driven) -> StoreError {
         Class::Transient => StoreError::transient(cause),
         Class::Unwritable => StoreError::unwritable(cause),
         Class::Damaged => StoreError::Damaged { cause },
-        Class::TooLarge => StoreError::TooLarge { cause },
+        Class::Refused => StoreError::TooLarge { cause },
+        Class::FormatChanged => StoreError::FormatChanged,
         Class::Lost => StoreError::Lost { cause },
-    }
-}
-
-/// A question about the store's format that the server could not answer: one of a
-/// table or a column that is not there is a newer format's.
-pub(crate) fn unasked(error: sqlx::Error) -> StoreError {
-    match error.sqlstate().as_deref() {
-        // undefined_table, undefined_column.
-        Some("42P01" | "42703") => StoreError::FormatChanged,
-        _ => unavailable(error),
     }
 }
 

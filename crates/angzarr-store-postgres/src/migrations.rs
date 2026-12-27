@@ -25,10 +25,10 @@ use sea_query::Iden;
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::PgConnection;
 
-use crate::error::{unasked, unavailable};
+use crate::error::unavailable;
 use crate::schema::{SqlxMigrations, MADE};
 use crate::statements;
-use crate::store::{locked, Locks, PostgresConnections, PostgresStore};
+use crate::store::{begin_migrating, locked, Locks, PostgresConnections, PostgresStore};
 
 /// The build's migrations, `migrations/postgres/`.
 pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -95,7 +95,7 @@ async fn run_locked(
     connections: &PostgresConnections,
     target: u64,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
-    let mut tx = connections.begin("BEGIN".to_string()).await?;
+    let mut tx = connections.begin(begin_migrating()).await?;
     locked(&mut tx, Locks::whole()).await?;
     let before = ledger(&mut tx).await?;
     let planned = plan_run(&build(), &before, target)?;
@@ -150,7 +150,7 @@ async fn stamped(conn: &mut PgConnection) -> Result<(), StoreError> {
     let (_, newest): (Option<i64>, Option<i64>) = sqlx::query_as_with(sql, values)
         .fetch_one(conn)
         .await
-        .map_err(unasked)?;
+        .map_err(unavailable)?;
     let build = WireVersion::CURRENT.0;
     match newest {
         None => Err(StoreError::WireUnrecognised),
